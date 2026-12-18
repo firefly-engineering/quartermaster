@@ -147,3 +147,37 @@ func TestFocus(t *testing.T) {
 		})
 	}
 }
+
+// TestTabRun checks TabRun against the fake, in process and through its executable: one tab, in
+// the focused session, whose command is the argv.
+func TestTabRun(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		client func(*Fake) rex.Client
+	}{
+		{"in process", (*Fake).Client},
+		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := New(t)
+			f.Edit(func(s *State) {
+				s.Workspace("w1", "web")
+				s.Workspace("w2", "api")
+				s.Pane(rex.Pane{ID: "w2/p1", Workspace: "w2", Tab: "w2/t1"})
+				s.Focused = "w2/p1"
+			})
+			pane, err := c.client(f).TabRun(t.Context(), "/home/me", "ritual gcloud", []string{"gcloud", "auth", "login"})
+			if err != nil || pane != "w2/p9" {
+				t.Errorf("TabRun = %q, %v", pane, err)
+			}
+			if want := "window run w2 ritual gcloud /home/me gcloud auth login\n"; f.Writes() != want {
+				t.Errorf("writes:\n%s\nwant:\n%s", f.Writes(), want)
+			}
+			if _, err := c.client(f).TabRun(t.Context(), "", "x", nil); err == nil {
+				t.Error("TabRun of no command succeeded")
+			}
+		})
+	}
+}

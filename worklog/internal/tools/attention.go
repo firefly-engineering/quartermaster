@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -28,7 +29,7 @@ type AttentionInput struct {
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the work item whose marker records it"`
-	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question: or stuck:, and every open item in Decisions for you or Triage"`
+	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question: or stuck:, and every open item in Decisions for you, Triage or Rituals"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or the note has parse errors"`
 }
 
@@ -49,11 +50,12 @@ type AsyncView struct {
 	Item    string `json:"item,omitempty" jsonschema:"the work item id; absent for a bucket entry with none"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; decision: an item of Decisions for you; triage: an open item of Triage"`
-	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; decision: an item of Decisions for you; triage: an open item of Triage; ritual: an open item of Rituals, a due ritual"`
+	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
+	Scope   string `json:"scope,omitempty" jsonschema:"why ritual: what a lapse blocks, global, harness:<name> or project:<owner/repo>"`
 }
 
 // attention lists what waits on the user (ADR 0014): blocked agent panes, read from rex, and
@@ -123,7 +125,32 @@ func (d Deps) attention(ctx context.Context, in AttentionInput) (AttentionOutput
 			out.Async = append(out.Async, v)
 		}
 	}
+	if n.Rituals != nil {
+		for _, it := range n.Rituals.Items {
+			if it.Icon == note.IconDone || it.Icon == note.IconDropped {
+				continue
+			}
+			name := strings.TrimPrefix(it.ID, note.RitualPrefix)
+			_, summary := note.SplitSummary(it.Title)
+			out.Async = append(out.Async, AsyncView{
+				Item: it.ID, Title: name, State: stateName(it.Icon), Why: "ritual",
+				Scope: ritualScope(d.Config.Rituals, name), Text: summary,
+			})
+		}
+	}
 	return out, nil
+}
+
+// ritualScope is the scope of the configured ritual called name; "" when none is, as for an item
+// whose ritual was since removed from the config. The title is the renderer's to write: nothing
+// here parses it (spec §4.1).
+func ritualScope(rituals []config.Ritual, name string) string {
+	for _, r := range rituals {
+		if r.Name == name {
+			return r.Scope
+		}
+	}
+	return ""
 }
 
 // workspaceLabels maps each rex session's id to its label.

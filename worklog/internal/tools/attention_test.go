@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
 
 // attentionNote is the fixture with what waits on the user: the session-store decision, a
@@ -142,5 +143,49 @@ func TestJumpRefuses(t *testing.T) {
 	}
 	if w := h.Writes(); strings.Contains(w, "focus w1/p1") {
 		t.Errorf("a refused jump focused:\n%s", w)
+	}
+}
+
+func TestAttentionRituals(t *testing.T) {
+	t.Parallel()
+	fails := true
+	d, _ := ritualRexDeps(t, &fails)
+	if _, err := d.rituals(t.Context(), RitualsInput{}); err != nil {
+		t.Fatal(err)
+	}
+	list := func() []AsyncView {
+		t.Helper()
+		var out bytes.Buffer
+		if err := RunVerb(t.Context(), All(d), "attention", nil, &out); err != nil {
+			t.Fatal(err)
+		}
+		var got AttentionOutput
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(got.Async, func(v AsyncView) bool { return v.Why != "ritual" })
+	}
+	want := []AsyncView{
+		{Item: "ritual-gcloud", Title: "gcloud", State: "TODO", Why: "ritual", Scope: "project:acme/infra", Text: "check failed: ERROR: reauth"},
+		{Item: "ritual-claude", Title: "claude", State: "TODO", Why: "ritual", Scope: "harness:claude", Text: "check failed: ERROR: reauth"},
+	}
+	if got := list(); !slices.Equal(got, want) {
+		t.Errorf("async:\n%+v\nwant\n%+v", got, want)
+	}
+
+	// A ritual whose check passes is DONE, and no longer waits on anyone.
+	fails = false
+	if _, err := d.rituals(t.Context(), RitualsInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); !slices.Equal(got, want[:1]) {
+		t.Errorf("async after claude passed:\n%+v\nwant\n%+v", got, want[:1])
+	}
+
+	// The scope comes from the config, not the item's title: a ritual no longer configured
+	// still lists, with no scope.
+	d.Config.Rituals = slices.DeleteFunc(slices.Clone(d.Config.Rituals), func(r config.Ritual) bool { return r.Name == "gcloud" })
+	if got := list(); len(got) != 1 || got[0].Item != "ritual-gcloud" || got[0].Scope != "" {
+		t.Errorf("async after gcloud left the config: %+v, want ritual-gcloud with no scope", got)
 	}
 }

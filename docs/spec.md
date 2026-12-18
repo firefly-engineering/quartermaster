@@ -55,6 +55,7 @@ One binary, several subcommands:
 | `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]) |
 | `worklog send <vault> <date> <item-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <item-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
+| `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual item ([§6], [ADR 0019]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
 
@@ -307,7 +308,8 @@ names the harness. A prompt led by a route's command, `/<name>`, reaches a harne
 
 The `## Rituals` section holds one list, whose items are the list form of a work item with the id
 `ritual-<name>`: `` - <icon> <name> (<scope>): <action> — <summary> ^ritual-<name> ``, the action an
-argv in a code span or the configured sentence. `worklog note rituals` adds an item, `TODO`, when a
+argv in a code span or the configured sentence. An argv action also carries a ▶ button, `[▶ run](<uri>)`
+after the action, on a vault with a Shell commands id ([§9.1]); a sentence action has none. `worklog note rituals` adds an item, `TODO`, when a
 ritual's check fails, with the reason as its summary (`check failed: <first line of stderr>`,
 `check timed out after 30s` or `check did not start: <error>`), and moves it to `DONE`, summary
 `check passed`, once the check passes. A due ritual whose item is `DONE` or `DROPPED` reopens it as
@@ -405,7 +407,7 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 |---|---|---|
 | `day_open` | Create today's note from the template, with every open item of the previous note as a carry-over row. Its front matter lists the projects of the rows it carries. A note prepared ahead, one that exists and is not empty, is kept: it gains a carry-over row for each open item of the previous note it does not carry yet, its status line is rewritten as `open`, and its front matter's projects list gains the carried projects; nothing else is written. It already carries an item with an `^<id>` when it holds that id anywhere (a work item, a manual action, or a carry-over row linking `^<id>`), and one without an id when a carry-over row's item is that item's row as rendered. Only the previous note is collected. A prepared note that does not parse is refused, naming its errors. | `session_init_plan` |
 | `day_read` | Return the note as structured data: status, objectives, Next, items by project and bucket, states, each item's ref and tier when it has them, and its dispatch marker (`dispatch: {pane, ws}`). Read-only. | — |
-| `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the work item whose `qm` marker's `pane=` records it, if any; a blocked pane no item records still appears, by its pane id. `async`: every `WAITING` item whose summary starts `question:` (the question is returned) and every open (not `DONE` or `DROPPED`) item or entry in *Decisions for you*, every `WAITING` item whose summary starts `stuck:` (`why` is `stuck`, the text after it is returned, with the item's tier), and every open item of *Triage* (`why` is `triage`; [ADR 0018]). Each carries its project, item id and pane where known. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the note's half is still returned. | — |
+| `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the work item whose `qm` marker's `pane=` records it, if any; a blocked pane no item records still appears, by its pane id. `async`: every `WAITING` item whose summary starts `question:` (the question is returned) and every open (not `DONE` or `DROPPED`) item or entry in *Decisions for you*, every `WAITING` item whose summary starts `stuck:` (`why` is `stuck`, the text after it is returned, with the item's tier), every open item of *Triage* (`why` is `triage`; [ADR 0018]), and every open item of *Rituals* (`why` is `ritual`: `item` is `ritual-<name>`, `title` the name, `scope` the scope of the configured ritual of that name, empty when none is configured any more (the item's title is not parsed), `text` the check's reason; [ADR 0019]). Each carries its project, item id and pane where known. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the note's half is still returned. | — |
 | `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective. | `session_init_plan` |
 | `item_upsert` | Create or update a work item in a bucket: title, ref (`owner/repo#N` or `<workspace>/<TEAM>-<N>`; a bare `ENG-412` is refused, naming the full form, and any other text, naming both), cost, route, tier, optional prompt (`to`, text), and for *Sent to other repos* its sent status (`to send`, `sent`, `acked`, `done`). The renderer writes the status, ref, cost, route and tier, and the parser reads them back ([§4.1]); nothing else parses the title. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. An update keeps a ref, cost, route or tier left out or `""`, as it keeps the repo, bucket and sent status; an explicit `null` clears one, dropping the ref's link from the title or that part of the item. On create, and in `carryover_verdict`'s keep, a `null` is absent. Creating a project section adds its `owner/repo` to the front matter's `projects:` list, once. An update rewrites the item whole, so it refuses to drop a prompt left out; an explicit `"prompt": null` drops the prompt and its ▶ button, in its bucket and on its *Next* line, and the item stays a `#####` item only when the update gives a body. When the item as written is `TODO`, its route starts with `/` and it has no prompt, it has no ▶ button to send that command: the result's `warnings` names the item and its route. The write goes through all the same. | — |
 | `item_transition` | Move a work item through [§4.3]: `{item, to, summary, part?}`. With `part: N` and a move to `DONE` or `DROPPED`, the item leaves its bucket and *Next* in the same commit, and becomes a plain line in Part N with its summary, without its id, button or prompt. Without `part` it stays in its bucket. A move to the item's own state, in any state, rewrites only its summary and needs one. With `part: N`, a move to its own `DONE` or `DROPPED` state files the item into Part N as above, and keeps its last summary when none is given. | `task_update_state` |
@@ -425,6 +427,17 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 reads the pane from the item's `qm` marker in the note of `--date` (today's by default), and refuses an item
 that records none, naming it. `worklog jump --back` calls `focus_history.reverse`. `jump` is a CLI command only,
 not a tool: an agent has no business moving the user's terminal focus.
+
+`worklog ritual <name>` is what a ritual item's ▶ runs ([ADR 0019]): it opens one rex tab in rex's current
+session, the one it selects when given none (`rex window new <label> --keep-open -- <argv>`, no `-s`), labelled
+`ritual <name>`, whose program is `worklog ritual --run [--date <date>] <name>`. That program, in the tab, runs the
+ritual's action argv with the tab's terminal as its own (stdin, stdout and stderr, so a login can ask its
+questions), then the check, as `worklog note rituals` would for this one ritual, which moves the item to `DONE`
+when it passes, and prints the outcome. An action that fails still gets its check. The verb that opens the tab
+returns at once and waits on nothing: the tab's own process learns the action exited, so no process outlives the
+click. The tab stays open after the program ends, to read its output. A sentence action, or a name no
+`[[rituals]]` entry has, opens nothing and is an error. `ritual` is a CLI command only, not a tool: an agent
+never runs an action, and quartermaster runs one only for a click.
 
 Times come from the clock (UTC). A tool that records an event the user timed takes an
 explicit `at`; nothing estimates a time.
@@ -469,7 +482,9 @@ The Obsidian Shell commands plugin runs `worklog send <vault> <date> <item-id>` 
 a button is clicked. Any web page can open an `obsidian://` URI, so the command takes only
 a date and an id and validates both: the date parses as ISO, the id matches §4.1, the note
 exists under the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
-§3), where the send is recorded. ▶ buttons, `prompt_send` and `task_dispatch` `session`
+§3), where the send is recorded. An id `ritual-<name>` is a ritual item's ▶, which `send` hands to
+`worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs no second Shell
+command. ▶ buttons, `prompt_send` and `task_dispatch` `session`
 (§9.2) share one send path ([ADR 0011]):
 
 1. Read the prompt from the item's prompt block (through callout `>` markers) and

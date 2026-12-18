@@ -41,7 +41,12 @@ type Deps struct {
 	Rex    string           // rex's path, "" when not found
 	Env    []string         // the environment jj, git, gh and rex run with
 	Ritual ritual.Runner    // runs a ritual's check, stdout discarded; nil fails every check to start
-	Linear *tracker.Linear  // every configured Linear workspace's tracker; nil when not built
+	// Act runs a ritual's action in the terminal it is called from, with the standard streams
+	// of that process, so the developer can answer it; nil runs none (RitualExec).
+	Act    func(ctx context.Context, argv []string) error
+	Exe    string          // the path of this worklog executable, which a ritual's tab runs; "" when unknown
+	Home   string          // the directory a ritual's tab starts in; "" for rex's default
+	Linear *tracker.Linear // every configured Linear workspace's tracker; nil when not built
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
 	// around its reads and writes; nil when no project has one.
 	Beadwork *tracker.SyncedBeadwork

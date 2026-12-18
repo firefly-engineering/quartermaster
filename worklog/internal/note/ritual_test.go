@@ -86,3 +86,38 @@ func TestRitualsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRitualButton(t *testing.T) {
+	t.Parallel()
+	r := Renderer{Vault: "vault", Date: "2026-05-01", CommandID: "cmd1"}
+	u := RitualUnit{Name: "gcloud", Scope: "global", Action: "`gcloud auth login`", Icon: Todo.Icon(), Summary: "check failed", Run: true}
+	line, err := r.RitualItem(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURI := "obsidian://shell-commands/?vault=vault&execute=cmd1&_date=2026-05-01&_item=ritual-gcloud"
+	if want := "- ⬜ gcloud (global): `gcloud auth login` [▶ run](" + wantURI + ") — check failed ^ritual-gcloud"; strings.TrimSpace(string(line)) != want {
+		t.Errorf("line = %q, want %q", line, want)
+	}
+	n, err := Parse([]byte("# Worklog — 2026-05-01\n\n" + string(r.RitualsSection(line))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it := n.Item("ritual-gcloud"); it == nil || it.Icon != Todo.Icon() {
+		t.Errorf("item = %+v", it)
+	}
+	title, err := r.RitualTitle(u)
+	if err != nil || !strings.Contains(string(title), "[▶ run]("+wantURI+") — check failed") {
+		t.Errorf("title = %q, %v", title, err)
+	}
+
+	// A sentence action, and a vault with no Shell commands id, have no button.
+	u.Run = false
+	if line, err = r.RitualItem(u); err != nil || strings.Contains(string(line), "▶") {
+		t.Errorf("sentence line = %q, %v", line, err)
+	}
+	u.Run = true
+	if line, err = (Renderer{}).RitualItem(u); err != nil || strings.Contains(string(line), "▶") {
+		t.Errorf("no command id line = %q, %v", line, err)
+	}
+}

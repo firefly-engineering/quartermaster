@@ -144,7 +144,7 @@ func Apply(src []byte, r note.Renderer, rs []config.Ritual, states []State) ([]b
 		if it != nil && (n.Rituals == nil || !slices.Contains(n.Rituals.Items, it)) {
 			return nil, nil, fmt.Errorf("^%s is outside the ## %s section: a ritual's item lives there", id, note.RitualsSection)
 		}
-		u := note.RitualUnit{Name: st.Name, Scope: st.Scope, Action: ActionText(rs[i].Action)}
+		u := note.RitualUnit{Name: st.Name, Scope: st.Scope, Action: ActionText(rs[i].Action), Run: len(rs[i].Action.Argv) > 0}
 		was, _ := stateOf(it)
 		settled := it != nil && (was == note.Done || was == note.Dropped)
 		switch {

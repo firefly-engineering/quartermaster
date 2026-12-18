@@ -54,7 +54,7 @@ func TestRituals(t *testing.T) {
 		t.Errorf("tiers %v, want the [tiers] table", out.Tiers)
 	}
 	got := d.note(t, fixtureDate)
-	for _, want := range []string{"## Rituals\n", "gcloud (project:acme/infra): `gcloud auth login` — check failed: ERROR: reauth ^ritual-gcloud",
+	for _, want := range []string{"## Rituals\n", "&_item=ritual-gcloud) — check failed: ERROR: reauth ^ritual-gcloud", "gcloud (project:acme/infra): `gcloud auth login` [▶ run](obsidian://shell-commands/?vault=",
 		"claude (harness:claude): Log in with the browser. — check failed: ERROR: reauth ^ritual-claude"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("note lacks %q:\n%s", want, got)

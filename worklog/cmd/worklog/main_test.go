@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -463,6 +465,118 @@ func TestRitualRunner(t *testing.T) {
 		t.Errorf("exit 3: %v", err)
 	}
 	if err := run(t.Context(), []string{"missing"}); err == nil {
+		t.Error("a missing program started")
+	}
+}
+
+// ritualHost is a host whose config has one ritual with an argv action and one with a sentence,
+// in a vault repo, and whose rex is a fake with one focused session.
+func ritualHost(t *testing.T) (h host, vault string, fake *rextest.Fake) {
+	t.Helper()
+	h = testHost(t)
+	repo := t.TempDir()
+	vault = filepath.Join(repo, "worklog")
+	if err := os.MkdirAll(vault, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(h.home, ".config", "quartermaster", "worklog.toml")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[vault]\nrepo = " + strconv.Quote(repo) + "\n" +
+		"[[rituals]]\nname = \"gcloud\"\nscope = \"global\"\ncheck = [\"true\"]\naction = [\"gcloud\", \"auth\", \"login\"]\n" +
+		"[[rituals]]\nname = \"claude\"\nscope = \"global\"\ncheck = [\"true\"]\naction = \"Log in with the browser.\"\n"
+	if err := os.WriteFile(cfg, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake = rextest.New(t)
+	fake.Edit(func(s *rextest.State) {
+		s.Workspace("w1", "web")
+		s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"})
+		s.Focused = "w1/p1"
+	})
+	h.lookPath = func(name string) (string, error) {
+		if name == "rex" {
+			return fake.Bin, nil
+		}
+		return "", errors.New("not found")
+	}
+	h.exe = "/bin/worklog"
+	return h, vault, fake
+}
+
+// TestRitualOpensATab opens one tab through the verb and through a ▶ button's send, and none for
+// a sentence action, a bad date or another vault.
+func TestRitualOpensATab(t *testing.T) {
+	t.Parallel()
+	h, vault, fake := ritualHost(t)
+	tab := "window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --run"
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"ritual", "--date", "2026-10-16", "gcloud"}, &out, &errb, h); code != 0 {
+		t.Fatalf("ritual: code %d, stderr %q", code, errb.String())
+	}
+	if want := tab + " --date 2026-10-16 gcloud\n"; fake.Writes() != want {
+		t.Errorf("ritual wrote:\n%s\nwant:\n%s", fake.Writes(), want)
+	}
+
+	fake.ClearCalls()
+	out.Reset()
+	if code := run([]string{"send", vault, "2026-10-16", "ritual-gcloud"}, &out, &errb, h); code != 0 {
+		t.Fatalf("send: code %d, stderr %q", code, errb.String())
+	}
+	if want := tab + " --date 2026-10-16 gcloud\n"; fake.Writes() != want {
+		t.Errorf("send wrote:\n%s\nwant:\n%s", fake.Writes(), want)
+	}
+
+	fake.ClearCalls()
+	for _, args := range [][]string{
+		{"ritual", "claude"},
+		{"ritual", "nope"},
+		{"ritual", "--date", "tomorrow", "gcloud"},
+		{"send", vault, "2026-10-16", "ritual-claude"},
+		{"send", vault, "yesterday", "ritual-gcloud"},
+		{"send", t.TempDir(), "2026-10-16", "ritual-gcloud"},
+	} {
+		errb.Reset()
+		if code := run(args, &out, &errb, h); code != 1 || errb.Len() == 0 {
+			t.Errorf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+	if w := fake.Writes(); w != "" {
+		t.Errorf("a refused ritual opened a tab:\n%s", w)
+	}
+}
+
+func TestRitualUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"ritual"}, {"ritual", "a", "b"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "worklog ritual") {
+			t.Errorf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}
+
+// TestRitualAction runs the action directly, looked up on PATH, and reports its exit.
+func TestRitualAction(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.environ = []string{}
+	h.lookPath = func(name string) (string, error) {
+		if name == "missing" {
+			return "", errors.New("not found")
+		}
+		return "/bin/sh", nil
+	}
+	act := ritualAction(h)
+	if err := act(t.Context(), []string{"sh", "-c", "exit 0"}); err != nil {
+		t.Errorf("exit 0: %v", err)
+	}
+	if err := act(t.Context(), []string{"sh", "-c", "exit 3"}); err == nil {
+		t.Error("exit 3 succeeded")
+	}
+	if err := act(t.Context(), []string{"missing"}); err == nil {
 		t.Error("a missing program started")
 	}
 }

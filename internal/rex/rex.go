@@ -302,6 +302,33 @@ func (c Client) TabCreate(ctx context.Context, workspace, cwd, label string) (st
 	return join(workspace, r.Blocks[0]), nil
 }
 
+// TabRun is `rex window new <label> -- <argv...>`: a tab in the developer's current session, the
+// one rex selects when no -s is given, whose only program is argv, run directly with no shell
+// line, in cwd when it is not "". The tab takes focus, as the developer asked for it, and stays
+// open after argv exits (--keep-open), so its last output can be read. It returns the tab's pane
+// when rex's answer names one, else "".
+func (c Client) TabRun(ctx context.Context, cwd, label string, argv []string) (string, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return "", errors.New("rex window new: no command to run")
+	}
+	args := []string{"window", "new", "--keep-open", "--json"}
+	if cwd != "" {
+		args = append(args, "-c", cwd)
+	}
+	args = append(args, label, "--")
+	var r struct {
+		Session string   `json:"session_id"`
+		Blocks  []string `json:"block_ids"`
+	}
+	if err := c.json(ctx, &r, append(args, argv...)...); err != nil {
+		return "", err
+	}
+	if r.Session == "" || len(r.Blocks) == 0 {
+		return "", nil
+	}
+	return join(r.Session, r.Blocks[0]), nil
+}
+
 // TabClose is `session.close_window`: it closes the window and every block in it. A window
 // already gone is an error whose Code is TabNotFound.
 func (c Client) TabClose(ctx context.Context, id string) error {
