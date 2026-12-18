@@ -212,10 +212,11 @@ func All(d Deps) []Tool {
 		},
 		Def[TaskDispatchInput, TaskDispatchOutput]{
 			Name: "task_dispatch", Verb: "dispatch",
-			Description: "Start work on a GitHub ref, owner/repo#N (a Linear ref is not dispatched yet), or a work item by id: a batch, which has no ref, or an " +
+			Description: "Start work on a ref, a GitHub owner/repo#N or a Linear <workspace>/<TEAM>-<N> (whose project is the one whose note " +
+				"section holds its work item, which it must have), or a work item by id: a batch, which has no ref, or an " +
 				"item dispatched as its ref. Mode session (the default) sends the work item's prompt, or /implement <url>, " +
 				"to the project's session as prompt_send does, and records the pane on the work item. Mode fresh " +
-				"creates or reuses the ref's workspace, or the batch's, named after its item id (jj workspace, else git " +
+				"creates or reuses the ref's workspace, named issue-<N> or a Linear issue's lowercased identifier, or the batch's, named after its item id (jj workspace, else git " +
 				"worktree, under dispatch.workspace_root), starts the harness [tiers] maps the item's tier to (default " +
 				"when it has none) in a new tab there and prompts it, with /implement <url> or the batch's prompt, " +
 				"then records the pane and workspace on the work item and moves it to IN_PROGRESS. Dispatched fresh " +

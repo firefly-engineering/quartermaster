@@ -79,7 +79,7 @@ dir = "worklog"                           # Obsidian vault, relative to repo
 name = "worklog"                          # Obsidian vault name, for obsidian:// URIs
 
 [dispatch]
-workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<owner>/<repo>/issue-<n>, or <item-id> for a batch
+workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<owner>/<repo>/issue-<n>, <team>-<n> for a Linear issue, or <item-id> for a batch
 
 [harness.claude]                # a named harness: the program an agent runs and its arguments
 kind = "claude"
@@ -430,9 +430,10 @@ Behaviour is a strict port of `worklog-send`; its self-check becomes the Go test
 
 ### 9.2 `task_dispatch`
 
-Input: `{ref: "owner/repo#N" | item: "<item-id>", mode: "session" | "fresh", instruction?}`,
-with exactly one of `ref` and `item`. A Linear ref (or an item with one) is read but refused, "Linear refs
-are not dispatched yet", until Linear dispatch lands ([ADR 0013]). An item with a ref is dispatched as its ref. A **batch**,
+Input: `{ref: "owner/repo#N" | "<workspace>/<TEAM>-<N>" | item: "<item-id>", mode: "session" | "fresh", instruction?}`,
+with exactly one of `ref` and `item`. A Linear ref's project is the one whose note section
+holds its work item, so a Linear ref with no item in a project section is refused, asking for
+one ([ADR 0013]). An item with a ref is dispatched as its ref. A **batch**,
 an item with no ref, is dispatched in the project whose section holds it, with its own prompt:
 one with no prompt is refused, and so is an id starting with `issue-`, which would name a
 ref's checkout, or with `-`, which jj and git would read as a flag.
@@ -469,7 +470,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   2. Resolve the project's workspace, which creates it only when it has none, then
      create the checkout at `<workspace_root>/<owner>/<repo>/issue-<N>` from the project's
      checkout: `jj workspace add` when the checkout has `.jj`, else `git worktree add -b issue-<N>`
-     ([ADR 0004]). An existing checkout for the ref is reused, never clobbered.
+     ([ADR 0004]). A Linear ref's is `<workspace_root>/<owner>/<repo>/<team>-<n>`, named after
+     its lowercased identifier (`eng-412`), which Linear's own branch names carry, so its GitHub
+     integration links the PR ([ADR 0013]); `<owner>/<repo>` is its item's project. An existing checkout for the ref is reused, never clobbered.
 
      A dispatch again, as after an escalation (step 9), reuses that checkout, so the new agent
      starts on the last one's work. Before creating anything, the project's workspace
@@ -484,7 +487,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   4. Start the agent in the tab's pane as a session's spawn does (§9.1 step 4), with the
      `command` (or `kind`) and `args` of the harness `[tiers]` maps the item's tier to, or of `default` when
      the item has no tier (§3). The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
-     `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch) that no live agent has as its
+     `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch; `<repo>-<team>-<n>`, … for a Linear
+     ref, its identifier lowercased) that no live agent has as its
      pane's label, read with step 2's read-only checks, fitted to `[a-z][a-z0-9_-]{0,31}`.
      `<repo>` is the repo part of `owner/repo`; the owner stays out. The name is lowercased,
      every character outside `[a-z0-9_-]` becomes `-`, and it is prefixed `a` unless it
@@ -493,7 +497,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      character is not cut either, and rex takes the longer name. Nothing stops an agent
      taking the name between the read and the start: rex labels the pane all the same, and
      two agents then share it. The checkout's directory, jj workspace name and git branch
-     stay `issue-<N>`. A batch's are its item id:
+     stay `issue-<N>`, or a Linear ref's lowercased identifier. A batch's are its item id:
      `<workspace_root>/<owner>/<repo>/<item-id>`, `git worktree add -b <item-id>`.
   5. Prompt it as §9.1 step 5 does, with `/implement <url>`, or a batch's prompt, and the
      instruction.
@@ -504,7 +508,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      (`session.close_window`, the window the pane is in) and drops `pane=` from the
      marker, so tabs do not pile up. `ws=` stays, for step 8. It closes the tab when both hold:
      - the agent is `idle` or `done`, or no agent runs in the pane any more;
-     - the agent still bears its dispatch name, `<repo>-<N>` or a batch's `<repo>-<item-id>`
+     - the agent still bears its dispatch name, `<repo>-<N>`, a Linear ref's `<repo>-<team>-<n>` or a batch's `<repo>-<item-id>`
        with its counter, as step 4 gives it for the marker's `ws=` path.
 
      A `working` or `blocked` agent, or one in any other status, is left for the next
@@ -514,14 +518,14 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   8. Once `pane=` is dropped, the next `refresh` removes the checkout from the project's
      checkout, as step 2 made it, and drops `ws=`; the marker, then empty, goes. jj: snapshot
      it (`jj -R <ws> workspace update-stale`, then `jj -R <ws> status`), `jj workspace forget
-     issue-<N>` in the checkout, then delete its directory. A workspace whose commit was
+     <name>` in the checkout, then delete its directory. A workspace whose commit was
      rewritten from another one, as linearising a stack does, is stale: `update-stale` first
      snapshots its edits into a commit of their own, a divergent copy of its change, so none is
      lost. git: `git worktree remove <ws>`, never `--force`, so git refuses a dirty tree. A
      directory already gone just has `ws=` dropped, once git has run `git worktree prune` or
      jj has forgotten the workspace. A removal that fails (a dirty tree, a permission error, a
      failed forget) keeps `ws=`, and the next `refresh` retries.
-     The `issue-<N>` branch is never deleted, merged or not: committed work stays
+     The branch (`issue-<N>`, `<team>-<n>` or the item id) is never deleted, merged or not: committed work stays
      recoverable.
   9. A worker that can't finish moves its item to `WAITING` with its summary
      `question: …` (only a human can answer) or `stuck: …` (the work is beyond it). The

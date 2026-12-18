@@ -113,7 +113,7 @@ id: a batch, which has no ref, runs in its project with its own prompt, and its 
 branch and agent are named after the id. Mode `session`, the default, sends the item's
 prompt, or `/implement <url>`, to the project's session as `worklog send` does,
 and records the pane on the work item. Mode `fresh` creates the ref's checkout at
-`<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` with `jj workspace add`, or with
+`<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` (a Linear issue's lowercased identifier, `eng-412`, for `issue-<N>`) with `jj workspace add`, or with
 `git worktree add -b issue-<N>` when the project has no `.jj`
 ([ADR 0004](docs/adr/0004-dispatch-isolates-in-a-jj-workspace.md)), and reuses one that exists
 for the ref. It then starts the harness `[tiers]` maps the item's tier to (`default` when it
