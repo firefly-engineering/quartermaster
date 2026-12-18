@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -188,6 +189,10 @@ func (b *Beadwork) exists(ctx context.Context, ref Ref) error {
 
 // Comment runs `bw comment <id> <body>`.
 func (b *Beadwork) Comment(ctx context.Context, ref Ref, body string) error {
+	// bw reads a positional starting with `-` as a flag, and has no `--` separator.
+	if strings.TrimSpace(body) == "" || strings.HasPrefix(body, "-") {
+		return fmt.Errorf("bw: comment %q: want text that does not start with `-`", body)
+	}
 	if err := b.exists(ctx, ref); err != nil {
 		return err
 	}
@@ -229,4 +234,64 @@ func (b *Beadwork) SetState(ctx context.Context, ref Ref, state State, reason Re
 	}
 	_, err := b.bw(ctx, ref.Repo, args...)
 	return err
+}
+
+// LabelTriage marks a task that awaits triage. Beadwork records no author, so triage goes by
+// labels, and every private task an agent creates carries it (ADR 0017).
+const LabelTriage = "needs-triage"
+
+// NewTask is a private task to create.
+type NewTask struct {
+	Title       string
+	Description string
+	Type        string // beadwork's own default (task) when empty
+	Priority    *int   // 0 (most urgent) to 4; beadwork's own default when nil
+	Labels      []string
+}
+
+// Create runs `bw create <title> --silent` with the task's fields in project's main checkout.
+// --silent makes bw print the new task's id and nothing else, which Create reads as the ref's
+// task. The task always carries LabelTriage, whatever Labels says.
+func (b *Beadwork) Create(ctx context.Context, project string, t NewTask) (Ref, error) {
+	if !ValidRepo(project) {
+		return Ref{}, fmt.Errorf("bw: project %q: want owner/repo", project)
+	}
+	// bw reads a positional starting with `-` as a flag, and splits --labels at commas.
+	if strings.TrimSpace(t.Title) == "" || strings.HasPrefix(t.Title, "-") || strings.ContainsAny(t.Title, "\n\r") {
+		return Ref{}, fmt.Errorf("bw: title %q: want one line that does not start with `-`", t.Title)
+	}
+	if t.Priority != nil && (*t.Priority < 0 || *t.Priority > 4) {
+		return Ref{}, fmt.Errorf("bw: priority %d: want 0 (most urgent) to 4", *t.Priority)
+	}
+	if strings.ContainsAny(t.Type, " \t\n,") || strings.HasPrefix(t.Type, "-") {
+		return Ref{}, fmt.Errorf("bw: type %q: want one word", t.Type)
+	}
+	labels := []string{LabelTriage}
+	for _, l := range t.Labels {
+		if l == "" || strings.ContainsAny(l, " \t\n,") || strings.HasPrefix(l, "-") || strings.HasPrefix(l, "+") {
+			return Ref{}, fmt.Errorf("bw: cannot set label %q", l)
+		}
+		if !slices.Contains(labels, l) {
+			labels = append(labels, l)
+		}
+	}
+	args := []string{"create", t.Title, "--silent", "--labels", strings.Join(labels, ",")}
+	if t.Type != "" {
+		args = append(args, "--type", t.Type)
+	}
+	if t.Priority != nil {
+		args = append(args, "--priority", strconv.Itoa(*t.Priority))
+	}
+	if t.Description != "" {
+		args = append(args, "--description", t.Description)
+	}
+	out, err := b.bw(ctx, project, args...)
+	if err != nil {
+		return Ref{}, err
+	}
+	ref := Ref{Repo: project, Task: strings.TrimSpace(string(out))}
+	if !ref.Valid() {
+		return Ref{}, fmt.Errorf("bw: create printed %q, not a task id", strings.TrimSpace(string(out)))
+	}
+	return ref, nil
 }

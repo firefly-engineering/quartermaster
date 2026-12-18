@@ -85,3 +85,13 @@ func (s *SyncedBeadwork) SetLabel(ctx context.Context, ref Ref, label string, on
 func (s *SyncedBeadwork) SetState(ctx context.Context, ref Ref, state State, reason Reason) error {
 	return s.write(ctx, ref, func() error { return s.bw.SetState(ctx, ref, state, reason) })
 }
+
+// Create creates a task of project, then syncs.
+func (s *SyncedBeadwork) Create(ctx context.Context, project string, t NewTask) (Ref, error) {
+	ref, err := s.bw.Create(ctx, project, t)
+	if err != nil {
+		return Ref{}, err
+	}
+	s.sync(ctx, project)
+	return ref, nil
+}
