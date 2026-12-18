@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
@@ -538,5 +539,51 @@ func TestRefreshClosesPrivateTask(t *testing.T) {
 				t.Errorf("warnings %q", out.Warnings)
 			}
 		})
+	}
+}
+
+// TestRefreshWritesTriageCandidates keeps a project's triage candidates as items of its Triage
+// bucket, which the project does not have yet, through the real writer; a second refresh changes
+// nothing, and a project whose tracker fails warns while the others are written.
+func TestRefreshWritesTriageCandidates(t *testing.T) {
+	t.Parallel()
+	d := fixtureDeps(t, settled(t), true)
+	gh := trackertest.New(t)
+	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 31}, Title: "login page crashes"})
+	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 32}, Title: "ready one", Labels: []string{tracker.Label}})
+	gh.FailTriage("acme/infra", errors.New("gh: rate limited"))
+	rec := d.reconciler()
+	rec.Sources = tracker.Router{GitHub: gh}
+	rec.Tracker = tracker.Router{GitHub: gh}
+	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Applied) != 1 || out.Applied[0].Item != "triage-web-31" || out.Applied[0].To != "TODO" {
+		t.Errorf("applied %+v", out.Applied)
+	}
+	if !slices.Contains(out.Warnings, "acme/infra: triage candidates from gh: gh: rate limited") {
+		t.Errorf("warnings %q", out.Warnings)
+	}
+	b, err := os.ReadFile(out.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	if !strings.Contains(got, "#### ⬜ Triage\n\n- ⬜ [web#31](https://github.com/acme/web/issues/31): login page crashes ^triage-web-31\n") {
+		t.Errorf("note:\n%s", got)
+	}
+	if i := strings.Index(got, "#### ⬜ Triage"); i < strings.Index(got, "#### ⬜ Decisions for you") || i > strings.Index(got, " Your actions") {
+		t.Errorf("the Triage bucket is out of template order:\n%s", got)
+	}
+	again, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Applied) != 0 {
+		t.Errorf("a second refresh applied %+v", again.Applied)
+	}
+	if b2, _ := os.ReadFile(again.Path); string(b2) != got {
+		t.Errorf("a second refresh rewrote the note:\n%s", b2)
 	}
 }

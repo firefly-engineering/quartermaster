@@ -163,3 +163,40 @@ func TestFakeBeadwork(t *testing.T) {
 		t.Errorf("missing: %v", err)
 	}
 }
+
+func TestFakeTriage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := New(t)
+	add := func(n int, state tracker.State, labels ...string) {
+		f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: n}, State: state, Labels: labels})
+	}
+	add(1, tracker.Open)
+	add(2, tracker.Open, "needs-triage")
+	add(3, tracker.Open, tracker.Label)
+	add(4, tracker.Closed)
+	f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/other", N: 5}})
+	f.Add(tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: 6}, StateType: tracker.TriageType})
+	got, err := f.Triage(ctx, "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nums []int
+	for _, is := range got {
+		nums = append(nums, is.Ref.N)
+	}
+	if !slices.Equal(nums, []int{1, 2}) {
+		t.Errorf("listed %v, want the project's open issues awaiting triage", nums)
+	}
+	if got, _ := f.Triage(ctx, "acme/ENG"); len(got) != 1 || got[0].Ref.N != 6 {
+		t.Errorf("Linear team listed %+v", got)
+	}
+	boom := errors.New("boom")
+	f.FailTriage("o/r", boom)
+	if _, err := f.Triage(ctx, "o/r"); !errors.Is(err, boom) {
+		t.Errorf("failing project: %v", err)
+	}
+	if !slices.Equal(f.Triages(), []string{"o/r", "acme/ENG", "o/r"}) {
+		t.Errorf("triages %v", f.Triages())
+	}
+}

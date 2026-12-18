@@ -315,7 +315,7 @@ pass goes on to the next pick. The next pass retries the item.
 A Linear issue whose team maps to several projects, and that none of the resolver's steps places,
 is triaged before anything is implemented; the implementation is never dispatched until a
 `repo:` label exists. Among the candidates that opted in, the first (sorted) handles it, through
-one work item of id `triage-<identifier>` (`triage-eng-412`) in its section, with no ref, so
+one work item of id `which-repo-<identifier>` (`which-repo-eng-412`) in its section, with no ref, so
 its section is never taken for the issue's repo:
 
 1. With no such item and no `needs-info` label, the pass creates the item, with a prompt and the

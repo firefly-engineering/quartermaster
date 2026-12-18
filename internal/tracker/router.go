@@ -49,6 +49,11 @@ func (r Router) Ready(context.Context, string, Filter) ([]Issue, error) {
 	return nil, errors.New("tracker router: Ready needs the project's own tracker")
 }
 
+// Triage is refused for the same reason as Ready.
+func (r Router) Triage(context.Context, string) ([]Issue, error) {
+	return nil, errors.New("tracker router: Triage needs the project's own tracker")
+}
+
 // Comment comments on ref through its tracker.
 func (r Router) Comment(ctx context.Context, ref Ref, body string) error {
 	t, err := r.pick(ref)

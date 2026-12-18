@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Runner runs gh with args and returns its standard output. A run that fails returns an error
@@ -232,6 +233,72 @@ func (g *GitHub) list(ctx context.Context, project string, extra ...string) ([]I
 			is.Assignees = append(is.Assignees, a.Login)
 		}
 		issues = append(issues, is)
+	}
+	return issues, nil
+}
+
+// triageListed is one element of `gh issue list --json` for Triage.
+type triageListed struct {
+	listed
+	Author   struct{ Login string } `json:"author"`
+	Comments []struct {
+		Author    struct{ Login string } `json:"author"`
+		Body      string                 `json:"body"`
+		CreatedAt time.Time              `json:"createdAt"`
+	} `json:"comments"`
+}
+
+// Triage runs two `gh issue list` of project's open issues, up to 200 each: those labelled
+// neither Label, LabelHuman, LabelNeedsInfo nor LabelWontfix, which are the unlabelled ones
+// and the LabelTriage ones, then those labelled LabelNeedsInfo, kept when their reporter
+// replied (ReporterReplied). The first is a search of negated labels, which GitHub ANDs with
+// gh's own `state:open` and `repo:`; the second filters server-side with --label. Like Ready, it
+// drops any issue of another repo, and it never lists a PR.
+// shortcut: issues past the first 200 of either list are not seen, and a needs-info issue's
+// comments are gh's first page; page with `gh api` once a project outgrows that.
+func (g *GitHub) Triage(ctx context.Context, project string) ([]Issue, error) {
+	search := "-label:" + Label + " -label:" + LabelHuman + " -label:" + LabelNeedsInfo + " -label:" + LabelWontfix
+	issues, err := g.triageList(ctx, project, "--search", search)
+	if err != nil {
+		return nil, err
+	}
+	info, err := g.triageList(ctx, project, "--label", LabelNeedsInfo)
+	if err != nil {
+		return nil, err
+	}
+	return append(issues, info...), nil
+}
+
+// triageList runs one `gh issue list` of open issues with extra args and keeps those NeedsTriage.
+func (g *GitHub) triageList(ctx context.Context, project string, extra ...string) ([]Issue, error) {
+	args := append([]string{"issue", "list", "-R", project, "--state", "open", "--limit", "200",
+		"--json", "number,title,body,url,labels,author,comments"}, extra...)
+	out, err := g.gh(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ls []triageListed
+	if err := json.Unmarshal(out, &ls); err != nil {
+		return nil, fmt.Errorf("gh: %s: %w", project, err)
+	}
+	var issues []Issue
+	for _, l := range ls {
+		if r, ok := RefFromURL(l.URL); !ok || !strings.EqualFold(r.Repo, project) {
+			continue
+		}
+		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
+		for _, lb := range l.Labels {
+			is.Labels = append(is.Labels, lb.Name)
+		}
+		if slices.ContainsFunc(is.Labels, func(s string) bool { return strings.EqualFold(s, LabelNeedsInfo) }) {
+			is.Author = l.Author.Login
+			for _, c := range l.Comments {
+				is.Comments = append(is.Comments, Comment{Author: c.Author.Login, Text: c.Body, At: c.CreatedAt})
+			}
+		}
+		if NeedsTriage(is) {
+			issues = append(issues, is)
+		}
 	}
 	return issues, nil
 }

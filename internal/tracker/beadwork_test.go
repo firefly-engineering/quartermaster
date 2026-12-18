@@ -58,7 +58,7 @@ func TestBeadworkIssue(t *testing.T) {
 	if is.Ref != bwRef || is.Title != "T" || is.Body != "D" || is.URL != "beadwork:o/r/bw-a1b2" || is.State != Open ||
 		is.Priority != 2 || !slices.Equal(is.Labels, []string{"ready-for-agent", "bug"}) ||
 		!slices.Equal(is.Assignees, []string{"ann"}) || is.PullRequest ||
-		!slices.Equal(is.Comments, []Comment{{"bob", "c1"}, {"", "c2"}}) {
+		!slices.Equal(is.Comments, []Comment{{Author: "bob", Text: "c1"}, {Text: "c2"}}) {
 		t.Errorf("issue %+v", is)
 	}
 }

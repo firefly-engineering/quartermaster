@@ -33,6 +33,10 @@
 //     state stays: only GitHub proves the work done, and when it does, the item's status
 //     becomes **done** along with its state.
 //
+// A further step reads no item's ref but each project's trackers: the *Triage* bucket keeps
+// the project's triage candidates as items (ADR 0018), and moves an item to DONE once its issue
+// leaves triage (see triage.go). A tracker that cannot be listed is a warning, never a failure.
+//
 // One step writes outside the note, on a DONE or DROPPED item whose marker records a fresh
 // dispatch (`pane=` and `ws=`): when its pane's agent is idle or done and still bears the name
 // the dispatch gave it, or no agent runs in the pane, Gather closes the pane's tab, and
@@ -68,7 +72,13 @@ type Reconciler struct {
 	Tracker  tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
 	Rex      rex.Client      // calls rex
 	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
-	Projects config.Projects // where that checkout's project is
+	Projects config.Projects // where that checkout's project is, and which tracker each lists its triage from
+
+	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
+	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
+	// that is not available.
+	Sources tracker.Router
+	Insert  Inserter // writes a new *Triage* item into the note; nil writes none
 }
 
 // Applied is one change refresh made to the note.
@@ -100,6 +110,8 @@ type Plan struct {
 	moves    []move
 	skipped  []Skipped
 	warnings []string
+	triage   []triageOp // the *Triage* bucket's changes (triage.go), made after the moves
+	insert   Inserter
 }
 
 // Warnings returns the findings Gather made that are not about one item's move, one line each:
@@ -134,7 +146,7 @@ type gatherer struct {
 // checkout is removed here, and its ws dropped by Apply.
 func (r Reconciler) Gather(ctx context.Context, n *note.Note) Plan {
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}}
-	var p Plan
+	p := Plan{insert: r.Insert}
 	for _, pr := range n.Projects {
 		for _, pt := range pr.Parts {
 			for _, it := range pt.Items {
@@ -146,10 +158,16 @@ func (r Reconciler) Gather(ctx context.Context, n *note.Note) Plan {
 		}
 		for _, b := range pr.Remains.Buckets {
 			for _, it := range b.Items {
+				// A *Triage* item of a tracked ref is the triage step's, which closes it with
+				// the reason its issue left triage.
+				if b.Name == note.TriageBucket && g.triaged() && g.covered(pr.Repo, parseLine(it).ref) {
+					continue
+				}
 				g.item(ctx, &p, it, b.Name == note.SentBucket)
 			}
 		}
 	}
+	g.triage(ctx, n, &p)
 	return p
 }
 
@@ -309,7 +327,8 @@ func (p Plan) Apply(src []byte) (out []byte, applied []Applied, skipped []Skippe
 		out = next
 		applied = append(applied, m.Applied)
 	}
-	return out, applied, skipped, nil
+	out, a, s := p.applyTriage(out)
+	return out, append(applied, a...), append(skipped, s...), nil
 }
 
 // apply makes m's change to src, after checking the item still reads as it did.

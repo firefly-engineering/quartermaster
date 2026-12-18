@@ -560,3 +560,32 @@ func TestLoadPrivate(t *testing.T) {
 		t.Errorf("a project with no private key has a private tracker: %v, %+v", err, cfg.Projects.Repos["o/r"])
 	}
 }
+
+func TestLoadProjectLinear(t *testing.T) {
+	t.Parallel()
+	key := "[linear.acme]\napi_key_command = [\"k\"]\n"
+	tests := []struct{ name, file, want string }{
+		{"valid", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
+		{"not a team", key + "[projects.\"o/r\"]\nlinear = { team = \"ENG\" }\n", `projects."o/r".linear.team: team "ENG"`},
+		{"no key for the workspace", "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n", `workspace "acme" needs a [linear.acme]`},
+		{"unknown key", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", project = \"x\" }\n", "unknown key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: home, Config: write(t, tt.file)})
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("Load error = %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l := cfg.Projects.Repos["o/r"].Linear; l == nil || l.Team != "acme/ENG" {
+				t.Errorf("Linear = %+v", l)
+			}
+		})
+	}
+}

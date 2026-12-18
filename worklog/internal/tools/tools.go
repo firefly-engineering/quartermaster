@@ -201,7 +201,8 @@ func All(d Deps) []Tool {
 				"item whose pane is gone or whose agent exited, to WAITING (\"worker exited\"), never DONE; a " +
 				"reply with links to an item sent to another repo marks it acked. On a DONE or DROPPED item's fresh " +
 				"dispatch, it closes the finished worker's tab, then, on a later refresh, removes its checkout, never " +
-				"forced. Also ticks paired checkboxes " +
+				"forced. Keeps each project's triage candidates as items of its Triage bucket, and moves one to DONE " +
+				"once its issue leaves triage. Also ticks paired checkboxes " +
 				"and derives icons. Returns what it changed and every item it checked and left, with why.",
 			Run: d.refresh,
 		},

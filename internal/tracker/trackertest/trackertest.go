@@ -23,6 +23,9 @@ type Fake struct {
 	log    []string
 	me     string
 	ready  []tracker.Filter
+
+	failTriage map[string]error
+	triages    []string
 }
 
 var _ tracker.Tracker = (*Fake)(nil)
@@ -30,7 +33,7 @@ var _ tracker.Tracker = (*Fake)(nil)
 // New is an empty fake.
 func New(t *testing.T) *Fake {
 	t.Helper()
-	return &Fake{issues: map[tracker.Ref]*tracker.Issue{}, fail: map[tracker.Ref]error{}}
+	return &Fake{issues: map[tracker.Ref]*tracker.Issue{}, fail: map[tracker.Ref]error{}, failTriage: map[string]error{}}
 }
 
 // Add puts is in the fake, replacing the issue with its Ref. An issue with no State is Open.
@@ -134,6 +137,43 @@ func (f *Fake) Ready(_ context.Context, project string, filter tracker.Filter) (
 	return out, nil
 }
 
+// Triage lists the project's issues that tracker.NeedsTriage passes, in the order they were
+// added, as the real trackers do. A project whose Fail was set through FailTriage fails.
+func (f *Fake) Triage(_ context.Context, project string) ([]tracker.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.triages = append(f.triages, project)
+	if err := f.failTriage[project]; err != nil {
+		return nil, err
+	}
+	var out []tracker.Issue
+	for _, ref := range f.order {
+		is := f.issues[ref]
+		if inProject(ref, project) && tracker.NeedsTriage(*is) {
+			out = append(out, clone(*is))
+		}
+	}
+	return out, nil
+}
+
+// FailTriage makes every Triage call about project return err; nil lifts it.
+func (f *Fake) FailTriage(project string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err == nil {
+		delete(f.failTriage, project)
+		return
+	}
+	f.failTriage[project] = err
+}
+
+// Triages is the project of each Triage call, in order.
+func (f *Fake) Triages() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.triages)
+}
+
 // inProject reports whether ref is in project: a GitHub or beadwork ref's `owner/repo`, or a
 // Linear ref's team, `<workspace>/<TEAM>`.
 func inProject(ref tracker.Ref, project string) bool {
@@ -195,5 +235,6 @@ func (f *Fake) write(ref tracker.Ref, entry string, apply func(*tracker.Issue)) 
 func clone(is tracker.Issue) tracker.Issue {
 	is.Labels = slices.Clone(is.Labels)
 	is.Assignees = slices.Clone(is.Assignees)
+	is.Comments = slices.Clone(is.Comments)
 	return is
 }

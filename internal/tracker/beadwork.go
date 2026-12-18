@@ -219,6 +219,39 @@ func (b *Beadwork) Ready(ctx context.Context, project string, filter Filter) ([]
 	return issues, nil
 }
 
+// Triage runs `bw list --json --limit 0` in project's main checkout and keeps its open tasks
+// (not in progress, deferred or closed) that NeedsTriage by their labels alone: LabelTriage, or
+// none of the state labels. bw records a comment's author as free text, so no task is read for a
+// reporter's reply, and none carries an Author.
+func (b *Beadwork) Triage(ctx context.Context, project string) ([]Issue, error) {
+	if !ValidRepo(project) {
+		return nil, fmt.Errorf("bw: project %q: want owner/repo", project)
+	}
+	out, err := b.bw(ctx, project, "list", "--json", "--limit", "0")
+	if err != nil {
+		return nil, err
+	}
+	var ts []bwTask
+	if err := json.Unmarshal(out, &ts); err != nil { // "null" when there are none
+		return nil, fmt.Errorf("bw: %s: %w", project, err)
+	}
+	var issues []Issue
+	for _, t := range ts {
+		if t.Status != "open" {
+			continue
+		}
+		is, err := t.issue(project)
+		if err != nil {
+			return nil, err
+		}
+		is.Comments = nil
+		if NeedsTriage(is) {
+			issues = append(issues, is)
+		}
+	}
+	return issues, nil
+}
+
 // exists refuses a ref bw would not take as written: a write with an id bw does not know acts
 // on the one task it is a prefix or suffix of, so every write reads the task first.
 func (b *Beadwork) exists(ctx context.Context, ref Ref) error {

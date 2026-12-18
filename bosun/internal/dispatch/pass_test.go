@@ -405,15 +405,15 @@ func TestLinearUnresolvedDispatchesATriage(t *testing.T) {
 	}
 	// One triage item, in the first candidate's section, then its session dispatch. No
 	// implementation dispatch: there is no repo yet.
-	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item triage-eng-1 repo=o/api bucket="Agent queue" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
-		n.log[1] != "dispatch triage-eng-1 session" {
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item which-repo-eng-1 repo=o/api bucket="Agent queue" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
+		n.log[1] != "dispatch which-repo-eng-1 session" {
 		t.Fatalf("log %q", n.log)
 	}
 	if !strings.Contains(out, "dispatched a triage agent") {
 		t.Errorf("out %q", out)
 	}
 	// The prompt names the issue, lists the candidates and gives both ways out.
-	prompt := n.prompts["triage-eng-1"]
+	prompt := n.prompts["which-repo-eng-1"]
 	for _, w := range []string{"ENG-1: lin 1", "- o/api\n- o/web\n", "`repo:<repo>`", "comment on the issue", "`" + LabelNeedsInfo + "`", "https://linear.app/acme/issue/ENG-1"} {
 		if !strings.Contains(prompt, w) {
 			t.Errorf("prompt lacks %q:\n%s", w, prompt)
@@ -424,7 +424,7 @@ func TestLinearUnresolvedDispatchesATriage(t *testing.T) {
 func TestLinearTriageStates(t *testing.T) {
 	t.Parallel()
 	triageItem := func(state string, marked bool) worklog.Item {
-		it := worklog.Item{Repo: "o/api", ID: "triage-eng-1", State: state}
+		it := worklog.Item{Repo: "o/api", ID: "which-repo-eng-1", State: state}
 		if marked {
 			it.Pane = "s/p"
 		}
@@ -437,13 +437,13 @@ func TestLinearTriageStates(t *testing.T) {
 		want   []string
 	}{
 		{"agent working: nothing", nil, []worklog.Item{triageItem("TODO", true)}, nil},
-		{"agent's dispatch failed: dispatched again", nil, []worklog.Item{triageItem("TODO", false)}, []string{"dispatch triage-eng-1 session"}},
+		{"agent's dispatch failed: dispatched again", nil, []worklog.Item{triageItem("TODO", false)}, []string{"dispatch which-repo-eng-1 session"}},
 		{"asked and waiting: nothing", []string{LabelNeedsInfo}, []worklog.Item{triageItem("WAITING", false)}, nil},
 		{"agent gave up: the question is written", []string{LabelNeedsInfo}, []worklog.Item{triageItem("TODO", true)},
-			[]string{`transition triage-eng-1 WAITING "question: which repo?"`}},
+			[]string{`transition which-repo-eng-1 WAITING "question: which repo?"`}},
 		{"label without an item: the item is made waiting", []string{LabelNeedsInfo}, nil,
-			[]string{`item triage-eng-1 repo=o/api bucket="Agent queue" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
-				`transition triage-eng-1 WAITING "question: which repo?"`}},
+			[]string{`item which-repo-eng-1 repo=o/api bucket="Agent queue" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
+				`transition which-repo-eng-1 WAITING "question: which repo?"`}},
 		{"triage finished without a decision: nothing again", nil, []worklog.Item{triageItem("DONE", true)}, nil},
 	}
 	for _, tt := range tests {
@@ -473,7 +473,7 @@ func TestLinearQuestionIgnoresCaps(t *testing.T) {
 	if _, err := exec(t, n, nil, f, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.log) != 2 || !strings.HasPrefix(n.log[1], "transition triage-eng-1 WAITING") {
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[1], "transition which-repo-eng-1 WAITING") {
 		t.Errorf("log %q", n.log)
 	}
 	// ... but a triage agent needs a slot.
@@ -491,11 +491,11 @@ func TestLinearAnsweredQuestionCloses(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
 	f.Add(linReady(1, LabelNeedsInfo, "repo:web"))
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/api", ID: "triage-eng-1", State: "WAITING"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/api", ID: "which-repo-eng-1", State: "WAITING"}}}}
 	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.log) != 3 || !strings.HasPrefix(n.log[0], `transition triage-eng-1 DONE "answered: acme/ENG-1 belongs to o/web"`) ||
+	if len(n.log) != 3 || !strings.HasPrefix(n.log[0], `transition which-repo-eng-1 DONE "answered: acme/ENG-1 belongs to o/web"`) ||
 		!strings.Contains(n.log[1], "repo=o/web") || n.log[2] != "dispatch eng-1 fresh" {
 		t.Errorf("log %q", n.log)
 	}
