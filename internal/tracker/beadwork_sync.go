@@ -62,6 +62,15 @@ func (s *SyncedBeadwork) Ready(ctx context.Context, project string, filter Filte
 	return s.bw.Ready(ctx, project, filter)
 }
 
+// Triage syncs, then lists project's tasks awaiting triage.
+func (s *SyncedBeadwork) Triage(ctx context.Context, project string) ([]Issue, error) {
+	if !ValidRepo(project) {
+		return s.bw.Triage(ctx, project) // refuses it
+	}
+	s.sync(ctx, project)
+	return s.bw.Triage(ctx, project)
+}
+
 // write runs do, then syncs the project if it succeeded.
 func (s *SyncedBeadwork) write(ctx context.Context, ref Ref, do func() error) error {
 	if err := do(); err != nil {

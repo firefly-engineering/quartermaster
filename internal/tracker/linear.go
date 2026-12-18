@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // LinearEndpoint is Linear's GraphQL API.
@@ -160,11 +162,23 @@ type linearIssue struct {
 	Assignee *struct {
 		DisplayName string `json:"displayName"`
 	} `json:"assignee"` // asked for by Ready only
+	Creator *struct {
+		DisplayName string `json:"displayName"`
+	} `json:"creator"` // asked for by Triage only
+	Comments struct {
+		Nodes []struct {
+			Body      string    `json:"body"`
+			CreatedAt time.Time `json:"createdAt"`
+			User      *struct {
+				DisplayName string `json:"displayName"`
+			} `json:"user"`
+		} `json:"nodes"`
+	} `json:"comments"` // asked for by Triage only
 }
 
 // issue is x as ref's Issue, its State left for the caller.
 func (x linearIssue) issue(ref Ref) Issue {
-	is := Issue{Ref: ref, Title: x.Title, Body: x.Description, URL: x.URL, Priority: x.Priority}
+	is := Issue{Ref: ref, Title: x.Title, Body: x.Description, URL: x.URL, Priority: x.Priority, StateType: x.State.Type}
 	if x.Project != nil {
 		is.Project = x.Project.Name
 	}
@@ -292,6 +306,92 @@ func (l *Linear) Ready(ctx context.Context, project string, filter Filter) ([]Is
 			is.Assignees = []string{x.Assignee.DisplayName}
 		}
 		issues = append(issues, is)
+	}
+	return issues, nil
+}
+
+// triageFilter is the IssueFilter of team's open issues that may wait on triage: in a workflow
+// state of type TriageType, labelled LabelTriage, or with none of the other state labels (an
+// issue with no label at all, `length: 0`, or whose labels are all outside them), or, when
+// needsInfo, labelled LabelNeedsInfo. The `labels` of one issue are matched case-sensitively by
+// `nin`: Triage filters again with NeedsTriage, which is not.
+func triageFilter(team string, needsInfo bool) map[string]any {
+	f := map[string]any{
+		"team":  map[string]any{"key": map[string]any{"eq": team}},
+		"state": map[string]any{"type": map[string]any{"nin": []string{"completed", "canceled", "duplicate"}}},
+	}
+	if needsInfo {
+		f["labels"] = map[string]any{"some": map[string]any{"name": map[string]any{"eqIgnoreCase": LabelNeedsInfo}}}
+		return f
+	}
+	f["or"] = []any{
+		map[string]any{"state": map[string]any{"type": map[string]any{"eq": TriageType}}},
+		map[string]any{"labels": map[string]any{"some": map[string]any{"name": map[string]any{"eqIgnoreCase": LabelTriage}}}},
+		map[string]any{"labels": map[string]any{"length": map[string]any{"eq": 0}}},
+		map[string]any{"labels": map[string]any{"every": map[string]any{"name": map[string]any{"nin": []string{
+			Label, LabelHuman, LabelWontfix, LabelNeedsInfo}}}}},
+	}
+	return f
+}
+
+const triageQuery = `query Triage($filter: IssueFilter!) {
+  issues(first: 250, filter: $filter) {
+    nodes { number title description url priority project { name } state { type } labels(first: 100) { nodes { name } } }
+  }
+}`
+
+const needsInfoQuery = `query NeedsInfo($filter: IssueFilter!) {
+  issues(first: 250, filter: $filter) {
+    nodes { number title description url priority project { name } state { type } creator { displayName }
+      labels(first: 100) { nodes { name } } comments(first: 100) { nodes { body createdAt user { displayName } } } }
+  }
+}`
+
+// Triage lists the open issues of project, a team as `<workspace>/<TEAM>`, that wait on triage
+// (NeedsTriage), up to 250 of each of two queries: the issues in a workflow state of type
+// TriageType, labelled LabelTriage or with none of the state labels, then those labelled
+// LabelNeedsInfo, kept when their creator replied (ReporterReplied) after the last triage
+// comment. Comments are read oldest first, 100 at most.
+// shortcut: issues past the first 250 of either query are not seen; page with the cursor once
+// a team outgrows that.
+func (l *Linear) Triage(ctx context.Context, project string) ([]Issue, error) {
+	workspace, team, ok := strings.Cut(project, "/")
+	if !ok || workspace == "" || team == "" || strings.Contains(team, "/") {
+		return nil, fmt.Errorf("linear: project %q: want a team as <workspace>/<TEAM>", project)
+	}
+	var issues []Issue
+	for _, q := range []struct {
+		op, query string
+		needsInfo bool
+	}{{"Triage", triageQuery, false}, {"NeedsInfo", needsInfoQuery, true}} {
+		var data struct {
+			Issues struct {
+				Nodes []linearIssue `json:"nodes"`
+			} `json:"issues"`
+		}
+		if err := l.do(ctx, workspace, project, q.op, q.query, map[string]any{"filter": triageFilter(team, q.needsInfo)}, &data); err != nil {
+			return nil, err
+		}
+		for _, x := range data.Issues.Nodes {
+			is := withState(x.issue(Ref{Workspace: workspace, Team: team, N: int(x.Number)}), x.State.Type)
+			if q.needsInfo {
+				if x.Creator != nil {
+					is.Author = x.Creator.DisplayName
+				}
+				for _, c := range x.Comments.Nodes {
+					cm := Comment{Text: c.Body, At: c.CreatedAt}
+					if c.User != nil {
+						cm.Author = c.User.DisplayName
+					}
+					is.Comments = append(is.Comments, cm)
+				}
+				slices.SortStableFunc(is.Comments, func(a, b Comment) int { return a.At.Compare(b.At) })
+			}
+			// An issue in a triage state labelled LabelNeedsInfo answers both queries.
+			if NeedsTriage(is) && !slices.ContainsFunc(issues, func(o Issue) bool { return o.Ref == is.Ref }) {
+				issues = append(issues, is)
+			}
+		}
 	}
 	return issues, nil
 }

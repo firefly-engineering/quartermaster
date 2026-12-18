@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -201,6 +202,15 @@ type Project struct {
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
 	// when the project has none. Load checks the name; main checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
+	// Linear is the project's shared tracker when it is a Linear team, as bosun's `linear`
+	// table is (ADR 0013): refresh lists the team's issues awaiting triage (ADR 0018), not the
+	// repo's. Nil when the project's issues are its repo's.
+	Linear *LinearTeam `toml:"linear"`
+}
+
+// LinearTeam names the Linear team a project's issues live in.
+type LinearTeam struct {
+	Team string `toml:"team"` // <workspace>/<TEAM>, such as acme/ENG
 }
 
 // Project resolves repo, an owner/repo: its checkout is its entry's path, else
@@ -265,6 +275,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, err
 	}
 	if err := validateLinear(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validateProjectLinear(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := validatePrivate(cfg); err != nil {
@@ -389,6 +402,25 @@ func validateLinear(cfg Config) error {
 		if argv := cfg.Linear[ws].APIKeyCommand; len(argv) == 0 || argv[0] == "" {
 			return fmt.Errorf("linear.%s.api_key_command is not set: name the command that prints the workspace's API key",
 				strconv.Quote(ws))
+		}
+	}
+	return nil
+}
+
+// validateProjectLinear checks every project's Linear team is a `<workspace>/<TEAM>` whose
+// workspace has a [linear.<workspace>] to hold its key.
+func validateProjectLinear(cfg Config) error {
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
+		l := cfg.Projects.Repos[repo].Linear
+		if l == nil {
+			continue
+		}
+		ws, _, err := tracker.ParseTeam(l.Team)
+		if err != nil {
+			return fmt.Errorf("projects.%s.linear.team: %w", strconv.Quote(repo), err)
+		}
+		if _, ok := cfg.Linear[ws]; !ok {
+			return fmt.Errorf("projects.%s.linear.team: workspace %q needs a [linear.%s] with api_key_command", strconv.Quote(repo), ws, ws)
 		}
 	}
 	return nil

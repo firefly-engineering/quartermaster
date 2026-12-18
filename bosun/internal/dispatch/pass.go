@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
@@ -361,7 +360,7 @@ func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 }
 
 // triage decides what an issue no `repo:` label places needs, among the repos enabled that it
-// could belong to. The item that tracks it is `triage-<name>`, with no ref, so its section is
+// could belong to. The item that tracks it is `which-repo-<name>`, with no ref, so its section is
 // never taken for the issue's repo:
 //
 //   - no item and no `needs-info` label: a triage agent, by a session dispatch of the item's
@@ -374,7 +373,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	repo := enabled[0]
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
-	id := "triage-" + itemID(is.Ref)
+	id := "which-repo-" + itemID(is.Ref)
 	t, have := r.byID[id]
 	needsInfo := slices.Contains(is.Labels, LabelNeedsInfo)
 	ident := is.Ref.Team + "-" + strconv.Itoa(is.Ref.N)
@@ -432,7 +431,7 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 // closeAnswered closes the `WAITING` triage item of an issue that now has a repo: the question
 // is answered.
 func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) {
-	id := "triage-" + itemID(is.Ref)
+	id := "which-repo-" + itemID(is.Ref)
 	if t, ok := r.byID[id]; !ok || t.State != "WAITING" {
 		return
 	}
@@ -461,32 +460,8 @@ func triagePrompt(is tracker.Issue, repos []string) string {
 	return b.String()
 }
 
-// itemID is the id of the work item for ref: a GitHub ref's repo name and number, `web-12`, a
-// Linear ref's lowercased identifier, `eng-412`, or a beadwork ref's task id, lowercased,
-// `bw-a1b2` (tracker.TaskName); a fresh dispatch names its checkout by the last two too. Ids are lowercase letters, digits and `-` (spec §4.1).
-func itemID(ref tracker.Ref) string {
-	if ref.Beadwork() {
-		return tracker.TaskName(ref.Task)
-	}
-	if ref.Linear() {
-		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
-	}
-	_, name, _ := strings.Cut(ref.Repo, "/")
-	var b strings.Builder
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z' || unicode.IsDigit(r) && r < 128:
-			b.WriteRune(r)
-		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
-			b.WriteByte('-')
-		}
-	}
-	slug := strings.Trim(b.String(), "-")
-	if slug == "" {
-		slug = "issue"
-	}
-	return slug + "-" + strconv.Itoa(ref.N)
-}
+// itemID is the id of the work item for ref (tracker.ItemID).
+func itemID(ref tracker.Ref) string { return tracker.ItemID(ref) }
 
 // title is an item title from an issue's: one line, without the ` — ` that separates a title
 // from the rest of the item's line. fallback stands in for an empty one.

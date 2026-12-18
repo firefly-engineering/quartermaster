@@ -105,7 +105,7 @@ func TestRealWorklog(t *testing.T) {
 		Ref: "o/r#9", Tier: "design"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "triage-eng-1", Repo: "o/r", Bucket: worklog.AgentQueue, Title: "Triage ENG-1: which repo?",
+	if err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "which-repo-eng-1", Repo: "o/r", Bucket: worklog.AgentQueue, Title: "Triage ENG-1: which repo?",
 		Tier: "design", Prompt: &worklog.Prompt{To: "o/r", Text: "Triage it.\n\n- o/r"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestRealWorklog(t *testing.T) {
 	}
 	for _, want := range []worklog.Item{
 		{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "r-9", State: "TODO", Ref: "o/r#9", Tier: "design"},
-		{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "triage-eng-1", State: "TODO", Tier: "design"},
+		{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "which-repo-eng-1", State: "TODO", Tier: "design"},
 	} {
 		if !slices.Contains(day.Items, want) {
 			t.Errorf("items %+v lack %+v", day.Items, want)
@@ -124,7 +124,7 @@ func TestRealWorklog(t *testing.T) {
 	// Dispatch: the worklog accepts the input and finds the item, then fails to start an agent,
 	// as it has no rex and no checkout here (and this test never starts one). The item stays as
 	// it was: TODO, with no marker.
-	for id, mode := range map[string]string{"r-9": worklog.Fresh, "triage-eng-1": worklog.Session} {
+	for id, mode := range map[string]string{"r-9": worklog.Fresh, "which-repo-eng-1": worklog.Session} {
 		err := c.Dispatch(t.Context(), id, mode)
 		if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
 			strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") {
@@ -198,13 +198,13 @@ func TestRealWorklog(t *testing.T) {
 	}
 
 	// Transition: the question, then its answer.
-	if err := c.Transition(t.Context(), "triage-eng-1", "WAITING", "question: which repo?"); err != nil {
+	if err := c.Transition(t.Context(), "which-repo-eng-1", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "triage-eng-1", State: "WAITING", Tier: "design"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "which-repo-eng-1", State: "WAITING", Tier: "design"}) {
 		t.Errorf("after WAITING: %+v, %v", day.Items, err)
 	}
-	if err := c.Transition(t.Context(), "triage-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
+	if err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
 		t.Fatal(err)
 	}
 	got, err = os.ReadFile(notePath)
@@ -213,14 +213,14 @@ func TestRealWorklog(t *testing.T) {
 	}
 
 	// The item that asks, as the pass writes it: a title ending in the issue's URL, no ref, WAITING.
-	if err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "triage-eng-2", Repo: "o/r", Bucket: worklog.AgentQueue,
+	if err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "which-repo-eng-2", Repo: "o/r", Bucket: worklog.AgentQueue,
 		Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Transition(t.Context(), "triage-eng-2", "WAITING", "question: which repo?"); err != nil {
+	if err := c.Transition(t.Context(), "which-repo-eng-2", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "triage-eng-2", State: "WAITING"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "which-repo-eng-2", State: "WAITING"}) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
 	}
 
