@@ -135,7 +135,7 @@ func All(d Deps) []Tool {
 		},
 		Def[ItemUpsertInput, ItemUpsertOutput]{
 			Name: "item_upsert", Verb: "item",
-			Description: "Create a work item in a project's bucket, or rewrite one: title, ref (owner/repo#N, " +
+			Description: "Create a work item in a project's bucket, or rewrite one: title, ref (owner/repo#N, or <workspace>/<TEAM>-<N> for Linear, " +
 				"rendered as a full link), cost, route, body, and a prompt for its ▶ button. A new project, What " +
 				"remains or bucket is created as needed. An update rewrites the item from the input, keeping its " +
 				"state and summary; a repo or bucket moves it. It warns, and writes all the same, when the item " +
@@ -212,7 +212,7 @@ func All(d Deps) []Tool {
 		},
 		Def[TaskDispatchInput, TaskDispatchOutput]{
 			Name: "task_dispatch", Verb: "dispatch",
-			Description: "Start work on a ref, owner/repo#N, or a work item by id: a batch, which has no ref, or an " +
+			Description: "Start work on a GitHub ref, owner/repo#N (a Linear ref is not dispatched yet), or a work item by id: a batch, which has no ref, or an " +
 				"item dispatched as its ref. Mode session (the default) sends the work item's prompt, or /implement <url>, " +
 				"to the project's session as prompt_send does, and records the pane on the work item. Mode fresh " +
 				"creates or reuses the ref's workspace, or the batch's, named after its item id (jj workspace, else git " +

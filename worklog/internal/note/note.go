@@ -207,7 +207,7 @@ type Item struct {
 	Prompt   *Prompt
 	Dispatch *Dispatch // where task_dispatch started an agent on it; nil when it has no marker
 	Sent     *Sent     // in *Sent to other repos*, its sent status; nil without one
-	Ref      string    // the issue or PR its title's leading link names, as owner/repo#N; "" without one
+	Ref      string    // the issue or PR its title's leading link names, as owner/repo#N or <workspace>/<TEAM>-<N>; "" without one
 	Cost     string    // what it costs the user, as `20 min`; "" without one
 	Route    string    // the next skill that moves it, as `/implement`; "" without one
 	Tier     string    // the class of its work, which routes its prompts (ADR 0011), as `design`; "" without one

@@ -30,7 +30,7 @@ Goals:
    ([§10]).
 
 Non-goals for v1: a long-lived daemon or heartbeat ([ADR 0003]); editing notes other than
-the daily worklog; a GUI; any issue tracker other than GitHub.
+the daily worklog; a GUI; an issue tracker other than GitHub and Linear ([ADR 0013]).
 
 ## 2. Architecture
 
@@ -137,7 +137,11 @@ never merge inside a table. After merging, each of these is a load error:
 A harness no tier names is allowed.
 
 A **project** is keyed by `owner/repo`. Every ref the server handles is `owner/repo#N`
-([ADR 0007]); a bare `#N` is accepted only where a project is already in scope.
+([ADR 0007]) or, for a Linear issue, `<workspace>/<TEAM>-<N>` ([ADR 0013]), such as `acme/ENG-412`;
+a bare `#N` is accepted only where a project is already in scope, and a bare `ENG-412` never is:
+it is refused, naming the full form. A GitHub owner and repo are letters, digits, `-`, `_` and `.`;
+a Linear workspace is its URL key, lowercase letters, digits and `-`; a team key is uppercase
+letters and digits, starting with a letter; the number is positive, with no leading zero.
 
 Any `owner/repo` is a project, with no entry: its checkout is `<root>/<owner>/<repo>`, and
 its workspace is found in rex's live state when it is needed (§9.2). In the
@@ -182,8 +186,11 @@ it changes, so everything else, including user prose, round-trips byte for byte
 | Process | the list under `## Process` |
 
 A work item's ref is the link opening its title, before the title text: `[<repo>#N](<url>): <title>`,
-read as `owner/repo#N` from its GitHub issue or PR URL. The label names the repo even in its own
-project, as one note spans several; the parser reads only the URL, so a bare `[#N]` still parses. A list item writes its cost, route and
+read as `owner/repo#N` from its GitHub issue or PR URL, or as `<workspace>/<TEAM>-<N>` from its
+Linear issue URL, `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which the renderer writes as
+`[ENG-412](https://linear.app/acme/issue/ENG-412): <title>` and the parser accepts with a trailing slug
+segment (`/issue/ENG-412/some-title`). The label names the repo even in its own
+project, as one note spans several, and a Linear label is its issue key; the parser reads only the URL, so a bare `[#N]` still parses. A list item writes its cost, route and
 tier on its line, `` <title> · <cost> · Route: `<route>` · Tier: `<tier>` ``, then its sent
 status and summary; they are read from the end of its title before those: the tier is the code
 span ending it, after ` · Tier: `, the route the code span ending what is left, after
@@ -300,7 +307,7 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 | `day_read` | Return the note as structured data: status, objectives, Next, items by project and bucket, states. Read-only. | — |
 | `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the work item whose `qm` marker's `pane=` records it, if any; a blocked pane no item records still appears, by its pane id. `async`: every `WAITING` item whose summary starts `question:` (the question is returned) and every open (not `DONE` or `DROPPED`) item or entry in *Decisions for you*. Each carries its project, item id and pane where known. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the note's half is still returned. | — |
 | `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective. | `session_init_plan` |
-| `item_upsert` | Create or update a work item in a bucket: title, ref, cost, route, tier, optional prompt (`to`, text), and for *Sent to other repos* its sent status (`to send`, `sent`, `acked`, `done`). The renderer writes the status, ref, cost, route and tier, and the parser reads them back ([§4.1]); nothing else parses the title. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. An update keeps a ref, cost, route or tier left out or `""`, as it keeps the repo, bucket and sent status; an explicit `null` clears one, dropping the ref's link from the title or that part of the item. On create, and in `carryover_verdict`'s keep, a `null` is absent. Creating a project section adds its `owner/repo` to the front matter's `projects:` list, once. An update rewrites the item whole, so it refuses to drop a prompt left out; an explicit `"prompt": null` drops the prompt and its ▶ button, in its bucket and on its *Next* line, and the item stays a `#####` item only when the update gives a body. When the item as written is `TODO`, its route starts with `/` and it has no prompt, it has no ▶ button to send that command: the result's `warnings` names the item and its route. The write goes through all the same. | — |
+| `item_upsert` | Create or update a work item in a bucket: title, ref (`owner/repo#N` or `<workspace>/<TEAM>-<N>`; a bare `ENG-412` is refused, naming the full form, and any other text, naming both), cost, route, tier, optional prompt (`to`, text), and for *Sent to other repos* its sent status (`to send`, `sent`, `acked`, `done`). The renderer writes the status, ref, cost, route and tier, and the parser reads them back ([§4.1]); nothing else parses the title. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. An update keeps a ref, cost, route or tier left out or `""`, as it keeps the repo, bucket and sent status; an explicit `null` clears one, dropping the ref's link from the title or that part of the item. On create, and in `carryover_verdict`'s keep, a `null` is absent. Creating a project section adds its `owner/repo` to the front matter's `projects:` list, once. An update rewrites the item whole, so it refuses to drop a prompt left out; an explicit `"prompt": null` drops the prompt and its ▶ button, in its bucket and on its *Next* line, and the item stays a `#####` item only when the update gives a body. When the item as written is `TODO`, its route starts with `/` and it has no prompt, it has no ▶ button to send that command: the result's `warnings` names the item and its route. The write goes through all the same. | — |
 | `item_transition` | Move a work item through [§4.3]: `{item, to, summary, part?}`. With `part: N` and a move to `DONE` or `DROPPED`, the item leaves its bucket and *Next* in the same commit, and becomes a plain line in Part N with its summary, without its id, button or prompt. Without `part` it stays in its bucket. A move to the item's own state, in any state, rewrites only its summary and needs one. With `part: N`, a move to its own `DONE` or `DROPPED` state files the item into Part N as above, and keeps its last summary when none is given. | `task_update_state` |
 | `part_write` | Create or rewrite one Part whole: number, kind, title, icon (🔄, 🔍 or ✅, written, never derived) and body. The body may carry anchors. | — |
 | `action_upsert` | Create, reword or move a manual action, a checkbox with an id. Ticking it is `item_transition`; nothing unticks it ([§4.4]). | — |
@@ -308,7 +315,7 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 | `next_set` | Replace *Next* with an ordered list of item ids; the server renders each line, button and details link. A work item's line takes the entry's `cost`, else the item's cost, else none; nothing is read back from the line *Next* held. A manual action's or an anchor's line takes its cost from the entry only. The result's `warnings` holds one line for each listed work item that is `TODO`, with a route starting with `/` and no prompt, so no ▶ button; manual actions and anchors never warn. The write goes through all the same. | — |
 | `status_set` | Rewrite the status line. | — |
 | `carryover_verdict` | Record keep / defer / drop on a carry-over row; keep moves it into its project's bucket. A keep with no title, on a row linking a work item as `[[<prev>#^<id>\|^<id>]]`, takes that item's title from the note the link names, without its ref link, cost, route, tier, sent status and summary, and its ref, cost, route and tier unless given; any other row's text is the title. The row stays as written. | — |
-| `refresh` | Reconcile: GitHub state of every ref, rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
+| `refresh` | Reconcile: GitHub state of every ref (a Linear ref is skipped, "Linear refs are not reconciled yet", until Linear reads land), rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
 | `prompt_send` | Send a work item's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane on the item's `qm` marker and leaves its state. | — |
 | `task_dispatch` | Start work on a ref, or on a work item by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. | `task_dispatch` |
 
@@ -424,7 +431,8 @@ Behaviour is a strict port of `worklog-send`; its self-check becomes the Go test
 ### 9.2 `task_dispatch`
 
 Input: `{ref: "owner/repo#N" | item: "<item-id>", mode: "session" | "fresh", instruction?}`,
-with exactly one of `ref` and `item`. An item with a ref is dispatched as its ref. A **batch**,
+with exactly one of `ref` and `item`. A Linear ref (or an item with one) is read but refused, "Linear refs
+are not dispatched yet", until Linear dispatch lands ([ADR 0013]). An item with a ref is dispatched as its ref. A **batch**,
 an item with no ref, is dispatched in the project whose section holds it, with its own prompt:
 one with no prompt is refused, and so is an id starting with `issue-`, which would name a
 ref's checkout, or with `-`, which jj and git would read as a flag.

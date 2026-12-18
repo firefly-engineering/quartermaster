@@ -385,6 +385,8 @@ func TestItemUpsertRefuses(t *testing.T) {
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "New", Repo: "acme/web", Bucket: "Waiting", Title: "x"}}, "item id"},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "a — b"}}, SummarySepText},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "x", Ref: new("12")}}, "owner/repo#N"},
+		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "x", Ref: new("ENG-412")}}, "acme/ENG-412"},
+		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "x", Ref: new("eng/412")}}, "<workspace>/<TEAM>-<N>"},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "x", Button: "go"}}, "prompt"},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "login-stack"}}, "title"},
 		// An update may not drop a ##### item's prose or prompt by leaving them out.

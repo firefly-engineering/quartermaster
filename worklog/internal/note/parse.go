@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -515,8 +516,7 @@ func (p *parser) section2(txt string, icon Icon, iconSpan Span, rest string, who
 func ValidRepo(s string) bool { return isRepo(s) }
 
 func isRepo(s string) bool {
-	owner, repo, ok := strings.Cut(s, "/")
-	return ok && only(owner, "-_.", true) && only(repo, "-_.", true)
+	return tracker.ValidRepo(s)
 }
 
 // parsePart reads `Part N — <kind>: <title>`; a `,` may stand for the `:`.

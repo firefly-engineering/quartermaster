@@ -1,0 +1,136 @@
+package tracker
+
+import (
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// The two ref forms, as an error names them.
+const (
+	githubForm = "owner/repo#N"
+	linearForm = "<workspace>/<TEAM>-<N>"
+)
+
+// ParseRef reads `owner/repo#N` or `<workspace>/<TEAM>-<N>`. A bare `#N` is read in project,
+// the `owner/repo` in scope; project "" puts none in scope. A bare `ENG-412` is refused, naming
+// the full Linear form.
+//
+// A GitHub owner and repo are letters, digits, `-`, `_` and `.`. A Linear workspace is its URL
+// key: lowercase letters, digits and `-`. A team key is uppercase letters and digits starting
+// with a letter. The number is a positive decimal with no sign or leading zero.
+func ParseRef(s, project string) (Ref, error) {
+	if repo, num, ok := strings.Cut(s, "#"); ok {
+		if repo == "" {
+			if project == "" {
+				return Ref{}, fmt.Errorf("ref %q: no project in scope, want %s", s, githubForm)
+			}
+			repo = project
+		}
+		n, ok := number(num)
+		if !ok || !ValidRepo(repo) {
+			return Ref{}, fmt.Errorf("ref %q: want %s or %s", s, githubForm, linearForm)
+		}
+		return Ref{Repo: repo, N: n}, nil
+	}
+	if workspace, key, ok := strings.Cut(s, "/"); ok {
+		if r, ok := linearRef(workspace, key); ok {
+			return r, nil
+		}
+	} else if _, ok := linearKey(s); ok {
+		return Ref{}, fmt.Errorf("ref %q: a Linear ref needs its workspace, want %s, such as acme/%s", s, linearForm, s)
+	}
+	return Ref{}, fmt.Errorf("ref %q: want %s or %s", s, githubForm, linearForm)
+}
+
+// RefFromURL reads the ref a tracker URL names: `https://github.com/<owner>/<repo>/issues/<N>`
+// (or `/pull/<N>`), or `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which may carry a
+// trailing slug segment. ok is false for any other URL.
+func RefFromURL(raw string) (ref Ref, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" {
+		return Ref{}, false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	switch u.Host {
+	case "github.com":
+		if len(parts) != 4 || parts[2] != "issues" && parts[2] != "pull" {
+			return Ref{}, false
+		}
+		n, ok := number(parts[3])
+		if repo := parts[0] + "/" + parts[1]; ok && ValidRepo(repo) {
+			return Ref{Repo: repo, N: n}, true
+		}
+	case "linear.app":
+		if len(parts) != 3 && len(parts) != 4 || parts[1] != "issue" || len(parts) == 4 && parts[3] == "" {
+			return Ref{}, false
+		}
+		return linearRef(parts[0], parts[2])
+	}
+	return Ref{}, false
+}
+
+// URL is the ref's issue page: on GitHub, which redirects to a PR's; on Linear, without a slug.
+func (r Ref) URL() string {
+	if r.Linear() {
+		return "https://linear.app/" + r.Workspace + "/issue/" + r.Team + "-" + strconv.Itoa(r.N)
+	}
+	return "https://github.com/" + r.Repo + "/issues/" + strconv.Itoa(r.N)
+}
+
+// Valid reports whether r is a well-formed ref of either form.
+func (r Ref) Valid() bool {
+	if r.Linear() {
+		return r.Repo == "" && validWorkspace(r.Workspace) && validTeam(r.Team) && r.N >= 1
+	}
+	return r.Team == "" && ValidRepo(r.Repo) && r.N >= 1
+}
+
+// ValidRepo reports whether s is a GitHub owner/repo.
+func ValidRepo(s string) bool {
+	owner, repo, ok := strings.Cut(s, "/")
+	return ok && chars(owner, "-_.", true, true) && chars(repo, "-_.", true, true)
+}
+
+func linearRef(workspace, key string) (Ref, bool) {
+	r, ok := linearKey(key)
+	if !ok || !validWorkspace(workspace) {
+		return Ref{}, false
+	}
+	r.Workspace = workspace
+	return r, true
+}
+
+// linearKey reads `<TEAM>-<N>` into a Ref with no workspace.
+func linearKey(s string) (Ref, bool) {
+	team, num, ok := strings.Cut(s, "-")
+	if !ok || !validTeam(team) {
+		return Ref{}, false
+	}
+	n, ok := number(num)
+	if !ok {
+		return Ref{}, false
+	}
+	return Ref{Team: team, N: n}, true
+}
+
+func validWorkspace(s string) bool { return chars(s, "-", false, true) }
+
+func validTeam(s string) bool {
+	return chars(s, "", true, false) && (s[0] < '0' || s[0] > '9')
+}
+
+// number reads a positive decimal with no sign, space or leading zero.
+func number(s string) (int, bool) {
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n >= 1 && strconv.Itoa(n) == s
+}
+
+// chars reports whether s is non-empty and made of digits, extra, and the letters wanted.
+func chars(s, extra string, upper, lower bool) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		ok := r >= '0' && r <= '9' || upper && r >= 'A' && r <= 'Z' || lower && r >= 'a' && r <= 'z'
+		return !ok && !strings.ContainsRune(extra, r)
+	})
+}
