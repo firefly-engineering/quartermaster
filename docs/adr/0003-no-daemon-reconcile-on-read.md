@@ -21,3 +21,6 @@ that moment.
   cleans up a finished `fresh` dispatch outside the note. It closes the dispatch's herdr tab,
   then removes its checkout, only for a `DONE` or `DROPPED` item, under the guards of spec
   §9.2, and never forced. It still applies a transition only when the evidence proves it.
+- Amended by [ADR 0015](0015-bosun-dispatches-and-merges-on-a-timer.md): bosun, a separate
+  tool, runs one-shot passes on a timer that dispatch and merge without a human asking. The
+  worklog itself stays as above, and bosun keeps no state of its own.

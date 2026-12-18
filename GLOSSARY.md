@@ -120,7 +120,28 @@ to a stronger harness.
 
 ## Ref
 
-`owner/repo#N`: an issue or PR, unambiguous across projects.
+An issue or PR, unambiguous across projects: `owner/repo#N` on GitHub, or
+`<workspace>/<TEAM>-<N>` on Linear ([ADR 0013](docs/adr/0013-linear-is-a-second-tracker.md)).
+
+## Tracker
+
+Where a project's issues live: GitHub Issues or Linear. Code always lives on GitHub.
+
+## Attention
+
+What waits on the developer: an agent **pane** reporting `blocked`, or a work item waiting
+on a `question:` or a decision ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)).
+
+## Bosun
+
+The suite's second tool: on a timer, it merges what an **auto-merge policy** allows and
+dispatches `ready-for-agent` issues while slots are free
+([ADR 0015](docs/adr/0015-bosun-dispatches-and-merges-on-a-timer.md)).
+
+## Auto-merge policy
+
+A project's deterministic gates under which bosun merges a PR stack with no human
+([ADR 0016](docs/adr/0016-auto-merge-is-a-per-project-policy.md)). _Avoid_: auto-approve.
 
 ## Carry-over
 
