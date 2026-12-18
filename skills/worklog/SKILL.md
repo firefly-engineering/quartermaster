@@ -116,8 +116,9 @@ hand or a resource created by hand.
 
 Refs are always links. Give `item_upsert` a `ref` (`owner/repo#N`, or `<workspace>/<TEAM>-<N>` for a Linear
 issue, such as `acme/ENG-412`; a bare `ENG-412` is refused) and it renders the
-link, `[ENG-412](https://linear.app/acme/issue/ENG-412)` for Linear. `task_dispatch` and
-`refresh` do not handle a Linear ref yet: they refuse or skip it, saying so. In prose, summaries and the status line, write the link yourself:
+link, `[ENG-412](https://linear.app/acme/issue/ENG-412)` for Linear. `task_dispatch` does
+not handle a Linear ref yet: it refuses it, saying so. `refresh` reads it: a Linear issue in a `completed` state moves to
+`DONE`, a `canceled` one to `DROPPED`, and it skips the item, saying why, when Linear fails or its workspace has no key. In prose, summaries and the status line, write the link yourself:
 `[IaC#564](https://github.com/<o>/IaC/issues/564)`. The label always names the repo, even in
 its own project: one note spans several, and a bare `#564` is ambiguous. Link every PR, run
 and commit.
