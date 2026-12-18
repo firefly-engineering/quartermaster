@@ -1,7 +1,5 @@
 # What needs the developer is read from rex and the note; no harness hooks
 
-Status: proposed
-
 The developer needs one list of what waits on them, and one keystroke to reach it.
 `worklog attention` (an MCP tool and a CLI verb) lists, read-only:
 

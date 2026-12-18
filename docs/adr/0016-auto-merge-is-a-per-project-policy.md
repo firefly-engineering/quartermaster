@@ -1,7 +1,5 @@
 # Auto-merge is a per-project policy, and merges a whole stack at once
 
-Status: proposed
-
 bosun ([ADR 0015](0015-bosun-dispatches-and-merges-on-a-timer.md)) merges a PR stack with
 no human when the project's policy in `bosun.toml` allows it. A project with no policy is
 never auto-merged. A policy is deterministic gates, all of which every PR in the stack must
