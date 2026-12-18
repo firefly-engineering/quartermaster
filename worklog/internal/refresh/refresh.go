@@ -19,6 +19,11 @@
 //     workflow state of type completed is DONE, canceled or duplicate DROPPED, the summary
 //     naming that Linear state; any other state proves nothing. A Linear failure, or a
 //     workspace with no key, skips the item with why.
+//   - beadwork, for an item whose title leads with a private task's link (ADR 0017): a task
+//     closed is DONE, the summary naming beadwork's state; an open one proves nothing. The other
+//     way round, Gather closes a DONE item's task when it is still open, once (the next refresh
+//     finds it closed), with a reason naming the item; a DROPPED item's task stays open. A bw
+//     failure is a warning ([Plan.Warnings]) naming the task, and fails no other step.
 //   - rex, for an IN_PROGRESS item with a dispatch marker, which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE.
@@ -75,6 +80,7 @@ type Applied struct {
 	Summary string   `json:"summary,omitempty" jsonschema:"the evidence, written as its summary"`
 	Status  string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
 	Links   []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
+	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
 	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch: the pane dropped from its marker"`
 	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch: the tab closed with it; absent when it was gone already"`
 	// Workspace is set alone, on the refresh after the one that drops Pane.
@@ -91,8 +97,17 @@ type Skipped struct {
 // Plan is the evidence gathered from one read of a note: the changes it proves, and the
 // items it proves nothing about.
 type Plan struct {
-	moves   []move
-	skipped []Skipped
+	moves    []move
+	skipped  []Skipped
+	warnings []string
+}
+
+// Warnings returns the findings Gather made that are not about one item's move, one line each:
+// a private task (ADR 0017) of a DONE item that bw would not read or close. It forgets them.
+func (p *Plan) Warnings() []string {
+	w := p.warnings
+	p.warnings = nil
+	return w
 }
 
 // move is one proven change: a transition, a sent status (Applied.Status), or both. A reply
@@ -143,6 +158,9 @@ func (r Reconciler) Gather(ctx context.Context, n *note.Note) Plan {
 func (g *gatherer) item(ctx context.Context, p *Plan, it *note.Item, sent bool) {
 	from, _ := note.StateOf(it.Icon)
 	if from == note.Done || from == note.Dropped {
+		if from == note.Done {
+			g.closeTask(ctx, p, it)
+		}
 		g.finished(ctx, p, it, from)
 		return
 	}
@@ -235,6 +253,40 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, it *note.Item, from no
 	p.moves = append(p.moves, m)
 }
 
+// closeTask closes the private task (ADR 0017) of a DONE item whose ref is one, when it is still
+// open, with a reason naming the item. Gather runs it, as it closes a tab, so it happens once: the
+// next refresh finds the task closed. A task bw would not read or close is a warning naming it,
+// and the item's other changes stand. An item moved to DONE by this refresh has its task closed
+// already, since that is the evidence; a DROPPED item's task stays open.
+func (g *gatherer) closeTask(ctx context.Context, p *Plan, it *note.Item) {
+	ref := parseLine(it).ref
+	if !ref.Beadwork() {
+		return
+	}
+	warn := func(what string, err error) {
+		p.warnings = append(p.warnings, fmt.Sprintf("%s: ^%s is DONE but its private task %s: %v", ref, it.ID, what, err))
+	}
+	if g.Tracker == nil {
+		warn("could not be read", errors.New("tracker: not available"))
+		return
+	}
+	is, err := g.Tracker.Issue(ctx, ref)
+	if err != nil {
+		warn("could not be read", err)
+		return
+	}
+	if is.State != tracker.Open {
+		return
+	}
+	if err := g.Tracker.SetState(ctx, ref, tracker.Closed, tracker.Reason("worklog item ^"+it.ID+" is DONE")); err != nil {
+		warn("could not be closed", err)
+		return
+	}
+	done := note.Done
+	p.moves = append(p.moves, move{Applied: Applied{Item: it.ID, Ref: ref.String(), From: done.String(), To: done.String(), Task: ref.String()},
+		from: done, state: done})
+}
+
 // transition is m as a transition to state s with summary.
 func (m move) transition(s note.State, summary string) move {
 	m.To, m.state, m.Summary = s.String(), s, summary
@@ -279,6 +331,9 @@ func (m move) apply(src []byte) ([]byte, error) {
 	}
 	if m.Status != "" && l.status != m.wasStatus {
 		return nil, fmt.Errorf("its status changed from %s to %s since refresh read it", m.wasStatus, l.status)
+	}
+	if m.Task != "" {
+		return src, nil // the task was closed when the plan was made; the note stays as it is
 	}
 	if m.Pane != "" {
 		if it.Dispatch == nil || it.Dispatch.Pane != m.Pane {
