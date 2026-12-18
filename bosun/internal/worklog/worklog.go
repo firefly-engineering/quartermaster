@@ -5,9 +5,11 @@ package worklog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // Runner runs the worklog executable with args and returns its standard output.
@@ -99,6 +101,154 @@ type Part struct {
 // WritePart writes p into today's note.
 func (c *Client) WritePart(ctx context.Context, p Part) error {
 	_, err := c.call(ctx, "part", p)
+	return err
+}
+
+// ErrNoNote is the error of reading a day with no note: the worklog's `day_open` has not run.
+var ErrNoNote = errors.New("no note for today")
+
+// noNote is how the worklog's CLI starts the error of a read of a day with no note
+// (`no note for <date> at <path>: day_open creates today's`). It has no code to match.
+const noNote = "no note for "
+
+// Terminal reports whether state, a work item's state as day_read names it, is DONE or DROPPED.
+func Terminal(state string) bool { return state == "DONE" || state == "DROPPED" }
+
+// Objective is one row of the objectives table.
+type Objective struct {
+	Text  string // the objective and its done-condition, as written
+	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
+}
+
+// Item is a work item of today's note, as day_read gives it.
+type Item struct {
+	Repo   string // the project section holding it, owner/repo
+	Bucket string // the bucket holding it, such as AgentQueue
+	ID     string
+	State  string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
+	Ref    string // the issue or PR its title links, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
+	Tier   string
+	Pane   string // its dispatch marker's pane, "" for none
+	Ws     string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
+}
+
+// Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
+func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
+
+// Day is what bosun reads of today's note for the dispatch pass.
+type Day struct {
+	Objectives []Objective
+	Items      []Item // every work item with an id, in every project's buckets
+}
+
+// dayView is the part of day_read's output the dispatch pass uses.
+type dayView struct {
+	Note struct {
+		Objectives []struct {
+			Objective string `json:"objective"`
+			DoneWhen  string `json:"done_when"`
+			State     string `json:"state"`
+		} `json:"objectives"`
+		Projects []struct {
+			Repo    string `json:"repo"`
+			Remains *struct {
+				Buckets []struct {
+					Name  string `json:"name"`
+					Items []struct {
+						ID       string `json:"id"`
+						State    string `json:"state"`
+						Ref      string `json:"ref"`
+						Tier     string `json:"tier"`
+						Dispatch *struct {
+							Pane string `json:"pane"`
+							Ws   string `json:"ws"`
+						} `json:"dispatch"`
+					} `json:"items"`
+				} `json:"buckets"`
+			} `json:"remains"`
+		} `json:"projects"`
+	} `json:"note"`
+}
+
+// Day reads today's note (`read`). A day with no note is ErrNoNote.
+func (c *Client) Day(ctx context.Context) (Day, error) {
+	out, err := c.call(ctx, "read", map[string]any{})
+	if err != nil {
+		if strings.Contains(err.Error(), noNote) {
+			return Day{}, fmt.Errorf("%w: %w", ErrNoNote, err)
+		}
+		return Day{}, err
+	}
+	var v dayView
+	if err := json.Unmarshal(out, &v); err != nil {
+		return Day{}, fmt.Errorf("worklog note read: %w", err)
+	}
+	var d Day
+	for _, o := range v.Note.Objectives {
+		d.Objectives = append(d.Objectives, Objective{Text: o.Objective + " " + o.DoneWhen, State: o.State})
+	}
+	for _, p := range v.Note.Projects {
+		if p.Remains == nil {
+			continue
+		}
+		for _, b := range p.Remains.Buckets {
+			for _, it := range b.Items {
+				if it.ID == "" {
+					continue
+				}
+				i := Item{Repo: p.Repo, Bucket: b.Name, ID: it.ID, State: it.State, Ref: it.Ref, Tier: it.Tier}
+				if it.Dispatch != nil {
+					i.Pane, i.Ws = it.Dispatch.Pane, it.Dispatch.Ws
+				}
+				d.Items = append(d.Items, i)
+			}
+		}
+	}
+	return d, nil
+}
+
+// Prompt is a work item's prompt block, which a session dispatch sends.
+type Prompt struct {
+	To   string `json:"to"`   // the project whose session it goes to, owner/repo
+	Text string `json:"text"` // the self-contained prompt
+}
+
+// NewItem is a work item to create (`item`, item_upsert) in a project's bucket, in TODO.
+type NewItem struct {
+	ID     string  `json:"id"`
+	Repo   string  `json:"repo"`
+	Bucket string  `json:"bucket"`
+	Title  string  `json:"title"`
+	Ref    string  `json:"ref,omitempty"`
+	Tier   string  `json:"tier,omitempty"`
+	Prompt *Prompt `json:"prompt,omitempty"`
+}
+
+// AgentQueue is the bucket bosun's items go in.
+const AgentQueue = "Agent queue"
+
+// UpsertItem creates the work item it.
+func (c *Client) UpsertItem(ctx context.Context, it NewItem) error {
+	_, err := c.call(ctx, "item", it)
+	return err
+}
+
+// Dispatch modes, as task_dispatch names them (spec §9.2).
+const (
+	Session = "session" // sends the item's prompt to the project's session
+	Fresh   = "fresh"   // starts a new agent in the ref's own workspace
+)
+
+// Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
+// leaves the item as it was.
+func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
+	_, err := c.call(ctx, "dispatch", map[string]string{"item": id, "mode": mode})
+	return err
+}
+
+// Transition moves the item id to state to with summary (`transition`, item_transition).
+func (c *Client) Transition(ctx context.Context, id, to, summary string) error {
+	_, err := c.call(ctx, "transition", map[string]string{"item": id, "to": to, "summary": summary})
 	return err
 }
 

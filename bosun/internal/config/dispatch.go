@@ -1,0 +1,57 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/skills"
+)
+
+// Dispatch is a project's dispatch policy (ADR 0015 step 3): the one table that opts a project
+// into having new work picked for it. A project with no [projects."o/r".dispatch] table is
+// never picked from. Neither Tier nor Max has a default.
+type Dispatch struct {
+	Tier   string `toml:"tier"`   // the work item's tier, from the worklog skill's table; required
+	Weight int    `toml:"weight"` // orders projects at a tie, higher first; 0 when unset
+	Max    int    `toml:"max"`    // the most live fresh dispatches this project holds; required
+}
+
+// validate reports why d is not a dispatch policy.
+func (d Dispatch) validate() error {
+	var errs []error
+	tiers, err := skills.Tiers()
+	switch {
+	case err != nil:
+		errs = append(errs, err)
+	case d.Tier == "":
+		errs = append(errs, fmt.Errorf("tier is required: one of %s", strings.Join(tiers, ", ")))
+	case !slices.Contains(tiers, d.Tier):
+		errs = append(errs, fmt.Errorf("tier %q: not a tier; want one of %s", d.Tier, strings.Join(tiers, ", ")))
+	}
+	if d.Max < 1 {
+		errs = append(errs, errors.New("max: required, 1 or more"))
+	}
+	return errors.Join(errs...)
+}
+
+// Limits is the top-level [dispatch] table: what holds across every project.
+type Limits struct {
+	Max int `toml:"max"` // the most live fresh dispatches in all, required once a project opts in
+}
+
+// LinearWorkspace is one Linear workspace bosun reaches, as the worklog's [linear.<workspace>]
+// does: the command that prints its personal API key, as an argv (ADR 0013). main runs it at
+// most once, when a Linear call first needs the key; the key is never written in config.
+type LinearWorkspace struct {
+	APIKeyCommand []string `toml:"api_key_command"`
+}
+
+// validate reports why l is not a workspace.
+func (l LinearWorkspace) validate() error {
+	if len(l.APIKeyCommand) == 0 || l.APIKeyCommand[0] == "" {
+		return errors.New("api_key_command is not set: name the command that prints the workspace's API key")
+	}
+	return nil
+}

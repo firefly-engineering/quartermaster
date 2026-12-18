@@ -25,6 +25,9 @@ type Config struct {
 	Projects map[string]Project `toml:"projects"` // keyed by owner/repo
 	Filter   *Filter            `toml:"filter"`   // every project's, unless it has its own
 	Worklog  Worklog            `toml:"worklog"`
+	Dispatch *Limits            `toml:"dispatch"` // the global cap; required once a project has a dispatch table
+	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
+	Linear map[string]LinearWorkspace `toml:"linear"`
 }
 
 // Project is one project's entry in bosun.toml.
@@ -32,6 +35,7 @@ type Project struct {
 	Linear    *LinearSource `toml:"linear"`
 	AutoMerge *AutoMerge    `toml:"auto_merge"`
 	Filter    *Filter       `toml:"filter"` // replaces the top-level filter whole
+	Dispatch  *Dispatch     `toml:"dispatch"`
 }
 
 // Worklog is how bosun runs the worklog's CLI. Neither key has a developer-specific default.
@@ -66,10 +70,32 @@ func (c Config) validate() error {
 				errs = append(errs, fmt.Errorf("projects.%q.filter.%w", repo, err))
 			}
 		}
+		if d := c.Projects[repo].Dispatch; d != nil {
+			if err := d.validate(); err != nil {
+				errs = append(errs, fmt.Errorf("projects.%q.dispatch: %w", repo, err))
+			}
+			if l := c.Projects[repo].Linear; l != nil {
+				ws, _, _ := strings.Cut(l.Team, "/")
+				if _, ok := c.Linear[ws]; !ok {
+					errs = append(errs, fmt.Errorf("projects.%q.dispatch: its Linear team %q needs a [linear.%s] with api_key_command", repo, l.Team, ws))
+				}
+			}
+		}
 		if am := c.Projects[repo].AutoMerge; am != nil {
 			if err := am.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", repo, err))
 			}
+		}
+	}
+	if c.Dispatch != nil && c.Dispatch.Max < 1 {
+		errs = append(errs, errors.New("dispatch.max: want 1 or more"))
+	}
+	if c.Dispatch == nil && slices.ContainsFunc(slices.Collect(maps.Values(c.Projects)), func(p Project) bool { return p.Dispatch != nil }) {
+		errs = append(errs, errors.New("dispatch.max is required, the global cap, once a project has a dispatch table"))
+	}
+	for _, ws := range slices.Sorted(maps.Keys(c.Linear)) {
+		if err := c.Linear[ws].validate(); err != nil {
+			errs = append(errs, fmt.Errorf("linear.%q.%w", ws, err))
 		}
 	}
 	if c.Worklog.Config != "" && !filepath.IsAbs(c.Worklog.Config) {

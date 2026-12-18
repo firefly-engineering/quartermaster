@@ -1,0 +1,385 @@
+// Package dispatch is bosun's dispatch pass (ADR 0015, steps 3 and 4): it picks the
+// `ready-for-agent` issues of the projects that opted in, as work items in the day's *Agent
+// queue*, and starts each in a `fresh` dispatch while the caps leave a slot. docs/bosun.md
+// specifies it.
+//
+// Every note read and write goes through the worklog's CLI (package worklog); the issues come
+// from the trackers. The package reads neither the environment nor the cwd.
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+)
+
+// LabelNeedsInfo is the label the triage agent puts on a Linear issue it could not place, after
+// commenting to ask which repo it belongs to.
+const LabelNeedsInfo = "needs-info"
+
+// Question is the summary of a `WAITING` item that asks the developer which repo an issue
+// belongs to. The `question:` prefix is what `attention` lists it by (spec §6).
+const Question = "question: which repo?"
+
+// Notes is the worklog's CLI as the pass uses it; *worklog.Client is one.
+type Notes interface {
+	Day(ctx context.Context) (worklog.Day, error)
+	UpsertItem(ctx context.Context, it worklog.NewItem) error
+	Dispatch(ctx context.Context, id, mode string) error
+	Transition(ctx context.Context, id, to, summary string) error
+}
+
+// Pass is one dispatch pass.
+type Pass struct {
+	Notes  Notes
+	GitHub tracker.Tracker // the GitHub projects' issues; nil when gh is not available
+	Linear tracker.Tracker // the Linear projects' issues; nil when there is none
+	Out    io.Writer       // what the pass did, a line each
+}
+
+// Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
+// project or issue is reported in the error, joined with the others, and the pass goes on.
+func (p Pass) Run(ctx context.Context, cfg config.Config) error {
+	var repos []string
+	for repo, pr := range cfg.Projects {
+		if pr.Dispatch != nil {
+			repos = append(repos, repo)
+		}
+	}
+	if len(repos) == 0 {
+		return nil
+	}
+	slices.Sort(repos)
+
+	day, err := p.Notes.Day(ctx)
+	if errors.Is(err, worklog.ErrNoNote) {
+		return nil // nothing opened today: a quiet tick says nothing
+	}
+	if err != nil {
+		return fmt.Errorf("dispatch: %w", err)
+	}
+	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
+		live: map[string]int{}}
+	for _, it := range day.Items {
+		r.byID[it.ID] = it
+		if it.Ref != "" {
+			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
+		}
+		if it.Ws != "" && !worklog.Terminal(it.State) {
+			r.live[it.Repo]++
+			r.liveAll++
+		}
+	}
+
+	var cs []candidate
+	for _, repo := range repos {
+		pr := cfg.Projects[repo]
+		if pr.Linear == nil && (pr.Dispatch.Max <= r.live[repo] || cfg.Dispatch.Max <= r.liveAll) {
+			continue // at a cap, with no `question:` to write: no need to list its issues
+		}
+		cs = append(cs, r.candidates(ctx, repo)...)
+	}
+	left := slots{global: cfg.Dispatch.Max - r.liveAll, project: map[string]int{}}
+	for _, repo := range repos {
+		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
+	}
+	rank(cs)
+	picked := choose(cs, left)
+	for _, c := range picked {
+		if err := c.run(ctx); err != nil {
+			r.errs = append(r.errs, err)
+		}
+	}
+	return errors.Join(r.errs...)
+}
+
+// say writes a line of the pass's report.
+func (p Pass) say(line string) error {
+	if p.Out == nil {
+		return nil
+	}
+	_, err := fmt.Fprintln(p.Out, line)
+	return err
+}
+
+// run is the state of one pass.
+type run struct {
+	Pass
+	cfg     config.Config
+	day     worklog.Day
+	byRef   map[string][]worklog.Item // today's work items by ref
+	byID    map[string]worklog.Item
+	live    map[string]int // live fresh dispatches by project
+	liveAll int
+	errs    []error
+}
+
+func (r *run) report(err error) { r.errs = append(r.errs, err) }
+
+// issues lists the new work of project repo: its Linear team's issues when it has one, else
+// its own repo's.
+func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) {
+	pr := r.cfg.Projects[repo]
+	filter := r.cfg.ProjectFilter(repo)
+	if pr.Linear != nil {
+		if r.Linear == nil {
+			return nil, errors.New("linear is not available")
+		}
+		return r.Linear.Ready(ctx, pr.Linear.Team, filter)
+	}
+	if r.GitHub == nil {
+		return nil, errors.New("gh is not available")
+	}
+	return r.GitHub.Ready(ctx, repo, filter)
+}
+
+// candidates are the issues of project repo the pass may dispatch. A Linear issue belongs to
+// repo when the resolver says so, and when it resolves to none, to a triage when repo is the
+// first of the candidates that opted in, so one project's pass handles it.
+func (r *run) candidates(ctx context.Context, repo string) []candidate {
+	issues, err := r.issues(ctx, repo)
+	if err != nil {
+		r.report(fmt.Errorf("dispatch: %s: %w", repo, err))
+		return nil
+	}
+	var cs []candidate
+	for _, is := range issues {
+		if slices.Contains(is.Labels, automerge.LabelReadyForHuman) {
+			continue // the supervised mode: never picked
+		}
+		if is.Ref.Linear() {
+			if c, ok := r.linear(ctx, repo, is); ok {
+				cs = append(cs, c)
+			}
+			continue
+		}
+		if c, ok := r.implement(repo, is); ok {
+			cs = append(cs, c)
+		}
+	}
+	return cs
+}
+
+// linear is the candidate for a Linear issue listed under project repo, if it is repo's.
+func (r *run) linear(ctx context.Context, repo string, is tracker.Issue) (candidate, bool) {
+	// The note section holding the issue's work item is the resolver's first step.
+	var section string
+	if items := r.byRef[is.Ref.String()]; len(items) == 1 {
+		section = items[0].Repo
+	}
+	res := resolve.Resolve(resolve.Issue{Issue: is, LinearProject: is.Project}, section, r.cfg)
+	if res.Resolved() {
+		r.closeAnswered(ctx, is, res.Repo)
+		if res.Repo != repo {
+			return candidate{}, false
+		}
+		return r.implement(repo, is)
+	}
+	var enabled []string
+	for _, c := range res.Candidates {
+		if r.cfg.Projects[c].Dispatch != nil {
+			enabled = append(enabled, c)
+		}
+	}
+	if len(enabled) == 0 || enabled[0] != repo {
+		return candidate{}, false
+	}
+	return r.triage(ctx, enabled, is)
+}
+
+// implement is the candidate that starts the work of issue is, in project repo: a new work item
+// and its fresh dispatch, or the fresh dispatch of the `TODO` item an earlier pass left. Any
+// other work item for the issue, or a live dispatch, leaves it alone.
+func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
+	pr := r.cfg.Projects[repo]
+	ref := is.Ref.String()
+	c := candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}
+	for _, o := range r.day.Objectives {
+		if !worklog.Terminal(o.State) && mentions(o.Text, is) {
+			c.objective = true
+		}
+	}
+	var id string
+	switch items := r.byRef[ref]; {
+	case len(items) == 0:
+		id = itemID(is.Ref)
+		if _, taken := r.byID[id]; taken {
+			r.report(fmt.Errorf("dispatch: %s: the note has an item ^%s for another ref", ref, id))
+			return candidate{}, false
+		}
+	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Bucket == worklog.AgentQueue:
+		id = items[0].ID // a pick of bosun's whose dispatch failed: bosun puts its items in the Agent queue
+	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked():
+		// A TODO item anywhere else is the developer's, not bosun's to start.
+		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is a TODO item in %q, not the %q bosun's items go in, so it is yours",
+			ref, items[0].ID, items[0].Bucket, worklog.AgentQueue)); err != nil {
+			r.report(err)
+		}
+		return candidate{}, false
+	default:
+		return candidate{}, false // a work item with a dispatch, or one past TODO, is no new work
+	}
+	existing := len(r.byRef[ref]) == 1
+	c.run = func(ctx context.Context) error {
+		if !existing {
+			err := r.Notes.UpsertItem(ctx, worklog.NewItem{
+				ID: id, Repo: repo, Bucket: worklog.AgentQueue, Title: title(is.Title, ref), Ref: ref, Tier: pr.Dispatch.Tier,
+			})
+			if err != nil {
+				return fmt.Errorf("dispatch: %s: %w", ref, err)
+			}
+		}
+		if err := r.Notes.Dispatch(ctx, id, worklog.Fresh); err != nil {
+			return fmt.Errorf("dispatch: %s: ^%s stays TODO: %w", ref, id, err)
+		}
+		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, repo))
+	}
+	return c, true
+}
+
+// triage decides what an issue no `repo:` label places needs, among the repos enabled that it
+// could belong to. The item that tracks it is `triage-<name>`, with no ref, so its section is
+// never taken for the issue's repo:
+//
+//   - no item and no `needs-info` label: a triage agent, by a session dispatch of the item's
+//     prompt to the first of the repos;
+//   - the label: the item moved to `WAITING` with [Question], or created there, now, whatever
+//     the caps;
+//   - an item with no dispatch, and no label: the dispatch again;
+//   - otherwise the agent is working, or the developer has been asked: nothing.
+func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (candidate, bool) {
+	repo := enabled[0]
+	pr := r.cfg.Projects[repo]
+	ref := is.Ref.String()
+	id := "triage-" + itemID(is.Ref)
+	t, have := r.byID[id]
+	needsInfo := slices.Contains(is.Labels, LabelNeedsInfo)
+	ident := is.Ref.Team + "-" + strconv.Itoa(is.Ref.N)
+	switch {
+	case have && (worklog.Terminal(t.State) || t.State == "WAITING"):
+		return candidate{}, false
+	case needsInfo:
+		r.ask(ctx, repo, id, ident, is, have)
+		return candidate{}, false
+	case have && t.Marked():
+		return candidate{}, false // its agent is working
+	}
+	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
+	c.run = func(ctx context.Context) error {
+		if !have {
+			err := r.Notes.UpsertItem(ctx, worklog.NewItem{
+				ID: id, Repo: repo, Bucket: worklog.AgentQueue, Title: "Triage " + ident + ": which repo?",
+				Tier:   pr.Dispatch.Tier,
+				Prompt: &worklog.Prompt{To: repo, Text: triagePrompt(is, enabled)},
+			})
+			if err != nil {
+				return fmt.Errorf("dispatch: %s: triage: %w", ref, err)
+			}
+		}
+		if err := r.Notes.Dispatch(ctx, id, worklog.Session); err != nil {
+			return fmt.Errorf("dispatch: %s: triage ^%s stays TODO: %w", ref, id, err)
+		}
+		return r.say(fmt.Sprintf("dispatch: %s: no repo; dispatched a triage agent ^%s via %s", ref, id, repo))
+	}
+	return c, true
+}
+
+// ask moves the triage item id to `WAITING` with [Question] (creating it first when the note has
+// none), so the developer is asked which repo the issue belongs to.
+func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue, have bool) {
+	ref := is.Ref.String()
+	if !have {
+		it := worklog.NewItem{ID: id, Repo: repo, Bucket: worklog.AgentQueue,
+			Title: ident + ": " + title(is.Title, ident) + " (" + is.URL + ")"}
+		if err := r.Notes.UpsertItem(ctx, it); err != nil {
+			r.report(fmt.Errorf("dispatch: %s: %w", ref, err))
+			return
+		}
+	}
+	if err := r.Notes.Transition(ctx, id, "WAITING", Question); err != nil {
+		r.report(fmt.Errorf("dispatch: %s: ^%s stays as it was: %w", ref, id, err))
+		return
+	}
+	r.byID[id] = worklog.Item{Repo: repo, ID: id, State: "WAITING"}
+	if err := r.say(fmt.Sprintf("dispatch: %s: no repo, and the triage could not decide; ^%s asks which", ref, id)); err != nil {
+		r.report(err)
+	}
+}
+
+// closeAnswered closes the `WAITING` triage item of an issue that now has a repo: the question
+// is answered.
+func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) {
+	id := "triage-" + itemID(is.Ref)
+	if t, ok := r.byID[id]; !ok || t.State != "WAITING" {
+		return
+	}
+	if err := r.Notes.Transition(ctx, id, "DONE", "answered: "+is.Ref.String()+" belongs to "+repo); err != nil {
+		r.report(fmt.Errorf("dispatch: %s: ^%s stays WAITING: %w", is.Ref, id, err))
+		return
+	}
+	t := r.byID[id]
+	t.State = "DONE"
+	r.byID[id] = t
+}
+
+// triagePrompt is what the triage agent is sent: the issue, the candidate repos, and the two
+// ways out.
+func triagePrompt(is tracker.Issue, repos []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Triage the Linear issue %s: %s\n%s\n\n", is.Ref.Team+"-"+strconv.Itoa(is.Ref.N), is.Title, is.URL)
+	b.WriteString("It is ready for an agent, but belongs to one of these repos, and nothing says which:\n\n")
+	for _, repo := range repos {
+		fmt.Fprintf(&b, "- %s\n", repo)
+	}
+	b.WriteString("\nRead the issue and decide. If one repo clearly fits, add the label `repo:<repo>` to the issue " +
+		"(the repo's name alone, or `repo:<owner>/<repo>` when two of them share a name). " +
+		"If you cannot decide, comment on the issue asking which repo it belongs to, and add the label `" + LabelNeedsInfo + "`. " +
+		"Do nothing else: do not implement it, and do not change its other labels.")
+	return b.String()
+}
+
+// itemID is the id of the work item for ref: a GitHub ref's repo name and number, `web-12`, or
+// a Linear ref's lowercased identifier, `eng-412`, which a fresh dispatch names its checkout by
+// too. Ids are lowercase letters, digits and `-` (spec §4.1).
+func itemID(ref tracker.Ref) string {
+	if ref.Linear() {
+		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
+	}
+	_, name, _ := strings.Cut(ref.Repo, "/")
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		switch {
+		case r >= 'a' && r <= 'z' || unicode.IsDigit(r) && r < 128:
+			b.WriteRune(r)
+		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
+			b.WriteByte('-')
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		slug = "issue"
+	}
+	return slug + "-" + strconv.Itoa(ref.N)
+}
+
+// title is an item title from an issue's: one line, without the ` — ` that separates a title
+// from the rest of the item's line. fallback stands in for an empty one.
+func title(t, fallback string) string {
+	t = strings.TrimSpace(strings.Join(strings.Fields(t), " "))
+	t = strings.ReplaceAll(t, " — ", " - ")
+	if t == "" {
+		return fallback
+	}
+	return t
+}

@@ -231,6 +231,34 @@ func TestLinearReady(t *testing.T) {
 	}
 }
 
+// TestLinearReadyPriorityProject: Ready and Issue carry an issue's priority and Linear project,
+// which bosun orders by and resolves a repo from.
+func TestLinearReadyPriorityProject(t *testing.T) {
+	t.Parallel()
+	l, f := newLinear(t, map[string]string{
+		"Ready": `{"data":{"issues":{"nodes":[` +
+			`{"number":3,"title":"A","description":"","url":"u3","priority":2,"project":{"name":"Checkout"},"labels":{"nodes":[]},"assignee":null},` +
+			`{"number":5,"title":"B","description":"","url":"u5","priority":0,"project":null,"labels":{"nodes":[]},"assignee":null}]}}}`,
+		"Issue": `{"data":{"issue":{"title":"T","description":"B","url":"u","priority":1,"project":{"name":"Billing"},"state":{"type":"started"},"labels":{"nodes":[]}}}}`,
+	})
+	got, err := l.Ready(t.Context(), "acme/ENG", Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Priority != 2 || got[0].Project != "Checkout" || got[1].Priority != 0 || got[1].Project != "" {
+		t.Errorf("Ready: %+v", got)
+	}
+	is, err := l.Issue(t.Context(), eng412)
+	if err != nil || is.Priority != 1 || is.Project != "Billing" {
+		t.Errorf("Issue: %+v, %v", is, err)
+	}
+	for _, r := range f.requests() {
+		if !strings.Contains(r.Query, "priority") || !strings.Contains(r.Query, "project { name }") {
+			t.Errorf("%s does not ask for priority and project: %s", r.OperationName, r.Query)
+		}
+	}
+}
+
 func TestLinearReadyAssignee(t *testing.T) {
 	t.Parallel()
 	isMe := map[string]any{"isMe": map[string]any{"eq": true}}

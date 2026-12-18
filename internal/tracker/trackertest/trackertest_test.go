@@ -120,3 +120,20 @@ func TestFakeRecordsNativeFilters(t *testing.T) {
 		t.Errorf("filters %+v", fs)
 	}
 }
+
+// A Linear team is a project too: Ready lists its refs by `<workspace>/<TEAM>`, and a GitHub
+// project's by `owner/repo`, neither the other's.
+func TestFakeReadyLinearTeam(t *testing.T) {
+	t.Parallel()
+	f := New(t)
+	ready := []string{tracker.Label}
+	f.Add(tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: 1}, Labels: ready})
+	f.Add(tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "OPS", N: 2}, Labels: ready})
+	f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 3}, Labels: ready})
+	for project, want := range map[string]int{"acme/ENG": 1, "acme/OPS": 2, "o/r": 3} {
+		got, err := f.Ready(t.Context(), project, tracker.Filter{})
+		if err != nil || len(got) != 1 || got[0].Ref.N != want {
+			t.Errorf("Ready(%s) = %+v, %v; want issue %d only", project, got, err, want)
+		}
+	}
+}

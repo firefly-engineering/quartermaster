@@ -152,6 +152,10 @@ type linearIssue struct {
 	State       struct {
 		Type string `json:"type"`
 	} `json:"state"`
+	Priority int `json:"priority"` // 0 none, 1 urgent to 4 low
+	Project  *struct {
+		Name string `json:"name"`
+	} `json:"project"`
 	Labels   labelNodes `json:"labels"`
 	Assignee *struct {
 		DisplayName string `json:"displayName"`
@@ -160,7 +164,10 @@ type linearIssue struct {
 
 // issue is x as ref's Issue, its State left for the caller.
 func (x linearIssue) issue(ref Ref) Issue {
-	is := Issue{Ref: ref, Title: x.Title, Body: x.Description, URL: x.URL}
+	is := Issue{Ref: ref, Title: x.Title, Body: x.Description, URL: x.URL, Priority: x.Priority}
+	if x.Project != nil {
+		is.Project = x.Project.Name
+	}
 	for _, l := range x.Labels.Nodes {
 		is.Labels = append(is.Labels, l.Name)
 	}
@@ -183,7 +190,7 @@ func withState(is Issue, stateType string) Issue {
 }
 
 const issueQuery = `query Issue($id: String!) {
-  issue(id: $id) { title description url state { type } labels(first: 100) { nodes { name } } }
+  issue(id: $id) { title description url priority project { name } state { type } labels(first: 100) { nodes { name } } }
 }`
 
 // Issue reads ref by its identifier.
@@ -206,7 +213,7 @@ func (l *Linear) Issue(ctx context.Context, ref Ref) (Issue, error) {
 
 const readyQuery = `query Ready($filter: IssueFilter!) {
   issues(first: 250, filter: $filter) {
-    nodes { number title description url assignee { displayName } labels(first: 100) { nodes { name } } }
+    nodes { number title description url priority project { name } assignee { displayName } labels(first: 100) { nodes { name } } }
   }
 }`
 

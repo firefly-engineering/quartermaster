@@ -277,7 +277,7 @@ func TestWrites(t *testing.T) {
 func equal(a, b Issue) bool {
 	return a.Ref == b.Ref && a.Title == b.Title && a.Body == b.Body && a.URL == b.URL && a.State == b.State &&
 		a.Reason == b.Reason && a.ClosedBy == b.ClosedBy && a.PullRequest == b.PullRequest && slices.Equal(a.Labels, b.Labels) &&
-		slices.Equal(a.Assignees, b.Assignees)
+		slices.Equal(a.Assignees, b.Assignees) && a.Priority == b.Priority && a.Project == b.Project
 }
 
 func TestGitHubRefusesLinearRef(t *testing.T) {

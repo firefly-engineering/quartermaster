@@ -3,7 +3,7 @@
 bosun is the suite's second tool ([ADR 0009](adr/0009-quartermaster-is-the-suite.md)): it
 feeds agents and merges on a timer, one pass at a time
 ([ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md)). It is off unless installed and
-enabled. This page specifies what exists; the pass itself arrives with the epic's later
+enabled. This page specifies what exists; the rest of the pass arrives with the epic's later
 tickets ([#185](https://github.com/firefly-engineering/quartermaster/issues/185)).
 
 It lives apart from `docs/spec.md`, which specifies the worklog.
@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, then runs the merge pass (below). The rest of the pass arrives with later tickets.
+`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order. Unblocking arrives with a later ticket. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1.
 
 ## The pass lock
 
@@ -112,6 +112,22 @@ adds `assignee: { or: [{ isMe: { eq: true } }, { displayName: { in: [...] } }] }
 filter. `github` is added to each `gh` run as `--search`, and `linear` ANDed in. The filter applies to picking new work only: unblocking and auto-merging what bosun
 already dispatched ignore it.
 
+### Linear access
+
+`[linear.<workspace>]` is how bosun reaches a Linear workspace (the URL key), as the worklog's
+does ([ADR 0013](adr/0013-linear-is-a-second-tracker.md)):
+
+```toml
+[linear.acme]
+api_key_command = ["security", "find-generic-password", "-s", "acme-linear", "-w"]
+```
+
+`api_key_command` is an argv that prints the workspace's personal API key; `main` runs it at most
+once, when a Linear call first needs it, and the key is never written in config. A failing
+command's error carries its standard error only. The command is required (empty or missing fails
+the load), and a project that has a `dispatch` table and a Linear team needs that team's
+workspace here. Only the dispatch pass calls Linear today.
+
 ### Which repo a Linear issue belongs to
 
 Several projects may map the same team. The candidates for an issue are the projects whose
@@ -126,9 +142,122 @@ issue's Linear project. `tracker.Issue` carries no Linear project, so the caller
 3. **The only candidate**, when there is exactly one.
 
 Otherwise the issue is unresolved, with its candidates. `bosun/internal/resolve` does this
-as a pure function; the agent triage and the human question that follow
-([#196](https://github.com/firefly-engineering/quartermaster/issues/196)) belong to the
-dispatch pass.
+as a pure function; the dispatch pass (below) triages an unresolved issue, then asks the
+developer.
+
+## Dispatch
+
+[ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md) steps 3 and 4 are this pass; it
+runs after the merge pass. Like `auto_merge`, it is opt in per project: a project with no
+`dispatch` table is never picked from, and `tick` looks up neither `gh`, Linear nor the worklog
+when no project has one.
+
+```toml
+[dispatch]                       # required once any project has a dispatch table
+max = 4                          # the most live fresh dispatches in all, 1 or more
+
+[projects."acme/web".dispatch]
+tier = "basic-implementation"    # required: the work item's tier, from the worklog skill's tier table
+max = 2                          # required: the most live fresh dispatches for this project, 1 or more
+weight = 10                      # optional, 0 when unset: higher first, at a tie (below)
+```
+
+There is no default tier and no default cap, so a missing or unknown `tier`, or a missing or
+non-positive `max`, fails the load, as does a project table with no `[dispatch] max`. The tier
+is checked against the table the worklog skill owns (`skills/tiers.go`), so the worklog's own
+routing ([ADR 0011](adr/0011-a-work-items-tier-routes-it-to-a-harness.md)) picks the harness. `weight`
+may be negative.
+
+### Which issues
+
+For each project that opted in, the pass lists the project's `ready-for-agent` issues, filtered
+by the project's [filter](#filter). A project with a `linear` entry gets them from its Linear
+team, otherwise from its GitHub repo: it takes one tracker's issues, never both. A Linear
+issue is first resolved to a repo (above), and belongs to the project when that is it.
+
+An issue is never picked when:
+
+- it has the label `ready-for-human`, the supervised mode;
+- today's note has a work item for it that is anything but a `TODO` without a dispatch
+  marker in the *Agent queue*: one with a live dispatch is never picked twice, and one the
+  developer or an agent is working (`IN_PROGRESS`, `IN_REVIEW`, `WAITING`) or has finished is
+  not new work. A `TODO` item with no marker in *Agent queue*, where bosun puts its own items,
+  is one an earlier pass left when its dispatch failed: it is dispatched again as it is, with no
+  second item and its own tier. A `TODO` item for the issue in any other bucket is the
+  developer's: the issue is skipped, and the pass says so
+  (`skipped: ^id is a TODO item in "<bucket>"`);
+- its project has no free slot (below).
+
+The note is today's only, read once with `worklog note read`. With no note for today (the
+worklog's `day_open` has not run) nothing is dispatched, silently, exit 0. The pass prints only
+what it did (a dispatch, a triage, a question, a skip) and errors: a quiet tick prints nothing. An issue
+of an earlier day's dispatch that no carry-over has put into today's note looks new to the pass:
+its fresh dispatch would start a second agent in the same checkout until
+[#220](https://github.com/firefly-engineering/quartermaster/issues/220) lands. Carry live items over
+before enabling dispatch.
+
+### Order
+
+Candidates are ranked, and the first take the free slots:
+
+1. an issue an unsettled (not `DONE` or `DROPPED`) objective of today's note names, by its ref
+   (`acme/web#7`, `acme/ENG-12`), its URL, or for Linear its bare identifier (`ENG-12`), as a
+   whole word: `acme/web#7` is not in `acme/web#70`;
+2. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
+   GitHub's issues always have, sort last);
+3. the project's `weight`, higher first;
+4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then its
+   number, lowest (oldest) first. A project takes one tracker's issues, so the ref part only
+   orders issues of one tracker.
+
+### Caps
+
+The global `max` and each project's count the live `fresh` dispatch markers (`ws=`) in today's
+note: those of items not `DONE` or `DROPPED`, whatever section holds them, so a project that is
+not configured still takes global slots. A session marker (`pane=` only) is not counted. With
+the global cap reached, or the project's, nothing more is dispatched there; a project at its cap
+does not stop another with room. The `IN_REVIEW` threshold of step 4 is a later ticket
+([#198](https://github.com/firefly-engineering/quartermaster/issues/198)).
+
+A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
+most `max` issues a pass, not every ready one.
+
+### A pick
+
+Each pick is two `worklog note` calls:
+
+1. `item` (item_upsert) creates the work item in the project's *Agent queue*, in `TODO`: its id
+   is `<repo>-<N>` (`web-12`) or a Linear issue's lowercased identifier (`eng-412`), its title
+   the issue's (one line, without ` — `), its ref, and the project's tier;
+2. `dispatch` (task_dispatch) with `"mode": "fresh"` starts the agent in the issue's own
+   workspace (spec §9.2).
+
+A failed dispatch leaves the item `TODO`, is reported with the issue's ref on stderr, and the
+pass goes on to the next pick. The next pass retries the item.
+
+### A Linear issue with no repo
+
+A Linear issue whose team maps to several projects, and that none of the resolver's steps places,
+is triaged before anything is implemented; the implementation is never dispatched until a
+`repo:` label exists. Among the candidates that opted in, the first (sorted) handles it, through
+one work item of id `triage-<identifier>` (`triage-eng-412`) in its section, with no ref, so
+its section is never taken for the issue's repo:
+
+1. With no such item and no `needs-info` label, the pass creates the item, with a prompt and the
+   project's tier, and dispatches it in session mode (`dispatch` with `"mode": "session"`):
+   a short agent is told to read the issue and add a `repo:<repo>` label for the repo that
+   clearly fits, or else to comment on the issue asking which repo it belongs to and add the
+   label `needs-info`. It does nothing else. A triage dispatch takes a global slot, not a
+   project's, and the item is retried if its dispatch failed.
+2. When the issue has `needs-info`, the pass moves the item to `WAITING` with the summary
+   `question: which repo?` (creating it there if the note has none), so `attention` lists it for
+   the developer. This is a note write, not a dispatch, so the caps do not hold it back.
+3. The developer, or the agent, answers by adding a `repo:` label. The next pass resolves the
+   issue, moves the `WAITING` item to `DONE` ("answered") and dispatches the implementation as
+   any other pick.
+
+An item whose triage agent is working, or that is `WAITING` or finished, is left alone, so the
+agent is dispatched once per issue.
 
 ## Packaging
 
