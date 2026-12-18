@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 )
@@ -661,5 +662,178 @@ func TestMaxInReviewHoldsPicksNotUnblock(t *testing.T) {
 				t.Errorf("out %q", out.String())
 			}
 		})
+	}
+}
+
+// bwTask is a private task of o/r, ready for an agent, with beadwork's priority p (P0 to P4)
+// already mapped by its tracker, as Priority.
+func bwTask(task string, prio int, labels ...string) tracker.Issue {
+	ref := tracker.Ref{Repo: "o/r", Task: task}
+	return tracker.Issue{Ref: ref, Title: "task " + task, URL: ref.URL(), Priority: prio,
+		Labels: append([]string{tracker.Label}, labels...)}
+}
+
+// privateCfg is o/r opted in with a private tracker checked out at /co/o/r.
+func privateCfg(globalMax int, flt *config.Filter) config.Config {
+	cfg := ghCfg(globalMax, "o/r")
+	pr := cfg.Projects["o/r"]
+	pr.Private, pr.Filter = &private.Config{Remote: "priv"}, flt
+	cfg.ProjectsRoot = "/co" // its checkout is /co/o/r
+	cfg.Projects["o/r"] = pr
+	return cfg
+}
+
+func execPrivate(t *testing.T, n *notes, gh, bw tracker.Tracker, git private.Git, cfg config.Config) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := Pass{Notes: n, GitHub: gh, Beadwork: bw, Git: git, Out: &out}.Run(t.Context(), cfg)
+	return out.String(), err
+}
+
+// TestPrivateTasksJoinTheQueue ranks a project's private tasks with its shared issues, under its
+// caps: priorities map onto one scale, an objective naming a task by its id comes first.
+func TestPrivateTasksJoinTheQueue(t *testing.T) {
+	t.Parallel()
+	g, b := trackertest.New(t), trackertest.New(t)
+	g.Add(func() tracker.Issue { is := ready("o/r", 1); is.Priority = 3; return is }())
+	b.Add(bwTask("bw-low1", 4))
+	b.Add(bwTask("bw-urg1", 1))
+	b.Add(bwTask("bw-none", 0))
+	b.Add(bwTask("bw-human", 1, tracker.LabelHuman))
+	b.Add(bwTask("bw-objv", 4))
+	n := &notes{day: worklog.Day{Objectives: []worklog.Objective{{Text: "Land bw-objv first", State: "IN_PROGRESS"}}}}
+	cfg := privateCfg(4, nil) // four slots of five candidates: bw-none, with no priority, misses out
+	cfg.Projects["o/r"].Dispatch.Max = 4
+	out, err := execPrivate(t, n, g, b, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`item bw-objv repo=o/r bucket="Agent queue" ref=beadwork:o/r/bw-objv tier=design title="task bw-objv"`, "dispatch bw-objv fresh",
+		`item bw-urg1 repo=o/r bucket="Agent queue" ref=beadwork:o/r/bw-urg1 tier=design title="task bw-urg1"`, "dispatch bw-urg1 fresh",
+		`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh",
+		`item bw-low1 repo=o/r bucket="Agent queue" ref=beadwork:o/r/bw-low1 tier=design title="task bw-low1"`, "dispatch bw-low1 fresh",
+	}
+	if !slices.Equal(n.log, want) {
+		t.Errorf("log\n got %q\nwant %q", n.log, want)
+	}
+	if !strings.Contains(out, "beadwork:o/r/bw-urg1: dispatched ^bw-urg1 in o/r") {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestPrivateTasksHoldTheProjectCap(t *testing.T) {
+	t.Parallel()
+	g, b := trackertest.New(t), trackertest.New(t)
+	g.Add(ready("o/r", 1))
+	b.Add(bwTask("bw-aaaa", 2))
+	cfg := privateCfg(9, nil)
+	cfg.Projects["o/r"].Dispatch.Max = 1
+	n := &notes{}
+	if _, err := execPrivate(t, n, g, b, nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 2 || n.log[1] != "dispatch bw-aaaa fresh" { // the task is the more urgent of the two
+		t.Errorf("log %q", n.log)
+	}
+}
+
+func TestPrivateOnlyForProjectsWithOne(t *testing.T) {
+	t.Parallel()
+	g, b := trackertest.New(t), trackertest.New(t)
+	b.Add(bwTask("bw-aaaa", 2))
+	n := &notes{}
+	if _, err := execPrivate(t, n, g, b, nil, ghCfg(9, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 0 || len(b.Filters()) != 0 {
+		t.Errorf("a project with no private tracker had one read: %q", n.log)
+	}
+}
+
+// TestPrivateFilters resolves `me` to the checkout's git user.name for the private tracker only,
+// passes an explicit name through, and hands filter.beadwork on.
+func TestPrivateFilters(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name     string
+		filter   *config.Filter
+		git      private.Git
+		wantAsgn []string
+		wantBW   []string
+		wantErr  string
+	}{
+		{"me is the user.name", &config.Filter{Assignee: []string{"me", "ann"}}, gitName("Yann H\n", nil),
+			[]string{"Yann H", "ann"}, nil, ""},
+		{"an explicit name passes through, with no git", &config.Filter{Assignee: []string{"ann"}}, nil,
+			[]string{"ann"}, nil, ""},
+		{"filter.beadwork reaches the tracker", &config.Filter{Beadwork: []string{"--label", "backend"}}, nil,
+			nil, []string{"--label", "backend"}, ""},
+		{"me with no git", &config.Filter{Assignee: []string{"me"}}, nil, nil, nil, "git is not available"},
+		{"me with git failing", &config.Filter{Assignee: []string{"me"}}, gitName("", errors.New("exit 1")), nil, nil, "user.name"},
+		{"me with an empty user.name", &config.Filter{Assignee: []string{"me"}}, gitName("\n", nil), nil, nil, "user.name is empty"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			g, b := trackertest.New(t), trackertest.New(t)
+			n := &notes{}
+			_, err := execPrivate(t, n, g, b, c.git, privateCfg(9, c.filter))
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) || len(b.Filters()) != 0 {
+					t.Fatalf("err %v, reads %+v", err, b.Filters())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := b.Filters()
+			if len(got) != 1 || !slices.Equal(got[0].Assignees, c.wantAsgn) || !slices.Equal(got[0].Beadwork, c.wantBW) {
+				t.Errorf("private filter %+v, want assignees %v beadwork %v", got, c.wantAsgn, c.wantBW)
+			}
+			// The shared tracker keeps `me` as written.
+			if sh := g.Filters(); len(sh) != 1 || !slices.Equal(sh[0].Assignees, c.filter.Assignee) {
+				t.Errorf("shared filter %+v", sh)
+			}
+		})
+	}
+}
+
+// gitName is a git whose `config user.name` prints out, or fails with err, and which asserts the
+// checkout it is asked in.
+func gitName(out string, err error) private.Git {
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		if !slices.Equal(args, []string{"-C", "/co/o/r", "config", "user.name"}) {
+			return nil, fmt.Errorf("unexpected git %q", args)
+		}
+		return []byte(out), err
+	}
+}
+
+func TestPrivateFailureLeavesSharedWork(t *testing.T) {
+	t.Parallel()
+	g := trackertest.New(t)
+	g.Add(ready("o/r", 1))
+	n := &notes{}
+	_, err := execPrivate(t, n, g, nil, nil, privateCfg(9, nil)) // no beadwork tracker
+	if err == nil || !strings.Contains(err.Error(), "o/r: beadwork is not available") {
+		t.Errorf("err = %v", err)
+	}
+	if len(n.log) != 2 || n.log[1] != "dispatch r-1 fresh" {
+		t.Errorf("shared work not dispatched: %q", n.log)
+	}
+}
+
+func TestItemIDOfATask(t *testing.T) {
+	t.Parallel()
+	for ref, want := range map[tracker.Ref]string{
+		{Repo: "o/r", Task: "bw-a1b2"}:   "bw-a1b2",
+		{Repo: "o/r", Task: "BW-A1B2"}:   "bw-a1b2",
+		{Repo: "o/r", Task: "bw-a1b2.3"}: "bw-a1b2-3",
+		{Repo: "o/web-app", N: 12}:       "web-app-12",
+	} {
+		if got := itemID(ref); got != want {
+			t.Errorf("itemID(%v) = %q, want %q", ref, got, want)
+		}
 	}
 }

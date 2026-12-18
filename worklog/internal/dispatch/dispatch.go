@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -51,6 +52,9 @@ type Dispatcher struct {
 	Engine       *engine.Engine // the note's only writer
 	Rex, JJ, Git string         // the executables' paths; "" when not found
 	Env          []string       // their environment
+	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
+	// has a private tracker, which a beadwork ref's dispatch reports.
+	Beadwork tracker.Tracker
 }
 
 // Result is a dispatch's outcome.
@@ -160,25 +164,30 @@ type job struct {
 }
 
 // name names a fresh dispatch's workspace directory, jj workspace and git branch: issue-<N>,
-// a Linear issue's lowercased identifier (eng-412), or a batch's item id.
+// a Linear issue's lowercased identifier (eng-412), a beadwork task's id lowercased (bw-a1b2), or
+// a batch's item id.
 func (j job) name() string {
 	switch {
 	case j.ref == nil:
 		return j.item.ID
 	case j.ref.Linear():
 		return linearName(*j.ref)
+	case j.ref.Beadwork():
+		return tracker.TaskName(j.ref.Task)
 	}
 	return wsPrefix + strconv.Itoa(j.ref.N)
 }
 
 // suffix ends the name of a fresh dispatch's agent, `<repo>-<suffix>`: the issue's number, a
-// Linear issue's lowercased identifier, or a batch's item id.
+// Linear issue's lowercased identifier, a beadwork task's id lowercased, or a batch's item id.
 func (j job) suffix() string {
 	switch {
 	case j.ref == nil:
 		return j.item.ID
 	case j.ref.Linear():
 		return linearName(*j.ref)
+	case j.ref.Beadwork():
+		return tracker.TaskName(j.ref.Task)
 	}
 	return strconv.Itoa(j.ref.N)
 }
@@ -200,8 +209,18 @@ func sectionOf(n *note.Note, it *note.Item) string {
 }
 
 // projectOf is the project ref's work is done in: a GitHub ref's repo, a Linear ref's the
-// project whose section holds its work item, which a Linear ref must have (ADR 0013).
+// project whose section holds its work item, which a Linear ref must have (ADR 0013). A beadwork
+// ref names its repo, and its item, if the note has one, must sit in that project's section: a
+// private task is dispatched where it lives (ADR 0017).
 func projectOf(n *note.Note, ref note.Ref, it *note.Item) (string, error) {
+	if ref.Beadwork() {
+		if it != nil {
+			if repo := sectionOf(n, it); repo != ref.Repo {
+				return "", fmt.Errorf("^%s, the work item of %s, is in the section of %q: move it into %s's", it.ID, ref, repo, ref.Repo)
+			}
+		}
+		return ref.Repo, nil
+	}
 	if !ref.Linear() {
 		return ref.Repo, nil
 	}
@@ -214,17 +233,20 @@ func projectOf(n *note.Note, ref note.Ref, it *note.Item) (string, error) {
 	return "", fmt.Errorf("^%s, the work item of %s, is in no project section: move it into one", it.ID, ref)
 }
 
-// prompt starts a fresh dispatch's work: `/implement <url>`, or a batch's own prompt, with
-// instruction after it.
-func (j job) prompt(instruction string) string {
+// prompt starts a fresh dispatch's work: `/implement <url>`, a private task's text (see
+// privatePrompt), or a batch's own prompt, with instruction after it.
+func (d Dispatcher) prompt(ctx context.Context, j job, instruction string) (string, error) {
+	if j.ref != nil && j.ref.Beadwork() {
+		return d.privatePrompt(ctx, *j.ref, instruction)
+	}
 	if j.ref != nil {
-		return implement(*j.ref, instruction)
+		return implement(*j.ref, instruction), nil
 	}
 	text := send.Text(j.item.Prompt)
 	if instruction = strings.TrimSpace(instruction); instruction != "" {
 		text += "\n\n" + instruction
 	}
-	return text
+	return text, nil
 }
 
 // item is ref's one open work item in n, or nil when it has none.
@@ -308,10 +330,14 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if fi, err := os.Stat(checkout); err != nil || !fi.IsDir() {
 		return Result{}, fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
 	}
+	// The prompt is read first: a private task that cannot be read leaves nothing behind.
+	text, err := d.prompt(ctx, j, instruction)
+	if err != nil {
+		return Result{}, err
+	}
 	// A dispatch again starts its worker where the last one stopped: that one's tab goes before
 	// anything is created, so two agents never write in one checkout, a refusal leaves nothing
 	// behind, and its name is free again.
-	var err error
 	if res.Closed, err = d.closePrevious(ctx, it); err != nil {
 		return Result{}, err
 	}
@@ -346,7 +372,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	res.Workspace = ws
 
-	prompt := j.prompt(instruction) + "\n\n" + send.Closing(send.Item(it.ID), res.Path)
+	prompt := text + "\n\n" + send.Closing(send.Item(it.ID), res.Path)
 	pane, err := d.agent(ctx, harness, project.ID, ws, agentName, prompt)
 	if err != nil {
 		left := "workspace " + ws + " is left in place"
@@ -450,4 +476,43 @@ func implement(ref note.Ref, instruction string) string {
 		text += "\n\n" + instruction
 	}
 	return text
+}
+
+// privatePrompt is the prompt of a private task (ADR 0017): its title, description and
+// comments, read through the beadwork tracker, and what the agent must keep out of the pull
+// request, whose text others read while the task stays private.
+func (d Dispatcher) privatePrompt(ctx context.Context, ref note.Ref, instruction string) (string, error) {
+	if d.Beadwork == nil {
+		return "", fmt.Errorf("%s: no private tracker is available: set projects.%q.private", ref, ref.Repo)
+	}
+	is, err := d.Beadwork.Issue(ctx, ref)
+	if err != nil {
+		return "", fmt.Errorf("%s: reading the task: %w", ref, err)
+	}
+	if is.State != tracker.Open {
+		return "", fmt.Errorf("%s is closed: reopen it to dispatch it", ref)
+	}
+	name := tracker.TaskName(ref.Task)
+	var b strings.Builder
+	fmt.Fprintf(&b, "Implement the private task %s of %s, in this checkout, on its branch `%s`, which is named for you: do not rename it.\n\n", ref.Task, ref.Repo, name)
+	fmt.Fprintf(&b, "Title: %s\n", is.Title)
+	if desc := strings.TrimSpace(is.Body); desc != "" {
+		fmt.Fprintf(&b, "\nDescription:\n%s\n", desc)
+	}
+	if len(is.Comments) > 0 {
+		b.WriteString("\nComments, oldest first:\n")
+		for _, c := range is.Comments {
+			author := c.Author
+			if author == "" {
+				author = "(unknown)"
+			}
+			fmt.Fprintf(&b, "\n%s:\n%s\n", author, strings.TrimSpace(c.Text))
+		}
+	}
+	b.WriteString("\nThe task is private, and the pull request is not. Write the pull request's title and body and every commit message from the diff, " +
+		"as a reader who has never seen the task would need them. Never quote the task: not its title, its description, its comments, nor its id.")
+	if instruction = strings.TrimSpace(instruction); instruction != "" {
+		b.WriteString("\n\n" + instruction)
+	}
+	return b.String(), nil
 }

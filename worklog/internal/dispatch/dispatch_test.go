@@ -12,6 +12,8 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -35,6 +37,8 @@ const testNote = "# Worklog — " + date + "\n" + `
 - ✅ [r#12](https://github.com/o/r/issues/12): done already ^d12
 - ⬜ [g#5](https://github.com/o/g/issues/5): in git ^g5
 - ⬜ [ENG-412](https://linear.app/acme/issue/ENG-412): linear ^l412
+- ⬜ [bw-a1b2](beadwork:o/r/bw-a1b2): private ^bwa1b2
+- ⬜ [bw-c3d4](beadwork:o/g/bw-c3d4): private, in the wrong section ^bwc3d4
 - ⬜ [r#14](https://github.com/o/r/issues/14): once ^d14a
 - ⬜ [r#14](https://github.com/o/r/issues/14): twice ^d14b
 
@@ -273,6 +277,106 @@ func TestFreshLinear(t *testing.T) {
 			// The tab-close guard knows the agent by that name.
 			if !IsFreshAgent("r-eng-412", ws) || !IsFreshAgent("r-eng-412-2", ws) || IsFreshAgent("r-412", ws) {
 				t.Error("IsFreshAgent does not recognise a Linear dispatch's agent")
+			}
+		})
+	}
+}
+
+// TestFreshBeadwork dispatches a private task: the checkout, jj workspace and agent are named
+// after its lowercased id, and the prompt carries its title, description and comments, and the
+// instruction never to quote them. Dispatched by item id, it is the same dispatch.
+func TestFreshBeadwork(t *testing.T) {
+	t.Parallel()
+	for _, by := range []string{"ref", "item"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			bw := trackertest.New(t)
+			bw.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}, Title: "Make the thing fast",
+				Body: "Profile it first.\nThen cache.", Labels: []string{tracker.Label},
+				Comments: []tracker.Comment{{Author: "bob", Text: "Try the hash map."}, {Text: "No author."}}})
+			f.d.Beadwork = bw
+			var res Result
+			var err error
+			if by == "ref" {
+				res, err = f.d.Dispatch(context.Background(), date, ref(t, "beadwork:o/r/bw-a1b2"), Fresh, "Keep it small.")
+			} else {
+				res, err = f.d.DispatchItem(context.Background(), date, "bwa1b2", Fresh, "Keep it small.")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := filepath.Join(f.root, "o", "r", "bw-a1b2")
+			if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "bwa1b2" || res.Ref != "beadwork:o/r/bw-a1b2" {
+				t.Errorf("result %+v", res)
+			}
+			if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "bw-a1b2"); !same(t, strings.TrimSpace(got), ws) {
+				t.Errorf("workspace bw-a1b2 at %s, want %s", got, ws)
+			}
+			w := f.rex.Writes()
+			for _, want := range []string{
+				"window new w1 r-bw-a1b2 " + ws + "\n",
+				"Title: Make the thing fast", "Description:\nProfile it first.\nThen cache.",
+				"bob:\nTry the hash map.", "(unknown):\nNo author.", "on its branch `bw-a1b2`",
+				"Never quote the task", "from the diff", "Keep it small.", "work item ^bwa1b2 in " + f.notePath,
+			} {
+				if !strings.Contains(w, want) {
+					t.Errorf("rex writes lack %q:\n%s", want, w)
+				}
+			}
+			if strings.Contains(w, "/implement") || strings.Contains(w, "/skill:implement") {
+				t.Errorf("a private task has no URL to implement:\n%s", w)
+			}
+			if !strings.Contains(f.noteSrc(t), "<!-- qm pane=w1/p9 ws="+ws+" --> ^bwa1b2\n") {
+				t.Errorf("note:\n%s", f.noteSrc(t))
+			}
+			// The tab-close guard knows the agent by that name.
+			if !IsFreshAgent("r-bw-a1b2", ws) || !IsFreshAgent("r-bw-a1b2-2", ws) || IsFreshAgent("r-a1b2", ws) {
+				t.Error("IsFreshAgent does not recognise a private task's agent")
+			}
+		})
+	}
+}
+
+func TestFreshBeadworkRefuses(t *testing.T) {
+	t.Parallel()
+	task := tracker.Issue{Ref: tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}, Title: "T", Labels: []string{tracker.Label}}
+	for _, c := range []struct {
+		name string
+		bw   func(t *testing.T) tracker.Tracker
+		ref  string
+		want string
+	}{
+		{"no private tracker", func(*testing.T) tracker.Tracker { return nil }, "beadwork:o/r/bw-a1b2", "no private tracker"},
+		{"task unknown", func(t *testing.T) tracker.Tracker { return trackertest.New(t) }, "beadwork:o/r/bw-a1b2", "reading the task"},
+		{"task closed", func(t *testing.T) tracker.Tracker {
+			f := trackertest.New(t)
+			c := task
+			c.State = tracker.Closed
+			f.Add(c)
+			return f
+		}, "beadwork:o/r/bw-a1b2", "is closed"},
+		{"item in another project's section", func(t *testing.T) tracker.Tracker {
+			f := trackertest.New(t)
+			c := task
+			c.Ref.Repo, c.Ref.Task = "o/g", "bw-c3d4"
+			f.Add(c)
+			return f
+		}, "beadwork:o/g/bw-c3d4", "is in the section"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.d.Beadwork = c.bw(t)
+			_, err := f.d.Dispatch(context.Background(), date, ref(t, c.ref), Fresh, "")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err = %v, want %q", err, c.want)
+			}
+			if f.started() {
+				t.Errorf("rex was written to: %s", f.rex.Writes())
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "o", "r", "bw-a1b2")); err == nil {
+				t.Error("a checkout was made")
 			}
 		})
 	}

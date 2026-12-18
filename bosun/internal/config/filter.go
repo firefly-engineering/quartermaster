@@ -23,6 +23,10 @@ type Filter struct {
 	// narrow. Empty: none.
 	// It decodes as any, so a value that is not a table is reported by validate, not dropped.
 	Linear any `toml:"linear"`
+	// Beadwork is a list of `bw list` flags and their values, for the projects with a private
+	// tracker only: `["--label", "backend", "--priority", "1"]`. Only --type, --label, --priority
+	// and --grep are accepted. It can only narrow. Empty: none.
+	Beadwork []string `toml:"beadwork"`
 }
 
 func (f Filter) validate() error {
@@ -36,6 +40,9 @@ func (f Filter) validate() error {
 	}
 	if _, ok := f.Linear.(map[string]any); f.Linear != nil && !ok {
 		return fmt.Errorf("linear: want a table, got %T", f.Linear)
+	}
+	if err := tracker.CheckBeadworkFilter(f.Beadwork); err != nil {
+		return fmt.Errorf("beadwork: %w", err)
 	}
 	return nil
 }
@@ -62,5 +69,5 @@ func (c Config) ProjectFilter(repo string) tracker.Filter {
 		return tracker.Filter{}
 	}
 	linear, _ := f.Linear.(map[string]any)
-	return tracker.Filter{Assignees: f.Assignee, GitHub: f.GitHub, Linear: linear}
+	return tracker.Filter{Assignees: f.Assignee, GitHub: f.GitHub, Linear: linear, Beadwork: f.Beadwork}
 }

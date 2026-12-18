@@ -76,3 +76,12 @@ func TestBeadworkRef(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskName(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{"bw-a1b2": "bw-a1b2", "BW-A1B2": "bw-a1b2", "bw-a1b2.1.2": "bw-a1b2-1-2", "my_p-x9": "my-p-x9"} {
+		if got := TaskName(in); got != want {
+			t.Errorf("TaskName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

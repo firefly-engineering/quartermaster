@@ -485,3 +485,22 @@ func TestUnblockCap(t *testing.T) {
 		t.Errorf("a WAITING item was touched: %q %q", n.log, out)
 	}
 }
+
+// TestUnblockPrivateTaskByBranch finds the PR of a private task's item by its checkout's name,
+// the task id, as for any other branch.
+func TestUnblockPrivateTaskByBranch(t *testing.T) {
+	t.Parallel()
+	it := worklog.Item{Repo: "o/r", ID: "bw-a1b2", State: "IN_REVIEW", Ws: "/w/o/r/bw-a1b2", Pane: "s/bw-a1b2",
+		Ref: "beadwork:o/r/bw-a1b2", Bucket: worklog.AgentQueue}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{it}}}
+	open := automerge.Open{Number: 9, URL: "https://github.com/o/r/pull/9", Head: "bw-a1b2", HeadSHA: "sha9"}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {open}},
+		checks: map[string][]automerge.Check{"sha9": {red("lint")}}}
+	if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+		t.Fatal(err)
+	}
+	wantLog := []string{"dispatch bw-a1b2 fresh instruction", "part o/r n=1 Agent batch: Unblocked"}
+	if !slices.Equal(n.log, wantLog) {
+		t.Errorf("log %q, want %q", n.log, wantLog)
+	}
+}

@@ -203,3 +203,19 @@ func chars(s, extra string, upper, lower bool) bool {
 		return !ok && !strings.ContainsRune(extra, r)
 	})
 }
+
+// TaskName is the name a beadwork task's work goes by: its id lowercased, with every character
+// outside letters, digits and `-` (a child task's `.`, a prefix's `_`) turned into `-`. It is
+// what the work item's id, the fresh checkout, the jj workspace and the git branch of a task are
+// called, `bw-a1b2` (ADR 0017), and a valid work item id (spec §4.1).
+func TaskName(task string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + 'a' - 'A'
+		}
+		return '-'
+	}, task)
+}

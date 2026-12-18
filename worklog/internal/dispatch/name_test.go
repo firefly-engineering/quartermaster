@@ -44,4 +44,16 @@ func TestIsFreshAgent(t *testing.T) {
 			t.Errorf("IsFreshAgent(%q, %s) is true", name, linear)
 		}
 	}
+	// A private task's workspace is its lowercased id, `bw-a1b2`, and so is its agent's suffix.
+	const private = "/ws/o/b/bw-a1b2"
+	for _, name := range []string{"b-bw-a1b2", "b-bw-a1b2-2"} {
+		if !IsFreshAgent(name, private) {
+			t.Errorf("IsFreshAgent(%q, %s) is false", name, private)
+		}
+	}
+	for _, name := range []string{"b-a1b2", "b-bw", "b-bw-a1b2-1", "b-BW-A1B2"} {
+		if IsFreshAgent(name, private) {
+			t.Errorf("IsFreshAgent(%q, %s) is true", name, private)
+		}
+	}
 }

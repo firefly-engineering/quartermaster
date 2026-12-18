@@ -220,6 +220,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 	}
 	if bw := beadwork(cfg, h); bw != nil {
 		p.Beadwork = bw
+		p.Git = private.GitRunner(h.path("git"), h.environ) // `me` is git's user.name in the project's checkout
 	}
 	return p.Run(ctx, cfg)
 }

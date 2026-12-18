@@ -41,6 +41,40 @@ func TestRank(t *testing.T) {
 	}
 }
 
+// TestRankMixed ranks a project's private tasks with its shared issues: beadwork's P0 to P4,
+// mapped by its tracker onto Linear's scale, then the weight, then the id.
+func TestRankMixed(t *testing.T) {
+	t.Parallel()
+	bw := func(task string, p int) tracker.Issue {
+		return tracker.Issue{Ref: tracker.Ref{Repo: "o/a", Task: task}, Priority: p}
+	}
+	cs := []candidate{
+		{repo: "o/a", issue: gh("o/a", 1, 0)},                   // 0: a GitHub issue has no priority
+		{repo: "o/a", issue: bw("bw-bbbb", 0)},                  // 1: a task with no priority ties it; N 0 sorts first, then the id
+		{repo: "o/a", issue: bw("bw-aaaa", 0)},                  // 2
+		{repo: "o/a", issue: bw("bw-lowp", 4)},                  // 3: P3 and P4 are low
+		{repo: "o/a", issue: bw("bw-high", 2)},                  // 4: P1 is high
+		{repo: "o/a", issue: bw("bw-urg0", 1)},                  // 5: P0 is urgent
+		{repo: "o/a", issue: lin("ENG", 7, 3)},                  // 6: Linear medium
+		{repo: "o/a", issue: bw("bw-medi", 3)},                  // 7: P2 is medium: ties Linear's, which sorts first by its empty Ref.Repo
+		{repo: "o/w", weight: 9, issue: bw("bw-wght", 0)},       // 8: weight beats the tiebreak, not priority
+		{repo: "o/a", objective: true, issue: bw("bw-obj1", 4)}, // 9: an objective beats everything
+	}
+	rank(cs)
+	var got []string
+	for _, c := range cs {
+		if c.issue.Ref.Beadwork() {
+			got = append(got, c.issue.Ref.Task)
+		} else {
+			got = append(got, c.issue.Ref.String())
+		}
+	}
+	want := []string{"bw-obj1", "bw-urg0", "bw-high", "acme/ENG-7", "bw-medi", "bw-lowp", "bw-wght", "bw-aaaa", "bw-bbbb", "o/a#1"}
+	if !slices.Equal(got, want) {
+		t.Errorf("order\n got %v\nwant %v", got, want)
+	}
+}
+
 func TestRankStableOnTies(t *testing.T) {
 	t.Parallel()
 	a := candidate{repo: "o/a", issue: gh("o/a", 1, 0)}
@@ -95,6 +129,8 @@ func TestMentions(t *testing.T) {
 	t.Parallel()
 	g := tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 7}, URL: "https://github.com/acme/web/issues/7"}
 	l := tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: 12}, URL: "https://linear.app/acme/issue/ENG-12/title-slug"}
+	bwRef := tracker.Ref{Repo: "acme/web", Task: "bw-a1b2"}
+	b := tracker.Issue{Ref: bwRef, URL: bwRef.URL()}
 	tests := []struct {
 		text string
 		is   tracker.Issue
@@ -116,6 +152,15 @@ func TestMentions(t *testing.T) {
 		{"ENG-1", l, false},
 		{"", l, false},
 		{"Ünï ENG-12 ✓", l, true},
+		{"finish bw-a1b2.", b, true},
+		{"finish bw-a1b2 and more", b, true},
+		{"(bw-a1b2)", b, true},
+		{"bw-a1b2.1", b, false}, // a child task
+		{"bw-a1b22", b, false},
+		{"xbw-a1b2", b, false},
+		{"bw-0000", b, false},
+		{"see beadwork:acme/web/bw-a1b2", b, true},
+		{"beadwork:acme/web/bw-a1b2.1", b, false},
 	}
 	for _, tt := range tests {
 		if got := mentions(tt.text, tt.is); got != tt.want {
