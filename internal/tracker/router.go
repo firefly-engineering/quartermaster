@@ -39,7 +39,7 @@ func (r Router) Issue(ctx context.Context, ref Ref) (Issue, error) {
 
 // Ready is refused: a project, `owner/repo` or `<workspace>/<TEAM>`, does not say whose it is.
 // Ask the tracker itself.
-func (r Router) Ready(context.Context, string) ([]Issue, error) {
+func (r Router) Ready(context.Context, string, Filter) ([]Issue, error) {
 	return nil, errors.New("tracker router: Ready needs the project's own tracker")
 }
 

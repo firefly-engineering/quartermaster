@@ -30,9 +30,11 @@ work repo.
 
 - **Bottom PR only, then restack.** Rejected: refused by GitHub on a native stack, and slower.
 - **An in-repo `.quartermaster.toml`.** Rejected: it publishes one developer's policy to a team.
-- **A reviewer agent scoring risk.** Deferred. Claude Approvals (`.claude/approvals.yml`)
-  may already give an AI-reviewed approval GitHub's own rules can gate on; evaluate it before
-  building one.
+- **A reviewer agent scoring risk.** Deferred. Claude Approvals is ruled out: it bills per
+  token against usage credits, and agents run on subscriptions only
+  ([#200](https://github.com/firefly-engineering/quartermaster/issues/200)). A reviewer, if
+  built, is an agent bosun dispatches under a subscription harness, and its verdict is a fact
+  a gate reads.
 - **A soak window with a veto.** Deferred until a project needs one.
 
 ## Consequences

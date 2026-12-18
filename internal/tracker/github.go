@@ -1,10 +1,12 @@
 package tracker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -149,14 +151,63 @@ type listed struct {
 	Labels []struct {
 		Name string `json:"name"`
 	} `json:"labels"`
+	Assignees []struct {
+		Login string `json:"login"`
+	} `json:"assignees"`
 }
 
-// Ready runs `gh issue list` for project's open issues labelled Label, up to 200.
-// shortcut: issues past the first 200 are not listed; page with `gh api` once a project keeps
-// more than that ready at once.
-func (g *GitHub) Ready(ctx context.Context, project string) ([]Issue, error) {
-	out, err := g.gh(ctx, "issue", "list", "-R", project, "--label", Label, "--state", "open",
-		"--limit", "200", "--json", "number,title,body,url,labels")
+// Ready runs `gh issue list` for project's open issues labelled Label, up to 200. `--assignee`
+// takes one login, so a filter of several runs it once per login, `@me` for Me, and merges the
+// lists newest first, as gh orders one, without duplicates. Filtering server-side keeps the
+// limit on the issues that pass, where filtering one unfiltered list would apply it before.
+// Filter.GitHub goes to every run as `--search`, narrowed (see narrowed).
+// shortcut: issues past the first 200 (per login) are not listed; page with `gh api` once a
+// project keeps more than that ready at once.
+func (g *GitHub) Ready(ctx context.Context, project string, filter Filter) ([]Issue, error) {
+	var base []string
+	if q := strings.TrimSpace(filter.GitHub); q != "" {
+		base = []string{"--search", narrowed(q)}
+	}
+	if len(filter.Assignees) == 0 {
+		return g.list(ctx, project, base...)
+	}
+	var issues []Issue
+	seen := map[Ref]bool{}
+	for _, login := range filter.Assignees {
+		if login == Me {
+			login = "@me"
+		}
+		some, err := g.list(ctx, project, append(slices.Clone(base), "--assignee", login)...)
+		if err != nil {
+			return nil, err
+		}
+		for _, is := range some {
+			if !seen[is.Ref] {
+				seen[is.Ref] = true
+				issues = append(issues, is)
+			}
+		}
+	}
+	if len(filter.Assignees) > 1 {
+		slices.SortStableFunc(issues, func(a, b Issue) int { return cmp.Compare(b.Ref.N, a.Ref.N) })
+	}
+	return issues, nil
+}
+
+// narrowed is query wrapped so it can only narrow. gh ANDs --search with --label, --assignee and
+// its own `state:open`, but drops that state when the query itself has a closed or merged
+// clause (`is:closed`), which would widen the list to closed issues. Parenthesised, a query
+// with an OR cannot escape the `is:open` that follows; with `is:closed` the two contradict and
+// match nothing.
+// See https://github.com/cli/cli/blob/v2.101.0/pkg/cmd/issue/list/list.go (QueryHasStateClause)
+// and pkg/cmd/pr/shared/params.go (SearchQueryBuild).
+func narrowed(query string) string { return "(" + query + ") is:open" }
+
+// list runs one `gh issue list` of project's open issues labelled Label, with extra args.
+func (g *GitHub) list(ctx context.Context, project string, extra ...string) ([]Issue, error) {
+	args := append([]string{"issue", "list", "-R", project, "--label", Label, "--state", "open",
+		"--limit", "200", "--json", "number,title,body,url,labels,assignees"}, extra...)
+	out, err := g.gh(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -166,9 +217,16 @@ func (g *GitHub) Ready(ctx context.Context, project string) ([]Issue, error) {
 	}
 	issues := make([]Issue, 0, len(ls))
 	for _, l := range ls {
+		// A search with a stray `)` can escape narrowed and add another repo's issues: drop them.
+		if r, ok := RefFromURL(l.URL); !ok || !strings.EqualFold(r.Repo, project) {
+			continue
+		}
 		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
 		for _, lb := range l.Labels {
 			is.Labels = append(is.Labels, lb.Name)
+		}
+		for _, a := range l.Assignees {
+			is.Assignees = append(is.Assignees, a.Login)
 		}
 		issues = append(issues, is)
 	}

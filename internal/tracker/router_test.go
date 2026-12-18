@@ -43,7 +43,7 @@ func TestRouterMissingSide(t *testing.T) {
 	if _, err := (tracker.Router{}).Issue(t.Context(), tracker.Ref{Repo: "o/r", N: 1}); err == nil {
 		t.Error("a GitHub ref with no GitHub tracker read")
 	}
-	if _, err := r.Ready(t.Context(), "o/r"); err == nil {
+	if _, err := r.Ready(t.Context(), "o/r", tracker.Filter{}); err == nil {
 		t.Error("Ready routed")
 	}
 }

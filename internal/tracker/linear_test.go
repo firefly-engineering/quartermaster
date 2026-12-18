@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -197,30 +198,67 @@ func TestLinearKeyFails(t *testing.T) {
 func TestLinearReady(t *testing.T) {
 	t.Parallel()
 	l, f := newLinear(t, map[string]string{"Ready": `{"data":{"issues":{"nodes":[` +
-		`{"number":3,"title":"A","description":"a","url":"https://linear.app/acme/issue/ENG-3/a","labels":{"nodes":[{"name":"ready-for-agent"}]}},` +
-		`{"number":5,"title":"B","description":null,"url":"https://linear.app/acme/issue/ENG-5/b","labels":{"nodes":[]}}]}}}`})
-	got, err := l.Ready(t.Context(), "acme/ENG")
+		`{"number":3,"title":"A","description":"a","url":"https://linear.app/acme/issue/ENG-3/a","labels":{"nodes":[{"name":"ready-for-agent"}]},` +
+		`"assignee":{"displayName":"ann"}},` +
+		`{"number":5,"title":"B","description":null,"url":"https://linear.app/acme/issue/ENG-5/b","labels":{"nodes":[]},"assignee":null}]}}}`})
+	got, err := l.Ready(t.Context(), "acme/ENG", Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Issue{
 		{Ref: Ref{Workspace: "acme", Team: "ENG", N: 3}, Title: "A", Body: "a", URL: "https://linear.app/acme/issue/ENG-3/a",
-			State: Open, Labels: []string{Label}},
+			State: Open, Labels: []string{Label}, Assignees: []string{"ann"}},
 		{Ref: Ref{Workspace: "acme", Team: "ENG", N: 5}, Title: "B", URL: "https://linear.app/acme/issue/ENG-5/b", State: Open},
 	}
 	if !slices.EqualFunc(got, want, equal) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
-	if v := f.requests()[0].Variables; v["team"] != "ENG" || v["label"] != Label {
+	wantFilter := map[string]any{
+		"team":   map[string]any{"key": map[string]any{"eq": "ENG"}},
+		"labels": map[string]any{"some": map[string]any{"name": map[string]any{"eqIgnoreCase": Label}}},
+		"state":  map[string]any{"type": map[string]any{"nin": []any{"completed", "canceled", "duplicate"}}},
+	}
+	if v := f.requests()[0].Variables; !reflect.DeepEqual(v, map[string]any{"filter": wantFilter}) {
 		t.Errorf("variables %v", v)
 	}
 	for _, project := range []string{"ENG", "acme/", "/ENG", "o/r/x"} {
-		if _, err := l.Ready(t.Context(), project); err == nil || !strings.Contains(err.Error(), "<workspace>/<TEAM>") {
+		if _, err := l.Ready(t.Context(), project, Filter{}); err == nil || !strings.Contains(err.Error(), "<workspace>/<TEAM>") {
 			t.Errorf("project %q: %v", project, err)
 		}
 	}
 	if len(f.requests()) != 1 {
 		t.Errorf("requests %v", f.ops())
+	}
+}
+
+func TestLinearReadyAssignee(t *testing.T) {
+	t.Parallel()
+	isMe := map[string]any{"isMe": map[string]any{"eq": true}}
+	for _, c := range []struct {
+		name      string
+		assignees []string
+		want      any // the filter's assignee
+	}{
+		{"me is the viewer", []string{Me}, map[string]any{"or": []any{isMe}}},
+		{"logins match the display name", []string{"ann", "bob"},
+			map[string]any{"or": []any{map[string]any{"displayName": map[string]any{"in": []any{"ann", "bob"}}}}}},
+		{"me and a login", []string{"ann", Me},
+			map[string]any{"or": []any{isMe, map[string]any{"displayName": map[string]any{"in": []any{"ann"}}}}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			l, f := newLinear(t, map[string]string{"Ready": `{"data":{"issues":{"nodes":[]}}}`})
+			if _, err := l.Ready(t.Context(), "acme/ENG", Filter{Assignees: c.assignees}); err != nil {
+				t.Fatal(err)
+			}
+			filter, _ := f.requests()[0].Variables["filter"].(map[string]any)
+			if got := filter["assignee"]; !reflect.DeepEqual(got, c.want) {
+				t.Errorf("assignee %v, want %v", got, c.want)
+			}
+			if filter["team"] == nil || filter["labels"] == nil || filter["state"] == nil {
+				t.Errorf("filter %v", filter)
+			}
+		})
 	}
 }
 
@@ -366,5 +404,35 @@ func TestOnceKey(t *testing.T) {
 	if _, err := OnceKey(func(context.Context) ([]byte, error) { return []byte(" \n"), nil })(t.Context()); err == nil ||
 		err.Error() != "printed no key" {
 		t.Errorf("empty key: %v", err)
+	}
+}
+
+func TestLinearReadyNative(t *testing.T) {
+	t.Parallel()
+	native := map[string]any{"priority": map[string]any{"lte": float64(2)}, "project": map[string]any{"name": map[string]any{"eq": "Q4"}}}
+	l, f := newLinear(t, map[string]string{"Ready": `{"data":{"issues":{"nodes":[]}}}`})
+	if _, err := l.Ready(t.Context(), "acme/ENG", Filter{Assignees: []string{Me}, Linear: native, GitHub: "label:ignored"}); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"filter":{"and":[{` +
+		`"assignee":{"or":[{"isMe":{"eq":true}}]},` +
+		`"labels":{"some":{"name":{"eqIgnoreCase":"ready-for-agent"}}},` +
+		`"state":{"type":{"nin":["completed","canceled","duplicate"]}},` +
+		`"team":{"key":{"eq":"ENG"}}},` +
+		`{"priority":{"lte":2},"project":{"name":{"eq":"Q4"}}}]}}`
+	got, err := json.Marshal(f.requests()[0].Variables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("variables\n got %s\nwant %s", got, want)
+	}
+	// An empty native filter adds no `and`.
+	l, f = newLinear(t, map[string]string{"Ready": `{"data":{"issues":{"nodes":[]}}}`})
+	if _, err := l.Ready(t.Context(), "acme/ENG", Filter{Linear: map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if filter, _ := f.requests()[0].Variables["filter"].(map[string]any); filter["and"] != nil || filter["team"] == nil {
+		t.Errorf("filter %v", filter)
 	}
 }

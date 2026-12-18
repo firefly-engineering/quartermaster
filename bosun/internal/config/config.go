@@ -23,6 +23,7 @@ import (
 // Config is bosun.toml.
 type Config struct {
 	Projects map[string]Project `toml:"projects"` // keyed by owner/repo
+	Filter   *Filter            `toml:"filter"`   // every project's, unless it has its own
 	Worklog  Worklog            `toml:"worklog"`
 }
 
@@ -30,6 +31,7 @@ type Config struct {
 type Project struct {
 	Linear    *LinearSource `toml:"linear"`
 	AutoMerge *AutoMerge    `toml:"auto_merge"`
+	Filter    *Filter       `toml:"filter"` // replaces the top-level filter whole
 }
 
 // Worklog is how bosun runs the worklog's CLI. Neither key has a developer-specific default.
@@ -44,6 +46,11 @@ const WorklogCommand = "worklog"
 // validate reports why c is not a configuration.
 func (c Config) validate() error {
 	var errs []error
+	if f := c.Filter; f != nil {
+		if err := f.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("filter.%w", err))
+		}
+	}
 	for _, repo := range slices.Sorted(maps.Keys(c.Projects)) {
 		if !tracker.ValidRepo(repo) {
 			errs = append(errs, fmt.Errorf("projects.%q: want owner/repo", repo))
@@ -52,6 +59,11 @@ func (c Config) validate() error {
 		if l := c.Projects[repo].Linear; l != nil {
 			if err := l.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.linear: %w", repo, err))
+			}
+		}
+		if f := c.Projects[repo].Filter; f != nil {
+			if err := f.validate(); err != nil {
+				errs = append(errs, fmt.Errorf("projects.%q.filter.%w", repo, err))
 			}
 		}
 		if am := c.Projects[repo].AutoMerge; am != nil {
@@ -100,11 +112,13 @@ func Load(opts Options) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if keys := md.Undecoded(); len(keys) > 0 {
-		names := make([]string, len(keys))
-		for i, k := range keys {
-			names[i] = k.String()
+	var names []string
+	for _, k := range md.Undecoded() {
+		if !nativeLinear(k) {
+			names = append(names, k.String())
 		}
+	}
+	if len(names) > 0 {
 		return Config{}, fmt.Errorf("%s: unknown key %s", path, strings.Join(names, ", "))
 	}
 	if err := cfg.validate(); err != nil {

@@ -8,6 +8,42 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
+func TestFakeReadyFilter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := New(t)
+	ready := []string{tracker.Label}
+	f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 1}, Labels: ready, Assignees: []string{"ann"}})
+	f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 2}, Labels: ready, Assignees: []string{"bob", "cid"}})
+	f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 3}, Labels: ready})
+	for _, c := range []struct {
+		name      string
+		me        string
+		assignees []string
+		want      []int
+	}{
+		{"no filter", "", nil, []int{1, 2, 3}},
+		{"a login", "", []string{"cid"}, []int{2}},
+		{"any of several", "", []string{"ann", "cid"}, []int{1, 2}},
+		{"me unset matches no one", "", []string{tracker.Me}, nil},
+		{"me", "bob", []string{tracker.Me}, []int{2}},
+		{"me and a login", "bob", []string{"ann", tracker.Me}, []int{1, 2}},
+	} {
+		f.SetMe(c.me)
+		got, err := f.Ready(ctx, "o/r", tracker.Filter{Assignees: c.assignees})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ns []int
+		for _, is := range got {
+			ns = append(ns, is.Ref.N)
+		}
+		if !slices.Equal(ns, c.want) {
+			t.Errorf("%s: listed %v, want %v", c.name, ns, c.want)
+		}
+	}
+}
+
 func TestFake(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -32,7 +68,7 @@ func TestFake(t *testing.T) {
 	}
 	f.Fail(two, nil)
 
-	ready, err := f.Ready(ctx, "o/r")
+	ready, err := f.Ready(ctx, "o/r", tracker.Filter{})
 	if err != nil || len(ready) != 1 || ready[0].Ref != one {
 		t.Fatalf("ready %+v, err %v", ready, err)
 	}
@@ -58,7 +94,7 @@ func TestFake(t *testing.T) {
 	if got.State != tracker.Closed || got.Reason != tracker.Completed || len(got.Labels) != 0 {
 		t.Errorf("after writes %+v", got)
 	}
-	ready, _ = f.Ready(ctx, "o/r")
+	ready, _ = f.Ready(ctx, "o/r", tracker.Filter{})
 	if len(ready) != 1 || ready[0].Ref != two {
 		t.Errorf("ready after writes %+v", ready)
 	}
@@ -67,5 +103,20 @@ func TestFake(t *testing.T) {
 	}
 	if want := []tracker.Ref{one, {Repo: "o/r", N: 9}, two, one}; !slices.Equal(f.Reads(), want) {
 		t.Errorf("reads %v", f.Reads())
+	}
+}
+
+func TestFakeRecordsNativeFilters(t *testing.T) {
+	t.Parallel()
+	f := New(t)
+	one := tracker.Ref{Repo: "o/r", N: 1}
+	f.Add(tracker.Issue{Ref: one, Labels: []string{tracker.Label}})
+	filter := tracker.Filter{GitHub: "label:x", Linear: map[string]any{"priority": map[string]any{"lte": 2}}}
+	got, err := f.Ready(t.Context(), "o/r", filter)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("native filters are not applied: %+v, err %v", got, err)
+	}
+	if fs := f.Filters(); len(fs) != 1 || fs[0].GitHub != "label:x" || fs[0].Linear["priority"] == nil {
+		t.Errorf("filters %+v", fs)
 	}
 }

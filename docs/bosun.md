@@ -50,6 +50,68 @@ Linear project's name, non-empty when set, and narrows the team to that project.
 on a key that is not `owner/repo`, a malformed `team`, an empty `project`, or an unknown key.
 Only bosun picks Linear issues, so this mapping lives here, not in the worklog's config.
 
+### Filter
+
+A filter narrows the `ready-for-agent` issues bosun picks as new work, on shared repos and
+Linear teams especially. The top-level `[filter]` is every project's; a project's own `filter`
+replaces it whole (its fields never merge with the top-level's, so `filter = {}` lifts it for
+that project). There is no default: with neither, every ready issue is a candidate.
+
+```toml
+[filter]
+assignee = ["me"]               # pick only issues assigned to the key's own user
+
+[projects."acme/shared"]
+filter = { assignee = ["me", "ann"] }   # here, mine or ann's
+
+[projects."acme/api"]
+# GitHub: a query in GitHub's issue search syntax
+filter = { github = "label:backend -label:blocked milestone:Q1" }
+
+[projects."acme/web"]
+# Linear: any IssueFilter, as a TOML table
+filter = { assignee = ["me"], linear = { priority = { lte = 2 }, project = { name = { eq = "Q4" } } } }
+```
+
+`assignee` lists tracker logins; an issue passes when it is assigned to any of them. `me` is
+the key's own user: GitHub's `@me`, Linear's viewer. Another login is a GitHub login, or a Linear
+user's display name (the nickname a mention uses, unique within the workspace). An empty or
+absent `assignee` is no assignee filter. An empty login, a blank `github` query, a `linear` that is not a table, or an unknown filter key
+fails the load.
+
+A top-level login applies to GitHub and Linear projects alike, but a GitHub login and a Linear
+display name rarely match, so an explicit login there can match nobody on one side. Keep the
+top-level filter to `me`, and put explicit logins in a project's own `filter`.
+
+`assignee` is the one field both trackers share. Each tracker also takes a native filter, which
+the other ignores:
+
+- `github` is a string in [GitHub's issue search syntax](https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests),
+  passed to `gh issue list --search`.
+- `linear` is a table holding any Linear
+  [`IssueFilter`](https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql),
+  sent as the JSON it decodes to.
+
+A native filter only narrows. Bosun's own conditions (the `ready-for-agent` label, an open
+issue, the Linear team, and `assignee`) always apply: GitHub's query is wrapped as
+`(<query>) is:open`, so even an `is:closed` or an `OR` cannot widen it (`gh` would otherwise
+drop its own open state when the query names a closed one), and Linear's filter is a sibling in
+`and: [<bosun's conditions>, <yours>]`. The two trackers' filters are not portable: a `github`
+query means nothing to Linear, nor a `linear` table to GitHub, so a top-level native filter
+suits only a setup whose projects all use that tracker. Put it in the projects' own `filter`.
+
+A mistake fails differently on each side. A GitHub query typo, such as a misspelled label,
+matches nothing rather than failing, so a project that suddenly has no new work may have a bad
+query: try it with `gh issue list --search`. Linear rejects an unknown field when bosun queries
+it, so an error appears at the pass and not when the config loads. The load checks only that
+`github` is not blank and `linear` is a table; an unknown key under `[filter]` fails it.
+
+Each tracker filters server-side (`tracker.Tracker.Ready` takes the filter): GitHub runs
+`gh issue list --assignee` once per login, since it takes one, and merges the lists; Linear
+adds `assignee: { or: [{ isMe: { eq: true } }, { displayName: { in: [...] } }] }` to its issue
+filter. `github` is added to each `gh` run as `--search`, and `linear` ANDed in. The filter applies to picking new work only: unblocking and auto-merging what bosun
+already dispatched ignore it.
+
 ### Which repo a Linear issue belongs to
 
 Several projects may map the same team. The candidates for an issue are the projects whose
