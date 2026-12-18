@@ -522,3 +522,57 @@ func TestTickPrivateRemoteMissing(t *testing.T) {
 		t.Error("a beadwork tracker for a project whose private tracker is off")
 	}
 }
+
+// TestTickMergePassReadsPrivateTask wires the merge pass to the private tracker: a PR whose
+// branch is a task id is held for the task's no-automerge label, read with bw in the project's checkout.
+func TestTickMergePassReadsPrivateTask(t *testing.T) {
+	t.Parallel()
+	cfgFile, checkout, h := privateConfig(t, "git@h:o/r.git", "git@h:o/r-private.git")
+	bin := t.TempDir()
+	gh := script(t, bin, "gh", `case "$*" in
+  "api repos/o/r") echo '{"default_branch":"main"}' ;;
+  "api --paginate repos/o/r/pulls?state=open&per_page=100")
+    echo '[{"number":1,"html_url":"https://github.com/o/r/pull/1","draft":false,"labels":[],"head":{"ref":"bw-a1b2","sha":"sha1","repo":{"full_name":"o/r"}},"base":{"ref":"main"}}]' ;;
+  "api repos/o/r/pulls/1") echo '{"mergeable":true,"draft":false,"additions":1,"deletions":1,"changed_files":1}' ;;
+  "api --paginate repos/o/r/pulls/1/files?per_page=100") echo '[{"filename":"a.go"}]' ;;
+  "api --paginate repos/o/r/commits/sha1/check-runs?per_page=100") echo '{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}' ;;
+  "api repos/o/r/commits/sha1/status") echo '{"statuses":[]}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"items":[{"dispatch":{"ws":"/w/bw-a1b2"}}]}]}}]}}'
+`)
+	bw := script(t, bin, "bw", `case "$1" in
+  sync) ;;
+  show) echo '{"id":"bw-a1b2","title":"t","status":"open","labels":["no-automerge"]}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	git, _ := h.lookPath("git")
+	h.lookPath = func(name string) (string, error) {
+		switch name {
+		case "git":
+			return git, nil
+		case "gh":
+			return gh, nil
+		case "bw":
+			return bw, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[projects]\nroot = \"" + filepath.Dir(filepath.Dir(checkout)) + "\"\n[projects.\"o/r\"]\nprivate = { remote = \"priv\" }\n" +
+		"[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "#1 no-automerge: its issue has the label") {
+		t.Errorf("stdout = %q, want the stack held for its private task's label", out.String())
+	}
+}

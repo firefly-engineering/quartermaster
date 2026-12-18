@@ -34,8 +34,12 @@ type Pass struct {
 	// Linear reads the issue of a Linear-dispatched branch; nil when no Linear workspace is
 	// configured, which leaves such a PR's issue unread and its stack held.
 	Linear tracker.Tracker
-	Notes  Notes
-	Out    io.Writer // one line per decision
+	// Beadwork reads the task of a branch named like a private task, in a project with a private
+	// tracker; nil when bw is not available, which leaves such a PR's task unread and its stack
+	// held.
+	Beadwork tracker.Tracker
+	Notes    Notes
+	Out      io.Writer // one line per decision
 }
 
 // Run merges, for each project with an auto_merge policy, the stack that qualifies; a project
@@ -49,7 +53,7 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 		if pol == nil {
 			continue
 		}
-		if err := p.project(ctx, repo, *pol, projects[repo].Linear); err != nil {
+		if err := p.project(ctx, repo, *pol, projects[repo]); err != nil {
 			errs = append(errs, fmt.Errorf("auto-merge %s: %w", repo, err))
 		}
 	}
@@ -58,7 +62,7 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 
 func (p Pass) say(format string, args ...any) { _, _ = fmt.Fprintf(p.Out, format+"\n", args...) }
 
-func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, src *config.LinearSource) error {
+func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project) error {
 	note, err := p.Notes.Project(ctx, repo)
 	if err != nil {
 		return err
@@ -77,7 +81,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, sr
 	}
 	var errs []error
 	for _, s := range stacks {
-		vs, err := p.evaluate(ctx, repo, pol, src, note.Branches, s)
+		vs, err := p.evaluate(ctx, repo, pol, proj, note.Branches, s)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
 			continue
@@ -96,7 +100,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, sr
 
 // evaluate gates every PR of s. A stack with a PR that is not bosun's is judged on that gate
 // alone: no call is spent reading the rest of a stack that is no concern of ours.
-func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, src *config.LinearSource, branches map[string]bool, s Stack) ([]Verdict, error) {
+func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project, branches map[string]bool, s Stack) ([]Verdict, error) {
 	foreign := false
 	vs := make([]Verdict, len(s))
 	for i, o := range s {
@@ -131,7 +135,7 @@ func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, s
 		}
 		pr.NotNative = notNative
 		if _, ok := IssueOf(o.Head); !ok {
-			p.readLinear(ctx, src, &pr)
+			p.readIssue(ctx, repo, proj, &pr)
 		}
 		vs[i] = Evaluate(pol, branches, pr)
 	}

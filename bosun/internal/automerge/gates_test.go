@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -55,7 +56,7 @@ func TestEvaluate(t *testing.T) {
 		{name: "cap is inclusive", pr: func(p *PR) { p.Lines = 100 }},
 		{name: "PR label", pr: func(p *PR) { p.Labels = []string{"x", LabelNoAutomerge} }, gate: GateNoAutomerge, why: "the PR"},
 		{name: "issue label", pr: func(p *PR) { p.IssueLabels = []string{LabelNoAutomerge} }, gate: GateNoAutomerge, why: "its issue"},
-		{name: "ready-for-human issue", pr: func(p *PR) { p.IssueLabels = []string{LabelReadyForHuman} }, gate: GateHumanIssue, why: "ready-for-human"},
+		{name: "ready-for-human issue", pr: func(p *PR) { p.IssueLabels = []string{tracker.LabelHuman} }, gate: GateHumanIssue, why: "ready-for-human"},
 		{name: "other issue labels", pr: func(p *PR) { p.IssueLabels = []string{"bug"} }},
 	}
 	for _, tt := range tests {

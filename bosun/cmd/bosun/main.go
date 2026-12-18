@@ -150,7 +150,8 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 
 // mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
 // looks up neither gh nor the worklog. A Linear workspace in cfg gives it Linear access, to read
-// the issue of a Linear-dispatched PR.
+// the issue of a Linear-dispatched PR; a project with a private tracker gives it beadwork's, to
+// read the task of a PR dispatched from one.
 func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
 		return nil
@@ -170,6 +171,9 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host)
 	}
 	if len(cfg.Linear) > 0 {
 		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
+	}
+	if bw := beadwork(cfg, h); bw != nil {
+		p.Beadwork = bw
 	}
 	return p.Run(ctx, cfg.Projects)
 }

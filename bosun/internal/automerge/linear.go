@@ -1,7 +1,6 @@
 package automerge
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -31,24 +30,4 @@ func LinearRef(branch string, src *config.LinearSource) (tracker.Ref, error) {
 		return tracker.Ref{}, fmt.Errorf("branch %s names no GitHub issue nor one of the project's Linear team %s", branch, src.Team)
 	}
 	return ref, nil
-}
-
-// readLinear fills pr's issue labels from the Linear issue its branch names, or says in
-// IssueUnread why they could not be read: the label gates fail closed on that.
-func (p Pass) readLinear(ctx context.Context, src *config.LinearSource, pr *PR) {
-	ref, err := LinearRef(pr.Head, src)
-	if err != nil {
-		pr.IssueUnread = err.Error()
-		return
-	}
-	if p.Linear == nil {
-		pr.IssueUnread = "no Linear access for " + ref.String()
-		return
-	}
-	is, err := p.Linear.Issue(ctx, ref)
-	if err != nil {
-		pr.IssueUnread = fmt.Sprintf("reading %s: %v", ref, err)
-		return
-	}
-	pr.IssueLabels, pr.IssueUnread = is.Labels, ""
 }
