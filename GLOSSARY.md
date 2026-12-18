@@ -147,6 +147,12 @@ What waits on the developer: an agent **pane** reporting `blocked`, a work item 
 ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md),
 [ADR 0018](docs/adr/0018-attention-reads-triage-and-events-from-the-note.md)).
 
+## Ritual
+
+Something only the developer can renew, that agents stall without: a harness's login, a cloud
+CLI's reauthentication. Declared with a check, and listed under *Rituals* while due
+([ADR 0019](docs/adr/0019-rituals-keep-agents-unblocked.md)). _Avoid_: chore, routine.
+
 ## Triage candidate
 
 An issue or private task that waits on the developer's triage: unlabeled, `needs-triage`, in
