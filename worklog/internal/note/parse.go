@@ -63,6 +63,7 @@ const (
 	secPreamble
 	secObjectives
 	secNext
+	secRituals
 	secProject
 	secCarryOver
 	secProcess
@@ -471,7 +472,7 @@ func (p *parser) section2(txt string, icon Icon, iconSpan Span, rest string, who
 	line := whole.Line
 	fixed := map[string]bool{
 		"Objectives": p.n.Objectives != nil, "Next": p.n.Next != nil,
-		"Carry-over": p.n.CarryOver != nil, ProcessSection: p.n.Process != nil,
+		RitualsSection: p.n.Rituals != nil, "Carry-over": p.n.CarryOver != nil, ProcessSection: p.n.Process != nil,
 	}
 	if seen, ok := fixed[txt]; ok && seen {
 		p.errorf(line, "repeated section %q", txt)
@@ -487,6 +488,10 @@ func (p *parser) section2(txt string, icon Icon, iconSpan Span, rest string, who
 		p.n.Next = &Next{Span: whole}
 		p.open(2, &p.n.Next.Span)
 		p.sec = secNext
+	case RitualsSection:
+		p.n.Rituals = &Rituals{Span: whole}
+		p.open(2, &p.n.Rituals.Span)
+		p.sec = secRituals
 	case "Carry-over":
 		p.n.CarryOver = &CarryOver{Span: whole}
 		p.open(2, &p.n.CarryOver.Span)
@@ -786,6 +791,20 @@ func (p *parser) list(l *ast.List) {
 		for li := l.FirstChild(); li != nil; li = li.NextSibling() {
 			p.n.Next.Items = append(p.n.Next.Items, p.nextItem(li))
 		}
+	case secRituals:
+		if p.n.Rituals.List != nil {
+			p.errorf(p.line(l), "## %s holds one list", RitualsSection)
+			return
+		}
+		s := p.blockSpan(l)
+		p.n.Rituals.List = &s
+		for li := l.FirstChild(); li != nil; li = li.NextSibling() {
+			if first := li.FirstChild(); first != nil {
+				if _, box := first.FirstChild().(*extast.TaskCheckBox); !box {
+					p.listItem(li, first)
+				}
+			}
+		}
 	case secProcess:
 		if p.n.Process.List != nil {
 			p.errorf(p.line(l), "## Process holds one list")
@@ -904,7 +923,7 @@ func (p *parser) listItem(li, first ast.Node) {
 		p.entry(li, first)
 		return
 	}
-	if !ok || (p.part == nil && p.bucket == nil) {
+	if !ok || (p.part == nil && p.bucket == nil && p.sec != secRituals) {
 		return // no id, or one reported as unplaced
 	}
 	p.placed[first] = true
@@ -929,7 +948,9 @@ func (p *parser) listItem(li, first ast.Node) {
 	p.sent(it)
 	p.fields(it, first)
 	p.addItem(it)
-	if p.part != nil {
+	if p.sec == secRituals {
+		p.n.Rituals.Items = append(p.n.Rituals.Items, it)
+	} else if p.part != nil {
 		p.part.Items = append(p.part.Items, it)
 	} else {
 		p.bucket.Items = append(p.bucket.Items, it)

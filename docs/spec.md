@@ -210,6 +210,29 @@ key is never written in config, and no package reads it from the environment. An
 `api_key_command` is a load error. A command that fails, or a Linear ref whose workspace has
 no table, is an error naming the workspace.
 
+A **ritual** is something only the developer can renew, and agents stall when it lapses: a
+harness's login, a cloud CLI's reauthentication ([ADR 0019]). Each is a `[[rituals]]` entry, in
+file order; there are none by default, and the keys below are the only ones.
+
+```toml
+[[rituals]]
+name    = "gcloud"                      # an item-id slug, unique: its item is ritual-gcloud
+scope   = "project:acme/infra"          # "global", "harness:<name>" or "project:<owner/repo>"
+check   = ["gcloud", "auth", "print-access-token", "--quiet"]
+action  = ["gcloud", "auth", "login"]   # an argv, or a sentence for a step only a browser can take
+timeout = "30s"                         # optional; 30s by default
+```
+
+`name` is lowercase letters, digits and `-`. A `harness:` scope must name a harness in `[harness]`;
+a `project:` scope an `owner/repo`. `check` is a non-empty argv and `action` an argv or a non-blank
+string; `timeout` is a positive Go duration. Load refuses a duplicate name, a bad scope, an
+unknown harness, an empty check or action, a bad timeout and any other key. `main` runs a check
+directly, with no shell and with the process's environment, `argv[0]` looked up on `PATH`: exit 0
+is fine, and a non-zero exit, a timeout or a check that cannot start is due. Its standard output
+is discarded, never logged and never written to the note (a check such as `gcloud auth
+print-access-token` prints a token there); only the first line of its standard error, capped at
+120 characters, reaches the note, in the item's summary.
+
 ## 4. The note
 
 The note format is the worklog template ([`skills/worklog/template.md`](../skills/worklog/template.md)),
@@ -235,6 +258,7 @@ it changes, so everything else, including user prose, round-trips byte for byte
 | Dispatch marker | an HTML comment `<!-- qm pane=<id> ws=<path> -->` before a work item's `^<item-id>`: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, by a send ([§9.1]) or a `fresh` dispatch ([§9.2]), and the `fresh` dispatch's workspace. A send records `pane=` alone, except on an item whose marker has `ws=`, which it leaves as it is |
 | Manual action | a task list item `- [ ]` / `- [x]`, or an ordered one `1. [ ]` in *Next* |
 | Carry-over | the table under `## Carry-over` |
+| Rituals | the list under `## Rituals`, after *Next*: one work item per due ritual ([ADR 0019]) |
 | Process | the list under `## Process` |
 
 A work item's ref is the link opening its title, before the title text: `[<repo>#N](<url>): <title>`,
@@ -270,6 +294,18 @@ The tier is the class of the item's work, one of the closed list in the worklog 
 table ([ADR 0011]). It routes the item's prompts to a harness through config; the note never
 names the harness. A prompt led by a route's command, `/<name>`, reaches a harness of kind
 `omp` as `/skill:<name>`, the only form omp runs a skill in; any other kind gets it as written.
+
+The `## Rituals` section holds one list, whose items are the list form of a work item with the id
+`ritual-<name>`: `` - <icon> <name> (<scope>): <action> — <summary> ^ritual-<name> ``, the action an
+argv in a code span or the configured sentence. `worklog note rituals` adds an item, `TODO`, when a
+ritual's check fails, with the reason as its summary (`check failed: <first line of stderr>`,
+`check timed out after 30s` or `check did not start: <error>`), and moves it to `DONE`, summary
+`check passed`, once the check passes. A due ritual whose item is `DONE` or `DROPPED` reopens it as
+`TODO`; one whose item is open keeps its state and takes the new reason; a fine ritual with no
+item, or a settled one, writes nothing. The section is created after *Next* when the first ritual
+is due, never by `day_open`, so a note without it has no due ritual. Its items belong to no
+project: they are not carried over, and they never derive a heading's icon. An id `ritual-<name>`
+anywhere but this section is an error of `rituals`.
 
 Item and anchor ids are lowercase letters, digits and `-`, unique within a note. Every
 `[[#^<id>|details]]` link in *Next* names a work item or an anchor. A section the note lacks
@@ -370,6 +406,7 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 | `status_set` | Rewrite the status line. | — |
 | `carryover_verdict` | Record keep / defer / drop on a carry-over row; keep moves it into its project's bucket. A keep with no title, on a row linking a work item as `[[<prev>#^<id>\|^<id>]]`, takes that item's title from the note the link names, without its ref link, cost, route, tier, sent status and summary, and its ref, cost, route and tier unless given; any other row's text is the title. The row stays as written. | — |
 | `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the item (`worklog item ^id is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
+| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep the *Rituals* section ([§4.1]) to match, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}]}`, in config order, `why` the reason when due; the checks run before the note's lock is taken. With no ritual configured it writes nothing and needs no note. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `prompt_send` | Send a work item's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane on the item's `qm` marker and leaves its state. | — |
 | `task_dispatch` | Start work on a ref, or on a work item by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. | `task_dispatch` |
 | `private_task` | Write to a project's private tracker ([ADR 0017]); the CLI verb is `private_task`. `{action: "create", project, title, description?, type?, priority? (0 to 4), labels?}` runs `bw create --silent` in the project's main checkout, which prints the new task's id alone, then `bw sync`, and returns the task's `beadwork:owner/repo/<task>` link in `ref`. The task always carries `needs-triage`, whatever `labels` says, as beadwork records no author. `{action: "comment", ref, text}` runs `bw comment` on an existing task, then syncs; an unknown id is an error naming it. A project with no `private = { remote = … }` (§3) is refused, naming that setting, and one whose guards fail never loads (§3). A title or comment starting with `-` is refused, as `bw` would read it as a flag. A failed `bw sync` is a line in `warnings`, never an error: the write has landed locally. It reads, lists and closes nothing, and writes no note, so it commits nothing and takes no `date`. | — |
@@ -686,6 +723,8 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0014]: adr/0014-attention-is-read-from-rex.md
 [ADR 0018]: adr/0018-attention-reads-triage-and-events-from-the-note.md
 [ADR 0017]: adr/0017-a-project-may-have-a-private-tracker.md
+[ADR 0019]: adr/0019-rituals-keep-agents-unblocked.md
+[§3]: #3-configuration
 [§4]: #4-the-note
 [§4.1]: #41-addressable-units
 [§4.3]: #43-transitions

@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 )
 
 // RefreshInput is refresh's input.
@@ -26,6 +27,7 @@ type RefreshOutput struct {
 	Written
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in note order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the work items refresh checked and left as they were, and why"`
+	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
 	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close; none when all is well"`
 }
 
@@ -79,13 +81,25 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 		return RefreshOutput{}, fmt.Errorf("the note does not parse: %w", err)
 	}
 	plan := rec.Gather(ctx, n)
+	var rituals []ritual.State // checked before the lock, as the plan is gathered
+	if rs := d.Config.Rituals; len(rs) > 0 {
+		rituals = ritual.CheckAll(ctx, d.Ritual, rs)
+	}
 
 	var applied []refresh.Applied
 	var skipped []refresh.Skipped
-	_, w, err := d.write(ctx, date, "refresh", func(_ *note.Note, src []byte, _ note.Renderer) ([]byte, string, error) {
+	_, w, err := d.write(ctx, date, "refresh", func(_ *note.Note, src []byte, r note.Renderer) ([]byte, string, error) {
 		out, a, s, err := plan.Apply(src)
 		applied, skipped = a, s
-		return out, headline(a), err
+		head := headline(a)
+		if err != nil || rituals == nil {
+			return out, head, err
+		}
+		out, changes, err := ritual.Apply(out, r, d.Config.Rituals, rituals)
+		if len(changes) > 0 {
+			head += "; " + ritualHeadline(changes)
+		}
+		return out, head, err
 	})
 	if err != nil {
 		return RefreshOutput{}, err
@@ -100,7 +114,7 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if d.Beadwork != nil {
 		warnings = append(warnings, d.Beadwork.Warnings()...)
 	}
-	return RefreshOutput{Written: w, Applied: applied, SkippedItems: skipped, Warnings: warnings}, nil
+	return RefreshOutput{Written: w, Applied: applied, SkippedItems: skipped, Rituals: rituals, Warnings: warnings}, nil
 }
 
 // headline sums up a refresh's changes for its commit message.

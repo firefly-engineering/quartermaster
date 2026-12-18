@@ -28,6 +28,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 )
 
 // Deps are what the tools need from outside, all resolved by main.
@@ -39,6 +40,7 @@ type Deps struct {
 	GH     string           // gh's path, "" when not found
 	Rex    string           // rex's path, "" when not found
 	Env    []string         // the environment jj, git, gh and rex run with
+	Ritual ritual.Runner    // runs a ritual's check, stdout discarded; nil fails every check to start
 	Linear *tracker.Linear  // every configured Linear workspace's tracker; nil when not built
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
 	// around its reads and writes; nil when no project has one.
@@ -202,6 +204,15 @@ func All(d Deps) []Tool {
 				"forced. Also ticks paired checkboxes " +
 				"and derives icons. Returns what it changed and every item it checked and left, with why.",
 			Run: d.refresh,
+		},
+		Def[RitualsInput, RitualsOutput]{
+			Name: "rituals", Verb: "rituals",
+			Description: "Run every configured ritual's check (ADR 0019) and keep the note's Rituals section to match: " +
+				"a due ritual (check exits non-zero, times out or does not start) gets a ritual-<name> item, with its scope " +
+				"and action, and a ritual whose check passes moves its open item to DONE. A check's stdout is discarded " +
+				"and never written; the item's summary holds one short line of its stderr. Returns each ritual's name, " +
+				"scope, due and why. With no ritual configured it writes nothing.",
+			Run: d.rituals,
 		},
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",

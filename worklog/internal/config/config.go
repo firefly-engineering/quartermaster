@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/BurntSushi/toml"
@@ -23,6 +24,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/skills"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
 // Config is the resolved configuration. Every path in it has had `~` expanded.
@@ -33,6 +35,7 @@ type Config struct {
 	Tiers    map[string]string  `toml:"tiers"`   // tier, or default, to a harness's name
 	Projects Projects           `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
 	Linear   map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
+	Rituals  []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
 }
 
 // Vault locates the worklog vault.
@@ -52,6 +55,76 @@ type Dispatch struct {
 // never written in config.
 type Linear struct {
 	APIKeyCommand []string `toml:"api_key_command"`
+}
+
+// DefaultRitualTimeout is how long a ritual's check may run when it names no timeout.
+const DefaultRitualTimeout = 30 * time.Second
+
+// Ritual is something only the developer can renew, and agents stall when it lapses: a login, a
+// credential (ADR 0019). Its check is an argv main runs directly, stdout discarded: exit 0 is
+// fine, a non-zero exit, a timeout or a failed start is due.
+type Ritual struct {
+	Name    string       `toml:"name"`    // an item-id-safe slug, unique: its item is ritual-<name>
+	Scope   string       `toml:"scope"`   // global, harness:<name> or project:<owner/repo>
+	Check   []string     `toml:"check"`   // argv, never a shell line
+	Action  RitualAction `toml:"action"`  // what the developer does when it is due
+	Timeout Duration     `toml:"timeout"` // DefaultRitualTimeout when unset
+}
+
+// The kinds of a ritual's scope, the word before its `:`, except Global, which has none.
+const (
+	ScopeGlobal  = "global"
+	ScopeHarness = "harness"
+	ScopeProject = "project"
+)
+
+// ScopeParts splits the ritual's scope into its kind, one of the Scope constants, and its
+// target: a harness's name or a project's owner/repo, "" for global.
+func (r Ritual) ScopeParts() (kind, target string) {
+	kind, target, _ = strings.Cut(r.Scope, ":")
+	return kind, target
+}
+
+// RitualAction is what the developer does for a due ritual: an argv, which a rex tab can run,
+// or a sentence for a step only a browser can take.
+type RitualAction struct {
+	Argv []string // the command, or nil
+	Text string   // the sentence, or "" for an argv
+}
+
+// UnmarshalTOML reads an array of strings as Argv and a string as Text.
+func (a *RitualAction) UnmarshalTOML(v any) error {
+	switch v := v.(type) {
+	case string:
+		a.Text = v
+	case []any:
+		for _, x := range v {
+			w, ok := x.(string)
+			if !ok {
+				return fmt.Errorf("want an array of strings or a string, not an element of type %T", x)
+			}
+			a.Argv = append(a.Argv, w)
+		}
+	default:
+		return fmt.Errorf("want an array of strings or a string, not %T", v)
+	}
+	return nil
+}
+
+// Duration is a time.Duration written in a file as a string, as "30s".
+type Duration time.Duration
+
+// UnmarshalText parses a duration as time.ParseDuration does.
+func (d *Duration) UnmarshalText(b []byte) error {
+	v, err := time.ParseDuration(string(b))
+	if err != nil {
+		return err
+	}
+	if v <= 0 {
+		return fmt.Errorf("duration %q must be positive", b)
+	}
+	*d = Duration(v)
+	return nil
 }
 
 // Harness is an agent program and how rex starts it: its kind, the process name rex reports
@@ -197,6 +270,9 @@ func Load(opts Options) (Config, error) {
 	if err := validatePrivate(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateRituals(&cfg); err != nil {
+		return Config{}, err
+	}
 	if err := expandPaths(&cfg, opts.Home); err != nil {
 		return Config{}, err
 	}
@@ -221,6 +297,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Tiers    map[string]string         `toml:"tiers"`
 		Projects map[string]toml.Primitive `toml:"projects"`
 		Linear   map[string]Linear         `toml:"linear"`
+		Rituals  []Ritual                  `toml:"rituals"`
 	}{Vault: &cfg.Vault, Dispatch: &cfg.Dispatch}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -233,6 +310,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		cfg.Tiers = file.Tiers
 	}
 	cfg.Linear = file.Linear
+	cfg.Rituals = file.Rituals
 	for key, v := range file.Projects {
 		if key == "root" {
 			if err := md.PrimitiveDecode(v, &cfg.Projects.Root); err != nil {
@@ -324,6 +402,51 @@ func validatePrivate(cfg Config) error {
 			if err := p.Validate(); err != nil {
 				return fmt.Errorf("projects.%s.private: %w", strconv.Quote(repo), err)
 			}
+		}
+	}
+	return nil
+}
+
+// validateRituals checks every ritual (ADR 0019): a unique name that makes an item id, a scope
+// that names a configured harness or a project, a check to run, an action to show, and a
+// positive timeout, which it defaults.
+func validateRituals(cfg *Config) error {
+	seen := map[string]bool{}
+	for i := range cfg.Rituals {
+		r := &cfg.Rituals[i]
+		at := fmt.Sprintf("rituals[%d]", i)
+		if r.Name != "" {
+			at = "ritual " + strconv.Quote(r.Name)
+		}
+		if !note.ValidID(r.Name) {
+			return fmt.Errorf("%s: name %q must be a slug: lowercase letters, digits and - only", at, r.Name)
+		}
+		if seen[r.Name] {
+			return fmt.Errorf("%s: the name is used twice", at)
+		}
+		seen[r.Name] = true
+		kind, target := r.ScopeParts()
+		switch {
+		case r.Scope == ScopeGlobal:
+		case kind == ScopeHarness && r.Scope != kind:
+			if _, ok := cfg.Harness[target]; !ok {
+				return fmt.Errorf("%s: scope %q names no configured harness", at, r.Scope)
+			}
+		case kind == ScopeProject && r.Scope != kind:
+			if !validRef(target) {
+				return fmt.Errorf("%s: scope %q: want project:<owner/repo>", at, r.Scope)
+			}
+		default:
+			return fmt.Errorf("%s: scope %q: want global, harness:<name> or project:<owner/repo>", at, r.Scope)
+		}
+		if len(r.Check) == 0 || r.Check[0] == "" {
+			return fmt.Errorf("%s: check is empty: give the argv that tests it, as [\"tool\", \"arg\"]", at)
+		}
+		if a := r.Action; len(a.Argv) == 0 && strings.TrimSpace(a.Text) == "" || len(a.Argv) > 0 && a.Argv[0] == "" {
+			return fmt.Errorf("%s: action is empty: give an argv or a sentence", at)
+		}
+		if r.Timeout == 0 {
+			r.Timeout = Duration(DefaultRitualTimeout)
 		}
 	}
 	return nil
