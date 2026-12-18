@@ -46,7 +46,8 @@ func TestRealWorklog(t *testing.T) {
 		"| Ship the fix (o/r#9) | merged | 🔄 started |\n| Old (o/r#2) | merged | ✅ done |\n\n## ⬜ o/r\n\n### ✅ Part 1 — Human session: earlier\n\n- done\n\n### ⬜ What remains\n\n#### ⬜ Agent queue\n\n" +
 		"##### 🔄 Go\n\nGo. <!-- qm pane=s/b ws=/w/o/r/issue-7 --> ^a\n\n" +
 		"##### 🔄 Session only\n\nGo. <!-- qm pane=s/c --> ^b\n\n" +
-		"##### 🔍 In review\n\nGo. <!-- qm pane=s/d ws=/w/o/r/issue-8 --> ^ir\n"
+		"##### 🔍 In review\n\nGo. <!-- qm pane=s/d ws=/w/o/r/issue-8 --> ^ir\n\n" +
+		"##### 🔄 [bw-a1b2.1](beadwork:o/r/bw-a1b2.1): Child task\n\nGo. <!-- qm pane=s/e ws=/w/o/r/bw-a1b2-1 --> ^bw\n"
 	notePath := filepath.Join(vault, today+".md")
 	if err := os.WriteFile(notePath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -62,8 +63,11 @@ func TestRealWorklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Branches) != 2 || !p.Branches["issue-7"] || !p.Branches["issue-8"] || p.NextPart != 2 {
-		t.Fatalf("project = %+v, want branches issue-7 and issue-8 and next Part 2", p)
+	if len(p.Branches) != 3 || !p.Branches["issue-7"] || !p.Branches["issue-8"] || !p.Branches["bw-a1b2-1"] || p.NextPart != 2 {
+		t.Fatalf("project = %+v, want branches issue-7, issue-8 and bw-a1b2-1 and next Part 2", p)
+	}
+	if len(p.Refs) != 1 || p.Refs["bw-a1b2-1"] != "beadwork:o/r/bw-a1b2.1" {
+		t.Fatalf("refs = %v, want only the child task's", p.Refs)
 	}
 
 	err = c.WritePart(t.Context(), worklog.Part{Repo: "o/r", N: p.NextPart, Kind: "Land", Title: "Auto-merged", Icon: "✅",

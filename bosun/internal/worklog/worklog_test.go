@@ -3,6 +3,7 @@ package worklog
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +12,8 @@ import (
 const readJSON = `{"path":"/v/2026-12-18.md","errors":[],"note":{"projects":[
  {"repo":"o/other","parts":[],"remains":null},
  {"repo":"o/r","parts":[{"n":1},{"n":3}],"remains":{"buckets":[
-   {"items":[{"id":"a","dispatch":{"pane":"s/b","ws":"/w/o/r/issue-12"}},{"id":"b"},{"id":"c","dispatch":{"pane":"s/c"}}]},
-   {"items":[{"id":"d","dispatch":{"ws":"/w/o/r/ENG-4"}}]}]}}]}}`
+   {"items":[{"id":"a","ref":"beadwork:o/r/bw-a1b2.1","dispatch":{"pane":"s/b","ws":"/w/o/r/bw-a1b2-1"}},{"id":"b"},{"id":"c","ref":"o/r#1","dispatch":{"pane":"s/c"}}]},
+   {"items":[{"id":"d","ref":"acme/ENG-4","dispatch":{"ws":"/w/o/r/ENG-4"}}]}]}}]}}`
 
 func TestProject(t *testing.T) {
 	t.Parallel()
@@ -28,8 +29,12 @@ func TestProject(t *testing.T) {
 	if want := []string{"note", "--config", "/c/worklog.toml", "read", "{}"}; !slices.Equal(got[0], want) {
 		t.Errorf("args = %q, want %q", got[0], want)
 	}
-	if len(p.Branches) != 2 || !p.Branches["issue-12"] || !p.Branches["ENG-4"] || p.NextPart != 4 {
+	if len(p.Branches) != 2 || !p.Branches["bw-a1b2-1"] || !p.Branches["ENG-4"] || p.NextPart != 4 {
 		t.Errorf("project = %+v", p)
+	}
+	// The ref of a dispatched item, by branch; an item with no dispatch checkout or no ref has none.
+	if want := map[string]string{"bw-a1b2-1": "beadwork:o/r/bw-a1b2.1", "ENG-4": "acme/ENG-4"}; !maps.Equal(p.Refs, want) {
+		t.Errorf("refs = %v, want %v", p.Refs, want)
 	}
 	if _, err := New(run, "").Project(t.Context(), "o/none"); err == nil || !strings.Contains(err.Error(), "no section for o/none") {
 		t.Errorf("missing section error = %v", err)

@@ -25,6 +25,23 @@ func TaskRef(repo, branch string, private bool) (tracker.Ref, error) {
 	return ref, nil
 }
 
+// NoteTaskRef is the private task a note's work item names for branch, read from the ref the
+// item's title links (`beadwork:o/r/bw-a1b2.1`), for a dispatch branch that is no task id as it
+// stands: a child task's `.` is a `-` in its checkout and branch (tracker.TaskName), so
+// `bw-a1b2-1` alone cannot say `bw-a1b2.1`. ok is false for no ref, any other tracker's ref, a
+// task of another repo, or a task whose dispatch name is not the branch; the branch then maps
+// by its shape. The note is trusted only for the project's own repo's beadwork tasks.
+func NoteTaskRef(repo, branch, noteRef string) (ref tracker.Ref, ok bool) {
+	if noteRef == "" {
+		return tracker.Ref{}, false
+	}
+	ref, err := tracker.ParseRef(noteRef, "")
+	if err != nil || ref.Task == "" || ref.Repo != repo || tracker.TaskName(ref.Task) != branch {
+		return tracker.Ref{}, false
+	}
+	return ref, true
+}
+
 // readIssue fills pr's issue labels from the issue its non-GitHub branch names, or says in
 // IssueUnread why they could not be read: the label gates fail closed on that.
 //
@@ -34,7 +51,17 @@ func TaskRef(repo, branch string, private bool) (tracker.Ref, error) {
 // that is both (a beadwork prefix equal to the team key, with a numeric suffix) is therefore
 // read as Linear. The choice is made on the branch's shape alone, never on whether the issue
 // exists, so a missing issue does not fall through to the other tracker.
-func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, pr *PR) {
+//
+// Before all that, a project with a private tracker takes the task from today's note: the
+// beadwork ref of the work item whose `fresh` dispatch checkout is the branch (noteRef, "" for
+// none; see NoteTaskRef). It wins over the shape, so a child task's branch maps to its task.
+func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, pr *PR, noteRef string) {
+	if proj.Private != nil {
+		if ref, ok := NoteTaskRef(repo, pr.Head, noteRef); ok {
+			p.read(ctx, p.Beadwork, "private tracker", ref, pr)
+			return
+		}
+	}
 	ref, lerr := LinearRef(pr.Head, proj.Linear)
 	if lerr == nil {
 		p.read(ctx, p.Linear, "Linear", ref, pr)

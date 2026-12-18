@@ -3,6 +3,7 @@ package automerge
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,3 +165,89 @@ func TestPassTriesLinearBeforeBeadwork(t *testing.T) {
 type staleTracker struct{ tracker.Tracker }
 
 func (staleTracker) Warnings() []string { return []string{"bw sync failed"} }
+
+func TestNoteTaskRef(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, branch, ref string
+		want              tracker.Ref
+		ok                bool
+	}{
+		{"child task", "bw-a1b2-1", "beadwork:o/r/bw-a1b2.1", tracker.Ref{Repo: "o/r", Task: "bw-a1b2.1"}, true},
+		{"task", "bw-a1b2", "beadwork:o/r/bw-a1b2", bw1, true},
+		{"no ref", "bw-a1b2", "", tracker.Ref{}, false},
+		{"github ref", "bw-a1b2", "o/r#4", tracker.Ref{}, false},
+		{"linear ref", "eng-4", "acme/ENG-4", tracker.Ref{}, false},
+		{"another repo's task", "bw-a1b2", "beadwork:o/other/bw-a1b2", tracker.Ref{}, false},
+		{"task the branch does not name", "bw-ffff", "beadwork:o/r/bw-a1b2", tracker.Ref{}, false},
+		{"malformed", "bw-a1b2", "beadwork:o/r", tracker.Ref{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got, ok := NoteTaskRef("o/r", tt.branch, tt.ref); ok != tt.ok || got != tt.want {
+				t.Fatalf("NoteTaskRef = %+v, %v; want %+v, %v", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+// TestPassMapsChildTaskBranchFromNote: a child task's branch `bw-a1b2-1` is the task
+// `bw-a1b2.1` of the item whose dispatch checkout names it, and both label gates read that task.
+func TestPassMapsChildTaskBranchFromNote(t *testing.T) {
+	t.Parallel()
+	child := tracker.Ref{Repo: "o/r", Task: "bw-a1b2.1"}
+	tests := []struct {
+		name, branch string
+		noteRef      string
+		have         []tracker.Issue
+		want         string // "" merges
+		reads        []tracker.Ref
+	}{
+		{"no labels merges", "bw-a1b2-1", "beadwork:o/r/bw-a1b2.1", []tracker.Issue{{Ref: child}}, "", []tracker.Ref{child}},
+		{"no-automerge holds", "bw-a1b2-1", "beadwork:o/r/bw-a1b2.1", []tracker.Issue{{Ref: child, Labels: []string{"no-automerge"}}},
+			"#1 no-automerge: its issue has the label", []tracker.Ref{child}},
+		{"ready-for-human holds", "bw-a1b2-1", "beadwork:o/r/bw-a1b2.1", []tracker.Issue{{Ref: child, Labels: []string{tracker.LabelHuman}}},
+			"#1 ready-for-human: its issue is ready-for-human", []tracker.Ref{child}},
+		{"the note wins over the shape", "bw-a1b2-1", "beadwork:o/r/bw-a1b2.1",
+			[]tracker.Issue{{Ref: child}, {Ref: tracker.Ref{Repo: "o/r", Task: "bw-a1b2-1"}, Labels: []string{"no-automerge"}}}, "", []tracker.Ref{child}},
+		{"unknown task holds", "bw-a1b2-1", "beadwork:o/r/bw-a1b2.1", nil,
+			"its issue could not be checked: reading beadwork:o/r/bw-a1b2.1", []tracker.Ref{child}},
+		{"a branch no dispatch names keeps the shape", "bw-a1b2", "", []tracker.Issue{{Ref: bw1}}, "", []tracker.Ref{bw1}},
+		{"a foreign repo's ref is not trusted", "bw-a1b2", "beadwork:o/other/bw-a1b2", []tracker.Issue{{Ref: bw1}}, "", []tracker.Ref{bw1}},
+		{"unknown by shape still holds", "bw-a1b2-1", "", nil,
+			"its issue could not be checked: reading beadwork:o/r/bw-a1b2-1", []tracker.Ref{{Repo: "o/r", Task: "bw-a1b2-1"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeGH{resp: linearResp(tt.branch), polls: []string{"merged"}}
+			n := note(tt.branch)
+			if tt.noteRef != "" {
+				n.project.Refs = map[string]string{tt.branch: tt.noteRef}
+			}
+			bw := trackertest.New(t)
+			for _, is := range tt.have {
+				bw.Add(is)
+			}
+			var out bytes.Buffer
+			ps := newPass(f, n, &out)
+			ps.Beadwork = bw
+			if err := ps.Run(t.Context(), privateProjects(false, true)); err != nil {
+				t.Fatal(err)
+			}
+			if got := bw.Reads(); !slices.Equal(got, tt.reads) {
+				t.Errorf("reads = %v, want %v", got, tt.reads)
+			}
+			if tt.want == "" {
+				if !f.merged() {
+					t.Fatalf("not merged: out %q", out.String())
+				}
+				return
+			}
+			if f.merged() || !strings.Contains(out.String(), tt.want) {
+				t.Fatalf("merged %v, out %q, want held with %q", f.merged(), out.String(), tt.want)
+			}
+		})
+	}
+}
