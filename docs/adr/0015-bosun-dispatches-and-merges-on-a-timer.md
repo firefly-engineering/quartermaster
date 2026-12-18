@@ -1,7 +1,5 @@
 # bosun, a second tool, feeds agents and merges on a timer, one pass at a time
 
-Status: proposed
-
 Every dispatch so far starts with a human. The developer wants agents kept fed across
 projects without that. This is the suite's second tool
 ([ADR 0009](0009-quartermaster-is-the-suite.md)), **bosun**: its own binary, `bosun.toml`

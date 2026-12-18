@@ -1,7 +1,5 @@
 # Linear is a second tracker; a Linear ref is `<workspace>/<TEAM>-<N>`
 
-Status: proposed
-
 The developer's professional projects track their work in Linear, and the personal ones in
 GitHub Issues. Spec §1 made "any issue tracker other than GitHub" a non-goal, and
 [ADR 0007](0007-refs-are-owner-repo-number.md) made every ref `owner/repo#N`. Both give way:
