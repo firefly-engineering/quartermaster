@@ -29,6 +29,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
@@ -45,12 +46,14 @@ type host struct {
 	cwd      string   // relative --config and --vault resolve against it; "" when unknown
 	lookPath func(string) (string, error)
 	now      func() time.Time
+	exe      string // this executable's path, which a ritual's tab runs; "" when unknown
 }
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
-	return host{
+	exe, _ := os.Executable()
+	return host{exe: exe,
 		getenv: os.Getenv, environ: os.Environ(), home: home, cwd: cwd,
 		lookPath: exec.LookPath, now: time.Now,
 	}
@@ -67,7 +70,8 @@ func usage(stderr io.Writer) int {
 		"       worklog note [--config <file>] [--vault <repo>] "+verbs+" [<json input>]\n"+
 		"       worklog send <vault> <date> <item-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <item-id | pane-id>\n"+
-		"       worklog jump [--config <file>] [--vault <repo>] --back")
+		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
+		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>")
 	return 2
 }
 
@@ -90,6 +94,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return note(args[1:], stdout, stderr, h)
 	case "jump":
 		return jump(args[1:], stdout, stderr, h)
+	case "ritual":
+		return ritualVerb(args[1:], stdout, stderr, h)
 	case "send":
 		if len(args) != 4 {
 			return usage(stderr)
@@ -107,6 +113,11 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		err = verifyPrivate(context.Background(), &cfg, h, stderr)
 	}
+	if err == nil && strings.HasPrefix(args[2], qmnote.RitualPrefix) {
+		// A ritual item's ▶ button shares the prompt buttons' one Shell command, which hands its
+		// vault, date and item id to send (spec §9.1): its id opens the ritual's tab.
+		return sendRitual(cfg, args, stdout, stderr, h)
+	}
 	if err == nil {
 		d := deps(cfg, h)
 		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env}
@@ -119,6 +130,77 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog send:", err)
+		return 1
+	}
+	return 0
+}
+
+// sendRitual is send for a ritual item's id, `ritual-<name>`: it validates the vault, date and
+// id as Send does, since any web page can open the button's URI, then opens the ritual's tab.
+func sendRitual(cfg config.Config, args []string, stdout, stderr io.Writer, h host) int {
+	vault, date, id := args[0], args[1], args[2]
+	var err error
+	switch {
+	case !qmnote.IsDate(date):
+		err = fmt.Errorf("not a date: %q", date)
+	case !qmnote.ValidID(id):
+		err = fmt.Errorf("not an item id: %q", id)
+	case !qmsend.SameDir(vault, filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)):
+		err = fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
+	default:
+		var opened tools.RitualOpened
+		opened, err = deps(cfg, h).RitualOpen(context.Background(), date, strings.TrimPrefix(id, qmnote.RitualPrefix))
+		if err == nil {
+			_, err = fmt.Fprintln(stdout, opened)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog send:", err)
+		return 1
+	}
+	return 0
+}
+
+// ritualVerb is `worklog ritual <name>`: it opens a rex tab, in the developer's current session,
+// that runs `worklog ritual --run <name>`. With --run it is that tab's program: it runs the
+// ritual's action here, in this terminal, and then its check, which closes the item when it
+// passes (ADR 0019). Neither form is a tool: an agent never runs an action.
+func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
+	var date string
+	var runHere bool
+	cfg, rest, err := configFlagsWith("ritual", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.StringVar(&date, "date", "", "the date of the note holding the ritual's item, YYYY-MM-DD; today when absent")
+		fs.BoolVar(&runHere, "run", false, "run the action here, then the check, instead of opening a tab for it")
+	})
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
+		return usage(stderr)
+	}
+	if err == nil && date != "" && !qmnote.IsDate(date) {
+		err = fmt.Errorf("not a date: %q", date)
+	}
+	if err == nil {
+		d := deps(cfg, h)
+		if runHere {
+			var ran tools.RitualRan
+			if ran, err = d.RitualExec(context.Background(), date, rest[0]); err == nil {
+				if ran.ActionErr != nil {
+					_, _ = fmt.Fprintf(stdout, "the action ended with: %v\n", ran.ActionErr)
+				}
+				if ran.State.Due {
+					_, err = fmt.Fprintf(stdout, "ritual %s is still due: %s\n", rest[0], ran.State.Why)
+				} else {
+					_, err = fmt.Fprintf(stdout, "ritual %s: check passed\n", rest[0])
+				}
+			}
+		} else {
+			var opened tools.RitualOpened
+			if opened, err = d.RitualOpen(context.Background(), date, rest[0]); err == nil {
+				_, err = fmt.Fprintln(stdout, opened)
+			}
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog ritual:", err)
 		return 1
 	}
 	return 0
@@ -250,7 +332,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
 	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
-		Ritual:   ritualRunner(h),
+		Ritual: ritualRunner(h), Act: ritualAction(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h)}
 }
@@ -266,6 +348,22 @@ func ritualRunner(h host) ritual.Runner {
 		}
 		_, err = command.Run(ctx, path, "", h.environ, argv[1:])
 		return err
+	}
+}
+
+// ritualAction runs a ritual's action (ADR 0019) in the terminal main was started in: argv[0]
+// looked up on PATH, the standard streams this process's own, so the developer can answer it.
+// Only `worklog ritual --run` calls it, in the tab the developer's click opened.
+func ritualAction(h host) func(context.Context, []string) error {
+	return func(ctx context.Context, argv []string) error {
+		path, err := h.lookPath(argv[0])
+		if err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(ctx, path, argv[1:]...)
+		cmd.Env = h.environ
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return cmd.Run()
 	}
 }
 

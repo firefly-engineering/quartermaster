@@ -254,6 +254,7 @@ func (f *Fake) Edit(edit func(*State)) {
 //	focus-back
 //	new <label> <cwd>
 //	window new <session> <label> <cwd>
+//	window run <session> <label> <cwd> <argv, space-joined>
 func (f *Fake) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -291,6 +292,14 @@ func (f *Fake) call(args []string) ([]byte, error) {
 	c, err := parse(args)
 	if err != nil {
 		return nil, err
+	}
+	if c.name == "window run" && c.session == "" {
+		// No -s: rex's selected session, the focused pane's, else the only one.
+		if sid, _, ok := strings.Cut(s.Focused, "/"); ok {
+			c.session = sid
+		} else if len(s.Sessions) == 1 {
+			c.session = s.Sessions[0].ID
+		}
 	}
 	f.calls = append(f.calls, c.String())
 	fail := func(key string) error {
@@ -366,6 +375,10 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 			r.Blocks = append(r.Blocks, block{b.ID, b.Label, b.Window})
 		}
 		return json.Marshal(r)
+	case "window run":
+		n := next()
+		sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: "t" + n, Cwd: c.cwd, Label: c.label})
+		return []byte(`{"session_id":"` + sess.ID + `","block_ids":["p` + n + `"]}`), nil
 	case "window new":
 		n := next()
 		sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: "t" + n, Cwd: c.cwd})
@@ -458,6 +471,8 @@ func (c call) String() string {
 		return "new " + c.label + " " + c.cwd
 	case "window new":
 		return "window new " + c.session + " " + c.label + " " + c.cwd
+	case "window run":
+		return "window run " + c.session + " " + c.label + " " + c.cwd + " " + c.text
 	}
 	return c.name + " " + pane
 }
@@ -525,6 +540,11 @@ func parse(args []string) (call, error) {
 	}
 	var words []string
 	for i := 0; i < len(rest); i++ {
+		if rest[i] == "--" && c.name == "window new" {
+			// A tab running a program: everything after -- is its argv, as the one text.
+			c.name, c.text = "window run", strings.Join(rest[i+1:], " ")
+			break
+		}
 		switch a := rest[i]; a {
 		case "-s", "-b", "-c":
 			if i+1 == len(rest) {
@@ -539,13 +559,13 @@ func parse(args []string) (call, error) {
 			case "-c":
 				c.cwd = rest[i]
 			}
-		case "--json", "--focus=false", "--trim", "--unwrap":
+		case "--json", "--focus=false", "--keep-open", "--trim", "--unwrap":
 		default:
 			words = append(words, a)
 		}
 	}
 	switch c.name {
-	case "new", "window new":
+	case "new", "window new", "window run":
 		if len(words) != 1 {
 			return call{}, bad
 		}

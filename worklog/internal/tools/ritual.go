@@ -2,11 +2,13 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
@@ -44,6 +46,82 @@ func (d Deps) RitualCheck(ctx context.Context, date, name string) (ritual.State,
 		return ritual.State{}, err
 	}
 	return states[0], nil
+}
+
+// RitualOpened is a ritual's action started in a rex tab.
+type RitualOpened struct {
+	Name string
+	Pane string // the tab's pane; "" when rex's answer named none
+}
+
+func (o RitualOpened) String() string {
+	if o.Pane == "" {
+		return "opened a tab for ritual " + o.Name
+	}
+	return "opened a tab for ritual " + o.Name + " (" + o.Pane + ")"
+}
+
+// ritualByName is the configured ritual called name.
+func (d Deps) ritualByName(name string) (config.Ritual, error) {
+	i := slices.IndexFunc(d.Config.Rituals, func(r config.Ritual) bool { return r.Name == name })
+	if i < 0 {
+		return config.Ritual{}, fmt.Errorf("no ritual %q: the configured ones are %s", name, ritualNames(d.Config.Rituals))
+	}
+	return d.Config.Rituals[i], nil
+}
+
+// RitualOpen is `worklog ritual <name>`, which a ritual item's ▶ button runs on the developer's
+// click: it opens one tab in rex's current session, labelled `ritual <name>`, running
+// `worklog ritual --run <name>`, which runs the action and then the check (RitualExec). The
+// action is not run here, so this call returns as soon as the tab is open, and nothing waits on
+// the developer. A sentence action has no argv to run and is an error. date, "" for today (UTC),
+// names the note the check updates.
+func (d Deps) RitualOpen(ctx context.Context, date, name string) (RitualOpened, error) {
+	r, err := d.ritualByName(name)
+	if err != nil {
+		return RitualOpened{}, err
+	}
+	if len(r.Action.Argv) == 0 {
+		return RitualOpened{}, fmt.Errorf("ritual %q: its action is a sentence, which only you can do: %s", name, strings.TrimSpace(r.Action.Text))
+	}
+	if d.Exe == "" {
+		return RitualOpened{}, errors.New("ritual: cannot find this worklog executable to run in the tab")
+	}
+	argv := []string{d.Exe, "ritual", "--run"}
+	if date != "" {
+		argv = append(argv, "--date", date)
+	}
+	argv = append(argv, name)
+	pane, err := rex.New(d.Rex, d.Env).TabRun(ctx, d.Home, "ritual "+name, argv)
+	if err != nil {
+		return RitualOpened{}, fmt.Errorf("ritual %s: %w", name, err)
+	}
+	return RitualOpened{Name: name, Pane: pane}, nil
+}
+
+// RitualRan is a ritual's action run and its check after it.
+type RitualRan struct {
+	State     ritual.State
+	ActionErr error // how the action ended, nil for exit 0; the check decides all the same
+}
+
+// RitualExec is `worklog ritual --run <name>`, the program of a ritual's tab: it runs the action
+// through Act, then the ritual's check (RitualCheck), which moves the item to DONE when it passes.
+// The action's own failure does not stop the check: the check says whether the ritual is done.
+func (d Deps) RitualExec(ctx context.Context, date, name string) (RitualRan, error) {
+	r, err := d.ritualByName(name)
+	if err != nil {
+		return RitualRan{}, err
+	}
+	if len(r.Action.Argv) == 0 {
+		return RitualRan{}, fmt.Errorf("ritual %q: its action is a sentence, with nothing to run", name)
+	}
+	if d.Act == nil {
+		return RitualRan{}, errors.New("ritual: no way to run an action")
+	}
+	ran := RitualRan{ActionErr: d.Act(ctx, r.Action.Argv)}
+	ran.State, err = d.RitualCheck(ctx, date, name)
+	return ran, err
 }
 
 func ritualNames(rs []config.Ritual) string {

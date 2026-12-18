@@ -66,7 +66,7 @@ func (s Sender) SendItem(ctx context.Context, vault, date, id, extra string) (Se
 	if !note.ValidID(id) {
 		return Sent{}, fmt.Errorf("not an item id: %q", id)
 	}
-	if s.Engine == nil || !sameDir(vault, filepath.Join(s.Engine.Repo, s.Engine.Dir)) {
+	if s.Engine == nil || !SameDir(vault, filepath.Join(s.Engine.Repo, s.Engine.Dir)) {
 		return Sent{}, fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir: a send records its pane there", vault)
 	}
 	path := filepath.Join(vault, date+".md")
@@ -391,8 +391,8 @@ func InCheckout(root, dir string) bool {
 	return err == nil && real != root && Within(real, dir)
 }
 
-// sameDir reports whether a and b name one existing directory, through symlinks.
-func sameDir(a, b string) bool {
+// SameDir reports whether a and b name one existing directory, through symlinks.
+func SameDir(a, b string) bool {
 	fa, err := os.Stat(a)
 	if err != nil {
 		return false
