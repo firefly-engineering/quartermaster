@@ -52,12 +52,16 @@ const (
 // BucketNames are the fixed buckets under a project's *What remains*, in template order.
 var BucketNames = []string{
 	"Decisions for you",
+	TriageBucket,
 	ActionsBucket,
 	"Agent queue",
 	SentBucket,
 	"Outside input: chase",
 	"Waiting",
 }
+
+// TriageBucket is the bucket of issues needing triage (ADR 0018).
+const TriageBucket = "Triage"
 
 // ActionsBucket is the bucket of manual actions only the user can do.
 const ActionsBucket = "Your actions"

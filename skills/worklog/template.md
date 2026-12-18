@@ -8,7 +8,8 @@ Bucket names stay the same from day to day, because the next morning's open read
 
 | Bucket | Holds |
 |---|---|
-| Decisions for you | HITL items: `ready-for-human`, `needs-triage`, `needs-info`, and open questions. Ordered by what each unblocks |
+| Decisions for you | HITL items: `ready-for-human`, `needs-info`, and open questions. Ordered by what each unblocks |
+| Triage | Issues needing triage: unlabeled, `needs-triage`, or in a Linear team's triage state. |
 | Your actions | Manual operations only the user can run |
 | Agent queue | `ready-for-agent` tickets, in dependency order |
 | Sent to other repos | Cross-repo items and their sent status |
@@ -61,6 +62,10 @@ Unblocks <…>. <why that route>. Cost: <cost>. Route: `<skill>`. Tier: `<tier>`
 > ```
 
 - <icon> [<repo>#M](url): <a decision with no prompt yet, one line>
+
+#### <icon> Triage
+
+- —
 
 #### <icon> Your actions
 

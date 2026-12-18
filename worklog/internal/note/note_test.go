@@ -100,6 +100,7 @@ func TestRealNote(t *testing.T) {
 		icon Icon
 	}{
 		{"Decisions for you", IconNone},
+		{"Triage", IconNone},
 		{"Your actions", IconNone},
 		{"Agent queue", IconTodo},
 		{"Sent to other repos", IconNone},
@@ -115,7 +116,7 @@ func TestRealNote(t *testing.T) {
 		}
 	}
 
-	q := r.Buckets[2]
+	q := r.Buckets[3]
 	if len(q.Items) != 1 {
 		t.Fatalf("agent queue items: %d", len(q.Items))
 	}

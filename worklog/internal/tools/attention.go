@@ -13,6 +13,10 @@ import (
 // decisionsBucket is the bucket of what only the user can settle.
 const decisionsBucket = "Decisions for you"
 
+// stuckPrefix starts the summary of a WAITING item whose dispatch escalated and waits on a
+// human to start it (spec §9.2, §11).
+const stuckPrefix = "stuck:"
+
 // questionPrefix starts the summary of a WAITING item that asks the user something.
 const questionPrefix = "question:"
 
@@ -24,7 +28,7 @@ type AttentionInput struct {
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the work item whose marker records it"`
-	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question:, and every open item in Decisions for you"`
+	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question: or stuck:, and every open item in Decisions for you or Triage"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or the note has parse errors"`
 }
 
@@ -45,8 +49,10 @@ type AsyncView struct {
 	Item    string `json:"item,omitempty" jsonschema:"the work item id; absent for a bucket entry with none"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; decision: an item of Decisions for you"`
-	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; decision: an item of Decisions for you; triage: an open item of Triage"`
+	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:"`
+	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
+	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
 }
 
@@ -100,10 +106,18 @@ func (d Deps) attention(ctx context.Context, in AttentionInput) (AttentionOutput
 			_, summary := note.SplitSummary(it.Title)
 			if q, ok := strings.CutPrefix(summary, questionPrefix); ok && l.icon == note.IconWaiting {
 				v.Why, v.Text = "question", strings.TrimSpace(q)
+			} else if q, ok := strings.CutPrefix(summary, stuckPrefix); ok && l.icon == note.IconWaiting {
+				v.Why, v.Text, v.Tier = "stuck", strings.TrimSpace(q), it.Tier
 			}
 		}
 		if v.Why == "" && l.bucket == decisionsBucket && open {
 			v.Why = "decision"
+		}
+		if v.Why == "" && l.bucket == note.TriageBucket && open {
+			v.Why = "triage"
+		}
+		if (v.Why == "triage" || v.Why == "stuck") && l.item != nil {
+			v.Ref = l.item.Ref
 		}
 		if v.Why != "" {
 			out.Async = append(out.Async, v)
