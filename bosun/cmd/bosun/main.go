@@ -144,7 +144,8 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 }
 
 // mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
-// looks up neither gh nor the worklog.
+// looks up neither gh nor the worklog. A Linear workspace in cfg gives it Linear access, to read
+// the issue of a Linear-dispatched PR.
 func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
 		return nil
@@ -161,6 +162,9 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host)
 		GitHub: automerge.NewGitHub(runner(gh, h.environ)),
 		Notes:  wl,
 		Out:    stdout,
+	}
+	if len(cfg.Linear) > 0 {
+		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
 	}
 	return p.Run(ctx, cfg.Projects)
 }

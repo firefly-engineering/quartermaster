@@ -160,6 +160,10 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
 	// A failing project is reported and makes the tick fail.
 	bad := script(t, bin, "gh", "echo boom >&2; exit 1\n")
 	h.lookPath = func(string) (string, error) { return bad, nil }
+	// A second tick gets its own state directory: a child another parallel test forks between its
+	// fork and exec holds a copy of every descriptor, so the first tick's released lock can still
+	// look held for a moment.
+	h.home = t.TempDir()
 	errb.Reset()
 	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "auto-merge o/r") {
 		t.Fatalf("tick = %d %q, want 1 naming the project", code, errb.String())
@@ -266,6 +270,10 @@ esac
 		return "", errors.New("not found: " + name) // no gh
 	}
 	errb.Reset()
+	// A second tick gets its own state directory: a child another parallel test forks between its
+	// fork and exec holds a copy of every descriptor, so the first tick's released lock can still
+	// look held for a moment.
+	h.home = t.TempDir()
 	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "o/web: gh is not available") {
 		t.Fatalf("tick = %d %q, want 1 naming the project", code, errb.String())
 	}
@@ -279,4 +287,59 @@ func firstTier(t *testing.T) string {
 		t.Fatalf("tiers %v, %v", tiers, err)
 	}
 	return tiers[0]
+}
+
+// TestTickMergePassReadsLinearIssue holds a Linear-dispatched PR whose Linear issue has
+// no-automerge, through a fake gh, a fake worklog and a fake Linear: the merge pass reads the
+// issue with the workspace's key and the PR's branch mapped by the project's linear.team.
+func TestTickMergePassReadsLinearIssue(t *testing.T) {
+	t.Parallel()
+	bin, home := t.TempDir(), t.TempDir()
+	gh := script(t, bin, "gh", `case "$*" in
+  "api repos/o/r") echo '{"default_branch":"main"}' ;;
+  "api --paginate repos/o/r/pulls?state=open&per_page=100")
+    echo '[{"number":1,"html_url":"https://github.com/o/r/pull/1","draft":false,"labels":[],"head":{"ref":"eng-5","sha":"sha1","repo":{"full_name":"o/r"}},"base":{"ref":"main"}}]' ;;
+  "api repos/o/r/pulls/1") echo '{"mergeable":true,"draft":false,"additions":1,"deletions":1,"changed_files":1}' ;;
+  "api --paginate repos/o/r/pulls/1/files?per_page=100") echo '[{"filename":"a.go"}]' ;;
+  "api --paginate repos/o/r/commits/sha1/check-runs?per_page=100") echo '{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}' ;;
+  "api repos/o/r/commits/sha1/status") echo '{"statuses":[]}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"items":[{"dispatch":{"ws":"/w/eng-5"}}]}]}}]}}'
+`)
+	key := script(t, bin, "key", "echo lin_key_for_test\n")
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"data":{"issue":{"title":"t","description":"","url":"u","priority":0,"project":null,"state":{"type":"started"},"labels":{"nodes":[{"name":"no-automerge"}]}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[linear.acme]\napi_key_command = [\"" + key + "\"]\n" +
+		"[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.linear = srv.URL
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "#1 no-automerge: its issue has the label") {
+		t.Errorf("stdout = %q, want the stack held for its Linear issue's label", out.String())
+	}
+	if !slices.Equal(auth, []string{"lin_key_for_test"}) {
+		t.Errorf("Linear saw Authorization %q, want the key once", auth)
+	}
 }

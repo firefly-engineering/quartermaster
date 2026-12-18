@@ -85,6 +85,13 @@ func (c Config) validate() error {
 			if err := am.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", repo, err))
 			}
+			// Auto-merge reads a Linear-dispatched PR's issue labels, so it needs the key.
+			if l := c.Projects[repo].Linear; l != nil {
+				ws, _, _ := strings.Cut(l.Team, "/")
+				if _, ok := c.Linear[ws]; !ok {
+					errs = append(errs, fmt.Errorf("projects.%q.auto_merge: its Linear team %q needs a [linear.%s] with api_key_command", repo, l.Team, ws))
+				}
+			}
 		}
 	}
 	if c.Dispatch != nil && c.Dispatch.Max < 1 {
