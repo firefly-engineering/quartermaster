@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/private"
@@ -490,6 +491,51 @@ func TestRefreshWarnsOfPrivateTracker(t *testing.T) {
 				if !strings.Contains(out.Warnings[i], w) {
 					t.Errorf("warning %d = %q, want %q", i, out.Warnings[i], w)
 				}
+			}
+		})
+	}
+}
+
+// TestRefreshClosesPrivateTask closes the task of a DONE item through bw once, and shows a bw
+// failure as a warning naming the task, with the refresh itself succeeding.
+func TestRefreshClosesPrivateTask(t *testing.T) {
+	t.Parallel()
+	const done = "- ✅ [web#17](https://github.com/acme/web/issues/17): settled, cookies only"
+	const task = "- ✅ [bw-a1b2](beadwork:acme/web/bw-a1b2): settled, cookies only ^bw1"
+	for _, closeFails := range []bool{false, true} {
+		t.Run(map[bool]string{false: "closes", true: "bw fails"}[closeFails], func(t *testing.T) {
+			t.Parallel()
+			d := fixtureDeps(t, edited(t, done, task), true)
+			var mu sync.Mutex
+			var closes []string
+			d.Beadwork = tracker.NewSyncedBeadwork(tracker.NewBeadwork(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "show":
+					return []byte(`{"id":"bw-a1b2","title":"t","status":"open"}`), nil
+				case "close":
+					mu.Lock()
+					defer mu.Unlock()
+					closes = append(closes, strings.Join(args, " "))
+					if closeFails {
+						return nil, errors.New("disk full")
+					}
+				}
+				return nil, nil
+			}, func(string) (string, error) { return "/co/acme/web", nil }))
+			rec := refresh.Reconciler{Tracker: tracker.Router{GitHub: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Beadwork: d.Beadwork},
+				Rex: rex.Client{Run: noRun(t)}}
+			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"close bw-a1b2 --reason worklog item ^bw1 is DONE"}; !slices.Equal(closes, want) {
+				t.Errorf("closes %q, want %q", closes, want)
+			}
+			switch {
+			case closeFails && (len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "beadwork:acme/web/bw-a1b2") || !strings.Contains(out.Warnings[0], "disk full")):
+				t.Errorf("warnings %q", out.Warnings)
+			case !closeFails && len(out.Warnings) != 0:
+				t.Errorf("warnings %q", out.Warnings)
 			}
 		})
 	}

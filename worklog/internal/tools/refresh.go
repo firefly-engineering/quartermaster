@@ -26,7 +26,7 @@ type RefreshOutput struct {
 	Written
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in note order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the work items refresh checked and left as they were, and why"`
-	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, or whose bw sync failed; none when all is well"`
+	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close; none when all is well"`
 }
 
 // refresh reconciles the note with GitHub and rex (spec §6, §11). It asks them before it
@@ -96,7 +96,7 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if skipped == nil {
 		skipped = []refresh.Skipped{}
 	}
-	warnings := rec.PrivateWarnings(ctx)
+	warnings := append(rec.PrivateWarnings(ctx), plan.Warnings()...)
 	if d.Beadwork != nil {
 		warnings = append(warnings, d.Beadwork.Warnings()...)
 	}
@@ -118,6 +118,8 @@ func headline(applied []refresh.Applied) string {
 			part += " " + a.Status
 		}
 		switch {
+		case a.Task != "":
+			part += " private task closed"
 		case a.Workspace != "":
 			part += " checkout removed"
 		case a.Tab != "":

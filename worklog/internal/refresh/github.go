@@ -48,6 +48,9 @@ func (g *gatherer) ask(ctx context.Context, ref note.Ref) evidence {
 	if ref.Linear() {
 		return linearEvidence(ref, is)
 	}
+	if ref.Beadwork() {
+		return beadworkEvidence(ref, is)
+	}
 	switch is.Reason {
 	case tracker.Completed:
 		if is.ClosedBy != "" {
@@ -76,4 +79,15 @@ func linearEvidence(ref note.Ref, is tracker.Issue) evidence {
 		return evidence{to: note.Dropped, summary: "Linear state duplicate: " + is.URL}
 	}
 	return evidence{reason: fmt.Sprintf("%s is closed as %q on Linear", ref, is.Reason)}
+}
+
+// beadworkEvidence reads a closed private task (ADR 0017): closed, whatever the reason bw
+// recorded, is DONE, the summary naming beadwork's state. Dropping a private item is the user's
+// call, so no reason is read as DROPPED.
+func beadworkEvidence(ref note.Ref, is tracker.Issue) evidence {
+	summary := "beadwork state closed"
+	if is.Reason != "" {
+		summary += " (" + string(is.Reason) + ")"
+	}
+	return evidence{to: note.Done, summary: summary + ": " + ref.String()}
 }
