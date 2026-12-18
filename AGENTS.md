@@ -10,11 +10,11 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | Path | Holds |
 |---|---|
 | `worklog/cmd/worklog/` | the `worklog` binary's entry point |
-| `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), and dispatch's jj and git |
+| `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), dispatch's jj and git, and a Linear workspace's `api_key_command` |
 | `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
 | `worklog/internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |
 | `worklog/internal/engine/` | the mutation engine: lock, hash check, rename, jj commit; the only writer of a note (ADR 0006) |
-| `internal/tracker/` | the `Tracker` interface behind every issue call (read, list `ready-for-agent`, comment, set label or state), and its GitHub implementation over `gh` (ADR 0013) |
+| `internal/tracker/` | the `Tracker` interface behind every issue call (read, list `ready-for-agent`, comment, set label or state), its GitHub implementation over `gh`, and its Linear one over Linear's GraphQL API with `net/http` (ADR 0013) |
 | `internal/tracker/trackertest/` | a fake tracker, in memory, for the tests of the packages that call one |
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |

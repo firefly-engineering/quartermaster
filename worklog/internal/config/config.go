@@ -30,6 +30,7 @@ type Config struct {
 	Harness  map[string]Harness `toml:"harness"` // keyed by the harness's name
 	Tiers    map[string]string  `toml:"tiers"`   // tier, or default, to a harness's name
 	Projects Projects           `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
+	Linear   map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
 }
 
 // Vault locates the worklog vault.
@@ -42,6 +43,13 @@ type Vault struct {
 // Dispatch configures task dispatch.
 type Dispatch struct {
 	WorkspaceRoot string `toml:"workspace_root"` // <root>/<owner>/<repo>/issue-<n>, or <item-id> for a batch
+}
+
+// Linear is one Linear workspace: the command that prints its personal API key, as an argv
+// (ADR 0013). main runs it at most once, when a Linear call first needs the key; the key is
+// never written in config.
+type Linear struct {
+	APIKeyCommand []string `toml:"api_key_command"`
 }
 
 // Harness is an agent program and how rex starts it: its kind, the process name rex reports
@@ -175,6 +183,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateHarnesses(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateLinear(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := expandPaths(&cfg, opts.Home); err != nil {
 		return Config{}, err
 	}
@@ -198,6 +209,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Harness  map[string]Harness        `toml:"harness"`
 		Tiers    map[string]string         `toml:"tiers"`
 		Projects map[string]toml.Primitive `toml:"projects"`
+		Linear   map[string]Linear         `toml:"linear"`
 	}{Vault: &cfg.Vault, Dispatch: &cfg.Dispatch}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -209,6 +221,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	if md.IsDefined("tiers") {
 		cfg.Tiers = file.Tiers
 	}
+	cfg.Linear = file.Linear
 	for key, v := range file.Projects {
 		if key == "root" {
 			if err := md.PrimitiveDecode(v, &cfg.Projects.Root); err != nil {
@@ -276,6 +289,17 @@ func validateHarnesses(cfg Config) error {
 		}
 		if _, ok := cfg.Harness[cfg.Tiers[tier]]; !ok {
 			return fmt.Errorf("tiers.%s: harness %q is not defined", tier, cfg.Tiers[tier])
+		}
+	}
+	return nil
+}
+
+// validateLinear checks every Linear workspace names a command for its key.
+func validateLinear(cfg Config) error {
+	for _, ws := range slices.Sorted(maps.Keys(cfg.Linear)) {
+		if argv := cfg.Linear[ws].APIKeyCommand; len(argv) == 0 || argv[0] == "" {
+			return fmt.Errorf("linear.%s.api_key_command is not set: name the command that prints the workspace's API key",
+				strconv.Quote(ws))
 		}
 	}
 	return nil

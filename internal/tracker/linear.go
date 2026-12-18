@@ -1,0 +1,383 @@
+package tracker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// LinearEndpoint is Linear's GraphQL API.
+const LinearEndpoint = "https://api.linear.app/graphql"
+
+// Key returns a Linear workspace's personal API key.
+type Key = func(ctx context.Context) (string, error)
+
+// OnceKey is a Key that calls read, which prints the key, at most once: the first call's key,
+// or its error, answers every later one. Surrounding whitespace is trimmed; an empty key is an
+// error.
+func OnceKey(read func(ctx context.Context) ([]byte, error)) Key {
+	var (
+		once sync.Once
+		key  string
+		err  error
+	)
+	return func(ctx context.Context) (string, error) {
+		once.Do(func() {
+			var out []byte
+			out, err = read(ctx)
+			key = strings.TrimSpace(string(out))
+			if err == nil && key == "" {
+				err = errors.New("printed no key")
+			}
+		})
+		return key, err
+	}
+}
+
+// Linear is a Tracker over Linear's GraphQL API, for every workspace it has a key for. A
+// Linear ref names its workspace, and Ready's project is a team, `<workspace>/<TEAM>`.
+//
+// An issue's workflow-state type gives its State: completed is Closed for Completed, canceled
+// Closed for NotPlanned, duplicate Closed for Duplicate, and every other type (triage,
+// backlog, unstarted, started) Open. Linear records nothing that closed an issue, so ClosedBy
+// stays "".
+type Linear struct {
+	client   *http.Client
+	endpoint string
+	keys     map[string]Key // by workspace URL key
+}
+
+// NewLinear is a Linear that posts to endpoint through client, authenticating to each
+// workspace with its key.
+func NewLinear(client *http.Client, endpoint string, keys map[string]Key) *Linear {
+	return &Linear{client: client, endpoint: endpoint, keys: keys}
+}
+
+var _ Tracker = (*Linear)(nil)
+
+// gqlError is one element of a GraphQL reply's errors.
+type gqlError struct {
+	Message string `json:"message"`
+}
+
+// notFound is the start of the message Linear gives a lookup of an entity it has none of.
+const notFound = "Entity not found"
+
+// do posts the GraphQL operation named op, with vars, to workspace's API, and decodes the
+// reply's data into data. what, a ref or a project, names the call in errors.
+func (l *Linear) do(ctx context.Context, workspace, what, op, query string, vars map[string]any, data any) error {
+	key, ok := l.keys[workspace]
+	if !ok {
+		return fmt.Errorf("linear: %s: no [linear.%s] in config", what, workspace)
+	}
+	k, err := key(ctx)
+	if err != nil {
+		return fmt.Errorf("linear: %s: %w", what, err)
+	}
+	body, err := json.Marshal(map[string]any{"operationName": op, "query": query, "variables": vars})
+	if err != nil {
+		return fmt.Errorf("linear: %s: %w", what, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("linear: %s: %w", what, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", k) // a personal API key goes bare, with no Bearer
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("linear: %s: %w", what, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return fmt.Errorf("linear: %s: %w", what, err)
+	}
+
+	var reply struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []gqlError      `json:"errors"`
+	}
+	jsonErr := json.Unmarshal(b, &reply)
+	if len(reply.Errors) > 0 {
+		msgs := make([]string, len(reply.Errors))
+		for i, e := range reply.Errors {
+			if strings.HasPrefix(e.Message, notFound) {
+				return fmt.Errorf("%s is not on Linear: %w", what, ErrNotFound)
+			}
+			msgs[i] = e.Message
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("linear: %s: HTTP %d: %s", what, resp.StatusCode, strings.Join(msgs, "; "))
+		}
+		return fmt.Errorf("linear: %s: %s", what, strings.Join(msgs, "; "))
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(b))
+		if len(msg) > 200 {
+			msg = msg[:200] + "…"
+		}
+		return fmt.Errorf("linear: %s: HTTP %d: %s", what, resp.StatusCode, msg)
+	}
+	if jsonErr != nil {
+		return fmt.Errorf("linear: %s: %w", what, jsonErr)
+	}
+	if err := json.Unmarshal(reply.Data, data); err != nil {
+		return fmt.Errorf("linear: %s: %w", what, err)
+	}
+	return nil
+}
+
+// identifier refuses a GitHub ref, and gives a Linear one's identifier, as ENG-412.
+func identifier(ref Ref) (string, error) {
+	if !ref.Linear() {
+		return "", fmt.Errorf("linear: %s is not a Linear ref", ref)
+	}
+	return ref.Team + "-" + strconv.Itoa(ref.N), nil
+}
+
+// linearIssue is the fields of an issue every read asks for.
+type linearIssue struct {
+	Number      float64 `json:"number"` // a Float in Linear's schema
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	URL         string  `json:"url"`
+	State       struct {
+		Type string `json:"type"`
+	} `json:"state"`
+	Labels labelNodes `json:"labels"`
+}
+
+// issue is x as ref's Issue, its State left for the caller.
+func (x linearIssue) issue(ref Ref) Issue {
+	is := Issue{Ref: ref, Title: x.Title, Body: x.Description, URL: x.URL}
+	for _, l := range x.Labels.Nodes {
+		is.Labels = append(is.Labels, l.Name)
+	}
+	return is
+}
+
+// withState is is with the State and Reason of Linear's workflow-state type stateType.
+func withState(is Issue, stateType string) Issue {
+	switch stateType {
+	case "completed":
+		is.State, is.Reason = Closed, Completed
+	case "canceled":
+		is.State, is.Reason = Closed, NotPlanned
+	case "duplicate":
+		is.State, is.Reason = Closed, Duplicate
+	default:
+		is.State = Open
+	}
+	return is
+}
+
+const issueQuery = `query Issue($id: String!) {
+  issue(id: $id) { title description url state { type } labels(first: 100) { nodes { name } } }
+}`
+
+// Issue reads ref by its identifier.
+func (l *Linear) Issue(ctx context.Context, ref Ref) (Issue, error) {
+	id, err := identifier(ref)
+	if err != nil {
+		return Issue{}, err
+	}
+	var data struct {
+		Issue *linearIssue `json:"issue"`
+	}
+	if err := l.do(ctx, ref.Workspace, ref.String(), "Issue", issueQuery, map[string]any{"id": id}, &data); err != nil {
+		return Issue{}, err
+	}
+	if data.Issue == nil {
+		return Issue{}, fmt.Errorf("%s is not on Linear: %w", ref, ErrNotFound)
+	}
+	return withState(data.Issue.issue(ref), data.Issue.State.Type), nil
+}
+
+const readyQuery = `query Ready($team: String!, $label: String!) {
+  issues(first: 250, filter: {
+    team: { key: { eq: $team } }
+    labels: { some: { name: { eqIgnoreCase: $label } } }
+    state: { type: { nin: ["completed", "canceled", "duplicate"] } }
+  }) {
+    nodes { number title description url labels(first: 100) { nodes { name } } }
+  }
+}`
+
+// Ready lists the open issues of project, a team as `<workspace>/<TEAM>`, labelled Label, up
+// to 250.
+// shortcut: issues past the first 250 are not listed; page with the connection's cursor once a
+// team keeps more than that ready at once.
+func (l *Linear) Ready(ctx context.Context, project string) ([]Issue, error) {
+	workspace, team, ok := strings.Cut(project, "/")
+	if !ok || workspace == "" || team == "" || strings.Contains(team, "/") {
+		return nil, fmt.Errorf("linear: project %q: want a team as <workspace>/<TEAM>", project)
+	}
+	var data struct {
+		Issues struct {
+			Nodes []linearIssue `json:"nodes"`
+		} `json:"issues"`
+	}
+	if err := l.do(ctx, workspace, project, "Ready", readyQuery, map[string]any{"team": team, "label": Label}, &data); err != nil {
+		return nil, err
+	}
+	issues := make([]Issue, 0, len(data.Issues.Nodes))
+	for _, x := range data.Issues.Nodes {
+		is := x.issue(Ref{Workspace: workspace, Team: team, N: int(x.Number)})
+		is.State = Open
+		issues = append(issues, is)
+	}
+	return issues, nil
+}
+
+// mutate runs a mutation whose one field, aliased x, returns a payload with success.
+func (l *Linear) mutate(ctx context.Context, ref Ref, op, query string, vars map[string]any) error {
+	var data struct {
+		X struct {
+			Success bool `json:"success"`
+		} `json:"x"`
+	}
+	if err := l.do(ctx, ref.Workspace, ref.String(), op, query, vars, &data); err != nil {
+		return err
+	}
+	if !data.X.Success {
+		return fmt.Errorf("linear: %s: %s did not succeed", ref, op)
+	}
+	return nil
+}
+
+const commentMutation = `mutation Comment($id: String!, $body: String!) {
+  x: commentCreate(input: { issueId: $id, body: $body }) { success }
+}`
+
+// Comment creates a comment on ref.
+func (l *Linear) Comment(ctx context.Context, ref Ref, body string) error {
+	id, err := identifier(ref)
+	if err != nil {
+		return err
+	}
+	return l.mutate(ctx, ref, "Comment", commentMutation, map[string]any{"id": id, "body": body})
+}
+
+const labelsQuery = `query Labels($team: String!, $name: String!) {
+  issueLabels(first: 50, filter: { and: [
+    { name: { eqIgnoreCase: $name } }
+    { isGroup: { eq: false } }
+    { or: [{ team: { key: { eq: $team } } }, { team: { null: true } }] }
+  ] }) {
+    nodes { id team { key } }
+  }
+}`
+
+const (
+	addLabelMutation = `mutation AddLabel($id: String!, $label: String!) {
+  x: issueAddLabel(id: $id, labelId: $label) { success }
+}`
+	removeLabelMutation = `mutation RemoveLabel($id: String!, $label: String!) {
+  x: issueRemoveLabel(id: $id, labelId: $label) { success }
+}`
+)
+
+// SetLabel adds or removes the label named label, a team's own label before a workspace one
+// of the same name. Removing a label the team has none of does nothing.
+func (l *Linear) SetLabel(ctx context.Context, ref Ref, label string, on bool) error {
+	id, err := identifier(ref)
+	if err != nil {
+		return err
+	}
+	var data struct {
+		IssueLabels struct {
+			Nodes []struct {
+				ID   string `json:"id"`
+				Team *struct {
+					Key string `json:"key"`
+				} `json:"team"`
+			} `json:"nodes"`
+		} `json:"issueLabels"`
+	}
+	if err := l.do(ctx, ref.Workspace, ref.String(), "Labels", labelsQuery,
+		map[string]any{"team": ref.Team, "name": label}, &data); err != nil {
+		return err
+	}
+	labelID := ""
+	for _, n := range data.IssueLabels.Nodes {
+		if n.Team != nil && n.Team.Key == ref.Team {
+			labelID = n.ID
+			break
+		}
+		if n.Team == nil && labelID == "" {
+			labelID = n.ID
+		}
+	}
+	switch {
+	case labelID == "" && on:
+		return fmt.Errorf("linear: %s: no label %q in team %s", ref, label, ref.Team)
+	case labelID == "":
+		return nil
+	case on:
+		return l.mutate(ctx, ref, "AddLabel", addLabelMutation, map[string]any{"id": id, "label": labelID})
+	}
+	return l.mutate(ctx, ref, "RemoveLabel", removeLabelMutation, map[string]any{"id": id, "label": labelID})
+}
+
+const statesQuery = `query States($team: String!) {
+  workflowStates(first: 100, filter: { team: { key: { eq: $team } } }) { nodes { id type position } }
+}`
+
+const setStateMutation = `mutation SetState($id: String!, $state: String!) {
+  x: issueUpdate(id: $id, input: { stateId: $state }) { success }
+}`
+
+// SetState moves ref to its team's first workflow state, by position, of the type state and
+// reason call for: unstarted to open; completed to close for Completed or for no reason;
+// canceled for NotPlanned; duplicate for Duplicate.
+func (l *Linear) SetState(ctx context.Context, ref Ref, state State, reason Reason) error {
+	id, err := identifier(ref)
+	if err != nil {
+		return err
+	}
+	var want string
+	switch {
+	case state == Open:
+		want = "unstarted"
+	case state == Closed && (reason == "" || reason == Completed):
+		want = "completed"
+	case state == Closed && reason == NotPlanned:
+		want = "canceled"
+	case state == Closed && reason == Duplicate:
+		want = "duplicate"
+	case state == Closed:
+		return fmt.Errorf("linear: %s: cannot close as %q", ref, reason)
+	default:
+		return fmt.Errorf("linear: %s: cannot set state %s", ref, state)
+	}
+	var data struct {
+		WorkflowStates struct {
+			Nodes []struct {
+				ID       string  `json:"id"`
+				Type     string  `json:"type"`
+				Position float64 `json:"position"`
+			} `json:"nodes"`
+		} `json:"workflowStates"`
+	}
+	if err := l.do(ctx, ref.Workspace, ref.String(), "States", statesQuery, map[string]any{"team": ref.Team}, &data); err != nil {
+		return err
+	}
+	stateID, pos := "", 0.0
+	for _, n := range data.WorkflowStates.Nodes {
+		if n.Type == want && (stateID == "" || n.Position < pos) {
+			stateID, pos = n.ID, n.Position
+		}
+	}
+	if stateID == "" {
+		return fmt.Errorf("linear: %s: team %s has no %s state", ref, ref.Team, want)
+	}
+	return l.mutate(ctx, ref, "SetState", setStateMutation, map[string]any{"id": id, "state": stateID})
+}

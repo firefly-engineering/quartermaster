@@ -70,6 +70,9 @@ workspace = "trunk"
 [projects."arbora-partners/IaC"]
 path = "/abs/IaC"
 workspace = "IaC"
+
+[linear.acme]
+api_key_command = ["op", "read", "op://work/linear/key"]
 `
 	tests := []struct {
 		name        string
@@ -98,6 +101,7 @@ workspace = "IaC"
 					"arbora-partners/trunk": {Path: "/home/u/src/github.com/arbora-partners/trunk", Workspace: "trunk"},
 					"arbora-partners/IaC":   {Path: "/abs/IaC", Workspace: "IaC"},
 				}}
+				c.Linear = map[string]Linear{"acme": {APIKeyCommand: []string{"op", "read", "op://work/linear/key"}}}
 			},
 		},
 		{
@@ -218,6 +222,26 @@ func TestLoadErrors(t *testing.T) {
 			name: "multiplexer, gone with the one choice it had",
 			file: "multiplexer = \"rex\"\n",
 			want: []string{"unknown key", "multiplexer"},
+		},
+		{
+			name: "linear workspace with no api_key_command",
+			file: "[linear.acme]\n",
+			want: []string{`linear."acme".api_key_command`, "not set"},
+		},
+		{
+			name: "linear workspace with an empty api_key_command",
+			file: "[linear.acme]\napi_key_command = []\n",
+			want: []string{`linear."acme".api_key_command`, "not set"},
+		},
+		{
+			name: "linear workspace with an empty program",
+			file: "[linear.acme]\napi_key_command = [\"\", \"x\"]\n",
+			want: []string{`linear."acme".api_key_command`, "not set"},
+		},
+		{
+			name: "unknown key in a linear workspace",
+			file: "[linear.acme]\napi_key_command = [\"op\"]\napi_key = \"k\"\n",
+			want: []string{"unknown key", "linear.acme.api_key"},
 		},
 		{
 			name: "unknown nested key",

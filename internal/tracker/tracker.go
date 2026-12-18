@@ -2,13 +2,14 @@
 // dispatcher make (ADR 0013): read an issue's state and body, list a project's
 // `ready-for-agent` issues, comment, and set a label or a state.
 //
-// GitHub is the only implementation so far. PR state (CI, review, merge) is not here: code
-// always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
+// GitHub and Linear implement it, each refusing the other's refs. PR state (CI, review, merge)
+// is not here: code always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
 // Issue.PullRequest and Merged, because a note links an issue and a PR alike as `/issues/<n>`,
 // so a ref alone does not say which it names.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the
-// GitHub implementation runs gh through a Runner its caller builds.
+// GitHub implementation runs gh through a Runner its caller builds, and the Linear one gets
+// its HTTP client, endpoint and API keys from its caller.
 package tracker
 
 import (
@@ -23,16 +24,25 @@ const Label = "ready-for-agent"
 // ErrNotFound is the error of a read of a ref the tracker has no issue for.
 var ErrNotFound = errors.New("not found")
 
-// Ref names one issue or PR. Today it has only the GitHub form, `owner/repo#N`; Linear's
-// `<workspace>/<TEAM>-<N>` (ADR 0013) grows as more fields beside these, so no method's
-// signature changes. The zero Ref is no ref.
+// Ref names one issue or PR: `owner/repo#N` on GitHub, or `<workspace>/<TEAM>-<N>` on Linear
+// (ADR 0013). Workspace is set only on a Linear ref. The zero Ref is no ref.
 type Ref struct {
-	Repo string // owner/repo
-	N    int
+	Repo      string // owner/repo: a GitHub ref
+	Workspace string // a Linear workspace's URL key: a Linear ref
+	Team      string // a Linear team's key, such as ENG
+	N         int
 }
 
-// String is the ref as `owner/repo#N`.
-func (r Ref) String() string { return r.Repo + "#" + strconv.Itoa(r.N) }
+// Linear reports whether r is a Linear ref.
+func (r Ref) Linear() bool { return r.Workspace != "" }
+
+// String is the ref as `owner/repo#N`, or `<workspace>/<TEAM>-<N>` for a Linear ref.
+func (r Ref) String() string {
+	if r.Linear() {
+		return r.Workspace + "/" + r.Team + "-" + strconv.Itoa(r.N)
+	}
+	return r.Repo + "#" + strconv.Itoa(r.N)
+}
 
 // State is where an issue stands.
 type State int
@@ -78,7 +88,7 @@ type Issue struct {
 }
 
 // Tracker is one issue tracker. Every method but Ready takes the issue's Ref; Ready takes a
-// project, `owner/repo`.
+// project: `owner/repo` on GitHub, a team as `<workspace>/<TEAM>` on Linear.
 type Tracker interface {
 	// Issue reads one issue. A ref the tracker has none for returns an error wrapping
 	// ErrNotFound.

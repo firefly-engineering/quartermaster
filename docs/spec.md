@@ -104,6 +104,10 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # [projects."arbora-partners/IaC"]
 # path = "~/work/IaC"           # its checkout, instead of <root>/<owner>/<repo>
 # workspace = "infra"           # its workspace's label, instead of finding it (§9.2)
+
+# Optional: one table per Linear workspace, keyed by its URL key (linear.app/<workspace>).
+# [linear.acme]
+# api_key_command = ["op", "read", "op://Work/Linear/api-key"]  # prints its personal API key
 ```
 
 Rex is the multiplexer agents run under ([ADR 0012]), and every section describes it: a
@@ -140,6 +144,15 @@ its workspace is found in rex's live state when it is needed (§9.2). In the
 `projects` table, `root` is a string and every other key an `owner/repo` table overriding
 that project's `path`, `workspace`, or both; `root` is never an `owner/repo`, so the two do
 not collide. `root`, like every path here, expands a leading `~`.
+
+A **Linear workspace** is `[linear.<workspace>]`, keyed by its URL key, the `<workspace>` of
+`https://linear.app/<workspace>/issue/ENG-412` and of a Linear ref ([ADR 0013]). Its
+`api_key_command` is the argv of a command that prints the workspace's personal API key,
+one key per workspace. `main` runs it directly, with no shell and with the process's
+environment, at most once per process and only when a Linear call first needs the key; the
+key is never written in config, and no package reads it from the environment. An empty
+`api_key_command` is a load error. A command that fails, or a Linear ref whose workspace has
+no table, is an error naming the workspace.
 
 ## 4. The note
 

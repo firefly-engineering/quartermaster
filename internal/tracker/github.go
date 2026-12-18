@@ -77,6 +77,14 @@ type reply struct {
 	} `json:"data"`
 }
 
+// github refuses a Linear ref, which gh cannot name.
+func github(ref Ref) error {
+	if ref.Linear() {
+		return fmt.Errorf("gh: %s is a Linear ref", ref)
+	}
+	return nil
+}
+
 func (g *GitHub) gh(ctx context.Context, args ...string) ([]byte, error) {
 	if g.run == nil {
 		return nil, errors.New("gh: not available")
@@ -90,6 +98,9 @@ func (g *GitHub) gh(ctx context.Context, args ...string) ([]byte, error) {
 
 // Issue reads ref with one GraphQL call, as an issue or as a PR.
 func (g *GitHub) Issue(ctx context.Context, ref Ref) (Issue, error) {
+	if err := github(ref); err != nil {
+		return Issue{}, err
+	}
 	owner, name, _ := strings.Cut(ref.Repo, "/")
 	out, err := g.gh(ctx, "api", "graphql", "-f", "query="+query, "-f", "owner="+owner, "-f", "name="+name,
 		"-F", "number="+strconv.Itoa(ref.N))
@@ -166,12 +177,18 @@ func (g *GitHub) Ready(ctx context.Context, project string) ([]Issue, error) {
 
 // Comment runs `gh issue comment`.
 func (g *GitHub) Comment(ctx context.Context, ref Ref, body string) error {
+	if err := github(ref); err != nil {
+		return err
+	}
 	_, err := g.gh(ctx, "issue", "comment", strconv.Itoa(ref.N), "-R", ref.Repo, "--body", body)
 	return err
 }
 
 // SetLabel runs `gh issue edit` with --add-label or --remove-label.
 func (g *GitHub) SetLabel(ctx context.Context, ref Ref, label string, on bool) error {
+	if err := github(ref); err != nil {
+		return err
+	}
 	flag := "--remove-label"
 	if on {
 		flag = "--add-label"
@@ -182,6 +199,9 @@ func (g *GitHub) SetLabel(ctx context.Context, ref Ref, label string, on bool) e
 
 // SetState runs `gh issue reopen`, or `gh issue close` with --reason.
 func (g *GitHub) SetState(ctx context.Context, ref Ref, state State, reason Reason) error {
+	if err := github(ref); err != nil {
+		return err
+	}
 	n := strconv.Itoa(ref.N)
 	switch state {
 	case Open:
