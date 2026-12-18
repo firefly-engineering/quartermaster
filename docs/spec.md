@@ -482,6 +482,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `working` or `blocked`, so two agents never write in one checkout. It refuses as well
      when the tab stays for any other reason, as a renamed agent, or the close fails. A pane
      already gone, or a marker with no `ws=`, closes nothing.
+
+     The marker is not the only way to find that agent: an item that no carry-over brought from an
+     earlier day's note, or whose marker was lost, has none. So the dispatch also lists rex's
+     agents, and treats each one named as this dispatch would name its agent, whatever its
+     counter, and whose cwd is the checkout or inside it (paths cleaned, symlinks resolved;
+     an agent reporting no cwd does not match), as the marker's. Another owner's repo of the
+     same name has agents named alike but elsewhere: those are left alone, and the counter
+     keeps the new agent's name apart. A match gets a finished one's tab closed under the same guards, and
+     the dispatch refuses, "an agent of the name this dispatch uses is still running", naming its pane,
+     while it is `working` or `blocked`. Nothing is created or written on a refusal.
   3. A new tab (`rex window new --focus=false`) in the project's workspace, cwd at the new
      checkout, labelled with the agent's name (step 4).
   4. Start the agent in the tab's pane as a session's spawn does (§9.1 step 4), with the

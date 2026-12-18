@@ -6,7 +6,8 @@
 // records the agent's pane and workspace on the work item and moves it to IN_PROGRESS, through
 // the engine. Dispatched fresh again, as after an escalation, it reuses the workspace, and
 // first closes its previous agent's tab under the guards refresh closes a finished one's with
-// (CloseTab), or refuses while that agent runs.
+// (CloseTab), or refuses while that agent runs. It finds it by the item's marker and, for an item
+// with none, by the name it is about to give the new agent.
 //
 // The order is the failure contract: workspace, then agent, then note. A rex failure leaves
 // the workspace in place and the item as it was; a note failure after the agent started
@@ -314,6 +315,20 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if res.Closed, err = d.closePrevious(ctx, it); err != nil {
 		return Result{}, err
 	}
+	// The marker is only one way to find that worker: an item carried over from an earlier day,
+	// or whose marker was lost, has none. Rex knows the agent by the name this dispatch is about
+	// to give.
+	_, repo, _ := strings.Cut(j.repo, "/")
+	named, err := d.closeNamed(ctx, it, repo, j.suffix(), ws)
+	if err != nil {
+		return Result{}, err
+	}
+	if named != "" {
+		if res.Closed != "" {
+			res.Closed += ", "
+		}
+		res.Closed += named
+	}
 	// The project's workspace, created when it has none, goes before the checkout is made.
 	project, _, err := send.ProjectWorkspace(ctx, d.client(), d.Config.Projects, j.repo)
 	if err != nil {
@@ -325,7 +340,6 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if err != nil {
 		return Result{}, err
 	}
-	_, repo, _ := strings.Cut(j.repo, "/")
 	agentName := send.AgentName(repo, j.suffix(), taken)
 	if res.Reused, err = d.workspace(ctx, checkout, ws, wsName); err != nil {
 		return Result{}, err
@@ -376,6 +390,40 @@ func (d Dispatcher) closePrevious(ctx context.Context, it *note.Item) (string, e
 		return "", fmt.Errorf("^%s: not dispatched again: %w", it.ID, err)
 	}
 	return tab, nil
+}
+
+// closeNamed closes the tabs of the agents rex lists under a name a fresh dispatch of repo and
+// suffix gives (send.IsAgentName), whatever their counter and whatever the item records, under
+// CloseTab's guards in ws. It returns the tabs it closed, joined by ", ". It refuses while one
+// is working or blocked, naming its pane, and while a tab stays for any other reason.
+func (d Dispatcher) closeNamed(ctx context.Context, it *note.Item, repo, suffix, ws string) (string, error) {
+	c := d.client()
+	all, err := c.AgentList(ctx)
+	if err != nil {
+		return "", err
+	}
+	var closed []string
+	for _, a := range all {
+		// The name alone is not enough: another owner's repo of the same name has agents named
+		// alike. The agent must also sit in ws or under it. One reporting no cwd cannot be placed,
+		// so it does not match; the counter keeps its name apart.
+		if a.Name == "" || a.Cwd == "" || !send.IsAgentName(a.Name, repo, suffix) ||
+			!send.Within(resolvePath(ws), resolvePath(a.Cwd)) {
+			continue
+		}
+		tab, err := CloseTab(ctx, c, c.AgentList, a.Pane, ws)
+		var kept *Kept
+		switch {
+		case errors.As(err, &kept) && kept.Running():
+			return "", fmt.Errorf("^%s: an agent of the name this dispatch uses is still running: %s in pane %s is %s; dispatch it again once it is idle or done",
+				it.ID, kept.Name, kept.Pane, kept.Status)
+		case err != nil:
+			return "", fmt.Errorf("^%s: not dispatched again: %w", it.ID, err)
+		case tab != "":
+			closed = append(closed, tab)
+		}
+	}
+	return strings.Join(closed, ", "), nil
 }
 
 // record writes d on work item id and moves it to IN_PROGRESS, unless it is there already.
