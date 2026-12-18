@@ -30,7 +30,7 @@ Goals:
    ([§10]).
 
 Non-goals for v1: a long-lived daemon or heartbeat ([ADR 0003]); editing notes other than
-the daily worklog; a GUI; an issue tracker other than GitHub and Linear ([ADR 0013]).
+the daily worklog; a GUI; an issue tracker other than GitHub, Linear and, privately, beadwork ([ADR 0013], [ADR 0017]).
 
 ## 2. Architecture
 
@@ -137,11 +137,16 @@ never merge inside a table. After merging, each of these is a load error:
 A harness no tier names is allowed.
 
 A **project** is keyed by `owner/repo`. Every ref the server handles is `owner/repo#N`
-([ADR 0007]) or, for a Linear issue, `<workspace>/<TEAM>-<N>` ([ADR 0013]), such as `acme/ENG-412`;
+([ADR 0007]), for a Linear issue `<workspace>/<TEAM>-<N>` ([ADR 0013]), such as `acme/ENG-412`, or
+for a task on a project's private tracker `beadwork:owner/repo/<task>` ([ADR 0017]), such as
+`beadwork:acme/web/bw-a1b2`;
 a bare `#N` is accepted only where a project is already in scope, and a bare `ENG-412` never is:
 it is refused, naming the full form. A GitHub owner and repo are letters, digits, `-`, `_` and `.`;
 a Linear workspace is its URL key, lowercase letters, digits and `-`; a team key is uppercase
-letters and digits, starting with a letter; the number is positive, with no leading zero.
+letters and digits, starting with a letter; the number is positive, with no leading zero. A
+beadwork task id is beadwork's own: a prefix of letters, digits, `-` and `_` (at most 16, not
+starting with `-` or `_`), a `-`, and an alphanumeric suffix, then `.<N>` for each level of child
+task, such as `bw-a1b2` or `bw-a1b2.3`.
 
 Any `owner/repo` is a project, with no entry: its checkout is `<root>/<owner>/<repo>`, and
 its workspace is found in rex's live state when it is needed (§9.2). In the
@@ -189,8 +194,10 @@ A work item's ref is the link opening its title, before the title text: `[<repo>
 read as `owner/repo#N` from its GitHub issue or PR URL, or as `<workspace>/<TEAM>-<N>` from its
 Linear issue URL, `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which the renderer writes as
 `[ENG-412](https://linear.app/acme/issue/ENG-412): <title>` and the parser accepts with a trailing slug
-segment (`/issue/ENG-412/some-title`). The label names the repo even in its own
-project, as one note spans several, and a Linear label is its issue key; the parser reads only the URL, so a bare `[#N]` still parses. A list item writes its cost, route and
+segment (`/issue/ENG-412/some-title`), or as `owner/repo` and a task id from a beadwork link,
+`beadwork:<owner>/<repo>/<task>`, which the renderer writes as
+`[bw-a1b2](beadwork:acme/web/bw-a1b2): <title>`. The label names the repo even in its own
+project, as one note spans several, and a Linear label is its issue key and a beadwork label its task id; the parser reads only the URL, so a bare `[#N]` still parses. A list item writes its cost, route and
 tier on its line, `` <title> · <cost> · Route: `<route>` · Tier: `<tier>` ``, then its sent
 status and summary; they are read from the end of its title before those: the tier is the code
 span ending it, after ` · Tier: `, the route the code span ending what is left, after
@@ -620,6 +627,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0012]: adr/0012-rex-is-a-second-multiplexer.md
 [ADR 0013]: adr/0013-linear-is-a-second-tracker.md
 [ADR 0014]: adr/0014-attention-is-read-from-rex.md
+[ADR 0017]: adr/0017-a-project-may-have-a-private-tracker.md
 [§4]: #4-the-note
 [§4.1]: #41-addressable-units
 [§4.3]: #43-transitions

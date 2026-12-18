@@ -10,12 +10,13 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-// Ref is an issue or PR, `owner/repo#N` on GitHub or `<workspace>/<TEAM>-<N>` on Linear,
-// unambiguous across projects (ADR 0007, ADR 0013). It is tracker.Ref, which owns the parsing
+// Ref is an issue or PR, `owner/repo#N` on GitHub, `<workspace>/<TEAM>-<N>` on Linear, or a
+// beadwork task, `beadwork:owner/repo/<task>`, unambiguous across projects (ADR 0007, ADR 0013,
+// ADR 0017). It is tracker.Ref, which owns the parsing
 // and the URL form. The zero Ref is no ref.
 type Ref = tracker.Ref
 
-// ParseRef reads either ref form, or a bare `#N` in project, the `owner/repo` in scope; project
+// ParseRef reads any ref form, or a bare `#N` in project, the `owner/repo` in scope; project
 // "" puts none in scope. See tracker.ParseRef.
 func ParseRef(s, project string) (Ref, error) { return tracker.ParseRef(s, project) }
 

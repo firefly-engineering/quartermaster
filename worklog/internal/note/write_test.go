@@ -323,6 +323,7 @@ func TestLinearRefRoundTrip(t *testing.T) {
 		{Workspace: "acme", Team: "ENG", N: 412},
 		{Repo: "acme/web", N: 12},
 		{Workspace: "my-co", Team: "A2", N: 7},
+		{Repo: "acme/web", Task: "bw-a1b2"},
 	}
 	var items []ItemUnit
 	for i, ref := range refs {
@@ -339,6 +340,7 @@ func TestLinearRefRoundTrip(t *testing.T) {
 		"- ⬜ [ENG-412](https://linear.app/acme/issue/ENG-412): do it ^it0\n",
 		"- ⬜ [web#12](https://github.com/acme/web/issues/12): do it ^it1\n",
 		"- ⬜ [A2-7](https://linear.app/my-co/issue/A2-7): do it ^it2\n",
+		"- ⬜ [bw-a1b2](beadwork:acme/web/bw-a1b2): do it ^it3\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("rendered\n%s\nwant a line %q", got, want)
@@ -376,6 +378,33 @@ func TestLinearLinkURL(t *testing.T) {
 		"[ENG-412](https://linear.app/acme/issue/eng-412): x",
 		"[ENG-412](https://linear.app/acme/issue/ENG-412/a/b): x",
 		"[ENG-412](https://example.com/acme/issue/ENG-412): x",
+	} {
+		if got, _, ok := titleRef(title); ok {
+			t.Errorf("%s: read %+v, want no ref", title, got)
+		}
+	}
+}
+
+// TestBeadworkLinkURL reads a beadwork link as the parser does: from the URL only, whatever the
+// label, and no other shape (ADR 0017).
+func TestBeadworkLinkURL(t *testing.T) {
+	t.Parallel()
+	want := Ref{Repo: "acme/web", Task: "bw-a1b2"}
+	for _, title := range []string{
+		"[bw-a1b2](beadwork:acme/web/bw-a1b2): x",
+		"[whatever](beadwork:acme/web/bw-a1b2): x",
+	} {
+		if got, rest, ok := titleRef(title); !ok || got != want || rest != "x" {
+			t.Errorf("%s: %+v %q %v", title, got, rest, ok)
+		}
+	}
+	for _, title := range []string{
+		"[bw-a1b2](beadwork:acme/web): x",
+		"[bw-a1b2](beadwork:acme/web/a1b2): x",
+		"[bw-a1b2](beadwork:web/bw-a1b2): x",
+		"[bw-a1b2](beadwork://acme/web/bw-a1b2): x",
+		"[bw-a1b2](beadwork:acme/web/bw-a1b2/x): x",
+		"[bw-a1b2](https://beadwork/acme/web/bw-a1b2): x",
 	} {
 		if got, _, ok := titleRef(title); ok {
 			t.Errorf("%s: read %+v, want no ref", title, got)

@@ -120,8 +120,11 @@ to a stronger harness.
 
 ## Ref
 
-An issue or PR, unambiguous across projects: `owner/repo#N` on GitHub, or
-`<workspace>/<TEAM>-<N>` on Linear ([ADR 0013](docs/adr/0013-linear-is-a-second-tracker.md)).
+An issue, PR or task, unambiguous across projects: `owner/repo#N` on GitHub,
+`<workspace>/<TEAM>-<N>` on Linear ([ADR 0013](docs/adr/0013-linear-is-a-second-tracker.md)), or
+`beadwork:owner/repo/<task>` for a task on a project's private tracker, such as
+`beadwork:acme/web/bw-a1b2`, written in a note as the link `[bw-a1b2](beadwork:acme/web/bw-a1b2)`
+([ADR 0017](docs/adr/0017-a-project-may-have-a-private-tracker.md)).
 
 ## Tracker
 

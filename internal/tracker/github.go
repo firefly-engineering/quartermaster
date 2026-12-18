@@ -79,10 +79,13 @@ type reply struct {
 	} `json:"data"`
 }
 
-// github refuses a Linear ref, which gh cannot name.
+// github refuses a Linear or beadwork ref, which gh cannot name.
 func github(ref Ref) error {
-	if ref.Linear() {
+	switch {
+	case ref.Linear():
 		return fmt.Errorf("gh: %s is a Linear ref", ref)
+	case ref.Beadwork():
+		return fmt.Errorf("gh: %s is a beadwork ref", ref)
 	}
 	return nil
 }

@@ -2,14 +2,16 @@
 // dispatcher make (ADR 0013): read an issue's state and body, list a project's
 // `ready-for-agent` issues, comment, and set a label or a state.
 //
-// GitHub and Linear implement it, each refusing the other's refs. PR state (CI, review, merge)
+// GitHub, Linear and beadwork (ADR 0017) implement it, each refusing the others' refs. Beadwork is a
+// project's private tracker, over the bw CLI run in the project's main checkout. PR state (CI, review, merge)
 // is not here: code always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
 // Issue.PullRequest and Merged, because a note links an issue and a PR alike as `/issues/<n>`,
 // so a ref alone does not say which it names.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the
-// GitHub implementation runs gh through a Runner its caller builds, and the Linear one gets
-// its HTTP client, endpoint and API keys from its caller.
+// GitHub implementation runs gh through a Runner its caller builds, the Beadwork one runs bw
+// through a BeadworkRunner and a Checkout its caller builds, and the Linear one gets its HTTP
+// client, endpoint and API keys from its caller.
 package tracker
 
 import (
@@ -21,13 +23,19 @@ import (
 // Label is the triage label that marks an issue an agent may pick up.
 const Label = "ready-for-agent"
 
+// LabelHuman is the triage label that marks an issue only a human works: an agent never picks
+// it up, and a tracker's Ready never lists it.
+const LabelHuman = "ready-for-human"
+
 // ErrNotFound is the error of a read of a ref the tracker has no issue for.
 var ErrNotFound = errors.New("not found")
 
-// Ref names one issue or PR: `owner/repo#N` on GitHub, or `<workspace>/<TEAM>-<N>` on Linear
-// (ADR 0013). Workspace is set only on a Linear ref. The zero Ref is no ref.
+// Ref names one issue, PR or task: `owner/repo#N` on GitHub, `<workspace>/<TEAM>-<N>` on Linear
+// (ADR 0013), or `beadwork:owner/repo/<task>` on beadwork (ADR 0017). Workspace is set only on a
+// Linear ref, Task only on a beadwork one, whose N is 0. The zero Ref is no ref.
 type Ref struct {
-	Repo      string // owner/repo: a GitHub ref
+	Repo      string // owner/repo: a GitHub ref, or the repo a beadwork ref's tasks live in
+	Task      string // a beadwork task id, such as bw-a1b2: a beadwork ref
 	Workspace string // a Linear workspace's URL key: a Linear ref
 	Team      string // a Linear team's key, such as ENG
 	N         int
@@ -36,8 +44,15 @@ type Ref struct {
 // Linear reports whether r is a Linear ref.
 func (r Ref) Linear() bool { return r.Workspace != "" }
 
-// String is the ref as `owner/repo#N`, or `<workspace>/<TEAM>-<N>` for a Linear ref.
+// Beadwork reports whether r is a beadwork ref.
+func (r Ref) Beadwork() bool { return r.Task != "" }
+
+// String is the ref as `owner/repo#N`, `<workspace>/<TEAM>-<N>` for a Linear ref, or
+// `beadwork:owner/repo/<task>` for a beadwork one.
 func (r Ref) String() string {
+	if r.Beadwork() {
+		return r.URL()
+	}
 	if r.Linear() {
 		return r.Workspace + "/" + r.Team + "-" + strconv.Itoa(r.N)
 	}
@@ -81,13 +96,19 @@ type Issue struct {
 	Title, Body string
 	URL         string
 	State       State
-	Reason      Reason   // why it closed, when State is Closed
-	ClosedBy    string   // the URL of the commit or PR that closed it, "" when none is recorded
-	Labels      []string // the label names
-	Assignees   []string // the logins it is assigned to; Ready fills it, an Issue read need not
-	PullRequest bool     // GitHub: the ref names a PR, not an issue
-	Priority    int      // Linear: its priority, 1 (urgent) to 4 (low), 0 for none; Ready and Issue fill it. GitHub has none: 0
-	Project     string   // Linear: the name of the Linear project it is in, "" for none; Ready and Issue fill it
+	Reason      Reason    // why it closed, when State is Closed
+	ClosedBy    string    // the URL of the commit or PR that closed it, "" when none is recorded
+	Labels      []string  // the label names
+	Assignees   []string  // the logins it is assigned to; Ready fills it, an Issue read need not
+	PullRequest bool      // GitHub: the ref names a PR, not an issue
+	Priority    int       // Linear's scale: 1 (urgent) to 4 (low), 0 for none; Ready and Issue fill it. GitHub has none: 0. Beadwork's P0 to P4 map onto it (see Beadwork)
+	Comments    []Comment // beadwork: the task's comments, oldest first; Issue fills it, Ready too. GitHub and Linear leave it empty
+	Project     string    // Linear: the name of the Linear project it is in, "" for none; Ready and Issue fill it
+}
+
+// Comment is one comment on a beadwork task.
+type Comment struct {
+	Author, Text string // Author is "" when none was recorded
 }
 
 // Me is the login a Filter names the tracker key's own user by: GitHub's `@me`, Linear's
