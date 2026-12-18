@@ -84,14 +84,21 @@ type BucketView struct {
 
 // ItemView is a work item, or a bucket entry led by a state icon with no id.
 type ItemView struct {
-	Line    int         `json:"line"`
-	ID      string      `json:"id,omitempty" jsonschema:"the item id, absent for an entry with none"`
-	Icon    string      `json:"icon"`
-	State   string      `json:"state"`
-	Title   string      `json:"title"`
-	Heading bool        `json:"heading,omitempty" jsonschema:"the ##### form"`
-	Prompt  *PromptView `json:"prompt,omitempty"`
-	Sent    *SentView   `json:"sent,omitempty" jsonschema:"in Sent to other repos, its sent status; the title holds it too"`
+	Line     int           `json:"line"`
+	ID       string        `json:"id,omitempty" jsonschema:"the item id, absent for an entry with none"`
+	Icon     string        `json:"icon"`
+	State    string        `json:"state"`
+	Title    string        `json:"title"`
+	Heading  bool          `json:"heading,omitempty" jsonschema:"the ##### form"`
+	Prompt   *PromptView   `json:"prompt,omitempty"`
+	Sent     *SentView     `json:"sent,omitempty" jsonschema:"in Sent to other repos, its sent status; the title holds it too"`
+	Dispatch *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
+}
+
+// DispatchView is an item's dispatch marker (spec §4.1).
+type DispatchView struct {
+	Pane string `json:"pane,omitempty" jsonschema:"the pane its prompt was last sent to"`
+	Ws   string `json:"ws,omitempty" jsonschema:"a fresh dispatch's checkout path"`
 }
 
 // SentView is the sent status of an item in Sent to other repos.
@@ -229,6 +236,9 @@ func itemView(it *note.Item) ItemView {
 	}
 	if s := it.Sent; s != nil {
 		iv.Sent = &SentView{Status: s.Status, To: s.To, Note: s.Note}
+	}
+	if d := it.Dispatch; d != nil {
+		iv.Dispatch = &DispatchView{Pane: d.Pane, Ws: d.Workspace}
 	}
 	return iv
 }

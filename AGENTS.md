@@ -14,6 +14,9 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `bosun/internal/config/` | bosun's config loading: defaults, then `bosun.toml`, then `--config` |
 | `bosun/internal/resolve/` | which repo a Linear issue belongs to: note section, `repo:` label, sole candidate (ADR 0013) |
 | `bosun/internal/pass/` | the pass lock: a non-blocking flock in bosun's state directory, so passes never overlap |
+| `bosun/internal/glob/` | path globs for the auto-merge policy: `path.Match` per segment, `**` spans directories; no regex |
+| `bosun/internal/worklog/` | bosun's client of the worklog CLI (`worklog note read`, `part`): a project's dispatch branches and next Part number, and writing a Part |
+| `bosun/internal/automerge/` | the merge pass (ADR 0016): the policy gates (pure), stack finding, `merge-async` on the top PR through `gh api`, the "Auto-merged" Part |
 | `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), dispatch's jj and git, and a Linear workspace's `api_key_command` |
 | `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
 | `worklog/internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |

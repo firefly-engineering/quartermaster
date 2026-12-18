@@ -97,3 +97,39 @@ func TestLoadLinearValues(t *testing.T) {
 		t.Errorf("a/c linear = %+v", l)
 	}
 }
+
+func TestAutoMerge(t *testing.T) {
+	t.Parallel()
+	const ok = "[projects.\"o/r\".auto_merge]\ndeny = [\".github/workflows/**\"]\nallow = [\"docs/**\"]\nmax_files = 5\nmax_lines = 200\n"
+	cfg, err := Load(Options{Config: write(t, ok)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	am := cfg.Projects["o/r"].AutoMerge
+	if am == nil || am.MaxFiles != 5 || am.MaxLines != 200 || am.Deny[0] != ".github/workflows/**" || am.Allow[0] != "docs/**" {
+		t.Fatalf("auto_merge = %+v", am)
+	}
+	tests := []struct{ name, toml, want string }{
+		{"no max_files", "[projects.\"o/r\".auto_merge]\nmax_lines = 1\n", "auto_merge.max_files: want 1 or more"},
+		{"zero max_lines", "[projects.\"o/r\".auto_merge]\nmax_files = 1\nmax_lines = 0\n", "max_lines: want 1 or more"},
+		{"bad deny glob", "[projects.\"o/r\".auto_merge]\nmax_files = 1\nmax_lines = 1\ndeny = [\"[\"]\n", "deny: pattern"},
+		{"bad allow glob", "[projects.\"o/r\".auto_merge]\nmax_files = 1\nmax_lines = 1\nallow = [\"a/[\"]\n", "allow: pattern"},
+		{"bad repo key", "[projects.\"repo\"]\n", "want owner/repo"},
+		{"unknown key", "[projects.\"o/r\".auto_merge]\nmax_files = 1\nmax_lines = 1\nbogus = 1\n", "unknown key"},
+		{"relative worklog config", "[worklog]\nconfig = \"w.toml\"\n", "not an absolute path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{Config: write(t, tt.toml)})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Load error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	// A project with no auto_merge is allowed, and has none.
+	cfg, err = Load(Options{Config: write(t, "[projects.\"o/r\"]\n[worklog]\ncommand = \"wl\"\n")})
+	if err != nil || cfg.Projects["o/r"].AutoMerge != nil || cfg.Worklog.Command != "wl" {
+		t.Fatalf("Load = %+v, %v", cfg, err)
+	}
+}

@@ -547,3 +547,16 @@ func TestRunVerb(t *testing.T) {
 		t.Fatalf("unknown verb: %v", err)
 	}
 }
+
+// TestItemViewDispatch carries an item's dispatch marker, which bosun reads to tell the
+// branches a dispatch made.
+func TestItemViewDispatch(t *testing.T) {
+	t.Parallel()
+	got := itemView(&note.Item{ID: "x", Dispatch: &note.Dispatch{Pane: "s/b", Workspace: "/w/o/r/issue-7"}})
+	if d := got.Dispatch; d == nil || d.Pane != "s/b" || d.Ws != "/w/o/r/issue-7" {
+		t.Fatalf("dispatch = %+v", d)
+	}
+	if itemView(&note.Item{ID: "y"}).Dispatch != nil {
+		t.Fatal("an item with no marker has a dispatch view")
+	}
+}
