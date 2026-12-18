@@ -23,6 +23,10 @@ type notes struct {
 	failDisp map[string]error // by item id: its dispatch fails
 	log      []string
 	prompts  map[string]string // by item id: the prompt it was created with
+
+	instructions []string       // the instruction of each dispatch that had one
+	parts        []worklog.Part // every Part written
+	failPart     error          // a Part write fails with it
 }
 
 func (n *notes) Day(context.Context) (worklog.Day, error) { return n.day, n.dayErr }
@@ -48,6 +52,27 @@ func (n *notes) Dispatch(_ context.Context, id, mode string) error {
 		return err
 	}
 	n.log = append(n.log, "dispatch "+id+" "+mode)
+	return nil
+}
+
+func (n *notes) DispatchWith(ctx context.Context, id, mode, instruction string) error {
+	if instruction == "" {
+		return n.Dispatch(ctx, id, mode)
+	}
+	if err := n.failDisp[id]; err != nil {
+		return err
+	}
+	n.log = append(n.log, "dispatch "+id+" "+mode+" instruction")
+	n.instructions = append(n.instructions, instruction)
+	return nil
+}
+
+func (n *notes) WritePart(_ context.Context, p worklog.Part) error {
+	if n.failPart != nil {
+		return n.failPart
+	}
+	n.log = append(n.log, fmt.Sprintf("part %s n=%d %s: %s", p.Repo, p.N, p.Kind, p.Title))
+	n.parts = append(n.parts, p)
 	return nil
 }
 

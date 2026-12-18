@@ -26,6 +26,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
@@ -137,8 +138,8 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	}
 	defer release()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
-	// other: each is a pass over what the developer opted into. Unblocking arrives with a later
-	// ticket.
+	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
+	// it picks.
 	ctx := context.Background()
 	return errors.Join(mergePass(ctx, cfg, stdout, h), dispatchPass(ctx, cfg, stdout, h))
 }
@@ -200,11 +201,31 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 	p := dispatch.Pass{Notes: wl, Out: stdout}
 	if gh, err := h.lookPath("gh"); err == nil {
 		p.GitHub = tracker.NewGitHub(runner(gh, h.environ))
+		p.Reviews = automerge.NewGitHub(runner(gh, h.environ))
+	}
+	// Without rex the unblock step leaves a running worker to the worklog's own guard.
+	if path, err := h.lookPath("rex"); err == nil {
+		p.Agents = rexAgents{rex.New(path, h.environ)}
 	}
 	if len(cfg.Linear) > 0 {
 		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
 	}
 	return p.Run(ctx, cfg)
+}
+
+// rexAgents reads the status of rex's agents, by pane.
+type rexAgents struct{ c rex.Client }
+
+func (r rexAgents) Statuses(ctx context.Context) (map[string]string, error) {
+	as, err := r.c.AgentList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[string]string, len(as))
+	for _, a := range as {
+		m[a.Pane] = a.Status
+	}
+	return m, nil
 }
 
 // linearKeys are the API keys of the Linear workspaces in cfg: each runs its workspace's

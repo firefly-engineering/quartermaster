@@ -279,6 +279,66 @@ esac
 	}
 }
 
+// TestTickUnblocks runs the unblock step through a fake gh and a fake worklog: an IN_REVIEW item
+// whose PR has a red check is dispatched fresh with an instruction naming it, and the evidence is
+// written into a Part. No rex is on PATH, so the worklog's own guard stands alone.
+func TestTickUnblocks(t *testing.T) {
+	t.Parallel()
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
+case "$*" in
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees") echo '[]' ;;
+  "api --paginate repos/o/web/pulls?state=open&per_page=100")
+    echo '[{"number":9,"html_url":"https://github.com/o/web/pull/9","draft":false,"labels":[],"head":{"ref":"issue-5","sha":"s1","repo":{"full_name":"o/web"}},"base":{"ref":"main"}}]' ;;
+  "api --paginate repos/o/web/commits/s1/check-runs?per_page=100") echo '{"check_runs":[{"name":"lint","status":"completed","conclusion":"failure"}]}' ;;
+  "api repos/o/web/commits/s1/status") echo '{"statuses":[]}' ;;
+  "api --paginate repos/o/web/pulls/9/comments?per_page=100") echo '[]' ;;
+  "api --paginate repos/o/web/pulls/9/reviews?per_page=100") echo '[]' ;;
+  "api --paginate repos/o/web/issues/9/comments?per_page=100") echo '[]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/web","parts":[{"n":1,"kind":"Human session","title":"x","icon":"✅","body":""}],"remains":{"buckets":[{"name":"Agent queue","items":[{"id":"web-5","state":"IN_REVIEW","ref":"o/web#5","dispatch":{"pane":"s/b","ws":"/w/o/web/issue-5"}}]}]}}]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
+		"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"item":"web-5"`, `"mode":"fresh"`, "lint", `"title":"Unblocked"`, "- web-5 check `lint` @ s1"} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+	if !strings.Contains(out.String(), "unblocked ^web-5") {
+		t.Errorf("stdout = %q", out.String())
+	}
+}
+
 // firstTier is a tier of the worklog skill.
 func firstTier(t *testing.T) string {
 	t.Helper()

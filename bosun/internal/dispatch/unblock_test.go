@@ -1,0 +1,487 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+)
+
+func red(name string) automerge.Check { return automerge.Check{Name: name, Why: "failure"} }
+func green(name string) automerge.Check {
+	return automerge.Check{Name: name, Green: true, Why: "success"}
+}
+func comment(url string) automerge.Comment {
+	return automerge.Comment{Kind: automerge.CommentInline, URL: url, By: "rev"}
+}
+
+func TestNewEvidence(t *testing.T) {
+	t.Parallel()
+	const sha = "abc123"
+	lines := func(id string, keys ...string) map[string]bool {
+		h := map[string]bool{}
+		for _, k := range keys {
+			h[recordLine(id, k)] = true
+		}
+		return h
+	}
+	tests := []struct {
+		name     string
+		checks   []automerge.Check
+		comments []automerge.Comment
+		handled  map[string]bool
+		wantChk  []string
+		wantCom  []string
+	}{
+		{"all green and no comments", []automerge.Check{green("lint")}, nil, nil, nil, nil},
+		{"pending and cancelled are not red", []automerge.Check{{Name: "a", Why: "pending"}, {Name: "b", Why: "cancelled"}, {Name: "c", Why: "in_progress"}}, nil, nil, nil, nil},
+		{"a red check", []automerge.Check{red("lint"), green("test")}, nil, nil, []string{"lint"}, nil},
+		{"a red run and a red status of one name are one", []automerge.Check{red("ci"), red("ci")}, nil, nil, []string{"ci"}, nil},
+		{"the same red check on the same head is handled", []automerge.Check{red("lint")}, nil, lines("web-1", checkKey("lint", sha)), nil, nil},
+		{"the same check red on a new head is new", []automerge.Check{red("lint")}, nil, lines("web-1", checkKey("lint", "old")), []string{"lint"}, nil},
+		{"another red check on a handled head is new", []automerge.Check{red("lint"), red("test")}, nil, lines("web-1", checkKey("lint", sha)), []string{"test"}, nil},
+		{"another item's record does not count", []automerge.Check{red("lint")}, nil, lines("web-2", checkKey("lint", sha)), []string{"lint"}, nil},
+		{"a comment", nil, []automerge.Comment{comment("u1")}, nil, nil, []string{"u1"}},
+		{"a handled comment", nil, []automerge.Comment{comment("u1")}, lines("web-1", commentKey("u1")), nil, nil},
+		{"one comment handled and one new", nil, []automerge.Comment{comment("u1"), comment("u2")}, lines("web-1", commentKey("u1")), nil, []string{"u2"}},
+		{"both", []automerge.Check{red("lint")}, []automerge.Comment{comment("u1")}, nil, []string{"lint"}, []string{"u1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEvidence("web-1", sha, tt.checks, tt.comments, tt.handled)
+			var com []string
+			for _, c := range e.comments {
+				com = append(com, c.URL)
+			}
+			if !slices.Equal(e.checks, tt.wantChk) || !slices.Equal(com, tt.wantCom) {
+				t.Errorf("checks %v comments %v, want %v and %v", e.checks, com, tt.wantChk, tt.wantCom)
+			}
+			if e.none() != (tt.wantChk == nil && tt.wantCom == nil) {
+				t.Errorf("none() = %v", e.none())
+			}
+		})
+	}
+}
+
+// TestRecordRoundTrip reads back what the pass records: the lines of evidence, from a Part of
+// the right kind and title in the right project, and no other.
+func TestRecordRoundTrip(t *testing.T) {
+	t.Parallel()
+	e := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, nil)
+	body := partHeader + "\n\n" + strings.Join(e.lines("web-1"), "\n")
+	parts := []worklog.Part{
+		{Repo: "o/a", N: 1, Kind: PartKind, Title: PartTitle, Body: body},
+		{Repo: "o/b", N: 1, Kind: PartKind, Title: PartTitle, Body: body},
+		{Repo: "o/c", N: 1, Kind: "Land", Title: PartTitle, Body: body},
+	}
+	h := handledLines(parts, "o/a")
+	if len(h) != 2 || !h["- web-1 check `build / test (ubuntu)` @ s1"] || !h["- web-1 comment https://x/1#r1"] {
+		t.Errorf("handled = %v", h)
+	}
+	if len(handledLines(parts, "o/c")) != 0 || len(handledLines(parts, "o/z")) != 0 {
+		t.Error("a Part of another kind or project was read")
+	}
+	if again := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, h); !again.none() {
+		t.Errorf("the recorded evidence is new again: %+v", again)
+	}
+}
+
+func TestInstruction(t *testing.T) {
+	t.Parallel()
+	e := evidence{sha: "abc", checks: []string{"lint", "test"}, comments: []automerge.Comment{comment("https://x/1#r1")}}
+	got := e.instruction("https://github.com/o/r/pull/5")
+	for _, want := range []string{"https://github.com/o/r/pull/5", "`lint`, `test`", "abc", "https://x/1#r1", "IN_REVIEW"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("instruction lacks %q:\n%s", want, got)
+		}
+	}
+	if only := (evidence{sha: "abc", checks: []string{"lint"}}).instruction("u"); strings.Contains(only, "review comments") {
+		t.Errorf("instruction names comments there are none of:\n%s", only)
+	}
+}
+
+// reviews is a fake GitHub: open PRs by repo, and the checks and comments by head and PR.
+type reviews struct {
+	prs      map[string][]automerge.Open
+	checks   map[string][]automerge.Check // by head sha
+	comments map[int][]automerge.Comment  // by PR number
+	err      error
+	calls    []string
+}
+
+func (f *reviews) OpenPRs(_ context.Context, repo string) ([]automerge.Open, error) {
+	f.calls = append(f.calls, "prs "+repo)
+	return f.prs[repo], f.err
+}
+
+func (f *reviews) Checks(_ context.Context, _, sha string) ([]automerge.Check, error) {
+	f.calls = append(f.calls, "checks "+sha)
+	return f.checks[sha], f.err
+}
+
+func (f *reviews) Comments(_ context.Context, _ string, n int) ([]automerge.Comment, error) {
+	f.calls = append(f.calls, "comments")
+	return f.comments[n], f.err
+}
+
+type agents struct {
+	status map[string]string
+	err    error
+	calls  int
+}
+
+func (a *agents) Statuses(context.Context) (map[string]string, error) {
+	a.calls++
+	return a.status, a.err
+}
+
+// inReview is an IN_REVIEW item with a fresh dispatch in repo, on branch issue-N.
+func inReview(repo, id string, n int) worklog.Item {
+	return worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW", Ws: "/w/" + repo + "/issue-" + itoa(n), Pane: "s/" + id,
+		Ref: repo + "#" + itoa(n), Bucket: worklog.AgentQueue}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+func pr(n int, sha string) automerge.Open {
+	return automerge.Open{Number: n, URL: "https://github.com/o/r/pull/" + itoa(n), Head: "issue-" + itoa(n), HeadSHA: sha}
+}
+
+func unblockPass(t *testing.T, n *notes, rv *reviews, ag Agents, gh *trackertest.Fake, globalMax int) (string, error) {
+	t.Helper()
+	var out strings.Builder
+	p := Pass{Notes: n, Reviews: rv, Agents: ag, Out: &out}
+	if gh != nil {
+		p.GitHub = gh
+	}
+	err := p.Run(t.Context(), ghCfg(globalMax, "o/r"))
+	return out.String(), err
+}
+
+func TestUnblockRedCheck(t *testing.T) {
+	t.Parallel()
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}},
+		checks: map[string][]automerge.Check{"sha1": {red("lint"), green("test")}}}
+	out, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLog := []string{"dispatch r-5 fresh instruction", "part o/r n=1 Agent batch: Unblocked"}
+	if !slices.Equal(n.log, wantLog) {
+		t.Fatalf("log %q, want %q", n.log, wantLog)
+	}
+	if !strings.Contains(n.instructions[0], "`lint`") || strings.Contains(n.instructions[0], "`test`") {
+		t.Errorf("instruction %q", n.instructions[0])
+	}
+	if body := n.parts[0].Body; !strings.Contains(body, "- r-5 check `lint` @ sha1") || n.parts[0].Icon != PartIcon {
+		t.Errorf("part %+v", n.parts[0])
+	}
+	if !strings.Contains(out, "unblocked ^r-5") || !strings.Contains(out, "failing lint") {
+		t.Errorf("out %q", out)
+	}
+}
+
+// TestUnblockOncePerEvidence runs two passes over the same evidence: the second reads the first's
+// record from the note and does nothing; a push then makes the same red check new.
+func TestUnblockOncePerEvidence(t *testing.T) {
+	t.Parallel()
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}},
+		checks:   map[string][]automerge.Check{"sha1": {red("lint")}, "sha2": {red("lint")}},
+		comments: map[int][]automerge.Comment{5: {comment("c1")}}}
+	day := worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}
+	var n *notes
+	pass := func() {
+		t.Helper()
+		n = &notes{day: day}
+		if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	if len(n.instructions) != 1 {
+		t.Fatalf("first pass: %q", n.log)
+	}
+	day.Parts = n.parts // the note now holds the Part the worklog wrote
+
+	pass()
+	if len(n.log) != 0 {
+		t.Fatalf("second pass over the same evidence did something: %q", n.log)
+	}
+
+	rv.prs["o/r"] = []automerge.Open{pr(5, "sha2")} // the worker pushed, and the check is red again
+	pass()
+	if len(n.instructions) != 1 || strings.Contains(n.instructions[0], "c1") || !strings.Contains(n.instructions[0], "`lint`") {
+		t.Fatalf("a new head: %q", n.log)
+	}
+	if want := "- r-5 check `lint` @ sha1"; !strings.Contains(n.parts[0].Body, want) || !strings.Contains(n.parts[0].Body, "- r-5 check `lint` @ sha2") {
+		t.Errorf("the Part is rewritten whole, keeping the earlier lines:\n%s", n.parts[0].Body)
+	}
+	day.Parts = n.parts
+
+	rv.comments[5] = append(rv.comments[5], comment("c2"))
+	rv.checks["sha2"] = nil // green again
+	pass()
+	if len(n.instructions) != 1 || !strings.Contains(n.instructions[0], "c2") || strings.Contains(n.instructions[0], "c1") {
+		t.Fatalf("a new comment: %q", n.log)
+	}
+	if n.parts[0].N != 1 {
+		t.Errorf("the record moved to Part %d", n.parts[0].N)
+	}
+}
+
+func TestUnblockLeavesAlone(t *testing.T) {
+	t.Parallel()
+	redPR := map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}
+	redChecks := map[string][]automerge.Check{"sha1": {red("lint")}}
+	noMarker := inReview("o/r", "r-5", 5)
+	noMarker.Ws = ""
+	otherState := inReview("o/r", "r-5", 5)
+	otherState.State = "IN_PROGRESS"
+	tests := []struct {
+		name  string
+		item  worklog.Item
+		prs   map[string][]automerge.Open
+		agent map[string]string
+		gh    bool // GitHub is read at all
+	}{
+		{"a working worker", inReview("o/r", "r-5", 5), redPR, map[string]string{"s/r-5": "working"}, false},
+		{"a blocked worker", inReview("o/r", "r-5", 5), redPR, map[string]string{"s/r-5": "blocked"}, false},
+		{"an item with no fresh dispatch", noMarker, redPR, nil, false},
+		{"an item not in review", otherState, redPR, nil, false},
+		{"no open PR on the checkout's branch", inReview("o/r", "r-5", 5), map[string][]automerge.Open{"o/r": {pr(6, "sha1")}}, nil, true},
+		{"a fork's PR of that branch", inReview("o/r", "r-5", 5), map[string][]automerge.Open{"o/r": {{Number: 5, Head: "issue-5", HeadSHA: "sha1", Fork: true}}}, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			n := &notes{day: worklog.Day{Items: []worklog.Item{tt.item}}}
+			rv := &reviews{prs: tt.prs, checks: redChecks}
+			if _, err := unblockPass(t, n, rv, &agents{status: tt.agent}, trackertest.New(t), 4); err != nil {
+				t.Fatal(err)
+			}
+			if len(n.log) != 0 {
+				t.Errorf("did %q", n.log)
+			}
+			if !tt.gh && len(rv.calls) != 0 {
+				t.Errorf("read GitHub: %q", rv.calls)
+			}
+		})
+	}
+}
+
+func TestUnblockIdleWorkerIsRedispatched(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"idle", "done", ""} {
+		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+		rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+		if _, err := unblockPass(t, n, rv, &agents{status: map[string]string{"s/r-5": status}}, trackertest.New(t), 4); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.instructions) != 1 {
+			t.Errorf("status %q: %q", status, n.log)
+		}
+	}
+}
+
+func TestUnblockErrors(t *testing.T) {
+	t.Parallel()
+	setup := func() (*notes, *reviews) {
+		return &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}},
+			&reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	}
+	t.Run("a refused dispatch writes no record and says so", func(t *testing.T) {
+		t.Parallel()
+		n, rv := setup()
+		n.failDisp = map[string]error{"r-5": errors.New("its worker is still running")}
+		_, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
+		if err == nil || !strings.Contains(err.Error(), "^r-5 stays IN_REVIEW") || len(n.parts) != 0 {
+			t.Errorf("err %v, parts %v", err, n.parts)
+		}
+	})
+	t.Run("a failed record is reported", func(t *testing.T) {
+		t.Parallel()
+		n, rv := setup()
+		n.failPart = errors.New("locked")
+		_, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
+		if err == nil || !strings.Contains(err.Error(), "no record") {
+			t.Errorf("err %v", err)
+		}
+	})
+	t.Run("gh failing is reported and nothing is dispatched", func(t *testing.T) {
+		t.Parallel()
+		n, rv := setup()
+		rv.err = errors.New("rate limited")
+		_, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
+		if err == nil || !strings.Contains(err.Error(), "rate limited") || len(n.log) != 0 {
+			t.Errorf("err %v, log %q", err, n.log)
+		}
+	})
+	t.Run("rex failing skips the project", func(t *testing.T) {
+		t.Parallel()
+		n, rv := setup()
+		_, err := unblockPass(t, n, rv, &agents{err: errors.New("no rex")}, trackertest.New(t), 4)
+		if err == nil || !strings.Contains(err.Error(), "no rex") || len(n.log) != 0 {
+			t.Errorf("err %v, log %q", err, n.log)
+		}
+	})
+	t.Run("no gh to read leaves the item", func(t *testing.T) {
+		t.Parallel()
+		n, _ := setup()
+		var out strings.Builder
+		if err := (Pass{Notes: n, Out: &out, GitHub: trackertest.New(t)}).Run(t.Context(), ghCfg(4, "o/r")); err != nil || len(n.log) != 0 {
+			t.Errorf("err %v, log %q", err, n.log)
+		}
+	})
+}
+
+// TestUnblockBeforePicksAndCaps: the unblock goes first, in the same pass, and the picks take the
+// slots it leaves; an item over a cap is not unblocked.
+func TestUnblockBeforePicksAndCaps(t *testing.T) {
+	t.Parallel()
+	rv := func() *reviews {
+		return &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	}
+	t.Run("before the picks", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 1))
+		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+		if _, err := unblockPass(t, n, rv(), nil, f, 2); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"dispatch r-5 fresh instruction", "part o/r n=1 Agent batch: Unblocked",
+			`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh"}
+		if !slices.Equal(n.log, want) {
+			t.Errorf("log\n got %q\nwant %q", n.log, want)
+		}
+	})
+	t.Run("the item holds its slot: no pick past the cap", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 1))
+		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+		if _, err := unblockPass(t, n, rv(), nil, f, 1); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.instructions) != 1 || slices.ContainsFunc(n.log, func(l string) bool { return strings.HasPrefix(l, "item ") }) {
+			t.Errorf("log %q", n.log)
+		}
+	})
+	t.Run("over the global cap", func(t *testing.T) {
+		t.Parallel()
+		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5), inReview("o/r", "r-6", 6)}}}
+		if _, err := unblockPass(t, n, rv(), nil, trackertest.New(t), 1); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.log) != 0 {
+			t.Errorf("log %q", n.log)
+		}
+	})
+	t.Run("over the project's cap", func(t *testing.T) {
+		t.Parallel()
+		var items []worklog.Item
+		for _, id := range []int{5, 6, 7, 8} { // ghCfg gives a project max 3
+			items = append(items, inReview("o/r", "r-"+itoa(id), id))
+		}
+		n := &notes{day: worklog.Day{Items: items}}
+		if _, err := unblockPass(t, n, rv(), nil, trackertest.New(t), 9); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.log) != 0 {
+			t.Errorf("log %q", n.log)
+		}
+	})
+}
+
+func TestRecorderNumbering(t *testing.T) {
+	t.Parallel()
+	parts := []worklog.Part{{Repo: "o/r", N: 1, Kind: "Human session"}, {Repo: "o/r", N: 3, Kind: "Land", Title: "Auto-merged"}, {Repo: "o/x", N: 9, Kind: PartKind, Title: PartTitle}}
+	if rec := recorderFor(parts, "o/r"); rec.n != 4 || rec.written {
+		t.Errorf("no Part of ours: %+v", rec)
+	}
+	parts = append(parts, worklog.Part{Repo: "o/r", N: 2, Kind: PartKind, Title: PartTitle, Body: "b"})
+	if rec := recorderFor(parts, "o/r"); rec.n != 2 || !rec.written || rec.body != "b" {
+		t.Errorf("ours: %+v", rec)
+	}
+	if rec := recorderFor(nil, "o/r"); rec.n != 1 {
+		t.Errorf("empty: %+v", rec)
+	}
+}
+
+func TestUnblocksToday(t *testing.T) {
+	t.Parallel()
+	set := func(ls ...string) map[string]bool {
+		m := map[string]bool{}
+		for _, l := range ls {
+			m[l] = true
+		}
+		return m
+	}
+	tests := []struct {
+		name string
+		h    map[string]bool
+		want int
+	}{
+		{"empty", set(), 0},
+		{"old evidence lines only", set(recordLine("web-1", checkKey("lint", "s1")), recordLine("web-1", commentKey("c1"))), 0},
+		{"one dispatch, several evidence lines", set(dispatchLine("web-1", 1), recordLine("web-1", checkKey("lint", "s1")), recordLine("web-1", commentKey("c1"))), 1},
+		{"three dispatches", set(dispatchLine("web-1", 1), dispatchLine("web-1", 2), dispatchLine("web-1", 3)), 3},
+		{"other items do not count", set(dispatchLine("web-1", 1), dispatchLine("web-10", 1), dispatchLine("web-2", 1)), 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := unblocksToday(tt.h, "web-1"); got != tt.want {
+				t.Errorf("got %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestUnblockCap: the third unblock of a day dispatches; the fourth moves the item to WAITING, once.
+func TestUnblockCap(t *testing.T) {
+	t.Parallel()
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}},
+		checks: map[string][]automerge.Check{"sha1": {red("lint")}, "sha2": {red("lint")}, "sha3": {red("lint")}, "sha4": {red("lint")}}}
+	day := worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}
+	pass := func(sha string) (*notes, string) {
+		t.Helper()
+		rv.prs["o/r"] = []automerge.Open{pr(5, sha)}
+		n := &notes{day: day}
+		out, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		day.Parts = n.parts
+		return n, out
+	}
+	for i, sha := range []string{"sha1", "sha2", "sha3"} {
+		n, _ := pass(sha)
+		if len(n.instructions) != 1 || !strings.Contains(n.parts[0].Body, dispatchLine("r-5", i+1)) {
+			t.Fatalf("unblock %d: %q\n%+v", i+1, n.log, n.parts)
+		}
+	}
+	n, out := pass("sha4")
+	if len(n.instructions) != 0 || len(n.parts) != 0 {
+		t.Fatalf("fourth unblock dispatched: %q", n.log)
+	}
+	if want := []string{`transition r-5 WAITING "stuck: unblocked 3 times today"`}; !slices.Equal(n.log, want) {
+		t.Fatalf("log %q, want %q", n.log, want)
+	}
+	if strings.Count(out, "\n") != 1 || !strings.Contains(out, "stuck: unblocked 3 times today") {
+		t.Errorf("out %q", out)
+	}
+	// Now WAITING: a later pass leaves it alone.
+	day.Items[0].State = "WAITING"
+	if n, out := pass("sha4"); len(n.log) != 0 || out != "" {
+		t.Errorf("a WAITING item was touched: %q %q", n.log, out)
+	}
+}

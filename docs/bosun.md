@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order. Unblocking arrives with a later ticket. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1.
+`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1.
 
 ## The pass lock
 
@@ -147,8 +147,8 @@ developer.
 
 ## Dispatch
 
-[ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md) steps 3 and 4 are this pass; it
-runs after the merge pass. Like `auto_merge`, it is opt in per project: a project with no
+[ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md) steps 2, 3 and 4 are this pass; it
+runs after the merge pass, and [unblocks](#unblock) before it picks. Like `auto_merge`, it is opt in per project: a project with no
 `dispatch` table is never picked from, and `tick` looks up neither `gh`, Linear nor the worklog
 when no project has one.
 
@@ -259,6 +259,92 @@ its section is never taken for the issue's repo:
 
 An item whose triage agent is working, or that is `WAITING` or finished, is left alone, so the
 agent is dispatched once per issue.
+
+## Unblock
+
+Step 2 of [ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md) runs first in the
+dispatch pass, in the same tick as the picks and before them. It takes no setting: a project with
+a `dispatch` table has it.
+
+An item is unblocked when all of these hold:
+
+- it is in a project that opted in, is `IN_REVIEW`, and has a `fresh` dispatch marker (`ws=`):
+  its checkout. An item with no checkout is the developer's, or a session's, and is left alone;
+- its worker is not `working` or `blocked` in rex (spec §9.2). bosun reads rex's agents, by the
+  marker's pane, before it calls GitHub, and skips such an item without a word, so it is no
+  action. The worklog refuses the dispatch of a running worker too, and that guard is the one
+  that holds when rex is not on bosun's `PATH`;
+- its PR is open: the PR whose head branch is the checkout's directory name (`issue-<N>`, a
+  Linear identifier, a batch's item id), from the repo itself, not a fork;
+- the PR has evidence bosun has not handled (below).
+
+The item is then dispatched `fresh` (`dispatch` with `"mode": "fresh"` and an `instruction`).
+The worklog reuses the checkout, closes the previous agent's tab under its guards, and moves the
+item to `IN_PROGRESS`. The instruction names the PR, then what to fix: the failing checks, and
+how to read them, and the links of the new review comments.
+
+### Evidence
+
+- A **red check**: a check run completed as `failure`, `timed_out`, `action_required` or
+  `startup_failure`, or a commit status in `failure` or `error`, on the PR's head. Every check
+  counts, not only the required ones, as the auto-merge `checks` gate reads them. A check that is
+  pending, queued, running, `cancelled` (a newer run usually supersedes it) or green is not red.
+- A **review comment**: an inline comment that starts a thread (a reply answers one), a submitted
+  review with a body or one that requests changes, or a comment in the PR's conversation. A
+  bot's is left out: its checks speak for it.
+
+### Once per evidence
+
+bosun reads and writes the note only through the worklog, and keeps no state of its own
+([ADR 0003](adr/0003-no-daemon-reconcile-on-read.md)). It records what it has handled in the
+note: a Part per project, kind `Agent batch`, titled `Unblocked`, icon 🔄. After each successful
+dispatch it rewrites that Part (`part`, whole, by its number; created after the project's
+highest when the note has none) with one line more per piece of evidence:
+
+```
+- web-12 check `lint` @ 3f2a9c1d...
+- web-12 comment https://github.com/acme/web/pull/9#discussion_r1
+```
+
+Each dispatch also writes a line ahead of its evidence, `- web-12 unblock 2`, numbered by the
+item's dispatches so far in the note. A Part from before this line has none and counts none.
+
+A red check is the check's name on one head SHA: the same check red again on the same head is
+the same evidence, a push makes it new. A comment is its permalink. The pass reads the Parts
+back with `read` and acts only on evidence with no line. Deleting a line has bosun act on it
+again. The dispatch goes first and the record after, so a refused dispatch (its worker is
+running, rex is down) leaves the evidence unhandled and the next pass retries; a record that
+fails to write is an error that says the item may be unblocked again.
+
+Recording what was handled, rather than comparing against the time of the last dispatch, is
+because the note keeps no dispatch time, and a worker that returns an item to `IN_REVIEW`
+without a push must not be sent back for the same red check forever. The record lives in
+today's note: an item carried over to a new day with its marker is unblocked once more for
+evidence it was already sent.
+
+The worker is told to answer in the review threads, and not to leave a comment of its own in the
+PR's conversation: bosun cannot tell the worker's comments from the developer's when they share
+a GitHub login, and would take the worker's for new evidence.
+
+### At most 3 a day
+
+An item is unblocked at most 3 times a day (`MaxUnblocksPerDay`), counted as dispatches, by the
+`unblock N` lines of the Part, not by evidence lines (one dispatch may handle several). An item
+that has had 3 and has new evidence is not dispatched: bosun moves it to `WAITING` with the
+summary `stuck: unblocked 3 times today` and prints one line saying so. It is then no longer
+`IN_REVIEW`, so later passes leave it alone. Deleting its `unblock` lines lifts the cap.
+
+### Caps
+
+An `IN_REVIEW` item with a `fresh` marker is counted live already ([Caps](#caps)), and its
+unblock replaces its idle agent rather than adding one, so an unblock takes no further slot and
+the picks see the slots as before. It is held by a cap already exceeded, global or the project's.
+The step hands the free slots to the picks as a value: the threshold on `IN_REVIEW` items
+([#198](https://github.com/firefly-engineering/quartermaster/issues/198)) is a check in front of the picks alone, and
+leaves unblocking to run.
+
+A failure on one item (GitHub, a refused dispatch) is reported with the item and the pass goes
+on. The pass prints one line per unblock: `unblocked ^web-12: <PR>: failing lint; 2 new review comment(s)`.
 
 ## Packaging
 

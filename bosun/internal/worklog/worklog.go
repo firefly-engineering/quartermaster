@@ -139,6 +139,7 @@ func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
 type Day struct {
 	Objectives []Objective
 	Items      []Item // every work item with an id, in every project's buckets
+	Parts      []Part // every Part of every project, as written: a Part bosun wrote reads back whole
 }
 
 // dayView is the part of day_read's output the dispatch pass uses.
@@ -150,7 +151,14 @@ type dayView struct {
 			State     string `json:"state"`
 		} `json:"objectives"`
 		Projects []struct {
-			Repo    string `json:"repo"`
+			Repo  string `json:"repo"`
+			Parts []struct {
+				N     int    `json:"n"`
+				Kind  string `json:"kind"`
+				Title string `json:"title"`
+				Icon  string `json:"icon"`
+				Body  string `json:"body"`
+			} `json:"parts"`
 			Remains *struct {
 				Buckets []struct {
 					Name  string `json:"name"`
@@ -188,6 +196,9 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 		d.Objectives = append(d.Objectives, Objective{Text: o.Objective + " " + o.DoneWhen, State: o.State})
 	}
 	for _, p := range v.Note.Projects {
+		for _, pt := range p.Parts {
+			d.Parts = append(d.Parts, Part{Repo: p.Repo, N: pt.N, Kind: pt.Kind, Title: pt.Title, Icon: pt.Icon, Body: pt.Body})
+		}
 		if p.Remains == nil {
 			continue
 		}
@@ -242,7 +253,18 @@ const (
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
-	_, err := c.call(ctx, "dispatch", map[string]string{"item": id, "mode": mode})
+	return c.DispatchWith(ctx, id, mode, "")
+}
+
+// DispatchWith is Dispatch with an instruction, which the worklog adds to the prompt after the
+// item's own (task_dispatch's `instruction`). A fresh dispatch of an item that has a checkout
+// reuses it, once the previous worker's tab closes under the worklog's guards.
+func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string) error {
+	in := map[string]string{"item": id, "mode": mode}
+	if instruction != "" {
+		in["instruction"] = instruction
+	}
+	_, err := c.call(ctx, "dispatch", in)
 	return err
 }
 

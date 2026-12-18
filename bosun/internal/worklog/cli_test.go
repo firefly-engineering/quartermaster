@@ -45,7 +45,8 @@ func TestRealWorklog(t *testing.T) {
 	src := "# Worklog — " + today + "\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n" +
 		"| Ship the fix (o/r#9) | merged | 🔄 started |\n| Old (o/r#2) | merged | ✅ done |\n\n## ⬜ o/r\n\n### ✅ Part 1 — Human session: earlier\n\n- done\n\n### ⬜ What remains\n\n#### ⬜ Agent queue\n\n" +
 		"##### 🔄 Go\n\nGo. <!-- qm pane=s/b ws=/w/o/r/issue-7 --> ^a\n\n" +
-		"##### 🔄 Session only\n\nGo. <!-- qm pane=s/c --> ^b\n"
+		"##### 🔄 Session only\n\nGo. <!-- qm pane=s/c --> ^b\n\n" +
+		"##### 🔍 In review\n\nGo. <!-- qm pane=s/d ws=/w/o/r/issue-8 --> ^ir\n"
 	notePath := filepath.Join(vault, today+".md")
 	if err := os.WriteFile(notePath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -61,8 +62,8 @@ func TestRealWorklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Branches) != 1 || !p.Branches["issue-7"] || p.NextPart != 2 {
-		t.Fatalf("project = %+v, want branch issue-7 only and next Part 2", p)
+	if len(p.Branches) != 2 || !p.Branches["issue-7"] || !p.Branches["issue-8"] || p.NextPart != 2 {
+		t.Fatalf("project = %+v, want branches issue-7 and issue-8 and next Part 2", p)
 	}
 
 	err = c.WritePart(t.Context(), worklog.Part{Repo: "o/r", N: p.NextPart, Kind: "Land", Title: "Auto-merged", Icon: "✅",
@@ -131,6 +132,44 @@ func TestRealWorklog(t *testing.T) {
 	}
 	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "r-9", State: "TODO", Ref: "o/r#9", Tier: "design"}) {
 		t.Errorf("after the failed dispatch: %+v, %v", day.Items, err)
+	}
+
+	// DispatchWith: an IN_REVIEW item with a checkout, and an instruction. The worklog takes the
+	// input, finds the item and its checkout, then fails to start an agent as it has no rex here
+	// (nothing real starts); the item stays IN_REVIEW with its marker.
+	review := worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "ir", State: "IN_REVIEW", Pane: "s/d", Ws: "/w/o/r/issue-8"}
+	if !slices.Contains(day.Items, review) {
+		t.Errorf("items %+v lack %+v", day.Items, review)
+	}
+	err = c.DispatchWith(t.Context(), "ir", worklog.Fresh, "Fix `lint`:\n\n- https://github.com/o/r/pull/8#discussion_r1 (a \"quote\")")
+	if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
+		strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "instruction") || strings.Contains(err.Error(), "is IN_REVIEW") {
+		t.Errorf("dispatch of an IN_REVIEW item with an instruction: %v, want the worklog's failure to start an agent", err)
+	}
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, review) {
+		t.Errorf("after the failed re-dispatch: %+v, %v", day.Items, err)
+	}
+
+	// The record of handled evidence: a Part written whole, read back in Day with its lines as
+	// written, and rewritten in place by its number.
+	record := "bosun re-dispatched these items.\n\n- ir check `build / lint (ubuntu)` @ abc123\n- ir comment https://github.com/o/r/pull/8#discussion_r1"
+	for _, body := range []string{record, record + "\n- ir check `test` @ def456"} {
+		if err := c.WritePart(t.Context(), worklog.Part{Repo: "o/r", N: 3, Kind: "Agent batch", Title: "Unblocked", Icon: "🔄", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if day, err = c.Day(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var unblocked []worklog.Part
+	for _, pt := range day.Parts {
+		if pt.Title == "Unblocked" {
+			unblocked = append(unblocked, pt)
+		}
+	}
+	if len(unblocked) != 1 || unblocked[0].Repo != "o/r" || unblocked[0].N != 3 || unblocked[0].Kind != "Agent batch" ||
+		!strings.Contains(unblocked[0].Body, "- ir check `build / lint (ubuntu)` @ abc123\n- ir comment https://github.com/o/r/pull/8#discussion_r1\n- ir check `test` @ def456") {
+		t.Errorf("parts %+v", day.Parts)
 	}
 
 	// Transition: the question, then its answer.
