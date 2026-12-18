@@ -13,6 +13,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/glob"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 // Gate names a check a PR must pass.
@@ -34,11 +35,9 @@ const (
 // Gates lists every gate, in evaluation order.
 var Gates = []Gate{GateDispatched, GateNativeStack, GateChecks, GateMergeable, GateDeny, GateAllow, GateSize, GateNoAutomerge, GateHumanIssue}
 
-// Labels the gates read.
-const (
-	LabelNoAutomerge   = "no-automerge"
-	LabelReadyForHuman = "ready-for-human"
-)
+// LabelNoAutomerge is the label that keeps a PR, or its issue, from being merged. The other
+// label the gates read, ready-for-human, is [tracker.LabelHuman].
+const LabelNoAutomerge = "no-automerge"
 
 // File is one changed file of a PR.
 type File struct {
@@ -190,7 +189,7 @@ func fail(g Gate, pol config.AutoMerge, branches map[string]bool, pr PR) string 
 		if pr.IssueUnread != "" {
 			return "its issue could not be checked: " + pr.IssueUnread
 		}
-		if slices.Contains(pr.IssueLabels, LabelReadyForHuman) {
+		if slices.Contains(pr.IssueLabels, tracker.LabelHuman) {
 			return "its issue is ready-for-human"
 		}
 	}

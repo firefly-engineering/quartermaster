@@ -18,7 +18,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
@@ -206,7 +205,7 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	}
 	var cs []candidate
 	for _, is := range issues {
-		if slices.Contains(is.Labels, automerge.LabelReadyForHuman) {
+		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue // the supervised mode: never picked
 		}
 		if is.Ref.Linear() {

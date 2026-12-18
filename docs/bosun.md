@@ -478,7 +478,18 @@ labels as for a GitHub one: its `no-automerge` or `ready-for-human` holds the st
 absence passes. An issue bosun cannot read fails the two gates closed with "its issue could not be
 checked" and the reason, never passing blind: a batch's item id, a branch whose prefix is not the
 project's team (or a project with no `linear` entry), a workspace with no key, or a Linear API
-error or missing issue. The PR's own `no-automerge` label is still read. A stack with a PR
+error or missing issue. The PR's own `no-automerge` label is still read.
+
+A project with a private tracker (`projects."o/r".private`, ADR 0017) has a third kind of branch:
+a valid beadwork task id, `bw-a1b2` (a dispatch lowercases it, as beadwork's own ids already
+are), is the task `beadwork:o/r/bw-a1b2`, read through `bw` in the project's checkout with the same
+two label gates. bosun does not know the project's beadwork prefix, so any branch of a task id's
+shape is looked up, and one that is no task is an unknown task. It holds, with the reason, when
+the project has no private tracker, the task is unknown, `bw` fails, or its `bw sync` failed, so its labels may be stale. When a branch could be
+either, Linear is tried first, on the branch's shape alone: a branch whose prefix is the project's
+team key and whose suffix is a number is the Linear issue, even if no such issue exists and a task
+of that id does; any other branch of a task id's shape is a task. Linear's test is the narrower,
+and its key is the configured one. A stack with a PR
 failing `dispatched` is judged on that gate alone, so a stack bosun did not start costs no
 further call.
 
