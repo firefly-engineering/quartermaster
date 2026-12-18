@@ -1,6 +1,7 @@
 package tracker_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -12,10 +13,13 @@ func TestRouterSendsEachRefToItsTracker(t *testing.T) {
 	gh, lin := trackertest.New(t), trackertest.New(t)
 	gref := tracker.Ref{Repo: "o/r", N: 1}
 	lref := tracker.Ref{Workspace: "acme", Team: "ENG", N: 2}
+	bref := tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}
+	bw := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: gref})
 	lin.Add(tracker.Issue{Ref: lref})
-	r := tracker.Router{GitHub: gh, Linear: lin}
-	for _, ref := range []tracker.Ref{gref, lref} {
+	bw.Add(tracker.Issue{Ref: bref})
+	r := tracker.Router{GitHub: gh, Linear: lin, Beadwork: bw}
+	for _, ref := range []tracker.Ref{gref, lref, bref} {
 		if _, err := r.Issue(t.Context(), ref); err != nil {
 			t.Fatal(err)
 		}
@@ -29,8 +33,11 @@ func TestRouterSendsEachRefToItsTracker(t *testing.T) {
 	if got := lin.Reads(); len(got) != 1 || got[0] != lref {
 		t.Errorf("linear read %v", got)
 	}
-	if len(gh.Log()) != 1 || len(lin.Log()) != 1 {
-		t.Errorf("logs %v %v", gh.Log(), lin.Log())
+	if got := bw.Reads(); len(got) != 1 || got[0] != bref {
+		t.Errorf("beadwork read %v", got)
+	}
+	if len(gh.Log()) != 1 || len(lin.Log()) != 1 || len(bw.Log()) != 1 {
+		t.Errorf("logs %v %v %v", gh.Log(), lin.Log(), bw.Log())
 	}
 }
 
@@ -39,6 +46,9 @@ func TestRouterMissingSide(t *testing.T) {
 	r := tracker.Router{GitHub: trackertest.New(t)}
 	if _, err := r.Issue(t.Context(), tracker.Ref{Workspace: "acme", Team: "ENG", N: 2}); err == nil {
 		t.Error("a Linear ref with no Linear tracker read")
+	}
+	if _, err := r.Issue(t.Context(), tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}); err == nil || !strings.Contains(err.Error(), "bw") {
+		t.Errorf("a beadwork ref with no beadwork tracker: %v", err)
 	}
 	if _, err := (tracker.Router{}).Issue(t.Context(), tracker.Ref{Repo: "o/r", N: 1}); err == nil {
 		t.Error("a GitHub ref with no GitHub tracker read")

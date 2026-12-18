@@ -134,8 +134,8 @@ func (f *Fake) Ready(_ context.Context, project string, filter tracker.Filter) (
 	return out, nil
 }
 
-// inProject reports whether ref is in project: a GitHub ref's `owner/repo`, or a Linear ref's
-// team, `<workspace>/<TEAM>`.
+// inProject reports whether ref is in project: a GitHub or beadwork ref's `owner/repo`, or a
+// Linear ref's team, `<workspace>/<TEAM>`.
 func inProject(ref tracker.Ref, project string) bool {
 	if ref.Linear() {
 		return ref.Workspace+"/"+ref.Team == project

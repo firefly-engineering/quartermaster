@@ -6,16 +6,22 @@ import (
 )
 
 // Router is a Tracker that sends each call about a ref to the tracker that owns it: a Linear
-// ref to Linear, any other to GitHub. A nil side is a tracker that is not available: its refs
+// ref to Linear, a beadwork ref to beadwork, any other to GitHub. A nil side is a tracker that is not available: its refs
 // fail with an error, so one tracker's absence fails no other's calls.
 type Router struct {
-	GitHub, Linear Tracker
+	GitHub, Linear, Beadwork Tracker
 }
 
 var _ Tracker = Router{}
 
 // pick is the tracker that owns ref.
 func (r Router) pick(ref Ref) (Tracker, error) {
+	if ref.Beadwork() {
+		if r.Beadwork == nil {
+			return nil, errors.New("bw: not available")
+		}
+		return r.Beadwork, nil
+	}
 	if ref.Linear() {
 		if r.Linear == nil {
 			return nil, errors.New("linear: not available")

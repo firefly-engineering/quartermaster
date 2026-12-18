@@ -7,20 +7,31 @@ import (
 	"strings"
 )
 
-// The two ref forms, as an error names them.
+// The ref forms, as an error names them.
 const (
-	githubForm = "owner/repo#N"
-	linearForm = "<workspace>/<TEAM>-<N>"
+	githubForm   = "owner/repo#N"
+	linearForm   = "<workspace>/<TEAM>-<N>"
+	beadworkForm = "beadwork:owner/repo/<task>"
 )
 
-// ParseRef reads `owner/repo#N` or `<workspace>/<TEAM>-<N>`. A bare `#N` is read in project,
+// beadworkScheme starts a beadwork ref's URL: `beadwork:owner/repo/bw-a1b2` (ADR 0017).
+const beadworkScheme = "beadwork:"
+
+// ParseRef reads `owner/repo#N`, `<workspace>/<TEAM>-<N>` or `beadwork:owner/repo/<task>`. A bare `#N` is read in project,
 // the `owner/repo` in scope; project "" puts none in scope. A bare `ENG-412` is refused, naming
 // the full Linear form.
 //
 // A GitHub owner and repo are letters, digits, `-`, `_` and `.`. A Linear workspace is its URL
 // key: lowercase letters, digits and `-`. A team key is uppercase letters and digits starting
-// with a letter. The number is a positive decimal with no sign or leading zero.
+// with a letter. The number is a positive decimal with no sign or leading zero. A beadwork task
+// id is a prefix, `-` and a suffix (see ValidTask).
 func ParseRef(s, project string) (Ref, error) {
+	if rest, ok := strings.CutPrefix(s, beadworkScheme); ok {
+		if r, ok := beadworkRef(rest); ok {
+			return r, nil
+		}
+		return Ref{}, fmt.Errorf("ref %q: want %s", s, beadworkForm)
+	}
 	if repo, num, ok := strings.Cut(s, "#"); ok {
 		if repo == "" {
 			if project == "" {
@@ -30,7 +41,7 @@ func ParseRef(s, project string) (Ref, error) {
 		}
 		n, ok := number(num)
 		if !ok || !ValidRepo(repo) {
-			return Ref{}, fmt.Errorf("ref %q: want %s or %s", s, githubForm, linearForm)
+			return Ref{}, fmt.Errorf("ref %q: want %s, %s or %s", s, githubForm, linearForm, beadworkForm)
 		}
 		return Ref{Repo: repo, N: n}, nil
 	}
@@ -41,7 +52,7 @@ func ParseRef(s, project string) (Ref, error) {
 	} else if _, ok := linearKey(s); ok {
 		return Ref{}, fmt.Errorf("ref %q: a Linear ref needs its workspace, want %s, such as acme/%s", s, linearForm, s)
 	}
-	return Ref{}, fmt.Errorf("ref %q: want %s or %s", s, githubForm, linearForm)
+	return Ref{}, fmt.Errorf("ref %q: want %s, %s or %s", s, githubForm, linearForm, beadworkForm)
 }
 
 // ParseTeam reads a Linear team as `<workspace>/<TEAM>`, such as acme/ENG, with the workspace
@@ -55,9 +66,12 @@ func ParseTeam(s string) (workspace, team string, err error) {
 }
 
 // RefFromURL reads the ref a tracker URL names: `https://github.com/<owner>/<repo>/issues/<N>`
-// (or `/pull/<N>`), or `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which may carry a
-// trailing slug segment. ok is false for any other URL.
+// (or `/pull/<N>`), `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which may carry a
+// trailing slug segment, or `beadwork:<owner>/<repo>/<task>`. ok is false for any other URL.
 func RefFromURL(raw string) (ref Ref, ok bool) {
+	if rest, ok := strings.CutPrefix(raw, beadworkScheme); ok {
+		return beadworkRef(rest)
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" {
 		return Ref{}, false
@@ -81,20 +95,65 @@ func RefFromURL(raw string) (ref Ref, ok bool) {
 	return Ref{}, false
 }
 
-// URL is the ref's issue page: on GitHub, which redirects to a PR's; on Linear, without a slug.
+// URL is the ref's issue page: on GitHub, which redirects to a PR's; on Linear, without a slug;
+// on beadwork, which has no page, its `beadwork:owner/repo/<task>` link.
 func (r Ref) URL() string {
+	if r.Beadwork() {
+		return beadworkScheme + r.Repo + "/" + r.Task
+	}
 	if r.Linear() {
 		return "https://linear.app/" + r.Workspace + "/issue/" + r.Team + "-" + strconv.Itoa(r.N)
 	}
 	return "https://github.com/" + r.Repo + "/issues/" + strconv.Itoa(r.N)
 }
 
-// Valid reports whether r is a well-formed ref of either form.
+// Valid reports whether r is a well-formed ref of one form.
 func (r Ref) Valid() bool {
-	if r.Linear() {
+	switch {
+	case r.Beadwork():
+		return r.Workspace == "" && r.Team == "" && r.N == 0 && ValidRepo(r.Repo) && ValidTask(r.Task)
+	case r.Linear():
 		return r.Repo == "" && validWorkspace(r.Workspace) && validTeam(r.Team) && r.N >= 1
 	}
 	return r.Team == "" && ValidRepo(r.Repo) && r.N >= 1
+}
+
+// ValidTask reports whether s is a beadwork task id as beadwork generates one: a prefix, `-` and
+// a suffix, optionally followed by `.<N>` for each level of child task. The prefix is letters,
+// digits, `-` and `_`, starting with a letter or digit and at most 16 long (beadwork's own
+// rule); the suffix, after the last `-` of the base id, is letters and digits.
+func ValidTask(s string) bool {
+	base, children, _ := strings.Cut(s, ".")
+	for children != "" {
+		var n string
+		n, children, _ = strings.Cut(children, ".")
+		if _, ok := number(n); !ok {
+			return false
+		}
+	}
+	if strings.HasSuffix(s, ".") {
+		return false
+	}
+	i := strings.LastIndex(base, "-")
+	if i < 1 {
+		return false
+	}
+	prefix, suffix := base[:i], base[i+1:]
+	return len(prefix) <= 16 && prefix[0] != '-' && prefix[0] != '_' &&
+		chars(prefix, "-_", true, true) && chars(suffix, "", true, true)
+}
+
+// beadworkRef reads `owner/repo/<task>`.
+func beadworkRef(s string) (Ref, bool) {
+	i := strings.LastIndex(s, "/")
+	if i < 0 {
+		return Ref{}, false
+	}
+	r := Ref{Repo: s[:i], Task: s[i+1:]}
+	if !r.Valid() {
+		return Ref{}, false
+	}
+	return r, true
 }
 
 // ValidRepo reports whether s is a GitHub owner/repo.

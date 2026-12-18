@@ -137,3 +137,29 @@ func TestFakeReadyLinearTeam(t *testing.T) {
 		}
 	}
 }
+
+func TestFakeBeadwork(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := New(t)
+	task := tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}
+	f.Add(tracker.Issue{Ref: task, Title: "t", Labels: []string{tracker.Label}})
+	f.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/other", Task: "bw-c3d4"}, Labels: []string{tracker.Label}})
+	got, err := f.Ready(ctx, "o/r", tracker.Filter{})
+	if err != nil || len(got) != 1 || got[0].Ref != task {
+		t.Fatalf("ready %+v, err %v", got, err)
+	}
+	if err := f.SetLabel(ctx, task, "needs-triage", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetState(ctx, task, tracker.Closed, tracker.Completed); err != nil {
+		t.Fatal(err)
+	}
+	is, err := f.Issue(ctx, task)
+	if err != nil || is.State != tracker.Closed || !slices.Contains(is.Labels, "needs-triage") {
+		t.Errorf("issue %+v, err %v", is, err)
+	}
+	if _, err := f.Issue(ctx, tracker.Ref{Repo: "o/r", Task: "bw-zzzz"}); !errors.Is(err, tracker.ErrNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+}
