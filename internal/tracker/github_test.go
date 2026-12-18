@@ -196,3 +196,24 @@ func equal(a, b Issue) bool {
 	return a.Ref == b.Ref && a.Title == b.Title && a.Body == b.Body && a.URL == b.URL && a.State == b.State &&
 		a.Reason == b.Reason && a.ClosedBy == b.ClosedBy && a.PullRequest == b.PullRequest && slices.Equal(a.Labels, b.Labels)
 }
+
+func TestGitHubRefusesLinearRef(t *testing.T) {
+	t.Parallel()
+	ref := Ref{Workspace: "acme", Team: "ENG", N: 412}
+	rec := &recorder{}
+	gh := NewGitHub(rec.run)
+	_, err := gh.Issue(t.Context(), ref)
+	for _, err := range []error{
+		err,
+		gh.Comment(t.Context(), ref, "x"),
+		gh.SetLabel(t.Context(), ref, "x", true),
+		gh.SetState(t.Context(), ref, Open, ""),
+	} {
+		if err == nil || err.Error() != "gh: acme/ENG-412 is a Linear ref" {
+			t.Errorf("err %v", err)
+		}
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("ran %q", rec.calls)
+	}
+}

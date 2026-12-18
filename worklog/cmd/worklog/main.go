@@ -1,8 +1,9 @@
 // Command worklog keeps the day's worklog note and dispatches its work (docs/spec.md). It is
 // the first tool of the quartermaster suite (ADR 0009).
 //
-// main is the one place that reads the process's environment, home, cwd and clock and finds
-// jj, git, gh and rex on PATH; it passes what it found down to every package.
+// main is the one place that reads the process's environment, home, cwd and clock, finds
+// jj, git, gh and rex on PATH, and runs each Linear workspace's api_key_command; it passes
+// what it found down to every package.
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,6 +22,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -174,7 +178,34 @@ func deps(cfg config.Config, h host) tools.Deps {
 	git, _ := h.lookPath("git")
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
-	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ}
+	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
+		Linear: tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h))}
+}
+
+// linearKeys are the API keys of the Linear workspaces in cfg: each runs its workspace's
+// api_key_command at most once, when a Linear call first needs it. A failing command's error
+// carries its standard error only, as its standard output may hold a key.
+func linearKeys(cfg config.Config, h host) map[string]tracker.Key {
+	keys := make(map[string]tracker.Key, len(cfg.Linear))
+	for ws, l := range cfg.Linear {
+		argv := l.APIKeyCommand
+		keys[ws] = tracker.OnceKey(func(ctx context.Context) ([]byte, error) {
+			path, err := h.lookPath(argv[0])
+			if err != nil {
+				return nil, fmt.Errorf("linear.%s.api_key_command: %w", ws, err)
+			}
+			out, err := command.Run(ctx, path, "", h.environ, argv[1:])
+			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+				return nil, fmt.Errorf("linear.%s.api_key_command %s exited non-zero: %s", ws, argv[0],
+					strings.TrimSpace(string(exit.Stderr)))
+			}
+			if err != nil {
+				return nil, fmt.Errorf("linear.%s.api_key_command: %w", ws, err)
+			}
+			return out, nil
+		})
+	}
+	return keys
 }
 
 // jump focuses a pane in rex (ADR 0014): the one an item's marker records, or one named by id,

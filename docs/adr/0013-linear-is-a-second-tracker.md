@@ -41,7 +41,11 @@ it unambiguous across repos.
 ## Consequences
 
 - A `fresh` dispatch of a Linear ref names its checkout, jj workspace and branch after the
-  lowercased identifier (`eng-412`), so Linear's GitHub integration links its PRs.
+  lowercased identifier (`eng-412`), so Linear's GitHub integration links its PRs: Linear
+  links a PR whose branch name includes the issue ID
+  ([Linear docs](https://linear.app/docs/github)). Those docs do not say the match ignores
+  case, so a lowercased branch linking is to be confirmed on a real workspace before
+  dispatch relies on it.
 - `refresh` maps a Linear issue's workflow-state type: `completed` is evidence for `DONE`,
   `canceled` for `DROPPED`. Every other type proves nothing on its own.
 - The triage labels (`ready-for-agent`, `ready-for-human`, …) are the same strings in both

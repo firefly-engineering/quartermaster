@@ -25,6 +25,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 )
@@ -38,6 +39,7 @@ type Deps struct {
 	GH     string           // gh's path, "" when not found
 	Rex    string           // rex's path, "" when not found
 	Env    []string         // the environment jj, git, gh and rex run with
+	Linear *tracker.Linear  // every configured Linear workspace's tracker; nil when not built
 }
 
 // Tool is one operation, servable over MCP and runnable from the CLI.

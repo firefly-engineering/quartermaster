@@ -254,3 +254,52 @@ func TestJumpNoRex(t *testing.T) {
 		}
 	}
 }
+
+// TestLinearKeys runs a workspace's api_key_command once, however often its key is asked
+// for, and names the workspace when the command fails.
+func TestLinearKeys(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	runs := filepath.Join(dir, "runs")
+	h := testHost(t)
+	h.lookPath = func(name string) (string, error) {
+		if name == "absent" {
+			return "", errors.New("not found")
+		}
+		return name, nil
+	}
+	cfg := config.Config{Linear: map[string]config.Linear{
+		"acme":   {APIKeyCommand: []string{script("key", `echo run >> "$1"; echo lin_api_k`), runs}},
+		"broken": {APIKeyCommand: []string{script("fail", "echo lin_api_leak; echo signed out >&2; exit 3")}},
+		"gone":   {APIKeyCommand: []string{"absent"}},
+	}}
+	keys := linearKeys(cfg, h)
+
+	if b, err := os.ReadFile(runs); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ran before a key was asked for: %q, %v", b, err)
+	}
+	for range 2 {
+		if k, err := keys["acme"](t.Context()); k != "lin_api_k" || err != nil {
+			t.Errorf("key %q, %v", k, err)
+		}
+	}
+	if b, _ := os.ReadFile(runs); string(b) != "run\n" {
+		t.Errorf("runs %q, want one", b)
+	}
+
+	_, err := keys["broken"](t.Context())
+	if err == nil || !strings.HasPrefix(err.Error(), "linear.broken.api_key_command ") ||
+		!strings.HasSuffix(err.Error(), "exited non-zero: signed out") {
+		t.Errorf("failing command: %v", err)
+	}
+	if _, err := keys["gone"](t.Context()); err == nil || err.Error() != "linear.gone.api_key_command: not found" {
+		t.Errorf("missing command: %v", err)
+	}
+}
