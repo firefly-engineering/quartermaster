@@ -444,3 +444,28 @@ func TestWithin(t *testing.T) {
 		}
 	}
 }
+
+// TestStartTypesCommand: a harness whose start command differs from its kind has the command
+// typed, with its args; kind stays the process name matched on.
+func TestStartTypesCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		h    config.Harness
+		want string
+	}{
+		{"no command", config.Harness{Kind: "omp", Args: []string{"--model", "glm-5"}}, "omp --model glm-5"},
+		{"a command", config.Harness{Kind: "antigravity", Command: "agy", Args: []string{"--fast"}}, "agy --fast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, s, f := setup(t, rex.Idle)
+			if _, err := Start(t.Context(), s.client(), tc.h, "wZ", "/src/trunk", "trunk-x"); err != nil {
+				t.Fatal(err)
+			}
+			if got := sent(t, f); !strings.HasSuffix(got, "\n"+tc.want) {
+				t.Errorf("typed %q, want it to end %q", got, tc.want)
+			}
+		})
+	}
+}

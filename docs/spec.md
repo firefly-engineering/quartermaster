@@ -88,6 +88,10 @@ kind = "claude"
 kind = "omp"
 args = ["--model", "glm-5"]
 
+[harness.agy]
+kind = "antigravity"            # the process name rex reports; agents are matched by it
+command = "agy"                 # optional: the word typed to start it, when not the kind
+
 [tiers]                         # a work item's tier to a harness name
 default = "claude"              # every tier not listed, and every item with no tier
 basic-implementation = "glm"
@@ -105,8 +109,10 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 Rex is the multiplexer agents run under ([ADR 0012]), and every section describes it: a
 **workspace** is a rex session, a **tab** a window and a **pane** a block.
 
-A **harness** is `[harness.<name>]`: a `kind`, the program its agent runs, which is also the
-name rex reports for the pane's foreground process, and its `args`. `[tiers]` maps a
+A **harness** is `[harness.<name>]`: a `kind`, the name rex reports for its agent's
+foreground process, which agents are matched by; an optional `command`, the one word typed to
+start it, `kind` when absent or empty (a wrapper such as `agy`, which execs the process
+`antigravity`); and its `args`. `[tiers]` maps a
 work item's tier to a harness name; a tier it does not list, and an item with no tier, go
 to `default` ([ADR 0011]). The built-in defaults are one harness, `claude` (kind
 `claude`, no args), and `[tiers]` naming only `default = "claude"`: with no user
@@ -119,6 +125,7 @@ never merge inside a table. After merging, each of these is a load error:
   `## Tiers` table ([ADR 0005]); the error lists the valid ones;
 - a `[tiers]` value names a harness that is not defined;
 - a harness has no `kind`, or two harnesses share one (the error names both);
+- a harness `command` has whitespace: it is one word, and its arguments go in `args`;
 - a harness name does not match `[a-z][a-z0-9_-]*`;
 - `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses and map tiers to
   them in `[tiers]`". `worker` is a reserved name.
@@ -367,10 +374,11 @@ exists under the vault, and the vault is the configured one (`vault.repo` and `v
    harness. In a workspace step 1 just created, it takes the workspace's initial shell pane;
    in any other, a new tab (`rex window new --focus=false`) in the workspace, its cwd at the
    checkout, labelled with the agent's name. Then it starts the agent in the pane: it labels
-   the pane with the agent's name (`session.set_block_label`), pastes `<kind> <args>` into
+   the pane with the agent's name (`session.set_block_label`), pastes `<command> <args>` (`<kind>` when the harness sets no `command`) into
    the pane's shell as one line, each word single-quoted unless plainly safe, and presses
    Enter, as step 5 sends a prompt. It waits up to 30 s for the program to be the pane's
-   foreground process and to report a status. One that does not is a failed spawn, and
+   foreground process and to report a status other than `blocked`, as a program waiting
+   on a question does. One that does not is a failed spawn, and
    nothing more is typed: a program showing a screen first, as claude's question whether to
    trust a new folder, would take a prompt's Enter as its answer. Only the harness the
    prompt needs starts. The name is the first of `<repo>-<harness>`, `<repo>-<harness>-2`,
@@ -453,7 +461,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   3. A new tab (`rex window new --focus=false`) in the project's workspace, cwd at the new
      checkout, labelled with the agent's name (step 4).
   4. Start the agent in the tab's pane as a session's spawn does (§9.1 step 4), with the
-     `kind` and `args` of the harness `[tiers]` maps the item's tier to, or of `default` when
+     `command` (or `kind`) and `args` of the harness `[tiers]` maps the item's tier to, or of `default` when
      the item has no tier (§3). The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
      `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch) that no live agent has as its
      pane's label, read with step 2's read-only checks, fitted to `[a-z][a-z0-9_-]{0,31}`.

@@ -179,6 +179,19 @@ func TestAgentStartNoStatus(t *testing.T) {
 	}
 }
 
+func TestAgentStartBlocked(t *testing.T) {
+	t.Parallel()
+	f := &fakeRex{t: t, status: status("blocked", 22)} // a folder-trust question reported as blocked
+	c := Client{Run: f.run, Tick: time.Millisecond, Patience: 20 * time.Millisecond}
+	err := c.AgentStart(t.Context(), "web-agy", "agy", sess+"/"+agent, nil)
+	if err == nil || !strings.Contains(err.Error(), "waiting on a question") {
+		t.Fatalf("got %v", err)
+	}
+	if last := f.calls[len(f.calls)-1]; last != "send-key -s session:s1 -b block:b2 enter" {
+		t.Fatalf("typed after the start's Enter: %q", last)
+	}
+}
+
 // TestAgentPrompt pastes the prompt, presses Enter, and returns once the agent took it: it
 // reports working or blocked, or a status rex recorded after the paste, as a turn that finished
 // between two looks leaves.

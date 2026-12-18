@@ -44,11 +44,22 @@ type Dispatch struct {
 	WorkspaceRoot string `toml:"workspace_root"` // <root>/<owner>/<repo>/issue-<n>, or <item-id> for a batch
 }
 
-// Harness is an agent program and how rex starts it: its kind, which is the program to run,
-// and its arguments (ADR 0011). Config holds at most one harness per kind.
+// Harness is an agent program and how rex starts it: its kind, the process name rex reports
+// for it, the command that starts it, and its arguments (ADR 0011). Config holds at most one
+// harness per kind.
 type Harness struct {
-	Kind string   `toml:"kind"`
-	Args []string `toml:"args"`
+	Kind    string   `toml:"kind"`
+	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
+	Args    []string `toml:"args"`
+}
+
+// Program is the word typed to start h's agent: Command, or Kind when Command is empty. Agents
+// are matched by Kind, never by Program.
+func (h Harness) Program() string {
+	if h.Command != "" {
+		return h.Command
+	}
+	return h.Kind
 }
 
 // Prompt is text as h's harness runs it. The note writes a route's command as `/<name>`,
@@ -242,6 +253,9 @@ func validateHarnesses(cfg Config) error {
 		kind := cfg.Harness[name].Kind
 		if kind == "" {
 			return fmt.Errorf("harness.%s.kind is not set: name the program it starts", name)
+		}
+		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
+			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
 		}
 		if other, ok := byKind[kind]; ok {
 			return fmt.Errorf("harnesses %q and %q are both of kind %q: keep one harness per kind", other, name, kind)
