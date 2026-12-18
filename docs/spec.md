@@ -240,6 +240,9 @@ is discarded, never logged and never written to the note (a check such as `gclou
 print-access-token` prints a token there); only the first line of its standard error, capped at
 120 characters, reaches the note, in the item's summary.
 
+[`rituals.md`](rituals.md) has worked, verified checks for Claude Code, Antigravity and gcloud,
+with each one's caveats; they are examples to copy, never defaults.
+
 ## 4. The note
 
 The note format is the worklog template ([`skills/worklog/template.md`](../skills/worklog/template.md)),

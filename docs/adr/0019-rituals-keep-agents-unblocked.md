@@ -29,8 +29,8 @@ timeout = "30s"                         # optional; 30s by default
 
 A check that asks whether the credential still works beats a timer, and one exit-code contract
 covers every tool without quartermaster parsing any of them. Of the developer's tools, only
-Claude Code exposes an expiry (`loginExpiresAt`); Gemini CLI and gcloud say only "already
-invalid", so a built-in kind per tool would be a parser per tool, and one developer's tools
+Claude Code exposes an expiry (`loginExpiresAt`); Antigravity's `agy` and gcloud say only
+whether the login still holds, so a built-in kind per tool would be a parser per tool, and one developer's tools
 made into defaults. One section holds every ritual, because a ritual is the developer's
 environment, not a project's work. Calling the verb from bosun keeps one declaration and a fresh
 gate on every tick, written through the worklog CLI ([ADR 0015](0015-bosun-dispatches-and-merges-on-a-timer.md)).
@@ -46,7 +46,7 @@ gate on every tick, written through the worklog CLI ([ADR 0015](0015-bosun-dispa
 
 ## Consequences
 
-- The docs carry curated, worked checks for Claude Code, Gemini CLI and gcloud, with each one's
-  caveats: Gemini's check costs a model request; a cached gcloud token can pass for up to an hour
-  after its session ends; never print a token.
+- The docs carry curated, worked checks for Claude Code, Antigravity and gcloud, with each one's
+  caveats: a cached gcloud token can pass for up to an hour after its session ends; never print
+  a token.
 - `attention` gains a `ritual` kind; amends [ADR 0018](0018-attention-reads-triage-and-events-from-the-note.md).
