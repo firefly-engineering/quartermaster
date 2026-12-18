@@ -228,6 +228,10 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 		var items []worklog.Item
 		for _, it := range r.day.Items {
 			if it.Repo == repo && it.State == "IN_REVIEW" && it.Ws != "" {
+				if rit, held := r.gate.holds(repo, it.Tier); held {
+					r.sayHeldItem(repo, it, rit)
+					continue // a due ritual covers its agent's login
+				}
 				items = append(items, it)
 			}
 		}

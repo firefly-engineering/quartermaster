@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -19,14 +20,15 @@ type RitualsInput struct {
 // RitualsOutput is rituals' result.
 type RitualsOutput struct {
 	Written
-	Rituals []ritual.State `json:"rituals" jsonschema:"every configured ritual, in config order, with whether its check says it is due; empty when none is configured"`
+	Rituals []ritual.State    `json:"rituals" jsonschema:"every configured ritual, in config order, with whether its check says it is due; empty when none is configured"`
+	Tiers   map[string]string `json:"tiers" jsonschema:"the [tiers] table: a tier, or default, to the harness it routes to; how a caller maps a harness: ritual's scope to the tiers it covers"`
 }
 
 // rituals runs every ritual's check and keeps the note's *Rituals* section to match (ADR 0019).
 // With no ritual configured it writes nothing, and needs no note.
 func (d Deps) rituals(ctx context.Context, in RitualsInput) (RitualsOutput, error) {
 	states, w, err := d.checkRituals(ctx, in.Date, "rituals", d.Config.Rituals)
-	return RitualsOutput{Written: w, Rituals: states}, err
+	return RitualsOutput{Written: w, Rituals: states, Tiers: maps.Clone(d.Config.Tiers)}, err
 }
 
 // RitualCheck runs the check of the one ritual called name and updates its item in the note of

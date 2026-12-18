@@ -62,6 +62,11 @@ type Pass struct {
 	// Events is where the pass reports what needs the developer: a project's failure, a hold, a
 	// failed triage dispatch (package events). Nil keeps none.
 	Events events.Sink
+	// Rituals is the worklog's report of the rituals (ADR 0019), read at the start of the tick: a
+	// due ritual holds back what its scope covers (gate.go). RitualsErr is the failure of reading
+	// it, which holds back everything.
+	Rituals    worklog.Rituals
+	RitualsErr error
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
@@ -77,6 +82,9 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		return nil
 	}
 	slices.Sort(repos)
+	if p.RitualsErr != nil {
+		return fmt.Errorf("dispatch: the rituals could not be checked, so nothing is dispatched this tick: %w", p.RitualsErr)
+	}
 
 	day, err := p.Notes.Day(ctx)
 	if errors.Is(err, worklog.ErrNoNote) {
@@ -89,7 +97,11 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		p.Events = events.Discard
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{}}
+		live: map[string]int{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
+		gate: newGate(p.Rituals)}
+	if r.gate.global != nil {
+		return r.say(r.gate.sayGlobal())
+	}
 	for _, it := range day.Items {
 		r.byID[it.ID] = it
 		if it.Ref != "" {
@@ -108,10 +120,11 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	for _, repo := range repos {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
 	}
+	r.announceHeld(repos)
 	left = r.unblock(ctx, repos, left)
 	held := r.holdPicks(repos)
 	if !held {
-		r.pick(ctx, repos, left)
+		r.pick(ctx, r.unheld(repos), left)
 	}
 	r.settle(repos, !held)
 	return errors.Join(r.errs...)
@@ -252,6 +265,7 @@ type run struct {
 	byRef   map[string][]worklog.Item // today's work items by ref
 	byID    map[string]worklog.Item
 	live    map[string]int // live fresh dispatches by project
+	gate    gate           // what the due rituals hold back
 	liveAll int
 	errs    []error
 	failed  map[string]error       // the first failure of each project, which the error event names

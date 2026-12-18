@@ -259,6 +259,11 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		return fmt.Errorf("dispatch: %w", err)
 	}
 	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev}
+	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
+	// check that cannot run holds back everything. A day with no note has nothing to dispatch.
+	if p.Rituals, p.RitualsErr = wl.Rituals(ctx); errors.Is(p.RitualsErr, worklog.ErrNoNote) {
+		p.RitualsErr = nil
+	}
 	if gh, err := h.lookPath("gh"); err == nil {
 		p.GitHub = tracker.NewGitHub(runner(gh, h.environ))
 		p.Reviews = automerge.NewGitHub(runner(gh, h.environ))

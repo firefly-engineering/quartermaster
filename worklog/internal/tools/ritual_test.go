@@ -21,6 +21,7 @@ const secret = "ya29.A0-SECRET-TOKEN"
 func ritualDeps(t *testing.T, claudeFails *bool) Deps {
 	t.Helper()
 	d := fixtureDeps(t, settled(t), true)
+	d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "design": "omp"}
 	d.Config.Rituals = []config.Ritual{
 		{Name: "gcloud", Scope: "project:acme/infra", Check: []string{"gcloud", "token"},
 			Action: config.RitualAction{Argv: []string{"gcloud", "auth", "login"}}, Timeout: config.Duration(time.Second)},
@@ -48,6 +49,9 @@ func TestRituals(t *testing.T) {
 		out.Rituals[0].Name != "gcloud" || !out.Rituals[0].Due || out.Rituals[0].Scope != "project:acme/infra" || out.Rituals[0].Why != "check failed: ERROR: reauth" ||
 		!out.Rituals[1].Due {
 		t.Fatalf("out %+v", out)
+	}
+	if len(out.Tiers) != 2 || out.Tiers["default"] != "claude" || out.Tiers["design"] != "omp" {
+		t.Errorf("tiers %v, want the [tiers] table", out.Tiers)
 	}
 	got := d.note(t, fixtureDate)
 	for _, want := range []string{"## Rituals\n", "gcloud (project:acme/infra): `gcloud auth login` — check failed: ERROR: reauth ^ritual-gcloud",
