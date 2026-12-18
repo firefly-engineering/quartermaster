@@ -10,3 +10,5 @@ the label of its herdr workspace.
   project section.
 - In the note, refs render as full links, as the skill already requires. The label names the
   repo, `[<repo>#N]`, even in its own project: a bare number is as ambiguous to the reader.
+- Amended by [ADR 0013](0013-linear-is-a-second-tracker.md): a ref may also be a Linear
+  ref, `<workspace>/<TEAM>-<N>`. A project stays keyed by `owner/repo`.
