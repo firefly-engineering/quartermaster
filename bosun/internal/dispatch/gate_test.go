@@ -1,0 +1,133 @@
+package dispatch
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+)
+
+// tiers routes the tier ghCfg gives every project to omp, and every other tier, items with
+// none included, to claude.
+var tiers = map[string]string{"default": "claude", tier: "omp"}
+
+func due(name, scope string) worklog.Ritual {
+	return worklog.Ritual{Name: name, Scope: scope, Due: true, Why: "check failed: expired"}
+}
+
+func fine(name, scope string) worklog.Ritual { return worklog.Ritual{Name: name, Scope: scope} }
+
+func dispatched(n *notes) []string {
+	var got []string
+	for _, l := range n.log {
+		if strings.HasPrefix(l, "dispatch ") {
+			got = append(got, l)
+		}
+	}
+	return got
+}
+
+func TestRitualGatesPicks(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		state []worklog.Ritual
+		want  []string
+		said  []string // what the report names
+	}{
+		{"no ritual", nil, []string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil},
+		{"a ritual that is fine", []worklog.Ritual{fine("login", "harness:omp"), fine("vpn", "global")},
+			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil},
+		{"a global ritual holds everything", []worklog.Ritual{due("vpn", "global")}, nil,
+			[]string{"vpn", "global"}},
+		{"a harness ritual holds the projects whose tier routes there", []worklog.Ritual{due("login", "harness:omp")}, nil,
+			[]string{"o/a", "o/b", "login", "harness:omp"}},
+		{"a harness ritual of another harness holds nothing", []worklog.Ritual{due("login", "harness:claude")},
+			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil},
+		{"a project ritual holds that project", []worklog.Ritual{due("gcloud", "project:o/a")},
+			[]string{"dispatch b-1 fresh"}, []string{"o/a", "gcloud", "project:o/a"}},
+		{"a ritual of an unopted project holds nothing", []worklog.Ritual{due("gcloud", "project:o/z")},
+			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/a", 1))
+			f.Add(ready("o/b", 1))
+			n := &notes{}
+			var out strings.Builder
+			p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: worklog.Rituals{States: tt.state, Tiers: tiers}}
+			if err := p.Run(t.Context(), ghCfg(9, "o/a", "o/b")); err != nil {
+				t.Fatal(err)
+			}
+			if got := dispatched(n); !slices.Equal(got, tt.want) {
+				t.Errorf("dispatches %q, want %q", got, tt.want)
+			}
+			for _, w := range tt.said {
+				if !strings.Contains(out.String(), w) {
+					t.Errorf("report lacks %q:\n%s", w, &out)
+				}
+			}
+			if tt.said == nil && strings.Contains(out.String(), "held") {
+				t.Errorf("report holds something back:\n%s", &out)
+			}
+		})
+	}
+}
+
+func TestRitualGatesUnblock(t *testing.T) {
+	t.Parallel()
+	// The item has no tier, so it routes to claude through [tiers] default.
+	tests := []struct {
+		name  string
+		state []worklog.Ritual
+		want  []string
+	}{
+		{"no ritual", nil, []string{"dispatch r-5 fresh instruction"}},
+		{"a harness ritual of its harness holds the re-prompt", []worklog.Ritual{due("login", "harness:claude")}, nil},
+		{"a harness ritual of another harness does not", []worklog.Ritual{due("login", "harness:omp")}, []string{"dispatch r-5 fresh instruction"}},
+		{"a project ritual holds it", []worklog.Ritual{due("gcloud", "project:o/r")}, nil},
+		{"a global ritual holds it", []worklog.Ritual{due("vpn", "global")}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+			rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+			var out strings.Builder
+			p := Pass{Notes: n, Reviews: rv, GitHub: trackertest.New(t), Out: &out, Rituals: worklog.Rituals{States: tt.state, Tiers: tiers}}
+			if err := p.Run(t.Context(), ghCfg(4, "o/r")); err != nil {
+				t.Fatal(err)
+			}
+			if got := dispatched(n); !slices.Equal(got, tt.want) {
+				t.Errorf("dispatches %q, want %q", got, tt.want)
+			}
+			if tt.want == nil && !strings.Contains(out.String(), tt.state[0].Name) {
+				t.Errorf("report does not name the ritual:\n%s", &out)
+			}
+		})
+	}
+}
+
+// TestRitualsUnknownFailsClosed: when the rituals could not be checked, nothing is dispatched and
+// the error says why.
+func TestRitualsUnknownFailsClosed(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	p := Pass{Notes: n, Reviews: rv, GitHub: f, RitualsErr: errors.New("worklog note rituals: exit status 1")}
+	err := p.Run(t.Context(), ghCfg(4, "o/r"))
+	if err == nil || !strings.Contains(err.Error(), "nothing is dispatched") || !strings.Contains(err.Error(), "worklog note rituals: exit status 1") {
+		t.Errorf("err %v", err)
+	}
+	if len(n.log) != 0 {
+		t.Errorf("log %q", n.log)
+	}
+}

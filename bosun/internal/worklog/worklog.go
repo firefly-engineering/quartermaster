@@ -312,3 +312,76 @@ func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, erro
 	}
 	return out, nil
 }
+
+// Ritual is one ritual's state, as `rituals` gives it (ADR 0019).
+type Ritual struct {
+	Name  string `json:"name"`
+	Scope string `json:"scope"` // global, harness:<name> or project:<owner/repo>
+	Due   bool   `json:"due"`
+	Why   string `json:"why"` // when due, the reason the check gave
+}
+
+// Rituals is what bosun reads of `worklog note rituals`: every ritual's state, and the worklog's
+// [tiers] table, since only the worklog knows which harness a tier routes to.
+type Rituals struct {
+	States []Ritual
+	Tiers  map[string]string // a tier, or "default", to a harness's name
+}
+
+// Scope prefixes of a ritual, the worklog's `harness:<name>` and `project:<owner/repo>`.
+const (
+	scopeGlobal  = "global"
+	scopeHarness = "harness:"
+	scopeProject = "project:"
+)
+
+// Harness resolves a work item's tier, "" for none, to a harness's name as the worklog does:
+// the tier's own entry in [tiers], else its default. "" when [tiers] routes it nowhere.
+func (r Rituals) Harness(tier string) string {
+	if h, ok := r.Tiers[tier]; ok {
+		return h
+	}
+	return r.Tiers["default"]
+}
+
+// Global reports whether the ritual's scope is everything.
+func (r Ritual) Global() bool { return r.Scope == scopeGlobal }
+
+// Harness is the harness the ritual's scope names, "" when it is not a harness scope.
+func (r Ritual) Harness() string {
+	h, _ := strings.CutPrefix(r.Scope, scopeHarness)
+	if h == r.Scope {
+		return ""
+	}
+	return h
+}
+
+// Project is the owner/repo the ritual's scope names, "" when it is not a project scope.
+func (r Ritual) Project() string {
+	p, _ := strings.CutPrefix(r.Scope, scopeProject)
+	if p == r.Scope {
+		return ""
+	}
+	return p
+}
+
+// Rituals runs the worklog's ritual checks (`rituals`), which also keeps the note's Rituals
+// section to match. A day with no note, which the worklog needs only when a ritual is
+// configured, is ErrNoNote.
+func (c *Client) Rituals(ctx context.Context) (Rituals, error) {
+	out, err := c.call(ctx, "rituals", map[string]any{})
+	if err != nil {
+		if strings.Contains(err.Error(), noNote) {
+			return Rituals{}, fmt.Errorf("%w: %w", ErrNoNote, err)
+		}
+		return Rituals{}, err
+	}
+	var v struct {
+		Rituals []Ritual          `json:"rituals"`
+		Tiers   map[string]string `json:"tiers"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return Rituals{}, fmt.Errorf("worklog note rituals: %w", err)
+	}
+	return Rituals{States: v.Rituals, Tiers: v.Tiers}, nil
+}

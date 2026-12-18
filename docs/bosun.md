@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The pass lock
 
@@ -296,6 +296,38 @@ The count is today's `IN_REVIEW` items in the projects that have a `dispatch` ta
 At or above the threshold the pass picks nothing, [unblocks](#unblock) as usual, and prints one
 line: `dispatch: held back new picks: 4 IN_REVIEW item(s) wait on you, max_in_review is 3`. Below
 it, picks go on as before. The pass does not list issues while holding.
+
+### Rituals
+
+Per [ADR 0019](adr/0019-rituals-keep-agents-unblocked.md), an expired login must not receive new
+agents. When any project has a `dispatch` table, the dispatch pass starts by calling
+`worklog note rituals`, which runs every `[[rituals]]` check, updates the note's *Rituals* section
+and returns each ritual's `{name, scope, due, why?}` and the worklog's `[tiers]` table. A tick
+that dispatches for no project checks nothing, and a day with no note has nothing to hold.
+
+While a ritual is due, the pass holds back what its `scope` covers:
+
+| Scope | Holds back |
+|---|---|
+| `global` | everything: no unblock, no pick |
+| `harness:<name>` | an unblock of an item, and a pick in a project, whose tier routes to that harness |
+| `project:<owner/repo>` | that project's unblocks and picks |
+
+bosun does not know the harness a tier routes to: the worklog does, through `[tiers]`. The verb
+therefore returns the table, and bosun resolves a tier as the worklog does, its own entry, else
+`default`. An item's tier is its own, `""` for none; a project's picks use its `dispatch.tier`.
+
+The pass names each hold on its output, with the ritual and the reason its check gave:
+`dispatch: o/web: held back: ritual login (harness:claude) is due: check failed: expired`, or
+`dispatch: held back everything: ritual vpn (global) is due: ...`. An unblock held by a harness
+ritual alone is named per item: `dispatch: o/web: ^web-5 not unblocked: ritual ...`.
+
+The [merge pass](#commands) is never held: it starts no agent. The unblock step is held, since it
+re-prompts an agent on the login.
+
+If the verb fails, the pass fails closed: it dispatches nothing, unblocks nothing, and returns the
+error, `dispatch: the rituals could not be checked, so nothing is dispatched this tick: ...`,
+which fails the tick. The merge pass still runs.
 
 ### A pick
 

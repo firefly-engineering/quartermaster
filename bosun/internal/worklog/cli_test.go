@@ -265,6 +265,41 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("the event again: %+v, %v", day.Items, err)
 	}
 
+	// Rituals: a config with a failing project ritual, a passing global one and a failing
+	// harness one runs the real checks; the states and the [tiers] table come back, and the note
+	// gets the due ritual's item.
+	rcfg := filepath.Join(tmp, "rituals.toml")
+	falseBin, err := exec.LookPath("false") // the checks are absolute: the worklog's env has no PATH
+	if err != nil {
+		t.Skip("false is not available")
+	}
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("true is not available")
+	}
+	rtoml := "[vault]\nrepo = " + strconv.Quote(repo) + "\ndir = \"worklog\"\n" +
+		"[[rituals]]\nname = \"gcloud\"\nscope = \"project:o/r\"\ncheck = [" + strconv.Quote(falseBin) + "]\naction = \"Log in.\"\n" +
+		"[[rituals]]\nname = \"vpn\"\nscope = \"global\"\ncheck = [" + strconv.Quote(trueBin) + "]\naction = \"Connect.\"\n" +
+		"[[rituals]]\nname = \"login\"\nscope = \"harness:claude\"\ncheck = [" + strconv.Quote(falseBin) + "]\naction = \"Sign in.\"\n"
+	if err := os.WriteFile(rcfg, []byte(rtoml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := worklog.New(run, rcfg).Rituals(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStates := []worklog.Ritual{
+		{Name: "gcloud", Scope: "project:o/r", Due: true, Why: "check failed"},
+		{Name: "vpn", Scope: "global"},
+		{Name: "login", Scope: "harness:claude", Due: true, Why: "check failed"},
+	}
+	if !slices.Equal(rs.States, wantStates) || rs.Harness("") != "claude" || rs.Harness("design") != "claude" {
+		t.Errorf("rituals %+v, want %+v and every tier on claude", rs, wantStates)
+	}
+	if got, err = os.ReadFile(notePath); err != nil || !strings.Contains(string(got), "^ritual-gcloud") || strings.Contains(string(got), "^ritual-vpn") {
+		t.Errorf("note after rituals (%v):\n%s", err, got)
+	}
+
 	// A day with no note is ErrNoNote: the CLI's text is all there is to match.
 	empty := filepath.Join(tmp, "empty-repo")
 	if err := os.MkdirAll(filepath.Join(empty, "worklog"), 0o755); err != nil {

@@ -371,6 +371,86 @@ esac
 	}
 }
 
+// TestTickRituals: the rituals are checked first, a due one holds back what it covers, a failing
+// check holds back everything and fails the tick, and the merge pass runs in every case.
+func TestTickRituals(t *testing.T) {
+	t.Parallel()
+	const issue = `echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]'`
+	tests := []struct {
+		name     string
+		rituals  string // the script's reply to `rituals`
+		wantCode int
+		dispatch bool
+		stdout   string
+		stderr   string
+	}{
+		{"a ritual that is fine", `echo '{"rituals":[{"name":"vpn","scope":"global","due":false}],"tiers":{"default":"claude"}}'`, 0, true, "dispatched ^web-5", ""},
+		{"a global ritual is due", `echo '{"rituals":[{"name":"vpn","scope":"global","due":true,"why":"check failed: down"}],"tiers":{"default":"claude"}}'`,
+			0, false, "ritual vpn (global) is due: check failed: down", ""},
+		{"a project ritual is due", `echo '{"rituals":[{"name":"gcloud","scope":"project:o/web","due":true}],"tiers":{"default":"claude"}}'`,
+			0, false, "o/web: held back: ritual gcloud (project:o/web) is due", ""},
+		{"a harness ritual is due", `echo '{"rituals":[{"name":"login","scope":"harness:claude","due":true}],"tiers":{"default":"claude"}}'`,
+			0, false, "ritual login (harness:claude) is due", ""},
+		{"the check fails", `echo "no such ritual check" >&2; exit 1`, 1, false, "", "nothing is dispatched this tick"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			bin, home := t.TempDir(), t.TempDir()
+			log := filepath.Join(bin, "calls")
+			gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
+case "$*" in
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees") `+issue+` ;;
+  "api repos/o/m") echo '{"default_branch":"main"}' ;;
+  "api --paginate repos/o/m/pulls?state=open&per_page=100") echo '[]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note --config /w/worklog.toml rituals {}") `+tt.rituals+` ;;
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+			cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+			toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
+				"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n" +
+				"[projects.\"o/m\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+			if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h := testHost(home)
+			h.lookPath = func(name string) (string, error) {
+				if name == "gh" {
+					return gh, nil
+				}
+				if filepath.IsAbs(name) {
+					return name, nil
+				}
+				return "", errors.New("not found: " + name)
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != tt.wantCode {
+				t.Fatalf("tick = %d: %s", code, errb.String())
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(calls), "gh api repos/o/m\n") {
+				t.Errorf("the merge pass did not run:\n%s", calls)
+			}
+			if got := strings.Contains(string(calls), `"mode":"fresh"`); got != tt.dispatch {
+				t.Errorf("dispatched = %v, want %v:\n%s", got, tt.dispatch, calls)
+			}
+			if !strings.Contains(out.String(), tt.stdout) || !strings.Contains(errb.String(), tt.stderr) {
+				t.Errorf("stdout %q, stderr %q", out.String(), errb.String())
+			}
+		})
+	}
+}
+
 // firstTier is a tier of the worklog skill.
 func firstTier(t *testing.T) string {
 	t.Helper()
