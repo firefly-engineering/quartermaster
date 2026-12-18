@@ -90,6 +90,8 @@ type ItemView struct {
 	State    string        `json:"state"`
 	Title    string        `json:"title"`
 	Heading  bool          `json:"heading,omitempty" jsonschema:"the ##### form"`
+	Ref      string        `json:"ref,omitempty" jsonschema:"the issue or PR its title's leading link names, owner/repo#N or <workspace>/<TEAM>-<N>; absent without one"`
+	Tier     string        `json:"tier,omitempty" jsonschema:"its tier, absent without one"`
 	Prompt   *PromptView   `json:"prompt,omitempty"`
 	Sent     *SentView     `json:"sent,omitempty" jsonschema:"in Sent to other repos, its sent status; the title holds it too"`
 	Dispatch *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
@@ -230,6 +232,7 @@ func partView(src []byte, pt *note.Part) PartView {
 func itemView(it *note.Item) ItemView {
 	iv := ItemView{
 		Line: it.Line, ID: it.ID, Icon: string(it.Icon), State: stateName(it.Icon), Title: it.Title, Heading: it.Heading,
+		Ref: it.Ref, Tier: it.Tier,
 	}
 	if it.Prompt != nil {
 		iv.Prompt = &PromptView{To: it.Prompt.To, Body: it.Prompt.Body}

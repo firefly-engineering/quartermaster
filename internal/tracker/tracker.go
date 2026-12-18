@@ -86,6 +86,8 @@ type Issue struct {
 	Labels      []string // the label names
 	Assignees   []string // the logins it is assigned to; Ready fills it, an Issue read need not
 	PullRequest bool     // GitHub: the ref names a PR, not an issue
+	Priority    int      // Linear: its priority, 1 (urgent) to 4 (low), 0 for none; Ready and Issue fill it. GitHub has none: 0
+	Project     string   // Linear: the name of the Linear project it is in, "" for none; Ready and Issue fill it
 }
 
 // Me is the login a Filter names the tracker key's own user by: GitHub's `@me`, Linear's

@@ -102,7 +102,7 @@ func (f *Fake) Filters() []tracker.Filter {
 	return slices.Clone(f.ready)
 }
 
-// Ready lists the project's open issues carrying tracker.Label and passing filter, in the
+// Ready lists the project's open issues (a GitHub `owner/repo`, or a Linear team) carrying tracker.Label and passing filter, in the
 // order they were added. An issue passes an assignee filter when one of its Assignees is listed,
 // tracker.Me standing for the login SetMe gave. The fake applies only Assignees: the native
 // filters (GitHub, Linear) are tracker syntax it does not evaluate, so it records them for
@@ -127,11 +127,20 @@ func (f *Fake) Ready(_ context.Context, project string, filter tracker.Filter) (
 	var out []tracker.Issue
 	for _, ref := range f.order {
 		is := f.issues[ref]
-		if ref.Repo == project && is.State == tracker.Open && slices.Contains(is.Labels, tracker.Label) && passes(is) {
+		if inProject(ref, project) && is.State == tracker.Open && slices.Contains(is.Labels, tracker.Label) && passes(is) {
 			out = append(out, clone(*is))
 		}
 	}
 	return out, nil
+}
+
+// inProject reports whether ref is in project: a GitHub ref's `owner/repo`, or a Linear ref's
+// team, `<workspace>/<TEAM>`.
+func inProject(ref tracker.Ref, project string) bool {
+	if ref.Linear() {
+		return ref.Workspace+"/"+ref.Team == project
+	}
+	return ref.Repo == project
 }
 
 // Comment logs the comment.

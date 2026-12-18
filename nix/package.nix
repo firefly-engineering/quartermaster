@@ -1,6 +1,7 @@
 # One derivation per tool, built from one go.mod and so one vendorHash: `pname` picks the tool.
-# Each tool's source is only its own directory, the shared internal/ and, for the worklog, the
-# skills it embeds, so a change to one tool does not rebuild the other.
+# Each tool's source is only its own directory, the shared internal/ and the skills package (the
+# worklog embeds the skill; bosun reads its tier list), so a change to one tool does not rebuild
+# the other.
 {
   lib,
   buildGoModule,
@@ -18,7 +19,10 @@ let
     };
     bosun = {
       description = "Feeds agents and merges on a timer, one pass at a time";
-      sources = [ ../bosun ];
+      sources = [
+        ../bosun
+        ../skills
+      ];
     };
   };
   tool = tools.${pname};

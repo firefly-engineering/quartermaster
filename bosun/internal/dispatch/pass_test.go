@@ -1,0 +1,572 @@
+package dispatch
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+)
+
+// notes is a fake worklog: a day to read, and a log of every write.
+type notes struct {
+	day      worklog.Day
+	dayErr   error
+	failItem map[string]error // by item id: its upsert fails
+	failDisp map[string]error // by item id: its dispatch fails
+	log      []string
+	prompts  map[string]string // by item id: the prompt it was created with
+}
+
+func (n *notes) Day(context.Context) (worklog.Day, error) { return n.day, n.dayErr }
+
+func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) error {
+	if err := n.failItem[it.ID]; err != nil {
+		return err
+	}
+	var extra string
+	if it.Prompt != nil {
+		extra = " prompt-to=" + it.Prompt.To
+		if n.prompts == nil {
+			n.prompts = map[string]string{}
+		}
+		n.prompts[it.ID] = it.Prompt.Text
+	}
+	n.log = append(n.log, fmt.Sprintf("item %s repo=%s bucket=%q ref=%s tier=%s title=%q%s", it.ID, it.Repo, it.Bucket, it.Ref, it.Tier, it.Title, extra))
+	return nil
+}
+
+func (n *notes) Dispatch(_ context.Context, id, mode string) error {
+	if err := n.failDisp[id]; err != nil {
+		return err
+	}
+	n.log = append(n.log, "dispatch "+id+" "+mode)
+	return nil
+}
+
+func (n *notes) Transition(_ context.Context, id, to, summary string) error {
+	n.log = append(n.log, fmt.Sprintf("transition %s %s %q", id, to, summary))
+	return nil
+}
+
+var _ Notes = (*notes)(nil)
+
+const tier = "design"
+
+// ghCfg is a config with the GitHub projects named in repos opted in, each with max 3.
+func ghCfg(globalMax int, repos ...string) config.Config {
+	cfg := config.Config{Projects: map[string]config.Project{}, Dispatch: &config.Limits{Max: globalMax}}
+	for _, r := range repos {
+		cfg.Projects[r] = config.Project{Dispatch: &config.Dispatch{Tier: tier, Max: 3}}
+	}
+	return cfg
+}
+
+func ready(repo string, n int, labels ...string) tracker.Issue {
+	return tracker.Issue{Ref: tracker.Ref{Repo: repo, N: n}, Title: fmt.Sprintf("issue %d", n),
+		URL: fmt.Sprintf("https://github.com/%s/issues/%d", repo, n), Labels: append([]string{tracker.Label}, labels...)}
+}
+
+func exec(t *testing.T, n *notes, gh, lin tracker.Tracker, cfg config.Config) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := Pass{Notes: n, GitHub: gh, Linear: lin, Out: &out}.Run(t.Context(), cfg)
+	return out.String(), err
+}
+
+func TestDispatchesInOrder(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	for _, n := range []int{1, 2, 3} {
+		f.Add(ready("o/r", n))
+	}
+	n := &notes{day: worklog.Day{Objectives: []worklog.Objective{
+		{Text: "Ship it (o/r#3) done when merged", State: "IN_PROGRESS"},
+		{Text: "Old goal o/r#1", State: "DONE"}, // settled: names nothing
+	}}}
+	out, err := exec(t, n, f, nil, ghCfg(2, "o/r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`item r-3 repo=o/r bucket="Agent queue" ref=o/r#3 tier=design title="issue 3"`, "dispatch r-3 fresh",
+		`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh",
+	}
+	if !slices.Equal(n.log, want) {
+		t.Errorf("log\n got %q\nwant %q", n.log, want)
+	}
+	if !strings.Contains(out, "o/r#3: dispatched ^r-3 in o/r") {
+		t.Errorf("out = %q", out)
+	}
+}
+
+func TestCapsHold(t *testing.T) {
+	t.Parallel()
+	live := func(repo, id string) worklog.Item {
+		return worklog.Item{Repo: repo, ID: id, State: "IN_PROGRESS", Ws: "/w/" + repo + "/" + id, Ref: repo + "#" + strings.TrimPrefix(id, "i")}
+	}
+	tests := []struct {
+		name  string
+		items []worklog.Item
+		cfg   config.Config
+		want  []string
+	}{
+		{"global cap full", []worklog.Item{live("o/a", "i50"), live("o/b", "i51")}, ghCfg(2, "o/a", "o/b"), nil},
+		{"global cap with a slot left", []worklog.Item{live("o/a", "i50")}, ghCfg(2, "o/a", "o/b"), []string{"dispatch a-1 fresh"}},
+		{"project cap full", []worklog.Item{live("o/a", "i50"), live("o/a", "i51"), live("o/a", "i52")}, ghCfg(9, "o/a", "o/b"), []string{"dispatch b-1 fresh"}},
+		{"a done dispatch is not live", []worklog.Item{{Repo: "o/a", ID: "i50", State: "DONE", Ws: "/w/x", Ref: "o/a#50"}, {Repo: "o/b", ID: "i51", State: "DROPPED", Ws: "/w/y"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a session marker is not a fresh one", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_PROGRESS", Pane: "s/p", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"live dispatches of other projects count globally", []worklog.Item{live("o/z", "i60")}, ghCfg(1, "o/a"), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/a", 1))
+			f.Add(ready("o/b", 1))
+			n := &notes{day: worklog.Day{Items: tt.items}}
+			if _, err := exec(t, n, f, nil, tt.cfg); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, l := range n.log {
+				if strings.HasPrefix(l, "dispatch ") {
+					got = append(got, l)
+				}
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("dispatches %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProjectCapPassesOver(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1))
+	f.Add(ready("o/a", 2))
+	f.Add(ready("o/b", 1))
+	cfg := ghCfg(5, "o/a", "o/b")
+	cfg.Projects["o/a"] = config.Project{Dispatch: &config.Dispatch{Tier: tier, Max: 1, Weight: 9}}
+	n := &notes{}
+	if _, err := exec(t, n, f, nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(n.log, "\n")
+	if !strings.Contains(got, "dispatch a-1 fresh") || strings.Contains(got, "a-2") || !strings.Contains(got, "dispatch b-1 fresh") {
+		t.Errorf("log:\n%s", got)
+	}
+}
+
+func TestNeverTwiceAndNeverHuman(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))                    // has a live dispatch
+	f.Add(ready("o/r", 2))                    // IN_REVIEW with a dispatch
+	f.Add(ready("o/r", 3, "ready-for-human")) // supervised
+	f.Add(ready("o/r", 4))                    // an item the human owns, in progress, no marker
+	f.Add(ready("o/r", 5))                    // a finished item
+	f.Add(ready("o/r", 6))                    // two items for it
+	f.Add(ready("o/r", 7))                    // a TODO item with a session marker
+	f.Add(ready("o/r", 8))                    // free
+	item := func(n int, state string) worklog.Item {
+		return worklog.Item{Repo: "o/r", ID: fmt.Sprintf("x%d", n), State: state, Ref: fmt.Sprintf("o/r#%d", n)}
+	}
+	live := item(1, "IN_PROGRESS")
+	live.Ws = "/w/o/r/issue-1"
+	review := item(2, "IN_REVIEW")
+	review.Ws = "/w/o/r/issue-2"
+	piloted := item(7, "TODO")
+	piloted.Pane = "s/p"
+	n := &notes{day: worklog.Day{Items: []worklog.Item{live, review, item(4, "IN_PROGRESS"), item(5, "DONE"),
+		item(6, "TODO"), {Repo: "o/r", ID: "y6", State: "TODO", Ref: "o/r#6"}, piloted}}}
+	if _, err := exec(t, n, f, nil, ghCfg(9, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`item r-8 repo=o/r bucket="Agent queue" ref=o/r#8 tier=design title="issue 8"`, "dispatch r-8 fresh"}
+	if !slices.Equal(n.log, want) {
+		t.Errorf("log\n got %q\nwant %q", n.log, want)
+	}
+}
+
+// An item for the issue that has no dispatch, still TODO, is dispatched as it is: no new item.
+func TestRetriesATodoItem(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
+	if _, err := exec(t, n, f, nil, ghCfg(3, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"dispatch mine fresh"}; !slices.Equal(n.log, want) {
+		t.Errorf("log %q, want %q", n.log, want)
+	}
+}
+
+func TestFailedDispatchGoesOn(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	f.Add(ready("o/r", 2))
+	f.Add(ready("o/r", 3))
+	n := &notes{failDisp: map[string]error{"r-1": errors.New("rex not found on PATH")}, failItem: map[string]error{"r-2": errors.New("no such bucket")}}
+	out, err := exec(t, n, f, nil, ghCfg(9, "o/r"))
+	if err == nil || !strings.Contains(err.Error(), "o/r#1: ^r-1 stays TODO: rex not found on PATH") || !strings.Contains(err.Error(), "o/r#2: no such bucket") {
+		t.Fatalf("err = %v", err)
+	}
+	// The failed item is left TODO (never transitioned or dropped), and the third still went.
+	got := strings.Join(n.log, "\n")
+	if strings.Contains(got, "transition") || !strings.Contains(got, "dispatch r-3 fresh") || !strings.Contains(out, "o/r#3: dispatched") {
+		t.Errorf("log:\n%s\nout: %s", got, out)
+	}
+}
+
+// A dispatch that fails still takes its slot of the pass, so a broken setup tries at most max
+// issues, not every ready one.
+func TestFailedDispatchTakesItsSlot(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	fails := map[string]error{}
+	for i := 1; i <= 5; i++ {
+		f.Add(ready("o/r", i))
+		fails[fmt.Sprintf("r-%d", i)] = errors.New("boom")
+	}
+	n := &notes{failDisp: fails}
+	_, err := exec(t, n, f, nil, ghCfg(2, "o/r"))
+	if err == nil || strings.Count(err.Error(), "boom") != 2 {
+		t.Errorf("err = %v, want two failures", err)
+	}
+}
+
+func TestOptIn(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/in", 1))
+	f.Add(ready("o/out", 1))
+	cfg := ghCfg(9, "o/in")
+	cfg.Projects["o/out"] = config.Project{} // no dispatch table
+	n := &notes{}
+	if _, err := exec(t, n, f, nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(n.log, "\n"); !strings.Contains(got, "in-1") || strings.Contains(got, "out-1") {
+		t.Errorf("log:\n%s", got)
+	}
+	// With no project opted in, nothing is read: not the note, not a tracker.
+	n2 := &notes{dayErr: errors.New("must not be read")}
+	if out, err := exec(t, n2, nil, nil, config.Config{Projects: map[string]config.Project{"o/out": {}}}); err != nil || out != "" {
+		t.Errorf("out %q, err %v", out, err)
+	}
+}
+
+func TestFilterAndNoNote(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	cfg := ghCfg(9, "o/r")
+	cfg.Filter = &config.Filter{Assignee: []string{"me"}}
+	n := &notes{}
+	if _, err := exec(t, n, f, nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Filters(); len(got) != 1 || !slices.Equal(got[0].Assignees, []string{tracker.Me}) {
+		t.Errorf("Ready filters %+v, want the config's assignee filter", got)
+	}
+	if len(n.log) != 0 {
+		t.Errorf("an unassigned issue was picked: %q", n.log)
+	}
+
+	n = &notes{dayErr: fmt.Errorf("%w: boom", worklog.ErrNoNote)}
+	out, err := exec(t, n, f, nil, ghCfg(9, "o/r"))
+	if err != nil || out != "" || len(n.log) != 0 {
+		t.Errorf("no note: out %q err %v log %q", out, err, n.log)
+	}
+	n = &notes{dayErr: errors.New("boom")}
+	if _, err := exec(t, n, f, nil, ghCfg(9, "o/r")); err == nil {
+		t.Error("a read that failed was not reported")
+	}
+}
+
+func TestTrackerFailureGoesOn(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/b", 1))
+	n := &notes{}
+	// o/a has no GitHub tracker problem here, but a nil tracker is one for every project.
+	_, err := exec(t, n, nil, nil, ghCfg(9, "o/a"))
+	if err == nil || !strings.Contains(err.Error(), "o/a: gh is not available") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// linearCfg has two projects of one Linear team, and a third GitHub one.
+func linearCfg(second bool) config.Config {
+	cfg := ghCfg(9, "o/web")
+	team := &config.LinearSource{Team: "acme/ENG"}
+	cfg.Projects["o/web"] = config.Project{Linear: team, Dispatch: &config.Dispatch{Tier: tier, Max: 3, Weight: 2}}
+	if second {
+		cfg.Projects["o/api"] = config.Project{Linear: team, Dispatch: &config.Dispatch{Tier: tier, Max: 3}}
+	}
+	return cfg
+}
+
+func linReady(n int, labels ...string) tracker.Issue {
+	return tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: n}, Title: fmt.Sprintf("lin %d", n),
+		URL: fmt.Sprintf("https://linear.app/acme/issue/ENG-%d", n), Labels: append([]string{tracker.Label}, labels...)}
+}
+
+func TestLinearSoleCandidateAndProject(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1))
+	n := &notes{}
+	if _, err := exec(t, n, nil, f, linearCfg(false)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`item eng-1 repo=o/web bucket="Agent queue" ref=acme/ENG-1 tier=design title="lin 1"`, "dispatch eng-1 fresh"}
+	if !slices.Equal(n.log, want) {
+		t.Errorf("log\n got %q\nwant %q", n.log, want)
+	}
+
+	// Two projects of the team narrowed by Linear project: the issue's own picks the repo.
+	cfg := linearCfg(true)
+	web, api := "Web", "Api"
+	cfg.Projects["o/web"] = config.Project{Linear: &config.LinearSource{Team: "acme/ENG", Project: &web}, Dispatch: cfg.Projects["o/web"].Dispatch}
+	cfg.Projects["o/api"] = config.Project{Linear: &config.LinearSource{Team: "acme/ENG", Project: &api}, Dispatch: cfg.Projects["o/api"].Dispatch}
+	f = trackertest.New(t)
+	is := linReady(2)
+	is.Project = "Api"
+	f.Add(is)
+	n = &notes{}
+	if _, err := exec(t, n, nil, f, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 2 || !strings.Contains(n.log[0], "repo=o/api") {
+		t.Errorf("log %q, want one item in o/api", n.log)
+	}
+}
+
+func TestLinearLabelResolves(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1, "repo:api"))
+	n := &notes{}
+	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 2 || !strings.Contains(n.log[0], "repo=o/api") || n.log[1] != "dispatch eng-1 fresh" {
+		t.Errorf("log %q", n.log)
+	}
+}
+
+func TestLinearUnresolvedDispatchesATriage(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1))
+	n := &notes{}
+	out, err := exec(t, n, nil, f, linearCfg(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One triage item, in the first candidate's section, then its session dispatch. No
+	// implementation dispatch: there is no repo yet.
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item triage-eng-1 repo=o/api bucket="Agent queue" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
+		n.log[1] != "dispatch triage-eng-1 session" {
+		t.Fatalf("log %q", n.log)
+	}
+	if !strings.Contains(out, "dispatched a triage agent") {
+		t.Errorf("out %q", out)
+	}
+	// The prompt names the issue, lists the candidates and gives both ways out.
+	prompt := n.prompts["triage-eng-1"]
+	for _, w := range []string{"ENG-1: lin 1", "- o/api\n- o/web\n", "`repo:<repo>`", "comment on the issue", "`" + LabelNeedsInfo + "`", "https://linear.app/acme/issue/ENG-1"} {
+		if !strings.Contains(prompt, w) {
+			t.Errorf("prompt lacks %q:\n%s", w, prompt)
+		}
+	}
+}
+
+func TestLinearTriageStates(t *testing.T) {
+	t.Parallel()
+	triageItem := func(state string, marked bool) worklog.Item {
+		it := worklog.Item{Repo: "o/api", ID: "triage-eng-1", State: state}
+		if marked {
+			it.Pane = "s/p"
+		}
+		return it
+	}
+	tests := []struct {
+		name   string
+		labels []string
+		items  []worklog.Item
+		want   []string
+	}{
+		{"agent working: nothing", nil, []worklog.Item{triageItem("TODO", true)}, nil},
+		{"agent's dispatch failed: dispatched again", nil, []worklog.Item{triageItem("TODO", false)}, []string{"dispatch triage-eng-1 session"}},
+		{"asked and waiting: nothing", []string{LabelNeedsInfo}, []worklog.Item{triageItem("WAITING", false)}, nil},
+		{"agent gave up: the question is written", []string{LabelNeedsInfo}, []worklog.Item{triageItem("TODO", true)},
+			[]string{`transition triage-eng-1 WAITING "question: which repo?"`}},
+		{"label without an item: the item is made waiting", []string{LabelNeedsInfo}, nil,
+			[]string{`item triage-eng-1 repo=o/api bucket="Agent queue" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
+				`transition triage-eng-1 WAITING "question: which repo?"`}},
+		{"triage finished without a decision: nothing again", nil, []worklog.Item{triageItem("DONE", true)}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(linReady(1, tt.labels...))
+			n := &notes{day: worklog.Day{Items: tt.items}}
+			if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(n.log, tt.want) {
+				t.Errorf("log\n got %q\nwant %q", n.log, tt.want)
+			}
+		})
+	}
+}
+
+// The `question:` item is written even when the caps are full: it dispatches nothing.
+func TestLinearQuestionIgnoresCaps(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1, LabelNeedsInfo))
+	cfg := linearCfg(true)
+	cfg.Dispatch.Max = 1
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", ID: "a", State: "IN_PROGRESS", Ws: "/w"}}}}
+	if _, err := exec(t, n, nil, f, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[1], "transition triage-eng-1 WAITING") {
+		t.Errorf("log %q", n.log)
+	}
+	// ... but a triage agent needs a slot.
+	f = trackertest.New(t)
+	f.Add(linReady(1))
+	n = &notes{day: n.day}
+	if _, err := exec(t, n, nil, f, cfg); err != nil || len(n.log) != 0 {
+		t.Errorf("err %v, log %q", err, n.log)
+	}
+}
+
+// Once the developer has answered with a `repo:` label, the question is closed and the issue
+// dispatched.
+func TestLinearAnsweredQuestionCloses(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1, LabelNeedsInfo, "repo:web"))
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/api", ID: "triage-eng-1", State: "WAITING"}}}}
+	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 3 || !strings.HasPrefix(n.log[0], `transition triage-eng-1 DONE "answered: acme/ENG-1 belongs to o/web"`) ||
+		!strings.Contains(n.log[1], "repo=o/web") || n.log[2] != "dispatch eng-1 fresh" {
+		t.Errorf("log %q", n.log)
+	}
+}
+
+// The item's own section is the repo, ahead of every label (the resolver's first step).
+func TestLinearItemSectionResolves(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1, "repo:api"))
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", Bucket: worklog.AgentQueue, ID: "mine", State: "TODO", Ref: "acme/ENG-1"}}}}
+	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"dispatch mine fresh"}; !slices.Equal(n.log, want) {
+		t.Errorf("log %q, want %q", n.log, want)
+	}
+}
+
+// A Linear issue whose candidates did not opt in is nobody's to pick or triage.
+func TestLinearCandidatesNotOptedIn(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(linReady(1))
+	cfg := linearCfg(true)
+	pr := cfg.Projects["o/api"]
+	pr.Dispatch = nil
+	cfg.Projects["o/api"] = pr
+	n := &notes{}
+	// Only o/web opted in, but the issue could be o/api's too: it is unresolved, and o/web, the
+	// one enabled candidate, triages it.
+	if _, err := exec(t, n, nil, f, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 2 || !strings.Contains(n.log[0], "repo=o/web") {
+		t.Errorf("log %q", n.log)
+	}
+	// A label that names the repo that did not opt in resolves to it, and nobody picks it.
+	f = trackertest.New(t)
+	f.Add(linReady(1, "repo:api"))
+	n = &notes{}
+	if _, err := exec(t, n, nil, f, cfg); err != nil || len(n.log) != 0 {
+		t.Errorf("err %v log %q", err, n.log)
+	}
+}
+
+// With a cap full, a GitHub project's issues are not even listed.
+func TestFullCapListsNothing(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1))
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/a", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
+	cfg := ghCfg(1, "o/a")
+	if _, err := exec(t, n, f, nil, cfg); err != nil || len(f.Filters()) != 0 {
+		t.Errorf("err %v, Ready called %d times", err, len(f.Filters()))
+	}
+}
+
+// A TODO item with no marker is retried only in the Agent queue; in any other bucket it is the
+// developer's, and the pass says why it skipped the issue.
+func TestTodoItemBucket(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		bucket   string
+		wantLog  []string
+		wantSkip bool
+	}{
+		{worklog.AgentQueue, []string{"dispatch mine fresh"}, false},
+		{"Your actions", nil, true},
+		{"Decisions for you", nil, true},
+		{"", nil, true},
+	} {
+		t.Run(tt.bucket, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/r", 1))
+			n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Bucket: tt.bucket, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
+			out, err := exec(t, n, f, nil, ghCfg(3, "o/r"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(n.log, tt.wantLog) {
+				t.Errorf("log %q, want %q", n.log, tt.wantLog)
+			}
+			if skipped := strings.Contains(out, "o/r#1: skipped: ^mine is a TODO item in"); skipped != tt.wantSkip {
+				t.Errorf("out %q, skip reported = %v, want %v", out, skipped, tt.wantSkip)
+			}
+		})
+	}
+}
+
+// A quiet pass prints nothing.
+func TestQuietPass(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
+	if out, err := exec(t, n, f, nil, ghCfg(1, "o/r")); err != nil || out != "" {
+		t.Errorf("out %q, err %v", out, err)
+	}
+}

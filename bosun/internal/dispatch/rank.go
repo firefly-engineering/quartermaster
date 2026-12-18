@@ -1,0 +1,151 @@
+package dispatch
+
+import (
+	"cmp"
+	"context"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+)
+
+// kind is what a candidate asks of the pass.
+type kind int
+
+const (
+	// implement starts a fresh dispatch of the issue's work.
+	implement kind = iota
+	// triage starts a session dispatch of a short agent that sets the issue's `repo:` label.
+	triage
+)
+
+// candidate is an issue the pass may dispatch.
+type candidate struct {
+	kind      kind
+	repo      string // the project it is dispatched in: its section, its cap, its weight
+	issue     tracker.Issue
+	objective bool // an unsettled objective of today's note names it
+	weight    int  // its project's weight
+	run       func(ctx context.Context) error
+}
+
+// noPriority sorts after the lowest real priority: Linear's priority 0 means none.
+const noPriority = 5
+
+// priority is the issue's tracker priority as a sort key, lower first: Linear's 1 (urgent) to 4
+// (low), then no priority, which Linear says as 0 and GitHub, having none, always.
+func priority(is tracker.Issue) int {
+	if is.Priority < 1 {
+		return noPriority
+	}
+	return is.Priority
+}
+
+// rank orders cs in place, first pick first:
+//
+//  1. an issue an unsettled objective of today's note names;
+//  2. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
+//  3. the project's weight, higher first;
+//  4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then
+//     its number, lowest first.
+func rank(cs []candidate) {
+	slices.SortStableFunc(cs, func(a, b candidate) int {
+		switch {
+		case a.objective != b.objective:
+			if a.objective {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(
+			cmp.Compare(priority(a.issue), priority(b.issue)),
+			cmp.Compare(b.weight, a.weight),
+			strings.Compare(a.repo, b.repo),
+			strings.Compare(a.issue.Ref.Repo, b.issue.Ref.Repo),
+			strings.Compare(a.issue.Ref.Workspace, b.issue.Ref.Workspace),
+			strings.Compare(a.issue.Ref.Team, b.issue.Ref.Team),
+			cmp.Compare(a.issue.Ref.N, b.issue.Ref.N),
+		)
+	})
+}
+
+// slots is how many more dispatches the caps allow.
+type slots struct {
+	global  int
+	project map[string]int // by repo: what is left of its own cap
+}
+
+// choose walks cs, ranked, and returns those the caps admit. An implement candidate takes a
+// slot of the global cap and one of its project's; a triage candidate, which holds no fresh
+// workspace, only one of the global cap. A candidate that finds a cap full is passed over, not
+// the end of the walk: a later one may belong to a project with room.
+func choose(cs []candidate, s slots) []candidate {
+	var picked []candidate
+	for _, c := range cs {
+		if s.global <= 0 {
+			break
+		}
+		if c.kind == implement {
+			if s.project[c.repo] <= 0 {
+				continue
+			}
+			s.project[c.repo]--
+		}
+		s.global--
+		picked = append(picked, c)
+	}
+	return picked
+}
+
+// mentions reports whether text names issue is: by its ref (`o/r#7`, `acme/ENG-12`), by its URL,
+// or, for a Linear issue, by its bare identifier (`ENG-12`). A name counts only as a whole word:
+// `o/r#7` is not in `o/r#70`, nor `ENG-1` in `ENG-12`.
+func mentions(text string, is tracker.Issue) bool {
+	names := []string{is.Ref.String()}
+	if is.URL != "" {
+		names = append(names, is.URL)
+	}
+	if is.Ref.Linear() {
+		names = append(names, is.Ref.Team+"-"+strconv.Itoa(is.Ref.N),
+			"https://linear.app/"+is.Ref.Workspace+"/issue/"+is.Ref.Team+"-"+strconv.Itoa(is.Ref.N))
+	} else {
+		names = append(names, "https://github.com/"+is.Ref.Repo+"/issues/"+strconv.Itoa(is.Ref.N))
+	}
+	return slices.ContainsFunc(names, func(name string) bool { return hasWord(text, name) })
+}
+
+// hasWord reports whether text holds name with no name character, a letter, digit, `-` or `_`,
+// right before or after it.
+func hasWord(text, name string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], name)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(name)
+		if (i == 0 || !wordRune(lastRune(text[:i]))) && (end == len(text) || !wordRune(firstRune(text[end:]))) {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' }
+
+func firstRune(s string) rune {
+	for _, r := range s {
+		return r
+	}
+	return 0
+}
+
+func lastRune(s string) rune {
+	var last rune
+	for _, r := range s {
+		last = r
+	}
+	return last
+}

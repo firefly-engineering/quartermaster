@@ -12,16 +12,21 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 var version = "dev"
@@ -32,11 +37,12 @@ type host struct {
 	home     string                       // "" when unknown
 	environ  []string                     // the whole environment, which gh and the worklog run with
 	lookPath func(string) (string, error) // finds an executable on PATH
+	linear   string                       // Linear's GraphQL endpoint
 }
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
-	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath}
+	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint}
 }
 
 func main() {
@@ -130,8 +136,11 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		return err
 	}
 	defer release()
-	// The merge pass runs first (ADR 0015). The rest of the pass arrives with later tickets.
-	return mergePass(context.Background(), cfg, stdout, h)
+	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
+	// other: each is a pass over what the developer opted into. Unblocking arrives with a later
+	// ticket.
+	ctx := context.Background()
+	return errors.Join(mergePass(ctx, cfg, stdout, h), dispatchPass(ctx, cfg, stdout, h))
 }
 
 // mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
@@ -144,22 +153,81 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host)
 	if err != nil {
 		return fmt.Errorf("auto-merge: %w", err)
 	}
+	wl, err := worklogClient(cfg, h)
+	if err != nil {
+		return fmt.Errorf("auto-merge: %w", err)
+	}
+	p := automerge.Pass{
+		GitHub: automerge.NewGitHub(runner(gh, h.environ)),
+		Notes:  wl,
+		Out:    stdout,
+	}
+	return p.Run(ctx, cfg.Projects)
+}
+
+// worklogClient is the client of the worklog's CLI that cfg names: [worklog] command, an absolute
+// path or a name looked up on PATH, and its --config.
+func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 	name := cfg.Worklog.Command
 	if name == "" {
 		name = config.WorklogCommand
 	}
-	wl := name
-	if !filepath.IsAbs(wl) {
-		if wl, err = h.lookPath(name); err != nil {
-			return fmt.Errorf("auto-merge: worklog: %w", err)
+	path := name
+	if !filepath.IsAbs(path) {
+		var err error
+		if path, err = h.lookPath(name); err != nil {
+			return nil, fmt.Errorf("worklog: %w", err)
 		}
 	}
-	p := automerge.Pass{
-		GitHub: automerge.NewGitHub(runner(gh, h.environ)),
-		Notes:  worklog.New(runner(wl, h.environ), cfg.Worklog.Config),
-		Out:    stdout,
+	return worklog.New(runner(path, h.environ), cfg.Worklog.Config), nil
+}
+
+// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table. With
+// none, it looks up neither gh, the worklog nor Linear. A GitHub project's issues need gh on
+// PATH; with it missing the pass reports each such project and still serves the Linear ones.
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host) error {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
+		return nil
 	}
-	return p.Run(ctx, cfg.Projects)
+	wl, err := worklogClient(cfg, h)
+	if err != nil {
+		return fmt.Errorf("dispatch: %w", err)
+	}
+	p := dispatch.Pass{Notes: wl, Out: stdout}
+	if gh, err := h.lookPath("gh"); err == nil {
+		p.GitHub = tracker.NewGitHub(runner(gh, h.environ))
+	}
+	if len(cfg.Linear) > 0 {
+		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
+	}
+	return p.Run(ctx, cfg)
+}
+
+// linearKeys are the API keys of the Linear workspaces in cfg: each runs its workspace's
+// api_key_command at most once, when a Linear call first needs the key, as the worklog's does.
+// A failing command's error carries its standard error only, as its standard output may hold a
+// key.
+func linearKeys(cfg config.Config, h host) map[string]tracker.Key {
+	keys := make(map[string]tracker.Key, len(cfg.Linear))
+	for ws, l := range cfg.Linear {
+		argv := l.APIKeyCommand
+		keys[ws] = tracker.OnceKey(func(ctx context.Context) ([]byte, error) {
+			path, err := h.lookPath(argv[0])
+			if err != nil {
+				return nil, fmt.Errorf("linear.%s.api_key_command: %w", ws, err)
+			}
+			out, err := command.Run(ctx, path, "", h.environ, argv[1:])
+			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+				return nil, fmt.Errorf("linear.%s.api_key_command %s exited non-zero: %s", ws, argv[0],
+					strings.TrimSpace(string(exit.Stderr)))
+			}
+			if err != nil {
+				return nil, fmt.Errorf("linear.%s.api_key_command: %w", ws, err)
+			}
+			return out, nil
+		})
+	}
+	return keys
 }
 
 // runner runs the executable at path with env, as gh's and the worklog's callers want: standard

@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/skills"
 )
 
 func testHost(home string) host {
@@ -170,4 +175,108 @@ func TestTickWithoutPolicyLooksNothingUp(t *testing.T) {
 	if code := run([]string{"tick"}, &out, &errb, h); code != 0 {
 		t.Fatalf("tick = %d: %s", code, errb.String())
 	}
+}
+
+// TestTickRunsDispatchPass runs the dispatch pass for a GitHub project and a Linear one, through
+// a fake gh, a fake worklog and a fake Linear on disk and in process: nothing real is read or
+// started. The merge pass, with no policy, looks up nothing.
+func TestTickRunsDispatchPass(t *testing.T) {
+	t.Parallel()
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
+case "$*" in
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees")
+    echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	key := script(t, bin, "key", "echo lin_key_for_test\n")
+	var auth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		var req struct {
+			Variables map[string]any `json:"variables"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_, _ = w.Write([]byte(`{"data":{"issues":{"nodes":[{"number":3,"title":"Lin","description":"","url":"https://linear.app/acme/issue/ENG-3",` +
+			`"priority":1,"project":{"name":"P"},"labels":{"nodes":[{"name":"ready-for-agent"}]},"assignee":null}]}}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
+		"[linear.acme]\napi_key_command = [\"" + key + "\"]\n" +
+		"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n" +
+		"[projects.\"o/lin\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"o/lin\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n" +
+		"[projects.\"o/off\"]\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.linear = srv.URL
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		if filepath.IsAbs(name) { // what exec.LookPath does with a path
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"worklog note --config /w/worklog.toml item ", `"id":"web-5"`, `"ref":"o/web#5"`,
+		"worklog note --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\"}",
+		`"id":"eng-3"`, `"ref":"acme/ENG-3"`, "dispatch {\"item\":\"eng-3\",\"mode\":\"fresh\"}",
+	} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+	if !slices.Equal(auth, []string{"lin_key_for_test"}) {
+		t.Errorf("Linear saw Authorization %q, want the key the command printed, once", auth)
+	}
+	if strings.Contains(string(calls), "off") || strings.Contains(out.String()+errb.String(), "lin_key_for_test") {
+		t.Errorf("an unopted project was touched, or the key was printed:\n%s\n%s%s", calls, &out, &errb)
+	}
+	if !strings.Contains(out.String(), "o/web#5: dispatched ^web-5 in o/web") {
+		t.Errorf("stdout = %q", out.String())
+	}
+
+	// A project whose issues cannot be listed is reported, makes the tick fail, and does not
+	// stop the other.
+	h.lookPath = func(name string) (string, error) {
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name) // no gh
+	}
+	errb.Reset()
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "o/web: gh is not available") {
+		t.Fatalf("tick = %d %q, want 1 naming the project", code, errb.String())
+	}
+}
+
+// firstTier is a tier of the worklog skill.
+func firstTier(t *testing.T) string {
+	t.Helper()
+	tiers, err := skills.Tiers()
+	if err != nil || len(tiers) == 0 {
+		t.Fatalf("tiers %v, %v", tiers, err)
+	}
+	return tiers[0]
 }

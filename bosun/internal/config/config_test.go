@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/skills"
 )
 
 func write(t *testing.T, content string) string {
@@ -232,5 +233,54 @@ func TestNativeFilter(t *testing.T) {
 				t.Errorf("o/s filter %+v, want %+v", got, tt.s)
 			}
 		})
+	}
+}
+
+func TestLoadDispatch(t *testing.T) {
+	t.Parallel()
+	tiers, err := skills.Tiers()
+	if err != nil || len(tiers) == 0 {
+		t.Fatalf("tiers: %v, %v", tiers, err)
+	}
+	tier := tiers[0]
+	proj := "[projects.\"a/b\".dispatch]\ntier = \"" + tier + "\"\nmax = 2\n"
+	tests := []struct {
+		name, toml, wantErr string
+	}{
+		{"opted in", "[dispatch]\nmax = 3\n" + proj, ""},
+		{"weight", "[dispatch]\nmax = 3\n" + proj + "weight = -5\n", ""},
+		{"no dispatch table is fine", "[projects.\"a/b\"]\n", ""},
+		{"no global cap", proj, "dispatch.max is required"},
+		{"global cap zero", "[dispatch]\nmax = 0\n" + proj, "dispatch.max: want 1 or more"},
+		{"no tier", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\n", "tier is required"},
+		{"unknown tier", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"nope\"\nmax = 2\n", `tier "nope": not a tier`},
+		{"no project cap", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"" + tier + "\"\n", "max: required"},
+		{"unknown key", "[dispatch]\nmax = 3\nbogus = 1\n" + proj, "unknown key dispatch.bogus"},
+		{"unknown project key", "[dispatch]\nmax = 3\n" + proj + "bogus = 1\n", "unknown key projects.\"a/b\".dispatch.bogus"},
+		{"linear team needs its workspace", "[dispatch]\nmax = 3\n" + proj + "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", "needs a [linear.acme]"},
+		{"linear team with its workspace", "[dispatch]\nmax = 3\n[linear.acme]\napi_key_command = [\"k\", \"get\"]\n" + proj + "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
+		{"linear without a command", "[linear.acme]\n", "linear.\"acme\".api_key_command is not set"},
+		{"linear empty command", "[linear.acme]\napi_key_command = [\"\"]\n", "api_key_command is not set"},
+		{"merge-only linear needs no workspace", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{Config: write(t, tt.toml)})
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("Load: %v", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+	cfg, err := Load(Options{Config: write(t, "[dispatch]\nmax = 3\n[linear.acme]\napi_key_command = [\"k\", \"get\"]\n"+proj+"weight = 7\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Projects["a/b"].Dispatch; got == nil || *got != (Dispatch{Tier: tier, Weight: 7, Max: 2}) || cfg.Dispatch.Max != 3 ||
+		!slices.Equal(cfg.Linear["acme"].APIKeyCommand, []string{"k", "get"}) {
+		t.Errorf("config = %+v", cfg)
 	}
 }
