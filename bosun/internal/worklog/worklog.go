@@ -39,6 +39,7 @@ type section struct {
 	Remains *struct {
 		Buckets []struct {
 			Items []struct {
+				Ref      string `json:"ref"`
 				Dispatch *struct {
 					Ws string `json:"ws"`
 				} `json:"dispatch"`
@@ -53,6 +54,11 @@ type Project struct {
 	// (`ws=` paths' last element): `issue-<N>`, a Linear identifier, a private task's id or a batch's item id.
 	// Each is the branch of a dispatch (spec §9.2).
 	Branches map[string]bool
+	// Refs maps a branch of Branches to the ref its work item's title links, as the note writes
+	// it (`owner/repo#N`, `<workspace>/<TEAM>-<N>`, `beadwork:owner/repo/<task>`), for the items
+	// that link one. A private child task `bw-a1b2.1` is checked out as `bw-a1b2-1`, so only
+	// the item's ref says which task a branch is. The ref is not validated here.
+	Refs map[string]string
 	// NextPart is the number a new Part takes: one after the highest.
 	NextPart int
 }
@@ -72,7 +78,7 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 		return Project{}, fmt.Errorf("today's note has no section for %s", repo)
 	}
 	sec := v.Note.Projects[i]
-	p := Project{Branches: map[string]bool{}, NextPart: 1}
+	p := Project{Branches: map[string]bool{}, Refs: map[string]string{}, NextPart: 1}
 	for _, pt := range sec.Parts {
 		p.NextPart = max(p.NextPart, pt.N+1)
 	}
@@ -80,7 +86,11 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 		for _, b := range sec.Remains.Buckets {
 			for _, it := range b.Items {
 				if it.Dispatch != nil && it.Dispatch.Ws != "" {
-					p.Branches[filepath.Base(it.Dispatch.Ws)] = true
+					branch := filepath.Base(it.Dispatch.Ws)
+					p.Branches[branch] = true
+					if it.Ref != "" {
+						p.Refs[branch] = it.Ref
+					}
 				}
 			}
 		}

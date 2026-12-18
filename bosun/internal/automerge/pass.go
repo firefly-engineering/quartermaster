@@ -81,7 +81,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 	}
 	var errs []error
 	for _, s := range stacks {
-		vs, err := p.evaluate(ctx, repo, pol, proj, note.Branches, s)
+		vs, err := p.evaluate(ctx, repo, pol, proj, note, s)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
 			continue
@@ -100,13 +100,13 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 
 // evaluate gates every PR of s. A stack with a PR that is not bosun's is judged on that gate
 // alone: no call is spent reading the rest of a stack that is no concern of ours.
-func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project, branches map[string]bool, s Stack) ([]Verdict, error) {
+func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project, note worklog.Project, s Stack) ([]Verdict, error) {
 	foreign := false
 	vs := make([]Verdict, len(s))
 	for i, o := range s {
 		pr := PR{Number: o.Number, Head: o.Head, Fork: o.Fork}
 		vs[i] = Verdict{PR: pr}
-		if why := fail(GateDispatched, pol, branches, pr); why != "" {
+		if why := fail(GateDispatched, pol, note.Branches, pr); why != "" {
 			vs[i].Failed = []Failure{{Gate: GateDispatched, Reason: why}}
 			foreign = true
 		}
@@ -135,9 +135,9 @@ func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, p
 		}
 		pr.NotNative = notNative
 		if _, ok := IssueOf(o.Head); !ok {
-			p.readIssue(ctx, repo, proj, &pr)
+			p.readIssue(ctx, repo, proj, &pr, note.Refs[o.Head])
 		}
-		vs[i] = Evaluate(pol, branches, pr)
+		vs[i] = Evaluate(pol, note.Branches, pr)
 	}
 	return vs, nil
 }

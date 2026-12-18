@@ -517,7 +517,13 @@ A project with a private tracker (`projects."o/r".private`, ADR 0017) has a thir
 a valid beadwork task id, `bw-a1b2` (a dispatch lowercases it, as beadwork's own ids already
 are), is the task `beadwork:o/r/bw-a1b2`, read through `bw` in the project's checkout with the same
 two label gates. bosun does not know the project's beadwork prefix, so any branch of a task id's
-shape is looked up, and one that is no task is an unknown task. It holds, with the reason, when
+shape is looked up, and one that is no task is an unknown task. A child task's id has a `.`
+(`bw-a1b2.1`) that a dispatch turns into `-` (`bw-a1b2-1`), so the shape alone cannot name it:
+the task is first taken from today's note, as the `beadwork:o/r/<task>` ref of the work item whose
+`fresh` dispatch checkout (`ws=`, its last element) is the branch (read with `worklog note read`).
+That mapping wins over the shape. Only a beadwork ref of the project's own repo, whose task's
+dispatch name is the branch, is accepted; any other ref, or a branch no dispatch names, maps by
+shape as above. It holds, with the reason, when
 the project has no private tracker, the task is unknown, `bw` fails, or its `bw sync` failed, so its labels may be stale. When a branch could be
 either, Linear is tried first, on the branch's shape alone: a branch whose prefix is the project's
 team key and whose suffix is a number is the Linear issue, even if no such issue exists and a task
