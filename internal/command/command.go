@@ -1,5 +1,5 @@
 // Package command runs an external executable directly, with no shell, for rex's client,
-// refresh's gh and dispatch's jj and git.
+// the tracker's gh and dispatch's jj and git.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the caller
 // gives the path, the directory and the whole environment.

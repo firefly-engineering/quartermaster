@@ -9,6 +9,8 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -49,10 +51,7 @@ func ghKey(t *testing.T) func([]string) string {
 		for i := 2; i+1 < len(args); i += 2 {
 			k, v, _ := strings.Cut(args[i+1], "=")
 			switch {
-			case args[i] == "-f" && k == "query":
-				if v != query {
-					t.Errorf("gh query %q", v)
-				}
+			case args[i] == "-f" && k == "query": // the tracker package tests the query
 			case args[i] == "-f" && k == "owner":
 				owner = v
 			case args[i] == "-f" && k == "name":
@@ -189,7 +188,7 @@ func TestGatherAndApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := Reconciler{GH: gh.run, Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
 	out, applied, skipped, err := plan.Apply(src)
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +300,7 @@ func TestApplyChangedSinceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	rx := rextest.New(t)
-	plan := Reconciler{GH: gh.run, Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
 	if calls := rx.Calls(); len(calls) != 0 {
 		t.Errorf("rex asked %q", calls)
 	}
@@ -329,7 +328,7 @@ func TestApplyRefChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	rx := rextest.New(t)
-	plan := Reconciler{GH: gh.run, Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
 	if calls := rx.Calls(); len(calls) != 0 {
 		t.Errorf("rex asked %q", calls)
 	}
@@ -354,7 +353,7 @@ func TestApplyMarkerChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := Reconciler{GH: (&fake{t: t, keyOf: ghKey(t)}).run, Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}.Gather(t.Context(), n)
 	if w := rx.Writes(); w != "close w1/t1\n" {
 		t.Errorf("rex writes %q, want the tab closed", w)
 	}
@@ -377,7 +376,7 @@ func TestNoRunners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, applied, skipped, err := Reconciler{GH: Command("gh", "", nil), Rex: rex.New("", nil)}.
+	out, applied, skipped, err := Reconciler{Tracker: tracker.NewGitHub(Command("gh", "", nil)), Rex: rex.New("", nil)}.
 		Gather(t.Context(), n).Apply([]byte(src))
 	if err != nil || string(out) != src || len(applied) != 0 {
 		t.Fatalf("applied %+v, err %v", applied, err)
@@ -480,7 +479,7 @@ func TestReplyRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, applied, skipped, err := Reconciler{GH: (&fake{t: t, keyOf: ghKey(t)}).run, Rex: rx.Client()}.Gather(t.Context(), n).Apply([]byte(src))
+	out, applied, skipped, err := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}.Gather(t.Context(), n).Apply([]byte(src))
 	if err != nil || len(applied) != 2 {
 		t.Fatalf("applied %+v skipped %+v err %v", applied, skipped, err)
 	}
@@ -511,12 +510,45 @@ func TestReplyReadFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, applied, skipped, err := Reconciler{GH: (&fake{t: t, keyOf: ghKey(t)}).run, Rex: rx.Client()}.Gather(t.Context(), n).Apply([]byte(src))
+	out, applied, skipped, err := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}.Gather(t.Context(), n).Apply([]byte(src))
 	if err != nil || string(out) != src || len(applied) != 0 {
 		t.Fatalf("applied %+v, err %v", applied, err)
 	}
 	want := `rex: rex capture: Error: block gone (status=404 code=not_found)`
 	if len(skipped) != 1 || skipped[0].Reason != want {
 		t.Errorf("skipped %+v, want %q", skipped, want)
+	}
+}
+
+// TestGatherThroughAnyTracker reads evidence from a tracker.Tracker that is not GitHub's, so
+// refresh holds no gh output of its own.
+func TestGatherThroughAnyTracker(t *testing.T) {
+	t.Parallel()
+	const src = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
+		"- 🔄 [r#1](https://github.com/o/r/issues/1): closed ^done\n" +
+		"- 🔄 [r#2](https://github.com/o/r/issues/2): gone ^gone\n" +
+		"- 🔄 [r#3](https://github.com/o/r/pull/3): merged ^merged\n"
+	n, err := note.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := trackertest.New(t)
+	tr.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 1}, State: tracker.Closed, Reason: tracker.Completed,
+		ClosedBy: "https://github.com/o/r/pull/31"})
+	tr.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 3}, State: tracker.Merged, PullRequest: true,
+		URL: "https://github.com/o/r/pull/3"})
+	_, applied, skipped, err := Reconciler{Tracker: tr, Rex: rextest.New(t).Client()}.Gather(t.Context(), n).Apply([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Applied{
+		{Item: "done", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
+		{Item: "merged", Ref: "o/r#3", From: "IN_PROGRESS", To: "DONE", Summary: "merged https://github.com/o/r/pull/3"},
+	}
+	if !slices.EqualFunc(applied, want, equalApplied) {
+		t.Errorf("applied %+v", applied)
+	}
+	if len(skipped) != 1 || skipped[0].Reason != "o/r#2: not found" {
+		t.Errorf("skipped %+v", skipped)
 	}
 }

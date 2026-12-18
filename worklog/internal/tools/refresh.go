@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
@@ -38,7 +39,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 // reconciler asks GitHub, rex, jj and git through the commands d resolved.
 func (d Deps) reconciler() refresh.Reconciler {
 	return refresh.Reconciler{
-		GH: refresh.Command("gh", d.GH, d.Env), Rex: rex.New(d.Rex, d.Env),
+		Tracker: tracker.NewGitHub(refresh.Command("gh", d.GH, d.Env)), Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		Projects: d.Config.Projects,
 	}

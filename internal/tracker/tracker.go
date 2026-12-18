@@ -1,0 +1,95 @@
+// Package tracker is the issue tracker behind every call `refresh`, `task_dispatch` and the
+// dispatcher make (ADR 0013): read an issue's state and body, list a project's
+// `ready-for-agent` issues, comment, and set a label or a state.
+//
+// GitHub is the only implementation so far. PR state (CI, review, merge) is not here: code
+// always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
+// Issue.PullRequest and Merged, because a note links an issue and a PR alike as `/issues/<n>`,
+// so a ref alone does not say which it names.
+//
+// Like every package but main, this one reads neither the environment nor the cwd: the
+// GitHub implementation runs gh through a Runner its caller builds.
+package tracker
+
+import (
+	"context"
+	"errors"
+	"strconv"
+)
+
+// Label is the triage label that marks an issue an agent may pick up.
+const Label = "ready-for-agent"
+
+// ErrNotFound is the error of a read of a ref the tracker has no issue for.
+var ErrNotFound = errors.New("not found")
+
+// Ref names one issue or PR. Today it has only the GitHub form, `owner/repo#N`; Linear's
+// `<workspace>/<TEAM>-<N>` (ADR 0013) grows as more fields beside these, so no method's
+// signature changes. The zero Ref is no ref.
+type Ref struct {
+	Repo string // owner/repo
+	N    int
+}
+
+// String is the ref as `owner/repo#N`.
+func (r Ref) String() string { return r.Repo + "#" + strconv.Itoa(r.N) }
+
+// State is where an issue stands.
+type State int
+
+const (
+	Open State = iota + 1
+	Closed
+	Merged // a GitHub PR merged; an issue is never Merged
+)
+
+func (s State) String() string {
+	switch s {
+	case Open:
+		return "open"
+	case Closed:
+		return "closed"
+	case Merged:
+		return "merged"
+	}
+	return "unknown"
+}
+
+// Reason is why a closed issue closed, as the tracker recorded it: "" when it recorded none.
+// A reason the constants do not name is kept, lowercased.
+type Reason string
+
+const (
+	Completed  Reason = "completed"
+	NotPlanned Reason = "not_planned"
+	Duplicate  Reason = "duplicate"
+)
+
+// Issue is what a tracker knows of one issue, or of one PR when PullRequest is set.
+type Issue struct {
+	Ref         Ref
+	Title, Body string
+	URL         string
+	State       State
+	Reason      Reason   // why it closed, when State is Closed
+	ClosedBy    string   // the URL of the commit or PR that closed it, "" when none is recorded
+	Labels      []string // the label names
+	PullRequest bool     // GitHub: the ref names a PR, not an issue
+}
+
+// Tracker is one issue tracker. Every method but Ready takes the issue's Ref; Ready takes a
+// project, `owner/repo`.
+type Tracker interface {
+	// Issue reads one issue. A ref the tracker has none for returns an error wrapping
+	// ErrNotFound.
+	Issue(ctx context.Context, ref Ref) (Issue, error)
+	// Ready lists the project's open issues labelled Label, in the tracker's order.
+	Ready(ctx context.Context, project string) ([]Issue, error)
+	// Comment adds a comment.
+	Comment(ctx context.Context, ref Ref, body string) error
+	// SetLabel adds the label when on, else removes it.
+	SetLabel(ctx context.Context, ref Ref, label string, on bool) error
+	// SetState opens an issue (reason ignored), or closes it for reason ("" for none).
+	// Merged is refused: only a PR merges.
+	SetState(ctx context.Context, ref Ref, state State, reason Reason) error
+}

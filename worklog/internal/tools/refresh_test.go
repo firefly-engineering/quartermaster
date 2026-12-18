@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
@@ -59,7 +60,7 @@ func TestRefreshSettles(t *testing.T) {
 	t.Parallel()
 	const nextLine = "1. [ ] Rotate the staging token · 5 min · [[#^rotate-token|details]]"
 	d := fixtureDeps(t, strings.Replace(string(readFixture(t)), nextLine, strings.Replace(nextLine, "[ ]", "[x]", 1), 1), true)
-	rec := refresh.Reconciler{GH: ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR}), Rex: rex.Client{Run: noRun(t)}}
+	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: rex.Client{Run: noRun(t)}}
 	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestRefreshSettles(t *testing.T) {
 func TestRefreshMoves(t *testing.T) {
 	t.Parallel()
 	d := fixtureDeps(t, settled(t), true)
-	rec := refresh.Reconciler{GH: ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR}), Rex: rex.Client{Run: noRun(t)}}
+	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
 	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +108,7 @@ func TestRefreshMoves(t *testing.T) {
 func TestRefreshRefusesUnparseable(t *testing.T) {
 	t.Parallel()
 	d := fixtureDeps(t, settled(t)+"\n##### ⬜ stray\n", false)
-	if _, err := d.refreshWith(t.Context(), RefreshInput{}, refresh.Reconciler{GH: noRun(t), Rex: rex.Client{Run: noRun(t)}}); err == nil || !strings.Contains(err.Error(), "does not parse") {
+	if _, err := d.refreshWith(t.Context(), RefreshInput{}, refresh.Reconciler{Tracker: tracker.NewGitHub(noRun(t)), Rex: rex.Client{Run: noRun(t)}}); err == nil || !strings.Contains(err.Error(), "does not parse") {
 		t.Errorf("err %v", err)
 	}
 }
@@ -214,7 +215,7 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 			h := newFakeRex(t)
 			c.setup(h)
 			d := fixtureDeps(t, edited(t, oldForm, c.marked), true)
-			rec := refresh.Reconciler{GH: ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR}), Rex: h.Client()}
+			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: h.Client()}
 			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 			if err != nil {
 				t.Fatal(err)
@@ -303,7 +304,7 @@ func (d Deps) git(t *testing.T, args ...string) string {
 func (d Deps) refreshCheckout(t *testing.T) (applied *refresh.Applied, skip string) {
 	t.Helper()
 	rec := d.reconciler()
-	rec.GH, rec.Rex = ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR}), rex.Client{Run: noRun(t)}
+	rec.Tracker, rec.Rex = tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), rex.Client{Run: noRun(t)}
 	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 	if err != nil {
 		t.Fatal(err)

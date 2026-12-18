@@ -37,8 +37,8 @@
 // or pruned. A removal that fails keeps `ws=` for the next refresh to retry. The checkout's
 // issue-<N> branch is never deleted.
 //
-// Like every package but main, this one reads neither the environment nor the cwd: gh, jj and
-// git come in as Runners, rex as a rex.Client, and the projects' checkouts from the
+// Like every package but main, this one reads neither the environment nor the cwd: the tracker, jj and
+// git come in as a tracker.Tracker and Runners, rex as a rex.Client, and the projects' checkouts from the
 // configuration.
 package refresh
 
@@ -49,13 +49,14 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
 // Reconciler gathers the evidence for a refresh.
 type Reconciler struct {
-	GH       Runner          // runs gh
+	Tracker  tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
 	Rex      rex.Client      // calls rex
 	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
 	Projects config.Projects // where that checkout's project is

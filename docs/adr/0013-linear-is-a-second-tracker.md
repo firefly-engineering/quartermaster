@@ -46,4 +46,7 @@ it unambiguous across repos.
   `canceled` for `DROPPED`. Every other type proves nothing on its own.
 - The triage labels (`ready-for-agent`, `ready-for-human`, …) are the same strings in both
   trackers.
+- An issue read carries one PR fact, that the ref names a PR and whether it merged: a
+  note links an issue and a PR alike, so `refresh` cannot tell which from the ref. CI,
+  review and merging stay outside the interface.
 - Amends ADR 0007 and spec §1.
