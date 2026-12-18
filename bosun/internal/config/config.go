@@ -9,15 +9,26 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
-// Config is the resolved configuration. The skeleton has no keys yet: later tickets add them.
-type Config struct{}
+// Config is bosun.toml.
+type Config struct {
+	Projects map[string]Project `toml:"projects"` // keyed by owner/repo
+}
+
+// Project is one project's entry in bosun.toml.
+type Project struct {
+	Linear *LinearSource `toml:"linear"`
+}
 
 // Options are Load's inputs, all resolved by main.
 type Options struct {
@@ -60,5 +71,23 @@ func Load(opts Options) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("%s: unknown key %s", path, strings.Join(names, ", "))
 	}
+	if err := cfg.validate(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	return cfg, nil
+}
+
+// validate checks every project's key and entries, in key order.
+func (c Config) validate() error {
+	for _, k := range slices.Sorted(maps.Keys(c.Projects)) {
+		if !tracker.ValidRepo(k) {
+			return fmt.Errorf("projects.%q: want owner/repo", k)
+		}
+		if l := c.Projects[k].Linear; l != nil {
+			if err := l.validate(); err != nil {
+				return fmt.Errorf("projects.%q.linear: %w", k, err)
+			}
+		}
+	}
+	return nil
 }

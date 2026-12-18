@@ -44,6 +44,16 @@ func ParseRef(s, project string) (Ref, error) {
 	return Ref{}, fmt.Errorf("ref %q: want %s or %s", s, githubForm, linearForm)
 }
 
+// ParseTeam reads a Linear team as `<workspace>/<TEAM>`, such as acme/ENG, with the workspace
+// and team key forms ParseRef accepts. It is the project form Tracker.Ready takes on Linear.
+func ParseTeam(s string) (workspace, team string, err error) {
+	w, t, ok := strings.Cut(s, "/")
+	if !ok || !validWorkspace(w) || !validTeam(t) {
+		return "", "", fmt.Errorf("team %q: want <workspace>/<TEAM>, such as acme/ENG", s)
+	}
+	return w, t, nil
+}
+
 // RefFromURL reads the ref a tracker URL names: `https://github.com/<owner>/<repo>/issues/<N>`
 // (or `/pull/<N>`), or `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which may carry a
 // trailing slug segment. ok is false for any other URL.
