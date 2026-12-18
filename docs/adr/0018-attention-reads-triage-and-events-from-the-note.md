@@ -36,3 +36,5 @@ burying real decisions.
 
 - A *Triage* bucket joins the fixed buckets.
 - Amends ADR 0014: `attention` gains the triage, stuck and event kinds.
+- Amended by [ADR 0019](0019-rituals-keep-agents-unblocked.md): `attention` also lists
+  due rituals, from the note's *Rituals* section.
