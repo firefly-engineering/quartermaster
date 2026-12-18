@@ -54,16 +54,25 @@
         in
         rec {
           worklog = pkgs.callPackage ./nix/package.nix { go = goFor system; };
+          bosun = pkgs.callPackage ./nix/package.nix {
+            go = goFor system;
+            pname = "bosun";
+          };
           skills = pkgs.callPackage ./nix/skills.nix { inherit (worklog) version; };
           default = worklog;
         }
       );
 
       overlays.default = final: _: {
-        worklog = self.packages.${final.stdenv.hostPlatform.system}.worklog;
+        inherit (self.packages.${final.stdenv.hostPlatform.system}) worklog bosun;
       };
 
-      homeManagerModules.default = import ./nix/module.nix { inherit (self) packages; };
+      homeManagerModules.default = {
+        imports = [
+          (import ./nix/module.nix { inherit (self) packages; })
+          (import ./nix/bosun-module.nix { inherit (self) packages; })
+        ];
+      };
 
       checks = forAllSystems (
         system:

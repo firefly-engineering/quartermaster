@@ -2,7 +2,7 @@
 
 quartermaster is a suite of agent tools ([ADR 0009](docs/adr/0009-quartermaster-is-the-suite.md)).
 Its first tool, the `worklog` Go binary, keeps the day's Obsidian worklog note and dispatches its
-work to agents under rex, served as MCP tools. Read [`docs/spec.md`](docs/spec.md) first;
+work to agents under rex, served as MCP tools. Read [`docs/spec.md`](docs/spec.md) first (bosun: [`docs/bosun.md`](docs/bosun.md));
 decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Layout
@@ -10,6 +10,9 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | Path | Holds |
 |---|---|
 | `worklog/cmd/worklog/` | the `worklog` binary's entry point |
+| `bosun/cmd/bosun/` | the `bosun` binary's entry point: `version`, `tick` ([`docs/bosun.md`](docs/bosun.md), ADR 0015) |
+| `bosun/internal/config/` | bosun's config loading: defaults, then `bosun.toml`, then `--config` |
+| `bosun/internal/pass/` | the pass lock: a non-blocking flock in bosun's state directory, so passes never overlap |
 | `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), dispatch's jj and git, and a Linear workspace's `api_key_command` |
 | `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
 | `worklog/internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |
@@ -42,7 +45,9 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
   firefly-engineering/.org. macOS and arm jobs stay pinned.
 - `goToolchainVersion` in `flake.nix` picks one toolbox `go-toolchain` version for both the
   shell and the package; the package's Go is read from its pin map, never written here.
-- With no Go dependencies `vendorHash` is `null`. The first dependency needs a real hash.
+- Both binaries are built from `nix/package.nix` with one `vendorHash` (`proxyVendor`, so it
+  does not depend on which packages a tool imports). Update it when `go.mod` or `go.sum`
+  change.
 
 ## Worktree build expectations
 
