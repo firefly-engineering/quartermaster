@@ -33,3 +33,5 @@ harness.
   asks a question in prose and goes `idle` shows up only once it moves its item to
   `WAITING` with `question:`, as the worklog skill already tells it to.
 - Notifications, if ever wanted, are a separate process polling `worklog attention`.
+- Amended by [ADR 0018](0018-attention-reads-triage-and-events-from-the-note.md): `attention`
+  also lists triage candidates, `stuck:` items and bosun's events, all written into the note.

@@ -45,8 +45,8 @@ batch Part records the run of a **batch**, or of one ticket's `/implement`.
 
 ## Bucket
 
-A fixed-name group under a project's *What remains*: *Decisions for you*, *Your actions*,
-*Agent queue*, *Sent to other repos*, *Outside input: chase*, *Waiting*.
+A fixed-name group under a project's *What remains*: *Decisions for you*, *Triage*,
+*Your actions*, *Agent queue*, *Sent to other repos*, *Outside input: chase*, *Waiting*.
 
 ## Work item
 
@@ -142,8 +142,15 @@ to a private remote and never to the project's own. _Avoid_: local tracker, pers
 
 ## Attention
 
-What waits on the developer: an agent **pane** reporting `blocked`, or a work item waiting
-on a `question:` or a decision ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)).
+What waits on the developer: an agent **pane** reporting `blocked`, a work item waiting on a
+`question:`, a `stuck:` or a decision, or an issue needing triage
+([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md),
+[ADR 0018](docs/adr/0018-attention-reads-triage-and-events-from-the-note.md)).
+
+## Triage candidate
+
+An issue or private task that waits on the developer's triage: unlabeled, `needs-triage`, in
+Linear's triage state, or `needs-info` with a reply from its reporter. _Avoid_: untriaged issue.
 
 ## Bosun
 
