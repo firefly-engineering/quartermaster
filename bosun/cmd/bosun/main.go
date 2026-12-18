@@ -6,28 +6,37 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/command"
 )
 
 var version = "dev"
 
 // host is what main reads from the process, gathered once so tests can stand in for it.
 type host struct {
-	getenv func(string) string
-	home   string // "" when unknown
+	getenv   func(string) string
+	home     string                       // "" when unknown
+	environ  []string                     // the whole environment, which gh and the worklog run with
+	lookPath func(string) (string, error) // finds an executable on PATH
 }
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
-	return host{getenv: os.Getenv, home: home}
+	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath}
 }
 
 func main() {
@@ -104,7 +113,8 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	if cfgFile != "" && !filepath.IsAbs(cfgFile) {
 		return fmt.Errorf("--config %q is not an absolute path", cfgFile)
 	}
-	if _, err := config.Load(config.Options{DefaultPath: defaultConfigPath(h.getenv, h.home), Config: cfgFile}); err != nil {
+	cfg, err := config.Load(config.Options{DefaultPath: defaultConfigPath(h.getenv, h.home), Config: cfgFile})
+	if err != nil {
 		return err
 	}
 	dir := stateDir(h.home)
@@ -120,5 +130,46 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		return err
 	}
 	defer release()
-	return nil // the pass itself arrives with later tickets
+	// The merge pass runs first (ADR 0015). The rest of the pass arrives with later tickets.
+	return mergePass(context.Background(), cfg, stdout, h)
+}
+
+// mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
+// looks up neither gh nor the worklog.
+func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host) error {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
+		return nil
+	}
+	gh, err := h.lookPath("gh")
+	if err != nil {
+		return fmt.Errorf("auto-merge: %w", err)
+	}
+	name := cfg.Worklog.Command
+	if name == "" {
+		name = config.WorklogCommand
+	}
+	wl := name
+	if !filepath.IsAbs(wl) {
+		if wl, err = h.lookPath(name); err != nil {
+			return fmt.Errorf("auto-merge: worklog: %w", err)
+		}
+	}
+	p := automerge.Pass{
+		GitHub: automerge.NewGitHub(runner(gh, h.environ)),
+		Notes:  worklog.New(runner(wl, h.environ), cfg.Worklog.Config),
+		Out:    stdout,
+	}
+	return p.Run(ctx, cfg.Projects)
+}
+
+// runner runs the executable at path with env, as gh's and the worklog's callers want: standard
+// output back, and what the command wrote on standard error in the error.
+func runner(path string, env []string) func(context.Context, ...string) ([]byte, error) {
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		out, err := command.Run(ctx, path, "", env, args)
+		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+			return nil, errors.New(exit.Message())
+		}
+		return out, err
+	}
 }

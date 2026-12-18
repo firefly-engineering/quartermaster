@@ -23,11 +23,47 @@ import (
 // Config is bosun.toml.
 type Config struct {
 	Projects map[string]Project `toml:"projects"` // keyed by owner/repo
+	Worklog  Worklog            `toml:"worklog"`
 }
 
 // Project is one project's entry in bosun.toml.
 type Project struct {
-	Linear *LinearSource `toml:"linear"`
+	Linear    *LinearSource `toml:"linear"`
+	AutoMerge *AutoMerge    `toml:"auto_merge"`
+}
+
+// Worklog is how bosun runs the worklog's CLI. Neither key has a developer-specific default.
+type Worklog struct {
+	Command string `toml:"command"` // the executable, absolute or a name looked up on PATH; "worklog" when empty
+	Config  string `toml:"config"`  // its --config file, absolute; the worklog's own default when empty
+}
+
+// WorklogCommand is the default Worklog.Command.
+const WorklogCommand = "worklog"
+
+// validate reports why c is not a configuration.
+func (c Config) validate() error {
+	var errs []error
+	for _, repo := range slices.Sorted(maps.Keys(c.Projects)) {
+		if !tracker.ValidRepo(repo) {
+			errs = append(errs, fmt.Errorf("projects.%q: want owner/repo", repo))
+			continue
+		}
+		if l := c.Projects[repo].Linear; l != nil {
+			if err := l.validate(); err != nil {
+				errs = append(errs, fmt.Errorf("projects.%q.linear: %w", repo, err))
+			}
+		}
+		if am := c.Projects[repo].AutoMerge; am != nil {
+			if err := am.validate(); err != nil {
+				errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", repo, err))
+			}
+		}
+	}
+	if c.Worklog.Config != "" && !filepath.IsAbs(c.Worklog.Config) {
+		errs = append(errs, fmt.Errorf("worklog.config %q is not an absolute path", c.Worklog.Config))
+	}
+	return errors.Join(errs...)
 }
 
 // Options are Load's inputs, all resolved by main.
@@ -75,19 +111,4 @@ func Load(opts Options) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
-}
-
-// validate checks every project's key and entries, in key order.
-func (c Config) validate() error {
-	for _, k := range slices.Sorted(maps.Keys(c.Projects)) {
-		if !tracker.ValidRepo(k) {
-			return fmt.Errorf("projects.%q: want owner/repo", k)
-		}
-		if l := c.Projects[k].Linear; l != nil {
-			if err := l.validate(); err != nil {
-				return fmt.Errorf("projects.%q.linear: %w", k, err)
-			}
-		}
-	}
-	return nil
 }
