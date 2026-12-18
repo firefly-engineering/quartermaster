@@ -191,10 +191,11 @@ An issue is never picked when:
 The note is today's only, read once with `worklog note read`. With no note for today (the
 worklog's `day_open` has not run) nothing is dispatched, silently, exit 0. The pass prints only
 what it did (a dispatch, a triage, a question, a skip) and errors: a quiet tick prints nothing. An issue
-of an earlier day's dispatch that no carry-over has put into today's note looks new to the pass:
-its fresh dispatch would start a second agent in the same checkout until
-[#220](https://github.com/firefly-engineering/quartermaster/issues/220) lands. Carry live items over
-before enabling dispatch.
+of an earlier day's dispatch that no carry-over has put into today's note looks new to the pass,
+and its fresh dispatch goes on safely: the dispatch finds that day's agent in rex by the name it
+is about to use, whatever the item records ([§9.2](spec.md), [#220](https://github.com/firefly-engineering/quartermaster/issues/220)).
+It refuses, naming the pane, while that agent is working or blocked, and the issue is not
+started twice; a finished agent's tab is closed first.
 
 ### Order
 

@@ -397,31 +397,6 @@ func TestFreshGit(t *testing.T) {
 	}
 }
 
-// TestFreshNameTaken names the agent and its tab the first name no live agent has, while the
-// workspace's directory and branch keep issue-<N>.
-func TestFreshNameTaken(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.agents(rex.Agent{Kind: "omp", Name: "g-5", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle},
-		rex.Agent{Kind: "omp", Name: "r-5-2", Workspace: "w1", Tab: "w1/t2", Pane: "w1/p2", Status: rex.Idle},
-		rex.Agent{Kind: "omp", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Status: rex.Idle})
-	ws := filepath.Join(f.root, "o", "g", "issue-5")
-	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/g#5"), Fresh, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Workspace != ws {
-		t.Errorf("result %+v", res)
-	}
-	calls := f.rex.Writes()
-	if !strings.Contains(calls, "window new w1 g-5-2 ") || !strings.Contains(calls, "label w1/p9 g-5-2\n") {
-		t.Errorf("rex writes:\n%s\nwant the tab and the agent named g-5-2", calls)
-	}
-	if b := strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "branch", "--show-current")); b != "issue-5" {
-		t.Errorf("branch %q", b)
-	}
-}
-
 // TestFreshRexFails leaves the workspace and the item as they were, and says so.
 func TestFreshRexFails(t *testing.T) {
 	t.Parallel()
@@ -750,4 +725,87 @@ func TestFreshByConvention(t *testing.T) {
 	if calls := f.rex.Calls(); len(calls) != 0 {
 		t.Errorf("rex was asked: %q", calls)
 	}
+}
+
+// TestFreshFindsAgentByName covers an item with no marker, as one carried over from an earlier
+// day has: its previous worker is found in rex by the name the dispatch is about to use.
+func TestFreshFindsAgentByName(t *testing.T) {
+	t.Parallel()
+	ws := func(f *fixture, n string) string { return filepath.Join(f.root, "o", "r", n) }
+	for _, status := range []string{rex.Working, rex.Blocked} {
+		t.Run("refuses while "+status, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.agents(rex.Agent{Kind: "omp", Name: "r-11-2", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: ws(f, "issue-11"), Status: status})
+			_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			want := "^d11: an agent of the name this dispatch uses is still running: r-11-2 in pane w1/p4 is " + status
+			if err == nil || !strings.Contains(err.Error(), want[1:]) {
+				t.Fatalf("err %v, want %q", err, want)
+			}
+			if f.started() || f.noteSrc(t) != testNote {
+				t.Errorf("dispatch went on; rex writes:\n%s", f.rex.Writes())
+			}
+			if _, err := os.Stat(ws(f, "issue-11")); err == nil {
+				t.Error("the checkout was made")
+			}
+		})
+	}
+	t.Run("closes a finished agent's tab and goes on", func(t *testing.T) {
+		t.Parallel()
+		for _, status := range []string{rex.Idle, rex.Done} {
+			f := newFixture(t)
+			f.agents(rex.Agent{Kind: "omp", Name: "r-11", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: ws(f, "issue-11"), Status: status})
+			res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Closed != "w1/t4" || !strings.HasPrefix(f.rex.Writes(), "close w1/t4\n") {
+				t.Errorf("%s: closed %q, rex writes:\n%s", status, res.Closed, f.rex.Writes())
+			}
+			if !strings.Contains(f.rex.Writes(), "label w1/p9 r-11\n") {
+				t.Errorf("%s: the name is not free again:\n%s", status, f.rex.Writes())
+			}
+		}
+	})
+	t.Run("keeps a renamed agent's tab", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.agents(rex.Agent{Kind: "omp", Name: "mine", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Status: rex.Working})
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil || res.Closed != "" || strings.Contains(f.rex.Writes(), "close ") {
+			t.Fatalf("res %+v, err %v, rex writes:\n%s", res, err, f.rex.Writes())
+		}
+	})
+	t.Run("leaves a same-named agent of another cwd alone", func(t *testing.T) {
+		t.Parallel()
+		for _, cwd := range []string{filepath.Join(t.TempDir(), "x", "r", "issue-11"), ""} {
+			f := newFixture(t)
+			f.agents(rex.Agent{Kind: "omp", Name: "r-11", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: cwd, Status: rex.Working})
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatalf("cwd %q: %v", cwd, err)
+			}
+			calls := f.rex.Writes()
+			if strings.Contains(calls, "close ") || !strings.Contains(calls, "label w1/p9 r-11-2\n") {
+				t.Errorf("cwd %q: rex writes:\n%s\nwant no close and the agent named r-11-2", cwd, calls)
+			}
+		}
+	})
+	t.Run("leaves another issue's agent alone", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.agents(rex.Agent{Kind: "omp", Name: "r-12", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Status: rex.Working})
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a marker's worker and another of the name both close", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.agents(rex.Agent{Kind: "omp", Name: "r-11", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: ws(f, "issue-11"), Status: rex.Idle},
+			rex.Agent{Kind: "omp", Name: "r-11-2", Workspace: "w1", Tab: "w1/t5", Pane: "w1/p5", Cwd: filepath.Join(ws(f, "issue-11"), "sub"), Status: rex.Done})
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil || res.Closed != "w1/t4, w1/t5" {
+			t.Fatalf("res %+v, err %v", res, err)
+		}
+	})
 }

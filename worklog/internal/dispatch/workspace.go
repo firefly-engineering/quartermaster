@@ -116,19 +116,18 @@ func free(ws string) error {
 }
 
 // samePath reports whether a and b name one directory, through symlinks.
-func samePath(a, b string) bool {
-	// A gone path resolves through its deepest existing parent, as /var is /private/var on macOS.
-	var resolve func(p string) string
-	resolve = func(p string) string {
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			return r
-		}
-		if dir := filepath.Dir(p); dir != p {
-			return filepath.Join(resolve(dir), filepath.Base(p))
-		}
-		return filepath.Clean(p)
+func samePath(a, b string) bool { return resolvePath(a) == resolvePath(b) }
+
+// resolvePath is p cleaned with its symlinks resolved. A gone path resolves through its deepest
+// existing parent, as /var is /private/var on macOS.
+func resolvePath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
 	}
-	return resolve(a) == resolve(b)
+	if dir := filepath.Dir(p); dir != p {
+		return filepath.Join(resolvePath(dir), filepath.Base(p))
+	}
+	return filepath.Clean(p)
 }
 
 // run runs bin, named what in errors, with args in dir, directly, with no shell, and returns
