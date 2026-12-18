@@ -4,7 +4,7 @@ default:
     @just --list
 
 build:
-    go build -o bin/worklog ./cmd/worklog
+    go build -o bin/worklog ./worklog/cmd/worklog
 
 # -trimpath and -buildvcs=false keep test results cached across jj workspaces.
 test:

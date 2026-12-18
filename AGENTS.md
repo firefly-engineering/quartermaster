@@ -9,18 +9,18 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 
 | Path | Holds |
 |---|---|
-| `cmd/worklog/` | the `worklog` binary's entry point |
+| `worklog/cmd/worklog/` | the `worklog` binary's entry point |
 | `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh, and dispatch's jj and git |
-| `internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
-| `internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |
-| `internal/engine/` | the mutation engine: lock, hash check, rename, jj commit; the only writer of a note (ADR 0006) |
+| `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
+| `worklog/internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |
+| `worklog/internal/engine/` | the mutation engine: lock, hash check, rename, jj commit; the only writer of a note (ADR 0006) |
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |
-| `internal/note/` | the note parser: every unit of spec §4.1 by source range (ADR 0002) |
-| `internal/refresh/` | `refresh`: reconcile the note from GitHub, rex and ticked checkboxes; close finished `fresh` dispatch tabs and remove their checkouts (ADR 0003, ADR 0011) |
-| `internal/send/` | the one send path for ▶, `prompt_send` and `task_dispatch` session: pick or spawn an agent of the tier's harness, open the project's workspace on demand, record the pane (spec §9.1, §9.2); the agent naming dispatch shares |
-| `internal/server/` | the MCP server (`worklog serve`): the prompts, cut from the embedded skill |
-| `internal/tools/` | every MCP tool and `note` verb, one `Def` each (spec §6) |
+| `worklog/internal/note/` | the note parser: every unit of spec §4.1 by source range (ADR 0002) |
+| `worklog/internal/refresh/` | `refresh`: reconcile the note from GitHub, rex and ticked checkboxes; close finished `fresh` dispatch tabs and remove their checkouts (ADR 0003, ADR 0011) |
+| `worklog/internal/send/` | the one send path for ▶, `prompt_send` and `task_dispatch` session: pick or spawn an agent of the tier's harness, open the project's workspace on demand, record the pane (spec §9.1, §9.2); the agent naming dispatch shares |
+| `worklog/internal/server/` | the MCP server (`worklog serve`): the prompts, cut from the embedded skill |
+| `worklog/internal/tools/` | every MCP tool and `note` verb, one `Def` each (spec §6) |
 | `skills/worklog/` | the worklog skill: one source for the installed skill and the `workflow_rules` prompt (ADR 0005) |
 | `skills/worktree-build-cache/` | the worktree-build-cache skill: do fresh workspaces reuse the shared caches; skill-only (ADR 0010) |
 | `skills/mass-implement/` | the mass-implement skill: implement a DAG of tickets, then ship a clean PR stack; skill-only (ADR 0010) |
@@ -48,7 +48,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 - Warm incremental: build 0.36s, tests 0.19s. Fresh jj workspace: build 0.76s,
   tests 1.67s (measured 2026-10-18).
 - Verdict: shared cache healthy. `just test` passes `-trimpath -buildvcs=false`
-  so results hit across workspaces; only `internal/note` re-runs (reads
+  so results hit across workspaces; only `worklog/internal/note` re-runs (reads
   `testdata/` and its own sources from disk, ~1.4s).
 - Tripwire: if a fresh-workspace `just test` exceeds 4s or `go build ./...`
   exceeds 3s, cache sharing broke: run the worktree-build-cache benchmark
