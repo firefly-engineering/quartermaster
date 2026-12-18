@@ -271,25 +271,34 @@ type DayReadOutput struct {
 
 // dayRead returns a note as structured data, with what failed to parse. It never writes.
 func (d Deps) dayRead(_ context.Context, in DayReadInput) (DayReadOutput, error) {
-	vault, err := d.vault()
-	if err != nil {
-		return DayReadOutput{}, err
-	}
-	date := in.Date
-	if date == "" {
-		date = d.today().Format(time.DateOnly)
-	}
-	if !note.IsDate(date) {
-		return DayReadOutput{}, fmt.Errorf("not a date: %q, want YYYY-MM-DD", date)
-	}
-	path := filepath.Join(vault, date+".md")
-	src, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && note.Empty(src) {
-		return DayReadOutput{}, fmt.Errorf("no note for %s at %s: day_open creates today's", date, path)
-	}
+	path, src, err := d.readDay(in.Date)
 	if err != nil {
 		return DayReadOutput{}, err
 	}
 	n, perr := note.Parse(src)
 	return DayReadOutput{Path: path, Note: view(n, src), Errors: parseErrors(perr)}, nil
+}
+
+// readDay is the note of date, YYYY-MM-DD, today's when it is "": its path and its source. A
+// missing or empty note is an error.
+func (d Deps) readDay(date string) (path string, src []byte, err error) {
+	vault, err := d.vault()
+	if err != nil {
+		return "", nil, err
+	}
+	if date == "" {
+		date = d.today().Format(time.DateOnly)
+	}
+	if !note.IsDate(date) {
+		return "", nil, fmt.Errorf("not a date: %q, want YYYY-MM-DD", date)
+	}
+	path = filepath.Join(vault, date+".md")
+	src, err = os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && note.Empty(src) {
+		return "", nil, fmt.Errorf("no note for %s at %s: day_open creates today's", date, path)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return path, src, nil
 }
