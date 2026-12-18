@@ -40,6 +40,9 @@ type Deps struct {
 	Rex    string           // rex's path, "" when not found
 	Env    []string         // the environment jj, git, gh and rex run with
 	Linear *tracker.Linear  // every configured Linear workspace's tracker; nil when not built
+	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
+	// around its reads and writes; nil when no project has one.
+	Beadwork *tracker.SyncedBeadwork
 }
 
 // Tool is one operation, servable over MCP and runnable from the CLI.

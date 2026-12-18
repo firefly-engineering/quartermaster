@@ -11,8 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
@@ -437,4 +439,58 @@ func TestRefreshRemovesFinishedCheckout(t *testing.T) {
 		}
 		d.git(t, "-C", project, "rev-parse", "--verify", "-q", "issue-13")
 	})
+}
+
+// TestRefreshWarnsOfPrivateTracker shows a private tracker's unguarded branch and a failed sync
+// as warnings, and a guarded one as none.
+func TestRefreshWarnsOfPrivateTracker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, bwRemote string
+		syncFails      bool
+		want           []string
+	}{
+		{"all well", "private\n", false, nil},
+		{"git config names origin", "origin\n", false, []string{`acme/web: git config beadwork.remote is "origin", not the private remote "private"`}},
+		{"sync failed", "private\n", true, []string{"acme/web: bw sync failed, so its private tracker may be stale or unpushed: bw: offline"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := fixtureDeps(t, string(readFixture(t)), true)
+			d.Beadwork = tracker.NewSyncedBeadwork(tracker.NewBeadwork(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] == "sync" && tc.syncFails {
+					return nil, errors.New("offline")
+				}
+				return []byte("[]"), nil
+			}, func(string) (string, error) { return "/co/acme/web", nil }))
+			if _, err := d.Beadwork.Ready(t.Context(), "acme/web", tracker.Filter{}); err != nil {
+				t.Fatal(err)
+			}
+			git := func(_ context.Context, args ...string) ([]byte, error) {
+				switch strings.Join(args[2:], " ") {
+				case "config beadwork.remote":
+					return []byte(tc.bwRemote), nil
+				case "remote":
+					return []byte("private\n"), nil
+				}
+				t.Errorf("git %v", args)
+				return nil, errors.New("unexpected")
+			}
+			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})),
+				Rex: rex.Client{Run: noRun(t)}, Git: git,
+				Projects: config.Projects{Repos: map[string]config.Project{"acme/web": {Path: "/co/acme/web", Private: &private.Config{Remote: "private"}}}}}
+			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Warnings) != len(tc.want) {
+				t.Fatalf("warnings %q, want %q", out.Warnings, tc.want)
+			}
+			for i, w := range tc.want {
+				if !strings.Contains(out.Warnings[i], w) {
+					t.Errorf("warning %d = %q, want %q", i, out.Warnings[i], w)
+				}
+			}
+		})
+	}
 }

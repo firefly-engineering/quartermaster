@@ -527,3 +527,36 @@ func TestHarnessProgram(t *testing.T) {
 		t.Errorf("command: %q, want agy", got)
 	}
 }
+
+func TestLoadPrivate(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, file, want string }{
+		{"valid", "[projects.\"o/r\"]\nprivate = { remote = \"private\" }\n", ""},
+		{"valid beside a path", "[projects.\"o/r\"]\npath = \"/p\"\nprivate = { remote = \"private\" }\n", ""},
+		{"origin", "[projects.\"o/r\"]\nprivate = { remote = \"origin\" }\n", `projects."o/r".private: remote "origin" is the project's public remote`},
+		{"no remote", "[projects.\"o/r\"]\nprivate = {}\n", "remote is not set"},
+		{"unknown key", "[projects.\"o/r\"]\nprivate = { remote = \"p\", url = \"x\" }\n", "unknown key projects.\"o/r\".private.url"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: home, Config: write(t, tt.file)})
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("Load error = %v, want %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := cfg.Projects.Repos["o/r"].Private; p == nil || p.Remote != "private" {
+				t.Errorf("Private = %+v", p)
+			}
+		})
+	}
+	cfg, err := Load(Options{Home: home, Config: write(t, "[projects.\"o/r\"]\npath = \"/p\"\n")})
+	if err != nil || cfg.Projects.Repos["o/r"].Private != nil {
+		t.Errorf("a project with no private key has a private tracker: %v, %+v", err, cfg.Projects.Repos["o/r"])
+	}
+}

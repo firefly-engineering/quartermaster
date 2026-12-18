@@ -29,14 +29,14 @@ func TestLoad(t *testing.T) {
 		opts    Options
 		wantErr string
 	}{
-		{"no path", Options{}, ""},
-		{"missing default is fine", Options{DefaultPath: missing}, ""},
-		{"missing --config is an error", Options{Config: missing}, "no such file"},
-		{"empty file", Options{Config: write(t, "")}, ""},
-		{"unknown key", Options{Config: write(t, "bogus = 1\nother = 2\n")}, "unknown key bogus, other"},
-		{"bad toml", Options{Config: write(t, "= =")}, "bosun.toml"},
-		{"relative path", Options{Config: "bosun.toml"}, "not an absolute path"},
-		{"--config replaces the default", Options{DefaultPath: write(t, "bogus = 1"), Config: write(t, "")}, ""},
+		{"no path", Options{Home: "/home/u"}, ""},
+		{"missing default is fine", Options{Home: "/home/u", DefaultPath: missing}, ""},
+		{"missing --config is an error", Options{Home: "/home/u", Config: missing}, "no such file"},
+		{"empty file", Options{Home: "/home/u", Config: write(t, "")}, ""},
+		{"unknown key", Options{Home: "/home/u", Config: write(t, "bogus = 1\nother = 2\n")}, "unknown key bogus, other"},
+		{"bad toml", Options{Home: "/home/u", Config: write(t, "= =")}, "bosun.toml"},
+		{"relative path", Options{Home: "/home/u", Config: "bosun.toml"}, "not an absolute path"},
+		{"--config replaces the default", Options{Home: "/home/u", DefaultPath: write(t, "bogus = 1"), Config: write(t, "")}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,7 +72,7 @@ func TestLoadProjects(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg, err := Load(Options{Config: write(t, tt.toml)})
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
@@ -91,7 +91,7 @@ func TestLoadProjects(t *testing.T) {
 
 func TestLoadLinearValues(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(Options{Config: write(t, "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\", project = \"Q4\" }\n[projects.\"a/c\"]\nlinear = { team = \"acme/ENG\" }\n")})
+	cfg, err := Load(Options{Home: "/home/u", Config: write(t, "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\", project = \"Q4\" }\n[projects.\"a/c\"]\nlinear = { team = \"acme/ENG\" }\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestLoadLinearValues(t *testing.T) {
 func TestAutoMerge(t *testing.T) {
 	t.Parallel()
 	const ok = "[projects.\"o/r\".auto_merge]\ndeny = [\".github/workflows/**\"]\nallow = [\"docs/**\"]\nmax_files = 5\nmax_lines = 200\n"
-	cfg, err := Load(Options{Config: write(t, ok)})
+	cfg, err := Load(Options{Home: "/home/u", Config: write(t, ok)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,14 +126,14 @@ func TestAutoMerge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := Load(Options{Config: write(t, tt.toml)})
+			_, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("Load error = %v, want %q", err, tt.want)
 			}
 		})
 	}
 	// A project with no auto_merge is allowed, and has none.
-	cfg, err = Load(Options{Config: write(t, "[projects.\"o/r\"]\n[worklog]\ncommand = \"wl\"\n")})
+	cfg, err = Load(Options{Home: "/home/u", Config: write(t, "[projects.\"o/r\"]\n[worklog]\ncommand = \"wl\"\n")})
 	if err != nil || cfg.Projects["o/r"].AutoMerge != nil || cfg.Worklog.Command != "wl" {
 		t.Fatalf("Load = %+v, %v", cfg, err)
 	}
@@ -166,7 +166,7 @@ func TestFilter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg, err := Load(Options{Config: write(t, tt.toml)})
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
@@ -216,7 +216,7 @@ func TestNativeFilter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg, err := Load(Options{Config: write(t, tt.toml)})
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
@@ -270,7 +270,7 @@ func TestLoadDispatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := Load(Options{Config: write(t, tt.toml)})
+			_, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Fatalf("Load: %v", err)
@@ -279,12 +279,74 @@ func TestLoadDispatch(t *testing.T) {
 			}
 		})
 	}
-	cfg, err := Load(Options{Config: write(t, "[dispatch]\nmax = 3\n[linear.acme]\napi_key_command = [\"k\", \"get\"]\n"+proj+"weight = 7\n")})
+	cfg, err := Load(Options{Home: "/home/u", Config: write(t, "[dispatch]\nmax = 3\n[linear.acme]\napi_key_command = [\"k\", \"get\"]\n"+proj+"weight = 7\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := cfg.Projects["a/b"].Dispatch; got == nil || *got != (Dispatch{Tier: tier, Weight: 7, Max: 2}) || cfg.Dispatch.Max != 3 ||
 		!slices.Equal(cfg.Linear["acme"].APIKeyCommand, []string{"k", "get"}) {
 		t.Errorf("config = %+v", cfg)
+	}
+}
+
+func TestLoadPrivate(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, toml, wantErr string }{
+		{"valid", "[projects.\"a/b\"]\nprivate = { remote = \"private\" }\n", ""},
+		{"origin", "[projects.\"a/b\"]\nprivate = { remote = \"origin\" }\n", `projects."a/b".private: remote "origin" is the project's public remote`},
+		{"no remote", "[projects.\"a/b\"]\nprivate = {}\n", "remote is not set"},
+		{"path is gone", "[projects.\"a/b\"]\npath = \"/src/a/b\"\nprivate = { remote = \"private\" }\n", "unknown key projects.\"a/b\".path"},
+		{"unknown key", "[projects.\"a/b\"]\nprivate = { remote = \"p\", url = \"x\" }\n", "unknown key projects.\"a/b\".private.url"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := cfg.Projects["a/b"].Private; p == nil || p.Remote != "private" {
+				t.Errorf("Private = %+v", p)
+			}
+		})
+	}
+}
+
+func TestLoadProjectsRoot(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, toml, home, root, wantErr string
+	}{
+		{"default", "", "/home/u", "/home/u/src/github.com", ""},
+		{"override", "[projects]\nroot = \"/srv/code\"\n", "/home/u", "/srv/code", ""},
+		{"override with ~", "[projects]\nroot = \"~/code\"\n", "/home/u", "/home/u/code", ""},
+		{"beside a project", "[projects]\nroot = \"/srv/code\"\n[projects.\"a/b\"]\nprivate = { remote = \"p\" }\n", "/home/u", "/srv/code", ""},
+		{"no home", "", "", "", "projects.root"},
+		{"relative", "[projects]\nroot = \"code\"\n", "/home/u", "", "not an absolute path"},
+		{"not a string", "[projects]\nroot = 3\n", "/home/u", "", "projects.root"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: tt.home, Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ProjectsRoot != tt.root || cfg.Checkout("a/b") != tt.root+"/a/b" {
+				t.Errorf("root = %q, checkout = %q", cfg.ProjectsRoot, cfg.Checkout("a/b"))
+			}
+		})
 	}
 }

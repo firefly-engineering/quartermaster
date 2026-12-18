@@ -26,6 +26,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
@@ -120,8 +121,11 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	if cfgFile != "" && !filepath.IsAbs(cfgFile) {
 		return fmt.Errorf("--config %q is not an absolute path", cfgFile)
 	}
-	cfg, err := config.Load(config.Options{DefaultPath: defaultConfigPath(h.getenv, h.home), Config: cfgFile})
+	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home), Config: cfgFile})
 	if err != nil {
+		return err
+	}
+	if err := verifyPrivate(context.Background(), &cfg, h, stdout); err != nil {
 		return err
 	}
 	dir := stateDir(h.home)
@@ -210,7 +214,67 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 	if len(cfg.Linear) > 0 {
 		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
 	}
+	if bw := beadwork(cfg, h); bw != nil {
+		p.Beadwork = bw
+	}
 	return p.Run(ctx, cfg)
+}
+
+// verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks
+// the remote's name and reads no repo, so the URLs, which `git remote get-url` reads in the
+// project's checkout, are compared here, once per pass and only for projects that have a private
+// tracker. A remote that is not one of the checkout's is no failure: the project's private
+// config is dropped from cfg before any tracker is built, so its tasks are neither picked, read
+// nor written, and the pass says so on out, as it does its other per-project reports.
+func verifyPrivate(ctx context.Context, cfg *config.Config, h host, out io.Writer) error {
+	var errs []error
+	var git private.Git // looked up at the first private project: a config with none needs no git
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		p := cfg.Projects[repo].Private
+		if p == nil {
+			continue
+		}
+		if git == nil {
+			git = private.GitRunner(h.path("git"), h.environ)
+		}
+		err := private.Verify(ctx, git, cfg.Checkout(repo), p.Remote)
+		if private.Off(err) {
+			pr := cfg.Projects[repo]
+			pr.Private = nil
+			cfg.Projects[repo] = pr
+			if cfg.PrivateOff == nil {
+				cfg.PrivateOff = map[string]string{}
+			}
+			cfg.PrivateOff[repo] = err.Error()
+			if _, werr := fmt.Fprintf(out, "bosun: %s: %v\n", repo, err); werr != nil {
+				errs = append(errs, werr)
+			}
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.private: %w", repo, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// path is the executable name found on PATH, "" when it is not.
+func (h host) path(name string) string {
+	p, _ := h.lookPath(name)
+	return p
+}
+
+// beadwork is the private trackers of the projects of cfg that have one, each synced around its
+// reads and writes (ADR 0017); nil when none has. bw runs in the project's main checkout, <projects.root>/<owner>/<repo>, and is looked up only when a call needs it.
+func beadwork(cfg config.Config, h host) *tracker.SyncedBeadwork {
+	dirs := map[string]string{}
+	for repo, pr := range cfg.Projects {
+		if pr.Private != nil {
+			dirs[repo] = cfg.Checkout(repo)
+		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	return tracker.NewSyncedBeadwork(tracker.NewBeadwork(private.BeadworkRunner(h.path("bw"), h.environ), private.Checkouts(dirs)))
 }
 
 // rexAgents reads the status of rex's agents, by pane.

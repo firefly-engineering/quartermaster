@@ -154,6 +154,53 @@ its workspace is found in rex's live state when it is needed (§9.2). In the
 that project's `path`, `workspace`, or both; `root` is never an `owner/repo`, so the two do
 not collide. `root`, like every path here, expands a leading `~`.
 
+A project may have a **private tracker** ([ADR 0017]): beadwork, whose tasks live on a `beadwork`
+branch of the project's own repo, pushed to a second remote and to none else.
+
+```toml
+[projects."acme/web"]
+private = { remote = "private" }   # the git remote `bw sync` pushes the beadwork branch to
+```
+
+`private.remote` has no default: a project without it has no private tracker. Load refuses a
+remote that is empty, named `origin`, or not a remote name. `main` then checks, in the project's
+checkout (its `path`, else `<root>/<owner>/<repo>`), that the remote is one of `git remote`'s and
+that its URL, read with `git remote get-url`, is not `origin`'s; the comparison runs there
+because loading reads neither the environment nor any repo. A remote with `origin`'s URL, or a
+remote list git cannot give, stops the command. A remote the checkout does not have does not: the
+project's private config is dropped before any tracker is built, so its private tracker is off
+(its tasks are not read or written, and a `beadwork:` ref of it has no private tracker). The
+finding is a line on stderr at startup and a `refresh` warning, `o/r: private remote "x" does not
+exist in <checkout>, so its private tracker is off`.
+
+`main` builds the project's beadwork tracker over `bw`, run in that checkout (bw finds its
+repository by walking up to a `.git`, which a fresh jj checkout lacks), and every read of it runs
+`bw sync` first and every write runs it after. A failing sync is a warning, and the read goes on
+with local data. Nothing in `refresh` or dispatch reads the tracker yet.
+
+`refresh` reports, as `warnings` in its output and never as an error, what could push the branch
+to the wrong place. It reads git and jj and writes neither's config, and creates no remote:
+
+- `git config beadwork.remote` is unset or names another remote than `private.remote`;
+- a remote other than `private.remote` carries a `beadwork` branch (`git ls-remote --heads
+  <remote> beadwork`);
+- in a jj repo with a `beadwork` bookmark, jj's `git.private-commits` leaves some of its commits
+  pushable: `jj git push --all` would push the bookmark, which jj imports from the git branch.
+  The check asks jj's own revset engine: any commit of `::bookmarks(exact:"beadwork") ~ root()`
+  that `git.private-commits` does not cover is a warning with the count. A project that is not a
+  jj repo, or has no `beadwork` bookmark, is skipped.
+
+beadwork writes every commit as `beadwork <beadwork@localhost>`, so the setting to add, in the
+repo's or the user's jj config, is:
+
+```toml
+[git]
+private-commits = 'author(exact:"beadwork")'   # or '<existing> | author(exact:"beadwork")'
+```
+
+jj then refuses the branch: `jj git push --all` warns `Won't push bookmark beadwork: commit ... is
+private`.
+
 A **Linear workspace** is `[linear.<workspace>]`, keyed by its URL key, the `<workspace>` of
 `https://linear.app/<workspace>/issue/ENG-412` and of a Linear ref ([ADR 0013]). Its
 `api_key_command` is the argv of a command that prints the workspace's personal API key,
