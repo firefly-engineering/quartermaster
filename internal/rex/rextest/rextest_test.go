@@ -99,3 +99,51 @@ func TestFake(t *testing.T) {
 		})
 	}
 }
+
+// TestFocus checks PaneFocus and FocusBack against the fake, in process and through its
+// executable.
+func TestFocus(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		client func(*Fake) rex.Client
+	}{
+		{"in process", (*Fake).Client},
+		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := New(t)
+			f.Edit(func(s *State) {
+				s.Workspace("w1", "web")
+				s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"})
+				s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2"})
+				s.Focused = "w1/p1"
+			})
+			r := c.client(f)
+
+			if err := r.PaneFocus(ctx, "w1/p2"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.PaneFocus(ctx, "w1/p9"); rex.Code(err) != rex.PaneNotFound {
+				t.Errorf("PaneFocus of no pane: %v", err)
+			}
+			if err := r.PaneFocus(ctx, "w9/p1"); rex.Code(err) != rex.PaneNotFound {
+				t.Errorf("PaneFocus in no session: %v", err)
+			}
+			if err := r.PaneFocus(ctx, "p1"); err == nil {
+				t.Error("PaneFocus of a bare id succeeded")
+			}
+			if pane, moved, err := r.FocusBack(ctx); err != nil || !moved || pane != "w1/p1" {
+				t.Errorf("FocusBack = %q, %v, %v", pane, moved, err)
+			}
+			if pane, moved, err := r.FocusBack(ctx); err != nil || moved || pane != "" {
+				t.Errorf("FocusBack with nowhere to go = %q, %v, %v", pane, moved, err)
+			}
+			if got, want := f.Writes(), "focus w1/p2\nfocus w1/p9\nfocus w9/p1\nfocus-back\nfocus-back\n"; got != want {
+				t.Errorf("writes:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}

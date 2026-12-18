@@ -58,6 +58,10 @@ type State struct {
 	// Next numbers the next session `new` makes, as w<Next>, and the next window and block
 	// `window new` makes, as t<Next> and p<Next>. Zero is 9.
 	Next int
+	// Focused is the pane with focus, and History the panes it had before, the latest last: a
+	// focus call pushes the one it leaves, and focus_history.reverse pops. Both start empty.
+	Focused string
+	History []string
 }
 
 // File is a file's path and its text.
@@ -246,6 +250,8 @@ func (f *Fake) Edit(edit func(*State)) {
 //	send-key <pane> <key>
 //	capture <pane>
 //	close <tab>
+//	focus <pane>
+//	focus-back
 //	new <label> <cwd>
 //	window new <session> <label> <cwd>
 func (f *Fake) Calls() []string {
@@ -328,6 +334,14 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 			r.Sessions = append(r.Sessions, session{x.ID, x.Label})
 		}
 		return json.Marshal(r)
+	case "focus-back":
+		if len(s.History) == 0 {
+			return []byte(`{"reversed":false}`), nil
+		}
+		last := s.History[len(s.History)-1]
+		s.History, s.Focused = s.History[:len(s.History)-1], last
+		sid, blk, _ := strings.Cut(last, "/")
+		return json.Marshal(map[string]any{"reversed": true, "session_id": sid, "block_id": blk})
 	case "new":
 		id := "w" + next()
 		s.Sessions = append(s.Sessions, Session{ID: id, Label: c.label, Blocks: []Block{{ID: "p1", Window: "t1", Cwd: c.cwd}}})
@@ -385,6 +399,12 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 			"owner": proc{22, b.Kind, ""}, "updated_at": "report " + strconv.Itoa(b.Reports)}}})
 	case "label":
 		b.Label = c.text
+	case "focus":
+		if s.Focused != "" {
+			s.History = append(s.History, s.Focused)
+		}
+		s.Focused = c.session + "/" + c.target
+		return []byte(`{"revision":1}`), nil
 	case "paste":
 		if b.Kind == "" {
 			if err := fail("start"); err != nil {
@@ -426,7 +446,7 @@ type call struct {
 func (c call) String() string {
 	pane := c.session + "/" + c.target
 	switch c.name {
-	case "session.list":
+	case "session.list", "focus-back":
 		return c.name
 	case "session.list_blocks":
 		return c.name + " " + c.session
@@ -484,6 +504,10 @@ func parse(args []string) (call, error) {
 				return call{}, bad
 			}
 			c.name, c.text = "paste", in.Event.Payload.Text
+		case "session.focus_block":
+			c.name = "focus"
+		case "focus_history.reverse":
+			c.name = "focus-back"
 		case "session.close_window":
 			c.name, c.target = "close", in.Window
 		default:

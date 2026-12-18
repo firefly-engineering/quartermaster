@@ -54,6 +54,7 @@ One binary, several subcommands:
 |---|---|
 | `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]) |
 | `worklog send <vault> <date> <item-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
+| `worklog jump <item-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
 
@@ -277,6 +278,7 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 |---|---|---|
 | `day_open` | Create today's note from the template, with every open item of the previous note as a carry-over row. Its front matter lists the projects of the rows it carries. A note prepared ahead, one that exists and is not empty, is kept: it gains a carry-over row for each open item of the previous note it does not carry yet, its status line is rewritten as `open`, and its front matter's projects list gains the carried projects; nothing else is written. It already carries an item with an `^<id>` when it holds that id anywhere (a work item, a manual action, or a carry-over row linking `^<id>`), and one without an id when a carry-over row's item is that item's row as rendered. Only the previous note is collected. A prepared note that does not parse is refused, naming its errors. | `session_init_plan` |
 | `day_read` | Return the note as structured data: status, objectives, Next, items by project and bucket, states. Read-only. | — |
+| `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the work item whose `qm` marker's `pane=` records it, if any; a blocked pane no item records still appears, by its pane id. `async`: every `WAITING` item whose summary starts `question:` (the question is returned) and every open (not `DONE` or `DROPPED`) item or entry in *Decisions for you*. Each carries its project, item id and pane where known. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the note's half is still returned. | — |
 | `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective. | `session_init_plan` |
 | `item_upsert` | Create or update a work item in a bucket: title, ref, cost, route, tier, optional prompt (`to`, text), and for *Sent to other repos* its sent status (`to send`, `sent`, `acked`, `done`). The renderer writes the status, ref, cost, route and tier, and the parser reads them back ([§4.1]); nothing else parses the title. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. An update keeps a ref, cost, route or tier left out or `""`, as it keeps the repo, bucket and sent status; an explicit `null` clears one, dropping the ref's link from the title or that part of the item. On create, and in `carryover_verdict`'s keep, a `null` is absent. Creating a project section adds its `owner/repo` to the front matter's `projects:` list, once. An update rewrites the item whole, so it refuses to drop a prompt left out; an explicit `"prompt": null` drops the prompt and its ▶ button, in its bucket and on its *Next* line, and the item stays a `#####` item only when the update gives a body. When the item as written is `TODO`, its route starts with `/` and it has no prompt, it has no ▶ button to send that command: the result's `warnings` names the item and its route. The write goes through all the same. | — |
 | `item_transition` | Move a work item through [§4.3]: `{item, to, summary, part?}`. With `part: N` and a move to `DONE` or `DROPPED`, the item leaves its bucket and *Next* in the same commit, and becomes a plain line in Part N with its summary, without its id, button or prompt. Without `part` it stays in its bucket. A move to the item's own state, in any state, rewrites only its summary and needs one. With `part: N`, a move to its own `DONE` or `DROPPED` state files the item into Part N as above, and keeps its last summary when none is given. | `task_update_state` |
@@ -289,6 +291,11 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 | `refresh` | Reconcile: GitHub state of every ref, rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
 | `prompt_send` | Send a work item's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane on the item's `qm` marker and leaves its state. | — |
 | `task_dispatch` | Start work on a ref, or on a work item by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. | `task_dispatch` |
+
+`worklog jump <item-id | pane-id>` focuses the pane with rex's `session.focus_block`; given an item id, it
+reads the pane from the item's `qm` marker in the note of `--date` (today's by default), and refuses an item
+that records none, naming it. `worklog jump --back` calls `focus_history.reverse`. `jump` is a CLI command only,
+not a tool: an agent has no business moving the user's terminal focus.
 
 Times come from the clock (UTC). A tool that records an event the user timed takes an
 explicit `at`; nothing estimates a time.
@@ -568,6 +575,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0011]: adr/0011-a-work-items-tier-routes-it-to-a-harness.md
 [ADR 0012]: adr/0012-rex-is-a-second-multiplexer.md
 [ADR 0013]: adr/0013-linear-is-a-second-tracker.md
+[ADR 0014]: adr/0014-attention-is-read-from-rex.md
 [§4]: #4-the-note
 [§4.1]: #41-addressable-units
 [§4.3]: #43-transitions

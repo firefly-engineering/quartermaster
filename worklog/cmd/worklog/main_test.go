@@ -233,3 +233,24 @@ func TestNoteNoVault(t *testing.T) {
 		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
 }
+
+func TestJumpUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"jump"}, {"jump", "a", "b"}, {"jump", "--back", "a"}, {"jump", "--bogus", "a"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "worklog jump") {
+			t.Fatalf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}
+
+// TestJumpNoRex says so when rex is not on PATH, for a pane id and for --back.
+func TestJumpNoRex(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"jump", "w1/p1"}, {"jump", "--back"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, testHost(t)); code != 1 || !strings.Contains(errb.String(), "rex not found") {
+			t.Fatalf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}

@@ -30,6 +30,7 @@ Without it, stop and say so: never edit the note by hand instead.
 |---|---|
 | `day_open` | create today's note, with the previous note's open items as carry-over rows |
 | `day_read` | read a note: status, objectives, *Next*, items by project and bucket, states, parse errors |
+| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the item whose marker records the pane) and `WAITING` items asking a `question:` or open in *Decisions for you* (`async`) |
 | `objective_set` | add, refine, progress or settle an objective |
 | `item_upsert` | create or rewrite a work item: title, ref, cost, route, tier, body, prompt and button label, and in *Sent to other repos* its `sent` status; a rewrite keeps a ref, cost, route or tier left out, and `null` clears one |
 | `item_transition` | move a work item to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, file a done or dropped item into that Part, by a move there or to its own state |
@@ -42,6 +43,9 @@ Without it, stop and say so: never edit the note by hand instead.
 | `refresh` | reconcile the note with GitHub and the agents' panes |
 | `prompt_send` | send a work item's prompt to an available agent of its tier's harness in its project's workspace; records the pane on the item and leaves its state |
 | `task_dispatch` | start work on a ref or a work item, in its project's session or in a fresh agent |
+
+`attention` writes nothing, so it commits nothing. The user reaches a pane it lists with
+`worklog jump <item-id | pane-id>` (`--back` returns); `jump` is a command for the user, not a tool.
 
 `prompt_send` is the tool form of the ▶ button's `worklog send`: see
 [Buttons](#buttons). The server lists each tool's input schema. Every tool but `day_open`

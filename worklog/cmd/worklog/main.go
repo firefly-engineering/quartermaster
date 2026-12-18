@@ -57,7 +57,9 @@ func usage(stderr io.Writer) int {
 	_, _ = fmt.Fprintln(stderr, "usage: worklog version\n"+
 		"       worklog serve [--config <file>] [--vault <repo>]\n"+
 		"       worklog note [--config <file>] [--vault <repo>] "+verbs+" [<json input>]\n"+
-		"       worklog send <vault> <date> <item-id>")
+		"       worklog send <vault> <date> <item-id>\n"+
+		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <item-id | pane-id>\n"+
+		"       worklog jump [--config <file>] [--vault <repo>] --back")
 	return 2
 }
 
@@ -78,6 +80,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return serve(args[1:], stderr, h)
 	case "note":
 		return note(args[1:], stdout, stderr, h)
+	case "jump":
+		return jump(args[1:], stdout, stderr, h)
 	case "send":
 		if len(args) != 4 {
 			return usage(stderr)
@@ -129,8 +133,15 @@ var errUsage = errors.New("usage")
 // configFlags parses the --config and --vault flags of a subcommand, then loads the
 // configuration. It returns the arguments after the flags.
 func configFlags(name string, args []string, stderr io.Writer, h host) (config.Config, []string, error) {
+	return configFlagsWith(name, args, stderr, h, func(*flag.FlagSet) {})
+}
+
+// configFlagsWith is configFlags for a subcommand with flags of its own, which extra defines
+// before the parse.
+func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra func(*flag.FlagSet)) (config.Config, []string, error) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	extra(fs)
 	cfgFile := fs.String("config", "", "the config file, instead of the default one")
 	vault := fs.String("vault", "", "the repo holding the vault, overriding vault.repo")
 	if err := fs.Parse(args); err != nil {
@@ -164,6 +175,36 @@ func deps(cfg config.Config, h host) tools.Deps {
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
 	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ}
+}
+
+// jump focuses a pane in rex (ADR 0014): the one an item's marker records, or one named by id,
+// or, with --back, where focus was before. It is a CLI verb only, for the user's own terminal.
+func jump(args []string, stdout, stderr io.Writer, h host) int {
+	var date string
+	var back bool
+	cfg, rest, err := configFlagsWith("jump", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.StringVar(&date, "date", "", "the date of the note holding the item, YYYY-MM-DD; today when absent")
+		fs.BoolVar(&back, "back", false, "return to where focus was before its last change")
+	})
+	if errors.Is(err, errUsage) || err == nil && (back && len(rest) != 0 || !back && len(rest) != 1) {
+		return usage(stderr)
+	}
+	var out tools.JumpOutput
+	if err == nil {
+		var target string
+		if !back {
+			target = rest[0]
+		}
+		out, err = deps(cfg, h).Jump(context.Background(), date, target, back)
+	}
+	if err == nil {
+		_, err = fmt.Fprintln(stdout, "focused", out.Pane)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog jump:", err)
+		return 1
+	}
+	return 0
 }
 
 // serve runs the MCP server on stdin and stdout until the client disconnects.
