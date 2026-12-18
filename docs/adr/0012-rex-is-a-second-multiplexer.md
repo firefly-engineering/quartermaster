@@ -86,9 +86,11 @@ whitespace, `--` or `>`, so they fit a dispatch marker as they are.
 
 - A harness must report OSC 7501 to be started, picked or prompted. Claude Code and omp
   18.18.2 both do, and both run under a process named for their kind.
-- `agent start` fails when its program reports nothing within 30s, and types nothing more.
-  Claude reports nothing while it asks whether to trust a new folder, and a prompt's Enter
-  would answer "No, exit".
+  Amended by #202: a harness may set `command`, what is typed to start it, when that differs
+  from its kind, the process name rex reports.
+- `agent start` fails when its program reports nothing, or only `blocked`, within 30s, and
+  types nothing more. Claude reports nothing while it asks whether to trust a new folder, and
+  Antigravity reports `blocked` ("Trust this folder?"); a prompt's Enter would answer either.
 - `agent start` types the command into the block's shell. Words are single-quoted, which
   covers POSIX shells and fish unless a word contains a backslash.
 - A shell started through `login`, as macOS starts one, is one process deeper than the block's

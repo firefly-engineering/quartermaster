@@ -35,6 +35,9 @@ Selection matches agents by kind, so config allows one harness per kind. An agen
 started by hand counts when it matches, and a busy agent never receives a prompt: the tool
 spawns a second one rather than queue behind a running turn.
 
+Amended by #202: a harness may set `command`, the word typed to start it, when that is not its
+kind; matching stays by kind.
+
 The tier list, its meanings, the route-to-tier defaults and each tier's default mode live
 in the skill ([ADR 0005](0005-the-skill-is-the-single-source-of-workflow-rules.md)). The
 binary cuts only the tier list from the embedded skill, to validate config and

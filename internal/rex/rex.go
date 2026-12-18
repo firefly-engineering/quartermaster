@@ -313,12 +313,12 @@ func (c Client) TabClose(ctx context.Context, id string) error {
 	return gone(err, TabNotFound)
 }
 
-// AgentStart labels pane's block name, then types kind and args into its shell and presses
-// Enter: rex has no agent kinds, so kind is the program to run. It returns once the program is
+// AgentStart labels pane's block name, then types command and args into its shell and presses
+// Enter: rex has no agent kinds, so command is the program to run. It returns once the program is
 // in the foreground and has reported a status. Not by Patience is an error, and nothing more is
 // typed: a program that shows a screen before it reports, as claude's folder-trust question,
 // would take a prompt's Enter as its answer.
-func (c Client) AgentStart(ctx context.Context, name, kind, pane string, args []string) error {
+func (c Client) AgentStart(ctx context.Context, name, command, pane string, args []string) error {
 	s, b, err := split(pane)
 	if err != nil {
 		return err
@@ -326,7 +326,7 @@ func (c Client) AgentStart(ctx context.Context, name, kind, pane string, args []
 	if err := c.call(ctx, nil, "session.set_block_label", map[string]string{"session_id": s, "block_id": b, "label": name}); err != nil {
 		return err
 	}
-	if err := c.submit(ctx, s, b, shellLine(append([]string{kind}, args...))); err != nil {
+	if err := c.submit(ctx, s, b, shellLine(append([]string{command}, args...))); err != nil {
 		return err
 	}
 	tick, patience := c.tick(), c.Patience
@@ -347,16 +347,16 @@ func (c Client) AgentStart(ctx context.Context, name, kind, pane string, args []
 			if err != nil {
 				return err
 			}
-			if p.Kind != "" && p.Status != "" {
+			if p.Kind != "" && p.Status != "" && p.Status != Blocked {
 				return nil
 			}
 			running = p.Kind != ""
 		}
 		if time.Now().After(deadline) {
 			if running {
-				return fmt.Errorf("rex: %s in pane %s reported no status within %s: answer what its screen asks, as a folder-trust question, or check that it reports OSC 7501", kind, pane, patience)
+				return fmt.Errorf("rex: %s in pane %s reported no status, or is waiting on a question, within %s: answer what its screen asks, as a folder-trust question, or check that it reports OSC 7501", command, pane, patience)
 			}
-			return fmt.Errorf("rex: %s did not start in pane %s within %s", kind, pane, patience)
+			return fmt.Errorf("rex: %s did not start in pane %s within %s", command, pane, patience)
 		}
 		select {
 		case <-ctx.Done():

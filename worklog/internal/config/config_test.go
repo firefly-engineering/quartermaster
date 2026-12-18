@@ -117,6 +117,14 @@ workspace = "IaC"
 			},
 		},
 		{
+			name:        "a harness may start under a command other than its kind",
+			defaultFile: "[harness.agy]\nkind = \"antigravity\"\ncommand = \"agy\"\n[tiers]\ndefault = \"agy\"\n",
+			want: func(c *Config) {
+				c.Harness = map[string]Harness{"agy": {Kind: "antigravity", Command: "agy"}}
+				c.Tiers = map[string]string{"default": "agy"}
+			},
+		},
+		{
 			name:        "a harness without args keeps none, not the built-in ones",
 			defaultFile: "[harness.claude]\nkind = \"claude\"\n[harness.glm]\nkind = \"omp\"\n",
 			want: func(c *Config) {
@@ -364,6 +372,11 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"harness.glm.kind"},
 		},
 		{
+			name: "a harness command with whitespace",
+			file: "[harness.claude]\nkind = \"claude\"\ncommand = \"claude --fast\"\n",
+			want: []string{"harness.claude.command", "args"},
+		},
+		{
 			name: "a harness name starting with a digit",
 			file: "[harness.1claude]\nkind = \"claude\"\n[tiers]\ndefault = \"1claude\"\n",
 			want: []string{`"1claude"`, "[a-z][a-z0-9_-]*"},
@@ -478,5 +491,15 @@ func TestHarnessPrompt(t *testing.T) {
 		if got := tc.h.Prompt(tc.text); got != tc.want {
 			t.Errorf("%s %q: %q, want %q", tc.h.Kind, tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestHarnessProgram(t *testing.T) {
+	t.Parallel()
+	if got := (Harness{Kind: "claude"}).Program(); got != "claude" {
+		t.Errorf("no command: %q, want kind", got)
+	}
+	if got := (Harness{Kind: "antigravity", Command: "agy"}).Program(); got != "agy" {
+		t.Errorf("command: %q, want agy", got)
 	}
 }

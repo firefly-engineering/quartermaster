@@ -345,7 +345,7 @@ func (s Sender) spawn(ctx context.Context, p Prompt, name string, h config.Harne
 	_, repo, _ := strings.Cut(p.Repo, "/")
 	agent := AgentName(repo, name, taken)
 	if p.root != "" {
-		if err := s.client().AgentStart(ctx, agent, h.Kind, p.root, h.Args); err != nil {
+		if err := s.client().AgentStart(ctx, agent, h.Program(), p.root, h.Args); err != nil {
 			return rex.Agent{}, fmt.Errorf("%w; workspace %q, created for it, is left in place", err, p.To.Label)
 		}
 		return rex.Agent{Name: agent, Kind: h.Kind, Workspace: p.To.ID, Pane: p.root, Cwd: p.Checkout}, nil
@@ -367,7 +367,7 @@ func Start(ctx context.Context, c rex.Client, h config.Harness, ws, cwd, name st
 	if pane, err = c.TabCreate(ctx, ws, cwd, name); err != nil {
 		return "", err
 	}
-	return pane, c.AgentStart(ctx, name, h.Kind, pane, h.Args)
+	return pane, c.AgentStart(ctx, name, h.Program(), pane, h.Args)
 }
 
 // Within reports whether dir is root or under it, both absolute, by whole path components once
