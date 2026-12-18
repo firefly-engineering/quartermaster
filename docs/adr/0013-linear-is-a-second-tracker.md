@@ -55,3 +55,5 @@ it unambiguous across repos.
   note links an issue and a PR alike, so `refresh` cannot tell which from the ref. CI,
   review and merging stay outside the interface.
 - Amends ADR 0007 and spec §1.
+- Amended by [ADR 0017](0017-a-project-may-have-a-private-tracker.md): a project has one shared
+  tracker, and may have a private one.

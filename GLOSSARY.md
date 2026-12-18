@@ -125,7 +125,17 @@ An issue or PR, unambiguous across projects: `owner/repo#N` on GitHub, or
 
 ## Tracker
 
-Where a project's issues live: GitHub Issues or Linear. Code always lives on GitHub.
+Where a project's issues live: its shared tracker and, optionally, the developer's private
+tracker. Code always lives on GitHub.
+
+## Shared tracker
+
+The tracker the project's team works in: GitHub Issues or Linear. Every project has one.
+
+## Private tracker
+
+A tracker only the developer sees, kept beside a project's shared tracker: beadwork, synced
+to a private remote and never to the project's own. _Avoid_: local tracker, personal backlog.
 
 ## Attention
 
