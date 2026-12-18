@@ -507,6 +507,8 @@ func TestRefuses(t *testing.T) {
 		{"o/r#40", Fresh, "no work item"},
 		{"x/y#1", Fresh, "x/y"},
 		{"o/r#11", "later", "mode"},
+		{"acme/ENG-412", Fresh, "Linear refs are not dispatched yet"},
+		{"acme/ENG-412", Session, "Linear refs are not dispatched yet"},
 	} {
 		if _, err := f.d.Dispatch(context.Background(), date, ref(t, c.ref), c.mode, ""); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s %s: %v, want %q", c.ref, c.mode, err, c.want)

@@ -552,3 +552,25 @@ func TestGatherThroughAnyTracker(t *testing.T) {
 		t.Errorf("skipped %+v", skipped)
 	}
 }
+
+// TestGatherSkipsLinearRef leaves a Linear ref's item alone, saying why: its tracker is not read yet.
+func TestGatherSkipsLinearRef(t *testing.T) {
+	t.Parallel()
+	const src = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
+		"- 🔄 [ENG-412](https://linear.app/acme/issue/ENG-412): linear ^lin\n"
+	n, err := note.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := trackertest.New(t)
+	_, applied, skipped, err := Reconciler{Tracker: tr, Rex: rextest.New(t).Client()}.Gather(t.Context(), n).Apply([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "Linear refs are not reconciled yet") {
+		t.Errorf("applied %+v, skipped %+v", applied, skipped)
+	}
+	if len(tr.Reads()) != 0 {
+		t.Errorf("tracker read %v", tr.Reads())
+	}
+}

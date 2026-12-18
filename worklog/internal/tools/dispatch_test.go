@@ -23,6 +23,8 @@ func TestTaskDispatchRefuses(t *testing.T) {
 		want string
 	}{
 		{TaskDispatchInput{Ref: "#12"}, "owner/repo#N"},
+		{TaskDispatchInput{Ref: "ENG-412"}, "<workspace>/<TEAM>-<N>"},
+		{TaskDispatchInput{Ref: "acme/ENG-412"}, "not dispatched yet"},
 		{TaskDispatchInput{Ref: "acme/web#12", Mode: "later"}, "mode"},
 		{TaskDispatchInput{Ref: "acme/web#12", Date: "today"}, "not a date"},
 	} {

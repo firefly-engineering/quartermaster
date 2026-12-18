@@ -30,11 +30,13 @@ func (g *gatherer) github(ctx context.Context, ref note.Ref) evidence {
 }
 
 func (g *gatherer) ask(ctx context.Context, ref note.Ref) evidence {
+	if ref.Linear() {
+		return evidence{reason: ref.String() + ": Linear refs are not reconciled yet"}
+	}
 	if g.Tracker == nil {
 		return evidence{reason: "gh: not available"}
 	}
-	r := tracker.Ref{Repo: ref.Repo, N: ref.N}
-	is, err := g.Tracker.Issue(ctx, r)
+	is, err := g.Tracker.Issue(ctx, ref)
 	if err != nil {
 		return evidence{reason: err.Error()}
 	}

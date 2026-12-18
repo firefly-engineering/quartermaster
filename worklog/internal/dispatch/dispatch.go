@@ -70,6 +70,9 @@ type Result struct {
 // (Session when ""). instruction, when not blank, is added to the prompt.
 func (d Dispatcher) Dispatch(ctx context.Context, date string, ref note.Ref, mode, instruction string) (Result, error) {
 	return d.dispatch(ctx, date, mode, instruction, func(n *note.Note) (job, error) {
+		if ref.Linear() {
+			return job{}, errLinear(ref)
+		}
 		it, err := item(n, ref)
 		return job{ref: &ref, repo: ref.Repo, item: it}, err
 	})
@@ -90,6 +93,9 @@ func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instructio
 		}
 		if it.Ref != "" {
 			ref, err := note.ParseRef(it.Ref, "")
+			if err == nil && ref.Linear() {
+				err = errLinear(ref)
+			}
 			return job{ref: &ref, repo: ref.Repo, item: it}, err
 		}
 		switch {
@@ -359,4 +365,9 @@ func implement(ref note.Ref, instruction string) string {
 		text += "\n\n" + instruction
 	}
 	return text
+}
+
+// errLinear refuses a Linear ref, which dispatch does not start work on yet (ADR 0013).
+func errLinear(ref note.Ref) error {
+	return fmt.Errorf("%s: Linear refs are not dispatched yet", ref)
 }

@@ -114,8 +114,10 @@ not a paragraph. A finished Part shrinks to a line or a short table; the jj hist
 the long version. Only what lives nowhere else is kept in full, such as a command run by
 hand or a resource created by hand.
 
-Refs are always links. Give `item_upsert` a `ref` (`owner/repo#N`) and it renders the
-link. In prose, summaries and the status line, write the link yourself:
+Refs are always links. Give `item_upsert` a `ref` (`owner/repo#N`, or `<workspace>/<TEAM>-<N>` for a Linear
+issue, such as `acme/ENG-412`; a bare `ENG-412` is refused) and it renders the
+link, `[ENG-412](https://linear.app/acme/issue/ENG-412)` for Linear. `task_dispatch` and
+`refresh` do not handle a Linear ref yet: they refuse or skip it, saying so. In prose, summaries and the status line, write the link yourself:
 `[IaC#564](https://github.com/<o>/IaC/issues/564)`. The label always names the repo, even in
 its own project: one note spans several, and a bare `#564` is ambiguous. Link every PR, run
 and commit.

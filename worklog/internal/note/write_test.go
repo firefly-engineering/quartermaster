@@ -2,6 +2,7 @@ package note
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -20,6 +21,31 @@ func TestParseRef(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("%s: %+v %v, want %+v", in, got, err, want)
 		}
+	}
+	for in, want := range map[string]Ref{
+		"acme/ENG-412": {Workspace: "acme", Team: "ENG", N: 412},
+		"my-co/A2-7":   {Workspace: "my-co", Team: "A2", N: 7},
+		"acme/web#12":  {Repo: "acme/web", N: 12},
+	} {
+		if got, err := ParseRef(in, ""); err != nil || got != want || got.String() != in {
+			t.Errorf("%s: %+v %v, want %+v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"acme/eng-412", "acme/ENG-0", "acme/ENG-012", "acme/2NG-1", "Acme/ENG-1", "acme/ENG-", "acme/ENG", "/ENG-1",
+		"acme/ENG-1/x", "acme/ENG-1 ", "ENG-412-1",
+	} {
+		if got, err := ParseRef(in, ""); err == nil {
+			t.Errorf("%q: %+v, want an error", in, got)
+		}
+	}
+	_, err := ParseRef("ENG-412", "")
+	if err == nil || !strings.Contains(err.Error(), "<workspace>/<TEAM>-<N>") || !strings.Contains(err.Error(), "acme/ENG-412") {
+		t.Errorf("a bare ENG-412: %v, want the full Linear form named", err)
+	}
+	_, err = ParseRef("nonsense", "")
+	if err == nil || !strings.Contains(err.Error(), "owner/repo#N") || !strings.Contains(err.Error(), "<workspace>/<TEAM>-<N>") {
+		t.Errorf("neither form: %v, want both named", err)
 	}
 	for _, in := range []string{"", "#", "#0", "#-1", "#x", "acme#1", "acme/web", "acme/web#", "a/b/c#1", "acme/web#1 x"} {
 		if got, err := ParseRef(in, "o/r"); err == nil {
@@ -285,6 +311,74 @@ func TestTransitionItem(t *testing.T) {
 		_, err := TransitionItem(n, src, c.id, c.to, c.summary)
 		if err == nil || c.err != nil && !errors.Is(err, c.err) || c.msg != "" && !strings.Contains(err.Error(), c.msg) {
 			t.Errorf("%s to %s: %v, want %v %q", c.id, c.to, err, c.err, c.msg)
+		}
+	}
+}
+
+// TestLinearRefRoundTrip renders work items with a Linear ref, and a GitHub one beside it, into a
+// note and parses it back: every ref reads unchanged, and the link is the one ADR 0013 names.
+func TestLinearRefRoundTrip(t *testing.T) {
+	t.Parallel()
+	refs := []Ref{
+		{Workspace: "acme", Team: "ENG", N: 412},
+		{Repo: "acme/web", N: 12},
+		{Workspace: "my-co", Team: "A2", N: 7},
+	}
+	var items []ItemUnit
+	for i, ref := range refs {
+		items = append(items, ItemUnit{ID: "it" + strconv.Itoa(i), Icon: IconTodo, Ref: ref, Title: "do it"})
+	}
+	proj, err := testRenderer.Project(ProjectUnit{Icon: IconTodo, Repo: "acme/web", Remains: IconTodo, Buckets: []BucketUnit{
+		{Icon: IconTodo, Name: "Agent queue", Items: items},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(proj)
+	for _, want := range []string{
+		"- ⬜ [ENG-412](https://linear.app/acme/issue/ENG-412): do it ^it0\n",
+		"- ⬜ [web#12](https://github.com/acme/web/issues/12): do it ^it1\n",
+		"- ⬜ [A2-7](https://linear.app/my-co/issue/A2-7): do it ^it2\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered\n%s\nwant a line %q", got, want)
+		}
+	}
+	n, err := Parse([]byte("# Worklog — 2026-10-18\n\n**08:00 UTC:** ok.\n\n" + got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ref := range refs {
+		its := n.ItemsByRef(ref)
+		if len(its) != 1 || its[0].ID != "it"+strconv.Itoa(i) || its[0].Ref != ref.String() || its[0].Bare != "do it" {
+			t.Errorf("%s: items %+v", ref, its)
+		}
+	}
+}
+
+// TestLinearLinkURL reads a Linear link as the parser does: from the URL only, whatever the label,
+// with an optional trailing slug, and no other host or path.
+func TestLinearLinkURL(t *testing.T) {
+	t.Parallel()
+	want := Ref{Workspace: "acme", Team: "ENG", N: 412}
+	for _, title := range []string{
+		"[ENG-412](https://linear.app/acme/issue/ENG-412): x",
+		"[whatever](https://linear.app/acme/issue/ENG-412/some-title): x",
+		"[ENG-412](https://linear.app/acme/issue/ENG-412/): x",
+	} {
+		if got, rest, ok := titleRef(title); !ok || got != want || rest != "x" {
+			t.Errorf("%s: %+v %q %v", title, got, rest, ok)
+		}
+	}
+	for _, title := range []string{
+		"[ENG-412](http://linear.app/acme/issue/ENG-412): x",
+		"[ENG-412](https://linear.app/acme/project/ENG-412): x",
+		"[ENG-412](https://linear.app/acme/issue/eng-412): x",
+		"[ENG-412](https://linear.app/acme/issue/ENG-412/a/b): x",
+		"[ENG-412](https://example.com/acme/issue/ENG-412): x",
+	} {
+		if got, _, ok := titleRef(title); ok {
+			t.Errorf("%s: read %+v, want no ref", title, got)
 		}
 	}
 }

@@ -13,7 +13,7 @@ import (
 // TaskDispatchInput is task_dispatch's input.
 type TaskDispatchInput struct {
 	Date        string `json:"date,omitempty" jsonschema:"the date of the note holding the work item, YYYY-MM-DD; today (UTC) when absent"`
-	Ref         string `json:"ref,omitempty" jsonschema:"the issue or PR to start work on, owner/repo#N; give it or item, not both"`
+	Ref         string `json:"ref,omitempty" jsonschema:"the issue or PR to start work on, owner/repo#N (a Linear ref is not dispatched yet); give it or item, not both"`
 	Item        string `json:"item,omitempty" jsonschema:"the work item to start work on, by id: a batch, which has no ref, or an item with one, dispatched as its ref; give it or ref, not both"`
 	Mode        string `json:"mode,omitempty" jsonschema:"session (the default) prompts the project's session; fresh starts a new agent in the ref's or the batch's own workspace"`
 	Instruction string `json:"instruction,omitempty" jsonschema:"added to the prompt, after the item's prompt or /implement <url>"`

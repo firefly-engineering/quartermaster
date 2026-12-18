@@ -65,7 +65,7 @@ type Reconciler struct {
 // Applied is one change refresh made to the note.
 type Applied struct {
 	Item    string   `json:"item" jsonschema:"the work item's id"`
-	Ref     string   `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N"`
+	Ref     string   `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
 	From    string   `json:"from" jsonschema:"the state it was in"`
 	To      string   `json:"to" jsonschema:"the state it is in; the same as from for a reply"`
 	Summary string   `json:"summary,omitempty" jsonschema:"the evidence, written as its summary"`
@@ -80,7 +80,7 @@ type Applied struct {
 // Skipped is a work item refresh checked and left as it was.
 type Skipped struct {
 	Item   string `json:"item" jsonschema:"the work item's id"`
-	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N"`
+	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
 	Reason string `json:"reason" jsonschema:"why it was left as it is: what each check found"`
 }
 

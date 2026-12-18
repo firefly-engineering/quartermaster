@@ -592,14 +592,19 @@ func (r Renderer) title(u ItemUnit) (what, title string, err error) {
 	return what, title + "\n", nil
 }
 
-// refLink renders a ref as a full link (ADR 0007), `[<repo>#N](<url>)` as the skill writes
-// `[IaC#564](…)`: the label names the repo even in its own project, as one note spans several.
+// refLink renders a ref as a full link (ADR 0007, ADR 0013): `[<repo>#N](<url>)` as the skill
+// writes `[IaC#564](…)`, the label naming the repo even in its own project, as one note spans
+// several; or `[ENG-412](<url>)` for a Linear ref, whose key names its team.
 func refLink(f Ref) (string, error) {
-	_, repo, _ := strings.Cut(f.Repo, "/")
-	if !isRepo(f.Repo) || f.N < 1 {
-		return "", fmt.Errorf("ref %+v: want owner/repo#N", f)
+	if !f.Valid() {
+		return "", fmt.Errorf("ref %+v: want owner/repo#N or <workspace>/<TEAM>-<N>", f)
 	}
-	return "[" + repo + "#" + strconv.Itoa(f.N) + "](" + f.URL() + ")", nil
+	label := f.Team + "-" + strconv.Itoa(f.N)
+	if !f.Linear() {
+		_, repo, _ := strings.Cut(f.Repo, "/")
+		label = repo + "#" + strconv.Itoa(f.N)
+	}
+	return "[" + label + "](" + f.URL() + ")", nil
 }
 
 // Note renders a whole note from d, in template.md's layout. Its buttons carry d.Date, the
