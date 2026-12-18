@@ -29,6 +29,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
@@ -249,8 +250,23 @@ func deps(cfg config.Config, h host) tools.Deps {
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
 	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
+		Ritual:   ritualRunner(h),
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h)}
+}
+
+// ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its
+// arguments, in this process's environment. The standard output is dropped by the caller's
+// contract: ritual reads an ExitError's standard error only, as a check may print a token.
+func ritualRunner(h host) ritual.Runner {
+	return func(ctx context.Context, argv []string) error {
+		path, err := h.lookPath(argv[0])
+		if err != nil {
+			return err
+		}
+		_, err = command.Run(ctx, path, "", h.environ, argv[1:])
+		return err
+	}
 }
 
 // linearKeys are the API keys of the Linear workspaces in cfg: each runs its workspace's

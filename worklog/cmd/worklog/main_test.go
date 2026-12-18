@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -438,5 +439,30 @@ func TestPrivateRemoteMissing(t *testing.T) {
 	}
 	if d := deps(cfg, h); d.Beadwork != nil {
 		t.Error("a beadwork tracker for a project whose private tracker is off")
+	}
+}
+
+// TestRitualRunner runs a check directly: exit 0 is nil, a non-zero exit carries standard error as
+// an ExitError, and a program PATH lacks never starts.
+func TestRitualRunner(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.environ = []string{}
+	h.lookPath = func(name string) (string, error) {
+		if name == "missing" {
+			return "", errors.New("not found")
+		}
+		return "/bin/sh", nil
+	}
+	run := ritualRunner(h)
+	if err := run(t.Context(), []string{"sh", "-c", "echo out; exit 0"}); err != nil {
+		t.Errorf("exit 0: %v", err)
+	}
+	err := run(t.Context(), []string{"sh", "-c", "echo out; echo oops >&2; exit 3"})
+	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || string(exit.Stderr) != "oops\n" {
+		t.Errorf("exit 3: %v", err)
+	}
+	if err := run(t.Context(), []string{"missing"}); err == nil {
+		t.Error("a missing program started")
 	}
 }

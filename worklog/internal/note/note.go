@@ -72,6 +72,15 @@ const SentBucket = "Sent to other repos"
 // ProcessSection is the name of the `## Process` section.
 const ProcessSection = "Process"
 
+// RitualsSection is the name of the `## Rituals` section.
+const RitualsSection = "Rituals"
+
+// RitualPrefix starts the id of a ritual's work item: `ritual-<name>`.
+const RitualPrefix = "ritual-"
+
+// RitualID is the id of the work item of the ritual called name.
+func RitualID(name string) string { return RitualPrefix + name }
+
 // Empty reports whether a note's source holds only whitespace: such a note counts as missing.
 func Empty(src []byte) bool { return len(bytes.TrimSpace(src)) == 0 }
 
@@ -86,6 +95,7 @@ type Note struct {
 	Status      *Status
 	Objectives  *Objectives
 	Next        *Next
+	Rituals     *Rituals
 	Projects    []*Project
 	CarryOver   *CarryOver
 	Process     *Process
@@ -138,6 +148,14 @@ type NextItem struct {
 	Box    Box
 	Ref    string // the item id of its `[[#^<id>|details]]` link, "" without one
 	Button Span   // its ▶ button and the field separator before it; zero without a button
+}
+
+// Rituals is the `## Rituals` section, after *Next*: one list, whose items are the rituals'
+// work items (ADR 0019).
+type Rituals struct {
+	Span
+	List  *Span   // its list; nil without one
+	Items []*Item // the list's items with an id, in note order; also found by Note.Item
 }
 
 // Project is a `## <icon> <owner/repo>` section.
