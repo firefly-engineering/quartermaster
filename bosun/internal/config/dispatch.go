@@ -39,6 +39,8 @@ func (d Dispatch) validate() error {
 // Limits is the top-level [dispatch] table: what holds across every project.
 type Limits struct {
 	Max int `toml:"max"` // the most live fresh dispatches in all, required once a project opts in
+	// MaxInReview holds the picks while this many human-gated IN_REVIEW items wait; nil is no limit.
+	MaxInReview *int `toml:"max_in_review"`
 }
 
 // LinearWorkspace is one Linear workspace bosun reaches, as the worklog's [linear.<workspace>]

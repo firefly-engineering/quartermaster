@@ -250,6 +250,8 @@ func TestLoadDispatch(t *testing.T) {
 		{"opted in", "[dispatch]\nmax = 3\n" + proj, ""},
 		{"weight", "[dispatch]\nmax = 3\n" + proj + "weight = -5\n", ""},
 		{"no dispatch table is fine", "[projects.\"a/b\"]\n", ""},
+		{"max_in_review", "[dispatch]\nmax = 3\nmax_in_review = 2\n" + proj, ""},
+		{"max_in_review zero", "[dispatch]\nmax = 3\nmax_in_review = 0\n" + proj, "dispatch.max_in_review: want 1 or more"},
 		{"no global cap", proj, "dispatch.max is required"},
 		{"global cap zero", "[dispatch]\nmax = 0\n" + proj, "dispatch.max: want 1 or more"},
 		{"no tier", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\n", "tier is required"},

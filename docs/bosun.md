@@ -155,6 +155,7 @@ when no project has one.
 ```toml
 [dispatch]                       # required once any project has a dispatch table
 max = 4                          # the most live fresh dispatches in all, 1 or more
+max_in_review = 3                # optional, no limit when unset: hold the picks at this many IN_REVIEW items waiting on you, 1 or more
 
 [projects."acme/web".dispatch]
 tier = "basic-implementation"    # required: the work item's tier, from the worklog skill's tier table
@@ -217,11 +218,25 @@ The global `max` and each project's count the live `fresh` dispatch markers (`ws
 note: those of items not `DONE` or `DROPPED`, whatever section holds them, so a project that is
 not configured still takes global slots. A session marker (`pane=` only) is not counted. With
 the global cap reached, or the project's, nothing more is dispatched there; a project at its cap
-does not stop another with room. The `IN_REVIEW` threshold of step 4 is a later ticket
-([#198](https://github.com/firefly-engineering/quartermaster/issues/198)).
+does not stop another with room. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
 
 A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
 most `max` issues a pass, not every ready one.
+
+### Backpressure
+
+Step 4 of the ADR: agents must not outrun the developer's reviews. `[dispatch] max_in_review`
+(global, beside `max`; 1 or more, else the load fails) is the number of items waiting on the
+developer at which bosun stops picking. Unset, there is no limit.
+
+The count is today's `IN_REVIEW` items in the projects that have a `dispatch` table and **no
+`auto_merge` policy**: those are reviews only the developer will clear. An item of a project with
+`auto_merge` does not count, since the merge pass covers it. An item counts with or without a
+`ws=` marker, in any section: any `IN_REVIEW` item is a review waiting on the developer.
+
+At or above the threshold the pass picks nothing, [unblocks](#unblock) as usual, and prints one
+line: `dispatch: held back new picks: 4 IN_REVIEW item(s) wait on you, max_in_review is 3`. Below
+it, picks go on as before. The pass does not list issues while holding.
 
 ### A pick
 
@@ -339,9 +354,8 @@ summary `stuck: unblocked 3 times today` and prints one line saying so. It is th
 An `IN_REVIEW` item with a `fresh` marker is counted live already ([Caps](#caps)), and its
 unblock replaces its idle agent rather than adding one, so an unblock takes no further slot and
 the picks see the slots as before. It is held by a cap already exceeded, global or the project's.
-The step hands the free slots to the picks as a value: the threshold on `IN_REVIEW` items
-([#198](https://github.com/firefly-engineering/quartermaster/issues/198)) is a check in front of the picks alone, and
-leaves unblocking to run.
+The step hands the free slots to the picks as a value: the [threshold](#backpressure) on
+`IN_REVIEW` items is a check in front of the picks alone, and leaves unblocking to run.
 
 A failure on one item (GitHub, a refused dispatch) is reported with the item and the pass goes
 on. The pass prints one line per unblock: `unblocked ^web-12: <PR>: failing lint; 2 new review comment(s)`.
