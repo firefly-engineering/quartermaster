@@ -70,11 +70,12 @@ type Result struct {
 // (Session when ""). instruction, when not blank, is added to the prompt.
 func (d Dispatcher) Dispatch(ctx context.Context, date string, ref note.Ref, mode, instruction string) (Result, error) {
 	return d.dispatch(ctx, date, mode, instruction, func(n *note.Note) (job, error) {
-		if ref.Linear() {
-			return job{}, errLinear(ref)
-		}
 		it, err := item(n, ref)
-		return job{ref: &ref, repo: ref.Repo, item: it}, err
+		if err != nil {
+			return job{}, err
+		}
+		repo, err := projectOf(n, ref, it)
+		return job{ref: &ref, repo: repo, item: it}, err
 	})
 }
 
@@ -93,10 +94,11 @@ func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instructio
 		}
 		if it.Ref != "" {
 			ref, err := note.ParseRef(it.Ref, "")
-			if err == nil && ref.Linear() {
-				err = errLinear(ref)
+			if err != nil {
+				return job{ref: &ref, item: it}, err
 			}
-			return job{ref: &ref, repo: ref.Repo, item: it}, err
+			repo, err := projectOf(n, ref, it)
+			return job{ref: &ref, repo: repo, item: it}, err
 		}
 		switch {
 		case it.Prompt == nil || send.Text(it.Prompt) == "":
@@ -104,10 +106,8 @@ func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instructio
 		case strings.HasPrefix(id, "-") || strings.HasPrefix(id, wsPrefix):
 			return job{}, fmt.Errorf("^%s names a batch's workspace and branch, so it cannot start with - or %s", id, wsPrefix)
 		}
-		for _, p := range n.Projects {
-			if it.Start >= p.Start && it.Start < p.End {
-				return job{repo: p.Repo, item: it}, nil
-			}
+		if repo := sectionOf(n, it); repo != "" {
+			return job{repo: repo, item: it}, nil
 		}
 		return job{}, fmt.Errorf("^%s is in no project section", id)
 	})
@@ -159,21 +159,58 @@ type job struct {
 }
 
 // name names a fresh dispatch's workspace directory, jj workspace and git branch: issue-<N>,
-// or a batch's item id.
+// a Linear issue's lowercased identifier (eng-412), or a batch's item id.
 func (j job) name() string {
-	if j.ref == nil {
+	switch {
+	case j.ref == nil:
 		return j.item.ID
+	case j.ref.Linear():
+		return linearName(*j.ref)
 	}
 	return wsPrefix + strconv.Itoa(j.ref.N)
 }
 
-// suffix ends the name of a fresh dispatch's agent, `<repo>-<suffix>`: the issue's number, or
-// a batch's item id.
+// suffix ends the name of a fresh dispatch's agent, `<repo>-<suffix>`: the issue's number, a
+// Linear issue's lowercased identifier, or a batch's item id.
 func (j job) suffix() string {
-	if j.ref == nil {
+	switch {
+	case j.ref == nil:
 		return j.item.ID
+	case j.ref.Linear():
+		return linearName(*j.ref)
 	}
 	return strconv.Itoa(j.ref.N)
+}
+
+// linearName is a Linear issue's identifier, lowercased: eng-412. Linear's own branch names
+// carry it so (ADR 0013), and its GitHub integration links a PR from it.
+func linearName(ref note.Ref) string {
+	return strings.ToLower(ref.Team + "-" + strconv.Itoa(ref.N))
+}
+
+// sectionOf is the project, owner/repo, whose section of n holds it; "" when none does.
+func sectionOf(n *note.Note, it *note.Item) string {
+	for _, p := range n.Projects {
+		if it.Start >= p.Start && it.Start < p.End {
+			return p.Repo
+		}
+	}
+	return ""
+}
+
+// projectOf is the project ref's work is done in: a GitHub ref's repo, a Linear ref's the
+// project whose section holds its work item, which a Linear ref must have (ADR 0013).
+func projectOf(n *note.Note, ref note.Ref, it *note.Item) (string, error) {
+	if !ref.Linear() {
+		return ref.Repo, nil
+	}
+	if it == nil {
+		return "", fmt.Errorf("no work item for %s: a Linear ref belongs to the project whose section holds its item, so item_upsert it in one first", ref)
+	}
+	if repo := sectionOf(n, it); repo != "" {
+		return repo, nil
+	}
+	return "", fmt.Errorf("^%s, the work item of %s, is in no project section: move it into one", it.ID, ref)
 }
 
 // prompt starts a fresh dispatch's work: `/implement <url>`, or a batch's own prompt, with
@@ -365,9 +402,4 @@ func implement(ref note.Ref, instruction string) string {
 		text += "\n\n" + instruction
 	}
 	return text
-}
-
-// errLinear refuses a Linear ref, which dispatch does not start work on yet (ADR 0013).
-func errLinear(ref note.Ref) error {
-	return fmt.Errorf("%s: Linear refs are not dispatched yet", ref)
 }

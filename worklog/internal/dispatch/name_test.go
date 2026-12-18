@@ -32,4 +32,16 @@ func TestIsFreshAgent(t *testing.T) {
 			t.Errorf("IsFreshAgent(%q, %s) is true", name, batch)
 		}
 	}
+	// A Linear issue's workspace is its lowercased identifier, and so is its agent's suffix.
+	const linear = "/ws/o/b/eng-412"
+	for _, name := range []string{"b-eng-412", "b-eng-412-2"} {
+		if !IsFreshAgent(name, linear) {
+			t.Errorf("IsFreshAgent(%q, %s) is false", name, linear)
+		}
+	}
+	for _, name := range []string{"b-412", "b-ENG-412", "b-eng", "b-eng-412-1"} {
+		if IsFreshAgent(name, linear) {
+			t.Errorf("IsFreshAgent(%q, %s) is true", name, linear)
+		}
+	}
 }

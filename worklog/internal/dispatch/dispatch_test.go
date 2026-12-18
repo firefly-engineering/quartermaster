@@ -34,6 +34,7 @@ const testNote = "# Worklog — " + date + "\n" + `
 - ⬜ [r#11](https://github.com/o/r/issues/11): dispatch ^d11
 - ✅ [r#12](https://github.com/o/r/issues/12): done already ^d12
 - ⬜ [g#5](https://github.com/o/g/issues/5): in git ^g5
+- ⬜ [ENG-412](https://linear.app/acme/issue/ENG-412): linear ^l412
 - ⬜ [r#14](https://github.com/o/r/issues/14): once ^d14a
 - ⬜ [r#14](https://github.com/o/r/issues/14): twice ^d14b
 
@@ -196,7 +197,11 @@ func same(t *testing.T, a, b string) bool {
 // freshCalls are the rex writes of a fresh dispatch of o/r#n into ws: its tab, its agent
 // started, then its prompt.
 func freshCalls(ws string, n int, prompt string) string {
-	name := "r-" + strconv.Itoa(n)
+	return freshCallsNamed("r-"+strconv.Itoa(n), ws, prompt)
+}
+
+// freshCallsNamed is freshCalls for the agent called name.
+func freshCallsNamed(name, ws, prompt string) string {
 	return "window new w1 " + name + " " + ws + "\n" +
 		"label w1/p9 " + name + "\n" +
 		"paste w1/p9 omp --model glm-5\nsend-key w1/p9 enter\n" +
@@ -228,6 +233,48 @@ func TestFreshJJ(t *testing.T) {
 	}
 	if !strings.Contains(f.noteSrc(t), "<!-- qm pane=w1/p9 ws="+ws+" --> ^d11\n") {
 		t.Errorf("note:\n%s", f.noteSrc(t))
+	}
+}
+
+// TestFreshLinear dispatches a Linear ref: the checkout, jj workspace and agent are named after
+// its lowercased identifier, in the project whose section holds its item, and the prompt is
+// /implement with its URL. Dispatched by item id, it is the same dispatch.
+func TestFreshLinear(t *testing.T) {
+	t.Parallel()
+	for _, by := range []string{"ref", "item"} {
+		t.Run(by, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			var res Result
+			var err error
+			if by == "ref" {
+				res, err = f.d.Dispatch(context.Background(), date, ref(t, "acme/ENG-412"), Fresh, "")
+			} else {
+				res, err = f.d.DispatchItem(context.Background(), date, "l412", Fresh, "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := filepath.Join(f.root, "o", "r", "eng-412")
+			if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "l412" || res.Ref != "acme/ENG-412" {
+				t.Errorf("result %+v", res)
+			}
+			if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "eng-412"); !same(t, strings.TrimSpace(got), ws) {
+				t.Errorf("workspace eng-412 at %s, want %s", got, ws)
+			}
+			prompt := "/skill:implement https://linear.app/acme/issue/ENG-412\n\nWhen this is done, update the worklog with the " +
+				"worklog skill: work item ^l412 in " + f.notePath + ". Record the outcome and refresh Next."
+			if got, want := f.rex.Writes(), freshCallsNamed("r-eng-412", ws, prompt); got != want {
+				t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
+			}
+			if !strings.Contains(f.noteSrc(t), "<!-- qm pane=w1/p9 ws="+ws+" --> ^l412\n") {
+				t.Errorf("note:\n%s", f.noteSrc(t))
+			}
+			// The tab-close guard knows the agent by that name.
+			if !IsFreshAgent("r-eng-412", ws) || !IsFreshAgent("r-eng-412-2", ws) || IsFreshAgent("r-412", ws) {
+				t.Error("IsFreshAgent does not recognise a Linear dispatch's agent")
+			}
+		})
 	}
 }
 
@@ -451,6 +498,23 @@ func TestSession(t *testing.T) {
 			t.Errorf("note:\n%s", f.noteSrc(t))
 		}
 	})
+	t.Run("a Linear ref, to the project of its item", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "acme/ENG-412"), Session, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Pane != "w1/p1" || res.To != "r" || res.Item != "l412" {
+			t.Errorf("result %+v", res)
+		}
+		want := "paste w1/p1 /skill:implement https://linear.app/acme/issue/ENG-412" +
+			"\n\nWhen this is done, update the worklog with the worklog skill: work item ^l412 in " + f.notePath +
+			". Record the outcome and refresh Next.\nsend-key w1/p1 enter\n"
+		if got := f.rex.Writes(); got != want {
+			t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
+		}
+	})
 	t.Run("/implement, to the project's session", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
@@ -507,8 +571,8 @@ func TestRefuses(t *testing.T) {
 		{"o/r#40", Fresh, "no work item"},
 		{"x/y#1", Fresh, "x/y"},
 		{"o/r#11", "later", "mode"},
-		{"acme/ENG-412", Fresh, "Linear refs are not dispatched yet"},
-		{"acme/ENG-412", Session, "Linear refs are not dispatched yet"},
+		{"acme/ENG-999", Fresh, "item_upsert"},
+		{"acme/ENG-999", Session, "item_upsert"},
 	} {
 		if _, err := f.d.Dispatch(context.Background(), date, ref(t, c.ref), c.mode, ""); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s %s: %v, want %q", c.ref, c.mode, err, c.want)
