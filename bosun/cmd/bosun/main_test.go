@@ -12,7 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
@@ -401,5 +403,122 @@ esac
 	}
 	if !slices.Equal(auth, []string{"lin_key_for_test"}) {
 		t.Errorf("Linear saw Authorization %q, want the key once", auth)
+	}
+}
+
+// privateConfig writes a bosun.toml for o/r with a private tracker on remote priv, checked out at
+// the returned path, and a fake git giving origin and priv the URLs given.
+func privateConfig(t *testing.T, originURL, privURL string) (cfgFile, checkout string, h host) {
+	t.Helper()
+	return privateConfigRemotes(t, originURL, privURL, "origin priv")
+}
+
+// privateConfigRemotes is privateConfig with a checkout whose remotes are the names in remotes.
+// The checkout is where bosun derives it: <projects.root>/o/r.
+func privateConfigRemotes(t *testing.T, originURL, privURL, remotes string) (cfgFile, checkout string, h host) {
+	t.Helper()
+	bin, home, root := t.TempDir(), t.TempDir(), t.TempDir()
+	checkout = filepath.Join(root, "o", "r")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := script(t, bin, "git", `case "$*" in
+  "-C `+checkout+` remote") for r in `+remotes+`; do echo $r; done ;;
+  "-C `+checkout+` remote get-url origin") echo '`+originURL+`' ;;
+  "-C `+checkout+` remote get-url priv") echo '`+privURL+`' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	bw := script(t, bin, "bw", `echo "$(pwd) $*" >> `+filepath.Join(bin, "calls")+"\n")
+	cfgFile = filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[projects]\nroot = \"" + root + "\"\n[projects.\"o/r\"]\nprivate = { remote = \"priv\" }\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h = testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		switch name {
+		case "git":
+			return git, nil
+		case "bw":
+			return bw, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	return cfgFile, checkout, h
+}
+
+// TestTickPrivateRemoteURL refuses, once the config is loaded, a private remote with origin's URL.
+func TestTickPrivateRemoteURL(t *testing.T) {
+	t.Parallel()
+	cfgFile, _, h := privateConfig(t, "git@h:o/r.git", "git@h:o/r.git")
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 1 ||
+		!strings.Contains(errb.String(), `projects."o/r".private`) || !strings.Contains(errb.String(), "origin's URL") {
+		t.Fatalf("tick = %d %q", code, errb.String())
+	}
+	cfgFile, _, h = privateConfig(t, "git@h:o/r.git", "git@h:o/r-private.git")
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("distinct URLs: tick = %d %q", code, errb.String())
+	}
+}
+
+// TestBeadworkWiring builds the private tracker over bw run in the project's checkout, syncing
+// around a read; with no private project there is none.
+func TestBeadworkWiring(t *testing.T) {
+	t.Parallel()
+	cfgFile, checkout, h := privateConfig(t, "a", "b")
+	cfg, err := config.Load(config.Options{Home: h.home, Config: cfgFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bw := beadwork(cfg, h)
+	if bw == nil {
+		t.Fatal("no beadwork tracker for a project with a private remote")
+	}
+	if _, err := bw.Ready(t.Context(), "o/r", tracker.Filter{}); err == nil {
+		t.Fatal("the fake bw prints no JSON: want the read to fail after its sync")
+	}
+	bwPath, _ := h.lookPath("bw")
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(bwPath), "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := filepath.EvalSymlinks(checkout)
+	if got, want := strings.Fields(string(calls)), []string{wd, "sync", wd, "ready", "--json"}; !slices.Equal(got, want) {
+		t.Errorf("bw calls %q, want %q", got, want)
+	}
+	if beadwork(config.Config{}, h) != nil {
+		t.Error("a beadwork tracker with no private project")
+	}
+}
+
+// TestTickPrivateRemoteMissing turns a project's private tracker off, with a warning on the
+// pass's output, when its remote is not one of the checkout's: the tick still succeeds.
+func TestTickPrivateRemoteMissing(t *testing.T) {
+	t.Parallel()
+	cfgFile, checkout, h := privateConfigRemotes(t, "git@h:o/r.git", "git@h:o/r-private.git", "origin")
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d %q", code, errb.String())
+	}
+	want := `o/r: private remote "priv" does not exist in ` + checkout + `, so its private tracker is off`
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("output %q, want %q", out.String(), want)
+	}
+	cfg, err := config.Load(config.Options{Home: h.home, Config: cfgFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyPrivate(t.Context(), &cfg, h, &out); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Projects["o/r"].Private != nil || cfg.PrivateOff["o/r"] == "" {
+		t.Errorf("config = %+v", cfg)
+	}
+	if beadwork(cfg, h) != nil {
+		t.Error("a beadwork tracker for a project whose private tracker is off")
 	}
 }

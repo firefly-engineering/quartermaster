@@ -45,12 +45,15 @@ type Notes interface {
 
 // Pass is one dispatch pass.
 type Pass struct {
-	Notes   Notes
-	GitHub  tracker.Tracker // the GitHub projects' issues; nil when gh is not available
-	Linear  tracker.Tracker // the Linear projects' issues; nil when there is none
-	Reviews Reviews         // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
-	Agents  Agents          // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
-	Out     io.Writer       // what the pass did, a line each
+	Notes  Notes
+	GitHub tracker.Tracker // the GitHub projects' issues; nil when gh is not available
+	Linear tracker.Tracker // the Linear projects' issues; nil when there is none
+	// Beadwork is the private trackers of the projects that have one (ADR 0017), synced around its
+	// reads and writes; nil when none does. Nothing reads it yet.
+	Beadwork tracker.Tracker
+	Reviews  Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
+	Agents   Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
+	Out      io.Writer // what the pass did, a line each
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one

@@ -50,6 +50,32 @@ Linear project's name, non-empty when set, and narrows the team to that project.
 on a key that is not `owner/repo`, a malformed `team`, an empty `project`, or an unknown key.
 Only bosun picks Linear issues, so this mapping lives here, not in the worklog's config.
 
+A project may have a private tracker ([ADR 0017](adr/0017-a-project-may-have-a-private-tracker.md)), as in the worklog's config (spec §3):
+
+```toml
+[projects]
+root = "~/src/github.com"                   # optional: the default; checkouts are <root>/<owner>/<repo>
+
+[projects."acme/web"]
+private = { remote = "private" }            # the git remote the beadwork branch is pushed to
+```
+
+Bosun finds a project's main checkout, where `bw` runs, as the worklog does: `projects.root`
+(`~` expanded; default `~/src/github.com`) joined with `<owner>/<repo>`. The root sits in the
+same `projects` table as the owner/repo tables, so no project is named `root`. There is no
+per-project `path`.
+
+`private.remote` has no default. Load fails on an empty remote or one named `origin`. After
+loading, `tick` lists the checkout's remotes with `git remote` and compares URLs with `git remote
+get-url`; loading itself reads no repo. A remote with `origin`'s URL stops the tick. A remote the
+checkout does not have is a warning on the pass's output, `bosun: o/r: private remote "x" does not
+exist in <checkout>, so its private tracker is off`, and that project's private tracker is off:
+none of its tasks is picked, read or written, and a `beadwork:` ref of it fails as having no
+private tracker. A remote list git cannot give stops the tick. The pass builds the project's beadwork tracker, which runs `bw sync` before every
+read and after every write, and a failing sync is a warning. No pass reads it yet. Bosun does not
+check the git and jj guards: `worklog refresh` does, and shows the jj setting to add
+(`git.private-commits = 'author(exact:"beadwork")'`).
+
 ### Filter
 
 A filter narrows the `ready-for-agent` issues bosun picks as new work, on shared repos and

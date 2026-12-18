@@ -19,6 +19,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -113,6 +115,9 @@ func (c Config) HarnessFor(tier string) (name string, h Harness) {
 type Projects struct {
 	Root  string             // projects.root
 	Repos map[string]Project // projects."owner/repo", keyed by owner/repo (ADR 0007)
+	// PrivateOff is the projects whose private tracker main turned off at startup, by owner/repo,
+	// each with why: its remote is not one of the checkout's (ADR 0017). Not a file key.
+	PrivateOff map[string]string
 }
 
 // Project is one GitHub repo's checkout and session. In an override, an empty field
@@ -120,6 +125,9 @@ type Projects struct {
 type Project struct {
 	Path      string `toml:"path"`      // checkout
 	Workspace string `toml:"workspace"` // workspace label of the project's session
+	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
+	// when the project has none. Load checks the name; main checks the URL (private.Verify).
+	Private *private.Config `toml:"private"`
 }
 
 // Project resolves repo, an owner/repo: its checkout is its entry's path, else
@@ -127,8 +135,8 @@ type Project struct {
 // the caller to find in rex's live state (spec §9.2).
 func (p Projects) Project(repo string) Project {
 	pr := p.Repos[repo]
-	if owner, name, ok := strings.Cut(repo, "/"); ok && pr.Path == "" && p.Root != "" {
-		pr.Path = filepath.Join(p.Root, owner, name)
+	if pr.Path == "" {
+		pr.Path = projects.Checkout(p.Root, repo)
 	}
 	return pr
 }
@@ -151,7 +159,7 @@ func Defaults() Config {
 			"claude": {Kind: "claude"},
 		},
 		Tiers:    map[string]string{DefaultTier: "claude"},
-		Projects: Projects{Root: "~/src/github.com", Repos: map[string]Project{}},
+		Projects: Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 	}
 }
 
@@ -184,6 +192,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, err
 	}
 	if err := validateLinear(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validatePrivate(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := expandPaths(&cfg, opts.Home); err != nil {
@@ -305,6 +316,19 @@ func validateLinear(cfg Config) error {
 	return nil
 }
 
+// validatePrivate checks every project's private remote is a name that is not origin. Whether
+// its URL is origin's needs the checkout, so main asks private.Verify after Load.
+func validatePrivate(cfg Config) error {
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
+		if p := cfg.Projects.Repos[repo].Private; p != nil {
+			if err := p.Validate(); err != nil {
+				return fmt.Errorf("projects.%s.private: %w", strconv.Quote(repo), err)
+			}
+		}
+	}
+	return nil
+}
+
 // validHarnessName reports whether name matches [a-z][a-z0-9_-]*, so it fits an agent name.
 func validHarnessName(name string) bool {
 	return name != "" && rex.NameStart(rune(name[0])) && !strings.ContainsFunc(name, func(r rune) bool { return !rex.NameChar(r) })
@@ -337,20 +361,7 @@ func expandPaths(cfg *Config, home string) error {
 	return nil
 }
 
-// expand replaces a leading `~` or `~/` with home, then requires an absolute path: a relative
-// one would resolve against the cwd. An empty path stays empty, for "unset".
-func expand(p, home string) (string, error) {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home == "" {
-			return "", fmt.Errorf("%q needs a home directory, and none is known", p)
-		}
-		p = filepath.Join(home, p[1:])
-	}
-	if p != "" && !filepath.IsAbs(p) {
-		return "", fmt.Errorf("%q is not an absolute path", p)
-	}
-	return p, nil
-}
+func expand(p, home string) (string, error) { return projects.Expand(p, home) }
 
 // validRef reports whether key is owner/repo: two non-empty GitHub names joined by one slash.
 func validRef(key string) bool {

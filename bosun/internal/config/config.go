@@ -17,15 +17,26 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 // Config is bosun.toml.
 type Config struct {
-	Projects map[string]Project `toml:"projects"` // keyed by owner/repo
-	Filter   *Filter            `toml:"filter"`   // every project's, unless it has its own
-	Worklog  Worklog            `toml:"worklog"`
-	Dispatch *Limits            `toml:"dispatch"` // the global cap; required once a project has a dispatch table
+	// Projects is each opted-in project's entry, keyed by owner/repo: the owner/repo tables of
+	// the file's projects table.
+	Projects map[string]Project `toml:"-"`
+	// ProjectsRoot is projects.root, the root of the checkouts, which every project has at
+	// <root>/<owner>/<repo>, as the worklog's are. It is the same string beside the owner/repo
+	// tables in the file's projects table, so no owner/repo is named root. `~` is expanded.
+	ProjectsRoot string `toml:"-"`
+	// PrivateOff is the projects whose private tracker main turned off at startup, by
+	// owner/repo, each with why: its remote is not one of the checkout's (ADR 0017).
+	PrivateOff map[string]string `toml:"-"`
+	Filter     *Filter           `toml:"filter"` // every project's, unless it has its own
+	Worklog    Worklog           `toml:"worklog"`
+	Dispatch   *Limits           `toml:"dispatch"` // the global cap; required once a project has a dispatch table
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
 	Linear map[string]LinearWorkspace `toml:"linear"`
 }
@@ -36,6 +47,9 @@ type Project struct {
 	AutoMerge *AutoMerge    `toml:"auto_merge"`
 	Filter    *Filter       `toml:"filter"` // replaces the top-level filter whole
 	Dispatch  *Dispatch     `toml:"dispatch"`
+	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
+	// when it has none. Load checks the name; main checks the URL (private.Verify).
+	Private *private.Config `toml:"private"`
 }
 
 // Worklog is how bosun runs the worklog's CLI. Neither key has a developer-specific default.
@@ -63,6 +77,11 @@ func (c Config) validate() error {
 		if l := c.Projects[repo].Linear; l != nil {
 			if err := l.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.linear: %w", repo, err))
+			}
+		}
+		if pr := c.Projects[repo]; pr.Private != nil {
+			if err := pr.Private.Validate(); err != nil {
+				errs = append(errs, fmt.Errorf("projects.%q.private: %w", repo, err))
 			}
 		}
 		if f := c.Projects[repo].Filter; f != nil {
@@ -116,15 +135,30 @@ func (c Config) validate() error {
 
 // Options are Load's inputs, all resolved by main.
 type Options struct {
+	Home        string // home directory `~` expands to; empty makes any `~` an error
 	DefaultPath string // the user file's default path; a missing file there is not an error
 	Config      string // --config: replaces DefaultPath, and must exist
 }
 
 // Defaults returns the built-in configuration.
-func Defaults() Config { return Config{} }
+func Defaults() Config { return Config{ProjectsRoot: projects.DefaultRoot} }
+
+// Checkout is the main checkout of repo, an owner/repo: <projects.root>/<owner>/<repo>.
+func (c Config) Checkout(repo string) string { return projects.Checkout(c.ProjectsRoot, repo) }
 
 // Load layers the defaults and the user file. An unknown key in the file is an error.
 func Load(opts Options) (Config, error) {
+	cfg, err := load(opts)
+	if err != nil {
+		return Config{}, err
+	}
+	if cfg.ProjectsRoot, err = projects.Expand(cfg.ProjectsRoot, opts.Home); err != nil {
+		return Config{}, fmt.Errorf("projects.root: %w", err)
+	}
+	return cfg, nil
+}
+
+func load(opts Options) (Config, error) {
 	cfg := Defaults()
 
 	path, required := opts.DefaultPath, false
@@ -144,9 +178,34 @@ func Load(opts Options) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	md, err := toml.Decode(string(b), &cfg)
+	// The projects table holds the root string beside owner/repo tables, so it is decoded key by
+	// key; the other tables decode into cfg in place.
+	file := struct {
+		Projects map[string]toml.Primitive   `toml:"projects"`
+		Filter   **Filter                    `toml:"filter"`
+		Worklog  *Worklog                    `toml:"worklog"`
+		Dispatch **Limits                    `toml:"dispatch"`
+		Linear   *map[string]LinearWorkspace `toml:"linear"`
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear}
+	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
+		if key == "root" {
+			if err := md.PrimitiveDecode(file.Projects[key], &cfg.ProjectsRoot); err != nil {
+				return Config{}, fmt.Errorf("%s: projects.root: %w", path, err)
+			}
+			continue
+		}
+		var p Project
+		if err := md.PrimitiveDecode(file.Projects[key], &p); err != nil {
+			return Config{}, fmt.Errorf("%s: projects.%q: %w", path, key, err)
+		}
+		if cfg.Projects == nil {
+			cfg.Projects = map[string]Project{}
+		}
+		cfg.Projects[key] = p
 	}
 	var names []string
 	for _, k := range md.Undecoded() {

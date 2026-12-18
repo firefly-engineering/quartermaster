@@ -12,17 +12,20 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -101,6 +104,9 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 func send(args []string, stdout, stderr io.Writer, h host) int {
 	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home)})
 	if err == nil {
+		err = verifyPrivate(context.Background(), &cfg, h, stderr)
+	}
+	if err == nil {
 		d := deps(cfg, h)
 		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env}
 		var sent qmsend.Sent
@@ -157,7 +163,71 @@ func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra
 		Config:      absolute(*cfgFile, h.cwd),
 		Vault:       absolute(*vault, h.cwd),
 	})
+	if err == nil {
+		err = verifyPrivate(context.Background(), &cfg, h, stderr)
+	}
 	return cfg, fs.Args(), err
+}
+
+// verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks
+// the remote's name and reads no repo, so the URLs, which `git remote get-url` reads in the
+// project's checkout, are compared here, once per process and only for projects that have a
+// private tracker. A remote that is not one of the checkout's is no failure: the project's
+// private config is dropped from cfg before any tracker is built, so its tasks are neither read
+// nor written, and the finding goes to stderr and to refresh's warnings (Projects.PrivateOff).
+func verifyPrivate(ctx context.Context, cfg *config.Config, h host, stderr io.Writer) error {
+	var errs []error
+	var git private.Git // looked up at the first private project: a config with none needs no git
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
+		p := cfg.Projects.Repos[repo].Private
+		if p == nil {
+			continue
+		}
+		if git == nil {
+			git = private.GitRunner(h.path("git"), h.environ)
+		}
+		dir := cfg.Projects.Project(repo).Path
+		if dir == "" {
+			errs = append(errs, fmt.Errorf("projects.%q.private: no checkout path: set projects.root or its path", repo))
+			continue
+		}
+		err := private.Verify(ctx, git, dir, p.Remote)
+		if private.Off(err) {
+			pr := cfg.Projects.Repos[repo]
+			pr.Private = nil
+			cfg.Projects.Repos[repo] = pr
+			if cfg.Projects.PrivateOff == nil {
+				cfg.Projects.PrivateOff = map[string]string{}
+			}
+			cfg.Projects.PrivateOff[repo] = err.Error()
+			_, _ = fmt.Fprintf(stderr, "worklog: %s: %v\n", repo, err)
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.private: %w", repo, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// path is the executable name found on PATH, "" when it is not.
+func (h host) path(name string) string {
+	p, _ := h.lookPath(name)
+	return p
+}
+
+// beadwork is the private trackers of the projects of cfg that have one, each synced around its
+// reads and writes (ADR 0017); nil when none has. bw runs in the project's main checkout, the
+// path the worklog knows it by, and is looked up only when a call needs it.
+func beadwork(cfg config.Config, h host) *tracker.SyncedBeadwork {
+	dirs := map[string]string{}
+	for repo, pr := range cfg.Projects.Repos {
+		if pr.Private != nil {
+			dirs[repo] = cfg.Projects.Project(repo).Path
+		}
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+	return tracker.NewSyncedBeadwork(tracker.NewBeadwork(private.BeadworkRunner(h.path("bw"), h.environ), private.Checkouts(dirs)))
 }
 
 // absolute resolves a relative flag path against cwd, which config.Load never does. A path
@@ -179,7 +249,8 @@ func deps(cfg config.Config, h host) tools.Deps {
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
 	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
-		Linear: tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h))}
+		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
+		Beadwork: beadwork(cfg, h)}
 }
 
 // linearKeys are the API keys of the Linear workspaces in cfg: each runs its workspace's

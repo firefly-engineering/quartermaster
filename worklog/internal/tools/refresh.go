@@ -26,6 +26,7 @@ type RefreshOutput struct {
 	Written
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in note order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the work items refresh checked and left as they were, and why"`
+	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, or whose bw sync failed; none when all is well"`
 }
 
 // refresh reconciles the note with GitHub and rex (spec §6, §11). It asks them before it
@@ -42,6 +43,9 @@ func (d Deps) reconciler() refresh.Reconciler {
 	trk := tracker.Router{GitHub: tracker.NewGitHub(refresh.Command("gh", d.GH, d.Env))}
 	if d.Linear != nil {
 		trk.Linear = d.Linear
+	}
+	if d.Beadwork != nil {
+		trk.Beadwork = d.Beadwork
 	}
 	return refresh.Reconciler{
 		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
@@ -92,7 +96,11 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if skipped == nil {
 		skipped = []refresh.Skipped{}
 	}
-	return RefreshOutput{Written: w, Applied: applied, SkippedItems: skipped}, nil
+	warnings := rec.PrivateWarnings(ctx)
+	if d.Beadwork != nil {
+		warnings = append(warnings, d.Beadwork.Warnings()...)
+	}
+	return RefreshOutput{Written: w, Applied: applied, SkippedItems: skipped, Warnings: warnings}, nil
 }
 
 // headline sums up a refresh's changes for its commit message.
