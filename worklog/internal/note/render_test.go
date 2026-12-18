@@ -40,6 +40,7 @@ func templateDay() Day {
 					},
 					{Icon: IconTodo, Title: "[quartermaster#M](url): a decision with no prompt yet"},
 				}},
+				{Icon: IconTodo, Name: "Triage"},
 				{Icon: IconTodo, Name: "Your actions"},
 				{Icon: IconTodo, Name: "Agent queue", Items: []ItemUnit{
 					{Icon: IconTodo, Title: "[quartermaster#N](url) spec, after [quartermaster#M](url). A batch ready to start is a `#####` work item with its button and prompt"},

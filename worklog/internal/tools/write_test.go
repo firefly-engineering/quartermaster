@@ -239,7 +239,7 @@ func TestItemUpsertCreate(t *testing.T) {
 		{"a missing project, after the last one and in the front matter", ItemUpsertInput{
 			ItemFields: ItemFields{ID: "bump", Repo: "acme/api", Bucket: "Agent queue", Title: "bump Go", Ref: new("acme/api#3")},
 		}, []string{"  - acme/infra\n", "  - acme/infra\n  - acme/api\n", infraChase, infraChase + "\n## ⬜ acme/api\n\n### ⬜ What remains\n\n#### — Decisions for you\n\n- —\n\n" +
-			"#### — Your actions\n\n- —\n\n#### ⬜ Agent queue\n\n- ⬜ [api#3](https://github.com/acme/api/issues/3): bump Go ^bump\n\n" +
+			"#### — Triage\n\n- —\n\n#### — Your actions\n\n- —\n\n#### ⬜ Agent queue\n\n- ⬜ [api#3](https://github.com/acme/api/issues/3): bump Go ^bump\n\n" +
 			"#### — Sent to other repos\n\n- —\n\n#### — Outside input: chase\n\n- —\n\n#### — Waiting\n\n- —\n"}},
 	}
 	for _, c := range cases {

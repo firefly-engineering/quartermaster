@@ -11,18 +11,27 @@ import (
 )
 
 // attentionNote is the fixture with what waits on the user: the session-store decision, a
-// worker asking a question, a waiting item with no question, a settled decision, and two items
-// whose markers record panes.
+// worker asking a question, a waiting item with no question, a stuck one with its tier, a
+// settled decision, two items whose markers record panes, and a Triage bucket with an open item,
+// a started one and a settled one.
 func attentionNote(t *testing.T) string {
 	t.Helper()
-	return edited(t,
+	src := edited(t,
 		"_item=session-store) ^session-store",
 		"_item=session-store) <!-- qm pane=w1/p1 --> ^session-store",
 		"- Wave 2 after the stack lands.\n",
 		"- ⏳ [web#20](https://github.com/acme/web/issues/20): rotate the key — question: which vault? <!-- qm pane=w1/p2 ws=/ws/key --> ^key-q\n"+
 			"- ⏳ [web#21](https://github.com/acme/web/issues/21): wait for the vendor — vendor is slow ^vendor\n"+
+			"- ⏳ [web#22](https://github.com/acme/web/issues/22): port the cache · Tier: `design` — stuck: the agent cannot build it ^cache\n"+
 			"- Wave 2 after the stack lands.\n",
 	)
+	return strings.Replace(src, yourActions,
+		"#### ⬜ Triage\n\n"+
+			"- ⬜ [web#30](https://github.com/acme/web/issues/30): flaky login test ^t-flaky\n"+
+			"- 🔄 [web#31](https://github.com/acme/web/issues/31): unlabeled report ^t-report\n"+
+			"- ✅ [web#32](https://github.com/acme/web/issues/32): triaged already ^t-done\n"+
+			"- ❌ [web#33](https://github.com/acme/web/issues/33): dropped ^t-dropped\n\n"+
+			yourActions, 1)
 }
 
 func TestAttention(t *testing.T) {
@@ -54,7 +63,10 @@ func TestAttention(t *testing.T) {
 	wantAsync := []AsyncView{
 		{Project: "acme/web", Item: "session-store", Title: "which session store?", State: "TODO", Why: "decision", Pane: "w1/p1"},
 		{Project: "acme/web", Title: "[web#16](https://github.com/acme/web/issues/16): drop IE11?", State: "TODO", Why: "decision"},
+		{Project: "acme/web", Item: "t-flaky", Title: "flaky login test", State: "TODO", Why: "triage", Ref: "acme/web#30"},
+		{Project: "acme/web", Item: "t-report", Title: "unlabeled report", State: "IN_PROGRESS", Why: "triage", Ref: "acme/web#31"},
 		{Project: "acme/web", Item: "key-q", Title: "rotate the key", State: "WAITING", Why: "question", Text: "which vault?", Pane: "w1/p2"},
+		{Project: "acme/web", Item: "cache", Title: "port the cache", State: "WAITING", Why: "stuck", Ref: "acme/web#22", Text: "the agent cannot build it", Tier: "design"},
 	}
 	if !slices.Equal(got.Async, wantAsync) {
 		t.Errorf("async:\n%+v\nwant\n%+v", got.Async, wantAsync)
@@ -77,7 +89,7 @@ func TestAttentionWithoutRex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.InSession) != 0 || len(out.Async) != 3 {
+	if len(out.InSession) != 0 || len(out.Async) != 6 {
 		t.Errorf("out %+v", out)
 	}
 	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "rex not found") {

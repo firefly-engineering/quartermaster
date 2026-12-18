@@ -18,7 +18,7 @@ import (
 type ItemFields struct {
 	ID     string       `json:"id" jsonschema:"the item id: lowercase letters, digits and -, unique in the note"`
 	Repo   string       `json:"repo,omitempty" jsonschema:"its project, owner/repo; needed to create, unchanged when absent"`
-	Bucket string       `json:"bucket,omitempty" jsonschema:"its bucket: Decisions for you, Your actions, Agent queue, Sent to other repos, Outside input: chase or Waiting; needed to create, unchanged when absent"`
+	Bucket string       `json:"bucket,omitempty" jsonschema:"its bucket: Decisions for you, Triage, Your actions, Agent queue, Sent to other repos, Outside input: chase or Waiting; needed to create, unchanged when absent"`
 	Title  string       `json:"title,omitempty" jsonschema:"one line, after its icon and ref link, without the separator ' — '; needed to create"`
 	Ref    *string      `json:"ref,omitempty" jsonschema:"the issue or PR it is about, owner/repo#N, or #N in its project, or a Linear issue, <workspace>/<TEAM>-<N>; rendered as a full link. On update unchanged when absent; null clears it"`
 	Cost   *string      `json:"cost,omitempty" jsonschema:"what it costs the user, as: 20 min. On update unchanged when absent; null clears it"`

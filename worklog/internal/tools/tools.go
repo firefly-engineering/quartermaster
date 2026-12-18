@@ -122,10 +122,10 @@ func All(d Deps) []Tool {
 		},
 		Def[AttentionInput, AttentionOutput]{
 			Name: "attention", Verb: "attention", ReadOnly: true,
-			Description: "List what waits on the user, read-only (ADR 0014). in_session: every agent pane whose " +
+			Description: "List what waits on the user, read-only (ADR 0014, ADR 0018). in_session: every agent pane whose " +
 				"program reports blocked, with the work item whose marker records the pane, if any. async: every " +
-				"WAITING item whose summary starts question:, and every open item in Decisions for you. Each has " +
-				"its project, item id and pane where known; `worklog jump` takes a pane or an item id. Needs " +
+				"WAITING item whose summary starts question: or stuck: (with its tier), and every open item in " +
+				"Decisions for you or Triage. Each has its project, item id and pane where known; `worklog jump` takes a pane or an item id. Needs " +
 				"rex for in_session only: without it, a warning says so.",
 			Run: d.attention,
 		},

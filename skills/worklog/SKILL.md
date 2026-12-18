@@ -30,7 +30,7 @@ Without it, stop and say so: never edit the note by hand instead.
 |---|---|
 | `day_open` | create today's note, with the previous note's open items as carry-over rows |
 | `day_read` | read a note: status, objectives, *Next*, items by project and bucket, states, parse errors |
-| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the item whose marker records the pane) and `WAITING` items asking a `question:` or open in *Decisions for you* (`async`) |
+| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the item whose marker records the pane) and `WAITING` items asking a `question:` or `stuck:` (with its tier), and items open in *Decisions for you* or *Triage* (`async`) |
 | `objective_set` | add, refine, progress or settle an objective |
 | `item_upsert` | create or rewrite a work item: title, ref, cost, route, tier, body, prompt and button label, and in *Sent to other repos* its `sent` status; a rewrite keeps a ref, cost, route or tier left out, and `null` clears one |
 | `item_transition` | move a work item to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, file a done or dropped item into that Part, by a move there or to its own state |
@@ -194,8 +194,10 @@ Done when every objective has a done-condition, every carry-over row has a verdi
 A human session that turns open questions into agent-ready work.
 
 1. Build the **decision list**: every HITL item in scope (`ready-for-human`,
-   `needs-triage`, `needs-info`, open questions in tickets). Order it by what each
-   decision unblocks. Write each with `item_upsert` in *Decisions for you*: a one-line
+   `needs-info`, open questions in tickets). Order it by what each
+   decision unblocks. An issue only needing triage (`needs-triage`, or no label) goes in
+   *Triage* instead, one line each, and `attention` lists it. Write each decision with
+   `item_upsert` in *Decisions for you*: a one-line
    question, a rough cost, its [route](#routes) and its [tier](#tiers). One that goes
    through a button gets a prompt. Open the session's *Part N — Human session* with
    `part_write`, 🔄, at the project's next free N.
