@@ -29,11 +29,43 @@ worklog's lock (spec §7) waits up to a timeout; bosun's never waits, so the two
 
 `$XDG_CONFIG_HOME/quartermaster/bosun.toml` (`~/.config/...` when unset); `--config <file>`
 replaces it and must exist. A missing default file is not an error. Built-in defaults are
-neutral. An unknown key is a load error, as in the worklog's config (spec §3). The skeleton
-has no keys yet.
+neutral. An unknown key is a load error, as in the worklog's config (spec §3).
 
 `main` resolves the config path and the state directory; no package reads the environment or
 the cwd.
+
+### Projects
+
+`[projects."<owner>/<repo>"]` declares a project bosun works on. Its `linear` entry says which
+Linear issues belong to it:
+
+```toml
+[projects."acme/web"]
+linear = { team = "acme/ENG", project = "Checkout" }   # project is optional
+```
+
+`team` is `<workspace>/<TEAM>` (the ref forms of ADR 0013, such as `acme/ENG`); `project` is a
+Linear project's name, non-empty when set, and narrows the team to that project. Load fails
+on a key that is not `owner/repo`, a malformed `team`, an empty `project`, or an unknown key.
+Only bosun picks Linear issues, so this mapping lives here, not in the worklog's config.
+
+### Which repo a Linear issue belongs to
+
+Several projects may map the same team. The candidates for an issue are the projects whose
+`linear.team` is the issue's workspace and team, and whose `linear.project`, when set, is the
+issue's Linear project. `tracker.Issue` carries no Linear project, so the caller supplies it
+(empty when unknown, which resolves by team alone). The repo is the first of:
+
+1. **The note section** holding the issue, when it is already a work item.
+2. **A `repo:<repo>` label** on the issue naming a candidate by repo name, or
+   `repo:<owner>/<repo>` when two candidates share a repo name. A label naming a non-candidate,
+   an ambiguous bare name, or two different candidates is ignored.
+3. **The only candidate**, when there is exactly one.
+
+Otherwise the issue is unresolved, with its candidates. `bosun/internal/resolve` does this
+as a pure function; the agent triage and the human question that follow
+([#196](https://github.com/firefly-engineering/quartermaster/issues/196)) belong to the
+dispatch pass.
 
 ## Packaging
 
