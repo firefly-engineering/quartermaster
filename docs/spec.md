@@ -43,7 +43,7 @@ the daily worklog; a GUI; any issue tracker other than GitHub.
  Claude Code ─┐                                                                         │
  oh-my-pi    ─┼─ stdio MCP ─► worklog serve ── note engine ─────────────────────────────┘
  other        ─┘                 │
-                                 ├── gh (issue / PR / milestone state)
+                                 ├── tracker → gh (issue / PR / milestone state)
                                  ├── jj / git (workspaces for dispatch)
                                  └── rex (workspaces, tabs, agent start, prompt, status)
 ```
@@ -427,7 +427,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   picks the harness, and the item records the pane; a ref with no work item goes to
   `[tiers] default` and records nothing.
 - **`fresh`**: an isolated checkout and a new agent:
-  1. `gh issue view` for title and body.
+  1. No issue read: the agent fetches the issue itself from `/implement <url>`. Every tracker
+     call `refresh` and dispatch make goes through `internal/tracker` ([ADR 0013]'s interface,
+     GitHub's `gh` its first implementation).
   2. Resolve the project's workspace, which creates it only when it has none, then
      create the checkout at `<workspace_root>/<owner>/<repo>/issue-<N>` from the project's
      checkout: `jj workspace add` when the checkout has `.jj`, else `git worktree add -b issue-<N>`
@@ -565,6 +567,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0010]: adr/0010-a-suite-member-may-be-skill-only.md
 [ADR 0011]: adr/0011-a-work-items-tier-routes-it-to-a-harness.md
 [ADR 0012]: adr/0012-rex-is-a-second-multiplexer.md
+[ADR 0013]: adr/0013-linear-is-a-second-tracker.md
 [§4]: #4-the-note
 [§4.1]: #41-addressable-units
 [§4.3]: #43-transitions
