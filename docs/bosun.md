@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1.
+`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The pass lock
 
@@ -545,3 +545,40 @@ Each merge is then written as a Part with `worklog note part`, numbered after th
 highest, `Land`, titled `Auto-merged`, icon ✅. Its body names the top PR, then one line per PR,
 top first: a link to it, the gates it passed, and its merge commit (`merge_commit_sha`) to
 revert. If the merge succeeded but the Part could not be written, the error says so.
+
+## Events
+
+What bosun meets in a tick that only the developer can settle is written into the day's note, so
+`attention` lists it ([ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md)).
+bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as before.
+
+| Kind | Item id | When it holds | Title (what it says and what you can do) |
+|---|---|---|---|
+| `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
+| `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
+| `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
+
+`<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
+into `-`: `Acme/web_app` is `acme-web-app`, a valid item id. Two configured projects that
+differ only in where a `-`, `.`, `_` or `/` falls would share their events, and are not supported.
+
+Each is an item of *Decisions for you* in the project's section, upserted with `item`
+(item_upsert) from the tick's end, once per kind and project, whichever pass reported it:
+
+- **A new event** creates the item in `TODO`. A project with no section today gets one, as
+  `item_upsert` creates it: an event is not lost for lack of a section. The exception is the merge
+  pass finding no section for its project: that error is reported as before, but is no event, as it
+  would add a section for a project with nothing in today's note.
+- **A repeat** writes nothing: bosun reads the day (`read`) and leaves an open item whose title is
+  the one it would write. A changed title (the error's text, a count) rewrites the item.
+- **A clear**: a later tick whose pass checked the condition and found it gone moves the open item
+  to `DONE` (`transition`) with a summary starting `cleared:`. A pass that did not check it (the
+  hold's count when the dispatch pass failed before it, a triage the caps left for the next pass,
+  a project whose issues could not be listed) leaves the item as it is.
+- **Again after `DONE`**: a `DONE` item is never reopened ([spec §4.3](spec.md)), so the event that
+  holds again the same day is a new item, `bosun-<kind>-<project>--2`, then `--3`.
+- **The note cannot take it** (no note today, or a failing write): the event goes to the output as
+  `bosun: event ^<id>: <title>`, the other events are still written, and the write error is joined
+  into the tick's error. Nothing the passes did is undone.
+
+Nothing in the note is read or written except through the worklog's CLI.

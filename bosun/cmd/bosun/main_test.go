@@ -170,6 +170,36 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
 	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "auto-merge o/r") {
 		t.Fatalf("tick = %d %q, want 1 naming the project", code, errb.String())
 	}
+	// The failure is also an item of Decisions for you, upserted through the worklog.
+	calls, err = os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"id":"bosun-error-o-r"`, `"repo":"o/r"`, `"bucket":"Decisions for you"`, "bosun's auto-merge pass failed for o/r"} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+
+	// A worklog that cannot write the note: the event goes to the output, and the tick still ends
+	// with the pass's failure alone.
+	refuse := script(t, bin, "worklog", `case "$*" in
+  *" item "*) echo "vault locked" >&2; exit 1 ;;
+  *) echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}' ;;
+esac
+`)
+	cfg2 := filepath.Join(t.TempDir(), "bosun.toml")
+	toml2 := strings.Replace(toml, wl, refuse, 1)
+	if err := os.WriteFile(cfg2, []byte(toml2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.home = t.TempDir()
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"tick", "--config", cfg2}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "auto-merge o/r") ||
+		!strings.Contains(errb.String(), "vault locked") || !strings.Contains(out.String(), "bosun: event ^bosun-error-o-r: bosun's auto-merge pass failed for o/r") {
+		t.Fatalf("tick = %d, out %q, err %q", code, out.String(), errb.String())
+	}
 }
 
 // TestTickWithoutPolicyLooksNothingUp needs neither gh nor the worklog.

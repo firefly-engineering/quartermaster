@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
 )
@@ -222,6 +223,46 @@ func TestRealWorklog(t *testing.T) {
 	}
 	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "which-repo-eng-2", State: "WAITING"}) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
+	}
+
+	// bosun's events: one upsert and one close. The event of a project the note has no section
+	// for creates the section; an unchanged one rewrites nothing; a cleared one is DONE, and the
+	// same event again is a new item, as a DONE item is never reopened. No rex is involved.
+	eventTitle := `bosun's dispatch pass failed for o/new: dispatch: o/new: "quoted" (parens): a, b; fix the cause, the next tick retries`
+	flush := func(raise func(events.Sink)) {
+		t.Helper()
+		var out strings.Builder
+		rec := events.New(&out)
+		raise(rec)
+		if err := rec.Flush(t.Context(), c); err != nil || out.Len() != 0 {
+			t.Fatalf("flush: %v, out %q", err, out.String())
+		}
+	}
+	flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) })
+	if day, err = c.Day(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if want := (worklog.Item{Repo: "o/new", Bucket: worklog.Decisions, ID: "bosun-error-o-new", State: "TODO"}); !slices.Contains(day.Items, want) || day.Titles["bosun-error-o-new"] != eventTitle {
+		t.Errorf("event item: %+v, title %q", day.Items, day.Titles["bosun-error-o-new"])
+	}
+	before, err := os.ReadFile(notePath)
+	if err != nil || !strings.Contains(string(before), "## ⬜ o/new") {
+		t.Fatalf("the event of a project with no section creates it: %v\n%s", err, before)
+	}
+	flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) })
+	if after, err := os.ReadFile(notePath); err != nil || string(after) != string(before) {
+		t.Errorf("an unchanged event rewrote the note: %v\n%s", err, after)
+	}
+	flush(func(s events.Sink) { s.Clear(events.Error, "o/new") })
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/new", Bucket: worklog.Decisions, ID: "bosun-error-o-new", State: "DONE"}) {
+		t.Errorf("after the clear: %+v, %v", day.Items, err)
+	}
+	if got, err = os.ReadFile(notePath); err != nil || !strings.Contains(string(got), "cleared: the pass ran without failing") {
+		t.Errorf("note after the clear (%v):\n%s", err, got)
+	}
+	flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) })
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/new", Bucket: worklog.Decisions, ID: "bosun-error-o-new--2", State: "TODO"}) {
+		t.Errorf("the event again: %+v, %v", day.Items, err)
 	}
 
 	// A day with no note is ErrNoNote: the CLI's text is all there is to match.
