@@ -1,4 +1,5 @@
-// Package dispatch is bosun's dispatch pass (ADR 0015, steps 3 and 4): it picks the
+// Package dispatch is bosun's dispatch pass (ADR 0015, steps 2 and 3): it first unblocks the
+// `IN_REVIEW` items whose PRs need work (unblock.go), then picks the
 // `ready-for-agent` issues of the projects that opted in, as work items in the day's *Agent
 // queue*, and starts each in a `fresh` dispatch while the caps leave a slot. docs/bosun.md
 // specifies it.
@@ -37,15 +38,19 @@ type Notes interface {
 	Day(ctx context.Context) (worklog.Day, error)
 	UpsertItem(ctx context.Context, it worklog.NewItem) error
 	Dispatch(ctx context.Context, id, mode string) error
+	DispatchWith(ctx context.Context, id, mode, instruction string) error
+	WritePart(ctx context.Context, p worklog.Part) error
 	Transition(ctx context.Context, id, to, summary string) error
 }
 
 // Pass is one dispatch pass.
 type Pass struct {
-	Notes  Notes
-	GitHub tracker.Tracker // the GitHub projects' issues; nil when gh is not available
-	Linear tracker.Tracker // the Linear projects' issues; nil when there is none
-	Out    io.Writer       // what the pass did, a line each
+	Notes   Notes
+	GitHub  tracker.Tracker // the GitHub projects' issues; nil when gh is not available
+	Linear  tracker.Tracker // the Linear projects' issues; nil when there is none
+	Reviews Reviews         // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
+	Agents  Agents          // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
+	Out     io.Writer       // what the pass did, a line each
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
@@ -82,26 +87,35 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		}
 	}
 
-	var cs []candidate
-	for _, repo := range repos {
-		pr := cfg.Projects[repo]
-		if pr.Linear == nil && (pr.Dispatch.Max <= r.live[repo] || cfg.Dispatch.Max <= r.liveAll) {
-			continue // at a cap, with no `question:` to write: no need to list its issues
-		}
-		cs = append(cs, r.candidates(ctx, repo)...)
-	}
+	// The slots are shared: unblocking (ADR 0015 step 2) goes first and hands what it leaves to
+	// the picks (step 3). A threshold on the items waiting in review (step 4) stops the picks
+	// only, and goes in front of pick.
 	left := slots{global: cfg.Dispatch.Max - r.liveAll, project: map[string]int{}}
 	for _, repo := range repos {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
 	}
+	left = r.unblock(ctx, repos, left)
+	r.pick(ctx, repos, left)
+	return errors.Join(r.errs...)
+}
+
+// pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
+// the slots left admit.
+func (r *run) pick(ctx context.Context, repos []string, left slots) {
+	var cs []candidate
+	for _, repo := range repos {
+		pr := r.cfg.Projects[repo]
+		if pr.Linear == nil && (pr.Dispatch.Max <= r.live[repo] || r.cfg.Dispatch.Max <= r.liveAll) {
+			continue // at a cap, with no `question:` to write: no need to list its issues
+		}
+		cs = append(cs, r.candidates(ctx, repo)...)
+	}
 	rank(cs)
-	picked := choose(cs, left)
-	for _, c := range picked {
+	for _, c := range choose(cs, left) {
 		if err := c.run(ctx); err != nil {
 			r.errs = append(r.errs, err)
 		}
 	}
-	return errors.Join(r.errs...)
 }
 
 // say writes a line of the pass's report.
@@ -123,6 +137,8 @@ type run struct {
 	live    map[string]int // live fresh dispatches by project
 	liveAll int
 	errs    []error
+	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
+	statuses map[string]string
 }
 
 func (r *run) report(err error) { r.errs = append(r.errs, err) }

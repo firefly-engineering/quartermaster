@@ -57,3 +57,47 @@ func TestNativeStack(t *testing.T) {
 		}
 	}
 }
+
+func TestRed(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		c    Check
+		want bool
+	}{
+		{Check{"a", false, "failure"}, true}, {Check{"a", false, "timed_out"}, true}, {Check{"a", false, "error"}, true},
+		{Check{"a", false, "action_required"}, true}, {Check{"a", false, "startup_failure"}, true},
+		{Check{"a", false, "pending"}, false}, {Check{"a", false, "queued"}, false}, {Check{"a", false, "in_progress"}, false},
+		{Check{"a", false, "cancelled"}, false}, {Check{"a", true, "success"}, false}, {Check{"a", true, "skipped"}, false},
+	} {
+		if got := tt.c.Red(); got != tt.want {
+			t.Errorf("%+v.Red() = %v, want %v", tt.c, got, tt.want)
+		}
+	}
+}
+
+func TestComments(t *testing.T) {
+	t.Parallel()
+	f := &fakeGH{resp: map[string]string{
+		"repos/o/r/pulls/5/comments?per_page=100": `[{"html_url":"u1","user":{"login":"rev","type":"User"},"in_reply_to_id":0},` +
+			`{"html_url":"u2","user":{"login":"me","type":"User"},"in_reply_to_id":7},` +
+			`{"html_url":"u3","user":{"login":"bot[bot]","type":"Bot"}}]`,
+		"repos/o/r/pulls/5/reviews?per_page=100": `[{"html_url":"u4","user":{"login":"rev","type":"User"},"body":"","state":"APPROVED"},` +
+			`{"html_url":"u5","user":{"login":"rev","type":"User"},"body":"","state":"CHANGES_REQUESTED"},` +
+			`{"html_url":"u6","user":{"login":"rev","type":"User"},"body":"nit","state":"COMMENTED"},` +
+			`{"html_url":"u7","user":{"login":"rev","type":"User"},"body":"x","state":"PENDING"}]`,
+		"repos/o/r/issues/5/comments?per_page=100": `[{"html_url":"u8","user":{"login":"rev","type":"User"}},{"html_url":"u9","user":{"login":"ci","type":"Bot"}}]`,
+	}}
+	got, err := NewGitHub(f.run).Comments(context.Background(), "o/r", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Comment{{CommentInline, "u1", "rev"}, {CommentReview, "u5", "rev"}, {CommentReview, "u6", "rev"}, {CommentConversation, "u8", "rev"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("comment %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
