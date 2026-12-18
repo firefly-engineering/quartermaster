@@ -125,8 +125,8 @@ api_key_command = ["security", "find-generic-password", "-s", "acme-linear", "-w
 `api_key_command` is an argv that prints the workspace's personal API key; `main` runs it at most
 once, when a Linear call first needs it, and the key is never written in config. A failing
 command's error carries its standard error only. The command is required (empty or missing fails
-the load), and a project that has a `dispatch` table and a Linear team needs that team's
-workspace here. Only the dispatch pass calls Linear today.
+the load), and a project that has a `dispatch` table or an `auto_merge` table and a Linear team
+needs that team's workspace here. The dispatch pass and the merge pass call Linear.
 
 ### Which repo a Linear issue belongs to
 
@@ -306,7 +306,8 @@ max_lines = 400                              # lines added plus deleted, per PR,
 There are no developer-specific defaults: the policy, and `[worklog]` if `worklog` is not on
 `PATH`, are the developer's. `gh` is looked up on `PATH`; both run with `tick`'s environment, so
 `gh` finds its own credentials. A malformed glob, a missing or non-positive cap, a project key
-that is not `owner/repo` or a relative `worklog.config` fails the load.
+that is not `owner/repo`, a relative `worklog.config`, or a project with a Linear team and no
+`[linear.<workspace>]` for it (see [Linear access](#linear-access)) fails the load.
 
 Globs are matched against the repo-relative, slash-separated path, by whole segment: each
 segment is a `path.Match` pattern, and a segment that is exactly `**` stands for any number of
@@ -342,11 +343,18 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 | `no-automerge` | neither the PR nor its issue has the label `no-automerge` |
 | `ready-for-human` | its issue does not have the label `ready-for-human` |
 
-A PR's issue is the one its branch `issue-<N>` names. A branch of another shape (a Linear
-identifier, which bosun cannot read yet, or a batch's item id) has no issue bosun can read, so
-`no-automerge` and `ready-for-human` fail with "its issue could not be checked": they fail
-closed, never pass blind. The PR's own `no-automerge` label is still read. A stack with a PR failing `dispatched` is judged on that gate
-alone, so a stack bosun did not start costs no further call.
+A PR's issue is the one its branch names. `issue-<N>` is a GitHub issue of the repo, read with
+`gh`. A Linear identifier, `eng-412`, is read through the Linear tracker with the workspace's key:
+the project's `linear.team` (`acme/ENG`) gives the workspace, and the branch's prefix must be that
+team's key, compared without regard to case (a dispatch lowercases the identifier), so `eng-412`
+is `acme/ENG-412`. bosun never guesses a workspace. Both label gates then read that issue's
+labels as for a GitHub one: its `no-automerge` or `ready-for-human` holds the stack, their
+absence passes. An issue bosun cannot read fails the two gates closed with "its issue could not be
+checked" and the reason, never passing blind: a batch's item id, a branch whose prefix is not the
+project's team (or a project with no `linear` entry), a workspace with no key, or a Linear API
+error or missing issue. The PR's own `no-automerge` label is still read. A stack with a PR
+failing `dispatched` is judged on that gate alone, so a stack bosun did not start costs no
+further call.
 
 ### Merging and the note
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 // Notes is the worklog as the pass uses it: today's note, through its CLI.
@@ -30,6 +31,9 @@ const (
 // Pass is one merge pass over the configured projects.
 type Pass struct {
 	GitHub *GitHub
+	// Linear reads the issue of a Linear-dispatched branch; nil when no Linear workspace is
+	// configured, which leaves such a PR's issue unread and its stack held.
+	Linear tracker.Tracker
 	Notes  Notes
 	Out    io.Writer // one line per decision
 }
@@ -45,7 +49,7 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 		if pol == nil {
 			continue
 		}
-		if err := p.project(ctx, repo, *pol); err != nil {
+		if err := p.project(ctx, repo, *pol, projects[repo].Linear); err != nil {
 			errs = append(errs, fmt.Errorf("auto-merge %s: %w", repo, err))
 		}
 	}
@@ -54,7 +58,7 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 
 func (p Pass) say(format string, args ...any) { _, _ = fmt.Fprintf(p.Out, format+"\n", args...) }
 
-func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge) error {
+func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, src *config.LinearSource) error {
 	note, err := p.Notes.Project(ctx, repo)
 	if err != nil {
 		return err
@@ -73,7 +77,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge) er
 	}
 	var errs []error
 	for _, s := range stacks {
-		vs, err := p.evaluate(ctx, repo, pol, note.Branches, s)
+		vs, err := p.evaluate(ctx, repo, pol, src, note.Branches, s)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
 			continue
@@ -92,7 +96,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge) er
 
 // evaluate gates every PR of s. A stack with a PR that is not bosun's is judged on that gate
 // alone: no call is spent reading the rest of a stack that is no concern of ours.
-func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, branches map[string]bool, s Stack) ([]Verdict, error) {
+func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, src *config.LinearSource, branches map[string]bool, s Stack) ([]Verdict, error) {
 	foreign := false
 	vs := make([]Verdict, len(s))
 	for i, o := range s {
@@ -126,6 +130,9 @@ func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, b
 			return nil, fmt.Errorf("#%d: %w", o.Number, err)
 		}
 		pr.NotNative = notNative
+		if _, ok := IssueOf(o.Head); !ok {
+			p.readLinear(ctx, src, &pr)
+		}
 		vs[i] = Evaluate(pol, branches, pr)
 	}
 	return vs, nil

@@ -68,8 +68,8 @@ type PR struct {
 	Checks       []Check
 	IssueLabels  []string // labels of the issue Head names
 	// IssueUnread is why the issue's labels could not be read, "" when IssueLabels is them: a
-	// branch that names no GitHub issue (a Linear identifier or a batch's item id). The label
-	// gates fail on it rather than pass blind.
+	// branch that names no issue, or a Linear issue that could not be read. The label gates
+	// fail on it rather than pass blind.
 	IssueUnread string
 	// NotNative is why the PR is not part of the native stack its position needs, "" when it
 	// is, or when it stands alone on the default branch.

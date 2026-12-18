@@ -261,6 +261,8 @@ func TestLoadDispatch(t *testing.T) {
 		{"linear team with its workspace", "[dispatch]\nmax = 3\n[linear.acme]\napi_key_command = [\"k\", \"get\"]\n" + proj + "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
 		{"linear without a command", "[linear.acme]\n", "linear.\"acme\".api_key_command is not set"},
 		{"linear empty command", "[linear.acme]\napi_key_command = [\"\"]\n", "api_key_command is not set"},
+		{"auto_merge linear team needs its workspace", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"a/b\".auto_merge]\nmax_files = 1\nmax_lines = 1\n", "auto_merge: its Linear team \"acme/ENG\" needs a [linear.acme]"},
+		{"auto_merge linear team with its workspace", "[linear.acme]\napi_key_command = [\"k\"]\n[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"a/b\".auto_merge]\nmax_files = 1\nmax_lines = 1\n", ""},
 		{"merge-only linear needs no workspace", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
 	}
 	for _, tt := range tests {
