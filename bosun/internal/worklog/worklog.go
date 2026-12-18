@@ -63,7 +63,11 @@ type Project struct {
 	NextPart int
 }
 
-// Project reads repo's section of today's note. A note with no section for repo is an error.
+// ErrNoSection is the error of reading a project's section of a note that has none for it.
+var ErrNoSection = errors.New("no section")
+
+// Project reads repo's section of today's note. A note with no section for repo is an
+// [ErrNoSection] error.
 func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	out, err := c.call(ctx, "read", map[string]any{})
 	if err != nil {
@@ -75,7 +79,7 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	}
 	i := slices.IndexFunc(v.Note.Projects, func(p section) bool { return p.Repo == repo })
 	if i < 0 {
-		return Project{}, fmt.Errorf("today's note has no section for %s", repo)
+		return Project{}, fmt.Errorf("today's note has no section for %s: %w", repo, ErrNoSection)
 	}
 	sec := v.Note.Projects[i]
 	p := Project{Branches: map[string]bool{}, Refs: map[string]string{}, NextPart: 1}
@@ -150,6 +154,10 @@ type Day struct {
 	Objectives []Objective
 	Items      []Item // every work item with an id, in every project's buckets
 	Parts      []Part // every Part of every project, as written: a Part bosun wrote reads back whole
+	// Titles maps an item's id to its title as day_read gives it, whole: with its ref's link, its
+	// tier and its summary when it has them, as the note writes the line. For an item with none of
+	// those, it is the title the item was written with.
+	Titles map[string]string
 }
 
 // dayView is the part of day_read's output the dispatch pass uses.
@@ -174,6 +182,7 @@ type dayView struct {
 					Name  string `json:"name"`
 					Items []struct {
 						ID       string `json:"id"`
+						Title    string `json:"title"`
 						State    string `json:"state"`
 						Ref      string `json:"ref"`
 						Tier     string `json:"tier"`
@@ -201,7 +210,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Day{}, fmt.Errorf("worklog note read: %w", err)
 	}
-	var d Day
+	d := Day{Titles: map[string]string{}}
 	for _, o := range v.Note.Objectives {
 		d.Objectives = append(d.Objectives, Objective{Text: o.Objective + " " + o.DoneWhen, State: o.State})
 	}
@@ -222,6 +231,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 					i.Pane, i.Ws = it.Dispatch.Pane, it.Dispatch.Ws
 				}
 				d.Items = append(d.Items, i)
+				d.Titles[it.ID] = it.Title
 			}
 		}
 	}
@@ -247,6 +257,9 @@ type NewItem struct {
 
 // AgentQueue is the bucket bosun's items go in.
 const AgentQueue = "Agent queue"
+
+// Decisions is the bucket bosun's events go in: what only the developer can settle (ADR 0018).
+const Decisions = "Decisions for you"
 
 // UpsertItem creates the work item it.
 func (c *Client) UpsertItem(ctx context.Context, it NewItem) error {

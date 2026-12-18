@@ -17,6 +17,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `bosun/internal/glob/` | path globs for the auto-merge policy: `path.Match` per segment, `**` spans directories; no regex |
 | `bosun/internal/worklog/` | bosun's client of the worklog CLI (`worklog note read`, `part`, `item`, `dispatch`, `transition`): a project's dispatch branches and next Part number, today's objectives and items, writing a Part or an item, dispatching one, moving one |
 | `bosun/internal/dispatch/` | the dispatch pass (ADR 0015 steps 2-4): unblock `IN_REVIEW` items whose PR has a red check or new review comments (`unblock.go`), then pick `ready-for-agent` issues of the opted-in projects, rank them, hold the caps, upsert an *Agent queue* item and `fresh` dispatch it; triage a Linear issue with no repo |
+| `bosun/internal/events/` | bosun's events (ADR 0018): the passes report a project's failure, a `max_in_review` hold or a failed triage dispatch into a `Sink`; the `Recorder` upserts each as an item of *Decisions for you* at the tick's end and closes it once clear |
 | `bosun/internal/automerge/` | the merge pass (ADR 0016): the policy gates (pure), stack finding, `merge-async` on the top PR through `gh api`, the "Auto-merged" Part |
 | `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), dispatch's jj and git, and a Linear workspace's `api_key_command` |
 | `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |

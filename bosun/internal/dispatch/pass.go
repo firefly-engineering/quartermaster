@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
@@ -58,6 +59,9 @@ type Pass struct {
 	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
 	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
 	Out     io.Writer // what the pass did, a line each
+	// Events is where the pass reports what needs the developer: a project's failure, a hold, a
+	// failed triage dispatch (package events). Nil keeps none.
+	Events events.Sink
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
@@ -81,8 +85,11 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}
+	if p.Events == nil {
+		p.Events = events.Discard
+	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}}
+		live: map[string]int{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{}}
 	for _, it := range day.Items {
 		r.byID[it.ID] = it
 		if it.Ref != "" {
@@ -102,10 +109,11 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
 	}
 	left = r.unblock(ctx, repos, left)
-	if r.holdPicks(repos) {
-		return errors.Join(r.errs...)
+	held := r.holdPicks(repos)
+	if !held {
+		r.pick(ctx, repos, left)
 	}
-	r.pick(ctx, repos, left)
+	r.settle(repos, !held)
 	return errors.Join(r.errs...)
 }
 
@@ -122,15 +130,44 @@ func (r *run) humanGated(repos []string) int {
 	return n
 }
 
+// humanGatedIn is the part of humanGated that sits in project repo's section.
+func (r *run) humanGatedIn(repo string) int {
+	n := 0
+	for _, it := range r.day.Items {
+		if it.State == "IN_REVIEW" && it.Repo == repo && r.cfg.Projects[repo].AutoMerge == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// clearHold reports that no project's picks are held back.
+func (r *run) clearHold(repos []string) {
+	for _, repo := range repos {
+		r.Events.Clear(events.Hold, repo)
+	}
+}
+
 // holdPicks is step 4: with `max_in_review` set and that many human-gated items in review, the
 // picks are held back, and the pass says so.
 func (r *run) holdPicks(repos []string) bool {
 	if r.cfg.Dispatch == nil || r.cfg.Dispatch.MaxInReview == nil {
+		r.clearHold(repos)
 		return false
 	}
 	limit, n := *r.cfg.Dispatch.MaxInReview, r.humanGated(repos)
 	if n < limit {
+		r.clearHold(repos)
 		return false
+	}
+	// The hold is the developer's to lift in the projects whose reviews wait on them: one event
+	// for each of those, and none for a project that holds no review.
+	for _, repo := range repos {
+		if waiting := r.humanGatedIn(repo); waiting > 0 {
+			r.Events.Raise(events.Held(repo, waiting, n, limit))
+		} else {
+			r.Events.Clear(events.Hold, repo)
+		}
 	}
 	if err := r.say(fmt.Sprintf("dispatch: held back new picks: %d IN_REVIEW item(s) wait on you, max_in_review is %d", n, limit)); err != nil {
 		r.report(err)
@@ -150,9 +187,50 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 		cs = append(cs, r.candidates(ctx, repo)...)
 	}
 	rank(cs)
+	for _, c := range cs {
+		if c.kind == triage {
+			r.triaged[c.repo] = triagePending // until it runs: a cap may leave it to the next pass
+		}
+	}
 	for _, c := range choose(cs, left) {
-		if err := c.run(ctx); err != nil {
+		err := c.run(ctx)
+		switch {
+		case err == nil && c.kind == triage:
+			r.triaged[c.repo] = triageStarted
+		case err != nil && c.kind == triage:
+			r.triaged[c.repo] = triageFailed
+			r.Events.Raise(events.TriageFailed(c.repo, c.issue.Ref.String(), err))
 			r.errs = append(r.errs, err)
+		case err != nil:
+			r.fail(c.repo, err)
+		}
+	}
+}
+
+// triageState is what a pass learned of a project's triage dispatch.
+type triageState int
+
+const (
+	triageNone    triageState = iota // no triage was due, as far as the pass could see
+	triagePending                    // one was due and a cap left it for the next pass
+	triageStarted                    // one was dispatched
+	triageFailed                     // one failed
+)
+
+// settle reports to the events what the pass found for each project: an error event for a
+// project with a failure, none for one without; a triage event for a failed triage dispatch,
+// none for a project whose triage ran or was never due. A triage the caps left for the next pass,
+// and a project whose issues could not be listed, leave the event as it is: the pass did not look,
+// as it did not when it held the picks back (picked is false).
+func (r *run) settle(repos []string, picked bool) {
+	for _, repo := range repos {
+		if err := r.failed[repo]; err != nil {
+			r.Events.Raise(events.PassFailed("dispatch", repo, err))
+		} else {
+			r.Events.Clear(events.Error, repo)
+		}
+		if st := r.triaged[repo]; picked && st != triageFailed && st != triagePending && !r.unlisted[repo] {
+			r.Events.Clear(events.Triage, repo)
 		}
 	}
 }
@@ -176,11 +254,24 @@ type run struct {
 	live    map[string]int // live fresh dispatches by project
 	liveAll int
 	errs    []error
+	failed  map[string]error       // the first failure of each project, which the error event names
+	triaged map[string]triageState // what the pass found of each project's triage dispatch
+	// unlisted holds the projects whose issues the pass could not list: it cannot tell their
+	// triage is clear.
+	unlisted map[string]bool
 	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
 	statuses map[string]string
 }
 
 func (r *run) report(err error) { r.errs = append(r.errs, err) }
+
+// fail is report for a failure of project repo's pass.
+func (r *run) fail(repo string, err error) {
+	r.report(err)
+	if r.failed[repo] == nil {
+		r.failed[repo] = err
+	}
+}
 
 // issues lists the new work of project repo: its Linear team's issues when it has one, else
 // its own repo's.
@@ -251,7 +342,8 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	var cs []candidate
 	issues, err := r.issues(ctx, repo)
 	if err != nil {
-		r.report(fmt.Errorf("dispatch: %s: %w", repo, err))
+		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
+		r.unlisted[repo] = true
 	}
 	for _, is := range issues {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
@@ -269,7 +361,8 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	}
 	tasks, err := r.privateIssues(ctx, repo)
 	if err != nil {
-		r.report(fmt.Errorf("dispatch: %s: %w", repo, err))
+		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
+		r.unlisted[repo] = true
 	}
 	for _, is := range tasks {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
@@ -326,7 +419,7 @@ func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 	case len(items) == 0:
 		id = itemID(is.Ref)
 		if _, taken := r.byID[id]; taken {
-			r.report(fmt.Errorf("dispatch: %s: the note has an item ^%s for another ref", ref, id))
+			r.fail(repo, fmt.Errorf("dispatch: %s: the note has an item ^%s for another ref", ref, id))
 			return candidate{}, false
 		}
 	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Bucket == worklog.AgentQueue:
@@ -414,12 +507,12 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 		it := worklog.NewItem{ID: id, Repo: repo, Bucket: worklog.AgentQueue,
 			Title: ident + ": " + title(is.Title, ident) + " (" + is.URL + ")"}
 		if err := r.Notes.UpsertItem(ctx, it); err != nil {
-			r.report(fmt.Errorf("dispatch: %s: %w", ref, err))
+			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 			return
 		}
 	}
 	if err := r.Notes.Transition(ctx, id, "WAITING", Question); err != nil {
-		r.report(fmt.Errorf("dispatch: %s: ^%s stays as it was: %w", ref, id, err))
+		r.fail(repo, fmt.Errorf("dispatch: %s: ^%s stays as it was: %w", ref, id, err))
 		return
 	}
 	r.byID[id] = worklog.Item{Repo: repo, ID: id, State: "WAITING"}

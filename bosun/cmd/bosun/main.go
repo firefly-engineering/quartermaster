@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
@@ -144,30 +145,68 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
 	// it picks.
+	// What the passes met that needs the developer is written into the note once, after both: a
+	// failed write goes to the output and fails the tick no earlier than the passes would.
 	ctx := context.Background()
-	return errors.Join(mergePass(ctx, cfg, stdout, h), dispatchPass(ctx, cfg, stdout, h))
+	rec := events.New(stdout)
+	err = errors.Join(mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec))
+	return errors.Join(err, flushEvents(ctx, cfg, h, rec))
+}
+
+// flushEvents writes the events the passes reported into today's note, through the worklog. With
+// no worklog to call, they go to the output alone.
+func flushEvents(ctx context.Context, cfg config.Config, h host, rec *events.Recorder) error {
+	if rec.Empty() {
+		return nil // no pass ran: no worklog to look up
+	}
+	wl, err := worklogClient(cfg, h)
+	if err != nil {
+		return rec.Flush(ctx, noNotes{err})
+	}
+	return rec.Flush(ctx, wl)
+}
+
+// noNotes is the notes of a tick that has no worklog: every call fails with why.
+type noNotes struct{ why error }
+
+func (n noNotes) Day(context.Context) (worklog.Day, error)          { return worklog.Day{}, n.why }
+func (n noNotes) UpsertItem(context.Context, worklog.NewItem) error { return n.why }
+func (n noNotes) Transition(context.Context, string, string, string) error {
+	return n.why
+}
+
+// failAll reports that the pass of every project of repos failed with err, for a failure before
+// any project is looked at.
+func failAll(ev events.Sink, pass string, repos []string, err error) {
+	for _, repo := range repos {
+		ev.Raise(events.PassFailed(pass, repo, err))
+	}
 }
 
 // mergePass runs the auto-merge pass for the projects whose config has a policy. With none, it
 // looks up neither gh nor the worklog. A Linear workspace in cfg gives it Linear access, to read
 // the issue of a Linear-dispatched PR; a project with a private tracker gives it beadwork's, to
 // read the task of a PR dispatched from one.
-func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host) error {
+func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
 		return nil
 	}
+	repos := projectsWith(cfg, func(p config.Project) bool { return p.AutoMerge != nil })
 	gh, err := h.lookPath("gh")
 	if err != nil {
+		failAll(ev, "auto-merge", repos, err)
 		return fmt.Errorf("auto-merge: %w", err)
 	}
 	wl, err := worklogClient(cfg, h)
 	if err != nil {
+		failAll(ev, "auto-merge", repos, err)
 		return fmt.Errorf("auto-merge: %w", err)
 	}
 	p := automerge.Pass{
 		GitHub: automerge.NewGitHub(runner(gh, h.environ)),
 		Notes:  wl,
 		Out:    stdout,
+		Events: ev,
 	}
 	if len(cfg.Linear) > 0 {
 		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
@@ -176,6 +215,18 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host)
 		p.Beadwork = bw
 	}
 	return p.Run(ctx, cfg.Projects)
+}
+
+// projectsWith is the repos of the projects of cfg for which keep holds, sorted.
+func projectsWith(cfg config.Config, keep func(config.Project) bool) []string {
+	var repos []string
+	for repo, p := range cfg.Projects {
+		if keep(p) {
+			repos = append(repos, repo)
+		}
+	}
+	slices.Sort(repos)
+	return repos
 }
 
 // worklogClient is the client of the worklog's CLI that cfg names: [worklog] command, an absolute
@@ -198,15 +249,16 @@ func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table. With
 // none, it looks up neither gh, the worklog nor Linear. A GitHub project's issues need gh on
 // PATH; with it missing the pass reports each such project and still serves the Linear ones.
-func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host) error {
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
 	wl, err := worklogClient(cfg, h)
 	if err != nil {
+		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Out: stdout}
+	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev}
 	if gh, err := h.lookPath("gh"); err == nil {
 		p.GitHub = tracker.NewGitHub(runner(gh, h.environ))
 		p.Reviews = automerge.NewGitHub(runner(gh, h.environ))

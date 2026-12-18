@@ -253,7 +253,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 	for _, it := range items {
 		busy, err := r.running(ctx, it.Pane)
 		if err != nil {
-			r.report(fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
+			r.fail(repo, fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
 			return
 		}
 		if busy {
@@ -262,7 +262,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		if !loaded {
 			var err error
 			if opens, err = r.Reviews.OpenPRs(ctx, repo); err != nil {
-				r.report(fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
+				r.fail(repo, fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
 				return
 			}
 			loaded = true
@@ -276,12 +276,12 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		pr := opens[i]
 		checks, err := r.Reviews.Checks(ctx, repo, pr.HeadSHA)
 		if err != nil {
-			r.report(fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
+			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
 			continue
 		}
 		comments, err := r.Reviews.Comments(ctx, repo, pr.Number)
 		if err != nil {
-			r.report(fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
+			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
 			continue
 		}
 		ev := newEvidence(it.ID, pr.HeadSHA, checks, comments, handled)
@@ -291,7 +291,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		done := unblocksToday(handled, it.ID)
 		if done >= MaxUnblocksPerDay {
 			if err := r.Notes.Transition(ctx, it.ID, "WAITING", stuckSummary); err != nil {
-				r.report(fmt.Errorf("dispatch: %s: unblock ^%s: moving it to WAITING: %w", repo, it.ID, err))
+				r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: moving it to WAITING: %w", repo, it.ID, err))
 				continue
 			}
 			it.State = "WAITING"
@@ -302,7 +302,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			continue
 		}
 		if err := r.Notes.DispatchWith(ctx, it.ID, worklog.Fresh, ev.instruction(pr.URL)); err != nil {
-			r.report(fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
+			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
 		}
 		it.State = "IN_PROGRESS"
@@ -312,7 +312,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		}
 		lines := append([]string{dispatchLine(it.ID, done+1)}, ev.lines(it.ID)...)
 		if err := rec.add(ctx, r.Notes, repo, lines); err != nil {
-			r.report(fmt.Errorf("dispatch: %s: ^%s was unblocked but the note has no record of it, so the next pass may unblock it again: %w", repo, it.ID, err))
+			r.fail(repo, fmt.Errorf("dispatch: %s: ^%s was unblocked but the note has no record of it, so the next pass may unblock it again: %w", repo, it.ID, err))
 			continue
 		}
 		for _, l := range lines {

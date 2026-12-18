@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 )
 
@@ -309,5 +310,43 @@ func TestSinglePRNeedsNoNativeStack(t *testing.T) {
 	}
 	if !f.merged() || len(n.parts) != 1 {
 		t.Fatalf("calls %q parts %v", f.calls, n.parts)
+	}
+}
+
+// sink records what the pass reports to the events.
+type sink struct{ raised, cleared []string }
+
+func (s *sink) Raise(e events.Event) {
+	s.raised = append(s.raised, string(e.Kind)+" "+e.Repo+": "+e.Title)
+}
+func (s *sink) Clear(k events.Kind, repo string) { s.cleared = append(s.cleared, string(k)+" "+repo) }
+
+func TestPassReportsEvents(t *testing.T) {
+	t.Parallel()
+	// A project that fails is raised, a clean one cleared.
+	broken := &config.AutoMerge{MaxFiles: 1, MaxLines: 1}
+	ps := map[string]config.Project{"a/broken": {AutoMerge: broken}, "o/r": projects()["o/r"]}
+	f := &fakeGH{resp: stackResp(), polls: []string{"merged"}}
+	p := newPass(f, note("issue-1", "issue-2"), &bytes.Buffer{})
+	s := &sink{}
+	p.Events = s
+	if err := p.Run(t.Context(), ps); err == nil {
+		t.Fatal("want the pass's error")
+	}
+	if len(s.raised) != 1 || !strings.HasPrefix(s.raised[0], "error a/broken: bosun's auto-merge pass failed for a/broken: ") ||
+		!slices.Equal(s.cleared, []string{"error o/r"}) {
+		t.Errorf("raised %q cleared %q", s.raised, s.cleared)
+	}
+
+	// A project with no section in today's note is not an event: it would add the section.
+	s = &sink{}
+	n := &fakeNotes{err: fmt.Errorf("today's note has no section for o/r: %w", worklog.ErrNoSection)}
+	p = newPass(&fakeGH{resp: stackResp()}, n, &bytes.Buffer{})
+	p.Events = s
+	if err := p.Run(t.Context(), projects()); err == nil {
+		t.Fatal("want the pass's error")
+	}
+	if len(s.raised) != 0 || len(s.cleared) != 0 {
+		t.Errorf("raised %q cleared %q", s.raised, s.cleared)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
@@ -40,6 +41,8 @@ type Pass struct {
 	Beadwork tracker.Tracker
 	Notes    Notes
 	Out      io.Writer // one line per decision
+	// Events is where the pass reports a project's failure (package events); nil keeps none.
+	Events events.Sink
 }
 
 // Run merges, for each project with an auto_merge policy, the stack that qualifies; a project
@@ -47,13 +50,25 @@ type Pass struct {
 // changes what the others sit on, so they wait for the next pass and its fresh reads. An
 // error on one project is returned, joined with the others', after every project has run.
 func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error {
+	if p.Events == nil {
+		p.Events = events.Discard
+	}
 	var errs []error
 	for _, repo := range slices.Sorted(maps.Keys(projects)) {
 		pol := projects[repo].AutoMerge
 		if pol == nil {
 			continue
 		}
-		if err := p.project(ctx, repo, *pol, projects[repo]); err != nil {
+		err := p.project(ctx, repo, *pol, projects[repo])
+		switch {
+		case err == nil:
+			p.Events.Clear(events.Error, repo)
+		case errors.Is(err, worklog.ErrNoSection):
+			// Nothing of the project's is in today's note: no event, which would add its section.
+		default:
+			p.Events.Raise(events.PassFailed("auto-merge", repo, err))
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("auto-merge %s: %w", repo, err))
 		}
 	}
