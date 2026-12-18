@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -593,5 +594,72 @@ func TestQuietPass(t *testing.T) {
 	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
 	if out, err := exec(t, n, f, nil, ghCfg(1, "o/r")); err != nil || out != "" {
 		t.Errorf("out %q, err %v", out, err)
+	}
+}
+
+func TestHumanGatedCount(t *testing.T) {
+	t.Parallel()
+	review := func(repo, id string, ws bool) worklog.Item {
+		it := worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW"}
+		if ws {
+			it.Ws = "/w/" + id
+		}
+		return it
+	}
+	cfg := ghCfg(9, "o/r", "o/merged", "o/other")
+	cfg.Projects["o/merged"] = config.Project{Dispatch: cfg.Projects["o/merged"].Dispatch, AutoMerge: &config.AutoMerge{}}
+	items := []worklog.Item{
+		review("o/r", "a", true), review("o/r", "b", false), // both count: a marker is not needed
+		review("o/merged", "c", true),  // a policy covers it
+		review("o/unknown", "d", true), // no dispatch table
+		{Repo: "o/r", ID: "e", State: "IN_PROGRESS", Ws: "/w/e"},
+		{Repo: "o/r", ID: "f", State: "DONE"},
+		review("o/other", "g", true),
+	}
+	r := &run{cfg: cfg, day: worklog.Day{Items: items}}
+	if got := r.humanGated([]string{"o/merged", "o/other", "o/r"}); got != 3 {
+		t.Errorf("humanGated = %d, want 3", got)
+	}
+}
+
+func TestMaxInReviewHoldsPicksNotUnblock(t *testing.T) {
+	t.Parallel()
+	ptr := func(n int) *int { return &n }
+	tests := []struct {
+		name     string
+		limit    *int
+		wantHold bool
+	}{
+		{"unset", nil, false},
+		{"below", ptr(3), false},
+		{"at", ptr(2), true},
+		{"above", ptr(1), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/r", 1))
+			rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+			n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5),
+				{Repo: "o/r", ID: "r-6", State: "IN_REVIEW"}}}}
+			cfg := ghCfg(9, "o/r")
+			cfg.Dispatch.MaxInReview = tt.limit
+			var out strings.Builder
+			if err := (Pass{Notes: n, GitHub: f, Reviews: rv, Out: &out}).Run(t.Context(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			picked := slices.Contains(n.log, "dispatch r-1 fresh")
+			if picked == tt.wantHold {
+				t.Errorf("picked = %v, want %v; log %q", picked, !tt.wantHold, n.log)
+			}
+			if !slices.Contains(n.log, "dispatch r-5 fresh instruction") {
+				t.Errorf("unblock did not run: %q", n.log)
+			}
+			held := strings.Contains(out.String(), "held back new picks: 2 IN_REVIEW item(s) wait on you, max_in_review is")
+			if held != tt.wantHold || strings.Count(out.String(), "held back") > 1 {
+				t.Errorf("out %q", out.String())
+			}
+		})
 	}
 }

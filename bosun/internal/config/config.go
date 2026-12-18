@@ -97,6 +97,9 @@ func (c Config) validate() error {
 	if c.Dispatch != nil && c.Dispatch.Max < 1 {
 		errs = append(errs, errors.New("dispatch.max: want 1 or more"))
 	}
+	if c.Dispatch != nil && c.Dispatch.MaxInReview != nil && *c.Dispatch.MaxInReview < 1 {
+		errs = append(errs, errors.New("dispatch.max_in_review: want 1 or more"))
+	}
 	if c.Dispatch == nil && slices.ContainsFunc(slices.Collect(maps.Values(c.Projects)), func(p Project) bool { return p.Dispatch != nil }) {
 		errs = append(errs, errors.New("dispatch.max is required, the global cap, once a project has a dispatch table"))
 	}

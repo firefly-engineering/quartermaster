@@ -95,8 +95,40 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
 	}
 	left = r.unblock(ctx, repos, left)
+	if r.holdPicks(repos) {
+		return errors.Join(r.errs...)
+	}
 	r.pick(ctx, repos, left)
 	return errors.Join(r.errs...)
+}
+
+// humanGated counts the `IN_REVIEW` items waiting on the developer: those of the projects with a
+// dispatch table and no `auto_merge` policy (a policy covers the others), with or without a
+// `ws=` marker, in whatever section.
+func (r *run) humanGated(repos []string) int {
+	n := 0
+	for _, it := range r.day.Items {
+		if it.State == "IN_REVIEW" && slices.Contains(repos, it.Repo) && r.cfg.Projects[it.Repo].AutoMerge == nil {
+			n++
+		}
+	}
+	return n
+}
+
+// holdPicks is step 4: with `max_in_review` set and that many human-gated items in review, the
+// picks are held back, and the pass says so.
+func (r *run) holdPicks(repos []string) bool {
+	if r.cfg.Dispatch == nil || r.cfg.Dispatch.MaxInReview == nil {
+		return false
+	}
+	limit, n := *r.cfg.Dispatch.MaxInReview, r.humanGated(repos)
+	if n < limit {
+		return false
+	}
+	if err := r.say(fmt.Sprintf("dispatch: held back new picks: %d IN_REVIEW item(s) wait on you, max_in_review is %d", n, limit)); err != nil {
+		r.report(err)
+	}
+	return true
 }
 
 // pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
