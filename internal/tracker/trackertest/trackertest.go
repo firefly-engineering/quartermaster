@@ -21,6 +21,8 @@ type Fake struct {
 	fail   map[tracker.Ref]error
 	reads  []tracker.Ref
 	log    []string
+	me     string
+	ready  []tracker.Filter
 }
 
 var _ tracker.Tracker = (*Fake)(nil)
@@ -42,6 +44,14 @@ func (f *Fake) Add(is tracker.Issue) {
 		f.order = append(f.order, is.Ref)
 	}
 	f.issues[is.Ref] = &is
+}
+
+// SetMe makes login the key's own user, the one tracker.Me names in a Filter. Until it is set,
+// Me matches no one.
+func (f *Fake) SetMe(login string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.me = login
 }
 
 // Fail makes every call about ref return err; nil lifts it.
@@ -85,14 +95,39 @@ func (f *Fake) Issue(_ context.Context, ref tracker.Ref) (tracker.Issue, error) 
 	return clone(*is), nil
 }
 
-// Ready lists the project's open issues carrying tracker.Label, in the order they were added.
-func (f *Fake) Ready(_ context.Context, project string) ([]tracker.Issue, error) {
+// Filters is the filter of each Ready call, in order, so a test can assert what was passed.
+func (f *Fake) Filters() []tracker.Filter {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return slices.Clone(f.ready)
+}
+
+// Ready lists the project's open issues carrying tracker.Label and passing filter, in the
+// order they were added. An issue passes an assignee filter when one of its Assignees is listed,
+// tracker.Me standing for the login SetMe gave. The fake applies only Assignees: the native
+// filters (GitHub, Linear) are tracker syntax it does not evaluate, so it records them for
+// Filters and lists as if they were empty.
+func (f *Fake) Ready(_ context.Context, project string, filter tracker.Filter) ([]tracker.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ready = append(f.ready, filter)
+	logins := make([]string, 0, len(filter.Assignees))
+	for _, login := range filter.Assignees {
+		if login == tracker.Me {
+			login = f.me
+		}
+		if login != "" {
+			logins = append(logins, login)
+		}
+	}
+	passes := func(is *tracker.Issue) bool {
+		return len(filter.Assignees) == 0 ||
+			slices.ContainsFunc(is.Assignees, func(a string) bool { return slices.Contains(logins, a) })
+	}
 	var out []tracker.Issue
 	for _, ref := range f.order {
 		is := f.issues[ref]
-		if ref.Repo == project && is.State == tracker.Open && slices.Contains(is.Labels, tracker.Label) {
+		if ref.Repo == project && is.State == tracker.Open && slices.Contains(is.Labels, tracker.Label) && passes(is) {
 			out = append(out, clone(*is))
 		}
 	}
@@ -150,5 +185,6 @@ func (f *Fake) write(ref tracker.Ref, entry string, apply func(*tracker.Issue)) 
 
 func clone(is tracker.Issue) tracker.Issue {
 	is.Labels = slices.Clone(is.Labels)
+	is.Assignees = slices.Clone(is.Assignees)
 	return is
 }

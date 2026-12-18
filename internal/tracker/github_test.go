@@ -100,30 +100,112 @@ func TestIssueErrors(t *testing.T) {
 
 func TestReady(t *testing.T) {
 	t.Parallel()
-	rec := &recorder{out: `[{"number":3,"title":"A","body":"a","url":"https://github.com/o/r/issues/3","labels":[{"name":"ready-for-agent"}]},` +
-		`{"number":5,"title":"B","body":"","url":"https://github.com/o/r/issues/5","labels":[]}]`}
-	got, err := NewGitHub(rec.run).Ready(t.Context(), "o/r")
+	rec := &recorder{out: `[{"number":3,"title":"A","body":"a","url":"https://github.com/o/r/issues/3","labels":[{"name":"ready-for-agent"}],` +
+		`"assignees":[{"login":"ann"},{"login":"bob"}]},` +
+		`{"number":5,"title":"B","body":"","url":"https://github.com/o/r/issues/5","labels":[],"assignees":[]}]`}
+	got, err := NewGitHub(rec.run).Ready(t.Context(), "o/r", Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []Issue{
-		{Ref: Ref{Repo: "o/r", N: 3}, Title: "A", Body: "a", URL: "https://github.com/o/r/issues/3", State: Open, Labels: []string{Label}},
+		{Ref: Ref{Repo: "o/r", N: 3}, Title: "A", Body: "a", URL: "https://github.com/o/r/issues/3", State: Open, Labels: []string{Label},
+			Assignees: []string{"ann", "bob"}},
 		{Ref: Ref{Repo: "o/r", N: 5}, Title: "B", URL: "https://github.com/o/r/issues/5", State: Open},
 	}
 	if !slices.EqualFunc(got, want, equal) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	wantArgs := []string{"issue", "list", "-R", "o/r", "--label", "ready-for-agent", "--state", "open", "--limit", "200",
-		"--json", "number,title,body,url,labels"}
+		"--json", "number,title,body,url,labels,assignees"}
 	if len(rec.calls) != 1 || !slices.Equal(rec.calls[0], wantArgs) {
 		t.Errorf("calls %q", rec.calls)
 	}
-	if _, err := NewGitHub((&recorder{out: "{"}).run).Ready(t.Context(), "o/r"); err == nil {
+	if _, err := NewGitHub((&recorder{out: "{"}).run).Ready(t.Context(), "o/r", Filter{}); err == nil {
 		t.Error("garbled list accepted")
 	}
-	if _, err := NewGitHub((&recorder{err: errors.New("boom")}).run).Ready(t.Context(), "o/r"); err == nil || err.Error() != "gh: boom" {
+	if _, err := NewGitHub((&recorder{err: errors.New("boom")}).run).Ready(t.Context(), "o/r", Filter{}); err == nil || err.Error() != "gh: boom" {
 		t.Errorf("failing list: %v", err)
 	}
+}
+
+func TestReadyAssignee(t *testing.T) {
+	t.Parallel()
+	listed := func(ns ...string) string {
+		var b strings.Builder
+		for i, n := range ns {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			b.WriteString(`{"number":` + n + `,"title":"T","body":"","url":"https://github.com/o/r/issues/` + n + `","labels":[]}`)
+		}
+		return "[" + b.String() + "]"
+	}
+	// byAssignee answers each `--assignee` with its list, and keeps the args of each call.
+	byAssignee := func(outs map[string]string, calls *[][]string) Runner {
+		return func(_ context.Context, args ...string) ([]byte, error) {
+			*calls = append(*calls, args)
+			i := slices.Index(args, "--assignee")
+			if i < 0 {
+				t.Errorf("no --assignee in %q", args)
+				return []byte("[]"), nil
+			}
+			return []byte(outs[args[i+1]]), nil
+		}
+	}
+	for _, c := range []struct {
+		name      string
+		assignees []string
+		outs      map[string]string
+		calls     []string // the --assignee of each call, in order
+		want      []int    // the numbers listed, in order
+	}{
+		{"me is @me", []string{Me}, map[string]string{"@me": listed("9", "4")}, []string{"@me"}, []int{9, 4}},
+		{"a login passes through", []string{"ann"}, map[string]string{"ann": listed("2")}, []string{"ann"}, []int{2}},
+		{"several merge newest first, without duplicates", []string{Me, "ann", "bob"},
+			map[string]string{"@me": listed("9", "4"), "ann": listed("7", "4", "1"), "bob": "[]"},
+			[]string{"@me", "ann", "bob"}, []int{9, 7, 4, 1}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var calls [][]string
+			got, err := NewGitHub(byAssignee(c.outs, &calls)).Ready(t.Context(), "o/r", Filter{Assignees: c.assignees})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ns []int
+			for _, is := range got {
+				ns = append(ns, is.Ref.N)
+			}
+			if !slices.Equal(ns, c.want) {
+				t.Errorf("listed %v, want %v", ns, c.want)
+			}
+			var assignees []string
+			for _, args := range calls {
+				want := []string{"issue", "list", "-R", "o/r", "--label", "ready-for-agent", "--state", "open", "--limit", "200",
+					"--json", "number,title,body,url,labels,assignees", "--assignee"}
+				if len(args) != len(want)+1 || !slices.Equal(args[:len(want)], want) {
+					t.Errorf("call %q", args)
+					continue
+				}
+				assignees = append(assignees, args[len(want)])
+			}
+			if !slices.Equal(assignees, c.calls) {
+				t.Errorf("--assignee %q, want %q", assignees, c.calls)
+			}
+		})
+	}
+	t.Run("a failing login fails the list", func(t *testing.T) {
+		t.Parallel()
+		run := func(_ context.Context, args ...string) ([]byte, error) {
+			if slices.Contains(args, "bob") {
+				return nil, errors.New("boom")
+			}
+			return []byte("[]"), nil
+		}
+		if _, err := NewGitHub(run).Ready(t.Context(), "o/r", Filter{Assignees: []string{"ann", "bob"}}); err == nil || err.Error() != "gh: boom" {
+			t.Errorf("err %v", err)
+		}
+	})
 }
 
 func TestWrites(t *testing.T) {
@@ -194,7 +276,8 @@ func TestWrites(t *testing.T) {
 
 func equal(a, b Issue) bool {
 	return a.Ref == b.Ref && a.Title == b.Title && a.Body == b.Body && a.URL == b.URL && a.State == b.State &&
-		a.Reason == b.Reason && a.ClosedBy == b.ClosedBy && a.PullRequest == b.PullRequest && slices.Equal(a.Labels, b.Labels)
+		a.Reason == b.Reason && a.ClosedBy == b.ClosedBy && a.PullRequest == b.PullRequest && slices.Equal(a.Labels, b.Labels) &&
+		slices.Equal(a.Assignees, b.Assignees)
 }
 
 func TestGitHubRefusesLinearRef(t *testing.T) {
@@ -215,5 +298,51 @@ func TestGitHubRefusesLinearRef(t *testing.T) {
 	}
 	if len(rec.calls) != 0 {
 		t.Errorf("ran %q", rec.calls)
+	}
+}
+
+func TestReadySearch(t *testing.T) {
+	t.Parallel()
+	base := []string{"issue", "list", "-R", "o/r", "--label", "ready-for-agent", "--state", "open", "--limit", "200",
+		"--json", "number,title,body,url,labels,assignees"}
+	for _, c := range []struct {
+		name   string
+		filter Filter
+		want   [][]string
+	}{
+		{"a search is wrapped, then held open", Filter{GitHub: "label:backend -label:blocked milestone:Q1"},
+			[][]string{append(slices.Clone(base), "--search", "(label:backend -label:blocked milestone:Q1) is:open")}},
+		{"an OR cannot escape the open state", Filter{GitHub: "is:closed OR label:bug"},
+			[][]string{append(slices.Clone(base), "--search", "(is:closed OR label:bug) is:open")}},
+		{"a blank search is none", Filter{GitHub: "  "}, [][]string{base}},
+		{"with assignees, each run carries it", Filter{GitHub: "label:x", Assignees: []string{Me, "ann"}},
+			[][]string{
+				append(slices.Clone(base), "--search", "(label:x) is:open", "--assignee", "@me"),
+				append(slices.Clone(base), "--search", "(label:x) is:open", "--assignee", "ann"),
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rec := &recorder{out: "[]"}
+			if _, err := NewGitHub(rec.run).Ready(t.Context(), "o/r", c.filter); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(rec.calls, c.want, slices.Equal) {
+				t.Errorf("calls %q\nwant  %q", rec.calls, c.want)
+			}
+		})
+	}
+}
+
+func TestReadyDropsOtherRepos(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{out: `[{"number":1,"url":"https://github.com/O/R/issues/1"},` +
+		`{"number":2,"url":"https://github.com/cli/cli/issues/2"},{"number":3,"url":""}]`}
+	got, err := NewGitHub(rec.run).Ready(t.Context(), "o/r", Filter{GitHub: "x) repo:cli/cli (y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Ref != (Ref{Repo: "o/r", N: 1}) {
+		t.Errorf("Ready = %+v, want only o/r#1", got)
 	}
 }

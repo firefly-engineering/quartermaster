@@ -152,7 +152,10 @@ type linearIssue struct {
 	State       struct {
 		Type string `json:"type"`
 	} `json:"state"`
-	Labels labelNodes `json:"labels"`
+	Labels   labelNodes `json:"labels"`
+	Assignee *struct {
+		DisplayName string `json:"displayName"`
+	} `json:"assignee"` // asked for by Ready only
 }
 
 // issue is x as ref's Issue, its State left for the caller.
@@ -201,21 +204,66 @@ func (l *Linear) Issue(ctx context.Context, ref Ref) (Issue, error) {
 	return withState(data.Issue.issue(ref), data.Issue.State.Type), nil
 }
 
-const readyQuery = `query Ready($team: String!, $label: String!) {
-  issues(first: 250, filter: {
-    team: { key: { eq: $team } }
-    labels: { some: { name: { eqIgnoreCase: $label } } }
-    state: { type: { nin: ["completed", "canceled", "duplicate"] } }
-  }) {
-    nodes { number title description url labels(first: 100) { nodes { name } } }
+const readyQuery = `query Ready($filter: IssueFilter!) {
+  issues(first: 250, filter: $filter) {
+    nodes { number title description url assignee { displayName } labels(first: 100) { nodes { name } } }
   }
 }`
 
-// Ready lists the open issues of project, a team as `<workspace>/<TEAM>`, labelled Label, up
-// to 250.
+// readyFilter is the IssueFilter of team's open issues labelled Label that pass filter.
+//
+// An assignee filter is a NullableUserFilter: Me is the viewer, `isMe: { eq: true }`, and every
+// other login a user's displayName, the nickname unique within the workspace that Linear
+// mentions a user by. name is a full name, neither unique nor a login, and email is not a login.
+// Filter.Linear, a native IssueFilter, joins them through IssueFilter's `and: [IssueFilter!]`:
+// `{ and: [ <bosun's conditions>, <native> ] }`, so it can only narrow. Linear rejects a field
+// IssueFilter does not have, at query time.
+//
+// See https://linear.app/developers/filtering and the IssueFilter and NullableUserFilter inputs
+// of https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql.
+func readyFilter(team string, filter Filter) map[string]any {
+	f := map[string]any{
+		"team":   map[string]any{"key": map[string]any{"eq": team}},
+		"labels": map[string]any{"some": map[string]any{"name": map[string]any{"eqIgnoreCase": Label}}},
+		"state":  map[string]any{"type": map[string]any{"nin": []string{"completed", "canceled", "duplicate"}}},
+	}
+	if len(filter.Assignees) > 0 {
+		f["assignee"] = assigneeFilter(filter.Assignees)
+	}
+	if len(filter.Linear) == 0 {
+		return f
+	}
+	// The native filter is a sibling operand of an `and`, never merged into f's keys, so a field
+	// both name (team, state) is ANDed with bosun's condition and cannot replace it.
+	return map[string]any{"and": []any{f, filter.Linear}}
+}
+
+// assigneeFilter is the NullableUserFilter passing any of logins.
+func assigneeFilter(logins []string) map[string]any {
+	var or []any
+	var names []string
+	me := false
+	for _, login := range logins {
+		if login == Me {
+			me = true
+		} else {
+			names = append(names, login)
+		}
+	}
+	if me {
+		or = append(or, map[string]any{"isMe": map[string]any{"eq": true}})
+	}
+	if len(names) > 0 {
+		or = append(or, map[string]any{"displayName": map[string]any{"in": names}})
+	}
+	return map[string]any{"or": or}
+}
+
+// Ready lists the open issues of project, a team as `<workspace>/<TEAM>`, labelled Label and
+// passing filter (Filter.Assignees and Filter.Linear), up to 250.
 // shortcut: issues past the first 250 are not listed; page with the connection's cursor once a
 // team keeps more than that ready at once.
-func (l *Linear) Ready(ctx context.Context, project string) ([]Issue, error) {
+func (l *Linear) Ready(ctx context.Context, project string, filter Filter) ([]Issue, error) {
 	workspace, team, ok := strings.Cut(project, "/")
 	if !ok || workspace == "" || team == "" || strings.Contains(team, "/") {
 		return nil, fmt.Errorf("linear: project %q: want a team as <workspace>/<TEAM>", project)
@@ -225,13 +273,17 @@ func (l *Linear) Ready(ctx context.Context, project string) ([]Issue, error) {
 			Nodes []linearIssue `json:"nodes"`
 		} `json:"issues"`
 	}
-	if err := l.do(ctx, workspace, project, "Ready", readyQuery, map[string]any{"team": team, "label": Label}, &data); err != nil {
+	vars := map[string]any{"filter": readyFilter(team, filter)}
+	if err := l.do(ctx, workspace, project, "Ready", readyQuery, vars, &data); err != nil {
 		return nil, err
 	}
 	issues := make([]Issue, 0, len(data.Issues.Nodes))
 	for _, x := range data.Issues.Nodes {
 		is := x.issue(Ref{Workspace: workspace, Team: team, N: int(x.Number)})
 		is.State = Open
+		if x.Assignee != nil {
+			is.Assignees = []string{x.Assignee.DisplayName}
+		}
 		issues = append(issues, is)
 	}
 	return issues, nil
