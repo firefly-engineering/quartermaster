@@ -23,6 +23,8 @@ func (f *syncBW) run(_ context.Context, _ string, args ...string) ([]byte, error
 		return []byte(bwTaskJSON), nil
 	case "ready":
 		return []byte("[]"), nil
+	case "create":
+		return []byte("bw-c3d4\n"), nil
 	}
 	return nil, nil
 }
@@ -97,5 +99,32 @@ func TestSyncedRefusesOtherRefsUnsynced(t *testing.T) {
 	f := &syncBW{}
 	if _, err := f.tracker().Issue(t.Context(), Ref{Repo: "o/r", N: 1}); err == nil || len(f.calls) != 0 {
 		t.Errorf("err %v, calls %v", err, f.calls)
+	}
+}
+
+func TestSyncedCreateSyncsAfter(t *testing.T) {
+	t.Parallel()
+	f := &syncBW{syncErr: errors.New("offline")}
+	s := f.tracker()
+	ref, err := s.Create(t.Context(), "o/r", NewTask{Title: "T"})
+	if err != nil || ref.Task != "bw-c3d4" {
+		t.Fatalf("ref %+v, err %v: a failed sync is a warning", ref, err)
+	}
+	if !slices.Equal(f.calls, []string{"create", "sync"}) {
+		t.Errorf("calls %v", f.calls)
+	}
+	if w := s.Warnings(); len(w) != 1 || !strings.Contains(w[0], "offline") {
+		t.Errorf("warnings %v", w)
+	}
+}
+
+func TestSyncedCreateFailureSyncsNothing(t *testing.T) {
+	t.Parallel()
+	f := &syncBW{}
+	if _, err := f.tracker().Create(t.Context(), "o/r", NewTask{Title: "--x"}); err == nil {
+		t.Fatal("want an error")
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("calls %v", f.calls)
 	}
 }

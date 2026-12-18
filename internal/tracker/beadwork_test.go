@@ -234,7 +234,7 @@ func TestBeadworkWrites(t *testing.T) {
 		do   func(*Beadwork) error
 		want []string
 	}{
-		{"comment", func(b *Beadwork) error { return b.Comment(ctx, bwRef, "-x --json hi") }, []string{"comment", "bw-a1b2", "-x --json hi"}},
+		{"comment", func(b *Beadwork) error { return b.Comment(ctx, bwRef, "hi -x --json") }, []string{"comment", "bw-a1b2", "hi -x --json"}},
 		{"label on", func(b *Beadwork) error { return b.SetLabel(ctx, bwRef, "needs-triage", true) }, []string{"label", "bw-a1b2", "+needs-triage"}},
 		{"label off", func(b *Beadwork) error { return b.SetLabel(ctx, bwRef, Label, false) }, []string{"label", "bw-a1b2", "-ready-for-agent"}},
 		{"close", func(b *Beadwork) error { return b.SetState(ctx, bwRef, Closed, "") }, []string{"close", "bw-a1b2"}},
@@ -281,5 +281,75 @@ func TestBeadworkWriteRefusals(t *testing.T) {
 	g := &fakeBW{err: errors.New(`error: no issue found matching "bw-a1b2"`)}
 	if err := g.tracker().Comment(ctx, bwRef, "x"); !errors.Is(err, ErrNotFound) || len(g.calls) != 1 {
 		t.Errorf("err %v, calls %+v", err, g.calls)
+	}
+}
+
+func TestBeadworkCreate(t *testing.T) {
+	t.Parallel()
+	p := 0
+	f := &fakeBW{replies: map[string]string{"create": "bw-c3d4\n"}}
+	ref, err := f.tracker().Create(t.Context(), "o/r", NewTask{Title: "T", Description: "D", Type: "bug", Priority: &p,
+		Labels: []string{"x", LabelTriage}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref != (Ref{Repo: "o/r", Task: "bw-c3d4"}) || ref.URL() != "beadwork:o/r/bw-c3d4" {
+		t.Errorf("ref %+v", ref)
+	}
+	want := []string{"create", "T", "--silent", "--labels", "needs-triage,x", "--type", "bug", "--priority", "0", "--description", "D"}
+	if len(f.calls) != 1 || f.calls[0].dir != "/checkouts/o/r" || !slices.Equal(f.calls[0].args, want) {
+		t.Errorf("calls %+v, want %v", f.calls, want)
+	}
+}
+
+func TestBeadworkCreateMinimalAlwaysTriages(t *testing.T) {
+	t.Parallel()
+	f := &fakeBW{replies: map[string]string{"create": "bw-c3d4"}}
+	if _, err := f.tracker().Create(t.Context(), "o/r", NewTask{Title: "T"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"create", "T", "--silent", "--labels", "needs-triage"}; !slices.Equal(f.calls[0].args, want) {
+		t.Errorf("args %v, want %v", f.calls[0].args, want)
+	}
+}
+
+func TestBeadworkCreateRefusals(t *testing.T) {
+	t.Parallel()
+	five := 5
+	for _, c := range []struct {
+		name, project, reply string
+		task                 NewTask
+		want                 string
+	}{
+		{"project", "nope", "bw-a1b2", NewTask{Title: "T"}, "owner/repo"},
+		{"empty title", "o/r", "bw-a1b2", NewTask{Title: " "}, "title"},
+		{"flag title", "o/r", "bw-a1b2", NewTask{Title: "--json"}, "title"},
+		{"priority", "o/r", "bw-a1b2", NewTask{Title: "T", Priority: &five}, "priority"},
+		{"label", "o/r", "bw-a1b2", NewTask{Title: "T", Labels: []string{"a,b"}}, "label"},
+		{"type", "o/r", "bw-a1b2", NewTask{Title: "T", Type: "a b"}, "type"},
+		{"no checkout", "o/nowhere", "bw-a1b2", NewTask{Title: "T"}, "no checkout"},
+		{"junk id", "o/r", "created bw-a1b2", NewTask{Title: "T"}, "not a task id"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeBW{replies: map[string]string{"create": c.reply}}
+			_, err := f.tracker().Create(t.Context(), c.project, c.task)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("err %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestBeadworkCommentRefusesFlagLikeText(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{"", "  ", "-p", "--json"} {
+		b := NewBeadwork(func(context.Context, string, ...string) ([]byte, error) {
+			t.Fatalf("bw ran for comment %q", body)
+			return nil, nil
+		}, func(string) (string, error) { return "/repo", nil })
+		if err := b.Comment(context.Background(), Ref{Repo: "o/r", Task: "bw-a1b2"}, body); err == nil {
+			t.Errorf("Comment(%q): want an error", body)
+		}
 	}
 }

@@ -43,13 +43,15 @@ Without it, stop and say so: never edit the note by hand instead.
 | `refresh` | reconcile the note with GitHub and the agents' panes |
 | `prompt_send` | send a work item's prompt to an available agent of its tier's harness in its project's workspace; records the pane on the item and leaves its state |
 | `task_dispatch` | start work on a ref or a work item, in its project's session or in a fresh agent |
+| `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 
 `attention` writes nothing, so it commits nothing. The user reaches a pane it lists with
 `worklog jump <item-id | pane-id>` (`--back` returns); `jump` is a command for the user, not a tool.
 
 `prompt_send` is the tool form of the ▶ button's `worklog send`: see
 [Buttons](#buttons). The server lists each tool's input schema. Every tool but `day_open`
-takes an optional `date`, today (UTC) by default.
+takes an optional `date`, today (UTC) by default. `private_task` does not touch the note, so it
+takes no `date` and commits nothing.
 
 ## Every tool commits
 
@@ -66,6 +68,27 @@ Between refreshes the note can lag: a merged PR stays 🔍 until the next `refre
 
 Times come from the clock, in UTC. When the user gives a time for the status line or an
 objective's refinement, pass it as `at`; never estimate one.
+
+## Private tasks
+
+A project may have a private tracker: tasks kept on a `beadwork` branch pushed to a private
+remote and nowhere else. Its refs read `beadwork:owner/repo/<task>`. You write to it with
+`private_task`, never with `bw`: a fresh checkout has no `.git` for `bw` to find, and the tool runs
+`bw` in the project's main checkout and syncs after the write.
+
+- `{"action": "create", "project", "title", "description"?, "type"?, "priority"? (0 most urgent
+  to 4), "labels"?}` returns the task's `beadwork:` link in `ref`. The task always carries
+  `needs-triage`, whatever labels you pass: beadwork records no author, so the user triages by label.
+- `{"action": "comment", "ref", "text"}` appends a comment; an unknown id is an error naming it.
+- A project with no `private = { remote = … }` is refused, naming it: do not work around it by
+  filing the task on the public tracker.
+- Show `warnings` to the user: a failed `bw sync` means the task exists locally but may not have
+  reached the private remote.
+
+A private task's text is private. Never copy its title, description or comments into a PR, a
+branch name, a commit message or a public issue; refer to the work by what the change does, not
+by what the task said. Reading, listing and closing private tasks are not tools: you get a task's
+text in the prompt you are dispatched with, and `refresh` closes it.
 
 ## The note
 

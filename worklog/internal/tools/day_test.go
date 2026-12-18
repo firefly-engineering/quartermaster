@@ -424,8 +424,8 @@ func TestMCP(t *testing.T) {
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"action_upsert", "attention", "carryover_verdict", "day_open", "day_read", "item_transition",
-		"item_upsert", "next_set", "objective_set", "part_write", "process_set", "prompt_send", "refresh", "status_set",
-		"task_dispatch"}) {
+		"item_upsert", "next_set", "objective_set", "part_write", "private_task", "process_set", "prompt_send", "refresh",
+		"status_set", "task_dispatch"}) {
 		t.Fatalf("tools %v", names)
 	}
 
@@ -506,7 +506,7 @@ func TestRunVerb(t *testing.T) {
 	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t))}, false)
 	ts := All(d)
 	if got := Verbs(ts); !slices.Equal(got, []string{"open", "read", "attention", "objective", "item", "transition", "part", "action", "process", "next", "status", "verdict",
-		"refresh", "send", "dispatch"}) {
+		"refresh", "send", "dispatch", "private_task"}) {
 		t.Fatalf("verbs %v", got)
 	}
 	ctx := context.Background()

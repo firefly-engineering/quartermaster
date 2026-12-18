@@ -226,6 +226,15 @@ func All(d Deps) []Tool {
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
 			Run: d.taskDispatch,
 		},
+		Def[PrivateTaskInput, PrivateTaskOutput]{
+			Name: "private_task", Verb: "private_task",
+			Description: "Write to a project's private tracker (ADR 0017), which agents do through this tool and never " +
+				"through bw. Action create: project, title, optional description, type, priority 0-4 and labels; the task " +
+				"always gets needs-triage; returns its beadwork:owner/repo/<task> link. Action comment: ref and text. " +
+				"Refused for a project with no private = { remote = … }. Never copy a private task's text into a PR, branch " +
+				"or commit. Failed syncs come back in warnings.",
+			Run: d.privateTask,
+		},
 	}
 }
 
