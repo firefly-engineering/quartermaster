@@ -1,4 +1,4 @@
-// Package refresh reconciles a day's note with GitHub and rex (ADR 0003, spec §6 and §11):
+// Package refresh reconciles a day's note with GitHub, Linear and rex (ADR 0003, spec §6 and §11):
 // it moves a work item only where the evidence proves the move, and says why it left every
 // other item it checked as it was.
 //
@@ -15,6 +15,10 @@
 //     closed as not planned or as a duplicate is DROPPED. An open one, a PR closed unmerged or
 //     an issue closed with no reason proves nothing. A WAITING item completes too, since what
 //     it waited on is done: the merged PR, or what closed the issue, is its summary (§4.3).
+//   - Linear, for an item whose title leads with a Linear link (ADR 0013): an issue in a
+//     workflow state of type completed is DONE, canceled or duplicate DROPPED, the summary
+//     naming that Linear state; any other state proves nothing. A Linear failure, or a
+//     workspace with no key, skips the item with why.
 //   - rex, for an IN_PROGRESS item with a dispatch marker, which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE.

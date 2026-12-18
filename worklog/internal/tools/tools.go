@@ -190,7 +190,7 @@ func All(d Deps) []Tool {
 		},
 		Def[RefreshInput, RefreshOutput]{
 			Name: "refresh", Verb: "refresh",
-			Description: "Reconcile the note with GitHub and rex, applying only what the evidence proves " +
+			Description: "Reconcile the note with GitHub, Linear and rex, applying only what the evidence proves " +
 				"(spec §11): a merged PR or an issue closed as completed moves its item to DONE with the PR or " +
 				"commit; an issue closed as not planned or a duplicate, to DROPPED; a dispatched IN_PROGRESS " +
 				"item whose pane is gone or whose agent exited, to WAITING (\"worker exited\"), never DONE; a " +

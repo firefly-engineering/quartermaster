@@ -36,10 +36,15 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	return d.refreshWith(ctx, in, d.reconciler())
 }
 
-// reconciler asks GitHub, rex, jj and git through the commands d resolved.
+// reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved. A router
+// sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
 func (d Deps) reconciler() refresh.Reconciler {
+	trk := tracker.Router{GitHub: tracker.NewGitHub(refresh.Command("gh", d.GH, d.Env))}
+	if d.Linear != nil {
+		trk.Linear = d.Linear
+	}
 	return refresh.Reconciler{
-		Tracker: tracker.NewGitHub(refresh.Command("gh", d.GH, d.Env)), Rex: rex.New(d.Rex, d.Env),
+		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		Projects: d.Config.Projects,
 	}

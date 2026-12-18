@@ -3,6 +3,8 @@ package refresh
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -553,24 +555,100 @@ func TestGatherThroughAnyTracker(t *testing.T) {
 	}
 }
 
-// TestGatherSkipsLinearRef leaves a Linear ref's item alone, saying why: its tracker is not read yet.
-func TestGatherSkipsLinearRef(t *testing.T) {
+// linearNote is a note with one work item per Linear ref, ids lin1... in the order of titles.
+const linearNote = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
+	"- 🔄 [ENG-1](https://linear.app/acme/issue/ENG-1): shipped ^lin1\n" +
+	"- 🔄 [ENG-2](https://linear.app/acme/issue/ENG-2): canceled ^lin2\n" +
+	"- 🔄 [ENG-3](https://linear.app/acme/issue/ENG-3): started ^lin3\n" +
+	"- 🔄 [ENG-4](https://linear.app/acme/issue/ENG-4): gone ^lin4\n" +
+	"- 🔄 [r#9](https://github.com/o/r/issues/9): github ^gh9\n"
+
+// TestGatherReconcilesLinearRefs routes a Linear ref to the Linear tracker and a GitHub ref to
+// GitHub: completed is DONE, canceled DROPPED, each naming the Linear state; others prove nothing.
+func TestGatherReconcilesLinearRefs(t *testing.T) {
 	t.Parallel()
-	const src = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-		"- 🔄 [ENG-412](https://linear.app/acme/issue/ENG-412): linear ^lin\n"
-	n, err := note.Parse([]byte(src))
+	n, err := note.Parse([]byte(linearNote))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr := trackertest.New(t)
-	_, applied, skipped, err := Reconciler{Tracker: tr, Rex: rextest.New(t).Client()}.Gather(t.Context(), n).Apply([]byte(src))
+	lref := func(k int) tracker.Ref { return tracker.Ref{Workspace: "acme", Team: "ENG", N: k} }
+	gh, lin := trackertest.New(t), trackertest.New(t)
+	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 9}, State: tracker.Closed, Reason: tracker.NotPlanned, URL: "https://github.com/o/r/issues/9"})
+	lin.Add(tracker.Issue{Ref: lref(1), State: tracker.Closed, Reason: tracker.Completed, URL: "https://linear.app/acme/issue/ENG-1"})
+	lin.Add(tracker.Issue{Ref: lref(2), State: tracker.Closed, Reason: tracker.NotPlanned, URL: "https://linear.app/acme/issue/ENG-2"})
+	lin.Add(tracker.Issue{Ref: lref(3)})
+	rec := Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()}
+	_, applied, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "Linear refs are not reconciled yet") {
-		t.Errorf("applied %+v, skipped %+v", applied, skipped)
+	want := []Applied{
+		{Item: "lin1", Ref: "acme/ENG-1", From: "IN_PROGRESS", To: "DONE", Summary: "Linear state completed: https://linear.app/acme/issue/ENG-1"},
+		{Item: "lin2", Ref: "acme/ENG-2", From: "IN_PROGRESS", To: "DROPPED", Summary: "Linear state canceled: https://linear.app/acme/issue/ENG-2"},
+		{Item: "gh9", Ref: "o/r#9", From: "IN_PROGRESS", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/9"},
 	}
-	if len(tr.Reads()) != 0 {
-		t.Errorf("tracker read %v", tr.Reads())
+	if !slices.EqualFunc(applied, want, equalApplied) {
+		t.Errorf("applied %+v", applied)
+	}
+	if len(skipped) != 2 || !strings.Contains(skipped[0].Reason, "acme/ENG-3 is open") ||
+		!strings.Contains(skipped[1].Reason, "not found") {
+		t.Errorf("skipped %+v", skipped)
+	}
+	if len(gh.Reads()) != 1 || len(lin.Reads()) != 4 {
+		t.Errorf("reads: gh %v, linear %v", gh.Reads(), lin.Reads())
+	}
+}
+
+// TestGatherSkipsLinearFailures leaves a Linear item alone, with why, when its workspace has no
+// key or the API fails, and still reconciles the GitHub item beside it.
+func TestGatherSkipsLinearFailures(t *testing.T) {
+	t.Parallel()
+	n, err := note.Parse([]byte(linearNote))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	t.Cleanup(api.Close)
+	for name, keys := range map[string]map[string]tracker.Key{
+		"no workspace": {},
+		"api failure":  {"acme": func(context.Context) (string, error) { return "k", nil }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gh := trackertest.New(t)
+			gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 9}, State: tracker.Closed, Reason: tracker.Completed, ClosedBy: "https://github.com/o/r/pull/9"})
+			lin := tracker.NewLinear(api.Client(), api.URL, keys)
+			rec := Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()}
+			_, applied, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(applied) != 1 || applied[0].Item != "gh9" || len(skipped) != 4 {
+				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+			}
+			want := "no [linear.acme] in config"
+			if name == "api failure" {
+				want = "HTTP 502"
+			}
+			if !strings.Contains(skipped[0].Reason, want) {
+				t.Errorf("reason %q, want %q", skipped[0].Reason, want)
+			}
+		})
+	}
+}
+
+// TestGatherLinearNotAvailable skips a Linear ref when no Linear tracker was built.
+func TestGatherLinearNotAvailable(t *testing.T) {
+	t.Parallel()
+	n, err := note.Parse([]byte(linearNote))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := Reconciler{Tracker: tracker.Router{GitHub: trackertest.New(t)}, Rex: rextest.New(t).Client()}
+	_, _, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
+	if err != nil || len(skipped) == 0 || !strings.Contains(skipped[0].Reason, "linear: not available") {
+		t.Errorf("skipped %+v, err %v", skipped, err)
 	}
 }
