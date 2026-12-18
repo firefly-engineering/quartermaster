@@ -542,9 +542,10 @@ The flake exports:
 | Output | Content |
 |---|---|
 | `packages.<system>.worklog` (default) | the static `worklog` binary (`CGO_ENABLED=0`) |
+| `packages.<system>.bosun` | the `bosun` binary, the suite's second tool ([`bosun.md`](bosun.md), [ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md)) |
 | `packages.<system>.skills` | a Claude plugin directory holding `skills/worklog`, `skills/worktree-build-cache` and `skills/mass-implement` ([ADR 0010]), for `programs.agentSkills.plugins` or `programs.claude-code.plugins` |
-| `homeManagerModules.default` | `programs.quartermaster.worklog` ([§10.1]) |
-| `overlays.default` | `worklog` |
+| `homeManagerModules.default` | `programs.quartermaster.worklog` ([§10.1]) and `programs.quartermaster.bosun` ([`bosun.md`](bosun.md)) |
+| `overlays.default` | `worklog` and `bosun` |
 | `checks` | the package build with its tests, the skill bundle against its manifest, and the module evaluated on home-manager |
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, as in toolbox. The dev shell
