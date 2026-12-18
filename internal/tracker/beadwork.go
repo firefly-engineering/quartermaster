@@ -141,16 +141,40 @@ func (b *Beadwork) Issue(ctx context.Context, ref Ref) (Issue, error) {
 	return t.issue(ref.Repo)
 }
 
+// beadworkFlags are the `bw list` flags a Filter.Beadwork may carry, each taking one value. They
+// only select tasks: the rest of `bw list` chooses its status, its size or its output.
+var beadworkFlags = []string{"--type", "--label", "--priority", "--grep"}
+
+// CheckBeadworkFilter reports why args is not a Filter.Beadwork: a list of flag and value pairs,
+// each flag one of --type, --label, --priority and --grep, each value non-empty and not itself a
+// flag.
+func CheckBeadworkFilter(args []string) error {
+	for i := 0; i < len(args); i += 2 {
+		if !slices.Contains(beadworkFlags, args[i]) {
+			return fmt.Errorf("%q: want one of %s", args[i], strings.Join(beadworkFlags, ", "))
+		}
+		if i+1 == len(args) || strings.TrimSpace(args[i+1]) == "" || strings.HasPrefix(args[i+1], "-") {
+			return fmt.Errorf("%s: want a value after it", args[i])
+		}
+	}
+	return nil
+}
+
 // Ready runs `bw ready --json` in project's main checkout: its open tasks, and its deferred
 // ones whose date has passed, that no open task blocks, in bw's order (most urgent first).
 // It keeps those labelled Label and never those labelled LabelHuman. Only Filter.Assignees is
 // read, naming the assignees to keep; Me is refused, as bw has no accounts to resolve it.
+// Filter.Beadwork narrows further: Ready keeps only the tasks `bw list <flags> --limit 0 --json`
+// lists too (--limit 0 is no limit), so the picking rule above is never widened.
 func (b *Beadwork) Ready(ctx context.Context, project string, filter Filter) ([]Issue, error) {
 	if !ValidRepo(project) {
 		return nil, fmt.Errorf("bw: project %q: want owner/repo", project)
 	}
 	if slices.Contains(filter.Assignees, Me) {
 		return nil, errors.New("bw: cannot resolve the assignee \"me\": bw has no accounts, so name a login")
+	}
+	if err := CheckBeadworkFilter(filter.Beadwork); err != nil {
+		return nil, fmt.Errorf("bw: filter: %w", err)
 	}
 	out, err := b.bw(ctx, project, "ready", "--json")
 	if err != nil {
@@ -160,12 +184,30 @@ func (b *Beadwork) Ready(ctx context.Context, project string, filter Filter) ([]
 	if err := json.Unmarshal(out, &ts); err != nil { // "null" when none are ready
 		return nil, fmt.Errorf("bw: %s: %w", project, err)
 	}
+	var listed map[string]bool
+	if len(filter.Beadwork) > 0 && len(ts) > 0 {
+		args := append(append([]string{"list"}, filter.Beadwork...), "--limit", "0", "--json")
+		if out, err = b.bw(ctx, project, args...); err != nil {
+			return nil, err
+		}
+		var ls []bwTask
+		if err := json.Unmarshal(out, &ls); err != nil {
+			return nil, fmt.Errorf("bw: %s: %w", project, err)
+		}
+		listed = make(map[string]bool, len(ls))
+		for _, l := range ls {
+			listed[l.ID] = true
+		}
+	}
 	issues := make([]Issue, 0, len(ts))
 	for _, t := range ts {
 		if !slices.Contains(t.Labels, Label) || slices.Contains(t.Labels, LabelHuman) {
 			continue
 		}
 		if len(filter.Assignees) > 0 && !slices.Contains(filter.Assignees, t.Assignee) {
+			continue
+		}
+		if len(filter.Beadwork) > 0 && !listed[t.ID] {
 			continue
 		}
 		is, err := t.issue(project)

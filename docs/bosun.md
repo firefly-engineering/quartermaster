@@ -81,7 +81,9 @@ check the git and jj guards: `worklog refresh` does, and shows the jj setting to
 A filter narrows the `ready-for-agent` issues bosun picks as new work, on shared repos and
 Linear teams especially. The top-level `[filter]` is every project's; a project's own `filter`
 replaces it whole (its fields never merge with the top-level's, so `filter = {}` lifts it for
-that project). There is no default: with neither, every ready issue is a candidate.
+that project). There is no default: with neither, every ready issue is a candidate. A project with a
+[private tracker](#private-tasks) is filtered the same way: `assignee` applies to its tasks too, and
+`beadwork` narrows them.
 
 ```toml
 [filter]
@@ -97,6 +99,10 @@ filter = { github = "label:backend -label:blocked milestone:Q1" }
 [projects."acme/web"]
 # Linear: any IssueFilter, as a TOML table
 filter = { assignee = ["me"], linear = { priority = { lte = 2 }, project = { name = { eq = "Q4" } } } }
+
+[projects."acme/infra"]
+# beadwork: `bw list` flags, for the project's private tasks
+filter = { assignee = ["me"], beadwork = ["--label", "backend", "--priority", "1"] }
 ```
 
 `assignee` lists tracker logins; an issue passes when it is assigned to any of them. `me` is
@@ -117,6 +123,10 @@ the other ignores:
 - `linear` is a table holding any Linear
   [`IssueFilter`](https://github.com/linear/linear/blob/master/packages/sdk/src/schema.graphql),
   sent as the JSON it decodes to.
+- `beadwork` is a list of `bw list` flags and their values, for a project's private tasks:
+  `--type`, `--label`, `--priority` and `--grep`, each followed by one value. Any other flag, a
+  flag with no value, or the `--flag=value` form fails the load, so a filter can only select:
+  it never reads closed tasks, a status or a different output.
 
 A native filter only narrows. Bosun's own conditions (the `ready-for-agent` label, an open
 issue, the Linear team, and `assignee`) always apply: GitHub's query is wrapped as
@@ -125,6 +135,14 @@ drop its own open state when the query names a closed one), and Linear's filter 
 `and: [<bosun's conditions>, <yours>]`. The two trackers' filters are not portable: a `github`
 query means nothing to Linear, nor a `linear` table to GitHub, so a top-level native filter
 suits only a setup whose projects all use that tracker. Put it in the projects' own `filter`.
+
+`beadwork` only narrows too: the tracker runs `bw ready --json`, which lists the tasks no open
+task blocks, and keeps those `bw list <flags> --limit 0 --json` also lists (`--limit 0` is no
+limit; `bw list` stops at 10 otherwise), so a flag cannot bring a blocked, closed or
+`ready-for-human` task in. `assignee` on a private tracker names logins as `bw` records them, free
+text, and `me` is `git config user.name` read in the project's checkout, resolved by bosun before
+the tracker is called: with no `git`, or no name set, the project's private tasks are not listed and
+the pass says why, its shared issues unaffected. A shared tracker's `me` stays its key's user.
 
 A mistake fails differently on each side. A GitHub query typo, such as a misspelled label,
 matches nothing rather than failing, so a project that suddenly has no new work may have a bad
@@ -199,8 +217,22 @@ may be negative.
 
 For each project that opted in, the pass lists the project's `ready-for-agent` issues, filtered
 by the project's [filter](#filter). A project with a `linear` entry gets them from its Linear
-team, otherwise from its GitHub repo: it takes one tracker's issues, never both. A Linear
+team, otherwise from its GitHub repo. A Linear
 issue is first resolved to a repo (above), and belongs to the project when that is it.
+
+#### Private tasks
+
+A project with a `private` table ([ADR 0017](adr/0017-a-project-may-have-a-private-tracker.md))
+also has its private tracker's tasks listed: those labelled `ready-for-agent`, never
+`ready-for-human`, that no open task blocks. They join the shared issues in the project's one
+queue, [ranked](#order) together and held to the project's and the global caps. A failing tracker is
+reported, and the other's work is still picked. A task's work item has the task id lowercased as
+its id (`bw-a1b2`; a child task's `.` becomes `-`) and the ref `beadwork:owner/repo/<task>`, in
+the project's *Agent queue*, and is dispatched `fresh` like any other: its checkout, jj
+workspace, branch and agent carry the task id ([spec §9.2](spec.md)). The agent's prompt holds
+the task's title, description and comments, and tells it to write the PR and the commits from the
+diff and never to quote the task, since the PR is public and the task is not. The PR's branch is
+the task id, so the [unblock](#unblock) pass finds it as it finds any other.
 
 An issue is never picked when:
 
@@ -229,14 +261,15 @@ started twice; a finished agent's tab is closed first.
 Candidates are ranked, and the first take the free slots:
 
 1. an issue an unsettled (not `DONE` or `DROPPED`) objective of today's note names, by its ref
-   (`acme/web#7`, `acme/ENG-12`), its URL, or for Linear its bare identifier (`ENG-12`), as a
-   whole word: `acme/web#7` is not in `acme/web#70`;
+   (`acme/web#7`, `acme/ENG-12`, `beadwork:acme/web/bw-a1b2`), its URL, or for Linear its bare
+   identifier (`ENG-12`) and for a private task its bare id (`bw-a1b2`), as a
+   whole word: `acme/web#7` is not in `acme/web#70`, nor `bw-a1b2` in its child `bw-a1b2.1`;
 2. the tracker's priority: Linear's urgent, high, medium, low, then none (priority 0, which
-   GitHub's issues always have, sort last);
+   GitHub's issues always have, sort last). Beadwork's P0 is urgent, P1 high, P2 medium, and P3
+   and P4 low; a task with no priority sorts with the none;
 3. the project's `weight`, higher first;
 4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then its
-   number, lowest (oldest) first. A project takes one tracker's issues, so the ref part only
-   orders issues of one tracker.
+   number, lowest (oldest) first, then a private task's id.
 
 ### Caps
 

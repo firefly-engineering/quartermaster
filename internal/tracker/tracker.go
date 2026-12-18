@@ -126,6 +126,10 @@ type Filter struct {
 	// Linear is a Linear IssueFilter as a generic map (what a TOML table decodes to). Only
 	// Linear reads it. Empty is none.
 	Linear map[string]any
+	// Beadwork is a list of `bw list` flags and their values, such as `--label backend`
+	// `--priority 1`: only --type, --label, --priority and --grep (see CheckBeadworkFilter). Only
+	// beadwork reads it, which keeps the tasks `bw list` lists too, so it only narrows. Empty is none.
+	Beadwork []string
 }
 
 // Tracker is one issue tracker. Every method but Ready takes the issue's Ref; Ready takes a

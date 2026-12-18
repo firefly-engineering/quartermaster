@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
@@ -48,11 +49,16 @@ type Pass struct {
 	GitHub tracker.Tracker // the GitHub projects' issues; nil when gh is not available
 	Linear tracker.Tracker // the Linear projects' issues; nil when there is none
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), synced around its
-	// reads and writes; nil when none does. Nothing reads it yet.
+	// reads and writes; nil when none does. A project with a `private` table has its ready tasks
+	// listed with its shared issues, in one queue.
 	Beadwork tracker.Tracker
-	Reviews  Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
-	Agents   Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
-	Out      io.Writer // what the pass did, a line each
+	// Git runs git with args and returns its standard output, for `git -C <checkout> config
+	// user.name`, which `me` in a private tracker's assignee filter means (bw has no accounts); nil
+	// when git is not available.
+	Git     private.Git
+	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
+	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
+	Out     io.Writer // what the pass did, a line each
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
@@ -194,16 +200,60 @@ func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) 
 	return r.GitHub.Ready(ctx, repo, filter)
 }
 
-// candidates are the issues of project repo the pass may dispatch. A Linear issue belongs to
-// repo when the resolver says so, and when it resolves to none, to a triage when repo is the
-// first of the candidates that opted in, so one project's pass handles it.
+// privateIssues lists the ready tasks of project repo's private tracker (ADR 0017), or none when
+// it has no private tracker. The filter is the project's own, with `me` resolved: bw has no
+// accounts, so `me` is the `git config user.name` of the project's checkout.
+func (r *run) privateIssues(ctx context.Context, repo string) ([]tracker.Issue, error) {
+	pr := r.cfg.Projects[repo]
+	if pr.Private == nil {
+		return nil, nil
+	}
+	if r.Beadwork == nil {
+		return nil, errors.New("beadwork is not available")
+	}
+	filter := r.cfg.ProjectFilter(repo)
+	if slices.Contains(filter.Assignees, tracker.Me) {
+		name, err := r.userName(ctx, r.cfg.Checkout(repo))
+		if err != nil {
+			return nil, fmt.Errorf("private tracker: assignee %q: %w", tracker.Me, err)
+		}
+		filter.Assignees = slices.Clone(filter.Assignees)
+		for i, a := range filter.Assignees {
+			if a == tracker.Me {
+				filter.Assignees[i] = name
+			}
+		}
+	}
+	return r.Beadwork.Ready(ctx, repo, filter)
+}
+
+// userName is `git config user.name` in the checkout dir.
+func (r *run) userName(ctx context.Context, dir string) (string, error) {
+	if r.Git == nil {
+		return "", errors.New("git is not available to read user.name")
+	}
+	out, err := r.Git(ctx, "-C", dir, "config", "user.name")
+	if err != nil {
+		return "", fmt.Errorf("reading git config user.name in %s: %w", dir, err)
+	}
+	name := strings.TrimSpace(string(out))
+	if name == "" {
+		return "", fmt.Errorf("git config user.name is empty in %s", dir)
+	}
+	return name, nil
+}
+
+// candidates are the issues of project repo the pass may dispatch: its shared tracker's, and its
+// private tracker's tasks when it has one, in one list. A Linear issue belongs to repo when the
+// resolver says so, and when it resolves to none, to a triage when repo is the first of the
+// candidates that opted in, so one project's pass handles it. A failure of one tracker is
+// reported and leaves the other's work in.
 func (r *run) candidates(ctx context.Context, repo string) []candidate {
+	var cs []candidate
 	issues, err := r.issues(ctx, repo)
 	if err != nil {
 		r.report(fmt.Errorf("dispatch: %s: %w", repo, err))
-		return nil
 	}
-	var cs []candidate
 	for _, is := range issues {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue // the supervised mode: never picked
@@ -212,6 +262,18 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 			if c, ok := r.linear(ctx, repo, is); ok {
 				cs = append(cs, c)
 			}
+			continue
+		}
+		if c, ok := r.implement(repo, is); ok {
+			cs = append(cs, c)
+		}
+	}
+	tasks, err := r.privateIssues(ctx, repo)
+	if err != nil {
+		r.report(fmt.Errorf("dispatch: %s: %w", repo, err))
+	}
+	for _, is := range tasks {
+		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue
 		}
 		if c, ok := r.implement(repo, is); ok {
@@ -399,10 +461,13 @@ func triagePrompt(is tracker.Issue, repos []string) string {
 	return b.String()
 }
 
-// itemID is the id of the work item for ref: a GitHub ref's repo name and number, `web-12`, or
-// a Linear ref's lowercased identifier, `eng-412`, which a fresh dispatch names its checkout by
-// too. Ids are lowercase letters, digits and `-` (spec §4.1).
+// itemID is the id of the work item for ref: a GitHub ref's repo name and number, `web-12`, a
+// Linear ref's lowercased identifier, `eng-412`, or a beadwork ref's task id, lowercased,
+// `bw-a1b2` (tracker.TaskName); a fresh dispatch names its checkout by the last two too. Ids are lowercase letters, digits and `-` (spec §4.1).
 func itemID(ref tracker.Ref) string {
+	if ref.Beadwork() {
+		return tracker.TaskName(ref.Task)
+	}
 	if ref.Linear() {
 		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
 	}

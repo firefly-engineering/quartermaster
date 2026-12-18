@@ -353,3 +353,80 @@ func TestBeadworkCommentRefusesFlagLikeText(t *testing.T) {
 		}
 	}
 }
+
+func TestBeadworkReadyFilter(t *testing.T) {
+	t.Parallel()
+	ready := `[
+ {"id":"bw-0001","status":"open","labels":["ready-for-agent"]},
+ {"id":"bw-0002","status":"open","labels":["ready-for-human","bug"]},
+ {"id":"bw-0003","status":"open","labels":["ready-for-agent","bug"]},
+ {"id":"bw-0004","status":"open","labels":["ready-for-agent","bug"],"assignee":"ann"}
+]`
+	// bw list --label bug also lists a task that is not ready, one not labelled ready-for-agent, and
+	// the ready-for-human one: the filter intersects, so none of these widens the result.
+	list := `[{"id":"bw-0002"},{"id":"bw-0003"},{"id":"bw-0004"},{"id":"bw-9999"}]`
+	f := &fakeBW{replies: map[string]string{"ready": ready, "list": list}}
+	got, err := f.tracker().Ready(t.Context(), "o/r", Filter{Beadwork: []string{"--label", "bug", "--priority", "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, is := range got {
+		ids = append(ids, is.Ref.Task)
+	}
+	if !slices.Equal(ids, []string{"bw-0003", "bw-0004"}) {
+		t.Errorf("listed %v", ids)
+	}
+	if len(f.calls) != 2 || !slices.Equal(f.calls[1].args, []string{"list", "--label", "bug", "--priority", "1", "--limit", "0", "--json"}) ||
+		f.calls[1].dir != "/checkouts/o/r" {
+		t.Errorf("calls %+v", f.calls)
+	}
+
+	// With an assignee too, both narrow.
+	f = &fakeBW{replies: map[string]string{"ready": ready, "list": list}}
+	got, _ = f.tracker().Ready(t.Context(), "o/r", Filter{Beadwork: []string{"--label", "bug"}, Assignees: []string{"ann"}})
+	if len(got) != 1 || got[0].Ref.Task != "bw-0004" {
+		t.Errorf("assignee and filter: %+v", got)
+	}
+
+	// A list that is "null" keeps nothing; no ready task runs no list.
+	f = &fakeBW{replies: map[string]string{"ready": ready, "list": "null"}}
+	if got, err = f.tracker().Ready(t.Context(), "o/r", Filter{Beadwork: []string{"--type", "bug"}}); err != nil || len(got) != 0 {
+		t.Errorf("null list: %+v, %v", got, err)
+	}
+	f = &fakeBW{replies: map[string]string{"ready": "null"}}
+	if _, err = f.tracker().Ready(t.Context(), "o/r", Filter{Beadwork: []string{"--type", "bug"}}); err != nil || len(f.calls) != 1 {
+		t.Errorf("no ready task: %v, calls %+v", err, f.calls)
+	}
+
+	// A flag that is not a selector never reaches bw.
+	f = &fakeBW{replies: map[string]string{"ready": ready}}
+	if _, err = f.tracker().Ready(t.Context(), "o/r", Filter{Beadwork: []string{"--all"}}); err == nil || len(f.calls) != 0 {
+		t.Errorf("--all: err %v, calls %+v", err, f.calls)
+	}
+}
+
+func TestCheckBeadworkFilter(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args []string
+		ok   bool
+	}{
+		{nil, true},
+		{[]string{"--type", "bug", "--label", "x y", "--priority", "1", "--grep", "needle"}, true},
+		{[]string{"--label", "a", "--label", "b"}, true},
+		{[]string{"--status", "closed"}, false},
+		{[]string{"--limit", "3"}, false},
+		{[]string{"--all"}, false},
+		{[]string{"--json"}, false},
+		{[]string{"--label"}, false},
+		{[]string{"--label", ""}, false},
+		{[]string{"--label", "--all"}, false},
+		{[]string{"bug"}, false},
+		{[]string{"--label=bug"}, false},
+	} {
+		if err := CheckBeadworkFilter(c.args); (err == nil) != c.ok {
+			t.Errorf("%q: %v", c.args, err)
+		}
+	}
+}

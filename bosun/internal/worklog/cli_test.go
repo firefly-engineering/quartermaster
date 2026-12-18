@@ -134,6 +134,27 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("after the failed dispatch: %+v, %v", day.Items, err)
 	}
 
+	// A private task: the item bosun makes for it, id the lowercased task id and the ref its
+	// `beadwork:` link, is upserted, read back with that ref, and dispatched fresh as a ref the
+	// worklog accepts: it gets as far as starting the agent, which fails here (no rex, no checkout).
+	if err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "bw-a1b2", Repo: "o/r", Bucket: worklog.AgentQueue, Title: "Make it fast",
+		Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}); err != nil {
+		t.Fatal(err)
+	}
+	if day, err = c.Day(t.Context()); err != nil ||
+		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
+		t.Errorf("the private task's item: %+v, %v", day.Items, err)
+	}
+	err = c.Dispatch(t.Context(), "bw-a1b2", worklog.Fresh)
+	if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
+		strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "ref") {
+		t.Errorf("dispatch of a private task's item: %v, want the worklog's failure to start an agent", err)
+	}
+	if day, err = c.Day(t.Context()); err != nil ||
+		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
+		t.Errorf("after the failed dispatch of the private task: %+v, %v", day.Items, err)
+	}
+
 	// DispatchWith: an IN_REVIEW item with a checkout, and an instruction. The worklog takes the
 	// input, finds the item and its checkout, then fails to start an agent as it has no rex here
 	// (nothing real starts); the item stays IN_REVIEW with its marker.

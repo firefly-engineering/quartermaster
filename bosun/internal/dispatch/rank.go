@@ -49,7 +49,11 @@ func priority(is tracker.Issue) int {
 //  2. tracker priority: Linear's urgent, high, medium, low, then none (GitHub's always);
 //  3. the project's weight, higher first;
 //  4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then
-//     its number, lowest first.
+//     its number (a beadwork task: its id), lowest first.
+//
+// A beadwork task's priority P0 to P4 has been mapped onto the same scale by its tracker
+// (P0 urgent, P1 high, P2 medium, P3 and P4 low), so a project's private and shared work rank
+// together.
 func rank(cs []candidate) {
 	slices.SortStableFunc(cs, func(a, b candidate) int {
 		switch {
@@ -67,6 +71,7 @@ func rank(cs []candidate) {
 			strings.Compare(a.issue.Ref.Workspace, b.issue.Ref.Workspace),
 			strings.Compare(a.issue.Ref.Team, b.issue.Ref.Team),
 			cmp.Compare(a.issue.Ref.N, b.issue.Ref.N),
+			strings.Compare(a.issue.Ref.Task, b.issue.Ref.Task),
 		)
 	})
 }
@@ -100,7 +105,8 @@ func choose(cs []candidate, s slots) []candidate {
 }
 
 // mentions reports whether text names issue is: by its ref (`o/r#7`, `acme/ENG-12`), by its URL,
-// or, for a Linear issue, by its bare identifier (`ENG-12`). A name counts only as a whole word:
+// or, for a Linear issue, by its bare identifier (`ENG-12`), or, for a beadwork task, by its bare
+// id (`bw-a1b2`) or its `beadwork:` link. A name counts only as a whole word:
 // `o/r#7` is not in `o/r#70`, nor `ENG-1` in `ENG-12`.
 func mentions(text string, is tracker.Issue) bool {
 	names := []string{is.Ref.String()}
@@ -110,6 +116,8 @@ func mentions(text string, is tracker.Issue) bool {
 	if is.Ref.Linear() {
 		names = append(names, is.Ref.Team+"-"+strconv.Itoa(is.Ref.N),
 			"https://linear.app/"+is.Ref.Workspace+"/issue/"+is.Ref.Team+"-"+strconv.Itoa(is.Ref.N))
+	} else if is.Ref.Beadwork() {
+		names = append(names, is.Ref.Task)
 	} else {
 		names = append(names, "https://github.com/"+is.Ref.Repo+"/issues/"+strconv.Itoa(is.Ref.N))
 	}
@@ -117,7 +125,8 @@ func mentions(text string, is tracker.Issue) bool {
 }
 
 // hasWord reports whether text holds name with no name character, a letter, digit, `-` or `_`,
-// right before or after it.
+// right before or after it. A `.` and a digit after it continue the name too, so `bw-a1b2` is
+// not in its child `bw-a1b2.1`.
 func hasWord(text, name string) bool {
 	for from := 0; ; {
 		i := strings.Index(text[from:], name)
@@ -126,7 +135,7 @@ func hasWord(text, name string) bool {
 		}
 		i += from
 		end := i + len(name)
-		if (i == 0 || !wordRune(lastRune(text[:i]))) && (end == len(text) || !wordRune(firstRune(text[end:]))) {
+		if (i == 0 || !wordRune(lastRune(text[:i]))) && (end == len(text) || !wordRune(firstRune(text[end:])) && !childSuffix(text[end:])) {
 			return true
 		}
 		from = i + 1
@@ -148,4 +157,9 @@ func lastRune(s string) rune {
 		last = r
 	}
 	return last
+}
+
+// childSuffix reports whether s starts with `.` and a digit: the `.1` of a child task's id.
+func childSuffix(s string) bool {
+	return len(s) > 1 && s[0] == '.' && s[1] >= '0' && s[1] <= '9'
 }

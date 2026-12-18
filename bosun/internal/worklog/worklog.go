@@ -50,7 +50,7 @@ type section struct {
 // Project is what bosun reads of a project's section in today's note.
 type Project struct {
 	// Branches are the names of the checkouts the section's `fresh` dispatch markers record
-	// (`ws=` paths' last element): `issue-<N>`, a Linear identifier or a batch's item id.
+	// (`ws=` paths' last element): `issue-<N>`, a Linear identifier, a private task's id or a batch's item id.
 	// Each is the branch of a dispatch (spec §9.2).
 	Branches map[string]bool
 	// NextPart is the number a new Part takes: one after the highest.

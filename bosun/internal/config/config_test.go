@@ -211,6 +211,15 @@ func TestNativeFilter(t *testing.T) {
 		{"linear not a table", "[filter]\nlinear = \"priority\"\n", tracker.Filter{}, tracker.Filter{}, "filter.linear: want a table"},
 		{"linear a list", "[projects.\"o/r\".filter]\nlinear = [1]\n", tracker.Filter{}, tracker.Filter{}, "projects.\"o/r\".filter.linear: want a table"},
 		{"github not a string", "[filter]\ngithub = [\"x\"]\n", tracker.Filter{}, tracker.Filter{}, "bosun.toml"},
+		{"beadwork flags", "[filter]\nbeadwork = [\"--label\", \"backend\", \"--priority\", \"1\"]\n" + projects,
+			tracker.Filter{Beadwork: []string{"--label", "backend", "--priority", "1"}}, tracker.Filter{Beadwork: []string{"--label", "backend", "--priority", "1"}}, ""},
+		{"a project's beadwork replaces the top-level filter whole",
+			"[filter]\nassignee = [\"me\"]\nbeadwork = [\"--type\", \"bug\"]\n[projects.\"o/r\".filter]\nbeadwork = [\"--grep\", \"x\"]\n[projects.\"o/s\"]\n",
+			tracker.Filter{Beadwork: []string{"--grep", "x"}}, tracker.Filter{Assignees: []string{"me"}, Beadwork: []string{"--type", "bug"}}, ""},
+		{"beadwork flag not allowed", "[filter]\nbeadwork = [\"--status\", \"closed\"]\n", tracker.Filter{}, tracker.Filter{}, "filter.beadwork: "},
+		{"project beadwork flag not allowed", "[projects.\"o/r\".filter]\nbeadwork = [\"--all\"]\n", tracker.Filter{}, tracker.Filter{}, "projects.\"o/r\".filter.beadwork: "},
+		{"beadwork flag without value", "[filter]\nbeadwork = [\"--label\"]\n", tracker.Filter{}, tracker.Filter{}, "filter.beadwork: --label: want a value"},
+		{"beadwork not a list", "[filter]\nbeadwork = \"--label x\"\n", tracker.Filter{}, tracker.Filter{}, "bosun.toml"},
 		{"unknown key still fails", "[filter]\ngithub = \"x\"\njira = \"y\"\n", tracker.Filter{}, tracker.Filter{}, "unknown key filter.jira"},
 	}
 	for _, tt := range tests {
