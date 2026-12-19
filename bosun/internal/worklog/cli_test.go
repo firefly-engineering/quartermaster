@@ -407,23 +407,53 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("refresh: %+v, %v, want no change and no error", rf, err)
 	}
 
-	// A day with no note is ErrNoNote: the CLI's text is all there is to match.
+	// A day with no journal still has its records (ADR 0021): the read lists them with no
+	// objectives or Parts, and what a tick does with them, the upsert of a pick or an event and
+	// a transition, needs no journal either.
 	empty := filepath.Join(tmp, "empty-repo")
-	if err := os.MkdirAll(filepath.Join(empty, "worklog"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(empty, "worklog", "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(empty, "worklog", "items", "r-4.md"), []byte("---\nstate: TODO\nkind: issue\ntitle: Backlog\nrepo: o/r\nref: o/r#4\n---\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg2 := filepath.Join(tmp, "empty.toml")
 	if err := os.WriteFile(cfg2, []byte("[vault]\nrepo = "+strconv.Quote(empty)+"\ndir = \"worklog\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := worklog.New(run, cfg2).Day(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
-		t.Errorf("Day with no note: %v, want ErrNoNote", err)
+	nc := worklog.New(run, cfg2)
+	nday, err := nc.Day(t.Context())
+	if err != nil {
+		t.Fatalf("Day with no journal: %v, want the records", err)
+	}
+	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-4", Title: "Backlog", State: "TODO", Ref: "o/r#4"}); len(nday.Items) != 1 || nday.Items[0] != want || len(nday.Objectives) != 0 || len(nday.Parts) != 0 {
+		t.Errorf("Day with no journal: %+v, want the one record and nothing of the journal", nday)
+	}
+	if _, err := nc.Project(t.Context(), "o/r"); !errors.Is(err, worklog.ErrNoSection) {
+		t.Errorf("Project with no journal: %v, want ErrNoSection", err)
+	}
+	pick, err := nc.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "Pick", Ref: "o/r#11"})
+	if err != nil || pick.ID != "r-11" {
+		t.Fatalf("upsert with no journal: %+v, %v", pick, err)
+	}
+	ev, err := nc.UpsertItem(t.Context(), worklog.NewItem{ID: "bosun-budget", Kind: worklog.KindEvent, Title: "Low"})
+	if err != nil || ev.ID != "bosun-budget" {
+		t.Fatalf("event with no journal: %+v, %v", ev, err)
+	}
+	if err := nc.Transition(t.Context(), ev.ID, "DONE", "cleared: ok"); err != nil {
+		t.Errorf("transition with no journal: %v", err)
+	}
+	if nday, err = nc.Day(t.Context()); err != nil || len(nday.Items) != 2 {
+		t.Errorf("Day after: %+v, %v, want the backlog record and the pick, the event closed", nday, err)
+	}
+	if _, err := os.Stat(filepath.Join(empty, "worklog", time.Now().UTC().Format(time.DateOnly)+".md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a journal was created: %v", err)
 	}
 	// Refresh and rituals read the records, not the journal: with no journal they run.
-	if _, err := worklog.New(run, cfg2).Refresh(t.Context()); err != nil {
+	if _, err := nc.Refresh(t.Context()); err != nil {
 		t.Errorf("Refresh with no note: %v, want none", err)
 	}
-	if _, err := worklog.New(run, cfg2).Rituals(t.Context()); err != nil {
+	if _, err := nc.Rituals(t.Context()); err != nil {
 		t.Errorf("Rituals with no note: %v, want none", err)
 	}
 }

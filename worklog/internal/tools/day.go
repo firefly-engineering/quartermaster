@@ -289,24 +289,30 @@ type DayReadInput struct {
 
 // DayReadOutput is day_read's result.
 type DayReadOutput struct {
-	Path     string           `json:"path" jsonschema:"the journal's path"`
-	Note     NoteView         `json:"note" jsonschema:"every unit the parser could place. A journal holds the status, objectives and Parts; a note of the old layout, read for history with date, holds its buckets, Next and carry-over too"`
+	Path     string           `json:"path" jsonschema:"the journal's path; empty when today has no journal"`
+	Note     *NoteView        `json:"note" jsonschema:"null when today has no journal (day_open has not run): the records are still listed. Otherwise every unit the parser could place. A journal holds the status, objectives and Parts; a note of the old layout, read for history with date, holds its buckets, Next and carry-over too"`
 	Errors   []ParseErrorView `json:"errors" jsonschema:"the units it could not, by line; empty when the note parses"`
 	Records  []RecordView     `json:"records" jsonschema:"the open records, now, whatever the date: those in Next first, by rank, then by project and id; a ticked manual action is not open"`
 	Warnings []string         `json:"warnings,omitempty" jsonschema:"a file of items/ that is no record, and was skipped"`
 }
 
 // dayRead returns the day's journal as structured data, with what failed to parse, and the open
-// records. It never writes. A note of the old layout is read for history.
+// records. It never writes. A note of the old layout is read for history. The records need no
+// journal: today's missing one is a null note, not an error (ADR 0021); a missing journal of a
+// date asked for by name is an error.
 func (d Deps) dayRead(_ context.Context, in DayReadInput) (DayReadOutput, error) {
 	out := DayReadOutput{Errors: []ParseErrorView{}, Records: []RecordView{}}
 	path, src, err := d.readDay(in.Date)
-	if err != nil {
+	switch {
+	case errors.Is(err, errNoNote) && in.Date == "":
+		// No journal today: the records alone.
+	case err != nil:
 		return DayReadOutput{}, err
+	default:
+		n, perr := note.Parse(src)
+		v := view(n, src)
+		out.Path, out.Note, out.Errors = path, &v, parseErrors(perr)
 	}
-	n, perr := note.Parse(src)
-	v := view(n, src)
-	out.Path, out.Note, out.Errors = path, v, parseErrors(perr)
 	rs, err := openRecords(d.records())
 	if err != nil {
 		out.Warnings = append(out.Warnings, "records skipped: "+err.Error())
@@ -316,6 +322,9 @@ func (d Deps) dayRead(_ context.Context, in DayReadInput) (DayReadOutput, error)
 	}
 	return out, nil
 }
+
+// errNoNote is the error of reading a day whose journal is missing or empty.
+var errNoNote = errors.New("no note")
 
 // readDay is the note of date, YYYY-MM-DD, today's when it is "": its path and its source. A
 // missing or empty note is an error.
@@ -333,7 +342,7 @@ func (d Deps) readDay(date string) (path string, src []byte, err error) {
 	path = filepath.Join(vault, date+".md")
 	src, err = os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && note.Empty(src) {
-		return "", nil, fmt.Errorf("no note for %s at %s: day_open creates today's", date, path)
+		return "", nil, fmt.Errorf("%w for %s at %s: day_open creates today's", errNoNote, date, path)
 	}
 	if err != nil {
 		return "", nil, err

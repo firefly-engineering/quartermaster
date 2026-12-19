@@ -131,7 +131,8 @@ func All(d Deps) []Tool {
 			Description: "Return the day's journal as structured data (status, objectives, Parts, parse errors) and the open " +
 				"records: those in Next first, by rank, then by project and id, each with its state, ref, tier, route, " +
 				"summary, rank, ▶ link, prompt and dispatch marker. A date reads an older note, of the old layout " +
-				"too, for history; the records are always the open ones now.",
+				"too, for history; the records are always the open ones now. Today's journal need not exist: with none, \"note\" is " +
+				"null and the records are still listed (a date asked for by name with no note is an error).",
 			Run: d.dayRead,
 		},
 		Def[AttentionInput, AttentionOutput]{

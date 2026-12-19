@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run; a day with no note is skipped), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -388,9 +388,11 @@ An issue is never picked when:
 - it has an open blocker, so it waits ([below](#blocked-issues));
 - its project has no free slot (below).
 
-The pass reads the open records once with `worklog note read`, which also reads today's journal:
-with no journal for today (the worklog's `day_open` has not run) nothing is dispatched, silently,
-exit 0. Everything else, `refresh` and `rituals` included, needs no journal. The pass prints only
+The pass reads the open records once with `worklog note read`. The records are the work
+([ADR 0021](adr/0021-work-items-are-records-and-the-day-is-a-journal.md)), so the pass needs no
+journal: with none for today (the worklog's `day_open` has not run) `read` returns the records
+with a null `note`, and picks, unblocks and events run as on any day. Only what the journal alone
+holds, its objectives and Parts, is missing, and bosun treats both as optional. The pass prints only
 what it did (a dispatch, a triage, a question, a skip) and errors: a quiet tick prints nothing. The
 claim check does not look at the day: a record made last week and still `IN_PROGRESS` claims its
 issue today, which a lookup of today's note alone missed. The dispatch of a record that has a
@@ -447,7 +449,7 @@ Per [ADR 0019](adr/0019-rituals-keep-agents-unblocked.md), an expired login must
 agents. When any project has a `dispatch` table, the dispatch pass starts by calling
 `worklog note rituals`, which runs every `[[rituals]]` check, updates the note's *Rituals* section
 and returns each ritual's `{name, scope, due, why?}` and the worklog's `[tiers]` table. A tick
-that dispatches for no project checks nothing, and a day with no note has nothing to hold.
+that dispatches for no project checks nothing, and the rituals need no journal.
 
 While a ritual is due, the pass holds back what its `scope` covers:
 
@@ -811,7 +813,7 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 
 | Gate | Passes when |
 |---|---|
-| `dispatched` | the head is in the repo, and its branch names a checkout a `fresh` dispatch marker (`ws=`) in the project's section of today's note records: `issue-<N>`, a Linear identifier or a batch's item id (spec §9.2). The note is read with `worklog note read`; with no note for today, or no section for the project, nothing is merged |
+| `dispatched` | the head is in the repo, and its branch names a checkout a `fresh` dispatch marker (`ws=`) in the project's section of today's note records: `issue-<N>`, a Linear identifier or a batch's item id (spec §9.2). The note is read with `worklog note read`; with no note for today, or no section for the project, nothing is merged (the one pass that still needs the journal) |
 | `native-stack` | a stack of several PRs is exactly one open GitHub native stack (above); a lone PR passes |
 | `checks` | every check run on the head has completed as success, neutral or skipped, and every commit status is success; at least one check is reported. All checks count, not only the branch-protection's required ones |
 | `mergeable` | not a draft, and GitHub reports it mergeable (no conflicts); a mergeability GitHub has not computed yet holds the stack until the next pass |
@@ -911,7 +913,7 @@ each as it lists the others, `why` `event`. A record an older bosun filed under 
   in turn with `record` (record_read), which sees a closed record, until one has none; an id has
   no `--` (spec §4.5), hence the word. A project named `<x>-again-<n>` beside `<x>` is as
   unsupported as the other pairs above.
-- **The vault cannot take it** (no journal today, which `read` needs, or a failing write): the
+- **The vault cannot take it** (a failing write): the
   event goes to the output as `bosun: event ^<id>: <title>`, the other events are still written,
   and the write error is joined into the tick's error. Nothing the passes did is undone.
 

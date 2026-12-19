@@ -466,6 +466,23 @@ func TestDayReadMissing(t *testing.T) {
 	}
 }
 
+// TestDayReadNoJournalToday lists the open records of a day nobody opened: the note is null,
+// with no path, and a date asked for by name with no note is still an error.
+func TestDayReadNoJournalToday(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, map[string]string{"items/a.md": "---\nstate: TODO\nkind: issue\ntitle: A\nrepo: o/r\n---\n"}, false)
+	out, err := d.dayRead(t.Context(), DayReadInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Note != nil || out.Path != "" || len(out.Errors) != 0 || len(out.Records) != 1 || out.Records[0].ID != "a" {
+		t.Fatalf("got %+v, want a null note and the one record", out)
+	}
+	if _, err := d.dayRead(t.Context(), DayReadInput{Date: "2026-10-19"}); err == nil || !strings.Contains(err.Error(), "no note") {
+		t.Fatalf("a named date with no note: %v, want an error", err)
+	}
+}
+
 // TestMCP lists the tools and calls some over MCP, as a client does.
 func TestMCP(t *testing.T) {
 	t.Parallel()

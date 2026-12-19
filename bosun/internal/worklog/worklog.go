@@ -132,14 +132,6 @@ func (c *Client) WritePart(ctx context.Context, p Part) error {
 	return err
 }
 
-// ErrNoNote is the error of reading a day with no journal: the worklog's `day_open` has not run.
-// Only Day reads one.
-var ErrNoNote = errors.New("no note for today")
-
-// noNote is how the worklog's CLI starts the error of a read of a day with no note
-// (`no note for <date> at <path>: day_open creates today's`). It has no code to match.
-const noNote = "no note for "
-
 // Terminal reports whether state, a work item's state as day_read names it, is DONE or DROPPED.
 func Terminal(state string) bool { return state == "DONE" || state == "DROPPED" }
 
@@ -175,21 +167,20 @@ func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
 // or on someone, or it is finished. A TODO record is the backlog (ADR 0021).
 func (i Item) Claimed() bool { return i.State != "TODO" }
 
-// Day is what bosun reads of today's journal and the open records for the dispatch pass.
+// Day is what bosun reads of the open records and today's journal for the dispatch pass. The
+// journal is optional: with none, Objectives and Parts are empty.
 type Day struct {
 	Objectives []Objective
 	Items      []Item // every open record, whatever the day it was made: day_read lists no closed one
 	Parts      []Part // every Part of every project, as written: a Part bosun wrote reads back whole
 }
 
-// Day reads today's journal and the open records (`read`). A day whose journal is not open
-// (day_open has not run) is ErrNoNote.
+// Day reads the open records and, when today's journal exists, its objectives and Parts
+// (`read`). The records are the work (ADR 0021): a day whose journal is not open (day_open has
+// not run) has its records and no Objectives or Parts, and is no error.
 func (c *Client) Day(ctx context.Context) (Day, error) {
 	out, err := c.call(ctx, "read", map[string]any{})
 	if err != nil {
-		if strings.Contains(err.Error(), noNote) {
-			return Day{}, fmt.Errorf("%w: %w", ErrNoNote, err)
-		}
 		return Day{}, err
 	}
 	var v view

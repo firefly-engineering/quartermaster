@@ -35,7 +35,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | Tool | Use it to |
 |---|---|
 | `day_open` | create today's journal: the status line, and the previous note's unmet objectives |
-| `day_read` | read a journal (status, objectives, Parts, parse errors) and the open records, those in *Next* first |
+| `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null before `day_open`) and the open records, those in *Next* first |
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
