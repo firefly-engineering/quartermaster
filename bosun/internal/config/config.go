@@ -43,10 +43,15 @@ type Config struct {
 
 // Project is one project's entry in bosun.toml.
 type Project struct {
-	Linear    *LinearSource `toml:"linear"`
-	AutoMerge *AutoMerge    `toml:"auto_merge"`
-	Filter    *Filter       `toml:"filter"` // replaces the top-level filter whole
-	Dispatch  *Dispatch     `toml:"dispatch"`
+	// Linear says which Linear issues belong to the project. It is not a bosun.toml key: the
+	// worklog's config declares it (projects."o/r".linear), and main sets it from `worklog note
+	// projects` through [Config.ResolveLinear]. Nil before that, and for a project with none.
+	Linear *LinearSource `toml:"-"`
+	// MovedLinear is the key's old home, which load refuses.
+	MovedLinear movedLinear `toml:"linear"`
+	AutoMerge   *AutoMerge  `toml:"auto_merge"`
+	Filter      *Filter     `toml:"filter"` // replaces the top-level filter whole
+	Dispatch    *Dispatch   `toml:"dispatch"`
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
 	// when it has none. Load checks the name; main checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
@@ -74,11 +79,6 @@ func (c Config) validate() error {
 			errs = append(errs, fmt.Errorf("projects.%q: want owner/repo", repo))
 			continue
 		}
-		if l := c.Projects[repo].Linear; l != nil {
-			if err := l.validate(); err != nil {
-				errs = append(errs, fmt.Errorf("projects.%q.linear: %w", repo, err))
-			}
-		}
 		if pr := c.Projects[repo]; pr.Private != nil {
 			if err := pr.Private.Validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.private: %w", repo, err))
@@ -93,23 +93,10 @@ func (c Config) validate() error {
 			if err := d.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.dispatch: %w", repo, err))
 			}
-			if l := c.Projects[repo].Linear; l != nil {
-				ws, _, _ := strings.Cut(l.Team, "/")
-				if _, ok := c.Linear[ws]; !ok {
-					errs = append(errs, fmt.Errorf("projects.%q.dispatch: its Linear team %q needs a [linear.%s] with api_key_command", repo, l.Team, ws))
-				}
-			}
 		}
 		if am := c.Projects[repo].AutoMerge; am != nil {
 			if err := am.validate(); err != nil {
 				errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", repo, err))
-			}
-			// Auto-merge reads a Linear-dispatched PR's issue labels, so it needs the key.
-			if l := c.Projects[repo].Linear; l != nil {
-				ws, _, _ := strings.Cut(l.Team, "/")
-				if _, ok := c.Linear[ws]; !ok {
-					errs = append(errs, fmt.Errorf("projects.%q.auto_merge: its Linear team %q needs a [linear.%s] with api_key_command", repo, l.Team, ws))
-				}
 			}
 		}
 	}
@@ -129,6 +116,38 @@ func (c Config) validate() error {
 	}
 	if c.Worklog.Config != "" && !filepath.IsAbs(c.Worklog.Config) {
 		errs = append(errs, fmt.Errorf("worklog.config %q is not an absolute path", c.Worklog.Config))
+	}
+	return errors.Join(errs...)
+}
+
+// ResolveLinear sets each project's Linear source from byRepo, the worklog's mapping by owner/repo,
+// and checks it: a well-formed team, and for a project that has a dispatch or an auto_merge table
+// a [linear.<workspace>] to hold the workspace's key. A repo of byRepo that is no project here is
+// left out; a project with no entry has none. Every problem is reported, joined.
+func (c *Config) ResolveLinear(byRepo map[string]LinearSource) error {
+	var errs []error
+	for _, repo := range slices.Sorted(maps.Keys(c.Projects)) {
+		pr := c.Projects[repo]
+		pr.Linear = nil
+		if l, ok := byRepo[repo]; ok {
+			if err := l.validate(); err != nil {
+				errs = append(errs, fmt.Errorf("worklog projects.%q.linear: %w", repo, err))
+				continue
+			}
+			pr.Linear = &l
+			ws, _, _ := strings.Cut(l.Team, "/")
+			if _, ok := c.Linear[ws]; !ok {
+				for _, use := range []struct {
+					on   bool
+					name string
+				}{{pr.Dispatch != nil, "dispatch"}, {pr.AutoMerge != nil, "auto_merge"}} {
+					if use.on {
+						errs = append(errs, fmt.Errorf("projects.%q.%s: its Linear team %q (from the worklog) needs a [linear.%s] with api_key_command", repo, use.name, l.Team, ws))
+					}
+				}
+			}
+		}
+		c.Projects[repo] = pr
 	}
 	return errors.Join(errs...)
 }

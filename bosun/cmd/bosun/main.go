@@ -149,8 +149,37 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	// failed write goes to the output and fails the tick no earlier than the passes would.
 	ctx := context.Background()
 	rec := events.New(stdout)
+	// The worklog's config declares each project's Linear team (spec §3); the passes need it.
+	if err := resolveLinear(ctx, &cfg, h); err != nil {
+		err = fmt.Errorf("linear: %w", err)
+		failAll(rec, "auto-merge", projectsWith(cfg, func(p config.Project) bool { return p.AutoMerge != nil }), err)
+		failAll(rec, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
+		return errors.Join(err, flushEvents(ctx, cfg, h, rec))
+	}
 	err = errors.Join(mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec))
 	return errors.Join(err, flushEvents(ctx, cfg, h, rec))
+}
+
+// resolveLinear sets each project's Linear source in cfg from the worklog's config, through
+// `worklog note projects`. A config with no project that has a dispatch or an auto_merge table,
+// the only passes that read Linear, looks up no worklog.
+func resolveLinear(ctx context.Context, cfg *config.Config, h host) error {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil }) {
+		return nil
+	}
+	wl, err := worklogClient(*cfg, h)
+	if err != nil {
+		return err
+	}
+	linears, err := wl.Linears(ctx)
+	if err != nil {
+		return err
+	}
+	byRepo := make(map[string]config.LinearSource, len(linears))
+	for repo, l := range linears {
+		byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
+	}
+	return cfg.ResolveLinear(byRepo)
 }
 
 // flushEvents writes the events the passes reported into today's note, through the worklog. With

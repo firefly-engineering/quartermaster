@@ -22,3 +22,12 @@ func (l LinearSource) validate() error {
 	}
 	return nil
 }
+
+// movedLinear refuses a project's `linear` key in bosun.toml: the Linear team is declared once,
+// in the worklog's config, and bosun reads it from the worklog.
+type movedLinear map[string]any
+
+// UnmarshalTOML implements toml.Unmarshaler.
+func (movedLinear) UnmarshalTOML(any) error {
+	return errors.New("linear: moved to worklog.toml: declare it there, as projects.\"<owner>/<repo>\".linear = { team, project }; bosun reads it from the worklog")
+}

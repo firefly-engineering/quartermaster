@@ -568,7 +568,9 @@ func TestLoadProjectLinear(t *testing.T) {
 		{"valid", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
 		{"not a team", key + "[projects.\"o/r\"]\nlinear = { team = \"ENG\" }\n", `projects."o/r".linear.team: team "ENG"`},
 		{"no key for the workspace", "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n", `workspace "acme" needs a [linear.acme]`},
-		{"unknown key", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", project = \"x\" }\n", "unknown key"},
+		{"with a project", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", project = \"Checkout\" }\n", ""},
+		{"empty project", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", project = \"\" }\n", `projects."o/r".linear.project is empty`},
+		{"unknown key", key + "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", x = \"x\" }\n", "unknown key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

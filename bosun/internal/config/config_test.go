@@ -57,16 +57,11 @@ func TestLoadProjects(t *testing.T) {
 	tests := []struct {
 		name, toml, wantErr string
 	}{
-		{"team only", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
-		{"team and project", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\", project = \"Q4\" }\n", ""},
 		{"no linear", "[projects.\"a/b\"]\n", ""},
+		{"linear moved to the worklog", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", "linear: moved to worklog.toml"},
+		{"linear table moved to the worklog", "[projects.\"a/b\".linear]\nteam = \"acme/ENG\"\nproject = \"Q4\"\n", "linear: moved to worklog.toml"},
+		{"empty linear moved to the worklog", "[projects.\"a/b\"]\nlinear = {}\n", "linear: moved to worklog.toml"},
 		{"bad repo key", "[projects.\"ab\"]\n", `projects."ab"`},
-		{"bare team key", "[projects.\"a/b\"]\nlinear = { team = \"ENG\" }\n", "want <workspace>/<TEAM>"},
-		{"lowercase team", "[projects.\"a/b\"]\nlinear = { team = \"acme/eng\" }\n", "want <workspace>/<TEAM>"},
-		{"uppercase workspace", "[projects.\"a/b\"]\nlinear = { team = \"Acme/ENG\" }\n", "want <workspace>/<TEAM>"},
-		{"missing team", "[projects.\"a/b\"]\nlinear = { project = \"Q4\" }\n", "want <workspace>/<TEAM>"},
-		{"empty project", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\", project = \"\" }\n", "project is empty"},
-		{"unknown linear key", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\", bogus = 1 }\n", "unknown key projects.\"a/b\".linear.bogus"},
 		{"unknown project key", "[projects.\"a/b\"]\nbogus = 1\n", "unknown key projects.\"a/b\".bogus"},
 	}
 	for _, tt := range tests {
@@ -89,17 +84,55 @@ func TestLoadProjects(t *testing.T) {
 	}
 }
 
-func TestLoadLinearValues(t *testing.T) {
+func TestResolveLinear(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(Options{Home: "/home/u", Config: write(t, "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\", project = \"Q4\" }\n[projects.\"a/c\"]\nlinear = { team = \"acme/ENG\" }\n")})
-	if err != nil {
-		t.Fatal(err)
+	q4 := "Q4"
+	const key = "[linear.acme]\napi_key_command = [\"k\"]\n"
+	const merge = "[projects.\"a/b\".auto_merge]\nmax_files = 1\nmax_lines = 1\n"
+	tests := []struct {
+		name, toml string
+		byRepo     map[string]LinearSource
+		wantErr    string
+	}{
+		{"team only", "[projects.\"a/b\"]\n", map[string]LinearSource{"a/b": {Team: "acme/ENG"}}, ""},
+		{"team and project", "[projects.\"a/b\"]\n", map[string]LinearSource{"a/b": {Team: "acme/ENG", Project: &q4}}, ""},
+		{"none", "[projects.\"a/b\"]\n", nil, ""},
+		{"bare team key", "[projects.\"a/b\"]\n", map[string]LinearSource{"a/b": {Team: "ENG"}}, "want <workspace>/<TEAM>"},
+		{"lowercase team", "[projects.\"a/b\"]\n", map[string]LinearSource{"a/b": {Team: "acme/eng"}}, "want <workspace>/<TEAM>"},
+		{"empty project", "[projects.\"a/b\"]\n", map[string]LinearSource{"a/b": {Team: "acme/ENG", Project: new(string)}}, "project is empty"},
+		{"merge-only needs no workspace", "[projects.\"a/b\"]\n", map[string]LinearSource{"a/b": {Team: "acme/ENG"}}, ""},
+		{"dispatch needs its workspace", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n",
+			map[string]LinearSource{"a/b": {Team: "acme/ENG"}}, `projects."a/b".dispatch: its Linear team "acme/ENG" (from the worklog) needs a [linear.acme]`},
+		{"dispatch with its workspace", key + "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n",
+			map[string]LinearSource{"a/b": {Team: "acme/ENG"}}, ""},
+		{"auto_merge needs its workspace", merge, map[string]LinearSource{"a/b": {Team: "acme/ENG"}}, `auto_merge: its Linear team "acme/ENG" (from the worklog) needs a [linear.acme]`},
+		{"auto_merge with its workspace", key + merge, map[string]LinearSource{"a/b": {Team: "acme/ENG"}}, ""},
+		{"a repo that is no project is left out", "[projects.\"a/b\"]\n", map[string]LinearSource{"x/y": {Team: "ENG"}}, ""},
 	}
-	if l := cfg.Projects["a/b"].Linear; l == nil || l.Team != "acme/ENG" || l.Project == nil || *l.Project != "Q4" {
-		t.Errorf("a/b linear = %+v", l)
-	}
-	if l := cfg.Projects["a/c"].Linear; l == nil || l.Project != nil {
-		t.Errorf("a/c linear = %+v", l)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			err = cfg.ResolveLinear(tt.byRepo)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("ResolveLinear error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := cfg.Projects["a/b"].Linear, tt.byRepo["a/b"]; (got == nil) != (tt.byRepo["a/b"] == LinearSource{}) || (got != nil && !reflect.DeepEqual(*got, want)) {
+				t.Errorf("a/b linear = %+v, want %+v", got, want)
+			}
+			if _, ok := cfg.Projects["x/y"]; ok {
+				t.Error("a repo that is no project became one")
+			}
+		})
 	}
 }
 
@@ -268,13 +301,8 @@ func TestLoadDispatch(t *testing.T) {
 		{"no project cap", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"" + tier + "\"\n", "max: required"},
 		{"unknown key", "[dispatch]\nmax = 3\nbogus = 1\n" + proj, "unknown key dispatch.bogus"},
 		{"unknown project key", "[dispatch]\nmax = 3\n" + proj + "bogus = 1\n", "unknown key projects.\"a/b\".dispatch.bogus"},
-		{"linear team needs its workspace", "[dispatch]\nmax = 3\n" + proj + "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", "needs a [linear.acme]"},
-		{"linear team with its workspace", "[dispatch]\nmax = 3\n[linear.acme]\napi_key_command = [\"k\", \"get\"]\n" + proj + "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
 		{"linear without a command", "[linear.acme]\n", "linear.\"acme\".api_key_command is not set"},
 		{"linear empty command", "[linear.acme]\napi_key_command = [\"\"]\n", "api_key_command is not set"},
-		{"auto_merge linear team needs its workspace", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"a/b\".auto_merge]\nmax_files = 1\nmax_lines = 1\n", "auto_merge: its Linear team \"acme/ENG\" needs a [linear.acme]"},
-		{"auto_merge linear team with its workspace", "[linear.acme]\napi_key_command = [\"k\"]\n[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"a/b\".auto_merge]\nmax_files = 1\nmax_lines = 1\n", ""},
-		{"merge-only linear needs no workspace", "[projects.\"a/b\"]\nlinear = { team = \"acme/ENG\" }\n", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -358,4 +386,13 @@ func TestLoadProjectsRoot(t *testing.T) {
 			}
 		})
 	}
+}
+
+func firstTier(t *testing.T) string {
+	t.Helper()
+	tiers, err := skills.Tiers()
+	if err != nil || len(tiers) == 0 {
+		t.Fatalf("tiers: %v, %v", tiers, err)
+	}
+	return tiers[0]
 }

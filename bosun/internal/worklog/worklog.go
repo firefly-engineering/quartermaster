@@ -385,3 +385,35 @@ func (c *Client) Rituals(ctx context.Context) (Rituals, error) {
 	}
 	return Rituals{States: v.Rituals, Tiers: v.Tiers}, nil
 }
+
+// Linear is the Linear source of a project, as the worklog's config declares it
+// (`projects."o/r".linear`).
+type Linear struct {
+	Team    string  `json:"team"`              // <workspace>/<TEAM>, such as acme/ENG
+	Project *string `json:"project,omitempty"` // the Linear project's name that narrows the team; nil: every project
+}
+
+// Linears reads the Linear source of each project the worklog's config declares one for
+// (`projects`), by owner/repo. A project with none is not in the map.
+func (c *Client) Linears(ctx context.Context) (map[string]Linear, error) {
+	out, err := c.call(ctx, "projects", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Projects []struct {
+			Repo   string  `json:"repo"`
+			Linear *Linear `json:"linear"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, fmt.Errorf("worklog note projects: %w", err)
+	}
+	m := map[string]Linear{}
+	for _, p := range v.Projects {
+		if p.Linear != nil {
+			m[p.Repo] = *p.Linear
+		}
+	}
+	return m, nil
+}

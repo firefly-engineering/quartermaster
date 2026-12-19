@@ -220,6 +220,12 @@ func All(d Deps) []Tool {
 				"scope, due and why. With no ritual configured it writes nothing.",
 			Run: d.rituals,
 		},
+		Def[ProjectsReadInput, ProjectsReadOutput]{
+			Name: "projects_read", Verb: "projects", ReadOnly: true,
+			Description: "List the projects the config declares, sorted, each with its Linear team and optional Linear " +
+				"project when it has one (`projects.\"o/r\".linear`), read-only. bosun takes the mapping from here.",
+			Run: d.projectsRead,
+		},
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",
 			Description: "Send a work item's prompt block to the workspace its to= names, as `worklog send` does, " +

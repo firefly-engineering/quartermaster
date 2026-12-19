@@ -88,6 +88,49 @@ func TestTickConfig(t *testing.T) {
 	}
 }
 
+// TestTickRefusesLinearInBosunToml: the Linear team is declared in worklog.toml, so the old key
+// fails the load and names the new home.
+func TestTickRefusesLinearInBosunToml(t *testing.T) {
+	t.Parallel()
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	if err := os.WriteFile(cfgFile, []byte("[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, testHost(t.TempDir())); code != 1 ||
+		!strings.Contains(errb.String(), "linear: moved to worklog.toml") {
+		t.Fatalf("tick = %d %q, want 1 naming worklog.toml", code, errb.String())
+	}
+}
+
+// TestTickLinearFromWorklogFails: a worklog that cannot give the projects' Linear mapping fails
+// every pass, which reports each project, rather than running them with a wrong mapping.
+func TestTickLinearFromWorklogFails(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	wl := script(t, bin, "worklog", `case "$*" in
+  "note projects {}") echo 'unknown verb' >&2; exit 1 ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(t.TempDir())
+	h.lookPath = func(name string) (string, error) {
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "worklog note projects") {
+		t.Fatalf("tick = %d %q, want 1 naming the worklog's verb", code, errb.String())
+	}
+}
+
 func TestDefaultConfigPath(t *testing.T) {
 	t.Parallel()
 	env := func(v string) func(string) string { return func(string) string { return v } }
@@ -230,6 +273,7 @@ esac
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
   "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --config /w/worklog.toml projects {}") echo '{"projects":[{"repo":"o/web"},{"repo":"o/lin","linear":{"team":"acme/ENG"}},{"repo":"o/off"}]}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -250,7 +294,7 @@ esac
 	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
 		"[linear.acme]\napi_key_command = [\"" + key + "\"]\n" +
 		"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n" +
-		"[projects.\"o/lin\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"o/lin\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n" +
+		"[projects.\"o/lin\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n" +
 		"[projects.\"o/off\"]\n"
 	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
@@ -478,7 +522,10 @@ func TestTickMergePassReadsLinearIssue(t *testing.T) {
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `)
-	wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"items":[{"dispatch":{"ws":"/w/eng-5"}}]}]}}]}}'
+	wl := script(t, bin, "worklog", `case "$*" in
+  "note projects {}") echo '{"projects":[{"repo":"o/r","linear":{"team":"acme/ENG"}}]}' ;;
+  *) echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"items":[{"dispatch":{"ws":"/w/eng-5"}}]}]}}]}}' ;;
+esac
 `)
 	key := script(t, bin, "key", "echo lin_key_for_test\n")
 	var auth []string
@@ -489,7 +536,7 @@ esac
 	t.Cleanup(srv.Close)
 	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
 	toml := "[worklog]\ncommand = \"" + wl + "\"\n[linear.acme]\napi_key_command = [\"" + key + "\"]\n" +
-		"[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+		"[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
 	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}

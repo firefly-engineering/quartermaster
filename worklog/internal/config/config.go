@@ -202,8 +202,8 @@ type Project struct {
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
 	// when the project has none. Load checks the name; main checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
-	// Linear is the project's shared tracker when it is a Linear team, as bosun's `linear`
-	// table is (ADR 0013): refresh lists the team's issues awaiting triage (ADR 0018), not the
+	// Linear is the project's shared tracker when it is a Linear team (ADR 0013), declared once
+	// here: bosun reads it through `worklog note projects`. refresh lists the team's issues awaiting triage (ADR 0018), not the
 	// repo's. Nil when the project's issues are its repo's.
 	Linear *LinearTeam `toml:"linear"`
 }
@@ -211,6 +211,10 @@ type Project struct {
 // LinearTeam names the Linear team a project's issues live in.
 type LinearTeam struct {
 	Team string `toml:"team"` // <workspace>/<TEAM>, such as acme/ENG
+	// Project narrows the team to the Linear project of this name, when set. Only bosun uses
+	// it, to pick the issues of that project: it reads the mapping through `worklog note
+	// projects`. refresh lists the whole team.
+	Project *string `toml:"project"`
 }
 
 // Project resolves repo, an owner/repo: its checkout is its entry's path, else
@@ -418,6 +422,9 @@ func validateProjectLinear(cfg Config) error {
 		ws, _, err := tracker.ParseTeam(l.Team)
 		if err != nil {
 			return fmt.Errorf("projects.%s.linear.team: %w", strconv.Quote(repo), err)
+		}
+		if l.Project != nil && *l.Project == "" {
+			return fmt.Errorf("projects.%s.linear.project is empty: omit it to take every project of the team", strconv.Quote(repo))
 		}
 		if _, ok := cfg.Linear[ws]; !ok {
 			return fmt.Errorf("projects.%s.linear.team: workspace %q needs a [linear.%s] with api_key_command", strconv.Quote(repo), ws, ws)
