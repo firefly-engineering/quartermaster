@@ -643,3 +643,37 @@ func TestQuotaRecord(t *testing.T) {
 		t.Errorf("bare quota: code %d", code)
 	}
 }
+
+// TestDashboardCommand writes the dashboard under the vault's directory, keeps an edited file,
+// and replaces it with --force.
+func TestDashboardCommand(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	vault := filepath.Join(h.cwd, "repo", "worklog")
+	if err := os.MkdirAll(vault, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(vault, "Dashboard.md")
+	if err := os.WriteFile(page, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"dashboard", "--vault", "repo"}, &out, &errb, h); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(vault, "Work items.base")); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(page); string(b) != "mine\n" {
+		t.Errorf("the edited page was rewritten: %q", b)
+	}
+	if code := run([]string{"dashboard", "--vault", "repo", "--force"}, &out, &errb, h); code != 0 {
+		t.Fatalf("force: code %d, stderr %q", code, errb.String())
+	}
+	if b, _ := os.ReadFile(page); string(b) == "mine\n" {
+		t.Error("--force kept the edited page")
+	}
+	if code := run([]string{"dashboard", "extra"}, &out, &errb, h); code != 2 {
+		t.Errorf("an argument: code %d, want 2", code)
+	}
+}

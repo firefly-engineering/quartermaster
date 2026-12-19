@@ -23,6 +23,9 @@ Built today:
   and `task_dispatch` ([spec §6](docs/spec.md#6-mcp-tools)).
 - `worklog note open|read|attention|objective|item|transition|part|action|process|next|status|verdict|refresh|send|dispatch`:
   the same tools from the command line.
+- `worklog dashboard [--force]`: write `Work items.base` and `Dashboard.md` into the vault
+  (beside the dated notes), then open `Dashboard` in Obsidian: the views over the records, kept
+  if you edit them unless `--force`.
 - `worklog jump <item-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
   to where focus was ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)). A CLI command only.
 - `worklog send <vault> <date> <item-id>`: the ▶ button handler

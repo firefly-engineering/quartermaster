@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -115,7 +116,7 @@ func (e *Engine) Mutate(ctx context.Context, date, tool string, edit Edit) (Resu
 }
 
 // Reader reads the vault's files for a Tx. Paths are vault-relative, slash-separated and end in
-// `.md`. Every file read is hashed, and the mutation starts over if any of them changed before
+// `.md` (or `.base`). Every file read is hashed, and the mutation starts over if any of them changed before
 // it was renamed in; a file that did not exist and appears counts as a change.
 type Reader interface {
 	// Read returns the file's bytes, and whether it exists.
@@ -406,11 +407,18 @@ func (r *reader) stale() (string, error) {
 	return "", nil
 }
 
-// checkRel refuses a path that is not a vault-relative, slash-separated `.md` file outside the
-// suite's own directory.
+// writableExts are the extensions of the files the engine reads and writes: notes, and the
+// Bases files (`Work items.base`) that views of the notes are defined in (ADR 0021).
+var writableExts = []string{".md", ".base"}
+
+// checkRel refuses a path that is not a vault-relative, slash-separated `.md` or `.base` file
+// outside the suite's own directory.
 func checkRel(rel string) error {
-	if err := checkDir(path.Dir(rel)); err != nil || !strings.HasSuffix(rel, ".md") ||
-		path.Base(rel) == ".md" || path.Clean(rel) != rel || strings.Contains(path.Base(rel), ".tmp.") {
+	base := path.Base(rel)
+	named := slices.ContainsFunc(writableExts, func(ext string) bool {
+		return strings.HasSuffix(base, ext) && base != ext
+	})
+	if err := checkDir(path.Dir(rel)); err != nil || !named || path.Clean(rel) != rel || strings.Contains(path.Base(rel), ".tmp.") {
 		return fmt.Errorf("%w: %q", ErrBadPath, rel)
 	}
 	return nil
