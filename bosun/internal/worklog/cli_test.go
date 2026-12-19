@@ -133,16 +133,17 @@ func TestRealWorklog(t *testing.T) {
 		}
 	}
 
-	// Dispatch: task_dispatch still looks for its item in the day's note, not among the records
-	// (the dispatch moves onto records in the next ticket, #317), so it finds none, and the
-	// record stays as it was: TODO, with no marker. Nothing starts.
+	// Dispatch: the worklog accepts the input and finds the item, then fails to start an agent,
+	// as it has no rex and no checkout here (and this test never starts one). The item stays as
+	// it was: TODO, with no marker.
 	for id, mode := range map[string]string{"r-9": worklog.Fresh, "which-repo-eng-1": worklog.Session} {
 		err := c.Dispatch(t.Context(), id, mode)
-		if err == nil || !strings.Contains(err.Error(), "no work item ^"+id) {
-			t.Errorf("dispatch %s %s: %v, want the note's \"no work item\"", id, mode, err)
+		if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
+			strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") {
+			t.Errorf("dispatch %s %s: %v, want the worklog's failure to start an agent", id, mode, err)
 		}
 	}
-	if err := c.Dispatch(t.Context(), "nope", worklog.Fresh); err == nil || !strings.Contains(err.Error(), "no work item ^nope") {
+	if err := c.Dispatch(t.Context(), "nope", worklog.Fresh); err == nil || !strings.Contains(err.Error(), "no record nope") {
 		t.Errorf("dispatch of an item the note lacks: %v", err)
 	}
 	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "r-9", State: "TODO", Ref: "o/r#9", Tier: "design"}) {
@@ -186,8 +187,9 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("the private task's item: %+v, %v", day.Items, err)
 	}
 	err = c.Dispatch(t.Context(), "bw-a1b2", worklog.Fresh)
-	if err == nil || !strings.Contains(err.Error(), "no work item ^beadwork-bw-a1b2") {
-		t.Errorf("dispatch of a private task's item: %v, want the note's \"no work item\"", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
+		strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "ref") {
+		t.Errorf("dispatch of a private task's item: %v, want the worklog's failure to start an agent", err)
 	}
 	if day, err = c.Day(t.Context()); err != nil ||
 		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "beadwork-bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
@@ -202,8 +204,9 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("items %+v lack %+v", day.Items, review)
 	}
 	err = c.DispatchWith(t.Context(), "ir", worklog.Fresh, "Fix `lint`:\n\n- https://github.com/o/r/pull/8#discussion_r1 (a \"quote\")")
-	if err == nil || !strings.Contains(err.Error(), "no work item ^ir") {
-		t.Errorf("dispatch of an IN_REVIEW item with an instruction: %v, want the note's \"no work item\"", err)
+	if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
+		strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "instruction") || strings.Contains(err.Error(), "is IN_REVIEW") {
+		t.Errorf("dispatch of an IN_REVIEW item with an instruction: %v, want the worklog's failure to start an agent", err)
 	}
 	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, review) {
 		t.Errorf("after the failed re-dispatch: %+v, %v", day.Items, err)
@@ -335,9 +338,11 @@ func TestRealWorklog(t *testing.T) {
 	if !slices.Equal(rs.States, wantStates) || rs.Harness("") != "claude" || rs.Harness("design") != "claude" {
 		t.Errorf("rituals %+v, want %+v and every tier on claude", rs, wantStates)
 	}
-	// The rituals still write the note's Rituals section until #317.
-	if got, err = os.ReadFile(notePath); err != nil || !strings.Contains(string(got), "^ritual-gcloud") || strings.Contains(string(got), "^ritual-vpn") {
-		t.Errorf("note after rituals (%v):\n%s", err, got)
+	if _, err := os.Stat(filepath.Join(vault, "items", "ritual-gcloud.md")); err != nil {
+		t.Errorf("the due ritual's record: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vault, "items", "ritual-vpn.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a ritual that is not due has a record: %v", err)
 	}
 
 	// Linears: the worklog's config declares the Linear mapping, and the verb returns it.
@@ -378,8 +383,8 @@ func TestRealWorklog(t *testing.T) {
 	if _, err := worklog.New(run, cfg2).Day(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
 		t.Errorf("Day with no note: %v, want ErrNoNote", err)
 	}
-	// Refresh still reads the day's note until #317.
-	if _, err := worklog.New(run, cfg2).Refresh(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
-		t.Errorf("Refresh with no note: %v, want ErrNoNote", err)
+	// Refresh reads the records, not the day's note: with no note it runs.
+	if _, err := worklog.New(run, cfg2).Refresh(t.Context()); err != nil {
+		t.Errorf("Refresh with no note: %v, want none", err)
 	}
 }

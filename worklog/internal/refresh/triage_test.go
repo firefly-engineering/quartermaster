@@ -13,55 +13,30 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
-
-// testInsert writes u at the end of bucket, which the project already has: the real inserter is
-// the tools package's, tested there.
-func testInsert(n *note.Note, src []byte, repo, bucket string, u note.ItemUnit) ([]byte, error) {
-	for _, p := range n.Projects {
-		if p.Repo != repo || p.Remains == nil {
-			continue
-		}
-		for _, b := range p.Remains.Buckets {
-			if b.Name == bucket {
-				line, err := note.Renderer{}.Item(u)
-				if len(b.Dashes) == 1 && len(b.Items) == 0 { // the bucket's `- —`
-					return note.Replace(src, b.Dashes[0], line), err
-				}
-				return note.Insert(src, b.End, line), err
-			}
-		}
-	}
-	return nil, errors.New("no such bucket")
-}
-
-const triageHead = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n"
-
-// triaged is a note whose project o/r holds the Triage bucket with items, then a bucket of other items.
-func triageNote(triage, others string) string {
-	return triageHead + "#### ⬜ Triage\n\n" + triage + "\n#### 🔄 Agent queue\n\n" + others
-}
 
 func ghRef(n int) tracker.Ref { return tracker.Ref{Repo: "o/r", N: n} }
 
-// triageRun gathers and applies one refresh of src over the fake trackers router, and returns the
-// new note, what was applied and skipped, and the warnings.
-func triageRun(t *testing.T, src string, router tracker.Router, projects config.Projects) (out string, applied []Applied, skipped []Skipped, warns []string) {
+// repos is the configuration of the projects o/r, plus those named.
+func repos(more ...string) config.Projects {
+	p := config.Projects{Repos: map[string]config.Project{"o/r": {}}}
+	for _, m := range more {
+		p.Repos[m] = config.Project{}
+	}
+	return p
+}
+
+// triageRun gathers and applies one refresh of v over the fake trackers router, and returns what
+// was applied and skipped, and the warnings.
+func triageRun(t *testing.T, v *vault, router tracker.Router, projects config.Projects) (applied []Applied, skipped []Skipped, warns []string) {
 	t.Helper()
-	n, err := note.Parse([]byte(src))
+	plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rextest.New(t).Client(), Projects: projects})
+	applied, skipped, err := v.apply(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := Reconciler{Tracker: router, Sources: router, Insert: testInsert, Rex: rextest.New(t).Client(), Projects: projects}
-	plan := rec.Gather(t.Context(), n)
-	b, applied, skipped, err := plan.Apply([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := note.Parse(b); err != nil {
-		t.Fatalf("the refreshed note does not parse: %v\n%s", err, b)
-	}
-	return string(b), applied, skipped, plan.Warnings()
+	return applied, skipped, plan.Warnings()
 }
 
 func ids(applied []Applied) []string {
@@ -74,9 +49,9 @@ func ids(applied []Applied) []string {
 
 const disclaimer = tracker.TriageDisclaimer + "\n\nmore please"
 
-// Each candidate rule adds one TODO item with the issue's ref and title, its id derived from the
-// ref; an issue that is no candidate adds none.
-func TestTriageCandidatesBecomeItems(t *testing.T) {
+// Each candidate rule adds one TODO record of kind triage with the issue's ref and title, its id
+// derived from the ref; an issue that is no candidate adds none.
+func TestTriageCandidatesBecomeRecords(t *testing.T) {
 	t.Parallel()
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: ghRef(1), Title: "no label"})
@@ -89,25 +64,25 @@ func TestTriageCandidatesBecomeItems(t *testing.T) {
 	gh.Add(tracker.Issue{Ref: ghRef(6), Title: "human", Labels: []string{"ready-for-human"}})
 	gh.Add(tracker.Issue{Ref: ghRef(7), Title: "closed", State: tracker.Closed})
 	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/other", N: 8}, Title: "elsewhere"})
-	src := triageNote("- —\n", "- —\n")
-	out, applied, _, warns := triageRun(t, src, tracker.Router{GitHub: gh}, config.Projects{})
-	if want := []string{"triage-r-1 >TODO", "triage-r-2 >TODO", "triage-r-3 >TODO"}; !slices.Equal(ids(applied), want) {
+	v := newVault(t)
+	applied, _, warns := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"r-1 >TODO", "r-2 >TODO", "r-3 >TODO"}; !slices.Equal(ids(applied), want) {
 		t.Errorf("applied %q, want %q", ids(applied), want)
 	}
 	if len(warns) != 0 {
 		t.Errorf("warnings %q", warns)
 	}
-	for _, line := range []string{
-		"- ⬜ [r#1](https://github.com/o/r/issues/1): no label ^triage-r-1",
-		"- ⬜ [r#2](https://github.com/o/r/issues/2): needs triage - now ^triage-r-2",
-		"- ⬜ [r#3](https://github.com/o/r/issues/3): replied ^triage-r-3",
-	} {
-		if !strings.Contains(out, line+"\n") {
-			t.Errorf("note lacks %q:\n%s", line, out)
+	for id, title := range map[string]string{"r-1": "no label", "r-2": "needs triage - now", "r-3": "replied"} {
+		r := v.get(id)
+		if r.Kind != record.KindTriage || r.State != note.Todo || r.Title != title || r.Repo != "o/r" || r.Created != date ||
+			r.Ref != ghRef(int(id[2]-'0')) {
+			t.Errorf("%s is %+v", id, r)
 		}
 	}
-	if strings.Contains(out, "^triage-r-4") || strings.Contains(out, "^triage-r-5") || strings.Contains(out, "^r-7") {
-		t.Errorf("a non-candidate was written:\n%s", out)
+	for _, id := range []string{"r-4", "r-5", "r-7"} {
+		if _, err := v.store.Get(id); err == nil {
+			t.Errorf("a non-candidate was written: %s", id)
+		}
 	}
 	if got := gh.Triages(); !slices.Equal(got, []string{"o/r"}) {
 		t.Errorf("triage calls %q", got)
@@ -120,34 +95,37 @@ func TestTriageIsIdempotent(t *testing.T) {
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: ghRef(1), Title: "no label"})
 	gh.Add(tracker.Issue{Ref: ghRef(2), Title: "gone soon", Labels: []string{"needs-triage"}})
-	src := triageNote("- —\n", "- —\n")
-	out, applied, _, _ := triageRun(t, src, tracker.Router{GitHub: gh}, config.Projects{})
+	v := newVault(t)
+	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	if len(applied) != 2 {
 		t.Fatalf("applied %+v", applied)
 	}
-	again, applied, _, _ := triageRun(t, out, tracker.Router{GitHub: gh}, config.Projects{})
-	if again != out || len(applied) != 0 {
-		t.Errorf("a second refresh applied %+v:\n%s", applied, again)
+	before := v.all()
+	applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if v.all() != before || len(applied) != 0 {
+		t.Errorf("a second refresh applied %+v:\n%s", applied, v.all())
 	}
-	// The issue leaves triage: its item is DONE, and a third refresh leaves that alone too.
+	// The issue leaves triage: its record is DONE, and a third refresh leaves that alone too.
 	_ = gh.SetLabel(t.Context(), ghRef(2), "ready-for-agent", true)
 	_ = gh.SetLabel(t.Context(), ghRef(2), "needs-triage", false)
-	closed, applied, _, _ := triageRun(t, out, tracker.Router{GitHub: gh}, config.Projects{})
-	if want := []string{"triage-r-2 TODO>DONE"}; !slices.Equal(ids(applied), want) {
+	applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"r-2 TODO>DONE"}; !slices.Equal(ids(applied), want) {
 		t.Fatalf("applied %q", ids(applied))
 	}
-	if !strings.Contains(closed, "- ✅ [r#2](https://github.com/o/r/issues/2): gone soon — left triage: labelled ready-for-agent ^triage-r-2\n") {
-		t.Errorf("note:\n%s", closed)
+	if r := v.get("r-2"); r.State != note.Done || r.Summary != "left triage: labelled ready-for-agent" || r.Closed != date {
+		t.Errorf("r-2 is %+v", r)
 	}
-	last, applied, _, _ := triageRun(t, closed, tracker.Router{GitHub: gh}, config.Projects{})
-	if last != closed || len(applied) != 0 {
+	closed := v.all()
+	applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if v.all() != closed || len(applied) != 0 {
 		t.Errorf("a refresh after the move applied %+v", applied)
 	}
 }
 
-// An item leaves triage, DONE with a summary naming why, when its issue closes, is labelled past
-// triage, or waits on its reporter; it is touched only when refresh wrote it.
-func TestTriageClosesItemsThatLeave(t *testing.T) {
+// A record leaves triage, DONE with a summary naming why, when its issue closes, is labelled
+// past triage, or waits on its reporter; it is touched only when it is a triage record of a
+// ref the project's trackers cover.
+func TestTriageClosesRecordsThatLeave(t *testing.T) {
 	t.Parallel()
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: ghRef(1), State: tracker.Closed, Reason: tracker.NotPlanned})
@@ -158,102 +136,93 @@ func TestTriageClosesItemsThatLeave(t *testing.T) {
 	gh.Add(tracker.Issue{Ref: ghRef(5), State: tracker.Closed})
 	gh.Add(tracker.Issue{Ref: ghRef(6), State: tracker.Closed})
 	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/other", N: 7}, State: tracker.Closed})
-	link := func(n int) string {
-		return "[r#" + string(rune('0'+n)) + "](https://github.com/o/r/issues/" + string(rune('0'+n)) + ")"
-	}
-	triage := "- ⬜ " + link(1) + " one ^triage-r-1\n" +
-		"- 🔄 " + link(2) + " two ^triage-r-2\n" +
-		"- ⏳ " + link(3) + " three — waiting on someone ^triage-r-3\n" +
-		"- ⬜ " + link(4) + " four, still to triage ^triage-r-4\n" +
-		"- ⬜ a note of the user's own ^mine\n" +
-		"- ⬜ [o#7](https://github.com/o/other/issues/7) another repo's ^triage-other-7\n" +
-		"- ✅ " + link(5) + " five — done by the user ^triage-r-5\n"
-	others := "- ⬜ " + link(6) + " six, in the agent queue ^r-6\n"
-	out, applied, _, _ := triageRun(t, triageNote(triage, others), tracker.Router{GitHub: gh}, config.Projects{})
+	v := newVault(t)
+	v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\n")
+	v.add("r-2", "state: IN_PROGRESS\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: two\n")
+	v.add("r-3", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#3\ntitle: three\nsummary: waiting on someone\n")
+	v.add("r-4", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: four, still to triage\n")
+	v.add("mine", "state: TODO\nkind: action\ntitle: a note of the user's own\ndone: false\n")
+	v.add("other-7", "state: TODO\nkind: triage\nrepo: o/r\nref: o/other#7\ntitle: another repo's\n")
+	v.add("r-5", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#5\ntitle: five\nsummary: done by the user\nclosed: 2026-10-01\n")
+	v.add("r-6", "state: TODO\nkind: issue\nrepo: o/r\nref: o/r#6\ntitle: six, an issue's own record\n")
+	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	want := []Applied{
-		{Item: "triage-r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: closed as not planned"},
-		{Item: "triage-r-2", Ref: "o/r#2", From: "IN_PROGRESS", To: "DONE", Summary: "left triage: labelled wontfix"},
-		{Item: "triage-r-3", Ref: "o/r#3", From: "WAITING", To: "DONE", Summary: "left triage: waiting on the reporter (needs-info)"},
+		{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: closed as not planned"},
+		{Item: "r-2", Ref: "o/r#2", From: "IN_PROGRESS", To: "DONE", Summary: "left triage: labelled wontfix"},
+		{Item: "r-3", Ref: "o/r#3", From: "WAITING", To: "DONE", Summary: "left triage: waiting on the reporter (needs-info)"},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v\nwant %+v", applied, want)
 	}
-	for _, kept := range []string{"^triage-r-4", "^mine", "^triage-other-7", "^triage-r-5", "^r-6"} {
-		if !strings.Contains(out, kept) || strings.Contains(lineOf(out, kept), " — left triage") {
-			t.Errorf("%s was touched:\n%s", kept, out)
+	for id, state := range map[string]note.State{"r-4": note.Todo, "mine": note.Todo, "other-7": note.Todo, "r-5": note.Done, "r-6": note.Todo} {
+		if r := v.get(id); r.State != state || strings.HasPrefix(r.Summary, triagedPrefix) {
+			t.Errorf("%s was touched: %+v", id, r)
 		}
 	}
-	if !strings.Contains(lineOf(out, "^triage-r-5"), "done by the user") || !strings.Contains(lineOf(out, "^r-6"), "⬜") {
-		t.Errorf("out of triage:\n%s", out)
-	}
-	// ^triage-r-4 is open and unlabelled, so it still awaits triage and is listed: left alone, with no write.
-	if strings.Contains(lineOf(out, "^triage-r-4"), "✅") {
-		t.Errorf("^triage-r-4 closed:\n%s", out)
+	if r := v.get("r-5"); r.Summary != "done by the user" {
+		t.Errorf("r-5 %+v", r)
 	}
 }
 
-func lineOf(note, id string) string {
-	for _, l := range strings.Split(note, "\n") {
-		if strings.HasSuffix(l, id) {
-			return l
-		}
-	}
-	return ""
-}
-
-// A refresh never reopens what the user finished, but reopens an item it closed itself when its
+// A refresh never reopens what the user finished, but reopens a record it closed itself when its
 // issue needs triage again (a reporter's reply), and retitles a renamed issue.
-func TestTriageReopensItsOwnItems(t *testing.T) {
+func TestTriageReopensItsOwnRecords(t *testing.T) {
 	t.Parallel()
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: ghRef(1), Title: "needs triage again"})
 	gh.Add(tracker.Issue{Ref: ghRef(2), Title: "user done"})
 	gh.Add(tracker.Issue{Ref: ghRef(3), Title: "renamed"})
 	gh.Add(tracker.Issue{Ref: ghRef(4), Title: "dropped by the user"})
-	triage := "- ✅ [r#1](https://github.com/o/r/issues/1) old — left triage: labelled wontfix ^triage-r-1\n" +
-		"- ✅ [r#2](https://github.com/o/r/issues/2) user done — handled by hand ^triage-r-2\n" +
-		"- ⬜ [r#3](https://github.com/o/r/issues/3) old name ^triage-r-3\n" +
-		"- ❌ [r#4](https://github.com/o/r/issues/4) dropped by the user — not now ^triage-r-4\n"
-	out, applied, _, _ := triageRun(t, triageNote(triage, "- —\n"), tracker.Router{GitHub: gh}, config.Projects{})
+	v := newVault(t)
+	v.add("r-1", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: old\nsummary: 'left triage: labelled wontfix'\nclosed: 2026-10-01\n")
+	v.add("r-2", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: user done\nsummary: handled by hand\nclosed: 2026-10-01\n")
+	v.add("r-3", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#3\ntitle: old name\n")
+	v.add("r-4", "state: DROPPED\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: dropped by the user\nsummary: not now\nclosed: 2026-10-01\n")
+	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	want := []Applied{
-		{Item: "triage-r-1", Ref: "o/r#1", From: "DONE", To: "TODO", Summary: "needs triage again: needs triage again"},
-		{Item: "triage-r-3", Ref: "o/r#3", From: "TODO", To: "TODO", Summary: "retitled: renamed"},
+		{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "TODO", Summary: "needs triage again: needs triage again"},
+		{Item: "r-3", Ref: "o/r#3", From: "TODO", To: "TODO", Summary: "retitled: renamed"},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v\nwant %+v", applied, want)
 	}
-	for id, line := range map[string]string{
-		"^triage-r-1": "- ⬜ [r#1](https://github.com/o/r/issues/1): needs triage again ^triage-r-1",
-		"^triage-r-2": "- ✅ [r#2](https://github.com/o/r/issues/2) user done — handled by hand ^triage-r-2",
-		"^triage-r-3": "- ⬜ [r#3](https://github.com/o/r/issues/3): renamed ^triage-r-3",
-		"^triage-r-4": "- ❌ [r#4](https://github.com/o/r/issues/4) dropped by the user — not now ^triage-r-4",
-	} {
-		if got := lineOf(out, id); got != line {
-			t.Errorf("%s is %q, want %q", id, got, line)
-		}
+	if r := v.get("r-1"); r.State != note.Todo || r.Summary != "" || r.Closed != "" || r.Title != "needs triage again" {
+		t.Errorf("r-1 %+v", r)
+	}
+	if r := v.get("r-3"); r.Title != "renamed" || r.State != note.Todo {
+		t.Errorf("r-3 %+v", r)
+	}
+	if r := v.get("r-2"); r.State != note.Done || r.Summary != "handled by hand" {
+		t.Errorf("r-2 %+v", r)
+	}
+	if r := v.get("r-4"); r.State != note.Dropped || r.Title != "dropped by the user" {
+		t.Errorf("r-4 %+v", r)
 	}
 }
 
-// A ref a project's other items already track is not added a second time, and an id another
-// item holds is reported, not overwritten.
+// A ref another kind of record already tracks is not added a second time, and an id taken by
+// other refs is reported, not overwritten.
 func TestTriageSkipsTrackedAndTakenIds(t *testing.T) {
 	t.Parallel()
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: ghRef(1), Title: "in the queue already"})
 	gh.Add(tracker.Issue{Ref: ghRef(2), Title: "taken id"})
-	others := "- 🔄 [r#1](https://github.com/o/r/issues/1) in the queue already ^queued\n" +
-		"- ⬜ an unrelated item ^triage-r-2\n"
-	out, applied, skipped, _ := triageRun(t, triageNote("- —\n", others), tracker.Router{GitHub: gh}, config.Projects{})
-	if len(applied) != 0 || out != triageNote("- —\n", others) {
-		t.Errorf("applied %+v:\n%s", applied, out)
+	v := newVault(t)
+	v.add("r-1", "state: IN_PROGRESS\nkind: issue\nrepo: o/r\nref: o/r#1\ntitle: in the queue already\n")
+	v.add("r-2", "state: TODO\nkind: issue\nrepo: a/r\nref: a/r#2\ntitle: another owner's\n")
+	v.add("o-r-2", "state: TODO\nkind: issue\nrepo: b/r\nref: b/r#2\ntitle: a third owner's\n")
+	before := v.all()
+	applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v:\n%s", applied, v.all())
 	}
-	if i := slices.IndexFunc(skipped, func(s Skipped) bool { return s.Item == "triage-r-2" }); i < 0 || !strings.Contains(skipped[i].Reason, "already names another item") {
+	if i := slices.IndexFunc(skipped, func(s Skipped) bool { return s.Ref == "o/r#2" }); i < 0 || !strings.Contains(skipped[i].Reason, "taken by another ref") {
 		t.Errorf("skipped %+v", skipped)
 	}
 }
 
 // A project with a Linear team lists the team, not the repo; a project with a private tracker
-// lists it too, by labels alone; each item's id comes from its ref.
+// lists it too, by labels alone; each record's id comes from its ref.
 func TestTriageLinearAndPrivate(t *testing.T) {
 	t.Parallel()
 	lin := trackertest.New(t)
@@ -273,8 +242,9 @@ func TestTriageLinearAndPrivate(t *testing.T) {
 		Comments: []tracker.Comment{{Author: "anyone", Text: "free text"}}})
 	projects := config.Projects{Repos: map[string]config.Project{"o/r": {
 		Linear: &config.LinearTeam{Team: "acme/ENG"}, Private: &private.Config{Remote: "private"}}}}
-	out, applied, _, warns := triageRun(t, triageNote("- —\n", "- —\n"), tracker.Router{GitHub: gh, Linear: lin, Beadwork: bw}, projects)
-	if want := []string{"triage-eng-1 >TODO", "triage-eng-2 >TODO", "triage-bw-a1b2 >TODO", "triage-bw-c3d4 >TODO"}; !slices.Equal(ids(applied), want) {
+	v := newVault(t)
+	applied, _, warns := triageRun(t, v, tracker.Router{GitHub: gh, Linear: lin, Beadwork: bw}, projects)
+	if want := []string{"acme-eng-1 >TODO", "acme-eng-2 >TODO", "beadwork-bw-a1b2 >TODO", "beadwork-bw-c3d4 >TODO"}; !slices.Equal(ids(applied), want) {
 		t.Errorf("applied %q, want %q", ids(applied), want)
 	}
 	if len(warns) != 0 || len(gh.Triages()) != 0 {
@@ -283,14 +253,16 @@ func TestTriageLinearAndPrivate(t *testing.T) {
 	if !slices.Equal(lin.Triages(), []string{"acme/ENG"}) || !slices.Equal(bw.Triages(), []string{"o/r"}) {
 		t.Errorf("linear asked %q, bw asked %q", lin.Triages(), bw.Triages())
 	}
-	if !strings.Contains(out, "- ⬜ [ENG-1](https://linear.app/acme/issue/ENG-1): in the triage state ^triage-eng-1\n") ||
-		!strings.Contains(out, "- ⬜ [bw-c3d4](beadwork:o/r/bw-c3d4): private triage ^triage-bw-c3d4\n") {
-		t.Errorf("note:\n%s", out)
+	if r := v.get("acme-eng-1"); r.Ref != eng(1) || r.Title != "in the triage state" || r.Repo != "o/r" || r.Kind != record.KindTriage {
+		t.Errorf("acme-eng-1 %+v", r)
+	}
+	if r := v.get("beadwork-bw-c3d4"); r.Ref != task("bw-c3d4") || r.Title != "private triage" {
+		t.Errorf("beadwork-bw-c3d4 %+v", r)
 	}
 }
 
 // A tracker that fails is a warning naming the project; the others' candidates are written, and
-// the failed tracker's items are not closed.
+// the failed tracker's records are not closed.
 func TestTriageFailureWarns(t *testing.T) {
 	t.Parallel()
 	gh := trackertest.New(t)
@@ -300,19 +272,19 @@ func TestTriageFailureWarns(t *testing.T) {
 	bw.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}, Title: "private bare"})
 	web := trackertest.New(t)
 	web.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/web", N: 3}, Title: "web issue"})
-	src := triageNote("- ⬜ [r#1](https://github.com/o/r/issues/1) closed ^triage-r-1\n", "- —\n") +
-		"\n## 🔄 o/web\n\n### 🔄 What remains\n\n#### ⬜ Triage\n\n- —\n"
-	projects := config.Projects{Repos: map[string]config.Project{"o/r": {Private: &private.Config{Remote: "private"}}}}
+	v := newVault(t)
+	v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: closed\n")
+	projects := config.Projects{Repos: map[string]config.Project{"o/r": {Private: &private.Config{Remote: "private"}}, "o/web": {}}}
 	router := tracker.Router{GitHub: perProject{gh, web}, Beadwork: bw}
-	out, applied, _, warns := triageRun(t, src, router, projects)
-	if want := []string{"triage-bw-a1b2 >TODO", "triage-web-3 >TODO"}; !slices.Equal(ids(applied), want) {
+	applied, _, warns := triageRun(t, v, router, projects)
+	if want := []string{"beadwork-bw-a1b2 >TODO", "web-3 >TODO"}; !slices.Equal(ids(applied), want) {
 		t.Errorf("applied %q, want %q", ids(applied), want)
 	}
 	if len(warns) != 1 || warns[0] != "o/r: triage candidates from gh: gh: rate limited" {
 		t.Errorf("warnings %q", warns)
 	}
-	if !strings.Contains(out, "- ⬜ [r#1](https://github.com/o/r/issues/1) closed ^triage-r-1\n") {
-		t.Errorf("an item of the failed tracker moved:\n%s", out)
+	if r := v.get("r-1"); r.State != note.Todo {
+		t.Errorf("a record of the failed tracker moved: %+v", r)
 	}
 }
 
@@ -354,54 +326,40 @@ func (p perProject) SetState(ctx context.Context, ref tracker.Ref, s tracker.Sta
 // A missing tracker is a warning too, and a Reconciler with no Sources lists nothing.
 func TestTriageUnavailable(t *testing.T) {
 	t.Parallel()
-	_, applied, _, warns := triageRun(t, triageNote("- —\n", "- —\n"), tracker.Router{Beadwork: trackertest.New(t)}, config.Projects{})
+	v := newVault(t)
+	applied, _, warns := triageRun(t, v, tracker.Router{Beadwork: trackertest.New(t)}, repos())
 	if len(applied) != 0 || len(warns) != 1 || warns[0] != "o/r: triage candidates from gh: gh: not available" {
 		t.Errorf("applied %+v, warnings %q", applied, warns)
 	}
-	n, _ := note.Parse([]byte(triageNote("- —\n", "- —\n")))
-	plan := Reconciler{Rex: rextest.New(t).Client()}.Gather(t.Context(), n)
+	plan := v.gather(Reconciler{Rex: rextest.New(t).Client(), Projects: repos()})
 	if len(plan.triage) != 0 || len(plan.Warnings()) != 0 {
 		t.Errorf("a Reconciler with no Sources triaged: %+v", plan)
 	}
 }
 
-// A Triage item and the Agent queue item for the same ref coexist, as their ids differ
-// (triage-r-6 and r-6): what bosun does to the plain id leaves the triage item as it was, and a
-// refresh still owns the triage item, by its ref.
-func TestTriageItemCoexistsWithAgentQueueItem(t *testing.T) {
+// A triage record and the issue record for the same ref are one record: the triage record keeps
+// its place when bosun makes the issue ready, and a refresh then leaves it alone, since it is
+// the issue's now.
+func TestTriageRecordBecomesTheIssueRecord(t *testing.T) {
 	t.Parallel()
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: ghRef(6), Title: "six"})
-	triage := "- ⬜ [r#6](https://github.com/o/r/issues/6): six ^" + TriageItemPrefix + "r-6\n"
-	queue := "- ⬜ [r#6](https://github.com/o/r/issues/6): six ^r-6\n"
-	src := triageNote(triage, queue)
-	// A refresh with the issue still listed adds nothing, so neither id is taken from the other.
-	out, applied, _, _ := triageRun(t, src, tracker.Router{GitHub: gh}, config.Projects{})
-	if out != src || len(applied) != 0 {
-		t.Errorf("applied %+v:\n%s", applied, out)
+	v := newVault(t)
+	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"r-6 >TODO"}; !slices.Equal(ids(applied), want) {
+		t.Fatalf("applied %q", ids(applied))
 	}
-	// bosun's dispatch moves the plain id; the triage item's line is untouched.
-	n, err := note.Parse([]byte(src))
-	if err != nil {
+	// The issue is picked: its record is an issue now, and in progress.
+	if _, err := v.store.Update(t.Context(), date, "test", "r-6", func(r *record.Record) error {
+		r.Kind, r.State, r.Summary = record.KindIssue, note.InProgress, "dispatched"
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	moved, err := note.TransitionItem(n, []byte(src), "r-6", note.InProgress, "dispatched")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := lineOf(string(moved), "^triage-r-6"); got != strings.TrimSuffix(triage, "\n") {
-		t.Errorf("the triage item changed: %q", got)
-	}
-	if !strings.Contains(lineOf(string(moved), "^r-6"), "🔄") {
-		t.Errorf("the queue item did not move:\n%s", moved)
-	}
-	// The issue leaves triage: refresh closes the triage item only.
+	before := v.all()
 	_ = gh.SetLabel(t.Context(), ghRef(6), "ready-for-agent", true)
-	closed, applied, _, _ := triageRun(t, string(moved), tracker.Router{GitHub: gh}, config.Projects{})
-	if want := []string{"triage-r-6 TODO>DONE"}; !slices.Equal(ids(applied), want) {
-		t.Errorf("applied %q, want %q", ids(applied), want)
-	}
-	if !strings.Contains(lineOf(closed, "^r-6"), "🔄") || strings.Contains(lineOf(closed, "^r-6"), "left triage") {
-		t.Errorf("the queue item was touched:\n%s", closed)
+	applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if v.all() != before || len(applied) != 0 {
+		t.Errorf("applied %+v:\n%s", applied, v.all())
 	}
 }

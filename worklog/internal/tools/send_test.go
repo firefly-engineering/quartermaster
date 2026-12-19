@@ -8,14 +8,48 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
-// sendDeps are the fixture's deps with rex h, acme/web's checkout at /src/web, and the
-// harnesses claude and glm (omp), glm for basic-implementation and claude for the rest.
-func sendDeps(t *testing.T, src string, h fakeRex) Deps {
+// recordSrc is a record's file: frontmatter fm, and a prompt block to to= with text when to is
+// not empty.
+func recordSrc(t *testing.T, id, fm, to, text string) string {
 	t.Helper()
-	d := fixtureDeps(t, src, true)
+	r, err := record.Parse(id, []byte("---\n"+fm+"---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to != "" {
+		if err := r.SetPrompt(to, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := r.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// sessionStore is the fixture's record for a prompt: acme/web#14, whose prompt to= names the
+// workspace web, and whose frontmatter may carry more (a tier).
+func sessionStore(t *testing.T, more, to string) string {
+	t.Helper()
+	return recordSrc(t, "session-store", "state: TODO\nkind: issue\ntitle: which session store?\nrepo: acme/web\nref: acme/web#14\n"+more,
+		to, "/grill-with-docs https://github.com/acme/web/issues/14")
+}
+
+// sendDeps are deps for a vault of records, with rex h, acme/web's checkout at /src/web, and the
+// harnesses claude and glm (omp), glm for basic-implementation and claude for the rest.
+func sendDeps(t *testing.T, recs map[string]string, h fakeRex) Deps {
+	t.Helper()
+	files := map[string]string{fixtureDate + ".md": journalSrc, shellCommandsData: shellCommands}
+	for id, src := range recs {
+		files["items/"+id+".md"] = src
+	}
+	d := newDeps(t, friday, files, true)
 	d.Rex = h.Bin
 	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {Path: "/src/web"}}
 	d.Config.Harness = map[string]config.Harness{
@@ -24,6 +58,16 @@ func sendDeps(t *testing.T, src string, h fakeRex) Deps {
 	}
 	d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "basic-implementation": "glm"}
 	return d
+}
+
+// rec reads record id back.
+func (d Deps) rec(t *testing.T, id string) *record.Record {
+	t.Helper()
+	r, err := d.records().Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // mixed is a workspace of claude and omp agents in which only w1/p2 (omp) and w1/p6 (claude)
@@ -41,11 +85,8 @@ func mixed() []rex.Agent {
 	}
 }
 
-// grill is the fixture's session-store body line, which a tier is added to.
-const grill = "Unblocks #15. Cost: 10 min. Route: `/grill-with-docs`."
-
-// TestPromptSend sends a work item's prompt, as a verb, to the first available agent of the
-// harness its tier routes to in a mixed workspace, and records the agent's pane on the item.
+// TestPromptSend sends a record's prompt, as a verb, to the first available agent of the
+// harness its tier routes to in a mixed workspace, and records the agent's pane on it.
 func TestPromptSend(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -58,13 +99,13 @@ func TestPromptSend(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			src := settled(t)
+			more := ""
 			if c.tier != "" {
-				src = edited(t, grill, grill+" Tier: `"+c.tier+"`.")
+				more = "tier: " + c.tier + "\n"
 			}
 			h := newFakeRex(t, mixed()...)
-			d := sendDeps(t, src, h)
-			path := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, fixtureDate+".md")
+			d := sendDeps(t, map[string]string{"session-store": sessionStore(t, more, "web")}, h)
+			path := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, "items", "session-store.md")
 
 			var out bytes.Buffer
 			if err := RunVerb(t.Context(), All(d), "send", []byte(`{"item":"session-store"}`), &out); err != nil {
@@ -80,34 +121,36 @@ func TestPromptSend(t *testing.T) {
 				send.Closing(send.Item("session-store"), path)); h.Writes() != want {
 				t.Errorf("rex got\n%s\nwant\n%s", h.Writes(), want)
 			}
-			const button = "_item=session-store) ^session-store"
-			d.checkNote(t, strings.Replace(src, button, "_item=session-store) <!-- qm pane="+c.pane+" --> ^session-store", 1))
+			if r := d.rec(t, "session-store"); r.Pane != c.pane || r.WS != "" || r.State != note.Todo {
+				t.Errorf("record %+v", r)
+			}
 		})
 	}
 }
 
 // TestPromptSendKeepsFreshMarker leaves a fresh dispatch's marker as it is: its worker stays
-// the item's agent, so refresh still closes its tab and removes its checkout (#146).
+// the record's agent, so refresh still closes its tab and removes its checkout (#146).
 func TestPromptSendKeepsFreshMarker(t *testing.T) {
 	t.Parallel()
-	const button = "_item=session-store) ^session-store"
-	src := edited(t, button, "_item=session-store) <!-- qm pane=w1/p3 ws=/ws/acme/web/issue-14 --> ^session-store")
+	src := sessionStore(t, "pane: w1/p3\nws: /ws/acme/web/issue-14\n", "web")
 	h := newFakeRex(t, mixed()...)
-	d := sendDeps(t, src, h)
+	d := sendDeps(t, map[string]string{"session-store": src}, h)
 	out, err := d.promptSend(t.Context(), PromptSendInput{Item: "session-store"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.Pane != "w1/p6" || out.Changed {
-		t.Errorf("sent to %q, note changed %v; want w1/p6 and the note unchanged", out.Pane, out.Changed)
+		t.Errorf("sent to %q, changed %v; want w1/p6 and nothing changed", out.Pane, out.Changed)
 	}
 	if calls := h.Writes(); !strings.Contains(calls, "paste w1/p6 /grill-with-docs") {
 		t.Errorf("rex was not prompted:\n%s", calls)
 	}
-	d.checkNote(t, src)
+	if got := d.recordFile(t, "session-store"); got != src {
+		t.Errorf("record changed:\n%s", got)
+	}
 }
 
-// TestPromptSendSpawns starts an agent of the harness the item's tier routes to when none is
+// TestPromptSendSpawns starts an agent of the harness the record's tier routes to when none is
 // available, in a new tab of the workspace at the checkout, without focus, then prompts it and
 // records its pane. It is named the first free <repo>-<harness> among all live agents, in any
 // workspace, and busy agents of the kind never prevent it.
@@ -139,13 +182,13 @@ func TestPromptSendSpawns(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			src := settled(t)
+			more := ""
 			if c.tier != "" {
-				src = edited(t, grill, grill+" Tier: `"+c.tier+"`.")
+				more = "tier: " + c.tier + "\n"
 			}
 			h := newFakeRex(t, c.agents...)
-			d := sendDeps(t, src, h)
-			path := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, fixtureDate+".md")
+			d := sendDeps(t, map[string]string{"session-store": sessionStore(t, more, "web")}, h)
+			path := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, "items", "session-store.md")
 			out, err := d.promptSend(t.Context(), PromptSendInput{Item: "session-store"})
 			if err != nil {
 				t.Fatal(err)
@@ -158,14 +201,15 @@ func TestPromptSendSpawns(t *testing.T) {
 			if got := h.Writes(); got != want {
 				t.Errorf("rex got\n%s\nwant\n%s", got, want)
 			}
-			const button = "_item=session-store) ^session-store"
-			d.checkNote(t, strings.Replace(src, button, "_item=session-store) <!-- qm pane=w1/p9 --> ^session-store", 1))
+			if r := d.rec(t, "session-store"); r.Pane != "w1/p9" {
+				t.Errorf("record %+v", r)
+			}
 		})
 	}
 }
 
 // TestPromptSendRefuses checks prompt_send keeps send's validation, and prompts no agent and
-// leaves the note as it was when it refuses.
+// leaves the record as it was when it refuses.
 func TestPromptSendRefuses(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -177,9 +221,9 @@ func TestPromptSendRefuses(t *testing.T) {
 	}{
 		{"no rex", nil, "", PromptSendInput{Item: "session-store"}, "rex not found"},
 		{"a bad date", mixed(), "", PromptSendInput{Date: "today", Item: "session-store"}, "not a date"},
-		{"a bad id", mixed(), "", PromptSendInput{Item: "../x"}, "not an item id"},
-		{"no note", mixed(), "", PromptSendInput{Date: "2026-10-15", Item: "session-store"}, "no note"},
-		{"no prompt", mixed(), "", PromptSendInput{Item: "nope"}, "no prompt block"},
+		{"a bad id", mixed(), "", PromptSendInput{Item: "../x"}, "not a record id"},
+		{"no record", mixed(), "", PromptSendInput{Item: "nope"}, "no such record"},
+		{"no prompt", mixed(), "", PromptSendInput{Item: "bare"}, "no prompt block"},
 		{"a spawn's tab not created", []rex.Agent{}, "window new", PromptSendInput{Item: "session-store"}, "window new failed"},
 		{"a spawn's agent not started", []rex.Agent{}, "start", PromptSendInput{Item: "session-store"},
 			"start failed; its tab, pane w1/p9, is left in place"},
@@ -187,7 +231,8 @@ func TestPromptSendRefuses(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			h := newFakeRex(t, c.agents...)
-			d := sendDeps(t, settled(t), h)
+			src := sessionStore(t, "", "web")
+			d := sendDeps(t, map[string]string{"session-store": src, "bare": recordSrc(t, "bare", "state: TODO\nkind: send\ntitle: bare\n", "", "")}, h)
 			if c.agents == nil {
 				d.Rex = ""
 			}
@@ -200,18 +245,19 @@ func TestPromptSendRefuses(t *testing.T) {
 			if calls := h.Writes(); strings.Contains(calls, "/grill-with-docs") {
 				t.Errorf("rex was prompted:\n%s", calls)
 			}
-			d.checkNote(t, settled(t))
+			if got := d.recordFile(t, "session-store"); got != src {
+				t.Errorf("record changed:\n%s", got)
+			}
 		})
 	}
 }
 
 // TestSendPromptNotTaken fails a send whose prompt failed, as one the agent did not take does
-// (rex's tests cover that wait), and records no pane on the item, for prompt_send and a session
-// dispatch alike.
+// (rex's tests cover that wait), and records no pane on the record, for prompt_send and a session
+// dispatch alike; a dispatch that had claimed it puts it back.
 func TestSendPromptNotTaken(t *testing.T) {
 	t.Parallel()
-	queue := "- Wave 2 after the stack lands.\n"
-	item := "- ⬜ [web#20](https://github.com/acme/web/issues/20): rename the store · Tier: `basic-implementation` ^rename\n"
+	item := recordSrc(t, "web-20", "state: TODO\nkind: issue\ntitle: rename the store\nrepo: acme/web\nref: acme/web#20\ntier: basic-implementation\n", "", "")
 	for name, send := range map[string]func(Deps) error{
 		"prompt_send": func(d Deps) error {
 			_, err := d.promptSend(t.Context(), PromptSendInput{Item: "session-store"})
@@ -224,38 +270,44 @@ func TestSendPromptNotTaken(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			src := edited(t, queue, item+queue)
+			recs := map[string]string{"session-store": sessionStore(t, "", "web"), "web-20": item}
 			h := newFakeRex(t, mixed()...)
 			h.fail("prompt", "prompt not taken by w1/p2")
-			d := sendDeps(t, src, h)
+			d := sendDeps(t, recs, h)
 			if err := send(d); err == nil || !strings.Contains(err.Error(), "prompt not taken by w1/p2") {
 				t.Fatalf("%v, want the prompt not taken", err)
 			}
-			d.checkNote(t, src)
+			for id, src := range recs {
+				if got := d.recordFile(t, id); got != src {
+					t.Errorf("%s changed:\n%s", id, got)
+				}
+			}
 		})
 	}
 }
 
 // TestTaskDispatchSession dispatches a ref in session mode through the send path prompt_send
-// takes: the harness of the item's tier, and its pane recorded.
+// takes: the harness of the record's tier, and its pane recorded with the claim.
 func TestTaskDispatchSession(t *testing.T) {
 	t.Parallel()
-	queue := "- Wave 2 after the stack lands.\n"
-	item := "- ⬜ [web#20](https://github.com/acme/web/issues/20): rename the store · Tier: `basic-implementation` ^rename\n"
+	item := recordSrc(t, "web-20", "state: TODO\nkind: issue\ntitle: rename the store\nrepo: acme/web\nref: acme/web#20\ntier: basic-implementation\n", "", "")
 	h := newFakeRex(t, mixed()...)
-	d := sendDeps(t, edited(t, queue, item+queue), h)
+	d := sendDeps(t, map[string]string{"web-20": item}, h)
 	res, err := d.taskDispatch(t.Context(), TaskDispatchInput{Ref: "acme/web#20"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Pane != "w1/p2" || res.Item != "rename" || !res.Committed {
+	if res.Pane != "w1/p2" || res.Item != "web-20" || !res.Committed {
 		t.Errorf("result %+v", res)
 	}
-	d.checkNote(t, edited(t, queue, strings.Replace(item, " ^rename", " <!-- qm pane=w1/p2 --> ^rename", 1)+queue))
+	if r := d.rec(t, "web-20"); r.State != note.InProgress || r.Pane != "w1/p2" || r.WS != "" {
+		t.Errorf("record %+v", r)
+	}
+	// Dispatched again while its worker runs, it is refused, naming its state.
+	if _, err := d.taskDispatch(t.Context(), TaskDispatchInput{Ref: "acme/web#20"}); err == nil || !strings.Contains(err.Error(), "IN_PROGRESS") {
+		t.Errorf("a claimed record was dispatched again: %v", err)
+	}
 }
-
-// toRepo is the fixture's prompt block naming its project, acme/web, rather than a workspace.
-var toRepo = []string{"id=session-store to=web", "id=session-store to=acme/web"}
 
 // TestPromptSendToRepo resolves a block's to=owner/repo through the project's workspace
 // (spec §9.2): one found is sent to as a label's is, and with none, one is created at the
@@ -279,10 +331,9 @@ func TestPromptSendToRepo(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			src := edited(t, toRepo...)
 			h := newFakeRex(t)
 			h.workspaces(c.spaces...)
-			d := sendDeps(t, src, h)
+			d := sendDeps(t, map[string]string{"session-store": sessionStore(t, "", "acme/web")}, h)
 			checkout := t.TempDir()
 			agents := c.agents
 			for i := range agents {
@@ -290,7 +341,7 @@ func TestPromptSendToRepo(t *testing.T) {
 			}
 			h.agents(agents...)
 			d.Config.Projects.Repos["acme/web"] = config.Project{Path: checkout, Workspace: c.override}
-			path := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, fixtureDate+".md")
+			path := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, "items", "session-store.md")
 
 			out, err := d.promptSend(t.Context(), PromptSendInput{Item: "session-store"})
 			if err != nil {
@@ -307,8 +358,9 @@ func TestPromptSendToRepo(t *testing.T) {
 			if calls != want {
 				t.Errorf("rex got\n%s\nwant\n%s", calls, want)
 			}
-			const button = "_item=session-store) ^session-store"
-			d.checkNote(t, strings.Replace(src, button, "_item=session-store) <!-- qm pane="+c.pane+" --> ^session-store", 1))
+			if r := d.rec(t, "session-store"); r.Pane != c.pane {
+				t.Errorf("record %+v", r)
+			}
 		})
 	}
 }
@@ -333,13 +385,14 @@ func TestPromptSendToRefuses(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			src := settled(t)
+			to := "web"
 			if c.to {
-				src = edited(t, toRepo...)
+				to = "acme/web"
 			}
+			src := sessionStore(t, "", to)
 			h := newFakeRex(t)
 			h.workspaces(rex.Workspace{ID: "w2", Label: "api"}, rex.Workspace{ID: "w3", Label: "docs"})
-			d := sendDeps(t, src, h)
+			d := sendDeps(t, map[string]string{"session-store": src}, h)
 			checkout := filepath.Join(t.TempDir(), "web")
 			if c.checkout {
 				checkout = t.TempDir()
@@ -359,7 +412,9 @@ func TestPromptSendToRefuses(t *testing.T) {
 			if calls := h.Writes(); calls != "" {
 				t.Errorf("rex created or prompted:\n%s", calls)
 			}
-			d.checkNote(t, src)
+			if got := d.recordFile(t, "session-store"); got != src {
+				t.Errorf("record changed:\n%s", got)
+			}
 		})
 	}
 }

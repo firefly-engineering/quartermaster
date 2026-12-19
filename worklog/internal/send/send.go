@@ -1,15 +1,18 @@
 // Package send sends a prompt to a project's session (spec §9.1): the ▶ button handler,
 // prompt_send, and task_dispatch's session mode all send through it.
 //
-// Any web page can open the button's obsidian:// URI, so the only inputs are a date and an
-// item id, both validated. The prompt text comes from the user's own note, and reaches
-// rex as an argument, never through a shell. The work item's tier picks a harness through
+// Any web page can open the button's obsidian:// URI, so the only inputs are a date and a
+// record id, both validated. The prompt text comes from the user's own record (ADR 0021), and
+// reaches rex as an argument, never through a shell. The record's tier picks a harness through
 // config, and the harness's name picks the agent, or one is spawned when none is available
-// (ADR 0011). Each send records the agent's pane on the item, through the engine.
+// (ADR 0011). Each send records the agent's pane on the record, through the engine; a dispatch
+// that claims the record (task_dispatch) moves it to IN_PROGRESS in that same mutation, before
+// the prompt is typed.
 package send
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +24,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // available are the agent statuses a prompt may be typed into. A working agent would queue
@@ -43,16 +47,17 @@ type Sender struct {
 // Sent is a prompt delivered to a pane.
 type Sent struct {
 	ID, To, Pane string
-	Path         string        // the note the closing line names
-	Note         engine.Result // the recording of Pane on the work item; zero for a ref with none
+	Path         string             // the record the closing line names
+	Note         engine.FilesResult // the recording of Pane on the record; zero for a ref with none
 }
 
 func (s Sent) String() string { return fmt.Sprintf("sent %s to %s (%s)", s.ID, s.To, s.Pane) }
 
-// Send sends work item id's prompt from vault/<date>.md to an available agent in the
-// workspace its block names, spawned when there is none, and records the agent's pane on the
-// item. A block's to=owner/repo names the project, whose workspace is opened if it has none;
-// a bare label names the workspace, only looked up.
+// Send sends record id's prompt block to an available agent in the workspace its block names,
+// spawned when there is none, and records the agent's pane on the record. A block's
+// to=owner/repo names the project, whose workspace is opened if it has none; a bare label names
+// the workspace, only looked up. date, YYYY-MM-DD, names the journal of the commit and nothing
+// else: a record is not dated. vault is the vault's directory, which must be the configured one.
 func (s Sender) Send(ctx context.Context, vault, date, id string) (Sent, error) {
 	return s.SendItem(ctx, vault, date, id, "")
 }
@@ -60,44 +65,59 @@ func (s Sender) Send(ctx context.Context, vault, date, id string) (Sent, error) 
 // SendItem is Send with extra, when not blank, added after the prompt as its own paragraph:
 // task_dispatch's instruction.
 func (s Sender) SendItem(ctx context.Context, vault, date, id, extra string) (Sent, error) {
+	return s.send(ctx, vault, date, id, extra, "")
+}
+
+// Claim is SendItem for a dispatch: the record is moved to IN_PROGRESS, with summary, in the
+// same mutation that records the pane, before the prompt is typed. A record that is claimed
+// already, or finished, is refused (record.Record.CheckClaim) before an agent is picked or
+// spawned. If typing the prompt then fails, the record is put back as it was.
+func (s Sender) Claim(ctx context.Context, vault, date, id, extra, summary string) (Sent, error) {
+	if strings.TrimSpace(summary) == "" {
+		return Sent{}, errors.New("a claim needs a summary for the move to IN_PROGRESS")
+	}
+	return s.send(ctx, vault, date, id, extra, summary)
+}
+
+func (s Sender) send(ctx context.Context, vault, date, id, extra, claim string) (Sent, error) {
 	if _, err := time.Parse(time.DateOnly, date); err != nil {
 		return Sent{}, fmt.Errorf("not a date: %q", date)
 	}
-	if !note.ValidID(id) {
-		return Sent{}, fmt.Errorf("not an item id: %q", id)
+	if err := record.CheckID(id); err != nil {
+		return Sent{}, fmt.Errorf("not a record id: %q", id)
 	}
 	if s.Engine == nil || !SameDir(vault, filepath.Join(s.Engine.Repo, s.Engine.Dir)) {
 		return Sent{}, fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir: a send records its pane there", vault)
 	}
-	path := filepath.Join(vault, date+".md")
-	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
-		return Sent{}, fmt.Errorf("no note %s", path)
-	}
-	src, err := os.ReadFile(path)
+	store := s.store()
+	r, err := store.Get(id)
 	if err != nil {
 		return Sent{}, err
 	}
-	n, it, text, err := prompt(src, id)
+	text, err := PromptText(r)
 	if err != nil {
 		return Sent{}, err
 	}
 	if extra = strings.TrimSpace(extra); extra != "" {
 		text += "\n\n" + extra
 	}
-	p := Prompt{Tier: it.Tier, Text: text, Date: date, Item: id}
+	p := Prompt{Tier: r.Tier, Text: text, Date: date, Item: id, Claim: claim}
 	// to=owner/repo names the project, whose workspace deliver resolves, creating it if need
 	// be. A bare label names a workspace, only looked up.
-	if p.Repo = it.Prompt.To; !note.ValidRepo(p.Repo) {
-		if p.To, err = s.workspace(ctx, it.Prompt.To); err != nil {
+	pb, _ := r.Prompt() // PromptText found it
+	if p.Repo = pb.To; !note.ValidRepo(p.Repo) {
+		if p.To, err = s.workspace(ctx, pb.To); err != nil {
 			return Sent{}, err
 		}
-		if p.Repo, err = s.project(n, it, it.Prompt.To); err != nil {
+		if p.Repo, err = s.project(r, pb.To); err != nil {
 			return Sent{}, err
 		}
 	}
 	p.Checkout = s.Config.Projects.Project(p.Repo).Path
 	return s.deliver(ctx, p)
 }
+
+func (s Sender) store() *record.Store { return &record.Store{Engine: s.Engine} }
 
 // Workspace is one workspace: its id, and the label messages and Sent.To name it by.
 type Workspace = rex.Workspace
@@ -109,9 +129,10 @@ type Prompt struct {
 	Checkout string    // the project's checkout, which the agent's cwd is in
 	Tier     string    // the work item's tier, which picks the harness; "" for [tiers] default
 	Text     string
-	Date     string // the date of the note the closing line names
-	Item     string // the work item the prompt is about, which records the pane; "" for none
+	Date     string // the journal's date, which names the commit of the recording
+	Item     string // the record the prompt is about, which records the pane; "" for none
 	Ref      string // what the closing line names when Item is "", as owner/repo#N
+	Claim    string // the summary of the record's move to IN_PROGRESS, which claims it; "" for none
 
 	root string // the initial shell pane of To, when deliver just created it, which a spawn takes
 }
@@ -125,8 +146,10 @@ func (s Sender) Deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if p.Repo == "" || p.Text == "" {
 		return Sent{}, fmt.Errorf("a prompt needs a project and a text: repo %q, text %q", p.Repo, p.Text)
 	}
-	if p.Item != "" && !note.ValidID(p.Item) {
-		return Sent{}, fmt.Errorf("not an item id: %q", p.Item)
+	if p.Item != "" {
+		if err := record.CheckID(p.Item); err != nil {
+			return Sent{}, fmt.Errorf("not a record id: %q", p.Item)
+		}
 	}
 	if p.To.Label == "" {
 		p.To.Label = p.To.ID
@@ -139,7 +162,7 @@ func (s Sender) Deliver(ctx context.Context, p Prompt) (Sent, error) {
 }
 
 // Closing is the line that ends every prompt sent, asking the agent to record its outcome on
-// what, as Item(id) or `owner/repo#N`, in the note at path.
+// what, as Item(id) or `owner/repo#N`, in the file at path: the record's, or the ref's.
 func Closing(what, path string) string {
 	return ClosingLead + what + " in " + path + ". Record the outcome and refresh Next."
 }
@@ -148,8 +171,9 @@ func Closing(what, path string) string {
 // the next one.
 const ClosingLead = "When this is done, update the worklog with the worklog skill: "
 
-// deliver sends p to the agent its harness picks, and records the agent's pane on p's item,
-// unless the item's marker records a fresh dispatch (ws=), which it leaves as it is.
+// deliver sends p to the agent its harness picks, and records the agent's pane on p's record,
+// unless the record's marker records a fresh dispatch (ws), whose pane it leaves as it is. A
+// claiming p (Claim) writes the claim with the marker before the prompt is typed.
 func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if s.Engine == nil {
 		return Sent{}, fmt.Errorf("no vault to record the send in")
@@ -164,6 +188,13 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if h.Kind == "" {
 		return Sent{}, fmt.Errorf("[tiers] routes tier %q to no harness", p.Tier)
 	}
+	if p.Item != "" && p.Claim != "" {
+		if r, err := s.store().Get(p.Item); err != nil {
+			return Sent{}, err
+		} else if err := claimable(r); err != nil {
+			return Sent{}, err
+		}
+	}
 	if p.To.ID == "" {
 		var err error
 		if p.To, p.root, err = ProjectWorkspace(ctx, s.client(), s.Config.Projects, p.Repo); err != nil {
@@ -174,61 +205,122 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if err != nil {
 		return Sent{}, err
 	}
-	path := filepath.Join(s.Engine.Repo, s.Engine.Dir, p.Date+".md")
+	path := s.store().Path(p.Item)
 	what := p.Ref
 	if p.Item != "" {
 		what = Item(p.Item)
-	}
-	if err := s.client().AgentPrompt(ctx, a.Pane, h.Prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
-		return Sent{}, err
+	} else {
+		path = filepath.Join(s.Engine.Repo, s.Engine.Dir, record.Dir)
 	}
 	sent := Sent{ID: p.Item, To: p.To.Label, Pane: a.Pane, Path: path}
-	if p.Item == "" {
+	var undo func() error
+	if p.Item != "" && p.Claim != "" {
+		// The claim and the pane are one mutation, written before anything is typed: a refusal
+		// leaves the prompt unsent, and a record claimed means a worker was about to be told.
+		var prev *record.Record
+		sent.Note, prev, err = s.record(ctx, p, a.Pane)
+		if err != nil {
+			return sent, fmt.Errorf("agent %s is ready in pane %s, but %s is not claimed: %w", a.Name, a.Pane, p.Item, err)
+		}
+		undo = func() error { return s.restore(ctx, p, prev) }
+	}
+	if err := s.client().AgentPrompt(ctx, a.Pane, h.Prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
+		if undo != nil {
+			if uerr := undo(); uerr != nil {
+				err = fmt.Errorf("%w; %s is still claimed: %v", err, p.Item, uerr)
+			}
+		}
+		return Sent{}, err
+	}
+	if p.Item == "" || p.Claim != "" {
 		return sent, nil
 	}
-	sent.Note, err = s.Engine.Mutate(ctx, p.Date, tool, func(n *note.Note, src []byte) ([]byte, string, error) {
-		if n == nil {
-			return nil, "", fmt.Errorf("no note %s", path)
-		}
-		if it := n.Item(p.Item); it != nil && it.Dispatch != nil && it.Dispatch.Workspace != "" {
-			// A fresh dispatch's worker stays the item's agent: replacing its marker would
-			// orphan its tab and checkout, which refresh closes and removes by the marker.
-			return src, "send ^" + p.Item + " to pane " + a.Pane, nil
-		}
-		out, err := note.SetDispatch(n, src, p.Item, note.Dispatch{Pane: a.Pane})
-		return out, "send ^" + p.Item + " to pane " + a.Pane, err
-	})
+	sent.Note, _, err = s.record(ctx, p, a.Pane)
 	if err != nil {
-		return sent, fmt.Errorf("prompted pane %s, but it is not recorded on ^%s: %w", a.Pane, p.Item, err)
+		return sent, fmt.Errorf("prompted pane %s, but it is not recorded on %s: %w", a.Pane, p.Item, err)
 	}
 	return sent, nil
 }
 
-// Item names work item id in the closing line, as Closing's what: `work item ^<id>`.
-func Item(id string) string { return "work item ^" + id }
+// record writes the pane of a send on p's record, and the claim when p has one, in one mutation.
+// It returns the record as it was.
+func (s Sender) record(ctx context.Context, p Prompt, pane string) (engine.FilesResult, *record.Record, error) {
+	var prev *record.Record
+	res, err := s.store().Mutate(ctx, p.Date, tool, func(tx *record.Tx) (string, error) {
+		r, err := tx.Get(p.Item)
+		if err != nil {
+			return "", err
+		}
+		prev = r.Clone()
+		verb := "send "
+		if p.Claim != "" {
+			if err := claimable(r); err != nil {
+				return "", err
+			}
+			if err := r.Claim(p.Claim, p.Date); err != nil {
+				return "", err
+			}
+			verb = "claim "
+		}
+		// A fresh dispatch's worker stays the record's agent: replacing its marker would
+		// orphan its tab and checkout, which refresh closes and removes by the marker. A claim
+		// never gets here with a ws (send refuses it).
+		if r.WS == "" {
+			r.Pane = pane
+		}
+		if err := tx.Update(r); err != nil {
+			return "", err
+		}
+		return verb + p.Item + " to pane " + pane, nil
+	})
+	return res, prev, err
+}
 
-// PromptTag is the start of the closing line about work item id, up to the note's path: the part
+// claimable reports why a session send cannot claim r: it is claimed or finished already, or it
+// holds a fresh dispatch's checkout, which a session's pane would orphan.
+func claimable(r *record.Record) error {
+	if err := r.CheckClaim(); err != nil {
+		return err
+	}
+	if r.WS != "" {
+		return fmt.Errorf("%s has a fresh dispatch's checkout at %s: a session send would leave it orphaned, so dispatch it fresh", r.ID, r.WS)
+	}
+	return nil
+}
+
+// restore puts back the state, summary and marker of prev on the record, after a claim whose
+// prompt was not typed.
+func (s Sender) restore(ctx context.Context, p Prompt, prev *record.Record) error {
+	_, err := s.store().Update(ctx, p.Date, tool, p.Item, func(r *record.Record) error {
+		r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = prev.State, prev.Summary, prev.Closed, prev.Next, prev.Pane, prev.WS
+		return nil
+	})
+	return err
+}
+
+// Item names record id in the closing line, as Closing's what: `work item <id>`.
+func Item(id string) string { return "work item " + id }
+
+// PromptTag is the start of the closing line about record id, up to the record's path: the part
 // of Closing(Item(id), path) before the path. refresh finds an agent's reply to the prompt
 // after it.
 func PromptTag(id string) string { return ClosingLead + Item(id) + " in " }
 
-// prompt returns the note, item id and the text of its prompt block. The note need not
-// parse cleanly elsewhere; a parse error is reported only when the block is not found.
-func prompt(src []byte, id string) (n *note.Note, it *note.Item, text string, err error) {
-	n, perr := note.Parse(src)
-	it = n.Item(id)
-	if it == nil || it.Prompt == nil {
-		err := fmt.Errorf("no prompt block with id=%q", id)
-		if perr != nil {
-			err = fmt.Errorf("%w; the note does not parse: %w", err, perr)
-		}
-		return nil, nil, "", err
+// PromptText is the text of record r's prompt block, dedented and trimmed. It fails when the
+// record has none, or an empty one.
+func PromptText(r *record.Record) (string, error) {
+	p, err := r.Prompt()
+	if err != nil {
+		return "", err
 	}
-	text = Text(it.Prompt)
+	if p == nil {
+		return "", fmt.Errorf("%s has no prompt block: item_upsert writes one", r.ID)
+	}
+	text := Text(p)
 	if text == "" {
-		return nil, nil, "", fmt.Errorf("block %q needs to= and a body", id)
+		return "", fmt.Errorf("the prompt block of %s needs to= and a body", r.ID)
 	}
-	return n, it, text, nil
+	return text, nil
 }
 
 // Text is the text p sends: its body, dedented and trimmed.
@@ -274,10 +366,10 @@ func (s Sender) workspace(ctx context.Context, label string) (Workspace, error) 
 	return ws, nil
 }
 
-// project is the owner/repo whose session is in the workspace label names, for item it
-// of n: the project whose workspace override is label, else the project of the item's ref or of
-// its section whose repo is named label and has no override.
-func (s Sender) project(n *note.Note, it *note.Item, label string) (string, error) {
+// project is the owner/repo whose session is in the workspace label names, for record r: the
+// project whose workspace override is label, else the record's own project, or its ref's, whose
+// repo is named label and has no override.
+func (s Sender) project(r *record.Record, label string) (string, error) {
 	var set []string
 	for repo, p := range s.Config.Projects.Repos {
 		if p.Workspace == label {
@@ -292,23 +384,13 @@ func (s Sender) project(n *note.Note, it *note.Item, label string) (string, erro
 	default:
 		return "", fmt.Errorf("projects %s each set workspace %q", strings.Join(set, ", "), label)
 	}
-	var repos []string
-	if r, err := note.ParseRef(it.Ref, ""); err == nil {
-		repos = append(repos, r.Repo)
-	}
-	for _, p := range n.Projects {
-		if p.Remains == nil {
-			continue
-		}
-		for _, b := range p.Remains.Buckets {
-			if slices.Contains(b.Items, it) {
-				repos = append(repos, p.Repo)
-			}
-		}
+	repos := []string{r.Repo}
+	if r.Ref != (note.Ref{}) {
+		repos = append(repos, r.Ref.Repo)
 	}
 	for _, repo := range repos {
 		_, name, _ := strings.Cut(repo, "/")
-		if name == label && s.Config.Projects.Project(repo).Workspace == "" {
+		if repo != "" && name == label && s.Config.Projects.Project(repo).Workspace == "" {
 			return repo, nil
 		}
 	}

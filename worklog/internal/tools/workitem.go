@@ -445,23 +445,19 @@ func transition(r *record.Record, to note.State, summary string, filing bool, da
 		return nil
 	}
 	from := r.State
-	restated := filing && from == to && (to == note.Done || to == note.Dropped)
-	if !restated {
-		if err := note.Transition(from, to, summary); err != nil {
-			return err
+	if filing && from == to && (to == note.Done || to == note.Dropped) {
+		// A restated finish links the record only: it has nothing to rewrite.
+		r.State = to
+		if summary != "" {
+			r.Summary = summary
 		}
-	}
-	r.State = to
-	if summary != "" {
-		r.Summary = summary
-	}
-	if to == note.Done || to == note.Dropped {
-		if from != to || r.Closed == "" {
+		if r.Closed == "" {
 			r.Closed = date
 		}
 		r.Next = 0
+		return nil
 	}
-	return nil
+	return r.Move(to, summary, date)
 }
 
 // linkIntoPart queues the edit of the journal that appends r's link to Part number of its

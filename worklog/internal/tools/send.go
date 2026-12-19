@@ -9,21 +9,21 @@ import (
 
 // PromptSendInput is prompt_send's input.
 type PromptSendInput struct {
-	Date string `json:"date,omitempty" jsonschema:"the note's date, YYYY-MM-DD; today (UTC) when absent"`
-	Item string `json:"item" jsonschema:"the id of the work item whose prompt block to send"`
+	Date string `json:"date,omitempty" jsonschema:"the journal date that names the commit, YYYY-MM-DD; today (UTC) when absent; the record is found by its id, whatever the date"`
+	Item string `json:"item" jsonschema:"the id of the record whose prompt block to send"`
 }
 
 // PromptSendOutput is prompt_send's result.
 type PromptSendOutput struct {
 	Written
-	Item string `json:"item" jsonschema:"the work item sent"`
+	Item string `json:"item" jsonschema:"the record sent"`
 	To   string `json:"to" jsonschema:"the workspace label prompted"`
-	Pane string `json:"pane" jsonschema:"the pane prompted"`
+	Pane string `json:"pane" jsonschema:"the pane prompted, recorded on the record"`
 }
 
-// promptSend sends item's prompt block to its session, as `worklog send` does
+// promptSend sends a record's prompt block to its session, as `worklog send` does
 // (spec §9.1), through package send and its validation. It records the prompted pane on the
-// item and leaves its state: the skill records the send.
+// record and leaves its state: the skill records the send.
 func (d Deps) promptSend(ctx context.Context, in PromptSendInput) (PromptSendOutput, error) {
 	vault, err := d.vault()
 	if err != nil {

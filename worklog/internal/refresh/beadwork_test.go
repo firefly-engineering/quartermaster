@@ -11,27 +11,30 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
-
-// bwNote is a note with a private task per item: one in progress, one done, one dropped, and a
-// second done one.
-const bwNote = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-	"- 🔄 [bw-aaaa](beadwork:o/r/bw-aaaa): open one ^open1\n" +
-	"- ✅ [bw-bbbb](beadwork:o/r/bw-bbbb): done one — shipped ^done1\n" +
-	"- ❌ [bw-cccc](beadwork:o/r/bw-cccc): dropped one — not wanted ^drop1\n" +
-	"- ✅ [bw-dddd](beadwork:o/r/bw-dddd): done two — shipped ^done2\n"
 
 func bwRef(task string) tracker.Ref { return tracker.Ref{Repo: "o/r", Task: task} }
 
+// bwVault is a vault with a private task per record: one in progress, one done, one dropped, and a
+// second done one.
+func bwVault(t *testing.T) *vault {
+	v := newVault(t)
+	v.add("open1", "state: IN_PROGRESS\nkind: issue\nref: beadwork:o/r/bw-aaaa\ntitle: open one\n")
+	v.add("done1", "state: DONE\nkind: issue\nref: beadwork:o/r/bw-bbbb\ntitle: done one\nsummary: shipped\nclosed: 2026-10-01\n")
+	v.add("drop1", "state: DROPPED\nkind: issue\nref: beadwork:o/r/bw-cccc\ntitle: dropped one\nsummary: not wanted\nclosed: 2026-10-01\n")
+	v.add("done2", "state: DONE\nkind: issue\nref: beadwork:o/r/bw-dddd\ntitle: done two\nsummary: shipped\nclosed: 2026-10-01\n")
+	return v
+}
+
 func gatherBW(t *testing.T, trk tracker.Tracker) (Plan, []Applied, []Skipped) {
 	t.Helper()
-	n, err := note.Parse([]byte(bwNote))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := Reconciler{Tracker: trk, Rex: rextest.New(t).Client()}.Gather(t.Context(), n)
-	_, applied, skipped, err := plan.Apply([]byte(bwNote))
+	return gatherBWIn(t, bwVault(t), trk)
+}
+
+func gatherBWIn(t *testing.T, v *vault, trk tracker.Tracker) (Plan, []Applied, []Skipped) {
+	t.Helper()
+	plan := v.gather(Reconciler{Tracker: trk, Rex: rextest.New(t).Client()})
+	applied, skipped, err := v.apply(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +85,9 @@ func TestGatherClosesTaskOfDoneItemOnce(t *testing.T) {
 	bw.Add(tracker.Issue{Ref: bwRef("bw-cccc")})
 	bw.Add(tracker.Issue{Ref: bwRef("bw-dddd"), State: tracker.Closed})
 	trk := tracker.Router{Beadwork: bw}
-	plan, applied, _ := gatherBW(t, trk)
-	if want := []string{"state beadwork:o/r/bw-bbbb closed worklog item ^done1 is DONE"}; !slices.Equal(bw.Log(), want) {
+	v := bwVault(t)
+	plan, applied, _ := gatherBWIn(t, v, trk)
+	if want := []string{"state beadwork:o/r/bw-bbbb closed worklog record done1 is DONE"}; !slices.Equal(bw.Log(), want) {
 		t.Errorf("log %q, want %q", bw.Log(), want)
 	}
 	if len(applied) != 1 || applied[0].Item != "done1" || applied[0].Task != "beadwork:o/r/bw-bbbb" || applied[0].From != "DONE" || applied[0].To != "DONE" {
@@ -95,7 +99,7 @@ func TestGatherClosesTaskOfDoneItemOnce(t *testing.T) {
 	if slices.Contains(bw.Reads(), bwRef("bw-cccc")) {
 		t.Error("the dropped item's task was read")
 	}
-	_, applied, _ = gatherBW(t, trk)
+	_, applied, _ = gatherBWIn(t, v, trk)
 	if len(applied) != 0 || len(bw.Log()) != 1 {
 		t.Errorf("second refresh applied %+v, log %q", applied, bw.Log())
 	}
@@ -122,7 +126,7 @@ func TestGatherTaskCloseFailureIsAWarning(t *testing.T) {
 	for _, a := range applied {
 		items = append(items, a.Item+":"+a.To)
 	}
-	if want := []string{"open1:DONE", "done2:DONE"}; !slices.Equal(items, want) {
+	if want := []string{"done2:DONE", "open1:DONE"}; !slices.Equal(items, want) {
 		t.Errorf("applied %v, want %v", items, want)
 	}
 	if len(plan.Warnings()) != 0 {
@@ -164,15 +168,16 @@ func TestGatherClosesTaskThroughBW(t *testing.T) {
 	}
 	bw := tracker.NewBeadwork(run, func(string) (string, error) { return "/co/o/r", nil })
 	trk := tracker.Router{Beadwork: bw}
-	gatherBW(t, trk)
-	gatherBW(t, trk)
+	v := bwVault(t)
+	gatherBWIn(t, v, trk)
+	gatherBWIn(t, v, trk)
 	var closes []string
 	for _, c := range calls {
 		if strings.HasPrefix(c, "close ") {
 			closes = append(closes, c)
 		}
 	}
-	if want := []string{"close bw-bbbb --reason worklog item ^done1 is DONE"}; !slices.Equal(closes, want) {
+	if want := []string{"close bw-bbbb --reason worklog record done1 is DONE"}; !slices.Equal(closes, want) {
 		t.Errorf("closes %q, want %q", closes, want)
 	}
 }

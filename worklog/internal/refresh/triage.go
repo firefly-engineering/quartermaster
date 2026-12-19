@@ -4,54 +4,46 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// Triage keeps each project's triage candidates (ADR 0018) as items of its *Triage* bucket, the
-// bucket `attention` lists. For every project with a section in the note, Gather lists its
+// Triage keeps each configured project's triage candidates (ADR 0018) as records of kind
+// `triage`, the kind `attention` lists. For every project of the configuration, Gather lists its
 // shared tracker (its Linear team when config names one, else its GitHub repo) and its private
 // tracker (ADR 0017) when it has one, through [tracker.Tracker.Triage]:
 //
-//   - a candidate with no item of its ref in the project's note is added as a TODO item with
-//     the issue's ref and title, its id derived from the ref (tracker.ItemID, as dispatch derives
-//     item ids) behind [TriageItemPrefix]; an item already there is only retitled when the issue was renamed,
-//     and one that refresh itself moved to DONE (its summary starts [triagedPrefix]) is
-//     reopened when its issue needs triage again, as a reporter's reply puts a needs-info issue
-//     back;
-//   - an item of *Triage* whose ref is one of the project's trackers' and that is not DONE or
+//   - a candidate whose ref no record has is added as a TODO record of kind `triage` with the
+//     issue's ref and title, its id derived from the ref as every record's is (record.ID), so the
+//     record keeps its place when the issue is later picked; a triage record already there is only
+//     retitled when the issue was renamed, and one that refresh itself moved to DONE (its summary
+//     starts [triagedPrefix]) is reopened when its issue needs triage again, as a reporter's reply
+//     puts a needs-info issue back;
+//   - a triage record whose ref is one of the project's trackers' and that is not DONE or
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
 //     closed, or labelled into a state past triage;
-//   - nothing else is touched: an item outside *Triage*, one with no tracker ref, or one whose
+//   - nothing else is touched: a record of another kind, one with no tracker ref, or one whose
 //     ref this project's trackers do not list is left alone, and so is a candidate whose ref
-//     another item already tracks elsewhere in the note.
+//     another kind of record already tracks.
 //
 // A Reconciler with no Sources lists nothing. A tracker that cannot be listed is a warning naming the project; the other project's and the
-// other tracker's candidates are still written, and no item of the failed tracker is closed.
+// other tracker's candidates are still written, and no record of the failed tracker is closed.
 
-// TriageItemPrefix starts every Triage item's id, so it never shares an id with the
-// Agent queue item bosun makes for the same ref once it is ready-for-agent.
-const TriageItemPrefix = "triage-"
-
-// triagedPrefix starts the summary of an item refresh moved to DONE, and so marks it as refresh's
+// triagedPrefix starts the summary of a record refresh moved to DONE, and so marks it as refresh's
 // to reopen.
 const triagedPrefix = "left triage: "
 
-// Inserter writes the new work item u at the end of bucket of project repo in src, which n is
-// parsed from, creating the bucket when the project lacks it. tools supplies it, as the one place
-// that knows the note's layout (item_upsert's).
-type Inserter func(n *note.Note, src []byte, repo, bucket string, u note.ItemUnit) ([]byte, error)
-
-// triageOp is one change to a project's *Triage* bucket.
+// triageOp is one change to a project's triage records.
 type triageOp struct {
 	repo    string
 	ref     tracker.Ref
-	id      string // the id a new item takes; an existing item of the ref keeps its own
 	title   string // upsert: the issue's title, as one line
-	closing bool   // close the item of ref, instead of upserting it
+	closing bool   // close the record of ref, instead of upserting it
 	summary string // closing: why
 }
 
@@ -95,16 +87,20 @@ func (g *gatherer) covered(repo string, ref tracker.Ref) bool {
 	return slices.ContainsFunc(g.sources(repo), func(s source) bool { return s.covers(ref) })
 }
 
-// triage plans the *Triage* bucket of every project of n.
-func (g *gatherer) triage(ctx context.Context, n *note.Note, p *Plan) {
+// triage plans the triage records of every configured project.
+func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	if !g.triaged() {
 		return // no tracker to list from: a Reconciler built without Sources does not triage
 	}
 	listed := map[string]listing{} // one listing per tracker project, as projects may share a team
-	for _, pr := range n.Projects {
+	repos := slices.Sorted(maps.Keys(g.Projects.Repos))
+	for _, repo := range repos {
+		if strings.Contains(repo, "*") {
+			continue // a glob names no one project
+		}
 		var cands []tracker.Issue
 		var failed []source
-		for _, s := range g.sources(pr.Repo) {
+		for _, s := range g.sources(repo) {
 			key := s.name + " " + s.project
 			l, ok := listed[key]
 			if !ok {
@@ -113,7 +109,7 @@ func (g *gatherer) triage(ctx context.Context, n *note.Note, p *Plan) {
 			}
 			if l.err != nil {
 				failed = append(failed, s)
-				p.warnings = append(p.warnings, fmt.Sprintf("%s: triage candidates from %s: %v", pr.Repo, s.name, l.err))
+				p.warnings = append(p.warnings, fmt.Sprintf("%s: triage candidates from %s: %v", repo, s.name, l.err))
 				continue
 			}
 			cands = append(cands, l.issues...)
@@ -121,31 +117,25 @@ func (g *gatherer) triage(ctx context.Context, n *note.Note, p *Plan) {
 		listedRefs := map[tracker.Ref]bool{}
 		for _, is := range cands {
 			listedRefs[is.Ref] = true
-			p.triage = append(p.triage, triageOp{repo: pr.Repo, ref: is.Ref, id: TriageItemPrefix + tracker.ItemID(is.Ref), title: oneLine(is.Title)})
+			p.triage = append(p.triage, triageOp{repo: repo, ref: is.Ref, title: oneLine(is.Title)})
 		}
-		if pr.Remains == nil {
-			continue
-		}
-		for _, b := range pr.Remains.Buckets {
-			if b.Name != note.TriageBucket {
+		for _, rec := range recs {
+			if rec.Kind != record.KindTriage || rec.Repo != repo || rec.Ref == (tracker.Ref{}) || !rec.Open() {
 				continue
 			}
-			for _, it := range b.Items {
-				ref := parseLine(it).ref
-				from, _ := note.StateOf(it.Icon)
-				if !g.covered(pr.Repo, ref) || listedRefs[ref] || from == note.Done || from == note.Dropped {
-					continue
-				}
-				if slices.ContainsFunc(failed, func(s source) bool { return s.covers(ref) }) {
-					continue
-				}
-				summary, why := g.left(ctx, ref)
-				if why != "" {
-					p.skipped = append(p.skipped, Skipped{Item: it.ID, Ref: ref.String(), Reason: why})
-					continue
-				}
-				p.triage = append(p.triage, triageOp{repo: pr.Repo, ref: ref, closing: true, summary: summary})
+			ref := rec.Ref
+			if !g.covered(repo, ref) || listedRefs[ref] {
+				continue
 			}
+			if slices.ContainsFunc(failed, func(s source) bool { return s.covers(ref) }) {
+				continue
+			}
+			summary, why := g.left(ctx, ref)
+			if why != "" {
+				p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref.String(), Reason: why})
+				continue
+			}
+			p.triage = append(p.triage, triageOp{repo: repo, ref: ref, closing: true, summary: summary})
 		}
 	}
 }
@@ -209,129 +199,88 @@ func oneLine(title string) string {
 	return t
 }
 
-// where is the project and bucket holding it, "" for an item in a Part.
-func where(n *note.Note, it *note.Item) (repo, bucket string) {
-	for _, pr := range n.Projects {
-		if pr.Remains == nil {
-			continue
-		}
-		for _, b := range pr.Remains.Buckets {
-			if slices.Contains(b.Items, it) {
-				return pr.Repo, b.Name
-			}
-		}
-	}
-	return "", ""
-}
-
-// ours is the item of ref in project repo's *Triage* bucket, nil for none.
-func ours(n *note.Note, repo string, ref tracker.Ref) *note.Item {
-	for _, it := range n.ItemsByRef(ref) {
-		if r, b := where(n, it); r == repo && b == note.TriageBucket {
-			return it
-		}
-	}
-	return nil
-}
-
-// applyTriage applies the plan's *Triage* changes to src in order, each against the note as it
-// then is, and returns what it applied and skipped. A change whose item moved or went since the
-// read is not made.
-func (p Plan) applyTriage(src []byte) (out []byte, applied []Applied, skipped []Skipped) {
-	out = src
+// applyTriage applies the plan's triage changes in tx in order, each against the records as they
+// then are, and returns what it applied and skipped. A change whose record moved or went since
+// the read is not made.
+func (p Plan) applyTriage(tx *record.Tx, date string) (applied []Applied, skipped []Skipped, err error) {
 	for _, o := range p.triage {
-		n, err := note.Parse(out)
+		a, why, err := o.apply(tx, date)
 		if err != nil {
-			skipped = append(skipped, Skipped{Ref: o.ref.String(), Reason: err.Error()})
-			continue
+			return nil, nil, err
 		}
-		next, a, why := o.apply(n, out, p.insert)
 		if why != "" {
-			skipped = append(skipped, Skipped{Item: o.id, Ref: o.ref.String(), Reason: why})
+			skipped = append(skipped, Skipped{Item: record.ID(o.ref), Ref: o.ref.String(), Reason: why})
 			continue
 		}
 		if a != nil {
 			applied = append(applied, *a)
-			out = next
 		}
 	}
-	return out, applied, skipped
+	return applied, skipped, nil
 }
 
-// apply makes o's change to src, which n is parsed from. It returns no Applied when there is
-// nothing to change, and why when it did not make the change it should have.
-func (o triageOp) apply(n *note.Note, src []byte, insert Inserter) (out []byte, a *Applied, why string) {
-	it := ours(n, o.repo, o.ref)
+// apply makes o's change in tx. It returns no Applied when there is nothing to change, and why
+// when it did not make the change it should have. err is for a failure of the mutation itself.
+func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err error) {
+	r, err := tx.ByRef(o.ref)
+	if errors.Is(err, record.ErrNotFound) {
+		r, err = nil, nil
+	}
+	if err != nil {
+		return nil, err.Error(), nil
+	}
 	if o.closing {
-		return o.closeItem(n, src, it)
+		return o.closeRecord(tx, r, date)
 	}
-	if it == nil {
-		if len(n.ItemsByRef(o.ref)) > 0 {
-			return src, nil, "" // tracked elsewhere in the note
+	if r == nil {
+		n := &record.Record{Kind: record.KindTriage, State: note.Todo, Title: o.title, Repo: o.repo, Ref: o.ref, Created: date}
+		if err := tx.Create(n); err != nil {
+			return nil, err.Error(), nil
 		}
-		if n.Item(o.id) != nil || n.Action(o.id) != nil || !note.ValidID(o.id) {
-			return src, nil, fmt.Sprintf("^%s already names another item", o.id)
-		}
-		if insert == nil {
-			return src, nil, "no way to write a new item"
-		}
-		u := note.ItemUnit{ID: o.id, Icon: note.Todo.Icon(), Title: o.title, Ref: o.ref}
-		out, err := insert(n, src, o.repo, note.TriageBucket, u)
-		if err != nil {
-			return src, nil, err.Error()
-		}
-		return out, &Applied{Item: o.id, Ref: o.ref.String(), To: note.Todo.String(), Summary: o.title}, ""
+		return &Applied{Item: n.ID, Ref: o.ref.String(), To: note.Todo.String(), Summary: o.title}, "", nil
 	}
-	from, _ := note.StateOf(it.Icon)
-	_, summary := note.SplitSummary(it.Title)
+	if r.Kind != record.KindTriage {
+		return nil, "", nil // tracked elsewhere: an issue's own record
+	}
 	reopen := false
-	switch from {
+	switch r.State {
 	case note.Dropped:
-		return src, nil, ""
+		return nil, "", nil
 	case note.Done:
-		if !strings.HasPrefix(summary, triagedPrefix) {
-			return src, nil, "" // the user's to reopen
+		if !strings.HasPrefix(r.Summary, triagedPrefix) {
+			return nil, "", nil // the user's to reopen
 		}
 		reopen = true
 	}
-	if !reopen && (it.Bare == o.title || it.Heading) {
-		return src, nil, ""
+	if !reopen && r.Title == o.title {
+		return nil, "", nil
 	}
-	if it.Heading {
-		return src, nil, "it is a ##### item, which a reopen would rewrite"
-	}
-	u := it.TitleUnit()
-	u.Title, u.Ref = o.title, o.ref
-	to := from
+	from := r.State
+	r.Title = o.title
+	summary := "retitled: " + o.title
 	if reopen {
-		u.Icon, u.Summary, to = note.Todo.Icon(), "", note.Todo
+		r.State, r.Summary, r.Closed = note.Todo, "", ""
+		summary = "needs triage again: " + o.title
 	}
-	line, err := note.Renderer{}.ItemTitle(u)
-	if err != nil {
-		return src, nil, err.Error()
+	if err := tx.Update(r); err != nil {
+		return nil, err.Error(), nil
 	}
-	out = note.Replace(src, note.Span{Start: it.IconSpan.Start, End: it.Head.End}, line)
-	a = &Applied{Item: it.ID, Ref: o.ref.String(), From: from.String(), To: to.String(), Summary: "retitled: " + o.title}
-	if reopen {
-		a.Summary = "needs triage again: " + o.title
-	}
-	return out, a, ""
+	return &Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: r.State.String(), Summary: summary}, "", nil
 }
 
-// closeItem moves it, the item of o's ref in *Triage*, to DONE with o's summary.
-func (o triageOp) closeItem(n *note.Note, src []byte, it *note.Item) (out []byte, a *Applied, why string) {
-	if it == nil {
-		return src, nil, ""
+// closeRecord moves r, the triage record of o's ref, to DONE with o's summary.
+func (o triageOp) closeRecord(tx *record.Tx, r *record.Record, date string) (a *Applied, why string, err error) {
+	if r == nil || r.Kind != record.KindTriage || !r.Open() {
+		return nil, "", nil
 	}
-	from, _ := note.StateOf(it.Icon)
-	if from == note.Done || from == note.Dropped {
-		return src, nil, ""
+	from := r.State
+	if err := r.Move(note.Done, o.summary, date); err != nil {
+		return nil, err.Error(), nil
 	}
-	out, err := note.TransitionItem(n, src, it.ID, note.Done, o.summary)
-	if err != nil {
-		return src, nil, err.Error()
+	if err := tx.Update(r); err != nil {
+		return nil, err.Error(), nil
 	}
-	return out, &Applied{Item: it.ID, Ref: o.ref.String(), From: from.String(), To: note.Done.String(), Summary: o.summary}, ""
+	return &Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: note.Done.String(), Summary: o.summary}, "", nil
 }
 
 // triaged reports whether the triage step runs: the Reconciler has a tracker to list from.

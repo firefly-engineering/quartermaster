@@ -2,39 +2,34 @@ package tools
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 )
 
 // RefreshInput is refresh's input.
 type RefreshInput struct {
-	Date string `json:"date,omitempty" jsonschema:"the note's date, YYYY-MM-DD; today (UTC) when absent"`
+	Date string `json:"date,omitempty" jsonschema:"the date that names the commit and a close date, YYYY-MM-DD; today (UTC) when absent; records are not dated, so it picks none"`
 }
 
 // RefreshOutput is refresh's result.
 type RefreshOutput struct {
 	Written
-	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in note order"`
-	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the work items refresh checked and left as they were, and why"`
+	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in record-id order"`
+	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the records refresh checked and left as they were, and why"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
 	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close; none when all is well"`
 }
 
-// refresh reconciles the note with GitHub and rex (spec §6, §11). It asks them before it
-// takes the note's lock, from a read of the note, then applies what they proved in one write;
-// that write also ticks paired checkboxes and derives icons, as every write does, so a refresh
-// that proves nothing still settles the note.
+// refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11). It asks
+// them before it takes the vault's lock, from a read of the records, then applies what they
+// proved in one mutation, in one commit.
 func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, error) {
 	return d.refreshWith(ctx, in, d.reconciler())
 }
@@ -55,9 +50,6 @@ func (d Deps) reconciler() refresh.Reconciler {
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects,
 		Sources:  trk,
-		Insert: func(n *note.Note, src []byte, repo, bucket string, u note.ItemUnit) ([]byte, error) {
-			return insertItem(n, src, note.Renderer{}, repo, bucket, u)
-		},
 	}
 }
 
@@ -67,45 +59,40 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if err != nil {
 		return RefreshOutput{}, err
 	}
-	date := in.Date
-	if date == "" {
-		date = d.today().Format(time.DateOnly)
-	}
-	if !note.IsDate(date) {
-		return RefreshOutput{}, fmt.Errorf("not a date: %q, want YYYY-MM-DD", date)
-	}
-	src, err := os.ReadFile(filepath.Join(vault, date+".md"))
-	if errors.Is(err, fs.ErrNotExist) || err == nil && note.Empty(src) {
-		return RefreshOutput{}, fmt.Errorf("no note for %s: day_open creates today's", date)
-	}
+	date, err := d.dayOf(in.Date)
 	if err != nil {
 		return RefreshOutput{}, err
 	}
-	n, err := note.Parse(src)
-	if err != nil {
-		return RefreshOutput{}, fmt.Errorf("the note does not parse: %w", err)
-	}
+	s := d.records()
+	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)
-	plan := rec.Gather(ctx, n)
+	plan := rec.Gather(ctx, recs)
 	var rituals []ritual.State // checked before the lock, as the plan is gathered
 	if rs := d.Config.Rituals; len(rs) > 0 {
 		rituals = ritual.CheckAll(ctx, d.Ritual, rs)
 	}
+	runURL, err := d.ritualRunURL(vault, date)
+	if err != nil {
+		return RefreshOutput{}, err
+	}
 
 	var applied []refresh.Applied
 	var skipped []refresh.Skipped
-	_, w, err := d.write(ctx, date, "refresh", func(_ *note.Note, src []byte, r note.Renderer) ([]byte, string, error) {
-		out, a, s, err := plan.Apply(src)
-		applied, skipped = a, s
-		head := headline(a)
-		if err != nil || rituals == nil {
-			return out, head, err
+	res, err := s.Mutate(ctx, date, "refresh", func(tx *record.Tx) (string, error) {
+		var err error
+		applied, skipped, err = plan.Apply(tx, date)
+		if err != nil {
+			return "", err
 		}
-		out, changes, err := ritual.Apply(out, r, d.Config.Rituals, rituals)
+		head := headline(applied)
+		if rituals == nil {
+			return head, nil
+		}
+		changes, err := ritual.Apply(tx, date, d.Config.Rituals, rituals, runURL)
 		if len(changes) > 0 {
 			head += "; " + ritualHeadline(changes)
 		}
-		return out, head, err
+		return head, err
 	})
 	if err != nil {
 		return RefreshOutput{}, err
@@ -118,10 +105,31 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	}
 	warnings := append(budget, rec.PrivateWarnings(ctx)...)
 	warnings = append(warnings, plan.Warnings()...)
+	if listErr != nil {
+		warnings = append(warnings, "records that could not be read: "+listErr.Error())
+	}
 	if d.Beadwork != nil {
 		warnings = append(warnings, d.Beadwork.Warnings()...)
 	}
-	return RefreshOutput{Written: w, Applied: applied, SkippedItems: skipped, Rituals: rituals, Warnings: warnings}, nil
+	w := recordWritten(filepath.Join(vault, record.Dir), res)
+	return RefreshOutput{Written: Written(w),
+		Applied: applied, SkippedItems: skipped, Rituals: rituals, Warnings: warnings}, nil
+}
+
+// ritualRunURL is the function that gives a ritual record's ▶ URL (note.RunURL): the vault's
+// Shell commands command run with the record's id. It gives "" when the vault names no command or
+// the config no vault name, so a ritual then has no ▶.
+func (d Deps) ritualRunURL(vault, date string) (func(id string) string, error) {
+	cmdID, err := shellCommandID(vault)
+	if err != nil {
+		return nil, err
+	}
+	return func(id string) string {
+		if cmdID == "" || d.Config.Vault.Name == "" {
+			return ""
+		}
+		return note.RunURL(d.Config.Vault.Name, cmdID, date, id)
+	}, nil
 }
 
 // headline sums up a refresh's changes for its commit message.
@@ -131,7 +139,7 @@ func headline(applied []refresh.Applied) string {
 	}
 	var parts []string
 	for _, a := range applied {
-		part := "^" + a.Item
+		part := a.Item
 		if a.From != a.To {
 			part += " " + a.From + " to " + a.To
 		}

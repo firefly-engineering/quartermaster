@@ -288,3 +288,21 @@ func TestSlug(t *testing.T) {
 		}
 	}
 }
+
+// TestBytesTwice: a second call writes what the first did, not the frontmatter as read.
+func TestBytesTwice(t *testing.T) {
+	t.Parallel()
+	r, err := Parse("a", []byte("---\nstate: TODO\nkind: send\n---\nbody\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Summary = "changed"
+	first, err := r.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.Bytes()
+	if err != nil || string(first) != string(second) || !strings.Contains(string(second), "summary: changed") {
+		t.Errorf("first %q, second %q, err %v", first, second, err)
+	}
+}

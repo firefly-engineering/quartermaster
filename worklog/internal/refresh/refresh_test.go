@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +17,9 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -133,7 +137,7 @@ func paneText(id, prompt, reply string) string {
 		"     … +3 lines (ctrl+o to expand)\n\n" +
 		"⏺ Earlier work landed in https://github.com/o/infra/pull/1.\n\n" +
 		"❯ " + prompt + "\n\n" +
-		"  When this is done, update the worklog with the worklog skill: work item ^" + id + " in /v/2026-10-18.md. Record the outcome and refresh Next.\n\n" +
+		"  When this is done, update the worklog with the worklog skill: work item " + id + " in /v/items/" + id + ".md. Record the outcome and refresh Next.\n\n" +
 		"⏺ Bash(jj st | tail -2)\n" +
 		"  ⎿  Parent commit (@-): kxkkuqqz 88a136f1 main\n\n" +
 		reply + "\n\n" +
@@ -141,48 +145,116 @@ func paneText(id, prompt, reply string) string {
 		"❯ \n"
 }
 
-// refreshNote has an item for each case refresh tells apart.
-const refreshNote = "# Worklog — 2026-10-18\n" + `
-## Next
+const date = "2026-10-18"
 
-1. [ ] Rotate the token · [[#^rotate|details]]
+// vault is a vault of records, and the way refresh reads and writes them: Gather over every
+// record, then Apply in one mutation, as the tool does.
+type vault struct {
+	t     *testing.T
+	store *record.Store
+}
 
-## 🔄 o/r
+func newVault(t *testing.T) *vault {
+	t.Helper()
+	return &vault{t: t, store: &record.Store{Engine: &engine.Engine{Repo: t.TempDir()}}}
+}
 
-### 🔄 What remains
+// add writes record id with frontmatter fm.
+func (v *vault) add(id, fm string) {
+	v.t.Helper()
+	path := v.store.Path(id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		v.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("---\n"+fm+"---\n"), 0o644); err != nil {
+		v.t.Fatal(err)
+	}
+}
 
-#### 🔄 Agent queue
+func (v *vault) get(id string) *record.Record {
+	v.t.Helper()
+	r, err := v.store.Get(id)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return r
+}
 
-- 🔄 [r#1](https://github.com/o/r/issues/1): closed by a PR ^by-pr
-- 🔍 [r#2](https://github.com/o/r/issues/2): closed by a commit — PR up ^by-commit
-- ⬜ [r#3](https://github.com/o/r/issues/3): closed as not planned ^not-planned
-- ⬜ [r#4](https://github.com/o/r/issues/4): still open ^open
-- 🔍 [r#5](https://github.com/o/r/pull/5): a merged PR ^merged
-- 🔍 [r#6](https://github.com/o/r/pull/6): a PR closed unmerged ^unmerged
-- 🔄 [r#7](https://github.com/o/r/issues/7): its pane is gone <!-- qm pane=w1/p7 ws=/ws/7 --> ^gone
-- 🔄 [r#8](https://github.com/o/r/issues/8): its agent exited <!-- qm pane=w1/p8 ws=/ws/8 --> ^exited
-- 🔄 [r#9](https://github.com/o/r/issues/9): its agent works <!-- qm pane=w1/p9 ws=/ws/9 --> ^working
-- ⏳ [r#10](https://github.com/o/r/issues/10): waits, pane gone — on review <!-- qm pane=w10/p1 ws=/ws/10 --> ^waits
-- ⏳ [r#11](https://github.com/o/r/issues/11): waits, issue closed — on a person ^waits-closed
-- ⬜ [r#12](https://github.com/o/r/issues/12): closed with no reason ^no-reason
-- ⬜ [r#13](https://github.com/o/r/issues/13): gh fails ^gh-fails
-- 🔄 [r#14](https://github.com/o/r/issues/14): closed, its pane gone too <!-- qm pane=w14/p1 ws=/ws/14 --> ^closed-gone
-- ✅ [r#15](https://github.com/o/r/issues/15): done already, a session send <!-- qm pane=w15/p1 --> ^done
-- 🔄 [r#17](https://github.com/o/r/issues/17): a session send, its agent gone <!-- qm pane=w17/p1 --> ^session
-- 🔄 no ref, nothing to check ^plain
-- 🔄 mentions [r#16](https://github.com/o/r/issues/16) after its text ^mention
+// all is every record's file as one string, to compare for "nothing was written".
+func (v *vault) all() string {
+	v.t.Helper()
+	rs, err := v.store.List(nil)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, r := range rs {
+		raw, err := r.Bytes()
+		if err != nil {
+			v.t.Fatal(err)
+		}
+		b.WriteString(r.ID + "\n" + string(raw))
+	}
+	return b.String()
+}
 
-#### ⬜ Your actions
+// gather reads every record and gathers rec's plan.
+func (v *vault) gather(rec Reconciler) Plan {
+	v.t.Helper()
+	rs, err := v.store.List(nil)
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return rec.Gather(v.t.Context(), rs)
+}
 
-- [x] Rotate the token ^rotate
+// apply applies plan in one mutation.
+func (v *vault) apply(plan Plan) (applied []Applied, skipped []Skipped, err error) {
+	v.t.Helper()
+	_, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
+		var err error
+		applied, skipped, err = plan.Apply(tx, date)
+		return "refresh", err
+	})
+	return applied, skipped, err
+}
 
-#### ⏳ Sent to other repos
+// run gathers and applies.
+func (v *vault) run(rec Reconciler) (applied []Applied, skipped []Skipped) {
+	v.t.Helper()
+	applied, skipped, err := v.apply(v.gather(rec))
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return applied, skipped
+}
 
-- ⏳ [infra#40](https://github.com/o/infra/issues/40): open the port → infra, **sent**, asked 10:00 <!-- qm pane=w5/p1 --> ^port
-- ⏳ [infra#41](https://github.com/o/infra/issues/41): a second ask → infra, **to send** ^unsent
-- 🔄 [infra#42](https://github.com/o/infra/issues/42): a third ask → infra, **acked** ^third
-- ⏳ [infra#43](https://github.com/o/infra/issues/43): a fourth ask → infra, **sent** ^fourth
-`
+// refreshRecords has a record for each case refresh tells apart; the ids are the old note's item
+// ids.
+var refreshRecords = []struct{ id, fm string }{
+	{"by-pr", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\n"},
+	{"by-commit", "state: IN_REVIEW\nkind: issue\nref: o/r#2\nsummary: PR up\n"},
+	{"not-planned", "state: TODO\nkind: issue\nref: o/r#3\n"},
+	{"open", "state: TODO\nkind: issue\nref: o/r#4\n"},
+	{"merged", "state: IN_REVIEW\nkind: issue\nref: o/r#5\n"},
+	{"unmerged", "state: IN_REVIEW\nkind: issue\nref: o/r#6\n"},
+	{"gone", "state: IN_PROGRESS\nkind: issue\nref: o/r#7\npane: w1/p7\nws: /ws/7\n"},
+	{"exited", "state: IN_PROGRESS\nkind: issue\nref: o/r#8\npane: w1/p8\nws: /ws/8\n"},
+	{"working", "state: IN_PROGRESS\nkind: issue\nref: o/r#9\npane: w1/p9\nws: /ws/9\n"},
+	{"waits", "state: WAITING\nkind: issue\nref: o/r#10\nsummary: on review\npane: w10/p1\nws: /ws/10\n"},
+	{"waits-closed", "state: WAITING\nkind: issue\nref: o/r#11\nsummary: on a person\n"},
+	{"no-reason", "state: TODO\nkind: issue\nref: o/r#12\n"},
+	{"gh-fails", "state: TODO\nkind: issue\nref: o/r#13\n"},
+	{"closed-gone", "state: IN_PROGRESS\nkind: issue\nref: o/r#14\npane: w14/p1\nws: /ws/14\n"},
+	{"done", "state: DONE\nkind: issue\nref: o/r#15\npane: w15/p1\nclosed: 2026-10-01\n"},
+	{"session", "state: IN_PROGRESS\nkind: issue\nref: o/r#17\npane: w17/p1\n"},
+	{"plain", "state: IN_PROGRESS\nkind: issue\ntitle: no ref, nothing to check\n"},
+	{"rotate", "state: TODO\nkind: action\ntitle: Rotate the token\ndone: false\n"},
+	{"port", "state: WAITING\nkind: send\nref: o/infra#40\npane: w5/p1\n"},
+	{"unsent", "state: WAITING\nkind: send\nref: o/infra#41\n"},
+	{"third", "state: IN_PROGRESS\nkind: send\nref: o/infra#42\nsummary: 'acked: https://github.com/o/infra/pull/2'\npane: w6/p1\n"},
+	{"fourth", "state: WAITING\nkind: send\nref: o/infra#43\npane: w6/p2\n"},
+}
 
 func TestGatherAndApply(t *testing.T) {
 	t.Parallel()
@@ -207,7 +279,7 @@ func TestGatherAndApply(t *testing.T) {
 		"o/infra#42": {out: issue("CLOSED", "COMPLETED", byPR)},
 		"o/infra#43": {out: issue("CLOSED", "COMPLETED", byCommit)},
 	}}
-	// Pane w1/p7 is gone, w1/p8 holds only its shell; the panes of the items asked nothing are
+	// Pane w1/p7 is gone, w1/p8 holds only its shell; the panes of the records asked nothing are
 	// in sessions rex does not have, so asking about one shows in its calls.
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
@@ -219,30 +291,26 @@ func TestGatherAndApply(t *testing.T) {
 			"⏺ Opened the port in https://github.com/o/infra/pull/77 (merged), run: https://github.com/o/infra/actions/runs/9.\n"+
 				"  See also [the issue](https://github.com/o/infra/issues/40).")
 	})
-	src := []byte(refreshNote)
-	n, err := note.Parse(src)
-	if err != nil {
-		t.Fatal(err)
+	v := newVault(t)
+	for _, r := range refreshRecords {
+		v.add(r.id, r.fm)
 	}
-	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
-	out, applied, skipped, err := plan.Apply(src)
-	if err != nil {
-		t.Fatal(err)
-	}
+	applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()})
 
+	// Records are read in id order.
 	wantApplied := []Applied{
-		{Item: "by-pr", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
 		{Item: "by-commit", Ref: "o/r#2", From: "IN_REVIEW", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234"},
-		{Item: "not-planned", Ref: "o/r#3", From: "TODO", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/0"},
-		{Item: "merged", Ref: "o/r#5", From: "IN_REVIEW", To: "DONE", Summary: "merged https://github.com/o/r/pull/5"},
-		{Item: "gone", Ref: "o/r#7", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: pane w1/p7 is gone"},
-		{Item: "exited", Ref: "o/r#8", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w1/p8"},
-		{Item: "waits-closed", Ref: "o/r#11", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
+		{Item: "by-pr", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
 		{Item: "closed-gone", Ref: "o/r#14", From: "IN_PROGRESS", To: "DONE", Summary: "closed as completed: https://github.com/o/r/issues/0"},
+		{Item: "exited", Ref: "o/r#8", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w1/p8"},
+		{Item: "fourth", Ref: "o/infra#43", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234", Status: "done"},
+		{Item: "gone", Ref: "o/r#7", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: pane w1/p7 is gone"},
+		{Item: "merged", Ref: "o/r#5", From: "IN_REVIEW", To: "DONE", Summary: "merged https://github.com/o/r/pull/5"},
+		{Item: "not-planned", Ref: "o/r#3", From: "TODO", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/0"},
 		{Item: "port", Ref: "o/infra#40", From: "WAITING", To: "WAITING", Status: "acked",
 			Links: []string{"https://github.com/o/infra/pull/77", "https://github.com/o/infra/actions/runs/9"}},
 		{Item: "third", Ref: "o/infra#42", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31", Status: "done"},
-		{Item: "fourth", Ref: "o/infra#43", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234", Status: "done"},
+		{Item: "waits-closed", Ref: "o/r#11", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
 	}
 	if !slices.EqualFunc(applied, wantApplied, equalApplied) {
 		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, wantApplied)
@@ -263,19 +331,19 @@ func TestGatherAndApply(t *testing.T) {
 	}
 	for id, want := range wantSkipped {
 		if got[id] != want {
-			t.Errorf("^%s skipped %q, want %q", id, got[id], want)
+			t.Errorf("%s skipped %q, want %q", id, got[id], want)
 		}
 	}
 	for id := range got {
 		if _, ok := wantSkipped[id]; !ok {
-			t.Errorf("^%s skipped unexpectedly: %q", id, got[id])
+			t.Errorf("%s skipped unexpectedly: %q", id, got[id])
 		}
 	}
-	// A terminal item with no fresh dispatch, an item with no ref and one whose ref is not its
-	// leading link ask nothing; nor does a session send's pane (no ws=): its agent leaving is
-	// no worker exiting, so its item stays IN_PROGRESS.
+	// A terminal record with no fresh dispatch, a record with no ref and a manual action ask
+	// nothing; nor does a session send's pane (no ws): its agent leaving is no worker exiting,
+	// so its record stays IN_PROGRESS.
 	for _, c := range append(gh.calls, rx.Calls()...) {
-		if c == "o/r#15" || c == "o/r#16" || strings.HasSuffix(c, " w15") || strings.HasSuffix(c, " w10") ||
+		if c == "o/r#15" || strings.HasSuffix(c, " w15") || strings.HasSuffix(c, " w10") ||
 			strings.HasSuffix(c, " w14") || strings.HasSuffix(c, " w17") {
 			t.Errorf("asked %q", c)
 		}
@@ -284,38 +352,32 @@ func TestGatherAndApply(t *testing.T) {
 		t.Errorf("rex written to:\n%s", w)
 	}
 
-	want := refreshNote
-	for _, r := range [][2]string{
-		{"- 🔄 [r#1](https://github.com/o/r/issues/1): closed by a PR ^by-pr",
-			"- ✅ [r#1](https://github.com/o/r/issues/1): closed by a PR — closed by https://github.com/o/r/pull/31 ^by-pr"},
-		{"- 🔍 [r#2](https://github.com/o/r/issues/2): closed by a commit — PR up ^by-commit",
-			"- ✅ [r#2](https://github.com/o/r/issues/2): closed by a commit — closed by https://github.com/o/r/commit/abc1234 ^by-commit"},
-		{"- ⬜ [r#3](https://github.com/o/r/issues/3): closed as not planned ^not-planned",
-			"- ❌ [r#3](https://github.com/o/r/issues/3): closed as not planned — closed as not planned: https://github.com/o/r/issues/0 ^not-planned"},
-		{"- 🔍 [r#5](https://github.com/o/r/pull/5): a merged PR ^merged",
-			"- ✅ [r#5](https://github.com/o/r/pull/5): a merged PR — merged https://github.com/o/r/pull/5 ^merged"},
-		{"- 🔄 [r#7](https://github.com/o/r/issues/7): its pane is gone <!-- qm pane=w1/p7 ws=/ws/7 --> ^gone",
-			"- ⏳ [r#7](https://github.com/o/r/issues/7): its pane is gone — worker exited: pane w1/p7 is gone <!-- qm pane=w1/p7 ws=/ws/7 --> ^gone"},
-		{"- 🔄 [r#8](https://github.com/o/r/issues/8): its agent exited <!-- qm pane=w1/p8 ws=/ws/8 --> ^exited",
-			"- ⏳ [r#8](https://github.com/o/r/issues/8): its agent exited — worker exited: no agent in pane w1/p8 <!-- qm pane=w1/p8 ws=/ws/8 --> ^exited"},
-		{"- ⏳ [r#11](https://github.com/o/r/issues/11): waits, issue closed — on a person ^waits-closed",
-			"- ✅ [r#11](https://github.com/o/r/issues/11): waits, issue closed — closed by https://github.com/o/r/pull/31 ^waits-closed"},
-		{"- 🔄 [r#14](https://github.com/o/r/issues/14): closed, its pane gone too <!-- qm pane=w14/p1 ws=/ws/14 --> ^closed-gone",
-			"- ✅ [r#14](https://github.com/o/r/issues/14): closed, its pane gone too — closed as completed: https://github.com/o/r/issues/0 <!-- qm pane=w14/p1 ws=/ws/14 --> ^closed-gone"},
-		{"→ infra, **sent**, asked 10:00 <!-- qm pane=w5/p1 --> ^port",
-			"→ infra, **acked**, asked 10:00, https://github.com/o/infra/pull/77, https://github.com/o/infra/actions/runs/9 <!-- qm pane=w5/p1 --> ^port"},
-		{"- 🔄 [infra#42](https://github.com/o/infra/issues/42): a third ask → infra, **acked** ^third",
-			"- ✅ [infra#42](https://github.com/o/infra/issues/42): a third ask → infra, **done** — closed by https://github.com/o/r/pull/31 ^third"},
-		{"- ⏳ [infra#43](https://github.com/o/infra/issues/43): a fourth ask → infra, **sent** ^fourth",
-			"- ✅ [infra#43](https://github.com/o/infra/issues/43): a fourth ask → infra, **done** — closed by https://github.com/o/r/commit/abc1234 ^fourth"},
+	for id, want := range map[string]struct {
+		state   note.State
+		summary string
+		closed  string
+	}{
+		"by-pr":        {note.Done, "closed by https://github.com/o/r/pull/31", date},
+		"not-planned":  {note.Dropped, "closed as not planned: https://github.com/o/r/issues/0", date},
+		"gone":         {note.Waiting, "worker exited: pane w1/p7 is gone", ""},
+		"open":         {note.Todo, "", ""},
+		"working":      {note.InProgress, "", ""},
+		"done":         {note.Done, "", "2026-10-01"},
+		"waits":        {note.Waiting, "on review", ""},
+		"port":         {note.Waiting, "acked: https://github.com/o/infra/pull/77, https://github.com/o/infra/actions/runs/9", ""},
+		"third":        {note.Done, "closed by https://github.com/o/r/pull/31", date},
+		"rotate":       {note.Todo, "", ""},
+		"closed-gone":  {note.Done, "closed as completed: https://github.com/o/r/issues/0", date},
+		"waits-closed": {note.Done, "closed by https://github.com/o/r/pull/31", date},
 	} {
-		if strings.Count(want, r[0]) != 1 {
-			t.Fatalf("no one %q in the note", r[0])
+		r := v.get(id)
+		if r.State != want.state || r.Summary != want.summary || r.Closed != want.closed {
+			t.Errorf("%s is %s %q closed %q, want %s %q closed %q", id, r.State, r.Summary, r.Closed, want.state, want.summary, want.closed)
 		}
-		want = strings.Replace(want, r[0], r[1], 1)
 	}
-	if string(out) != want {
-		t.Errorf("note:\n%s\nwant:\n%s", out, want)
+	// A worker that exited leaves its marker for the next dispatch to read.
+	if r := v.get("gone"); r.Pane != "w1/p7" || r.WS != "/ws/7" {
+		t.Errorf("gone's marker %+v", r)
 	}
 }
 
@@ -324,53 +386,43 @@ func equalApplied(a, b Applied) bool {
 		a.Status == b.Status && slices.Equal(a.Links, b.Links)
 }
 
-// TestApplyChangedSinceRead skips an item whose state changed between the read the evidence
+// TestApplyChangedSinceRead skips a record whose state changed between the read the evidence
 // was gathered on and the write.
 func TestApplyChangedSinceRead(t *testing.T) {
 	t.Parallel()
-	const before = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-		"- 🔄 [r#1](https://github.com/o/r/issues/1): fix it ^fix\n"
+	v := newVault(t)
+	v.add("fix", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\n")
 	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("CLOSED", "COMPLETED", byPR)}}}
-	n, err := note.Parse([]byte(before))
-	if err != nil {
-		t.Fatal(err)
-	}
 	rx := rextest.New(t)
-	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()})
 	if calls := rx.Calls(); len(calls) != 0 {
 		t.Errorf("rex asked %q", calls)
 	}
-	now := strings.Replace(before, "🔄 [r#1]", "⏳ [r#1]", 1)
-	out, applied, skipped, err := plan.Apply([]byte(now))
+	v.add("fix", "state: WAITING\nkind: issue\nref: o/r#1\nsummary: on a person\n")
+	before := v.all()
+	applied, skipped, err := v.apply(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(out) != now || len(applied) != 0 {
-		t.Errorf("applied %+v:\n%s", applied, out)
+	if v.all() != before || len(applied) != 0 {
+		t.Errorf("applied %+v:\n%s", applied, v.all())
 	}
 	if len(skipped) != 1 || skipped[0].Reason != "it moved from IN_PROGRESS to WAITING since refresh read it" {
 		t.Errorf("skipped %+v", skipped)
 	}
 }
 
-// TestApplyRefChanged skips an item whose leading ref was edited after the read.
+// TestApplyRefChanged skips a record whose ref was edited after the read.
 func TestApplyRefChanged(t *testing.T) {
 	t.Parallel()
-	const before = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-		"- 🔄 [r#1](https://github.com/o/r/issues/1): fix it ^fix\n"
+	v := newVault(t)
+	v.add("fix", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\n")
 	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("CLOSED", "COMPLETED", byPR)}}}
-	n, err := note.Parse([]byte(before))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rx := rextest.New(t)
-	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
-	if calls := rx.Calls(); len(calls) != 0 {
-		t.Errorf("rex asked %q", calls)
-	}
-	now := strings.Replace(before, "[r#1](https://github.com/o/r/issues/1)", "[r#2](https://github.com/o/r/issues/2)", 1)
-	out, applied, skipped, err := plan.Apply([]byte(now))
-	if err != nil || string(out) != now || len(applied) != 0 {
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rextest.New(t).Client()})
+	v.add("fix", "state: IN_PROGRESS\nkind: issue\nref: o/r#2\n")
+	before := v.all()
+	applied, skipped, err := v.apply(plan)
+	if err != nil || v.all() != before || len(applied) != 0 {
 		t.Fatalf("applied %+v, err %v", applied, err)
 	}
 	if len(skipped) != 1 || skipped[0].Reason != "its ref changed from o/r#1 since refresh read it" {
@@ -378,44 +430,37 @@ func TestApplyRefChanged(t *testing.T) {
 	}
 }
 
-// TestApplyMarkerChanged keeps a re-dispatched item's new pane: the closed tab was the old one's.
+// TestApplyMarkerChanged keeps a re-dispatched record's new pane: the closed tab was the old one's.
 func TestApplyMarkerChanged(t *testing.T) {
 	t.Parallel()
-	const before = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-		"- ✅ [r#1](https://github.com/o/r/issues/1): fix it <!-- qm pane=w1/p1 ws=/ws/o/r/issue-1 --> ^fix\n"
+	v := newVault(t)
+	v.add("fix", "state: DONE\nkind: issue\nref: o/r#1\npane: w1/p1\nws: /ws/o/r/issue-1\nclosed: 2026-10-01\n")
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) { s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"}) })
-	n, err := note.Parse([]byte(before))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()})
 	if w := rx.Writes(); w != "close w1/t1\n" {
 		t.Errorf("rex writes %q, want the tab closed", w)
 	}
-	now := strings.Replace(before, "pane=w1/p1", "pane=w1/p2", 1)
-	out, applied, skipped, err := plan.Apply([]byte(now))
-	if err != nil || string(out) != now || len(applied) != 0 {
-		t.Fatalf("applied %+v, err %v:\n%s", applied, err, out)
+	v.add("fix", "state: DONE\nkind: issue\nref: o/r#1\npane: w1/p2\nws: /ws/o/r/issue-1\nclosed: 2026-10-01\n")
+	before := v.all()
+	applied, skipped, err := v.apply(plan)
+	if err != nil || v.all() != before || len(applied) != 0 {
+		t.Fatalf("applied %+v, err %v", applied, err)
 	}
-	if len(skipped) != 1 || skipped[0].Reason != "its marker no longer records pane w1/p1" {
+	if len(skipped) != 1 || skipped[0].Reason != "it no longer records pane w1/p1" {
 		t.Errorf("skipped %+v", skipped)
 	}
 }
 
-// TestNoRunners reports a missing gh or rex per item, and changes nothing.
+// TestNoRunners reports a missing gh or rex per record, and changes nothing.
 func TestNoRunners(t *testing.T) {
 	t.Parallel()
-	const src = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-		"- 🔄 [r#1](https://github.com/o/r/issues/1): fix it <!-- qm pane=w1/p1 ws=/ws --> ^fix\n"
-	n, err := note.Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, applied, skipped, err := Reconciler{Tracker: tracker.NewGitHub(Command("gh", "", nil)), Rex: rex.New("", nil)}.
-		Gather(t.Context(), n).Apply([]byte(src))
-	if err != nil || string(out) != src || len(applied) != 0 {
-		t.Fatalf("applied %+v, err %v", applied, err)
+	v := newVault(t)
+	v.add("fix", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\npane: w1/p1\nws: /ws\n")
+	before := v.all()
+	applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(Command("gh", "", nil)), Rex: rex.New("", nil)})
+	if v.all() != before || len(applied) != 0 {
+		t.Fatalf("applied %+v", applied)
 	}
 	if want := "gh: gh not found on PATH; rex: rex not found on PATH"; len(skipped) != 1 || skipped[0].Reason != want {
 		t.Errorf("skipped %+v, want %q", skipped, want)
@@ -434,7 +479,7 @@ func TestReplyLinks(t *testing.T) {
 		t.Errorf("links %v %v, want %v", got, ok, want)
 	}
 	if _, ok := replyLinks("no prompt here https://github.com/o/r/pull/1", "port"); ok {
-		t.Error("a reply with no prompt for ^port")
+		t.Error("a reply with no prompt for port")
 	}
 }
 
@@ -492,16 +537,11 @@ func TestCommand(t *testing.T) {
 	}
 }
 
-// TestReplyRoutes reads a reply from the pane the send recorded in the item's marker, whatever
-// workspace its prompt or arrow names, and reads none for an item that records no pane.
+// TestReplyRoutes reads a reply from the pane the send recorded on the record, whatever
+// workspace its prompt names, appends only the links the summary lacks, and reads none for a
+// record that records no pane.
 func TestReplyRoutes(t *testing.T) {
 	t.Parallel()
-	const src = "# Worklog — 2026-10-18\n\n## ⏳ o/r\n\n### ⏳ What remains\n\n#### ⏳ Sent to other repos\n\n" +
-		"##### ⏳ open the port → other, **sent**\n\n" +
-		"Body. [▶ send to infra](obsidian://shell-commands/?vault=w&execute=abc&_date=2026-10-18&_item=port) <!-- qm pane=w5/p2 --> ^port\n\n" +
-		"> [!prompt]- Prompt sent to infra\n> ```herdr-prompt id=port to=infra\n> open the port\n> ```\n\n" +
-		"- ⏳ rotate the key → infra, **acked**, https://github.com/o/infra/pull/1 <!-- qm pane=w9/p2 ws=/ws --> ^key\n" +
-		"- ⏳ sent before panes were recorded → infra, **sent** ^old\n"
 	read := func(id, links string) string { return paneText(id, "do the thing", "⏺ "+links) }
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
@@ -511,44 +551,39 @@ func TestReplyRoutes(t *testing.T) {
 		s.Block("w5/p2").Screen = read("port", "PR: https://github.com/o/infra/pull/5")
 		s.Block("w9/p2").Screen = read("key", "https://github.com/o/infra/pull/1 and https://github.com/o/infra/pull/2")
 	})
-	n, err := note.Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
+	v := newVault(t)
+	v.add("port", "state: WAITING\nkind: send\ntitle: open the port\npane: w5/p2\n")
+	v.add("key", "state: WAITING\nkind: send\ntitle: rotate the key\nsummary: 'acked: https://github.com/o/infra/pull/1'\npane: w9/p2\nws: /ws\n")
+	v.add("old", "state: WAITING\nkind: send\ntitle: sent before panes were recorded\n")
+	applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()})
+	if len(applied) != 2 {
+		t.Fatalf("applied %+v skipped %+v", applied, skipped)
 	}
-	out, applied, skipped, err := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}.Gather(t.Context(), n).Apply([]byte(src))
-	if err != nil || len(applied) != 2 {
-		t.Fatalf("applied %+v skipped %+v err %v", applied, skipped, err)
-	}
-	if want := []Skipped{{Item: "old", Reason: "no pane recorded to read a reply from"}}; !slices.Equal(skipped, want) {
+	if want := []Skipped{{Item: "old", Reason: "not sent yet"}}; !slices.Equal(skipped, want) {
 		t.Errorf("skipped %+v, want %+v", skipped, want)
 	}
-	want := strings.NewReplacer(
-		"##### ⏳ open the port → other, **sent**\n", "##### ⏳ open the port → other, **acked**, https://github.com/o/infra/pull/5\n",
-		"**acked**, https://github.com/o/infra/pull/1 <!-- qm pane=w9/p2 ws=/ws --> ^key",
-		"**acked**, https://github.com/o/infra/pull/1, https://github.com/o/infra/pull/2 <!-- qm pane=w9/p2 ws=/ws --> ^key",
-	).Replace(src)
-	if string(out) != want {
-		t.Errorf("note:\n%s\nwant:\n%s", out, want)
+	if r := v.get("port"); r.Summary != "acked: https://github.com/o/infra/pull/5" || r.State != note.Waiting {
+		t.Errorf("port %+v", r)
+	}
+	if r := v.get("key"); r.Summary != "acked: https://github.com/o/infra/pull/1, https://github.com/o/infra/pull/2" {
+		t.Errorf("key %+v", r)
 	}
 }
 
-// TestReplyReadFails reports a screen capture that exits non-zero as why the item stays sent.
+// TestReplyReadFails reports a screen capture that exits non-zero as why the record stays sent.
 func TestReplyReadFails(t *testing.T) {
 	t.Parallel()
-	const src = "# Worklog — 2026-10-18\n\n## ⏳ o/r\n\n### ⏳ What remains\n\n#### ⏳ Sent to other repos\n\n" +
-		"- ⏳ rotate the key → infra, **sent** <!-- qm pane=w9/p2 ws=/ws --> ^key\n"
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
 		s.Agent(rex.Agent{Kind: "claude", Workspace: "w9", Tab: "w9/t2", Pane: "w9/p2", Status: rex.Idle})
 		s.Fail = map[string]string{"capture": "Error: block gone (status=404 code=not_found)"}
 	})
-	n, err := note.Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, applied, skipped, err := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}.Gather(t.Context(), n).Apply([]byte(src))
-	if err != nil || string(out) != src || len(applied) != 0 {
-		t.Fatalf("applied %+v, err %v", applied, err)
+	v := newVault(t)
+	v.add("key", "state: WAITING\nkind: send\ntitle: rotate the key\npane: w9/p2\nws: /ws\n")
+	before := v.all()
+	applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()})
+	if v.all() != before || len(applied) != 0 {
+		t.Fatalf("applied %+v", applied)
 	}
 	want := `rex: rex capture: Error: block gone (status=404 code=not_found)`
 	if len(skipped) != 1 || skipped[0].Reason != want {
@@ -560,23 +595,16 @@ func TestReplyReadFails(t *testing.T) {
 // refresh holds no gh output of its own.
 func TestGatherThroughAnyTracker(t *testing.T) {
 	t.Parallel()
-	const src = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-		"- 🔄 [r#1](https://github.com/o/r/issues/1): closed ^done\n" +
-		"- 🔄 [r#2](https://github.com/o/r/issues/2): gone ^gone\n" +
-		"- 🔄 [r#3](https://github.com/o/r/pull/3): merged ^merged\n"
-	n, err := note.Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := newVault(t)
+	v.add("done", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\n")
+	v.add("gone", "state: IN_PROGRESS\nkind: issue\nref: o/r#2\n")
+	v.add("merged", "state: IN_PROGRESS\nkind: issue\nref: o/r#3\n")
 	tr := trackertest.New(t)
 	tr.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 1}, State: tracker.Closed, Reason: tracker.Completed,
 		ClosedBy: "https://github.com/o/r/pull/31"})
 	tr.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 3}, State: tracker.Merged, PullRequest: true,
 		URL: "https://github.com/o/r/pull/3"})
-	_, applied, skipped, err := Reconciler{Tracker: tr, Rex: rextest.New(t).Client()}.Gather(t.Context(), n).Apply([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
+	applied, skipped := v.run(Reconciler{Tracker: tr, Rex: rextest.New(t).Client()})
 	want := []Applied{
 		{Item: "done", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
 		{Item: "merged", Ref: "o/r#3", From: "IN_PROGRESS", To: "DONE", Summary: "merged https://github.com/o/r/pull/3"},
@@ -589,37 +617,32 @@ func TestGatherThroughAnyTracker(t *testing.T) {
 	}
 }
 
-// linearNote is a note with one work item per Linear ref, ids lin1... in the order of titles.
-const linearNote = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n" +
-	"- 🔄 [ENG-1](https://linear.app/acme/issue/ENG-1): shipped ^lin1\n" +
-	"- 🔄 [ENG-2](https://linear.app/acme/issue/ENG-2): canceled ^lin2\n" +
-	"- 🔄 [ENG-3](https://linear.app/acme/issue/ENG-3): started ^lin3\n" +
-	"- 🔄 [ENG-4](https://linear.app/acme/issue/ENG-4): gone ^lin4\n" +
-	"- 🔄 [r#9](https://github.com/o/r/issues/9): github ^gh9\n"
+// addLinear adds one record per Linear ref, ids lin1... in the order of the refs.
+func addLinear(v *vault) {
+	v.add("lin1", "state: IN_PROGRESS\nkind: issue\nref: acme/ENG-1\n")
+	v.add("lin2", "state: IN_PROGRESS\nkind: issue\nref: acme/ENG-2\n")
+	v.add("lin3", "state: IN_PROGRESS\nkind: issue\nref: acme/ENG-3\n")
+	v.add("lin4", "state: IN_PROGRESS\nkind: issue\nref: acme/ENG-4\n")
+	v.add("gh9", "state: IN_PROGRESS\nkind: issue\nref: o/r#9\n")
+}
 
 // TestGatherReconcilesLinearRefs routes a Linear ref to the Linear tracker and a GitHub ref to
 // GitHub: completed is DONE, canceled DROPPED, each naming the Linear state; others prove nothing.
 func TestGatherReconcilesLinearRefs(t *testing.T) {
 	t.Parallel()
-	n, err := note.Parse([]byte(linearNote))
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := newVault(t)
+	addLinear(v)
 	lref := func(k int) tracker.Ref { return tracker.Ref{Workspace: "acme", Team: "ENG", N: k} }
 	gh, lin := trackertest.New(t), trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 9}, State: tracker.Closed, Reason: tracker.NotPlanned, URL: "https://github.com/o/r/issues/9"})
 	lin.Add(tracker.Issue{Ref: lref(1), State: tracker.Closed, Reason: tracker.Completed, URL: "https://linear.app/acme/issue/ENG-1"})
 	lin.Add(tracker.Issue{Ref: lref(2), State: tracker.Closed, Reason: tracker.NotPlanned, URL: "https://linear.app/acme/issue/ENG-2"})
 	lin.Add(tracker.Issue{Ref: lref(3)})
-	rec := Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()}
-	_, applied, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
-	if err != nil {
-		t.Fatal(err)
-	}
+	applied, skipped := v.run(Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()})
 	want := []Applied{
+		{Item: "gh9", Ref: "o/r#9", From: "IN_PROGRESS", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/9"},
 		{Item: "lin1", Ref: "acme/ENG-1", From: "IN_PROGRESS", To: "DONE", Summary: "Linear state completed: https://linear.app/acme/issue/ENG-1"},
 		{Item: "lin2", Ref: "acme/ENG-2", From: "IN_PROGRESS", To: "DROPPED", Summary: "Linear state canceled: https://linear.app/acme/issue/ENG-2"},
-		{Item: "gh9", Ref: "o/r#9", From: "IN_PROGRESS", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/9"},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v", applied)
@@ -633,14 +656,10 @@ func TestGatherReconcilesLinearRefs(t *testing.T) {
 	}
 }
 
-// TestGatherSkipsLinearFailures leaves a Linear item alone, with why, when its workspace has no
-// key or the API fails, and still reconciles the GitHub item beside it.
+// TestGatherSkipsLinearFailures leaves a Linear record alone, with why, when its workspace has no
+// key or the API fails, and still reconciles the GitHub record beside it.
 func TestGatherSkipsLinearFailures(t *testing.T) {
 	t.Parallel()
-	n, err := note.Parse([]byte(linearNote))
-	if err != nil {
-		t.Fatal(err)
-	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "boom", http.StatusBadGateway)
 	}))
@@ -651,14 +670,12 @@ func TestGatherSkipsLinearFailures(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			v := newVault(t)
+			addLinear(v)
 			gh := trackertest.New(t)
 			gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 9}, State: tracker.Closed, Reason: tracker.Completed, ClosedBy: "https://github.com/o/r/pull/9"})
 			lin := tracker.NewLinear(api.Client(), api.URL, keys)
-			rec := Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()}
-			_, applied, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
-			if err != nil {
-				t.Fatal(err)
-			}
+			applied, skipped := v.run(Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()})
 			if len(applied) != 1 || applied[0].Item != "gh9" || len(skipped) != 4 {
 				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
 			}
@@ -676,64 +693,54 @@ func TestGatherSkipsLinearFailures(t *testing.T) {
 // TestGatherLinearNotAvailable skips a Linear ref when no Linear tracker was built.
 func TestGatherLinearNotAvailable(t *testing.T) {
 	t.Parallel()
-	n, err := note.Parse([]byte(linearNote))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := Reconciler{Tracker: tracker.Router{GitHub: trackertest.New(t)}, Rex: rextest.New(t).Client()}
-	_, _, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
-	if err != nil || len(skipped) == 0 || !strings.Contains(skipped[0].Reason, "linear: not available") {
-		t.Errorf("skipped %+v, err %v", skipped, err)
+	v := newVault(t)
+	addLinear(v)
+	_, skipped := v.run(Reconciler{Tracker: tracker.Router{GitHub: trackertest.New(t)}, Rex: rextest.New(t).Client()})
+	if i := slices.IndexFunc(skipped, func(s Skipped) bool { return s.Item == "lin1" }); i < 0 || !strings.Contains(skipped[i].Reason, "linear: not available") {
+		t.Errorf("skipped %+v", skipped)
 	}
 }
 
-// TestInReviewClosesIdleTab closes the tab of an IN_REVIEW item's idle worker and drops its pane,
-// keeping ws= (so the checkout stays, and a later DONE removes it as before); a working worker is left alone.
+// TestInReviewClosesIdleTab closes the tab of an IN_REVIEW record's idle worker (#293) and drops
+// its pane, keeping ws (so the checkout stays, and a later DONE removes it as before); a working
+// worker is left alone.
 func TestInReviewClosesIdleTab(t *testing.T) {
 	t.Parallel()
-	const head = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n"
 	const ws = "/ws/o/r/issue-"
-	line := func(icon string, n int, marker string) string {
-		return fmt.Sprintf("- %s [r#%d](https://github.com/o/r/issues/%d): fix it <!-- qm %s --> ^i%d\n", icon, n, n, marker, n)
-	}
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-2", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Status: rex.Working})
 	})
-	src := head + line("🔍", 1, "pane=w1/p1 ws="+ws+"1") + line("🔍", 2, "pane=w2/p1 ws="+ws+"2")
-	n, err := note.Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := newVault(t)
+	v.add("i1", "state: IN_REVIEW\nkind: issue\nref: o/r#1\npane: w1/p1\nws: "+ws+"1\n")
+	v.add("i2", "state: IN_REVIEW\nkind: issue\nref: o/r#2\npane: w2/p1\nws: "+ws+"2\n")
 	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("OPEN", "", "")}, "o/r#2": {out: issue("OPEN", "", "")}}}
-	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()})
 	if w := rx.Writes(); w != "close w1/t1\n" {
 		t.Errorf("rex writes %q, want only the idle worker's tab closed", w)
 	}
-	out, applied, _, err := plan.Apply([]byte(src))
+	applied, _, err := v.apply(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(applied) != 1 || applied[0].Item != "i1" || applied[0].To != "IN_REVIEW" || applied[0].Pane != "w1/p1" || applied[0].Tab != "w1/t1" {
 		t.Errorf("applied %+v", applied)
 	}
-	want := head + line("🔍", 1, "ws="+ws+"1") + line("🔍", 2, "pane=w2/p1 ws="+ws+"2")
-	if string(out) != want {
-		t.Errorf("note:\n%s\nwant:\n%s", out, want)
+	if r := v.get("i1"); r.Pane != "" || r.WS != ws+"1" || r.State != note.InReview {
+		t.Errorf("i1 %+v", r)
+	}
+	if r := v.get("i2"); r.Pane != "w2/p1" || r.WS != ws+"2" {
+		t.Errorf("i2 %+v", r)
 	}
 }
 
-// TestInProgressStalledWorker moves an IN_PROGRESS item to WAITING `stalled:` when its fresh
-// worker is idle or done and still bears its dispatch name. A working worker, a renamed one and
-// a session's agent (no ws=) leave the item alone.
+// TestInProgressStalledWorker moves an IN_PROGRESS record to WAITING `stalled:` when its fresh
+// worker is idle or done and still bears its dispatch name (#294). A working worker, a renamed
+// one and a session's agent (no ws) leave the record alone.
 func TestInProgressStalledWorker(t *testing.T) {
 	t.Parallel()
-	const head = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n"
 	const ws = "/ws/o/r/issue-"
-	line := func(n int, marker string) string {
-		return fmt.Sprintf("- 🔄 [r#%d](https://github.com/o/r/issues/%d): fix it <!-- qm %s --> ^i%d\n", n, n, marker, n)
-	}
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
@@ -742,22 +749,22 @@ func TestInProgressStalledWorker(t *testing.T) {
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-4", Workspace: "w4", Tab: "w4/t1", Pane: "w4/p1", Status: rex.Done})
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-5", Workspace: "w5", Tab: "w5/t1", Pane: "w5/p1", Status: rex.Idle})
 	})
-	src := head + line(1, "pane=w1/p1 ws="+ws+"1") + line(2, "pane=w2/p1 ws="+ws+"2") +
-		line(3, "pane=w3/p1 ws="+ws+"3") + line(4, "pane=w4/p1 ws="+ws+"4") + line(5, "pane=w5/p1")
-	n, err := note.Parse([]byte(src))
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := newVault(t)
+	v.add("i1", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\npane: w1/p1\nws: "+ws+"1\n")
+	v.add("i2", "state: IN_PROGRESS\nkind: issue\nref: o/r#2\npane: w2/p1\nws: "+ws+"2\n")
+	v.add("i3", "state: IN_PROGRESS\nkind: issue\nref: o/r#3\npane: w3/p1\nws: "+ws+"3\n")
+	v.add("i4", "state: IN_PROGRESS\nkind: issue\nref: o/r#4\npane: w4/p1\nws: "+ws+"4\n")
+	v.add("i5", "state: IN_PROGRESS\nkind: issue\nref: o/r#5\npane: w5/p1\n")
 	replies := map[string]reply{}
 	for i := 1; i <= 5; i++ {
 		replies[fmt.Sprintf("o/r#%d", i)] = reply{out: issue("OPEN", "", "")}
 	}
 	gh := &fake{t: t, keyOf: ghKey(t), replies: replies}
-	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()})
 	if w := rx.Writes(); w != "" {
 		t.Errorf("rex writes %q, want none", w)
 	}
-	_, applied, _, err := plan.Apply([]byte(src))
+	applied, _, err := v.apply(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,5 +774,8 @@ func TestInProgressStalledWorker(t *testing.T) {
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, want)
+	}
+	if r := v.get("i1"); r.State != note.Waiting || !strings.HasPrefix(r.Summary, StalledPrefix) {
+		t.Errorf("i1 %+v", r)
 	}
 }
