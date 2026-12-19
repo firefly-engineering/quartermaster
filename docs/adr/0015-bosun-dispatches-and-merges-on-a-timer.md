@@ -8,6 +8,8 @@ and `programs.quartermaster.bosun`. It is off unless installed and enabled.
 `bosun tick` is one pass, run by a launchd agent or a systemd user timer the home-manager
 module installs, every few minutes. A pass:
 
+0. **Refreshes** the note first (`worklog note refresh`): merged work is `DONE`, finished
+   tabs closed, their slots free.
 1. **Merges** what [ADR 0016](0016-auto-merge-is-a-per-project-policy.md) allows.
 2. **Unblocks** before it adds: an `IN_REVIEW` item whose PR has failing CI or new review
    comments is re-dispatched to its checkout first.

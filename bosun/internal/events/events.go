@@ -36,6 +36,8 @@ const (
 	Hold   Kind = "hold"   // `max_in_review` held back the picks
 	Triage Kind = "triage" // a triage dispatch failed
 	Budget Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
+	// Refresh is the worklog's refresh failing at the start of the tick; it belongs to no project.
+	Refresh Kind = "refresh"
 )
 
 // Event is a condition that holds: for the project named by Repo, or for no project at all when
@@ -295,4 +297,12 @@ func TriageFailed(repo, ref string, err error) Event {
 func BudgetLow(low string) Event {
 	return Event{Kind: Budget, Title: fmt.Sprintf("bosun holds its GitHub passes, the rate-limit budget is low (%s); nothing to do, the first tick after the reset resumes",
 		line(low, 160))}
+}
+
+// RefreshFailed is the event of the tick's refresh of the note failing with err. It belongs to no
+// project: its item is one of the note's `## Bosun` section.
+func RefreshFailed(err error) Event {
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	return Event{Kind: Refresh, Title: fmt.Sprintf("bosun could not refresh the note: %s; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries",
+		line(first, 160))}
 }

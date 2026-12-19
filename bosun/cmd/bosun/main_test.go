@@ -1025,12 +1025,15 @@ echo '{"note":{"bosun":[{"id":"bosun-budget","title":"bosun holds its GitHub pas
 	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
 		t.Fatalf("tick = %d: %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "GitHub rate-limit budget is low (core 100/5000 left") || !strings.Contains(out.String(), "skipping the auto-merge pass") {
+	if !strings.Contains(out.String(), "GitHub rate-limit budget is low (core 100/5000 left") || !strings.Contains(out.String(), "skipping the auto-merge, refresh pass(es)") {
 		t.Errorf("stdout = %q, want the one line saying the pass is skipped", out.String())
 	}
 	calls, _ := os.ReadFile(log)
 	if strings.Contains(string(calls), "gh api repos/") || strings.Contains(string(calls), "gh api --paginate") {
 		t.Errorf("a pass called GitHub below the floor:\n%s", calls)
+	}
+	if strings.Contains(string(calls), " refresh {}") {
+		t.Errorf("the refresh ran below the floor:\n%s", calls)
 	}
 	if n := strings.Count(string(calls), `item {"id":"bosun-budget","repo":"","bucket":""`); n != 1 {
 		t.Errorf("the event was upserted %d times, want once, naming no project:\n%s", n, calls)
@@ -1072,5 +1075,83 @@ echo '{"note":{"bosun":[{"id":"bosun-budget","title":"bosun holds its GitHub pas
 	}
 	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "rate_limit") || !strings.Contains(string(calls), "gh api repos/o/r") {
 		t.Errorf("budget_floor = 0 still checked the budget, or held the pass:\n%s", calls)
+	}
+}
+
+// TestTickRefreshes runs the worklog's refresh once, first, before the merge pass: a refresh that
+// fails is an event and fails the tick, and the passes still run; a day with no note is no error.
+func TestTickRefreshes(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		refresh  string // the fake worklog's reply to `refresh`
+		wantCode int
+		stdout   string
+		stderr   string
+		event    bool // the failure is written into the note
+	}{
+		{"a refresh that changes things", `echo '{"applied":[{"id":"a"},{"id":"b"}],"skipped_items":[],"warnings":["a tab waits on its guard"]}'`,
+			0, "refreshed the note: 2 change(s)", "", false},
+		{"a refresh that changes nothing", `echo '{"applied":[],"skipped_items":[{"id":"a"}]}'`, 0, "", "", false},
+		{"a day with no note", `echo "no note for 2026-12-19 at /v/x.md: day_open creates today's" >&2; exit 1`, 0, "", "", false},
+		{"a failing refresh", `echo "gh exploded" >&2; exit 1`, 1, "", "refresh: worklog note refresh", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			bin, home := t.TempDir(), t.TempDir()
+			log := filepath.Join(bin, "calls")
+			gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
+case "$*" in
+  "api repos/o/m") echo '{"default_branch":"main"}' ;;
+  "api --paginate repos/o/m/pulls?state=open&per_page=100") echo '[]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note --config /w/worklog.toml refresh {}") `+tt.refresh+` ;;
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+			cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+			toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[projects.\"o/m\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+			if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h := testHost(home)
+			h.lookPath = func(name string) (string, error) {
+				if name == "gh" {
+					return gh, nil
+				}
+				return "", errors.New("not found: " + name)
+			}
+			code, out, errb := tickWithin([]string{"tick", "--config", cfgFile}, h, lockGrace)
+			if code != tt.wantCode || !strings.Contains(out, tt.stdout) || !strings.Contains(errb, tt.stderr) {
+				t.Fatalf("tick = %d, stdout %q, stderr %q", code, out, errb)
+			}
+			b, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Split(strings.TrimSpace(string(b)), "\n")
+			refreshAt, mergeAt, refreshes := -1, -1, 0
+			for i, c := range calls {
+				if strings.HasSuffix(c, " refresh {}") {
+					refreshAt, refreshes = i, refreshes+1
+				}
+				if c == "gh api repos/o/m" && mergeAt < 0 {
+					mergeAt = i
+				}
+			}
+			if refreshes != 1 || mergeAt < 0 || refreshAt > mergeAt {
+				t.Errorf("refresh ran %d time(s) at %d, the merge pass at %d:\n%s", refreshes, refreshAt, mergeAt, b)
+			}
+			wrote := strings.Contains(string(b), "bosun could not refresh the note")
+			if wrote != tt.event {
+				t.Errorf("event written = %v, want %v:\n%s", wrote, tt.event, b)
+			}
+		})
 	}
 }

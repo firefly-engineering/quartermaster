@@ -344,6 +344,13 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("linears %+v, want %+v", ls, want)
 	}
 
+	// Refresh: the worklog's refresh runs over the note. Its env has no PATH, so no gh, rex or jj
+	// is found and nothing real is asked: the verb answers, with no change, and is no error.
+	rf, err := c.Refresh(t.Context())
+	if err != nil || rf.Applied != 0 {
+		t.Errorf("refresh: %+v, %v, want no change and no error", rf, err)
+	}
+
 	// A day with no note is ErrNoNote: the CLI's text is all there is to match.
 	empty := filepath.Join(tmp, "empty-repo")
 	if err := os.MkdirAll(filepath.Join(empty, "worklog"), 0o755); err != nil {
@@ -355,5 +362,8 @@ func TestRealWorklog(t *testing.T) {
 	}
 	if _, err := worklog.New(run, cfg2).Day(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
 		t.Errorf("Day with no note: %v, want ErrNoNote", err)
+	}
+	if _, err := worklog.New(run, cfg2).Refresh(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
+		t.Errorf("Refresh with no note: %v, want ErrNoNote", err)
 	}
 }

@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run; a day with no note is skipped), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -36,7 +36,7 @@ budget_floor = 10   # percent of a resource's limit; 10 when unset; 0 turns the 
 
 A `budget_floor` outside 0 to 100 fails the load. A budget that cannot be read (`gh` missing, an
 answer that is not JSON) holds nothing: bosun prints `GitHub rate-limit budget unknown, running the
-passes` and goes on, since the passes report a missing `gh` themselves. The hold is the [`budget`
+passes` and goes on, since the passes report a missing `gh` themselves. The worklog's `refresh` is held like a pass, since it reads GitHub too. The hold is the [`budget`
 event](#events), one for the tick, which belongs to no project: its item is one of the note-level
 `## Bosun` section ([spec §4.1](spec.md#41-addressable-units)), closed by a later tick that finds
 every resource above the floor.
@@ -770,17 +770,18 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
 | `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section, not of a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
+| `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
 into `-`: `Acme/web_app` is `acme-web-app`, a valid item id. Two configured projects that
 differ only in where a `-`, `.`, `_` or `/` falls would share their events, and are not supported.
-The `budget` event has no `<project>` part: it names no project, so its id cannot move with the
+The `budget` and `refresh` events have no `<project>` part: it names no project, so its id cannot move with the
 configured projects.
 
 Each is an item of *Decisions for you* in the project's section, upserted with `item`
 (item_upsert) from the tick's end, once per kind and project, whichever pass reported it. The
-`budget` event is the exception: its item, `bosun-budget`, is one of the note-level `## Bosun`
+`budget` and `refresh` events are the exception: their items, `bosun-budget` and `bosun-refresh`, are those of the note-level `## Bosun`
 section ([spec §4.1](spec.md#41-addressable-units)), upserted with neither repo nor bucket and
 closed by id wherever it is, so a change in the configured projects cannot orphan it; `attention`
 lists it as it lists the others, `why` `event`, and a note without the section gains it after
