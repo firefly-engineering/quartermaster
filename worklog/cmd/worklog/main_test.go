@@ -677,3 +677,38 @@ func TestDashboardCommand(t *testing.T) {
 		t.Errorf("an argument: code %d, want 2", code)
 	}
 }
+
+// TestMigrateCommand migrates the vault's latest note of the old layout, writes its records
+// under items/, and changes nothing the second time.
+func TestMigrateCommand(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	vault := filepath.Join(h.cwd, "repo", "worklog")
+	if err := os.MkdirAll(vault, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := "# Worklog — 2026-10-16\n\n**17:00 UTC:** done.\n\n## Process\n\n- File a ticket\n"
+	if err := os.WriteFile(filepath.Join(vault, "2026-10-16.md"), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"migrate", "--vault", "repo"}, &out, &errb, h); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+	if !strings.Contains(out.String(), `"id": "file-a-ticket"`) {
+		t.Errorf("stdout %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(vault, "items", "file-a-ticket.md")); err != nil {
+		t.Error(err)
+	}
+	out.Reset()
+	if code := run([]string{"migrate", "--vault", "repo", "--date", "2026-10-16"}, &out, &errb, h); code != 0 || !strings.Contains(out.String(), `"changed": false`) {
+		t.Errorf("second run: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	if code := run([]string{"migrate", "--vault", "repo", "--date", "nope"}, &out, &errb, h); code != 1 {
+		t.Errorf("bad date: code %d", code)
+	}
+	if code := run([]string{"migrate", "extra"}, &out, &errb, h); code != 2 {
+		t.Errorf("an argument: code %d, want 2", code)
+	}
+}

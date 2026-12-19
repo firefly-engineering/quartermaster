@@ -56,6 +56,7 @@ One binary, several subcommands:
 | `worklog send <vault> <date> <item-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <item-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base` and `Dashboard.md` at the vault's root ([§4.6], [ADR 0021]) |
+| `worklog migrate [--date <date>]` | one-off: turn the open items of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual item ([§6], [ADR 0019]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -263,13 +264,21 @@ with each one's caveats; they are examples to copy, never defaults.
 
 ## 4. The note
 
-The note format is the worklog template ([`skills/worklog/template.md`](../skills/worklog/template.md)),
-canonical per [ADR 0001]. The server parses it with a real markdown parser (goldmark) and
+The day's note is a **journal** ([ADR 0021]): the worklog template
+([`skills/worklog/template.md`](../skills/worklog/template.md)) is its layout, the status line, the
+objectives and the Parts, which link the records they concern (§4.5). A work item is not in the note but a
+record of its own. The notes before the cutover have the old layout, which §4.1 describes: the parser
+still reads it, for history, and `worklog migrate` (§4.7) turns its open items into records. Nothing
+writes the old layout any more. The server parses a note with a real markdown parser (goldmark) and
 locates each unit by its source byte range; a mutation splices only the bytes of the units
 it changes, so everything else, including user prose, round-trips byte for byte
 ([ADR 0002]).
 
 ### 4.1 Addressable units
+
+The table and the text of §4.1 to §4.4 are the units of a note of the old layout, buckets and all
+([ADR 0001]); the parser reads every one of them, a journal's units included (status line, objectives,
+Parts). A journal holds only those.
 
 | Unit | Located by |
 |---|---|
@@ -500,6 +509,62 @@ generated is the developer's, who owns the layout once it is written: it is kept
 it, run `worklog dashboard` once, then open `Dashboard` in Obsidian; the views refresh as the
 records change.
 
+### 4.7 The journal, and `worklog migrate`
+
+`day_open` writes the day's **journal**: the front matter (`date`, `previous`, `projects`, `tags`), the
+title, the status line, and an *Objectives* table holding the previous note's unmet objectives, the
+rows whose progress is not `DONE` or `DROPPED`, copied as written, byte for byte (a padded table's
+padding, a refinement's stamp). It has no *Next*, no buckets, no *Carry-over* and no *Process*; a Part
+section is written by the first `part_write` for a project, which also lists the project in the front
+matter. The previous note may be of the old layout or a journal: only its objectives are read. A
+journal prepared ahead is kept, and gains the unmet objectives it lacks, by their text without a
+refinement stamp. [`carryover_verdict`](#6-mcp-tools) is gone: it answers every call with an error
+naming ADR 0021.
+
+`worklog migrate [--date <date>]` (also the `migrate` tool and verb) is the one-off from the old layout
+to records. It reads the latest dated note, up to today, that has a unit only the old layout has (*Next*,
+a bucket, *Carry-over*, *Rituals*, *Bosun* or *Process*; a journal has none), or the note of `--date`,
+and refuses one that does not parse. It never rewrites that note, nor any other: the notes before the
+cutover are history. Every **open** item becomes a record, in one mutation and one commit:
+
+| Source in the old note | Becomes |
+|---|---|
+| a work item (`^<id>`) in a bucket or a Part, not `DONE` or `DROPPED` | a record: `state` from its icon, `title` its title without its ref link, cost, route, tier, sent status and summary, `ref`, `tier`, `route`, `summary`, the dispatch marker as `pane` and `ws`, its prompt as the body's `qm-prompt` block (under the new id) and the `run` link of a vault with Shell commands |
+| a line led by a state icon with no id, in a bucket | a record of the same fields with no id of its own; its leading link is its ref |
+| an unticked manual action: a box in a bucket, a Part, *Next* or *Process* | a record of `kind: action` with `done: false` |
+| a *Process* line | a `decision` record |
+| a work item of *Rituals*, or one whose id starts `ritual-` | `ritual` |
+| a work item of *Bosun*, or one whose id starts `bosun-` | `event` |
+| a *Carry-over* row whose verdict is not `keep`, `drop` or done, and whose item is not in this note | a record: the row's item (a leading link is the ref, a trailing `(owner/repo)` the repo), its state cell as `state` (a leading icon or state name; `TODO` else) and, left over, its `summary` |
+
+Objectives are not records: they are the journal's. The `kind` is the first that fits: the id prefix
+(`bosun-`, `ritual-`) or section above, else the bucket (*Decisions for you* `decision`, *Triage*
+`triage`, *Your actions* `action`, *Sent to other repos* `send`); a bucket with no kind of its own
+(*Agent queue*, *Waiting*, *Outside input: chase*), a Part, and a carry-over row give `issue` with a
+ref and otherwise `decision`.
+
+**Ids** follow §4.5: a record with a ref has `record.ID(ref)` (`web-14`, the store's qualified id on a
+collision); one with none has the slug of its old id (`ritual-weekly`, `vendor-cred`; `record.Slug`:
+runs of other characters become one `-`, so `bosun-x--2` is `bosun-x-2`) or, with no id, of its
+title, at most 90 long, made unique in note order with `-2`, `-3` (`item-<line>` for a title with no
+letter or digit). **The old id is kept two ways**: the migrate output has `ids`, a map from every old
+id to its record's id, and the record gets a `was: <old id>` property when the two differ. `was` is no
+key of §4.5's schema: that schema keeps every unknown key as written, so it round-trips. A carry-over
+row's old id is the one of its link, in the older note it names. The body starts with
+`Migrated from [[<date>#^<old id>]].`, which reaches the old item's prose; a cost (the schema has
+none), a sent status and a carry-over verdict follow as lines of free notes. `created` is the migrated
+note's date. A `Next` line that links a migrated item, or a `Next` checkbox with no id (which is
+its own action), ranks it: `next` 1..n in Next's order. **A ref seen twice keeps the later** item's
+record, filled with what the earlier held and it lacks (prompt, dispatch marker, tier, route, cost,
+summary, rank); `merged` in the output lists the earlier ones.
+
+**Idempotent**: an item whose record exists, found by its ref or, for an item with none, by the id it
+would get, is left alone and listed in `existing`; a second run writes nothing and makes no commit.
+The result: `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`, each
+of `created` and `existing` listing `{old?, id, kind, state, title?, ref?, from}`, `from` the bucket or
+section it was in. The commit is `worklog(<today>): migrate: migrate <source>: <n> records created, <m>
+existing`.
+
 ## 5. Phases
 
 The day's cycle (open, unblock, AFK, land, capture, close) is judgement, and stays in the
@@ -515,14 +580,13 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 
 `item_upsert`, `item_transition`, `action_upsert`, `next_set`, `day_read` and `attention` act on
 records ([§4.5], [ADR 0021]): they take the vault-wide lock, write one or more files (a record, and
-the journal when `item_transition` files a Part), and commit once. Until the day's note becomes a
-journal and the dispatch, refresh and bosun tools move to records, the other tools in this table
-(`day_open`, `carryover_verdict`, `refresh`, `prompt_send`, `task_dispatch`, `rituals`) still read and
-write the old note's layout.
+the journal when `item_transition` files a Part), and commit once. `day_open` writes the journal
+([§4.7]). Until the dispatch, refresh and bosun tools move to records, `refresh`, `prompt_send`,
+`task_dispatch` and `rituals` still read and write the old note's layout.
 
 | Tool | Does | Draft equivalent |
 |---|---|---|
-| `day_open` | Create today's note from the template, with every open item of the previous note as a carry-over row. Its front matter lists the projects of the rows it carries. A note prepared ahead, one that exists and is not empty, is kept: it gains a carry-over row for each open item of the previous note it does not carry yet, its status line is rewritten as `open`, and its front matter's projects list gains the carried projects; nothing else is written. It already carries an item with an `^<id>` when it holds that id anywhere (a work item, a manual action, or a carry-over row linking `^<id>`), and one without an id when a carry-over row's item is that item's row as rendered. Only the previous note is collected. A prepared note that does not parse is refused, naming its errors. | `session_init_plan` |
+| `day_open` | Create today's journal ([§4.7], [ADR 0021]): the front matter, the title, the status line (`open`) and an *Objectives* table holding the previous note's unmet objectives (progress not `DONE` or `DROPPED`) as written. No *Next*, no buckets and no *Carry-over*: the open work items are records, on the dashboard. The previous note is the latest dated note before today that is not empty, of the old layout or a journal; one that does not parse is refused, naming its errors. A note prepared ahead, one that exists and is not empty, is kept: it gains the unmet objectives it lacks (by their text without a refinement stamp), after its last row or in a table or section it is given, and its status line is rewritten as `open`; nothing else is written. A prepared note that does not parse is refused. Returns `{path, date, previous?, status, objectives, prepared, added, committed, skipped?}`, `objectives` every row of the journal's table. | `session_init_plan` |
 | `day_read` | Return the day's note and the open records, read-only: `{path, note, errors, records, warnings?}`. `note` is the journal as structured data (status, objectives, Parts by project, parse `errors`); a note of the old layout, read for history with `date`, also shows its buckets, *Next*, carry-over and *Bosun* (`note` keeps their fields). `records` is every open record (`state` not `DONE` or `DROPPED`, and not a ticked manual action) as it is **now**, whatever the `date`: those with a `next` rank first, by rank, then by `repo` and `id`. Each is a *record view*: `{id, path, link, state, title?, repo?, ref?, tier?, route?, labels?, summary?, pr?, next?, run?, kind?, action?, done?, created?, closed?, prompt?: {to, body}, dispatch?: {pane, ws}}`, where `path` is `items/<id>.md` and `link` its wikilink `[[items/<id>\|<title or id>]]`. A file of `items/` that is no record is skipped and named in `warnings`. A date with no note is an error. | — |
 | `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the record whose `pane` marker records it, if any; a blocked pane no record names still appears, by its pane id. `async`: every open record (a manual action is not one), by id, with its `project` (`repo`, absent when it has none), `item` (the record id) and `pane` where known, whose `why` is the first that fits: `question` (`WAITING` with a summary starting `question:`; the question is `text`), `stuck` (`stuck:`; `text` after it, with the record's `tier` and `ref`), `stalled` (`stalled:`, which `refresh` writes (§9.2); `text` after it, `pane` for `worklog jump`), or by `kind`: `decision`, `triage` (with its `ref`; [ADR 0018]), `ritual` (`title` is the name, the id after `ritual-`; `scope` the scope of the configured ritual of that name, empty when none is configured any more; `text` the check's reason, the record's summary; [ADR 0019]) and `event` (an event of a tick; `text` its summary; [bosun](bosun.md)). The kinds are `record.KindDecision`, `KindTriage`, `KindRitual` and `KindEvent` (§4.5); a record of kind `issue` or `send` never appears, and labels are not read. `date` is accepted and ignored: records are not dated. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the records' half is still returned. | — |
 | `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective. | `session_init_plan` |
@@ -533,7 +597,8 @@ write the old note's layout.
 | `process_set` | Add, reword or settle a *Process* entry. | — |
 | `next_set` | Write the ranks of *Next*: `{date?, ids}`, `ids` at most five records in the order to take them. Each gets `next` 1..n, every other record loses its `next`, in one commit (the commit holds exactly the files whose rank changed). An unknown id, a repeated id and a finished record are refused, writing nothing; an empty `ids` clears *Next*. Returns `{path, changed, committed, skipped?, next, cleared, warnings?}`: `next` the record views by rank, `cleared` the ids that lost a rank, `warnings` one line for each ranked record that is `TODO`, with a route starting with `/` and no prompt, so no ▶; the write goes through all the same. | — |
 | `status_set` | Rewrite the status line. | — |
-| `carryover_verdict` | Record keep / defer / drop on a carry-over row; keep moves it into its project's bucket. A keep with no title, on a row linking a work item as `[[<prev>#^<id>\|^<id>]]`, takes that item's title from the note the link names, without its ref link, cost, route, tier, sent status and summary, and its ref, cost, route and tier unless given; any other row's text is the title. The row stays as written. | — |
+| `carryover_verdict` | Removed ([ADR 0021]): the journal has no carry-over. It takes any input and answers with an error naming the ADR, which says a record stays open until `item_transition` closes it. | — |
+| `migrate` | One-off: turn the open work items of the latest note of the old layout (or of `date`), and its carry-over rows not closed, into records, in one commit (§4.7): `{date?}`. Returns `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`. Idempotent: a record that exists is left alone and listed. The old note is never rewritten. The CLI form is `worklog migrate [--date <date>]`. | — |
 | `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the item (`worklog item ^id is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); the *Triage* bucket ([ADR 0018]): for each project with a section, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` item per candidate that no item of the project tracks yet, with the issue's ref and title and an id derived from the ref as dispatch derives it, behind the prefix `triage-` so it never shares an id with the *Agent queue* item bosun makes for the same ref (`triage-web-12`, `triage-eng-412`, `triage-bw-a1b2`); it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves an item of *Triage* with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other item: not one outside *Triage*, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` item with a `fresh` dispatch marker whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws=` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
 | `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep the *Rituals* section ([§4.1]) to match, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers, and `harnesses` each harness's `{kind, account, pool?}` by name, so a caller can tell which account a tier draws on ([ADR 0020]); the checks run before the note's lock is taken. With no ritual configured it writes nothing and needs no note. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `projects_read` | The projects the config declares, sorted by repo: `{projects: [{repo, linear?: {team, project?}}]}`, `linear` when `projects."o/r".linear` names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team from it ([bosun](bosun.md)). | — |
@@ -923,6 +988,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [§4.5]: #45-records
 [§6]: #6-mcp-tools
 [§4.6]: #46-the-dashboard
+[§4.7]: #47-the-journal-and-worklog-migrate
 [§7]: #7-concurrency-and-persistence
 [§8]: #8-mcp-prompts
 [§9]: #9-sending-and-dispatch

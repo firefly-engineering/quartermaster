@@ -70,6 +70,48 @@ func TestGoldenTemplate(t *testing.T) {
 	}
 }
 
+// TestGoldenJournal: the journal renderer and the skill's template.md are kept in step.
+func TestGoldenJournal(t *testing.T) {
+	t.Parallel()
+	r := testRenderer
+	r.Date = "2000-01-01" // the journal's own date wins
+	got, err := r.Journal(Journal{
+		Date: "2026-10-18", Previous: "2026-10-17",
+		Status: StatusUnit{Time: "09:30", Text: "opened."},
+		Objectives: []ObjectiveUnit{
+			{Objective: "Ship the parser (quartermaster)", DoneWhen: "#2 closed", Icon: IconTodo, Progress: "0/1"},
+		},
+		Projects: []ProjectUnit{{
+			Icon: IconTodo, Repo: "firefly-engineering/quartermaster",
+			Parts: []PartUnit{{Icon: IconTodo, N: 1, Kind: "Human session", Title: "spec, done",
+				Body: "- ✅ [[items/quartermaster-2|spec]] decided."}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := string(filledJournalTemplate(t)); string(got) != want {
+		t.Errorf("rendered journal differs from template.md\n%s", lineDiff(want, string(got)))
+	}
+	n, err := Parse(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.Next != nil || n.CarryOver != nil || n.Process != nil || len(n.Projects) != 1 || n.Projects[0].Remains != nil {
+		t.Errorf("a journal holds no Next, carry-over, Process or buckets:\n%s", got)
+	}
+}
+
+// TestJournalRefusesBuckets: a journal has none.
+func TestJournalRefusesBuckets(t *testing.T) {
+	t.Parallel()
+	_, err := testRenderer.Journal(Journal{Date: "2026-10-18", Status: StatusUnit{Time: "09:30", Text: "x"},
+		Projects: []ProjectUnit{{Icon: IconTodo, Repo: "o/r", Remains: IconTodo, Buckets: []BucketUnit{{Icon: IconTodo, Name: "Waiting"}}}}})
+	if err == nil {
+		t.Fatal("buckets accepted")
+	}
+}
+
 // lineDiff names the first line where want and got part.
 func lineDiff(want, got string) string {
 	w, g := strings.Split(want, "\n"), strings.Split(got, "\n")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,33 +98,90 @@ func TestDayOpenAfterWeekend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Date != "2026-10-19" || out.Previous != "2026-10-16" || !out.Committed {
+	if out.Date != "2026-10-19" || out.Previous != "2026-10-16" || !out.Committed || out.Added != 2 || out.Prepared {
 		t.Fatalf("got %+v", out)
 	}
-	if len(out.CarryOver) != 13 || out.CarryOver[0].Item != "Ship the login page (acme/web)" {
-		t.Fatalf("carry-over %+v", out.CarryOver)
+	// The unmet objectives only: the done and the missed one stay behind.
+	if len(out.Objectives) != 2 || out.Objectives[0].Objective != "Ship the login page (acme/web)" ||
+		out.Objectives[1].Objective != "Upgrade the runner (acme/infra)" || out.Objectives[1].State != "WAITING" {
+		t.Fatalf("objectives %+v", out.Objectives)
 	}
 	if out.Status.Label != "open" || out.Status.Time != "08:30" ||
-		!strings.Contains(out.Status.Text, "from 2026-10-16: 13 carry-over rows") {
+		!strings.Contains(out.Status.Text, "from 2026-10-16: 2 unmet objectives carried") {
 		t.Fatalf("status %+v", out.Status)
 	}
 	src := d.note(t, "2026-10-19")
+	const want = "---\ndate: 2026-10-19\nprevious: \"[[2026-10-16]]\"\nprojects: []\ntags:\n  - worklog\n---\n\n" +
+		"# Worklog — 2026-10-19\n\n**08:30 UTC, open:** Opened from 2026-10-16: 2 unmet objectives carried, then set the day's objectives. " +
+		"The open work is on the dashboard.\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n" +
+		"| Ship the login page (acme/web) | [web#12](https://github.com/acme/web/issues/12) closed | 🔍 stack in review |\n" +
+		"| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n"
+	if src != want {
+		t.Fatalf("journal:\n%s\nwant:\n%s", src, want)
+	}
 	n, err := note.Parse([]byte(src))
 	if err != nil {
-		t.Fatalf("the new note does not parse: %v\n%s", err, src)
+		t.Fatalf("the new journal does not parse: %v\n%s", err, src)
 	}
-	if n.Title.Date != "2026-10-19" || len(n.CarryOver.Rows) != 13 || n.CarryOver.Rows[0].Verdict != "" {
-		t.Fatalf("note:\n%s", src)
-	}
-	if !strings.Contains(src, "previous: \"[[2026-10-16]]\"") || !strings.Contains(src, "From [[2026-10-16]].") {
-		t.Fatalf("the note does not name its previous one:\n%s", src)
-	}
-	if !strings.Contains(src, "\nprojects:\n  - acme/web\n  - acme/infra\ntags:\n") {
-		t.Fatalf("the front matter does not list the projects carried over:\n%s", src)
+	if n.Next != nil || n.CarryOver != nil || n.Process != nil || len(n.Projects) != 0 {
+		t.Fatalf("a journal holds no Next, carry-over, Process or buckets:\n%s", src)
 	}
 	log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description")
-	if !strings.HasPrefix(log, "worklog(2026-10-19): day_open: open from 2026-10-16, 13 carry-over rows") {
+	if !strings.HasPrefix(log, "worklog(2026-10-19): day_open: open from 2026-10-16, 2 objectives carried") {
 		t.Fatalf("commit %q", log)
+	}
+}
+
+// TestDayOpenKeepsObsidianRows carries a padded table's rows as written, and not its blank row.
+func TestDayOpenKeepsObsidianRows(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(filepath.Join("testdata", "2026-10-16-obsidian.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(b)}, false)
+	out, err := d.dayOpen(t.Context(), DayOpenInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Added != 2 {
+		t.Fatalf("got %+v", out)
+	}
+	src := d.note(t, "2026-10-19")
+	for _, row := range []string{
+		"| Ship the login page (acme/web)     | [web#12](https://github.com/acme/web/issues/12) closed | 🔍 stack in review     |\n",
+		"| Upgrade the runner (acme/infra)    | runner on v3                                           | ⏳ waits on the vendor |\n",
+	} {
+		if !strings.Contains(src, row) {
+			t.Errorf("row %q is not carried as written:\n%s", row, src)
+		}
+	}
+	if strings.Contains(src, "|                                    |") {
+		t.Errorf("the blank row was carried:\n%s", src)
+	}
+}
+
+// TestDayOpenFromAJournal carries the unmet objectives of a journal too, and a stamp of
+// refinement stays.
+func TestDayOpenFromAJournal(t *testing.T) {
+	t.Parallel()
+	const prev = "# Worklog — 2026-10-16\n\n**17:00 UTC:** done.\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n" +
+		"| A (o/r) (refined 10:00 UTC: scope) | a | ⬜ not started |\n| B (o/r) | b | ✅ done |\n| C (o/r) | c | ❌ missed: late |\n"
+	d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, false)
+	out, err := d.dayOpen(t.Context(), DayOpenInput{})
+	if err != nil || out.Added != 1 || !strings.Contains(d.note(t, "2026-10-19"), "| A (o/r) (refined 10:00 UTC: scope) | a | ⬜ not started |\n") {
+		t.Fatalf("got %+v, %v\n%s", out, err, d.note(t, "2026-10-19"))
+	}
+}
+
+func TestDayOpenNothingUnmet(t *testing.T) {
+	t.Parallel()
+	const prev = "# Worklog — 2026-10-16\n\n**17:00 UTC:** done.\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n| B (o/r) | b | ✅ done |\n"
+	d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, false)
+	out, err := d.dayOpen(t.Context(), DayOpenInput{})
+	if err != nil || out.Added != 0 || out.Objectives == nil || len(out.Objectives) != 0 ||
+		!strings.Contains(out.Status.Text, "left no objective unmet") {
+		t.Fatalf("got %+v, %v", out, err)
 	}
 }
 
@@ -134,7 +192,7 @@ func TestDayOpenNoPrevious(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Previous != "" || len(out.CarryOver) != 0 || out.CarryOver == nil || out.Committed || out.Skipped == "" {
+	if out.Previous != "" || len(out.Objectives) != 0 || out.Objectives == nil || out.Committed || out.Skipped == "" {
 		t.Fatalf("got %+v", out)
 	}
 	if src := d.note(t, "2026-10-19"); strings.Contains(src, "previous:") || !strings.Contains(src, "\nprojects: []\n") {
@@ -156,30 +214,23 @@ func TestDayOpenEmptyNote(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out.Previous != "2026-10-16" || !strings.HasPrefix(d.note(t, "2026-10-19"), "---\ndate: 2026-10-19\n") {
+			if out.Previous != "2026-10-16" || out.Prepared || !strings.HasPrefix(d.note(t, "2026-10-19"), "---\ndate: 2026-10-19\n") {
 				t.Fatalf("got %+v", out)
 			}
 		})
 	}
 }
 
-// prepared is 2026-10-19's note, prepared ahead on the Friday. It carries four of the open items
-// of the fixture, 2026-10-16: ^login-stack as a work item, ^rotate-token as a manual action,
-// ^vendor-cred as a carry-over row linking it, and the build cache row, with no id, by its text.
+// prepared is 2026-10-19's journal, prepared ahead on the Friday. It holds one of the unmet
+// objectives of the fixture, 2026-10-16, and a Part of its own.
 const prepared = "---\ndate: 2026-10-19\nprevious: \"[[2026-10-16]]\"\nprojects:\n  - acme/web\ntags:\n  - worklog\n---\n\n" +
 	"# Worklog — 2026-10-19\n\n**16:00 UTC:** Prepared on Friday.\n\n" +
-	"## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n| Land the login stack (acme/web) | stack merged | ⬜ not started |\n\n" +
-	"## Next\n\n1. [ ] Rotate the staging token · 5 min · [[#^rotate-token|details]]\n\n" +
-	"## 🔍 acme/web\n\n### 🔍 What remains\n\n#### ⬜ Your actions\n\n- [ ] Rotate the staging token ^rotate-token\n\n" +
-	"#### 🔍 Agent queue\n\n- 🔍 [web#12](https://github.com/acme/web/pull/12) login stack ^login-stack\n\n" +
-	"## Carry-over\n\nFrom [[2026-10-16]].\n\n| Item | State now | Verdict |\n|---|---|---|\n" +
-	"| Vendor credential (acme/infra) [[2026-10-16#^vendor-cred\\|^vendor-cred]] | ⏳ WAITING | defer: vendor |\n" +
-	"| Bring the build cache online (acme/infra) | offline | |\n\n" +
-	"## Process\n\n- —\n"
+	"## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n" +
+	"| Ship the login page (acme/web) (refined 16:00 UTC: split) | landed | ⬜ not started |\n\n" +
+	"## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: wave 2\n\n- started\n"
 
-// TestDayOpenPrepared opens a note prepared ahead: it gains a row for each open item of the
-// previous note it does not carry yet, and its status line reads open. Nothing else changes
-// but the front matter's projects list, which gains the carried repos.
+// TestDayOpenPrepared opens a note prepared ahead: it gains the unmet objectives it lacks, a
+// refined one counting as held, and its status line reads open. Nothing else changes.
 func TestDayOpenPrepared(t *testing.T) {
 	t.Parallel()
 	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t)), "2026-10-19.md": prepared}, true)
@@ -187,86 +238,52 @@ func TestDayOpenPrepared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !out.Prepared || out.Added != 9 || out.Previous != "2026-10-16" || !out.Committed {
+	if !out.Prepared || out.Added != 1 || out.Previous != "2026-10-16" || !out.Committed || len(out.Objectives) != 2 {
 		t.Fatalf("got %+v", out)
 	}
-	var items []string
-	for _, row := range out.CarryOver {
-		items = append(items, row.Item)
-	}
-	want := []string{
-		`Vendor credential (acme/infra) [[2026-10-16#^vendor-cred\|^vendor-cred]]`,
-		"Bring the build cache online (acme/infra)",
-		// The rows added: not ^login-stack, ^rotate-token (nor the Next line paired with
-		// it), ^vendor-cred or the build cache.
-		"Ship the login page (acme/web)",
-		"Upgrade the runner (acme/infra)",
-		"Call the vendor · 10 min",
-		"Check the preview deploy by hand (acme/web)",
-		`[web#14](https://github.com/acme/web/issues/14): which session store? (acme/web) [[2026-10-16#^session-store\|^session-store]]`,
-		"[web#16](https://github.com/acme/web/issues/16): drop IE11? (acme/web)",
-		`Write the onboarding doc \| draft`,
-		"File a ticket for the slow CI cache",
-		"Ask about the cache budget",
-	}
-	if !slices.Equal(items, want) {
-		t.Fatalf("carry-over rows:\n%s\nwant:\n%s", strings.Join(items, "\n"), strings.Join(want, "\n"))
-	}
-	const status = "**08:30 UTC, open:** Opened the note prepared ahead, from 2026-10-16: 9 carry-over rows added to triage."
+	const status = "**08:30 UTC, open:** Opened the note prepared ahead, from 2026-10-16: 1 unmet objective carried."
 	if out.Status.Text != status || out.Status.Label != "open" {
 		t.Fatalf("status %+v", out.Status)
 	}
-
-	// Everything but the status line, the new rows and the projects list is as prepared.
-	const last = "| Bring the build cache online (acme/infra) | offline | |\n"
-	src := d.note(t, "2026-10-19")
-	i, j := strings.Index(src, last), strings.Index(src, "\n## Process")
-	if i < 0 || j < i {
-		t.Fatalf("note:\n%s", src)
-	}
-	rows := src[i+len(last) : j]
-	if strings.Count(rows, "\n") != 9 {
-		t.Fatalf("rows added:\n%s", rows)
-	}
-	wantSrc := strings.NewReplacer(
+	const row = "| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n"
+	want := strings.NewReplacer(
 		"**16:00 UTC:** Prepared on Friday.", status,
-		"projects:\n  - acme/web\n", "projects:\n  - acme/web\n  - acme/infra\n",
-		last, last+rows,
+		"| ⬜ not started |\n", "| ⬜ not started |\n"+row,
 	).Replace(prepared)
-	if src != wantSrc {
-		t.Fatalf("note:\n%s\nwant:\n%s", src, wantSrc)
+	if got := d.note(t, "2026-10-19"); got != want {
+		t.Fatalf("note:\n%s\nwant:\n%s", got, want)
 	}
 	log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description")
-	if !strings.HasPrefix(log, "worklog(2026-10-19): day_open: open the prepared note from 2026-10-16, 9 carry-over rows added") {
+	if !strings.HasPrefix(log, "worklog(2026-10-19): day_open: open the prepared note from 2026-10-16, 1 objectives added") {
 		t.Fatalf("commit %q", log)
 	}
 
-	// A second open finds every row carried, and adds none.
+	// A second open finds every objective held, and adds none.
 	again, err := d.dayOpen(t.Context(), DayOpenInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !again.Prepared || again.Added != 0 || len(again.CarryOver) != 11 {
+	if !again.Prepared || again.Added != 0 || len(again.Objectives) != 2 {
 		t.Fatalf("second open %+v", again)
 	}
 }
 
-// TestDayOpenPreparedCarryOverPlace adds the rows to a prepared note whose Carry-over has no
-// rows yet or no table, or which has no Carry-over at all.
-func TestDayOpenPreparedCarryOverPlace(t *testing.T) {
+// TestDayOpenPreparedObjectivesPlace adds the objectives to a prepared note whose Objectives
+// has no table, or which has no Objectives at all.
+func TestDayOpenPreparedObjectivesPlace(t *testing.T) {
 	t.Parallel()
 	const (
-		head    = "# Worklog — 2026-10-19\n\n**08:00 UTC:** by hand.\n\n"
-		table   = "| Item | State now | Verdict |\n|---|---|---|\n"
-		first   = "| Ship the login page (acme/web) | 🔍 stack in review |  |\n"
-		lastRow = "| Ask about the cache budget | TODO, manual action in Process |  |\n"
-		process = "\n## Process\n\n- —\n"
+		head   = "# Worklog — 2026-10-19\n\n**08:00 UTC:** by hand.\n"
+		table  = "| Objective | Done when | Progress |\n|---|---|---|\n"
+		first  = "| Ship the login page (acme/web) | [web#12](https://github.com/acme/web/issues/12) closed | 🔍 stack in review |\n"
+		second = "| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n"
 	)
-	for name, c := range map[string]struct{ src, before, after string }{
-		"no rows":    {head + "## Carry-over\n\n" + table + process, head + "## Carry-over\n\n" + table, process},
-		"no table":   {head + "## Carry-over\n\nNone yet.\n" + process, head + "## Carry-over\n\nNone yet.\n\n" + table, process},
-		"no section": {head + "## Process\n\n- —\n", head + "## Carry-over\n\nFrom [[2026-10-16]].\n\n" + table, process},
-		"at the end": {head + "## Next\n\n1. [ ] Call the vendor\n", head + "## Next\n\n1. [ ] Call the vendor\n\n## Carry-over\n\nFrom [[2026-10-16]].\n\n" + table, ""},
+	for name, c := range map[string]struct{ src, want string }{
+		"no rows":      {head + "\n## Objectives\n\n" + table, head + "\n## Objectives\n\n" + table + first + second},
+		"a blank row":  {head + "\n## Objectives\n\n" + table + "| | | |\n", head + "\n## Objectives\n\n" + table + first + second},
+		"no table":     {head + "\n## Objectives\n\nNone yet.\n", head + "\n## Objectives\n\nNone yet.\n\n" + table + first + second},
+		"no section":   {head, head + "\n## Objectives\n\n" + table + first + second},
+		"before Parts": {head + "\n## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: x\n\n- y\n", head + "\n## Objectives\n\n" + table + first + second + "\n## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: x\n\n- y\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -275,12 +292,12 @@ func TestDayOpenPreparedCarryOverPlace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out.Added != 13 || len(out.CarryOver) != 13 {
+			if out.Added != 2 {
 				t.Fatalf("got %+v", out)
 			}
-			src := strings.Replace(d.note(t, "2026-10-19"), out.Status.Text, "**08:00 UTC:** by hand.", 1)
-			if !strings.HasPrefix(src, c.before+first) || !strings.HasSuffix(src, lastRow+c.after) {
-				t.Fatalf("note:\n%s", src)
+			got := strings.Replace(d.note(t, "2026-10-19"), out.Status.Text, "**08:00 UTC:** by hand.", 1)
+			if got != c.want {
+				t.Fatalf("note:\n%s\nwant:\n%s", got, c.want)
 			}
 		})
 	}
@@ -297,7 +314,7 @@ func TestDayOpenPreparedNoPrevious(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = "# Worklog — 2026-10-19\n\n**08:30 UTC, open:** Opened the note prepared ahead. No previous note.\n"
-	if got := d.note(t, "2026-10-19"); got != want || !out.Prepared || out.Added != 0 || out.CarryOver == nil {
+	if got := d.note(t, "2026-10-19"); got != want || !out.Prepared || out.Added != 0 || out.Objectives == nil {
 		t.Fatalf("got %+v, note:\n%s", out, got)
 	}
 }
@@ -321,6 +338,32 @@ func TestDayOpenRefusesUnparseablePrevious(t *testing.T) {
 	d := newDeps(t, monday, map[string]string{"2026-10-16.md": "stray\n\n# Worklog — 2026-10-16\n"}, false)
 	if _, err := d.dayOpen(t.Context(), DayOpenInput{}); err == nil || !strings.Contains(err.Error(), "2026-10-16.md does not parse") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// TestDayOpenAfterMigration is the cutover: migrate the old note's items into records, then
+// open the day. The journal holds the unmet objectives and nothing of the old note's buckets,
+// and every open item is a record.
+func TestDayOpenAfterMigration(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t)), shellCommandsData: shellCommands}, true)
+	m, err := d.migrate(t.Context(), MigrateInput{})
+	if err != nil || len(m.Created) != 11 {
+		t.Fatalf("migrate: %+v, %v", m, err)
+	}
+	out, err := d.dayOpen(t.Context(), DayOpenInput{})
+	if err != nil || len(out.Objectives) != 2 {
+		t.Fatalf("day_open: %+v, %v", out, err)
+	}
+	src := d.note(t, "2026-10-19")
+	for _, gone := range []string{"## Next", "Carry-over", "What remains", "Decisions for you", "session-store", "## Process"} {
+		if strings.Contains(src, gone) {
+			t.Errorf("the journal holds %q:\n%s", gone, src)
+		}
+	}
+	read, err := d.dayRead(t.Context(), DayReadInput{})
+	if err != nil || len(read.Records) != 11 || read.Note.Objectives[0].Objective != "Ship the login page (acme/web)" {
+		t.Fatalf("day_read: %+v, %v", read, err)
 	}
 }
 
@@ -447,7 +490,7 @@ func TestMCP(t *testing.T) {
 	}
 	slices.Sort(names)
 	if !slices.Equal(names, []string{"action_upsert", "attention", "carryover_verdict", "dashboard", "day_open", "day_read", "item_transition",
-		"item_upsert", "next_set", "objective_set", "part_write", "private_task", "process_set", "projects_read", "prompt_send", "refresh", "rituals",
+		"item_upsert", "migrate", "next_set", "objective_set", "part_write", "private_task", "process_set", "projects_read", "prompt_send", "refresh", "rituals",
 		"status_set", "task_dispatch"}) {
 		t.Fatalf("tools %v", names)
 	}
@@ -457,7 +500,7 @@ func TestMCP(t *testing.T) {
 		t.Fatalf("day_open: %v %+v", err, res)
 	}
 	var opened DayOpenOutput
-	if err := remarshal(res.StructuredContent, &opened); err != nil || len(opened.CarryOver) != 13 {
+	if err := remarshal(res.StructuredContent, &opened); err != nil || len(opened.Objectives) != 2 {
 		t.Fatalf("day_open: %v %+v", err, opened)
 	}
 
@@ -466,7 +509,7 @@ func TestMCP(t *testing.T) {
 		t.Fatalf("day_read: %v %+v", err, res)
 	}
 	var read DayReadOutput
-	if err := remarshal(res.StructuredContent, &read); err != nil || read.Note.Date != "2026-10-19" || len(read.Note.CarryOver) != 13 {
+	if err := remarshal(res.StructuredContent, &read); err != nil || read.Note.Date != "2026-10-19" || len(read.Note.Objectives) != 2 {
 		t.Fatalf("day_read: %v %+v", err, read)
 	}
 
@@ -489,8 +532,8 @@ func TestMCP(t *testing.T) {
 
 	// A refusal is a tool error, not a protocol one.
 	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "carryover_verdict", Arguments: map[string]any{"row": 99, "verdict": "defer"}})
-	if err != nil || !res.IsError {
-		t.Fatalf("carryover_verdict on no such row: %v %+v", err, res)
+	if err != nil || !res.IsError || !strings.Contains(fmt.Sprint(res.Content[0].(*mcp.TextContent).Text), "ADR 0021") {
+		t.Fatalf("carryover_verdict is removed, naming the ADR: %v %+v", err, res)
 	}
 	// Unknown input fields are refused.
 	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "day_read", Arguments: map[string]any{"day": "x"}})
@@ -528,7 +571,7 @@ func TestRunVerb(t *testing.T) {
 	t.Parallel()
 	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t))}, false)
 	ts := All(d)
-	if got := Verbs(ts); !slices.Equal(got, []string{"open", "read", "attention", "objective", "item", "transition", "part", "action", "process", "next", "status", "verdict", "dashboard",
+	if got := Verbs(ts); !slices.Equal(got, []string{"open", "read", "attention", "objective", "item", "transition", "part", "action", "process", "next", "status", "verdict", "migrate", "dashboard",
 		"refresh", "rituals", "projects", "send", "dispatch", "private_task"}) {
 		t.Fatalf("verbs %v", got)
 	}

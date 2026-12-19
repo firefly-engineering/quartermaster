@@ -82,6 +82,9 @@ const BosunSection = "Bosun"
 // RitualPrefix starts the id of a ritual's work item: `ritual-<name>`.
 const RitualPrefix = "ritual-"
 
+// BosunPrefix starts the id of a work item bosun writes: `bosun-<kind>-<project>` (ADR 0018).
+const BosunPrefix = "bosun-"
+
 // RitualID is the id of the work item of the ritual called name.
 func RitualID(name string) string { return RitualPrefix + name }
 

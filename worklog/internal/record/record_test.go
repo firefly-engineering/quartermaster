@@ -252,3 +252,39 @@ func TestCheckbox(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+// TestSetProperty writes a key outside the schema after the known ones, keeps it on a re-read
+// and refuses a known key.
+func TestSetProperty(t *testing.T) {
+	t.Parallel()
+	r := &Record{ID: "web-14", State: note.Todo, Kind: KindDecision, Title: "which store?"}
+	if err := r.SetProperty("was", "session-store"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetProperty(KeyState, "DONE"); err == nil {
+		t.Error("a known key was accepted")
+	}
+	b, err := r.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "---\nstate: TODO\nkind: decision\ntitle: which store?\nwas: session-store\n---\n"; string(b) != want {
+		t.Errorf("got %q, want %q", b, want)
+	}
+	back, err := Parse("web-14", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := back.Bytes(); string(again) != string(b) {
+		t.Errorf("the property did not round-trip: %q", again)
+	}
+}
+
+func TestSlug(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{"bosun-x--2": "bosun-x-2", " Hello, World! ": "hello-world", "***": "", "a" + strings.Repeat("b-", 80): strings.TrimRight(("a" + strings.Repeat("b-", 80))[:100], "-")} {
+		if got := Slug(in); got != want {
+			t.Errorf("Slug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

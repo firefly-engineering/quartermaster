@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,21 +23,23 @@ type DayOpenInput struct{}
 
 // DayOpenOutput is day_open's result.
 type DayOpenOutput struct {
-	Path      string          `json:"path" jsonschema:"the new note's path"`
-	Date      string          `json:"date" jsonschema:"today, YYYY-MM-DD, UTC"`
-	Previous  string          `json:"previous,omitempty" jsonschema:"the previous note's date, absent when there is none"`
-	Status    StatusView      `json:"status"`
-	CarryOver []CarryOverView `json:"carry_over" jsonschema:"the note's carry-over rows: for a new note, one per open item of the previous note, with no verdict yet"`
-	Prepared  bool            `json:"prepared" jsonschema:"today's note was prepared ahead: it was kept, and gained only the rows it lacked"`
-	Added     int             `json:"added" jsonschema:"the carry-over rows this open wrote"`
-	Committed bool            `json:"committed" jsonschema:"the note was committed as one jj change"`
-	Skipped   string          `json:"skipped,omitempty" jsonschema:"why the note was not committed"`
+	Path       string          `json:"path" jsonschema:"the journal's path"`
+	Date       string          `json:"date" jsonschema:"today, YYYY-MM-DD, UTC"`
+	Previous   string          `json:"previous,omitempty" jsonschema:"the previous note's date, absent when there is none"`
+	Status     StatusView      `json:"status"`
+	Objectives []ObjectiveView `json:"objectives" jsonschema:"the journal's objectives: for a new one, the previous note's unmet objectives, as written"`
+	Prepared   bool            `json:"prepared" jsonschema:"today's note was prepared ahead: it was kept, and gained only the objectives it lacked"`
+	Added      int             `json:"added" jsonschema:"the objectives this open wrote"`
+	Committed  bool            `json:"committed" jsonschema:"the note was committed as one jj change"`
+	Skipped    string          `json:"skipped,omitempty" jsonschema:"why the note was not committed"`
 }
 
-// dayOpen creates today's note from the template, carrying over every open item of the
-// previous note. A note prepared ahead, one that exists and holds more than whitespace, is
-// kept: it gains a row for each open item it does not carry yet, and its status line reads
-// open (openPrepared).
+// dayOpen creates today's journal (ADR 0021): the status line and the previous note's unmet
+// objectives, the rows not DONE or DROPPED, as written. It holds no Next, bucket or carry-over:
+// the open work items are records, and the dashboard shows them. The previous note may be of the
+// old layout or a journal. A note prepared ahead, one that exists and holds more than
+// whitespace, is kept: it gains the unmet objectives it lacks, and its status line reads open
+// (openPrepared).
 func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error) {
 	vault, err := d.vault()
 	if err != nil {
@@ -49,28 +52,22 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 	if err != nil {
 		return DayOpenOutput{}, err
 	}
-	id, err := shellCommandID(vault)
-	if err != nil {
-		return DayOpenOutput{}, err
-	}
-	r := note.Renderer{Vault: d.Config.Vault.Name, Date: today, CommandID: id}
+	r := note.Renderer{Vault: d.Config.Vault.Name, Date: today}
 
-	var rows []carriedRow
+	var rows [][]byte
 	if prevDate != "" {
 		prev, err := note.Parse(prevSrc)
 		if err != nil {
-			return DayOpenOutput{}, fmt.Errorf("the previous note %s.md does not parse, so its open items "+
+			return DayOpenOutput{}, fmt.Errorf("the previous note %s.md does not parse, so its unmet objectives "+
 				"cannot all be collected; fix it first: %w", prevDate, err)
 		}
-		if rows, err = collect(prev, prevDate, r); err != nil {
-			return DayOpenOutput{}, fmt.Errorf("the previous note %s.md: %w", prevDate, err)
-		}
+		rows = unmetObjectives(prev, prevSrc)
 	}
 	at := now.Format(note.ClockLayout)
-	day := note.Day{Date: today, Previous: prevDate}
-	day.CarryOver, day.Repos = split(rows)
-	day.Status = note.StatusUnit{Time: at, Label: "open", Text: openStatus(prevDate, len(rows))}
-	fresh, err := r.Note(day)
+	fresh, err := r.Journal(note.Journal{
+		Date: today, Previous: prevDate, Rows: rows,
+		Status: note.StatusUnit{Time: at, Label: "open", Text: openStatus(prevDate, len(rows))},
+	})
 	if err != nil {
 		return DayOpenOutput{}, err
 	}
@@ -83,7 +80,7 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 			if prevDate == "" {
 				return fresh, "open", nil
 			}
-			return fresh, fmt.Sprintf("open from %s, %d carry-over rows", prevDate, len(rows)), nil
+			return fresh, fmt.Sprintf("open from %s, %d objectives carried", prevDate, len(rows)), nil
 		}
 		out, headline, a, err := openPrepared(n, src, r, prevDate, at, rows)
 		prepared, added = true, a
@@ -94,7 +91,7 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 	}
 
 	o := DayOpenOutput{
-		Path: res.Path, Date: today, Previous: prevDate, CarryOver: carryOverViews(res.Note),
+		Path: res.Path, Date: today, Previous: prevDate, Objectives: objectiveViews(res.Note),
 		Prepared: prepared, Added: added, Committed: res.Committed, Skipped: res.Skipped,
 	}
 	if s := res.Note.Status; s != nil {
@@ -103,94 +100,118 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 	return o, nil
 }
 
-// openPrepared opens n, today's note prepared ahead, from src: it adds a carry-over row for
-// each of rows, the previous note's (of date prev), that n does not carry yet (carriedIn),
-// after its last row, and rewrites its status line as open at clock, HH:MM. A note with no
-// carry-over table gains one, in its own section before Process when it has none. The front matter's
-// projects list gains the repos of rows, as a new note's lists them. Nothing else is written:
-// objectives, Next and buckets stay as prepared.
-func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string, rows []carriedRow) ([]byte, string, int, error) {
-	var add []carriedRow
-	for _, c := range rows {
-		if !carriedIn(n, c) {
-			add = append(add, c)
-		}
+// unmetObjectives are the objectives rows of prev, parsed from src, whose progress is not DONE
+// or DROPPED, each whole line as written.
+func unmetObjectives(prev *note.Note, src []byte) [][]byte {
+	if prev.Objectives == nil {
+		return nil
 	}
-	units, _ := split(add)
-	_, repos := split(rows)
+	var rows [][]byte
+	for _, o := range prev.Objectives.Rows {
+		if !open(o.Icon) {
+			continue
+		}
+		row := append([]byte(nil), src[o.Start:o.End]...)
+		if !bytes.HasSuffix(row, []byte("\n")) {
+			row = append(row, '\n')
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
 
-	out := src
-	if len(units) > 0 { // the carry-over comes after the status line: splice it first
-		var err error
-		if out, err = addCarryOver(n, out, r, prev, units); err != nil {
-			return nil, "", 0, err
+// objectiveViews are the rows of n's objectives table, empty when it has none.
+func objectiveViews(n *note.Note) []ObjectiveView {
+	out := []ObjectiveView{}
+	if n == nil || n.Objectives == nil {
+		return out
+	}
+	for _, o := range n.Objectives.Rows {
+		out = append(out, ObjectiveView{Line: o.Line, Objective: o.Objective, DoneWhen: o.DoneWhen, Progress: o.Progress, State: stateName(o.Icon)})
+	}
+	return out
+}
+
+// openPrepared opens n, today's note prepared ahead, from src: it adds each of rows, the previous
+// note's unmet objectives (of date prev), that n does not hold yet, by its objective's text
+// without a refined stamp, after its last row, and rewrites its status line as open at clock,
+// HH:MM. A note with no objectives table gains one after its status line. Nothing else is
+// written: the Parts and the front matter stay as prepared.
+func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string, rows [][]byte) ([]byte, string, int, error) {
+	held := map[string]bool{}
+	if n.Objectives != nil {
+		for _, o := range n.Objectives.Rows {
+			held[note.StripRefined(o.Objective)] = true
 		}
 	}
-	line, err := r.Status(note.StatusUnit{Time: clock, Label: "open", Text: preparedStatus(prev, len(add))})
-	if err != nil {
-		return nil, "", 0, err
-	}
-	if n.Status == nil {
-		out = note.InsertBlock(out, n.Title.End, line)
-	} else {
-		out = note.Replace(out, n.Status.Span, line)
-	}
-	for _, repo := range repos {
-		m, err := reparse(out)
+	var add []byte
+	added := 0
+	for _, row := range rows {
+		o, err := objectiveRow(row)
 		if err != nil {
 			return nil, "", 0, err
 		}
-		if out, err = note.ListProject(out, m.FrontMatter, repo); err != nil {
-			return nil, "", 0, err
+		if held[note.StripRefined(o.Objective)] {
+			continue
 		}
+		held[note.StripRefined(o.Objective)] = true
+		add = append(add, row...)
+		added++
+	}
+
+	out := src
+	if added > 0 { // the objectives come after the status line: splice them first
+		switch obj := n.Objectives; {
+		case obj != nil && obj.Table != nil:
+			after := 0
+			if len(obj.Rows) > 0 {
+				after = obj.Rows[len(obj.Rows)-1].End
+			}
+			out = note.InsertRow(out, *obj.Table, after, obj.Blank, add)
+		case obj != nil:
+			out = note.InsertBlock(out, obj.End, []byte(objectivesHeader+string(add)))
+		default:
+			at := n.Title.End
+			if n.Status != nil {
+				at = n.Status.End
+			}
+			out = note.InsertBlock(out, at, []byte("## Objectives\n\n"+objectivesHeader+string(add)))
+		}
+	}
+	line, err := r.Status(note.StatusUnit{Time: clock, Label: "open", Text: preparedStatus(prev, added)})
+	if err != nil {
+		return nil, "", 0, err
+	}
+	m, err := reparse(out)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if m.Status == nil {
+		out = note.InsertBlock(out, m.Title.End, line)
+	} else {
+		out = note.Replace(out, m.Status.Span, line)
 	}
 
 	headline := "open the prepared note"
 	if prev != "" {
-		headline = fmt.Sprintf("open the prepared note from %s, %d carry-over rows added", prev, len(add))
+		headline = fmt.Sprintf("open the prepared note from %s, %d objectives added", prev, added)
 	}
-	return out, headline, len(add), nil
+	return out, headline, added, nil
 }
 
-// addCarryOver splices units into n's carry-over table, from src: after its last row, or its
-// header. A Carry-over section with no table gains one at its end; a note with no such
-// section gains one before Process, or at its end.
-func addCarryOver(n *note.Note, src []byte, r note.Renderer, prev string, units []note.CarryOverUnit) ([]byte, error) {
-	c := n.CarryOver
-	switch {
-	case c != nil && c.Table != nil:
-		b, err := r.CarryOverRows(units)
-		if err != nil {
-			return nil, err
-		}
-		at, after := c.Table.End, 0
-		if len(c.Rows) > 0 {
-			at = c.Rows[len(c.Rows)-1].End
-			after = at
-		}
-		if at > 0 && src[at-1] != '\n' { // a table at the end of a note with no final newline
-			b = append([]byte("\n"), b...)
-		}
-		if len(c.Blank) > 0 {
-			return note.InsertRow(src, *c.Table, after, c.Blank, b), nil
-		}
-		return note.Insert(src, at, b), nil
-	case c != nil:
-		b, err := r.CarryOverTable(units)
-		if err != nil {
-			return nil, err
-		}
-		return note.InsertBlock(src, c.End, b), nil
-	}
-	b, err := r.CarryOverSection(prev, units)
+// objectivesHeader is an objectives table's header and delimiter rows.
+const objectivesHeader = "| Objective | Done when | Progress |\n|---|---|---|\n"
+
+// objectiveRow parses row, one objectives table row as written, by the note parser.
+func objectiveRow(row []byte) (note.Objective, error) {
+	n, err := reparse([]byte("# Worklog — 2000-01-01\n\n## Objectives\n\n" + objectivesHeader + string(row)))
 	if err != nil {
-		return nil, err
+		return note.Objective{}, err
 	}
-	at := len(src)
-	if n.Process != nil {
-		at = n.Process.Start
+	if n.Objectives == nil || len(n.Objectives.Rows) != 1 {
+		return note.Objective{}, fmt.Errorf("objectives row %q does not parse as one row", row)
 	}
-	return note.InsertBlock(src, at, b), nil
+	return n.Objectives.Rows[0], nil
 }
 
 // preparedStatus is the status text of a note prepared ahead, once opened.
@@ -199,26 +220,26 @@ func preparedStatus(prev string, added int) string {
 	case prev == "":
 		return "Opened the note prepared ahead. No previous note."
 	case added == 0:
-		return "Opened the note prepared ahead, from " + prev + ": it already carries every open item."
+		return "Opened the note prepared ahead, from " + prev + ": it already holds every unmet objective."
 	case added == 1:
-		return "Opened the note prepared ahead, from " + prev + ": 1 carry-over row added to triage."
+		return "Opened the note prepared ahead, from " + prev + ": 1 unmet objective carried."
 	}
-	return "Opened the note prepared ahead, from " + prev + ": " + strconv.Itoa(added) + " carry-over rows added to triage."
+	return "Opened the note prepared ahead, from " + prev + ": " + strconv.Itoa(added) + " unmet objectives carried."
 }
 
-// openStatus is the new note's status text.
+// openStatus is the new journal's status text.
 func openStatus(prev string, rows int) string {
 	if prev == "" {
 		return "Opened. No previous note: set the day's objectives."
 	}
 	switch rows {
 	case 0:
-		return "Opened from " + prev + ", which left nothing open: set the day's objectives."
+		return "Opened from " + prev + ", which left no objective unmet: set the day's objectives."
 	case 1:
-		return "Opened from " + prev + ": 1 carry-over row to triage, then set the day's objectives."
+		return "Opened from " + prev + ": 1 unmet objective carried, then set the day's objectives. The open work is on the dashboard."
 	}
 	return "Opened from " + prev + ": " + strconv.Itoa(rows) +
-		" carry-over rows to triage, then set the day's objectives."
+		" unmet objectives carried, then set the day's objectives. The open work is on the dashboard."
 }
 
 // previousNote finds the latest dated note in vault before today, `YYYY-MM-DD.md`, and returns
