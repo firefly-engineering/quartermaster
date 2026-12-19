@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -683,5 +684,42 @@ func TestGatherLinearNotAvailable(t *testing.T) {
 	_, _, skipped, err := rec.Gather(t.Context(), n).Apply([]byte(linearNote))
 	if err != nil || len(skipped) == 0 || !strings.Contains(skipped[0].Reason, "linear: not available") {
 		t.Errorf("skipped %+v, err %v", skipped, err)
+	}
+}
+
+// TestInReviewClosesIdleTab closes the tab of an IN_REVIEW item's idle worker and drops its pane,
+// keeping ws= (so the checkout stays, and a later DONE removes it as before); a working worker is left alone.
+func TestInReviewClosesIdleTab(t *testing.T) {
+	t.Parallel()
+	const head = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n"
+	const ws = "/ws/o/r/issue-"
+	line := func(icon string, n int, marker string) string {
+		return fmt.Sprintf("- %s [r#%d](https://github.com/o/r/issues/%d): fix it <!-- qm %s --> ^i%d\n", icon, n, n, marker, n)
+	}
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-2", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Status: rex.Working})
+	})
+	src := head + line("🔍", 1, "pane=w1/p1 ws="+ws+"1") + line("🔍", 2, "pane=w2/p1 ws="+ws+"2")
+	n, err := note.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("OPEN", "", "")}, "o/r#2": {out: issue("OPEN", "", "")}}}
+	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
+	if w := rx.Writes(); w != "close w1/t1\n" {
+		t.Errorf("rex writes %q, want only the idle worker's tab closed", w)
+	}
+	out, applied, _, err := plan.Apply([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 1 || applied[0].Item != "i1" || applied[0].To != "IN_REVIEW" || applied[0].Pane != "w1/p1" || applied[0].Tab != "w1/t1" {
+		t.Errorf("applied %+v", applied)
+	}
+	want := head + line("🔍", 1, "ws="+ws+"1") + line("🔍", 2, "pane=w2/p1 ws="+ws+"2")
+	if string(out) != want {
+		t.Errorf("note:\n%s\nwant:\n%s", out, want)
 	}
 }

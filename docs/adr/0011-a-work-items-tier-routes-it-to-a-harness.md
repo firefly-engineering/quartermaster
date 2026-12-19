@@ -66,9 +66,11 @@ binary cuts only the tier list from the embedded skill, to validate config and
 - `refresh` reads a reply from the pane the send recorded, not from "the one agent in the
   workspace".
 - The tool never closes a session agent or a workspace it created. `refresh` closes only
-  `fresh` dispatch tabs, and removes their checkouts, once their item is done
+  `fresh` dispatch tabs, once their item is in review and the worker is idle or done, or done; it
+  removes their checkouts once their item is done
   ([#98](https://github.com/firefly-engineering/quartermaster/issues/98),
-  [#99](https://github.com/firefly-engineering/quartermaster/issues/99)).
+  [#99](https://github.com/firefly-engineering/quartermaster/issues/99),
+  [#293](https://github.com/firefly-engineering/quartermaster/issues/293)).
 - A worker that reports itself stuck has its item's tier raised to
   `complex-implementation`, and a human re-dispatches it
   ([#102](https://github.com/firefly-engineering/quartermaster/issues/102)).
