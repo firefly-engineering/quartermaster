@@ -44,6 +44,84 @@ let
   noInterval = homeWith { programs.quartermaster.bosun.enable = true; };
   # Home-manager turns a failed assertion into a throw when the activation package is built.
   refusesNoInterval = !(builtins.tryEval noInterval.activationPackage.drvPath).success;
+  withExtraPath = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      extraPath = [ "/opt/homebrew/bin" ];
+    };
+  };
+  spaced = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      extraPath = [ "/opt/my dir/bin" ];
+    };
+  };
+  # bosun without worklog: no worklog command is derived.
+  bosunOnly = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+    };
+  };
+  overridden = homeWith {
+    programs.quartermaster.worklog.enable = true;
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      settings.worklog.command = "/custom/worklog";
+    };
+  };
+  # The timer's PATH: the profile's bin, then the extra entries, then the system defaults.
+  timerPath =
+    cfg: extra:
+    pkgs.lib.concatStringsSep ":" (
+      [ "${cfg.config.home.profileDirectory}/bin" ]
+      ++ extra
+      ++ [
+        "/usr/bin"
+        "/bin"
+        "/usr/sbin"
+        "/sbin"
+      ]
+    );
+  envPath =
+    cfg:
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      pkgs.lib.attrByPath [
+        "launchd"
+        "agents"
+        "bosun"
+        "config"
+        "EnvironmentVariables"
+        "PATH"
+      ] null cfg.config
+    else
+      pkgs.lib.removeSuffix "\"" (
+        pkgs.lib.removePrefix "\"PATH=" (
+          pkgs.lib.findFirst (pkgs.lib.hasPrefix "\"PATH=") "" (
+            pkgs.lib.attrByPath [ "systemd" "user" "services" "bosun" "Service" "Environment" ] [ ] cfg.config
+          )
+        )
+      );
+  workPath =
+    envPath home == timerPath home [ ]
+    && envPath withExtraPath == timerPath withExtraPath [ "/opt/homebrew/bin" ];
+  boundCommand =
+    cfg:
+    pkgs.lib.attrByPath [
+      "programs"
+      "quartermaster"
+      "bosun"
+      "settings"
+      "worklog"
+      "command"
+    ] null cfg.config;
+  workCommand =
+    boundCommand home == pkgs.lib.getExe qm.worklog
+    && boundCommand overridden == "/custom/worklog"
+    && boundCommand bosunOnly == null;
   timer =
     if pkgs.stdenv.hostPlatform.isDarwin then
       config.launchd.agents.bosun.config.StartInterval == 300
@@ -60,6 +138,8 @@ assert builtins.elem qm.worklog config.home.packages;
 assert builtins.elem qm.bosun config.home.packages;
 assert timer;
 assert refusesNoInterval;
+assert workPath;
+assert workCommand;
 {
   package = qm.worklog;
   bosun = qm.bosun;
@@ -79,4 +159,18 @@ assert refusesNoInterval;
     grep -qFx 'repo = "/vault"' ${config.xdg.configFile."quartermaster/worklog.toml".source}
     touch "$out"
   '';
+  bosun-module =
+    let
+      bosunToml = config.xdg.configFile."quartermaster/bosun.toml".source;
+    in
+    pkgs.runCommand "bosun-module-check" { } ''
+      grep -qFx '[worklog]' ${bosunToml}
+      grep -qFx 'command = "${pkgs.lib.getExe qm.worklog}"' ${bosunToml}
+      ${pkgs.lib.optionalString (!pkgs.stdenv.hostPlatform.isDarwin) ''
+        # The rendered unit quotes the whole assignment, so a PATH entry with a space stays one value.
+        grep -qFx 'Environment="PATH=${timerPath spaced [ "/opt/my dir/bin" ]}"' \
+          ${spaced.config.xdg.configFile."systemd/user/bosun.service".source}
+      ''}
+      touch "$out"
+    '';
 }

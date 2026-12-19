@@ -467,8 +467,21 @@ programs.quartermaster.bosun = {
   package = …;       # default: this flake's
   interval = 300;    # seconds between passes; required, no default
   settings = { };    # → quartermaster/bosun.toml
+  extraPath = [ ];   # directories added to the timer's PATH; empty by default
 };
 ```
+
+The timer does not inherit your shell's `PATH`: launchd and systemd start `bosun tick` with a
+bare one. The module gives it `PATH` as the home-manager profile's `bin`
+(`config.home.profileDirectory`), then `extraPath`, then the system defaults
+(`/usr/bin:/bin:/usr/sbin:/sbin`), on both platforms. A tool outside those directories, such as
+Homebrew's `/opt/homebrew/bin`, is found only if its directory is in `extraPath`. Whatever bosun
+runs, a ritual check ([rituals](rituals.md)) included, runs with this `PATH`.
+
+When `programs.quartermaster.worklog.enable` is set in the same config, the module sets
+`settings.worklog.command` to that package's `worklog` executable (`mkDefault`, so an explicit
+`command` in `settings` wins). Without the worklog module, `worklog.command` stays unset and
+bosun looks `worklog` up on the timer's `PATH`.
 
 `interval` is whole seconds: launchd's `StartInterval` takes nothing else, and one number
 gives both platforms the same schedule. It has no default (built-in defaults stay neutral), so
