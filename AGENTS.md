@@ -71,7 +71,9 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
   tests 1.67s (measured 2026-10-18).
 - Verdict: shared cache healthy. `just test` passes `-trimpath -buildvcs=false`
   so results hit across workspaces; only `worklog/internal/note` re-runs (reads
-  `testdata/` and its own sources from disk, ~1.4s).
+  `testdata/` and its own sources from disk, ~1.4s). `TestRealWorklog` re-runs on
+  every `just test` by design (it builds the worklog binary, which Go's test cache
+  cannot see): warm `just test` is ~2.5s (measured 2026-12-19).
 - Tripwire: if a fresh-workspace `just test` exceeds 4s or `go build ./...`
   exceeds 3s, cache sharing broke: run the worktree-build-cache benchmark
   before touching build config.
