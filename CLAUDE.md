@@ -46,6 +46,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `skills/mass-implement/` | the mass-implement skill: implement a DAG of tickets, then ship a clean PR stack; skill-only (ADR 0010) |
 | `skills/embed.go` | embeds the worklog skill into the binary |
 | `skills/tiers.go` | cuts the tier list from the embedded skill's tier table, for config and `item_upsert` (ADR 0011) |
+| `docs/embed.go` | embeds docs/rituals.md for the config test; no binary imports it |
 | `.claude-plugin/plugin.json` | the skill bundle's manifest |
 | `nix/` | package, skill bundle, home-manager module, checks |
 
@@ -67,22 +68,23 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 ## Worktree build expectations
 
 - Build: `go build ./...` from the repo root. Tests: `just test`.
-- Warm incremental: build 0.36s, tests 2.5s. Fresh jj workspace: build 0.76s,
-  tests 3.4s. Build numbers measured 2026-10-18; test numbers measured 2026-12-19
-  (fresh: min 3.38s over 5 runs; warm: min 2.53s over 3 runs).
+- Warm incremental: build 0.36s, tests 2.6s. Fresh jj workspace: build 0.76s,
+  tests 2.8s. Build numbers measured 2026-10-18; test numbers measured 2026-12-19
+  (fresh: min 2.74s over 3 runs; warm: min 2.59s over 2 runs). Measure with a fixed
+  `TMPDIR`: `nix develop` sets a new one per run, which re-runs every test that reads it.
 - Verdict: shared cache healthy. `just test` passes `-trimpath -buildvcs=false`
   so results hit across workspaces. A test must not open a fixture by a relative
   path: that keys Go's test cache by the checkout, and `worklog/internal/tools`
-  re-ran in every fresh workspace (~30s) until its fixtures were embedded (#340).
-  `worklog/internal/note`, `quota` and `dashboard` still re-run per workspace (they
-  read `testdata/` from disk, 1-1.3s each) but in parallel with the rest, so they
-  do not set the wall time. `TestRealWorklog` re-runs on every `just test` by design
-  (it builds the worklog binary, which Go's test cache cannot see), ~3.2s, and is
+  re-ran in every fresh workspace (~30s) until its fixtures were embedded (#340; `note`,
+  `quota` and `dashboard` in #343; `config` in #344). A fuzz target's `f.Fuzz` opens
+  `testdata/fuzz` the same way: skip it unless `-fuzz` is set or a crasher is saved, as
+  `FuzzSpliceNoop` does. Only `TestRealWorklog` re-runs on every `just test`
+  by design (it builds the worklog binary, which Go's test cache cannot see), ~2.5s, and is
   the floor of the wall time. Uncached `worklog/internal/tools` (`-count=1`) is still
   ~25-31s: it is the cost of any edit to a package it imports, not a cache miss.
 - Tripwire: if a fresh-workspace `just test` exceeds 4s or `go build ./...`
   exceeds 3s, cache sharing broke: run the worktree-build-cache benchmark
-  before touching build config. Headroom is ~0.6s at the last measurement.
+  before touching build config. Headroom is ~1.2s at the last measurement.
 
 ## Conventions
 

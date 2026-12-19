@@ -3,14 +3,13 @@ package config
 import (
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"github.com/firefly-engineering/quartermaster/docs"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
@@ -20,7 +19,7 @@ import (
 // and all together, so the curated examples stay valid config and can be pasted side by side.
 func TestRitualExamplesLoad(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "rituals.md"))
+	src, err := docs.Rituals.ReadFile("rituals.md")
 	if err != nil {
 		t.Fatal(err)
 	}
