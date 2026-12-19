@@ -16,7 +16,7 @@ import (
 type Dispatch struct {
 	Tier   string `toml:"tier"`   // a fallback tier for the project's items, from the worklog skill's table; optional
 	Weight int    `toml:"weight"` // orders projects at a tie, higher first; 0 when unset
-	Max    int    `toml:"max"`    // the most live fresh dispatches this project holds; required
+	Max    int    `toml:"max"`    // the most agents this project runs at once; required
 }
 
 // validate reports why d is not a dispatch policy.
@@ -37,7 +37,7 @@ func (d Dispatch) validate() error {
 
 // Limits is the top-level [dispatch] table: what holds across every project.
 type Limits struct {
-	Max int `toml:"max"` // the most live fresh dispatches in all, required once a project opts in
+	Max int `toml:"max"` // the most agents running at once in all, required once a project opts in
 	// MaxInReview holds the picks while this many human-gated IN_REVIEW items wait; nil is no limit.
 	MaxInReview *int `toml:"max_in_review"`
 }

@@ -375,9 +375,25 @@ func TestUnblockBeforePicksAndCaps(t *testing.T) {
 			t.Errorf("log %q", n.log)
 		}
 	})
-	t.Run("over the global cap", func(t *testing.T) {
+	running := func(repo, id string, n int) worklog.Item {
+		it := inReview(repo, id, n)
+		it.State = "IN_PROGRESS"
+		return it
+	}
+	t.Run("each unblock takes a slot of the global cap", func(t *testing.T) {
 		t.Parallel()
 		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5), inReview("o/r", "r-6", 6)}}}
+		rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1"), pr(6, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+		if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 1); err != nil {
+			t.Fatal(err)
+		}
+		if got := n.instructions; len(got) != 1 {
+			t.Errorf("instructions %q, want one: the second waits for a slot", got)
+		}
+	})
+	t.Run("over the global cap", func(t *testing.T) {
+		t.Parallel()
+		n := &notes{day: worklog.Day{Items: []worklog.Item{running("o/r", "r-4", 4), inReview("o/r", "r-5", 5)}}}
 		if _, err := unblockPass(t, n, rv(), nil, trackertest.New(t), 1); err != nil {
 			t.Fatal(err)
 		}
@@ -388,15 +404,34 @@ func TestUnblockBeforePicksAndCaps(t *testing.T) {
 	t.Run("over the project's cap", func(t *testing.T) {
 		t.Parallel()
 		var items []worklog.Item
-		for _, id := range []int{5, 6, 7, 8} { // ghCfg gives a project max 3
-			items = append(items, inReview("o/r", "r-"+itoa(id), id))
+		for _, id := range []int{1, 2, 3} { // ghCfg gives a project max 3
+			items = append(items, running("o/r", "r-"+itoa(id), id))
 		}
+		items = append(items, inReview("o/r", "r-5", 5))
 		n := &notes{day: worklog.Day{Items: items}}
 		if _, err := unblockPass(t, n, rv(), nil, trackertest.New(t), 9); err != nil {
 			t.Fatal(err)
 		}
 		if len(n.log) != 0 {
 			t.Errorf("log %q", n.log)
+		}
+	})
+	t.Run("a held unblock is not recorded, and runs once a slot is free", func(t *testing.T) {
+		t.Parallel()
+		n := &notes{day: worklog.Day{Items: []worklog.Item{running("o/r", "r-4", 4), inReview("o/r", "r-5", 5)}}}
+		if _, err := unblockPass(t, n, rv(), nil, trackertest.New(t), 1); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.parts) != 0 {
+			t.Errorf("parts %v", n.parts)
+		}
+		n2 := &notes{day: worklog.Day{Items: []worklog.Item{running("o/r", "r-4", 4), inReview("o/r", "r-5", 5)}}}
+		n2.day.Items[0].State = "WAITING"
+		if _, err := unblockPass(t, n2, rv(), nil, trackertest.New(t), 1); err != nil {
+			t.Fatal(err)
+		}
+		if len(n2.instructions) != 1 {
+			t.Errorf("log %q", n2.log)
 		}
 	})
 }

@@ -279,12 +279,12 @@ when no project has one.
 
 ```toml
 [dispatch]                       # required once any project has a dispatch table
-max = 4                          # the most live fresh dispatches in all, 1 or more
+max = 4                          # the most agents running at once in all, 1 or more
 max_in_review = 3                # optional, no limit when unset: hold the picks at this many IN_REVIEW items waiting on you, 1 or more
 
 [projects."acme/web".dispatch]
 tier = "basic-implementation"    # optional: a fallback tier for the project's items, from the worklog skill's tier table
-max = 2                          # required: the most live fresh dispatches for this project, 1 or more
+max = 2                          # required: the most agents running at once for this project, 1 or more
 weight = 10                      # optional, 0 when unset: higher first, at a tie (below)
 ```
 
@@ -383,10 +383,12 @@ Candidates are ranked, and the first take the free slots:
 
 ### Caps
 
-The global `max` and each project's count the live `fresh` dispatch markers (`ws=`) in today's
-note: those of items not `DONE` or `DROPPED`, whatever section holds them, so a project that is
-not configured still takes global slots. A session marker (`pane=` only) is not counted. With
-the global cap reached, or the project's, nothing more is dispatched there; a project at its cap
+The global `max` and each project's count the agents running at once: the `fresh` dispatch
+markers (`ws=`) in today's note of items that are `IN_PROGRESS`, whatever section holds them, so a
+project that is not configured still takes global slots. An item in review is waiting on you, not
+running an agent: `IN_REVIEW` items count toward `max_in_review` only ([below](#backpressure)),
+and `WAITING`, `TODO` and finished items count toward neither. A session marker (`pane=` only) is
+not counted. With the global cap reached, or the project's, nothing more is dispatched there; a project at its cap
 does not stop another with room. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
 
 A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
@@ -552,10 +554,10 @@ summary `stuck: unblocked 3 times today` and prints one line saying so. It is th
 
 ### Caps
 
-An `IN_REVIEW` item with a `fresh` marker is counted live already ([Caps](#caps)), and its
-unblock replaces its idle agent rather than adding one, so an unblock takes no further slot and
-the picks see the slots as before. It is held by a cap already exceeded, global or the project's.
-The step hands the free slots to the picks as a value: the [threshold](#backpressure) on
+An `IN_REVIEW` item holds no slot ([Caps](#caps)), but its unblock moves it to `IN_PROGRESS`, so
+each unblock takes one slot of the global cap and one of its project's, before the picks see
+what is left. With either full, the unblock is held and the item is due again next pass. A
+dispatch that fails still takes its slot. The step hands the free slots to the picks as a value: the [threshold](#backpressure) on
 `IN_REVIEW` items is a check in front of the picks alone, and leaves unblocking to run.
 
 A failure on one item (GitHub, a refused dispatch) is reported with the item and the pass goes
