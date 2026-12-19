@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
@@ -57,7 +58,10 @@ type Pass struct {
 	// Git runs git with args and returns its standard output, for `git -C <checkout> config
 	// user.name`, which `me` in a private tracker's assignee filter means (bw has no accounts); nil
 	// when git is not available.
-	Git     private.Git
+	Git private.Git
+	// Backoff is the state that spaces out re-checking an unchanged PR (package backoff); nil
+	// checks every one every pass.
+	Backoff *backoff.Store
 	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
 	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
 	Out     io.Writer // what the pass did, a line each

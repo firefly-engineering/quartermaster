@@ -963,7 +963,7 @@ esac
 	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
 		h.now = func() time.Time { return now }
 		var out bytes.Buffer
-		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state); err != nil {
+		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil); err != nil {
 			t.Fatalf("%v\n%s", err, &out)
 		}
 	}

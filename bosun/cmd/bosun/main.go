@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
@@ -173,8 +174,14 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		failAll(rec, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
 	}
-	err = errors.Join(expErr, mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec, dir))
-	return errors.Join(err, flushEvents(ctx, cfg, h, rec))
+	// The backoff state (docs/bosun.md, "Backoff") is read once and written once, under the lock.
+	base, maxWait := cfg.Backoff.Durations()
+	bo, err := backoff.Open(filepath.Join(dir, backoff.File), base, maxWait)
+	if err != nil {
+		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
+	}
+	err = errors.Join(expErr, mergePass(ctx, cfg, stdout, h, rec, bo), dispatchPass(ctx, cfg, stdout, h, rec, dir, bo))
+	return errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
 }
 
 // resolveLinear sets each project's Linear source in cfg from the worklog's config, through
@@ -266,7 +273,7 @@ func failAll(ev events.Sink, pass string, repos []string, err error) {
 // looks up neither gh nor the worklog. A Linear workspace in cfg gives it Linear access, to read
 // the issue of a Linear-dispatched PR; a project with a private tracker gives it beadwork's, to
 // read the task of a PR dispatched from one.
-func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
+func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, bo *backoff.Store) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
 		return nil
 	}
@@ -282,10 +289,11 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host,
 		return fmt.Errorf("auto-merge: %w", err)
 	}
 	p := automerge.Pass{
-		GitHub: automerge.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ))),
-		Notes:  wl,
-		Out:    stdout,
-		Events: ev,
+		GitHub:  automerge.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ))),
+		Notes:   wl,
+		Out:     stdout,
+		Events:  ev,
+		Backoff: bo,
 	}
 	if len(cfg.Linear) > 0 {
 		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
@@ -328,7 +336,7 @@ func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table. With
 // none, it looks up neither gh, the worklog nor Linear. A GitHub project's issues need gh on
 // PATH; with it missing the pass reports each such project and still serves the Linear ones.
-func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string) error {
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
@@ -337,7 +345,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev}
+	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo}
 	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
 	// check that cannot run holds back everything. A day with no note has nothing to dispatch.
 	if p.Rituals, p.RitualsErr = wl.Rituals(ctx); errors.Is(p.RitualsErr, worklog.ErrNoNote) {

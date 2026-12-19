@@ -1,0 +1,156 @@
+// Package backoff is how bosun re-checks what it watches less often while it stays unchanged
+// (docs/bosun.md, "Backoff"): per watched ref, in a file of bosun's state directory, the time of
+// its next check and the interval that follows it. A check that finds nothing new doubles the
+// interval up to a cap; any change resets it to the base, which is the tick interval.
+//
+// The package reads neither the environment nor the cwd: main passes the file's path.
+package backoff
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// File is the name of the state file in bosun's state directory.
+const File = "backoff.json"
+
+// Defaults are the timing defaults: the base is the interval of the timer that runs `bosun
+// tick` (the module's `interval`, which bosun cannot see), the cap what the ticket chose.
+const (
+	DefaultBase = 5 * time.Minute
+	DefaultMax  = 2 * time.Hour
+)
+
+type entry struct {
+	Fingerprint string        `json:"fingerprint"`
+	Interval    time.Duration `json:"interval"` // nanoseconds
+	Next        time.Time     `json:"next"`
+}
+
+type file struct {
+	Entries map[string]entry `json:"entries"`
+}
+
+// Store is the backoff state. A nil *Store never backs off: every ref is due and nothing is kept.
+// It is not safe for concurrent use; the passes run one after the other.
+type Store struct {
+	path      string
+	base, max time.Duration
+	// Now is the clock, replaced by tests.
+	Now     func() time.Time
+	entries map[string]entry
+}
+
+// Open reads the state at path. A missing or unreadable-as-JSON file is an empty state: it is
+// only a cache of what to skip, and an empty one costs a read of everything. Any other read
+// error is returned.
+func Open(path string, base, max time.Duration) (*Store, error) {
+	s := &Store{path: path, base: base, max: max, Now: time.Now, entries: map[string]entry{}}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var f file
+	if json.Unmarshal(b, &f) == nil && f.Entries != nil {
+		s.entries = f.Entries
+	}
+	return s, nil
+}
+
+// slack is how early a check may run and still count as due: a timer's ticks do not land to the
+// second, and a tick a few seconds short of its ref's time must not wait a whole interval more.
+func (s *Store) slack() time.Duration { return s.base / 2 }
+
+// Due reports whether key is to be checked now: it has no state, or its time has come.
+func (s *Store) Due(key string) bool {
+	if s == nil {
+		return true
+	}
+	e, ok := s.entries[key]
+	return !ok || !s.Now().Add(s.slack()).Before(e.Next)
+}
+
+// Observe records a check of key that read fingerprint, and schedules the next one: after the
+// base when the ref is new or fingerprint changed, else after twice the last interval, up to
+// the cap.
+func (s *Store) Observe(key, fingerprint string) {
+	if s == nil {
+		return
+	}
+	iv := s.base
+	if e, ok := s.entries[key]; ok && e.Fingerprint == fingerprint {
+		iv = min(e.Interval*2, s.max)
+	}
+	s.entries[key] = entry{Fingerprint: fingerprint, Interval: iv, Next: s.Now().Add(iv)}
+}
+
+// Forget drops key: its next check is due at once.
+func (s *Store) Forget(key string) {
+	if s != nil {
+		delete(s.entries, key)
+	}
+}
+
+// Prune drops every key for which keep is false: a ref no longer watched.
+func (s *Store) Prune(keep func(key string) bool) {
+	if s == nil {
+		return
+	}
+	for k := range s.entries {
+		if !keep(k) {
+			delete(s.entries, k)
+		}
+	}
+}
+
+// Save writes the state, replacing the file whole.
+func (s *Store) Save() error {
+	if s == nil {
+		return nil
+	}
+	b, err := json.MarshalIndent(file{Entries: s.entries}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), File+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(append(b, '\n'))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("backoff: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("backoff: %w", err)
+	}
+	return nil
+}
+
+// Fingerprint is one string for what a check read: equal parts, in order, give equal strings.
+func Fingerprint(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_ = binary.Write(h, binary.BigEndian, uint64(len(p)))
+		_, _ = h.Write([]byte(p))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}

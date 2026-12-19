@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
@@ -224,6 +225,7 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 // a cap is already exceeded. It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
+	r.pruneWatched(repos)
 	for _, repo := range repos {
 		var items []worklog.Item
 		for _, it := range r.day.Items {
@@ -246,6 +248,38 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	return left
 }
 
+// watchKey names an item's PR in the backoff state.
+func watchKey(repo, id string) string { return watchPrefix + repo + " ^" + id }
+
+const watchPrefix = "unblock "
+
+// pruneWatched drops from the backoff state the unblock refs no longer watched: those of an item
+// that is not IN_REVIEW with a checkout, or of a project that has no dispatch table. A ref held
+// back by a cap or a ritual is still watched.
+func (r *run) pruneWatched(repos []string) {
+	watched := map[string]bool{}
+	for _, it := range r.day.Items {
+		if it.State == "IN_REVIEW" && it.Ws != "" && slices.Contains(repos, it.Repo) {
+			watched[watchKey(it.Repo, it.ID)] = true
+		}
+	}
+	r.Backoff.Prune(func(k string) bool { return !strings.HasPrefix(k, watchPrefix) || watched[k] })
+}
+
+// readFingerprint is what a check of a PR read: its head, labels, check states, and its comments'
+// count and latest one. Any difference is a change.
+func readFingerprint(pr automerge.Open, checks []automerge.Check, comments []automerge.Comment) string {
+	parts := []string{pr.HeadSHA, strings.Join(pr.Labels, "\n")}
+	for _, c := range checks {
+		parts = append(parts, c.Name+"="+c.Why+"/"+strconv.FormatBool(c.Green))
+	}
+	parts = append(parts, strconv.Itoa(len(comments)))
+	if n := len(comments); n > 0 {
+		parts = append(parts, comments[n-1].URL)
+	}
+	return backoff.Fingerprint(parts...)
+}
+
 func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.Item) {
 	if r.Reviews == nil {
 		return // gh is not available: the picks report it for the project's issues
@@ -255,6 +289,10 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 	handled := handledLines(r.day.Parts, repo)
 	rec := recorderFor(r.day.Parts, repo)
 	for _, it := range items {
+		key := watchKey(repo, it.ID)
+		if !r.Backoff.Due(key) {
+			continue // unchanged at its last check: not due, and no call is made for it
+		}
 		busy, err := r.running(ctx, it.Pane)
 		if err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
@@ -275,6 +313,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		branch := filepath.Base(it.Ws)
 		i := slices.IndexFunc(opens, func(o automerge.Open) bool { return o.Head == branch && !o.Fork })
 		if i < 0 {
+			r.Backoff.Observe(key, backoff.Fingerprint("no open PR"))
 			continue // no open PR yet, or it is merged or closed
 		}
 		pr := opens[i]
@@ -290,8 +329,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		}
 		ev := newEvidence(it.ID, pr.HeadSHA, checks, comments, handled)
 		if ev.none() {
+			r.Backoff.Observe(key, readFingerprint(pr, checks, comments))
 			continue
 		}
+		// What follows acts on the evidence, or fails and leaves the item due next tick.
+		r.Backoff.Forget(key)
 		done := unblocksToday(handled, it.ID)
 		if done >= MaxUnblocksPerDay {
 			if err := r.Notes.Transition(ctx, it.ID, "WAITING", stuckSummary); err != nil {

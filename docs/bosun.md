@@ -534,6 +534,47 @@ The step hands the free slots to the picks as a value: the [threshold](#backpres
 A failure on one item (GitHub, a refused dispatch) is reported with the item and the pass goes
 on. The pass prints one line per unblock: `unblocked ^web-12: <PR>: failing lint; 2 new review comment(s)`.
 
+## Backoff
+
+Most watched PRs sit unchanged for hours. bosun re-checks one less often while it stays so, in
+the unblock step (each `IN_REVIEW` item's PR, its head, checks and comments) and the merge pass
+(each stack's PRs and the gates' reads of them).
+
+Per watched ref bosun keeps, in `backoff.json` in its state directory, what the last check read,
+the interval, and the time of the next check. A ref with no entry is checked at once. After a
+check:
+
+- If what it read is the same as the check before, the interval doubles, up to the cap.
+- If anything differs (a head SHA, a check's state, the count or latest of the review comments,
+  the labels, the gates' reads of a stack), or the ref is new, the interval is the tick interval.
+- If the pass acted on the ref (an unblock, a merge), its entry is dropped, so it is checked at
+  the next tick.
+- A check that failed, or never ran for want of a call, leaves the entry as it was.
+
+A ref that is not due is skipped without a call to GitHub: so with a 5 minute tick an unchanged
+PR is read after 5, 10, 20, 40, 80 minutes, then every 120. An entry is dropped when its ref is no
+longer watched: its item is not `IN_REVIEW`, its stack is gone or its project has no policy. A tick
+that is a few seconds short of a time still counts as it (half a tick of slack). A missing or
+unparsable file is an empty state, and costs only a read of everything.
+
+The trade-off is latency: **a comment on a quiet PR may wait up to the cap before bosun sees it**
+(2 hours by default), and so may a check turning red on one nobody pushed to, or a stack that
+became mergeable by a change outside what bosun reads. A ref that changes is read every tick again
+once bosun has seen the change. To see a PR sooner, delete its entry or the file; to have no
+backoff, set `max` to the tick.
+
+```toml
+[backoff]
+max = "2h"   # the longest wait between two checks of one ref; a Go duration, default 2h
+tick = "5m"  # the interval of the timer running `bosun tick`, the wait after a change; default 5m
+```
+
+`tick` is bosun's belief of the timer's `interval` (the home-manager module's, in seconds), which
+it cannot see. The home-manager module sets it for you: `settings.backoff.tick` is
+`"<interval>s"` (`mkDefault`, so a `tick` in `settings` wins), written to `bosun.toml`, so the two
+cannot drift. Run `bosun tick` from some other timer and you set it to that timer's interval
+yourself. Neither value is a preference: they are timing defaults.
+
 ## Packaging
 
 The flake exports `packages.<system>.bosun` and the overlay attribute `bosun`; `worklog`
