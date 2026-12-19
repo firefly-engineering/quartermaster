@@ -10,10 +10,17 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
 
+// StalledPrefix starts the WAITING summary of an IN_PROGRESS item whose fresh worker went idle
+// without moving it. attention lists it, as it lists question: and stuck:.
+const StalledPrefix = "stalled:"
+
 // worker asks rex about the pane a dispatched item's agent was started in. A pane that is
-// gone, or that no agent occupies any more, is a worker that exited: it returns the WAITING
-// summary. Otherwise it returns why the item stays as it is.
-func (g *gatherer) worker(ctx context.Context, pane string) (waiting, reason string) {
+// gone, or that no agent occupies any more, is a worker that exited; one whose agent is idle or
+// done while still bearing the name the dispatch in workspace ws gave it is a worker that
+// stalled (it stopped without moving its item): both return the WAITING summary. A renamed
+// agent is the developer's, and a working one is working. Otherwise it returns why the item
+// stays as it is.
+func (g *gatherer) worker(ctx context.Context, pane, ws string) (waiting, reason string) {
 	p, err := g.Rex.PaneGet(ctx, pane)
 	switch {
 	case rex.Code(err) == rex.PaneNotFound:
@@ -22,6 +29,15 @@ func (g *gatherer) worker(ctx context.Context, pane string) (waiting, reason str
 		return "", "rex: " + err.Error()
 	case p.Kind == "":
 		return "worker exited: no agent in pane " + pane, ""
+	}
+	if p.Status == rex.Idle || p.Status == rex.Done {
+		all, err := g.agents(ctx)
+		if err != nil {
+			return "", "rex: " + err.Error()
+		}
+		if i := slices.IndexFunc(all, func(a agent) bool { return a.Pane == pane }); i >= 0 && dispatch.IsFreshAgent(all[i].Name, ws) {
+			return StalledPrefix + " worker idle in pane " + pane, ""
+		}
 	}
 	return "", fmt.Sprintf("its worker %s in pane %s is %s", p.Kind, pane, p.Status)
 }

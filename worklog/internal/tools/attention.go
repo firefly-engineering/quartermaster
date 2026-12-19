@@ -9,6 +9,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
 // decisionsBucket is the bucket of what only the user can settle.
@@ -29,7 +30,7 @@ type AttentionInput struct {
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the work item whose marker records it"`
-	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question: or stuck:, and every open item in Decisions for you, Triage, Rituals or Bosun"`
+	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question:, stuck: or stalled:, and every open item in Decisions for you, Triage, Rituals or Bosun"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or the note has parse errors"`
 }
 
@@ -50,8 +51,8 @@ type AsyncView struct {
 	Item    string `json:"item,omitempty" jsonschema:"the work item id; absent for a bucket entry with none"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; decision: an item of Decisions for you; triage: an open item of Triage; ritual: an open item of Rituals, a due ritual; event: an open item of Bosun, an event of a tick that belongs to no project"`
-	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:; why ritual: the check's reason"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it, its pane is what jump takes; decision: an item of Decisions for you; triage: an open item of Triage; ritual: an open item of Rituals, a due ritual; event: an open item of Bosun, an event of a tick that belongs to no project"`
+	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:; why stalled: the summary after stalled:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
@@ -110,6 +111,8 @@ func (d Deps) attention(ctx context.Context, in AttentionInput) (AttentionOutput
 				v.Why, v.Text = "question", strings.TrimSpace(q)
 			} else if q, ok := strings.CutPrefix(summary, stuckPrefix); ok && l.icon == note.IconWaiting {
 				v.Why, v.Text, v.Tier = "stuck", strings.TrimSpace(q), it.Tier
+			} else if q, ok := strings.CutPrefix(summary, refresh.StalledPrefix); ok && l.icon == note.IconWaiting {
+				v.Why, v.Text = "stalled", strings.TrimSpace(q)
 			}
 		}
 		if v.Why == "" && l.bucket == decisionsBucket && open {
