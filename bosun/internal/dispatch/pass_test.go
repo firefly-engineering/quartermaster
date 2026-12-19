@@ -343,11 +343,6 @@ func TestFilterAndNoNote(t *testing.T) {
 		t.Errorf("an unassigned issue was picked: %q", n.log)
 	}
 
-	n = &notes{dayErr: fmt.Errorf("%w: boom", worklog.ErrNoNote)}
-	out, err := exec(t, n, f, nil, ghCfg(9, "o/r"))
-	if err != nil || out != "" || len(n.log) != 0 {
-		t.Errorf("no note: out %q err %v log %q", out, err, n.log)
-	}
 	n = &notes{dayErr: errors.New("boom")}
 	if _, err := exec(t, n, f, nil, ghCfg(9, "o/r")); err == nil {
 		t.Error("a read that failed was not reported")

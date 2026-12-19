@@ -213,9 +213,6 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 				r.say(ID(k.kind, k.repo, 1), e.Title)
 			}
 		}
-		if errors.Is(err, worklog.ErrNoNote) {
-			return nil // nothing opened today: the note takes no event
-		}
 		return fmt.Errorf("events: %w", err)
 	}
 	var errs []error

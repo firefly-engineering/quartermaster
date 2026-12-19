@@ -17,8 +17,7 @@ import (
 // the real ones do, day_read lists the open ones only and record_read any, and every write is
 // logged.
 type note struct {
-	items    []worklog.Item // every record, closed ones too
-	noNote   bool
+	items    []worklog.Item   // every record, closed ones too
 	failItem map[string]error // by item id: its upsert fails
 	log      []string
 }
@@ -33,9 +32,6 @@ func (n *note) title(id string) string {
 }
 
 func (n *note) Day(context.Context) (worklog.Day, error) {
-	if n.noNote {
-		return worklog.Day{}, worklog.ErrNoNote
-	}
 	var d worklog.Day
 	for _, i := range n.items {
 		if !worklog.Terminal(i.State) {
@@ -294,12 +290,6 @@ func TestWriteFailsAndNoNote(t *testing.T) {
 	}
 	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], "item bosun-error-o-r ") {
 		t.Errorf("log %q: the other event is still written", n.log)
-	}
-
-	n = &note{noNote: true}
-	out, err = tick(t, n, func(s events.Sink) { s.Raise(events.Held("o/r", 3, 3, 3)) })
-	if err != nil || len(n.log) != 0 || !strings.Contains(out, "bosun: event ^bosun-hold-o-r") {
-		t.Errorf("no note: out %q, log %q, err %v", out, n.log, err)
 	}
 }
 

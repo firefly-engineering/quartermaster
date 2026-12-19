@@ -102,9 +102,6 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 
 	day, err := p.Notes.Day(ctx)
-	if errors.Is(err, worklog.ErrNoNote) {
-		return nil // nothing opened today: a quiet tick says nothing
-	}
 	if err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}
