@@ -19,8 +19,8 @@ var partIcons = []note.Icon{note.IconInProgress, note.IconInReview, note.IconDon
 // PartWriteInput is part_write's input: one Part, whole.
 type PartWriteInput struct {
 	Date  string `json:"date,omitempty" jsonschema:"the note's date, YYYY-MM-DD; today (UTC) when absent"`
-	Repo  string `json:"repo" jsonschema:"its project, owner/repo; the note must have its section"`
-	N     int    `json:"n" jsonschema:"the Part's number, 1 or more: rewrites Part n, or adds it before What remains, in number order"`
+	Repo  string `json:"repo" jsonschema:"its project, owner/repo; the journal gains its section when it has none"`
+	N     int    `json:"n" jsonschema:"the Part's number, 1 or more: rewrites Part n, or adds it in number order"`
 	Kind  string `json:"kind" jsonschema:"Human session, Agent batch or Land"`
 	Title string `json:"title,omitempty" jsonschema:"one line after the kind, as: wave 1, running"`
 	Icon  string `json:"icon" jsonschema:"🔄 while it runs, 🔍 while its work is in review, ✅ when it is done; written as given, never derived"`

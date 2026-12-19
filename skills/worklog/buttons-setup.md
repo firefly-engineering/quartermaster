@@ -41,8 +41,8 @@ The ▶ buttons need the community **Shell commands** plugin
    or the reason it refused.
 
 `worklog` finds the command's id by itself, in
-`.obsidian/plugins/obsidian-shellcommands/data.json`. Once the command exists, every work
-item with a prompt that it writes carries its button, in its bucket and in *Next*.
+`.obsidian/plugins/obsidian-shellcommands/data.json`. Once the command exists, every
+record with a prompt that it writes carries its ▶ in its `run` property, which the dashboard shows.
 
 ## After `data.json` changes outside Obsidian
 
@@ -65,7 +65,7 @@ escaping "cannot guarantee the escaping to be 100% secure". Any web page or emai
 open an `obsidian://` link.
 
 So `worklog send` accepts only a date and an id, and validates both. It reads the prompt
-from your own note, and passes it to `rex` as an argument, never through a shell. A
+from your own record, and passes it to `rex` as an argument, never through a shell. A
 forged link can only resend a prompt you already wrote.
 
 It also refuses to type into an agent that is `blocked`, because there the text

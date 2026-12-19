@@ -2,10 +2,11 @@
 
 quartermaster is a suite of MCP servers, skills and tools
 ([ADR 0009](adr/0009-quartermaster-is-the-suite.md)). This specifies its first tool,
-`worklog`: a single Go binary that keeps the day's **worklog note** in an Obsidian vault and
-dispatches the work it lists to agents running under rex. It serves the note's operations
-as MCP tools, so every harness (Claude Code, oh-my-pi, any MCP client) mutates the note
-through the same state machine instead of rewriting markdown by hand.
+`worklog`: a single Go binary that keeps the work of the day in an Obsidian vault, one
+**record** per work item and one **journal** note per day, and dispatches the work to agents
+running under rex. It serves their operations as MCP tools, so every harness (Claude Code,
+oh-my-pi, any MCP client) mutates the vault through the same state machine instead of
+rewriting markdown by hand ([ADR 0021]).
 
 It grows out of the hand-written `worklog` skill and its `worklog-send` script. Terms in
 **bold** are defined in [`GLOSSARY.md`](../GLOSSARY.md); decisions are recorded in
@@ -15,14 +16,15 @@ It grows out of the hand-written `worklog` skill and its `worklog-send` script. 
 
 Goals:
 
-1. **One state machine for the note.** Agents submit transitions (`start`, `review`,
-   `complete`, `block`), never free-form edits. The server refuses an illegal one.
-2. **Lower the barrier to action.** The note stays what the worklog skill made it: led by
-   objectives and *Next*, with a ▶ button on every action a session can start.
-3. **Human edits stay first-class.** The user edits the note in Obsidian at any time. A
-   manual action is a plain task checkbox the user ticks; the server reads it and never
-   undoes it ([ADR 0001]).
-4. **Safe under concurrency.** Several agents and Obsidian write one note at once without
+1. **One state machine for the records.** Agents submit transitions (`start`, `review`,
+   `complete`, `block`), never free-form edits. The server refuses an illegal one. A record's
+   state is the claim on its issue, whatever the day.
+2. **Lower the barrier to action.** The dashboard is led by *Next*, with a ▶ on every action a
+   session can start, and the day's journal by its objectives.
+3. **Human edits stay first-class.** The user edits records and the journal in Obsidian at any
+   time. A manual action is a record with a checkbox property the user ticks; the server reads it
+   and never undoes it ([ADR 0001]).
+4. **Safe under concurrency.** Several agents and Obsidian write the vault at once without
    losing an edit ([§7]).
 5. **Self-describing.** The workflow rules ship once, as the `worklog` skill, and are also
    served as an MCP prompt ([ADR 0005]).
@@ -30,22 +32,22 @@ Goals:
    ([§10]).
 
 Non-goals for v1: a long-lived daemon or heartbeat ([ADR 0003]); editing notes other than
-the daily worklog; a GUI; an issue tracker other than GitHub, Linear and, privately, beadwork ([ADR 0013], [ADR 0017]).
+records, the dashboard and the daily journal; a GUI; an issue tracker other than GitHub, Linear and, privately, beadwork ([ADR 0013], [ADR 0017]).
 
 ## 2. Architecture
 
 ```
- Obsidian ──edits──►  vault/worklog/YYYY-MM-DD.md  ◄──flock + atomic rename + jj commit──┐
-    │ ▶ button (obsidian://shell-commands)                                              │
-    ▼                                                                                   │
- worklog send <vault> <date> <id> ──prompt through rex──► project session               │
-                                                                                        │
- Claude Code ─┐                                                                         │
- oh-my-pi    ─┼─ stdio MCP ─► worklog serve ── note engine ─────────────────────────────┘
- other        ─┘                 │
-                                 ├── tracker → gh (issue / PR / milestone state)
-                                 ├── jj / git (workspaces for dispatch)
-                                 └── rex (workspaces, tabs, agent start, prompt, status)
+ Obsidian ──edits──► vault/items/<id>.md, vault/YYYY-MM-DD.md ◄──flock + rename + jj commit──┐
+    │ ▶ link (obsidian://shell-commands)                                                    │
+    ▼                                                                                       │
+ worklog send <vault> <date> <id> ──prompt through rex──► project session                   │
+                                                                                            │
+ Claude Code ─┐                                                                             │
+ oh-my-pi    ─┼─ stdio MCP ─► worklog serve ── record store + note engine ───────────────────┘
+ other       ─┘                 │
+                                ├── tracker → gh (issue / PR / milestone state)
+                                ├── jj / git (workspaces for dispatch)
+                                └── rex (workspaces, tabs, agent start, prompt, status)
 ```
 
 One binary, several subcommands:
@@ -56,13 +58,14 @@ One binary, several subcommands:
 | `worklog send <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base` and `Dashboard.md` at the vault's root ([§4.6], [ADR 0021]) |
-| `worklog migrate [--date <date>]` | one-off: turn the open items of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
-| `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual item ([§6], [ADR 0019]) |
+| `worklog migrate [--date <date>]` | one-off: turn the open work of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
+| `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
+| `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
 
-Each process is **stateless**: every call reads the vault, does its work under the note's
-lock, and exits or waits for the next call. All durable state is the note, GitHub and
+Each process is **stateless**: every call reads the vault, does its work under the vault's
+lock, and exits or waits for the next call. All durable state is the records and the journal, GitHub and
 rex ([ADR 0003]).
 
 ## 3. Configuration
@@ -262,132 +265,65 @@ print-access-token` prints a token there); only the first line of its standard e
 [`rituals.md`](rituals.md) has worked, verified checks for Claude Code, Antigravity and gcloud,
 with each one's caveats; they are examples to copy, never defaults.
 
-## 4. The note
+## 4. Records and the journal
 
-The day's note is a **journal** ([ADR 0021]): the worklog template
-([`skills/worklog/template.md`](../skills/worklog/template.md)) is its layout, the status line, the
-objectives and the Parts, which link the records they concern (§4.5). A work item is not in the note but a
-record of its own. The notes before the cutover have the old layout, which §4.1 describes: the parser
-still reads it, for history, and `worklog migrate` (§4.7) turns its open items into records. Nothing
-writes the old layout any more. The server parses a note with a real markdown parser (goldmark) and
-locates each unit by its source byte range; a mutation splices only the bytes of the units
-it changes, so everything else, including user prose, round-trips byte for byte
-([ADR 0002]).
+The worklog's data is two kinds of file in the vault ([ADR 0021]): a **record** per work item,
+`items/<id>.md` (§4.5), and a **journal** per working day, `YYYY-MM-DD.md` (§4.1). A record's
+frontmatter holds its state and everything a view shows, so what is open is read from the
+records, in one place, the dashboard (§4.6), and no day's note copies it. The journal says what the day
+was: its status line, its objectives and its Parts, which link the records they concern. §4.7
+says how a vault of the old layout, whose notes held every open item, moves over. The server
+reads the journal with a real markdown parser (goldmark) and locates each unit by its source byte
+range; a mutation splices only the bytes of the units it changes, so everything else, including
+user prose, round-trips byte for byte ([ADR 0002]). A record's frontmatter is read and written
+with a YAML parser (§4.5).
 
-### 4.1 Addressable units
+### 4.1 The journal's units
 
-The table and the text of §4.1 to §4.4 are the units of a note of the old layout, buckets and all
-([ADR 0001]); the parser reads every one of them, a journal's units included (status line, objectives,
-Parts). A journal holds only those.
+The worklog template ([`skills/worklog/template.md`](../skills/worklog/template.md)) is the
+journal's layout.
 
 | Unit | Located by |
 |---|---|
-| Front matter | the leading `---` YAML block, LF or CRLF line ends |
-| Status line | the first paragraph after `# Worklog — <date>` starting `**HH:MM UTC:**`, or `**HH:MM UTC, <label>:**` where the label names the phase |
-| Objectives | the table under `## Objectives`, one row each |
-| Next | the ordered list under `## Next` |
-| Project section | `## <icon> <owner/repo>` |
-| Part | `### <icon> Part N — <kind>: <title>`, where the kind is `Human session`, `Agent batch` or `Land`, and nothing else |
-| Bucket | `#### <icon> <bucket name>` under `### <icon> What remains`; the name is one of the fixed buckets, in this order: *Decisions for you*, *Triage*, *Your actions*, *Agent queue*, *Sent to other repos*, *Outside input: chase*, *Waiting*. Its icon is derived like any heading's (§4.2) |
-| Work item | a `#####` heading under a bucket, never under a Part, whose paragraph ends with `^<item-id>`; or a list item carrying `^<item-id>`. Its ref, cost, route and tier are read as the renderer writes them, below |
-| Anchor | a paragraph in a Part or bucket ending with `^<id>`: a link target, with no state |
-| Prompt block | a ```` ```qm-prompt id=<item-id> to=<owner/repo> ```` or ```` to=<label> ```` fence, inside a `> [!prompt]-` callout. A ```` ```herdr-prompt ```` fence, the name older notes carry, is still read, and stays as written until a tool rewrites its item ([ADR 0012]). `owner/repo` names a project, whose workspace §9.2 resolves, opening it if need be; a bare label names a workspace, only looked up ([§9.1]) |
-| Dispatch marker | an HTML comment `<!-- qm pane=<id> ws=<path> -->` before a work item's `^<item-id>`: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, by a send ([§9.1]) or a `fresh` dispatch ([§9.2]), and the `fresh` dispatch's workspace. A send records `pane=` alone, except on an item whose marker has `ws=`, which it leaves as it is |
-| Manual action | a task list item `- [ ]` / `- [x]`, or an ordered one `1. [ ]` in *Next* |
-| Carry-over | the table under `## Carry-over` |
-| Rituals | the list under `## Rituals`, after *Next*: one work item per due ritual ([ADR 0019]) |
-| Bosun | the list under `## Bosun`, after *Rituals*: one work item per event of a tick that belongs to no project, today bosun's ([bosun](bosun.md)) |
-| Process | the list under `## Process` |
+| Front matter | the leading `---` YAML block, LF or CRLF line ends: `date`, `previous`, `projects`, `tags` |
+| Title | `# Worklog — <date>` |
+| Status line | the first paragraph after the title starting `**HH:MM UTC:**`, or `**HH:MM UTC, <label>:**` where the label names the phase |
+| Objectives | the table under `## Objectives`, one row each: the objective with its project, its done-condition, its progress (an icon and text) |
+| Project section | `## <icon> <owner/repo>`: written by the first `part_write` for the project, which also lists it in the front matter |
+| Part | `### <icon> Part N — <kind>: <title>`, where the kind is `Human session`, `Agent batch` or `Land`, and nothing else. Its icon is written with it, never derived: 🔄 while it runs, 🔍 while its work is in review, ✅ when it is done |
+| Anchor | a paragraph in a Part ending with `^<id>`: a link target, with no state |
 
-Free text is escaped. A caller's text (a title, summary, body, status line, objective, *Next* action, Part title or
-body, *Process* line, carry-over cell) reaches Obsidian as Markdown, where a bare `<owner>` is an HTML tag and is hidden.
-The renderer writes each `<` of that text as `\<`, a CommonMark backslash escape, except the one that opens the
-dispatch marker, and except inside code spans, fenced and indented code blocks (a `qm-prompt` block among them) and
-link destinations. A CommonMark autolink (`<https://…>`, `<mailto:…>`) is a link the writer meant: it stays verbatim,
-on write and on read. The parser reads `\<` back as `<` in every field it returns, so a read then a write leaves the
-note byte-identical. Other Markdown (`*`, `_`, `[`) is not escaped: callers write it on purpose.
+A Part holds plain lines, a table or anchors, never a work item: it links the records it concerns,
+as `- <state icon> [[items/<id>\|<title>]] — <summary>`, which `item_transition` with `part` writes
+(§6). A section the note lacks parses as absent. A **note of the old layout** has more units, which the parser still
+reads for `day_read` and `worklog migrate`; Appendix A lists them. Nothing writes them any more.
 
-A work item's ref is the link opening its title, before the title text: `[<repo>#N](<url>): <title>`,
-read as `owner/repo#N` from its GitHub issue or PR URL, or as `<workspace>/<TEAM>-<N>` from its
-Linear issue URL, `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which the renderer writes as
-`[ENG-412](https://linear.app/acme/issue/ENG-412): <title>` and the parser accepts with a trailing slug
-segment (`/issue/ENG-412/some-title`), or as `owner/repo` and a task id from a beadwork link,
-`beadwork:<owner>/<repo>/<task>`, which the renderer writes as
-`[bw-a1b2](beadwork:acme/web/bw-a1b2): <title>`. The label names the repo even in its own
-project, as one note spans several, and a Linear label is its issue key and a beadwork label its task id; the parser reads only the URL, so a bare `[#N]` still parses. A list item writes its cost, route and
-tier on its line, `` <title> · <cost> · Route: `<route>` · Tier: `<tier>` ``, then its sent
-status and summary; they are read from the end of its title before those: the tier is the code
-span ending it, after ` · Tier: `, the route the code span ending what is left, after
-` · Route: `, and the cost what lies between the first ` · ` and those. So a list item's
-title holds no ` · `, and the renderer refuses one that does. A `#####` item ends its body,
-before its button, with the sentences `` Cost: <cost>. Route: `<route>`. Tier: `<tier>`. ``,
-read from the end the same way. A body ending with a bare `<cost>.`, as written before the
-`Cost:` marker, reads as prose: the item has no cost until it is rewritten. Each is absent
-when the item has none.
-
-A `#####` item with a prompt ends its paragraph with the ▶ button that sends it,
-`[▶ <label>](…)`, and its `^<item-id>` after it on the same line; the label is read back
-after the ▶.
-On a vault with no Obsidian Shell commands settings ([§9.1]) there is no button to build,
-and the item writes the same label in italics where the button would go, `*send to <to>*`
-or its own label. Either way the paragraph never starts with the `<!--` of a dispatch
-marker, which CommonMark would read as an HTML block rather than the item's paragraph:
-the italic label is read back as the item's too, a marker recorded on an item whose
-paragraph holds only `^<item-id>` writes the label before itself, and the next render with
-a command id writes the button again.
-
-The tier is the class of the item's work, one of the closed list in the worklog skill's tier
-table ([ADR 0011]). It routes the item's prompts to a harness through config; the note never
-names the harness. A prompt led by a route's command, `/<name>`, reaches a harness of kind
-`omp` as `/skill:<name>`, the only form omp runs a skill in; any other kind gets it as written.
-
-The `## Rituals` section holds one list, whose items are the list form of a work item with the id
-`ritual-<name>`: `` - <icon> <name> (<scope>): <action> — <summary> ^ritual-<name> ``, the action an
-argv in a code span or the configured sentence. An argv action also carries a ▶ button, `[▶ run](<uri>)`
-after the action, on a vault with a Shell commands id ([§9.1]); a sentence action has none. `worklog note rituals` adds an item, `TODO`, when a
-ritual's check fails, with the reason as its summary (`check failed: <first line of stderr>`,
-`check timed out after 30s` or `check did not start: <error>`), and moves it to `DONE`, summary
-`check passed`, once the check passes. A due ritual whose item is `DONE` or `DROPPED` reopens it as
-`TODO`; one whose item is open keeps its state and takes the new reason; a fine ritual with no
-item, or a settled one, writes nothing. The section is created after *Next* when the first ritual
-is due, never by `day_open`, so a note without it has no due ritual. Its items belong to no
-project: they are not carried over, and they never derive a heading's icon. An id `ritual-<name>`
-anywhere but this section is an error of `rituals`.
-
-The `## Bosun` section holds one list, whose items are the list form of a work item that belongs
-to no project: today bosun's events of a tick that no project owns, such as GitHub's rate-limit
-budget holding its passes ([bosun](bosun.md)), with ids `bosun-<kind>`. It is created after
-*Rituals*, or *Next*, when its first item is written (`item_upsert` with neither repo nor bucket),
-never by `day_open`. Like a ritual's, its items belong to no project: they are not carried over,
-and they never derive a heading's icon.
-
-Item and anchor ids are lowercase letters, digits and `-`, unique within a note. Every
-`[[#^<id>|details]]` link in *Next* names a work item or an anchor. A section the note lacks
-parses as absent, and a checkbox in any section is a manual action.
+Free text is escaped. A caller's text (a title, summary, status line, objective, Part title or
+body) reaches Obsidian as Markdown, where a bare `<owner>` is an HTML tag and is hidden. The renderer
+writes each `<` of that text as `\<`, a CommonMark backslash escape, except inside code spans, fenced
+and indented code blocks and link destinations. A CommonMark autolink (`<https://…>`, `<mailto:…>`) is a link the
+writer meant: it stays verbatim, on write and on read. The parser reads `\<` back as `<` in every field it
+returns, so a read then a write leaves the note byte-identical. Other Markdown (`*`, `_`, `[`) is not
+escaped: callers write it on purpose. A record's own text is not escaped: its properties are YAML
+and its body is the developer's.
 
 ### 4.2 States
 
-A work item's state is its leading icon. `🔍` is new relative to the skill: it carries the
-draft's *in review*.
+A work item's state is its `state` property, one of six names; the icon is how views and the journal
+show it.
 
 | State | Icon | Means |
 |---|---|---|
 | `TODO` | ⬜ | not started |
 | `IN_PROGRESS` | 🔄 | a session or batch is on it, or part of it is done |
 | `IN_REVIEW` | 🔍 | a PR is up and waits on review |
-| `WAITING` | ⏳ | blocked or waiting: on another repo, a person, a date, an item |
+| `WAITING` | ⏳ | blocked or waiting: on another repo, a person, a date, a record |
 | `DONE` | ✅ | done |
 | `DROPPED` | ❌ | missed or dropped, with the reason |
 
-A project, *What remains* or bucket heading's icon is derived, never written by hand. It
-is ✅ when every item under it is `DONE` or `DROPPED`. Otherwise it is ⏳ if anything waits,
-else 🔄 if anything is in progress or already finished, else 🔍 if anything is in review,
-else ⬜. A heading with nothing under it shows `—`, which is never a work item's state. The
-server recomputes every derived icon on each write.
-
-A Part's icon is written with the Part, never derived: 🔄 while it runs, 🔍 while its work is
-in review, ✅ when it is done. A finished Part holds plain lines, not work items, so there is
-nothing to derive it from. A project's icon counts its Parts' icons along with its items.
+**The state is the claim** ([ADR 0021]): a record in any state but `TODO` is claimed, whatever the
+day, and bosun never picks its issue. Creating a record is not a claim, and nothing is mirrored to the
+tracker.
 
 ### 4.3 Transitions
 
@@ -403,34 +339,29 @@ TODO ──start──► IN_PROGRESS ──review──► IN_REVIEW ──comp
 every state, DONE and DROPPED included ──restate (summary required unless filed)──► itself
 ```
 
-Any state may go to `DROPPED` (with a reason) or `WAITING` (with what it waits on). A work
-item in any state may move to itself with a `summary`, which rewrites only the summary, in one commit:
-the evidence changed but the state did not (a PR went up, CI turned green, a `DONE` item's
-evidence was wrong). `WAITING` to `WAITING` re-states what the item waits on. A move to
-itself without a `summary` is refused, unless it files a `DONE` or `DROPPED` item into a
+Any state may go to `DROPPED` (with a reason) or `WAITING` (with what it waits on). A record
+in any state may move to itself with a `summary`, which rewrites only the summary, in one commit:
+the evidence changed but the state did not (a PR went up, CI turned green, a `DONE` record's
+evidence was wrong). `WAITING` to `WAITING` re-states what the record waits on. A move to
+itself without a `summary` is refused, unless it files a `DONE` or `DROPPED` record into a
 Part ([§6]). A manual action has no summary, so a ticked one cannot move to itself ([§4.4]).
 `IN_PROGRESS` may complete without a review (a manual operation, a push to `main`), but its
 summary must name the evidence: the commit, run or result. `WAITING` may complete on the
 same terms, when what it waited on is done: an issue closed or a PR merged, named in its
-summary. An item sent to another repo closes this way, with no unblock first. `DONE` and `DROPPED` are
-terminal but for that restatement; reopening is a new item. A transition carries a `summary`
-(PR URL, commit, reason), rendered into the item's line or paragraph. `refresh` closing a
-terminal item's `fresh` dispatch tab and dropping its `pane=`, then removing its checkout and
-dropping `ws=` ([§9.2]), is not a transition: its state stays.
+summary. A record sent to another repo closes this way, with no unblock first. `DONE` and `DROPPED` are
+terminal but for that restatement; reopening is a new record. A transition carries a `summary`
+(PR URL, commit, reason), kept in the record's `summary`. A move to `DONE` or `DROPPED` sets
+`closed` and clears the `next` rank; the record stays in `items/`, and views filter it out.
+`refresh` closing a terminal record's `fresh` dispatch tab and dropping its `pane`, then
+removing its checkout and dropping `ws` ([§9.2]), is not a transition: its state stays.
 
 ### 4.4 Manual actions
 
-A manual action is something only the user can do, kept as a task checkbox so the user can
-tick it in Obsidian. On read, a ticked box (`[x]`) is `DONE`, an unticked one is `TODO`.
-The server may create, reword or move a manual action, and may tick one when the user asks
-it to, but never unticks one ([ADR 0001]). A *Next* line that points at a manual action is
-itself a checkbox (`1. [ ] …`), and ticking either one ticks both at the next write.
-
-A write knows a box by its `^<id>`, a *Next* line by the item its details link points at,
-and any other box by its text. A write may remove a ticked box with its line, as `next_set`
-drops a done *Next* line, but may not leave an open box in its place. A box known by its text
-cannot be told from a new one once reworded, so a write that removes a ticked box known by its
-text may add no open box known by its text: making both changes takes two writes.
+A manual action is something only the user can do, a record of `kind: action` with a `done`
+checkbox property, which the user ticks in Obsidian (a checkbox property in the properties panel). On read,
+`done: true` is `DONE` and `done: false` is `TODO`. The server may create, reword or move one
+(`action_upsert`), and may tick one when the user asks it to (`item_transition` to `DONE`), but
+never unticks one ([ADR 0001]'s rule, kept). Nothing else reads or writes the checkbox.
 
 ### 4.5 Records
 
@@ -445,13 +376,13 @@ no view shows. Code: `worklog/internal/record`.
 | `title` | string | |
 | `repo` | `owner/repo` | the project the work is in |
 | `ref` | `owner/repo#N`, `<workspace>/<TEAM>-<N>` or `beadwork:owner/repo/<task>` | the issue; one ref has one record |
-| `tier`, `route` | string | as on an item today (§4.1) |
+| `tier`, `route` | string | the class of the work, one of the closed list in the worklog skill's tier table ([ADR 0011]), and the next skill that moves it, as `/implement` |
 | `labels` | list of strings | the issue's own labels; no kind is a label |
 | `summary` | string | |
 | `pr` | string | the PR's URL or `owner/repo#N` |
 | `next` | positive integer | the rank in *Next*; absent when not ranked |
 | `run` | URL | the ▶ link |
-| `pane`, `ws` | string | the dispatch marker ([§9]) |
+| `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
 | `created`, `closed` | `YYYY-MM-DD` | written as plain YAML dates |
 | `done` | boolean | a manual action's checkbox (its `kind` is `action`); written when true or already present |
 
@@ -463,9 +394,15 @@ edited in place, and a record whose fields are as read comes back byte for byte.
 rewrite does re-encode the frontmatter, YAML's own writer sets the layout: two-space indent,
 and a character outside the basic plane in a quoted string written as a `\U` escape (the same
 string). The body is everything after the closing `---`, spliced by source range
-([ADR 0002]); its `qm-prompt` block is the one a note's work item has (§4.1), `> [!prompt]-`
-callout and fence with `id=<id> to=<owner/repo or label>`, found and written by the note
-parser's own code.
+([ADR 0002]). Its `qm-prompt` block is a ```` ```qm-prompt id=<record-id> to=<owner/repo> ```` fence, or
+`to=<label>`, inside a `> [!prompt]-` callout, found and written by the note parser's own code.
+`owner/repo` names a project, whose workspace §9.2 resolves, opening it if need be; a bare label names a
+workspace, only looked up ([§9.1]). A ```` ```herdr-prompt ```` fence, the name older notes carry, is still
+read, and stays as written until a tool rewrites its record ([ADR 0012]).
+
+The tier routes the record's prompts to a harness through config; a record never names the harness
+([ADR 0011]). A prompt led by a route's command, `/<name>`, reaches a harness of kind `omp` as
+`/skill:<name>`, the only form omp runs a skill in; any other kind gets it as written.
 
 **Ids.** The id is the file name and the lookup key, derived from the ref by one function
 (`record.ID`):
@@ -486,6 +423,15 @@ renamed is not found by its ref. A record with the same ref as one that exists i
 
 A record is written only by the engine ([§7]): one mutation may write any number of files, a
 record and the day's journal say, under the one lock, and commit them as one change.
+
+**The kinds.** `kind` is what a view filters on, and what `attention` reads ([§6]): `issue` (a ticket, or a
+**batch** of tickets with no ref), `decision` (a question for the developer, or a process change),
+`triage` (an issue that waits on the developer's triage, which `refresh` writes), `action` (a manual
+action, §4.4), `ritual` (a due ritual, `ritual-<name>`, which `rituals` writes), `event` (one of bosun's
+events, [ADR 0018]) and `send` (work for another repo's session). A `send` record's status is
+derived, never stored: **to send** while it has no `pane`, **sent** once a send records one, **acked** once
+`refresh` has read the reply and its summary starts `acked: ` with the reply's links; it is `DONE` when
+its ref closes.
 
 ### 4.6 The dashboard
 
@@ -569,42 +515,47 @@ existing`.
 
 The day's cycle (open, unblock, AFK, land, capture, close) is judgement, and stays in the
 skill ([`skills/worklog/SKILL.md`](../skills/worklog/SKILL.md)). Each phase ends with a
-`refresh` and the tool calls that write its result. The tools below are the only way the
-skill writes the note.
+`refresh` and the tool calls that write its result (records, Parts, the status line and *Next*'s
+ranks). The tools below are the only way the skill writes the vault.
 
 ## 6. MCP tools
 
-Every mutating tool takes the note's lock ([§7]), re-reads the note, applies one
+Every mutating tool takes the vault's lock ([§7]), re-reads what it writes, applies one
 transition, writes, and commits one jj change. It does not run `refresh` first
-([ADR 0008]). Every tool returns the affected units as structured JSON and the note's path.
+([ADR 0008]). Every tool returns the affected units as structured JSON and, for a write, the path
+of the file it wrote (`path`, with `changed`, `committed` and `skipped?`).
 
-`item_upsert`, `item_transition`, `action_upsert`, `next_set`, `day_read`, `attention`, `refresh`,
-`rituals`, `prompt_send`, `task_dispatch` and `worklog send` act on records ([§4.5], [ADR 0021]):
-they take the vault-wide lock, write one or more files (a record, and the journal when
-`item_transition` files a Part), and commit once. `day_open` writes the journal ([§4.7]); bosun's
-client still speaks the old tool schemas until it moves onto these verbs.
+`item_upsert`, `item_transition`, `action_upsert`, `next_set`, `day_read`, `record_read`,
+`attention`, `refresh`, `rituals`, `prompt_send`, `task_dispatch` and `worklog send` act on
+records ([§4.5], [ADR 0021]): they take the vault-wide lock, write one or more files (a record,
+and the journal when `item_transition` files a Part), and commit once. `day_open`,
+`objective_set`, `part_write` and `status_set` write the journal ([§4.1], [§4.7]). `date`, where a
+tool takes one, is the journal's (the commit's and a close date): records are not dated. A tool's
+input is the JSON object its schema gives; `worklog serve` lists them, and the rows below name each
+tool's fields.
 
 | Tool | Does | Draft equivalent |
 |---|---|---|
 | `day_open` | Create today's journal ([§4.7], [ADR 0021]): the front matter, the title, the status line (`open`) and an *Objectives* table holding the previous note's unmet objectives (progress not `DONE` or `DROPPED`) as written. No *Next*, no buckets and no *Carry-over*: the open work items are records, on the dashboard. The previous note is the latest dated note before today that is not empty, of the old layout or a journal; one that does not parse is refused, naming its errors. A note prepared ahead, one that exists and is not empty, is kept: it gains the unmet objectives it lacks (by their text without a refinement stamp), after its last row or in a table or section it is given, and its status line is rewritten as `open`; nothing else is written. A prepared note that does not parse is refused. Returns `{path, date, previous?, status, objectives, prepared, added, committed, skipped?}`, `objectives` every row of the journal's table. | `session_init_plan` |
 | `day_read` | Return the day's note and the open records, read-only: `{path, note, errors, records, warnings?}`. `note` is the journal as structured data (status, objectives, Parts by project, parse `errors`); a note of the old layout, read for history with `date`, also shows its buckets, *Next*, carry-over and *Bosun* (`note` keeps their fields). `records` is every open record (`state` not `DONE` or `DROPPED`, and not a ticked manual action) as it is **now**, whatever the `date`: those with a `next` rank first, by rank, then by `repo` and `id`. Each is a *record view*: `{id, path, link, state, title?, repo?, ref?, tier?, route?, labels?, summary?, pr?, next?, run?, kind?, action?, done?, created?, closed?, prompt?: {to, body}, dispatch?: {pane, ws}}`, where `path` is `items/<id>.md` and `link` its wikilink `[[items/<id>\|<title or id>]]`. A file of `items/` that is no record is skipped and named in `warnings`. A date with no note is an error. | — |
 | `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the record whose `pane` marker records it, if any; a blocked pane no record names still appears, by its pane id. `async`: every open record (a manual action is not one), by id, with its `project` (`repo`, absent when it has none), `item` (the record id) and `pane` where known, whose `why` is the first that fits: `question` (`WAITING` with a summary starting `question:`; the question is `text`), `stuck` (`stuck:`; `text` after it, with the record's `tier` and `ref`), `stalled` (`stalled:`, which `refresh` writes (§9.2); `text` after it, `pane` for `worklog jump`), or by `kind`: `decision`, `triage` (with its `ref`; [ADR 0018]), `ritual` (`title` is the name, the id after `ritual-`; `scope` the scope of the configured ritual of that name, empty when none is configured any more; `text` the check's reason, the record's summary; [ADR 0019]) and `event` (an event of a tick; `text` its summary; [bosun](bosun.md)). The kinds are `record.KindDecision`, `KindTriage`, `KindRitual` and `KindEvent` (§4.5); a record of kind `issue` or `send` never appears, and labels are not read. `date` is accepted and ignored: records are not dated. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the records' half is still returned. | — |
-| `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective. | `session_init_plan` |
+| `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective of the journal: `{date?, row?, objective?, done_when?, state?, progress?, reason?, at?}`. No `row` adds one (`objective` and `done_when` needed; `reason` and `at` refused); a `row` (1-based, table order) changes that one: a new `objective` or `done_when` is a refinement and needs `reason` (`at` the user's HH:MM, else the clock's), `state` and `progress` set its progress cell, and a `WAITING` or `DROPPED` objective needs its `progress` to say why. Returns `{path, changed, committed, skipped?, row, objective}`. | `session_init_plan` |
 | `item_upsert` | Create or update a work item, a record ([§4.5]): `{date?, id?, repo?, ref?, title?, tier?, route?, kind?, labels?, prompt?: {to, text}, body?, state?}`. There is no bucket. `ref` (`owner/repo#N`, `#N` in `repo`, `<workspace>/<TEAM>-<N>` or `beadwork:owner/repo/<task>`; a bare `ENG-412` is refused) names the record: its id is derived from it (`record.ID`), a record with no ref needs `id`, a slug, and `id` given with a ref must be the derived one. A record is found by its ref, else by `id`; one that is not found is created, and needs a `title` (`created` is `date`, today by default; `state` is `TODO` unless `state` says; a GitHub or beadwork ref's `repo` is the default `repo`). An update changes only the fields given and keeps `state`, `summary`, `next` and the dispatch marker; `state` on an existing record is refused (`item_transition` moves it). A ref cannot change; `"ref": null` clears it, keeping the id; `null` likewise clears `tier`, `route` and `prompt`, and `"labels": []` clears the labels. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. `prompt` writes the body's `qm-prompt` block and, on a vault with a Shell commands id, sets `run` (the ▶ URL, the one a note's button has) when it is empty; `body` replaces the free notes, the body outside the prompt block. `kind` is `issue`, `decision`, `triage`, `ritual`, `event` or `send` (§4.5): a new record with a ref is an `issue` when it says none, one with no ref needs it, an update changes it when given, and `action` is refused (`action_upsert` writes it). `labels` are the issue's own labels and mean nothing to a view. A manual action is refused (`action_upsert`). When the record as written is `TODO`, its route starts with `/` and it has no prompt, the result's `warnings` names it: it has no ▶ to send that command. The write goes through all the same. Returns `{path, changed, committed, skipped?, created, record, warnings?}`; one commit, `item_upsert: create <id>` or `update <id>`. | — |
 | `item_transition` | Move a record through [§4.3]: `{date?, item, to, summary?, part?}`, `item` its id. A move to `DONE` or `DROPPED` sets `closed` to `date` and clears its `next` rank; a move out of `TODO` is the claim ([ADR 0021]). A move to the record's own state, in any state, rewrites only its `summary` and needs one. A manual action, a record with a `done` key, can only be ticked: `to: DONE`, no summary; the box becomes `done: true` and the state `DONE`. With `part: N`, in the same commit the journal of `date` gains a line at the end of Part N of the record's `repo`: `- <state icon> [[items/<id>\|<title>]] — <summary>`; the line is not added when the Part links the record already, and a record with no `repo`, a journal with no section for it or no such Part is refused, writing nothing (`part_write` writes the Part, and a project's section with it). Returns `{path, changed, committed, skipped?, from, to, item, part?: {repo, part, linked, line?}}`; one commit, `item_transition: <id> <from> to <to>`, `, into Part N` when it files. | `task_update_state` |
-| `part_write` | Create or rewrite one Part whole: number, kind, title, icon (🔄, 🔍 or ✅, written, never derived) and body. The body may carry anchors. | — |
+| `part_write` | Create or rewrite one Part of a project whole: `{date?, repo, n, kind, title?, icon, body?}`; `kind` is `Human session`, `Agent batch` or `Land`, `icon` 🔄, 🔍 or ✅ (written, never derived), `body` markdown under the heading: lines, a table, anchors, no heading and no work item. A project the journal has no section for gets one, listed in the front matter; a Part `n` that exists is rewritten, else added in number order. Returns `{path, changed, committed, skipped?, created, repo, part}`. | — |
 | `action_upsert` | Create, reword or move a manual action, a record of `kind: action` with a `done` checkbox ([§4.4], [§4.5]): `{date?, id, text?, repo?}`; `id` a slug, `text` its title (needed to create), `repo` its project. It writes `done: false` on create and never ticks or unticks: `item_transition` ticks it, and nothing unticks it. An `id` that is a work item is refused. Returns `{path, changed, committed, skipped?, created, action}`, `action` a record view. | — |
-| `process_set` | Add, reword or settle a *Process* entry. | — |
+| `process_set` | Legacy: edit the *Process* list of a note of the old layout (§4.7, Appendix A): `{date?, entry?, text?, settle?}`. No `entry` adds one at the end of the note; a 1-based `entry` rewords (`text`) or settles (`settle`) it. Nothing carries *Process* forward, and `day_open` writes none: a process change to keep is a `decision` record. | — |
 | `next_set` | Write the ranks of *Next*: `{date?, ids}`, `ids` at most five records in the order to take them. Each gets `next` 1..n, every other record loses its `next`, in one commit (the commit holds exactly the files whose rank changed). An unknown id, a repeated id and a finished record are refused, writing nothing; an empty `ids` clears *Next*. Returns `{path, changed, committed, skipped?, next, cleared, warnings?}`: `next` the record views by rank, `cleared` the ids that lost a rank, `warnings` one line for each ranked record that is `TODO`, with a route starting with `/` and no prompt, so no ▶; the write goes through all the same. | — |
-| `status_set` | Rewrite the status line. | — |
+| `status_set` | Rewrite the journal's status line: `{date?, text, label?, at?}`, `**HH:MM UTC, <label>:** <text>` at the clock's time, or `at`. | — |
 | `carryover_verdict` | Removed ([ADR 0021]): the journal has no carry-over. It takes any input and answers with an error naming the ADR, which says a record stays open until `item_transition` closes it. | — |
 | `migrate` | One-off: turn the open work items of the latest note of the old layout (or of `date`), and its carry-over rows not closed, into records, in one commit (§4.7): `{date?}`. Returns `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`. Idempotent: a record that exists is left alone and listed. The old note is never rewritten. The CLI form is `worklog migrate [--date <date>]`. | — |
-| `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each configured project, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves an item of *Triage* with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `DONE` or `DROPPED` record with a `fresh` dispatch, it also closes the dispatch's tab once its worker is finished, and drops `pane`; on a later `refresh`, with `ws` alone left, it removes the dispatch's checkout and drops `ws` ([§9.2]). It reads every record in the vault, in id order, so `applied` is in id order; it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
+| `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each configured project, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves a record of kind `triage` with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `DONE` or `DROPPED` record with a `fresh` dispatch, it also closes the dispatch's tab once its worker is finished, and drops `pane`; on a later `refresh`, with `ws` alone left, it removes the dispatch's checkout and drops `ws` ([§9.2]). It reads every record in the vault, in id order, so `applied` is in id order; it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
 | `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers, and `harnesses` each harness's `{kind, account, pool?}` by name, so a caller can tell which account a tier draws on ([ADR 0020]); the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
-| `record_read` | One record by `id` or by `ref` (one of them), in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
+| `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
+| `dashboard` | Write `Work items.base` and `Dashboard.md` at the vault's root ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Returns `{files: [{path, result}], committed, skipped?}`, each `result` `written` (new, or overwritten by `force`), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for both files. | — |
 | `projects_read` | The projects the config declares, sorted by repo: `{projects: [{repo, linear?: {team, project?}}]}`, `linear` when `projects."o/r".linear` names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team from it ([bosun](bosun.md)). | — |
-| `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane in the record's `pane` and leaves its state. | — |
-| `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. The record is claimed (`IN_PROGRESS`, with `pane` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). | `task_dispatch` |
+| `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane` and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane}`, `to` the workspace label prompted. | — |
+| `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt. Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first. The record is claimed (`IN_PROGRESS`, with `pane` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). | `task_dispatch` |
 | `private_task` | Write to a project's private tracker ([ADR 0017]); the CLI verb is `private_task`. `{action: "create", project, title, description?, type?, priority? (0 to 4), labels?}` runs `bw create --silent` in the project's main checkout, which prints the new task's id alone, then `bw sync`, and returns the task's `beadwork:owner/repo/<task>` link in `ref`. The task always carries `needs-triage`, whatever `labels` says, as beadwork records no author. `{action: "comment", ref, text}` runs `bw comment` on an existing task, then syncs; an unknown id is an error naming it. A project with no `private = { remote = … }` (§3) is refused, naming that setting, and one whose guards fail never loads (§3). A title or comment starting with `-` is refused, as `bw` would read it as a flag. A failed `bw sync` is a line in `warnings`, never an error: the write has landed locally. It reads, lists and closes nothing, and writes no note, so it commits nothing and takes no `date`. | — |
 
 `worklog jump <item-id | pane-id>` focuses the pane with rex's `session.focus_block`; given an item id, it
@@ -692,9 +643,10 @@ the installed skill cannot drift ([ADR 0005]).
 
 The Obsidian Shell commands plugin runs `worklog send <vault> <date> <record-id>` when
 a button is clicked. Any web page can open an `obsidian://` URI, so the command takes only
-a date and an id and validates both: the date parses as ISO, the id matches §4.1, the note
-exists under the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
-§3), where the send is recorded. An id `ritual-<name>` is a ritual item's ▶, which `send` hands to
+a date and an id and validates both: the date parses as ISO, the id is a record id (§4.5), the
+record exists in the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
+§3), where the send is recorded. The date names the journal and the commit only: a record is found by
+its id. An id `ritual-<name>` is a ritual item's ▶, which `send` hands to
 `worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs no second Shell
 command. ▶ buttons, `prompt_send` and `task_dispatch` `session`
 (§9.2) share one send path ([ADR 0011]):
@@ -975,6 +927,52 @@ own way; the README shows the snippets for `programs.agentSkills`,
   timeline, and Parts and item summaries carry what the note needs.
   [#15](https://github.com/firefly-engineering/quartermaster/issues/15)
 
+## Appendix A. The old layout (history)
+
+Notes before the cutover to records ([ADR 0001], [ADR 0021]) kept every open work item in the day's
+note. Nothing writes this layout any more: it is documented because `day_read` with a `date`, `day_open`
+(for its objectives) and `worklog migrate` (§4.7) still read it, and the parser reads every unit below
+by source range. A journal (§4.1) holds the status line, the objectives and the Parts only.
+
+| Unit | Located by |
+|---|---|
+| Next | the ordered list under `## Next` |
+| Project section | `## <icon> <owner/repo>`, holding the day's Parts, then `### <icon> What remains` |
+| Bucket | `#### <icon> <bucket name>` under *What remains*; the name is one of the fixed buckets, in this order: *Decisions for you*, *Triage*, *Your actions*, *Agent queue*, *Sent to other repos*, *Outside input: chase*, *Waiting* |
+| Work item | a `#####` heading under a bucket, never under a Part, whose paragraph ends with `^<item-id>`; or a list item carrying `^<item-id>` |
+| Dispatch marker | an HTML comment `<!-- qm pane=<id> ws=<path> -->` before a work item's `^<item-id>`: the pane its prompt was last sent to, and a `fresh` dispatch's workspace. `migrate` keeps them as a record's `pane` and `ws` |
+| Prompt block | a `qm-prompt` (or `herdr-prompt`) fence inside a `> [!prompt]-` callout, as a record's body holds (§4.5) |
+| Manual action | a task list item `- [ ]` / `- [x]`, or an ordered one `1. [ ]` in *Next*; a ticked box is `DONE`, an unticked one `TODO` |
+| Carry-over | the table under `## Carry-over`: the previous note's open rows, each with a verdict (keep, defer or drop) |
+| Rituals | the list under `## Rituals`: one work item per due ritual, `ritual-<name>` |
+| Bosun | the list under `## Bosun`: one work item per event of a tick that belongs to no project, `bosun-<kind>` |
+| Process | the list under `## Process` |
+
+A work item's state is its leading icon (§4.2). A bucket, *What remains* or project heading's
+icon was derived, never written: ✅ when every item under it is `DONE` or `DROPPED`, otherwise
+⏳ if anything waits, else 🔄 if anything is in progress or already finished, else 🔍 if anything is in
+review, else ⬜; `—` over nothing.
+
+A work item's ref is the link opening its title, before the title text: `[<repo>#N](<url>): <title>`,
+read as `owner/repo#N` from its GitHub issue or PR URL, as `<workspace>/<TEAM>-<N>` from its Linear
+issue URL (`https://linear.app/<workspace>/issue/<TEAM>-<N>`, with an optional trailing slug), or as
+`owner/repo` and a task id from a beadwork link, `beadwork:<owner>/<repo>/<task>`. The parser reads
+only the URL, so a bare `[#N]` still parses. A list item writes its cost, route and tier on its line,
+`` <title> · <cost> · Route: `<route>` · Tier: `<tier>` ``, then its sent status and summary, read from
+the end: the tier is the code span ending it, after ` · Tier: `, the route the code span ending what
+is left, after ` · Route: `, and the cost what lies between the first ` · ` and those. A `#####` item
+ends its body, before its ▶ button, with the sentences `` Cost: <cost>. Route: `<route>`. Tier: `<tier>`. ``,
+read from the end the same way. Each is absent when the item has none. A `#####` item with a prompt
+ends its paragraph with the button that sends it, `[▶ <label>](…)`, or the label in italics on a vault
+with no Shell commands setup, and its `^<item-id>` after it.
+
+An item of *Sent to other repos* has `→ <owner/repo>, **to send**` (or **sent**, **acked**, **done**)
+after its title: the sent status a `send` record derives now (§4.5). The *Rituals* and *Bosun* lists are
+the list form of a work item whose items belong to no project and are not carried over.
+
+Item and anchor ids are lowercase letters, digits and `-`, unique within a note. A section the note
+lacks parses as absent, and a checkbox in any section is a manual action.
+
 [ADR 0001]: adr/0001-the-worklog-note-is-the-canonical-format.md
 [ADR 0002]: adr/0002-structural-patching-by-source-range.md
 [ADR 0003]: adr/0003-no-daemon-reconcile-on-read.md
@@ -994,8 +992,9 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0019]: adr/0019-rituals-keep-agents-unblocked.md
 [ADR 0021]: adr/0021-work-items-are-records-and-the-day-is-a-journal.md
 [§3]: #3-configuration
-[§4]: #4-the-note
-[§4.1]: #41-addressable-units
+[§4]: #4-records-and-the-journal
+[§4.1]: #41-the-journals-units
+[§4.2]: #42-states
 [§4.3]: #43-transitions
 [§4.4]: #44-manual-actions
 [§4.5]: #45-records

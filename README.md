@@ -2,11 +2,13 @@
 
 quartermaster is a suite of MCP servers, skills and tools
 ([ADR 0009](docs/adr/0009-quartermaster-is-the-suite.md)). Its first tool, `worklog`, is a
-single Go binary that keeps the day's **worklog note** in an Obsidian vault and dispatches
-the work it lists to agents running under rex, a terminal multiplexer
-([ADR 0012](docs/adr/0012-rex-is-a-second-multiplexer.md)). It
-serves the note's operations as MCP tools, so Claude Code, oh-my-pi or any MCP client
-mutates the note through one state machine instead of rewriting markdown by hand. [Status](#status) lists what is built.
+single Go binary that keeps the worklog in an Obsidian vault and dispatches its work to
+agents running under rex, a terminal multiplexer
+([ADR 0012](docs/adr/0012-rex-is-a-second-multiplexer.md)). Each work item is a **record**,
+a note of its own, and a **dashboard** shows the open ones; each day's **journal** says what
+the day was ([ADR 0021](docs/adr/0021-work-items-are-records-and-the-day-is-a-journal.md)).
+It serves their operations as MCP tools, so Claude Code, oh-my-pi or any MCP client
+mutates the vault through one state machine instead of rewriting markdown by hand. [Status](#status) lists what is built.
 
 The design is in [`docs/spec.md`](docs/spec.md), decisions in [`docs/adr/`](docs/adr/),
 terms in [`GLOSSARY.md`](GLOSSARY.md).
@@ -17,18 +19,19 @@ Built today:
 
 - `worklog version`.
 - `worklog serve`: a stdio MCP server with the `workflow_rules` and `phase` prompts
-  ([spec §8](docs/spec.md#8-mcp-prompts)) and the tools `day_open`, `day_read`,
-  `attention`, `objective_set`, `item_upsert`, `item_transition`, `part_write`, `action_upsert`,
-  `process_set`, `next_set`, `status_set`, `carryover_verdict`, `refresh`, `prompt_send`
-  and `task_dispatch` ([spec §6](docs/spec.md#6-mcp-tools)).
-- `worklog note open|read|attention|objective|item|transition|part|action|process|next|status|verdict|refresh|send|dispatch`:
-  the same tools from the command line.
+  ([spec §8](docs/spec.md#8-mcp-prompts)) and the tools of the verb table below
+  ([spec §6](docs/spec.md#6-mcp-tools)).
+- `worklog note <verb>`: the same tools from the command line.
 - `worklog dashboard [--force]`: write `Work items.base` and `Dashboard.md` into the vault
   (beside the dated notes), then open `Dashboard` in Obsidian: the views over the records, kept
   if you edit them unless `--force`.
-- `worklog jump <item-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
+- `worklog migrate [--date <date>]`: a one-off that turns the open work of the latest note of the
+  old layout into records ([spec §4.7](docs/spec.md#47-the-journal-and-worklog-migrate)).
+- `worklog quota record --account <name>`: keep an account's usage from a status line's JSON on stdin,
+  which bosun paces by ([spec §6](docs/spec.md#6-mcp-tools)).
+- `worklog jump <record-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
   to where focus was ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)). A CLI command only.
-- `worklog send <vault> <date> <item-id>`: the ▶ button handler
+- `worklog send <vault> <date> <record-id>`: the ▶ button handler
   ([spec §9.1](docs/spec.md#91-worklog-send--buttons)).
 - The configuration ([spec §3](docs/spec.md#3-configuration)): `serve` and `note` read
   `worklog.toml` and take `--config` and `--vault`.
@@ -53,75 +56,99 @@ Each `note` verb runs the MCP tool of the same operation. It takes the tool's in
 JSON object argument, `{}` when left out, and prints the tool's output as JSON:
 
 ```sh
-worklog note open                          # day_open: create today's note
-worklog note read '{"date": "2026-10-17"}' # day_read: a note as JSON, plus parse errors
-worklog note transition '{"item": "login-stack", "to": "DONE", "summary": "merged in abc123"}'
+worklog note open                          # day_open: create today's journal
+worklog note read '{"date": "2026-10-17"}' # day_read: a journal as JSON, plus the open records
+worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in abc123"}'
 ```
 
 | Verb | Tool | Does |
 |---|---|---|
-| `open` | `day_open` | creates today's note |
-| `read` | `day_read` | returns a note as structured data |
+| `open` | `day_open` | creates today's journal, with the previous note's unmet objectives |
+| `read` | `day_read` | returns a journal as structured data, and the open records |
+| `record` | `record_read` | returns one record by id or ref, in any state |
 | `attention` | `attention` | lists what waits on the user: blocked agent panes and open questions and decisions |
 | `objective` | `objective_set` | adds, refines, progresses or settles an objective |
-| `item` | `item_upsert` | creates or rewrites a work item in a bucket, with its sent status in *Sent to other repos* |
-| `transition` | `item_transition` | moves a work item to a new state, or ticks a manual action; with `part`, files a done item into a Part |
+| `item` | `item_upsert` | creates or rewrites a work item, a record, with its kind and prompt |
+| `transition` | `item_transition` | moves a record to a new state, or ticks a manual action; with `part`, links it into a Part |
 | `part` | `part_write` | creates or rewrites one Part whole |
 | `action` | `action_upsert` | creates, rewords or moves a manual action |
-| `process` | `process_set` | adds, rewords or settles a *Process* entry |
-| `next` | `next_set` | replaces *Next* with up to five actions, by item id |
+| `process` | `process_set` | edits the *Process* list of a note of the old layout |
+| `next` | `next_set` | ranks *Next*: up to five records, by id |
 | `status` | `status_set` | rewrites the status line |
-| `verdict` | `carryover_verdict` | records keep, defer or drop on a carry-over row |
-| `refresh` | `refresh` | reconciles the note with GitHub and rex |
-| `send` | `prompt_send` | sends a work item's prompt to its session |
-| `dispatch` | `task_dispatch` | starts work on a ref, in its project's session or a fresh agent |
+| `verdict` | `carryover_verdict` | removed: the journal has no carry-over |
+| `migrate` | `migrate` | turns the open work of the old layout into records |
+| `dashboard` | `dashboard` | writes `Work items.base` and `Dashboard.md` |
+| `refresh` | `refresh` | reconciles the records with GitHub, Linear and rex |
+| `rituals` | `rituals` | runs the configured rituals' checks and keeps their records |
+| `projects` | `projects_read` | lists the configured projects, with their Linear teams |
+| `send` | `prompt_send` | sends a record's prompt to its session |
+| `dispatch` | `task_dispatch` | starts work on a ref or a record, in its project's session or a fresh agent |
+| `private_task` | `private_task` | writes to a project's private tracker |
 
-The write tools change the note through one lock, check, rename and commit sequence
+The write tools change the vault through one lock, check, rename and commit sequence
 ([ADR 0006](docs/adr/0006-mutations-lock-check-rename-commit.md)), one jj change each, and
-never refresh first ([ADR 0008](docs/adr/0008-mutating-tools-do-not-refresh.md)). Each takes
-an optional `date`, today (UTC) by default; times are UTC from the clock unless an `at` is
-given. `worklog serve` lists every tool's input schema.
+never refresh first ([ADR 0008](docs/adr/0008-mutating-tools-do-not-refresh.md)). Most take
+an optional `date`, today (UTC) by default, which names the journal and the commit; records are
+not dated. Times are UTC from the clock unless an `at` is given. `worklog serve` lists every
+tool's input schema.
 
-`day_open` creates today's note (UTC) from the template. Each open item of the previous
-note, the latest dated note before today, becomes a carry-over row with no verdict: unmet
-objectives, open *What remains* items, unticked manual actions, carry-over rows not kept,
-dropped or done, and *Process* to-dos. It refuses when today's note exists and is not empty.
+## The dashboard and the records
 
-`refresh` reconciles the note on demand ([ADR 0003](docs/adr/0003-no-daemon-reconcile-on-read.md),
-[spec §11](docs/spec.md#11-failure-modes)), in one write, and moves an item only on evidence.
-It asks `gh` about the issue or PR each open work item's title leads with: a merged PR, or an
+A work item is a record, `items/<id>.md` in the vault: its frontmatter holds its `state`, `kind`,
+`title`, `repo`, `ref`, `tier`, `route`, a `next` rank and a `run` link, its body its prompt and free
+notes. Its id comes from its ref (`quartermaster-268`), so one issue has one record. A record in any state
+but `TODO` is claimed, whatever the day, and bosun never picks its issue; a closed one stays in `items/`,
+filtered out of the views. The kinds are `issue`, `decision`, `triage`, `action`, `ritual`, `event`
+and `send` ([spec §4.5](docs/spec.md#45-records)).
+
+`worklog dashboard` writes `Dashboard.md` and `Work items.base` at the vault's root. The page embeds the
+views of the base, each a filter over the records: *Next* (by rank), *Waiting on you*, *In progress*, *In review*,
+*Agent queue* and *Backlog*. A record's ▶ is its `run` property, a link a click opens. Open `Dashboard` in
+Obsidian once and the views refresh as the records change. The files are yours once you edit them: a later
+run keeps an edited file unless `--force` is given ([spec §4.6](docs/spec.md#46-the-dashboard)).
+
+A vault of the old layout, where every open item lived in the day's note, moves over once: `worklog migrate`
+writes the records, and leaves every note as history.
+
+`day_open` writes today's journal (UTC) from the template: the status line and the previous note's
+unmet objectives, copied as written. Nothing else is carried over; the open work is on the dashboard.
+It refuses when today's note exists and is not empty. A journal has no buckets, no *Next* and no carry-over:
+its Parts link the records they concern, which `item_transition` with `part` files.
+
+`refresh` reconciles the records on demand ([ADR 0003](docs/adr/0003-no-daemon-reconcile-on-read.md),
+[spec §11](docs/spec.md#11-failure-modes)), in one write, and moves a record only on evidence.
+It asks `gh` about the issue or PR each open record's ref names: a merged PR, or an
 issue closed as completed, is `DONE` with the PR or the commit that closed it; an issue closed
 as not planned or as a duplicate is `DROPPED`. It asks `rex` about the pane in each
-`IN_PROGRESS` item's `fresh` dispatch marker, one with `ws=`: a pane gone, or no agent in it, is `WAITING` ("worker
-exited"), never `DONE`. For an item in *Sent to other repos* marked **sent** or **acked**, it
-reads the pane of the agent the item was sent to (`rex capture`); GitHub links in the reply after the
-item's prompt mark it **acked** and are added to its line; once GitHub moves it to `DONE`, it
-reads **done**. Its write also ticks paired
-checkboxes and derives icons, as every write does. It returns what it changed, and every item
-it checked and left as it was, with why.
+`IN_PROGRESS` record's `fresh` dispatch, one with a `ws`: a pane gone, or no agent in it, is `WAITING` ("worker
+exited"), never `DONE`. For a `send` record that was sent, it
+reads the pane of the agent it was sent to (`rex capture`); GitHub links in the reply after the
+prompt mark it **acked** and are added to its summary; once GitHub moves it to `DONE`, it
+reads **done**. It also keeps a `triage` record for each issue that waits on triage. It returns what it
+changed, and every record it checked and left as it was, with why.
 
 `prompt_send` takes `{date, item}` and does what `worklog send` does
-([spec §9.1](docs/spec.md#91-worklog-send--buttons)): it sends the item's prompt block,
-with its closing line, to the workspace the block names. The item's tier picks the
-harness through `[tiers]`, and the prompt goes to the first `idle` or `done` agent of the
-harness's kind there whose cwd is in the project's checkout; with none, it spawns one of the
-harness in a new tab there, which stays as the session. It records the agent's pane on the item as `<!-- qm pane=<id> -->`, which `refresh`
-reads the reply from, unless the item's marker has `ws=`: a `fresh` dispatch's marker stays, its
-worker still the item's agent. It leaves the item's state; recording the send is the skill's.
+([spec §9.1](docs/spec.md#91-worklog-send--buttons)): it sends the record's prompt block,
+with its closing line, to the workspace the block names. The record's tier picks the
+harness through `[tiers]`, and the prompt goes to the first `idle` or `done` agent of that
+harness there whose cwd is in the project's checkout; with none, it spawns one of the
+harness in a new tab there, which stays as the session. It records the agent's pane in the record's `pane`, which `refresh`
+reads the reply from, unless the record has a `ws`: a `fresh` dispatch's pane stays, its
+worker still the record's agent. It leaves the record's state; recording the send is the skill's.
 
 `task_dispatch` takes `{ref, mode, instruction}`, the ref as `owner/repo#N`, and finds the
-ref's work item in the note by the link leading its title
-([spec §9.2](docs/spec.md#92-task_dispatch)). In place of `ref` it takes `item`, a work item's
+ref's record ([spec §9.2](docs/spec.md#92-task_dispatch)). In place of `ref` it takes `item`, a record's
 id: a batch, which has no ref, runs in its project with its own prompt, and its workspace,
-branch and agent are named after the id. Mode `session`, the default, sends the item's
+branch and agent are named after the id. It claims the record, `IN_PROGRESS`, before the prompt reaches the
+agent, and refuses one that is already claimed or closed. Mode `session`, the default, sends the record's
 prompt, or `/implement <url>`, to the project's session as `worklog send` does,
-and records the pane on the work item. Mode `fresh` creates the ref's checkout at
+and records the pane. Mode `fresh` creates the ref's checkout at
 `<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` (a Linear issue's lowercased identifier, `eng-412`, for `issue-<N>`) with `jj workspace add`, or with
 `git worktree add -b issue-<N>` when the project has no `.jj`
 ([ADR 0004](docs/adr/0004-dispatch-isolates-in-a-jj-workspace.md)), and reuses one that exists
-for the ref. It then starts the harness `[tiers]` maps the item's tier to (`default` when it
-has none) in a new tab of the project's workspace, prompts it, and records
-`<!-- qm pane=<id> ws=<path> -->` on the item, which it moves to `IN_PROGRESS`. If rex fails, the checkout stays and the item does not move; if the note
+for the ref. It then starts the harness `[tiers]` maps the record's tier to (`default` when it
+has none) in a new tab of the project's workspace, prompts it, and records the `pane` and `ws`
+on the record. If rex fails, the checkout stays and the record is put back; if the record
 cannot be written, the error names the agent's pane.
 
 ## Install
@@ -259,7 +286,7 @@ oh-my-pi reads the same `mcpServers` JSON from `~/.omp/agent/mcp.json`, or from
 
 ## Obsidian ▶ buttons
 
-Each ▶ button in the note runs `worklog send` through the community
+Each ▶ in a record's `run` property runs `worklog send` through the community
 [Shell commands](https://publish.obsidian.md/shellcommands) plugin
 ([spec §9.1](docs/spec.md#91-worklog-send--buttons)).
 
