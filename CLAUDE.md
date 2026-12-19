@@ -24,7 +24,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), dispatch's jj and git, and a Linear workspace's `api_key_command` |
 | `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
 | `worklog/internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |
-| `worklog/internal/engine/` | the mutation engine: lock, hash check, rename, jj commit; the only writer of a note (ADR 0006) |
+| `worklog/internal/engine/` | the mutation engine: one vault lock, hash check, rename, jj commit of one or many files (`MutateFiles`; `Mutate` is its one-note form); the only writer of a note or record (ADR 0006, ADR 0021) |
 | `internal/tracker/` | the `Tracker` interface behind every issue call (read, list `ready-for-agent`, comment, set label or state), its GitHub implementation over `gh`, and its Linear one over Linear's GraphQL API with `net/http` (ADR 0013); `RepoLister`, an owner's unarchived repos, which GitHub implements; `OwnerReader`, an owner's ready issues in one search, likewise |
 | `internal/projects/` | where a project's checkout is, by convention `<projects.root>/<owner>/<repo>`: `~` expansion and the path, shared by the worklog's and bosun's config |
 | `internal/private/` | a project's private tracker config (`private = { remote }`), its remote's checks (exists, URL is not origin's), and the runners over bw and git (ADR 0017) |
@@ -33,6 +33,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `internal/quota/` | an account's usage and pace (ADR 0020): `agy usage --json` and Claude Code's status line parsed into windows, `Evaluate` (pure), the cached claude reading (`Record`, `Load`), and the `Meter` bosun judges accounts with |
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |
+| `worklog/internal/record/` | the record store (ADR 0021): `items/<id>.md`, frontmatter read and written with yaml.v3 Node edits (unknown keys kept), ids from refs, `Store` get/by-ref/list, `Tx` create/update/journal in one engine mutation (spec §4.5) |
 | `worklog/internal/note/` | the note parser: every unit of spec §4.1 by source range (ADR 0002) |
 | `worklog/internal/refresh/` | `refresh`: reconcile the note from GitHub, rex and ticked checkboxes; close finished `fresh` dispatch tabs and remove their checkouts (ADR 0003, ADR 0011) |
 | `worklog/internal/send/` | the one send path for ▶, `prompt_send` and `task_dispatch` session: pick or spawn an agent of the tier's harness, open the project's workspace on demand, record the pane (spec §9.1, §9.2); the agent naming dispatch shares |

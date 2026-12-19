@@ -620,7 +620,7 @@ func TestMutatorsSerialise(t *testing.T) {
 func TestLockReleasedWhenHolderKilled(t *testing.T) {
 	t.Parallel()
 	v := newVault(t, fixture, false)
-	path := filepath.Join(v.Repo, "worklog", ".quartermaster", "worklog", "locks", date+".lock")
+	path := filepath.Join(v.Repo, "worklog", ".quartermaster", "worklog", "locks", lockFile)
 	holder := exec.Command(os.Args[0], "-hold-lock", path)
 	stdout, err := holder.StdoutPipe()
 	if err != nil {
@@ -680,7 +680,7 @@ func TestMutateRestoresTheNoteWhenTheCommitFails(t *testing.T) {
 	}
 	v.noStrays(t)
 	// The lock is released.
-	unlock, lerr := lock(t.Context(), filepath.Join(v.Repo, "worklog", lockDir, date+".lock"), time.Second)
+	unlock, lerr := lock(t.Context(), filepath.Join(v.Repo, "worklog", lockDir, lockFile), time.Second)
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
@@ -716,10 +716,10 @@ func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := v.Mutate(t.Context(), date, "t", tick("renew"))
-	if err == nil || !strings.Contains(err.Error(), "signing failed") || !strings.Contains(err.Error(), "restoring the note") {
+	if err == nil || !strings.Contains(err.Error(), "signing failed") || !strings.Contains(err.Error(), "restoring the files") {
 		t.Fatalf("got %v, want both errors", err)
 	}
-	unlock, lerr := lock(t.Context(), filepath.Join(v.Repo, "worklog", lockDir, date+".lock"), time.Second)
+	unlock, lerr := lock(t.Context(), filepath.Join(v.Repo, "worklog", lockDir, lockFile), time.Second)
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
