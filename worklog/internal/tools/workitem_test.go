@@ -611,7 +611,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 		rexAgent("claude", "web-1", "blocked", "/src/web", 1),
 		rexAgent("omp", "stray", "blocked", "/src/other", 3),
 	)
-	d := sendDeps(t, journalSrc, h)
+	d := sendDeps(t, nil, h)
 	d.Config.Rituals = nil
 	ctx := t.Context()
 	for _, in := range []string{
@@ -690,7 +690,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 
 func TestAttentionWithoutRex(t *testing.T) {
 	t.Parallel()
-	d := sendDeps(t, journalSrc, newFakeRex(t))
+	d := sendDeps(t, nil, newFakeRex(t))
 	d.Rex = ""
 	if _, err := d.itemUpsert(t.Context(), upsertJSON(t, `{"id":"dec","title":"d","kind":"decision"}`)); err != nil {
 		t.Fatal(err)

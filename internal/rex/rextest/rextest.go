@@ -59,6 +59,9 @@ type State struct {
 	Execs map[string]string
 	// OnStart is written when a paste starts an agent: a change the test makes while it starts.
 	OnStart *File
+	// OnPrompt copies a file when a paste prompts an agent, as it is at that moment: how a test
+	// sees what a tool had written before rex was told to type.
+	OnPrompt *Copy
 	// Next numbers the next session `new` makes, as w<Next>, and the next window and block
 	// `window new` makes, as t<Next> and p<Next>. Zero is 9.
 	Next int
@@ -70,6 +73,9 @@ type State struct {
 
 // File is a file's path and its text.
 type File struct{ Path, Text string }
+
+// Copy is a file copied to another path: From, as it is, to To.
+type Copy struct{ From, To string }
 
 // Session is one rex session: a workspace.
 type Session struct {
@@ -438,6 +444,15 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		} else {
 			if err := fail("prompt"); err != nil {
 				return nil, err
+			}
+			if s.OnPrompt != nil {
+				src, err := os.ReadFile(s.OnPrompt.From)
+				if err != nil {
+					return nil, err
+				}
+				if err := os.WriteFile(s.OnPrompt.To, src, 0o644); err != nil {
+					return nil, err
+				}
 			}
 			b.Reports++
 		}

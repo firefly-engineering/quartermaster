@@ -55,7 +55,7 @@ func TestSendUsage(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{"send"}, {"send", "/vault", "2026-10-16"}, {"send", "/v", "2026-10-16", "a", "b"}} {
 		var out, errb bytes.Buffer
-		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "send <vault> <date> <item-id>") {
+		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "send <vault> <date> <record-id>") {
 			t.Fatalf("%q: code %d, stderr %q", args, code, errb.String())
 		}
 	}
@@ -76,15 +76,14 @@ func TestSendNoRex(t *testing.T) {
 	var out, errb bytes.Buffer
 	// The inputs are validated before rex is needed.
 	code := send([]string{vault, "2026-10-16", "x;rm"}, &out, &errb, h)
-	if code != 1 || errb.String() != "worklog send: not an item id: \"x;rm\"\n" {
+	if code != 1 || errb.String() != "worklog send: not a record id: \"x;rm\"\n" {
 		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
-	note := "# Worklog — 2026-10-16\n\n## ⬜ o/r\n\n### ⬜ What remains\n\n#### ⬜ Agent queue\n\n" +
-		"##### ⬜ Go\n\nGo. ^a\n\n> [!prompt]- Prompt\n> ```herdr-prompt id=a to=t\n> go\n> ```\n"
-	if err := os.MkdirAll(vault, 0o755); err != nil {
+	rec := "---\nstate: TODO\nkind: send\ntitle: Go\n---\n\n> [!prompt]- Prompt\n> ```herdr-prompt id=a to=t\n> go\n> ```\n"
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(vault, "2026-10-16.md"), []byte(note), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(vault, "items", "a.md"), []byte(rec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	errb.Reset()

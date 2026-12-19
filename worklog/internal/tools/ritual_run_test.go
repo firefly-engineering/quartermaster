@@ -29,20 +29,13 @@ func TestRitualButton(t *testing.T) {
 	if _, err := d.rituals(t.Context(), RitualsInput{}); err != nil {
 		t.Fatal(err)
 	}
-	var gcloud, claude string
-	for line := range strings.Lines(d.note(t, fixtureDate)) {
-		switch {
-		case strings.HasSuffix(line, "^ritual-gcloud\n"):
-			gcloud = line
-		case strings.HasSuffix(line, "^ritual-claude\n"):
-			claude = line
-		}
+	gcloud, claude := d.recordFile(t, "ritual-gcloud"), d.recordFile(t, "ritual-claude")
+	if !strings.Contains(gcloud, "`gcloud auth login`") || !strings.Contains(gcloud, "run: obsidian://shell-commands/?") ||
+		!strings.Contains(gcloud, "&execute=abc&_date=2026-10-16&_item=ritual-gcloud") {
+		t.Errorf("an argv action has no run URL: %q", gcloud)
 	}
-	if !strings.Contains(gcloud, "`gcloud auth login` [▶ run](obsidian://shell-commands/?") || !strings.Contains(gcloud, "&execute=abc&_date=2026-10-16&_item=ritual-gcloud) — check failed") {
-		t.Errorf("an argv action has no ▶ button: %q", gcloud)
-	}
-	if claude == "" || strings.Contains(claude, "▶") {
-		t.Errorf("a sentence action renders a ▶: %q", claude)
+	if strings.Contains(claude, "run:") {
+		t.Errorf("a sentence action has a run URL: %q", claude)
 	}
 }
 
@@ -64,8 +57,8 @@ func TestRitualOpen(t *testing.T) {
 	if acted {
 		t.Error("RitualOpen ran the action")
 	}
-	if strings.Contains(d.note(t, fixtureDate), "ritual-") {
-		t.Error("RitualOpen wrote the note")
+	if d.hasRecord("ritual-gcloud") {
+		t.Error("RitualOpen wrote a record")
 	}
 
 	h.ClearCalls()
@@ -100,8 +93,8 @@ func TestRitualExec(t *testing.T) {
 	if _, err := d.rituals(t.Context(), RitualsInput{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(d.note(t, fixtureDate), "- ⬜ gcloud (") {
-		t.Fatalf("gcloud is not due:\n%s", d.note(t, fixtureDate))
+	if r := d.recordFile(t, "ritual-gcloud"); !strings.Contains(r, "state: TODO") {
+		t.Fatalf("gcloud is not due:\n%s", r)
 	}
 
 	got, err := d.RitualExec(t.Context(), fixtureDate, "gcloud")
@@ -111,8 +104,8 @@ func TestRitualExec(t *testing.T) {
 	if want := [][]string{{"gcloud", "auth", "login"}}; !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
-	if note := d.note(t, fixtureDate); !strings.Contains(note, "- ✅ gcloud (project:acme/infra): `gcloud auth login`") || !strings.Contains(note, "— check passed ^ritual-gcloud") {
-		t.Errorf("the item is not DONE:\n%s", note)
+	if r := d.recordFile(t, "ritual-gcloud"); !strings.Contains(r, "state: DONE") || !strings.Contains(r, "summary: 'check passed'") {
+		t.Errorf("the record is not DONE:\n%s", r)
 	}
 	if h.Writes() != "" {
 		t.Errorf("RitualExec wrote to rex:\n%s", h.Writes())

@@ -5,18 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 )
 
 // RitualsInput is rituals' input.
 type RitualsInput struct {
-	Date string `json:"date,omitempty" jsonschema:"the note's date, YYYY-MM-DD; today (UTC) when absent"`
+	Date string `json:"date,omitempty" jsonschema:"the date that names the commit and a close date, YYYY-MM-DD; today (UTC) when absent; rituals are records, which are not dated"`
 }
 
 // RitualsOutput is rituals' result.
@@ -35,7 +36,7 @@ type HarnessAccount struct {
 	Pool    string `json:"pool,omitempty"`
 }
 
-// rituals runs every ritual's check and keeps the note's *Rituals* section to match (ADR 0019).
+// rituals runs every ritual's check and keeps a record of kind ritual for each to match (ADR 0019, ADR 0021).
 // With no ritual configured it writes nothing, and needs no note.
 func (d Deps) rituals(ctx context.Context, in RitualsInput) (RitualsOutput, error) {
 	states, w, err := d.checkRituals(ctx, in.Date, "rituals", d.Config.Rituals)
@@ -88,7 +89,7 @@ func (d Deps) ritualByName(name string) (config.Ritual, error) {
 // `worklog ritual --run <name>`, which runs the action and then the check (RitualExec). The
 // action is not run here, so this call returns as soon as the tab is open, and nothing waits on
 // the developer. A sentence action has no argv to run and is an error. date, "" for today (UTC),
-// names the note the check updates.
+// names the commit and the close date of the check's update.
 func (d Deps) RitualOpen(ctx context.Context, date, name string) (RitualOpened, error) {
 	r, err := d.ritualByName(name)
 	if err != nil {
@@ -148,18 +149,32 @@ func ritualNames(rs []config.Ritual) string {
 	return strings.Join(names, ", ")
 }
 
-// checkRituals checks rs before it takes the note's lock, then writes their states in one write.
+// checkRituals checks rs before it takes the vault's lock, then writes their records in one
+// mutation.
 func (d Deps) checkRituals(ctx context.Context, date, tool string, rs []config.Ritual) ([]ritual.State, Written, error) {
 	states := []ritual.State{}
 	if len(rs) == 0 {
 		return states, Written{}, nil
 	}
+	vault, err := d.vault()
+	if err != nil {
+		return nil, Written{}, err
+	}
+	date, err = d.dayOf(date)
+	if err != nil {
+		return nil, Written{}, err
+	}
+	runURL, err := d.ritualRunURL(vault, date)
+	if err != nil {
+		return nil, Written{}, err
+	}
 	states = ritual.CheckAll(ctx, d.Ritual, rs)
-	_, w, err := d.write(ctx, date, tool, func(_ *note.Note, src []byte, r note.Renderer) ([]byte, string, error) {
-		out, changes, err := ritual.Apply(src, r, rs, states)
-		return out, ritualHeadline(changes), err
+	res, err := d.records().Mutate(ctx, date, tool, func(tx *record.Tx) (string, error) {
+		changes, err := ritual.Apply(tx, date, rs, states, runURL)
+		return ritualHeadline(changes), err
 	})
-	return states, w, err
+	w := recordWritten(filepath.Join(vault, record.Dir), res)
+	return states, Written(w), err
 }
 
 // ritualHeadline sums up a write of rituals for its commit message.

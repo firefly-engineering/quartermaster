@@ -72,7 +72,7 @@ func (g *gatherer) agents(ctx context.Context) ([]agent, error) {
 // readLines is how much of an agent's recent output refresh reads for a reply.
 const readLines = 400
 
-// reply reads the agent in pane, which the send of item id's prompt recorded, for its reply to
+// reply reads the agent in pane, which the send of record id's prompt recorded, for its reply to
 // the prompt. It returns the reply's GitHub links not in the item's line already, or why there
 // are none to record.
 func (g *gatherer) reply(ctx context.Context, id, pane, title string) (links []string, reason string) {
@@ -98,7 +98,7 @@ func (g *gatherer) reply(ctx context.Context, id, pane, title string) (links []s
 	}
 	all, ok := replyLinks(string(text), id)
 	if !ok {
-		return nil, fmt.Sprintf("no prompt for ^%s in the recent output of %s", id, who)
+		return nil, fmt.Sprintf("no prompt for %s in the recent output of %s", id, who)
 	}
 	had := githubLinks(title)
 	for _, l := range all {

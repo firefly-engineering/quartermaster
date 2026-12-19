@@ -18,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
@@ -58,158 +59,153 @@ const (
 	openPR    = `{"state":"open","html_url":"https://github.com/acme/web/pull/12","pull_request":{"merged_at":null}}`
 )
 
-// TestRefreshSettles refreshes a note that GitHub proves nothing about: the write still ticks
-// the action paired with a ticked Next line and derives the icons, and commits that.
-func TestRefreshSettles(t *testing.T) {
+// refreshRecords are two records GitHub proves nothing about while their refs are open: web-14,
+// an issue being worked on, and login-stack, whose PR is in review.
+func refreshRecords(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"web-14":      recordSrc(t, "web-14", "state: IN_PROGRESS\nkind: issue\ntitle: which session store?\nrepo: acme/web\nref: acme/web#14\n", "", ""),
+		"login-stack": recordSrc(t, "login-stack", "state: IN_REVIEW\nkind: issue\ntitle: login stack\nrepo: acme/web\nref: acme/web#12\nsummary: in review\n", "", ""),
+	}
+}
+
+// TestRefreshNothingProven refreshes records that GitHub proves nothing about: nothing is
+// applied, nothing is written, nothing is committed.
+func TestRefreshNothingProven(t *testing.T) {
 	t.Parallel()
-	const nextLine = "1. [ ] Rotate the staging token · 5 min · [[#^rotate-token|details]]"
-	d := fixtureDeps(t, strings.Replace(string(readFixture(t)), nextLine, strings.Replace(nextLine, "[ ]", "[x]", 1), 1), true)
+	d := vaultDeps(t, refreshRecords(t))
 	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: rex.Client{Run: noRun(t)}}
 	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !out.Changed || !out.Committed || len(out.Applied) != 0 || len(out.SkippedItems) != 2 ||
-		out.SkippedItems[0] != (refresh.Skipped{Item: "session-store", Ref: "acme/web#14", Reason: "acme/web#14 is open"}) ||
-		out.SkippedItems[1] != (refresh.Skipped{Item: "login-stack", Ref: "acme/web#12", Reason: "acme/web#12 is open"}) {
+	if out.Changed || out.Committed || len(out.Applied) != 0 || len(out.SkippedItems) != 2 ||
+		out.SkippedItems[0] != (refresh.Skipped{Item: "login-stack", Ref: "acme/web#12", Reason: "acme/web#12 is open"}) ||
+		out.SkippedItems[1] != (refresh.Skipped{Item: "web-14", Ref: "acme/web#14", Reason: "acme/web#14 is open"}) {
 		t.Errorf("out %+v", out)
-	}
-	d.checkNote(t, edited(t, nextLine, strings.Replace(nextLine, "[ ]", "[x]", 1),
-		"- [ ] Rotate the staging token ^rotate-token", "- [x] Rotate the staging token ^rotate-token",
-		"#### 🔄 Your actions", "#### ✅ Your actions"))
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
-		"worklog(2026-10-16): refresh: no evidence of a change\n") {
-		t.Errorf("commit %q", log)
 	}
 }
 
 // TestRefreshMoves applies what GitHub proves, as one write.
 func TestRefreshMoves(t *testing.T) {
 	t.Parallel()
-	d := fixtureDeps(t, settled(t), true)
+	d := vaultDeps(t, refreshRecords(t))
 	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
 	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := refresh.Applied{Item: "login-stack", Ref: "acme/web#12", From: "IN_REVIEW", To: "DONE",
-		Summary: "merged https://github.com/acme/web/pull/12"}
-	if !out.Changed || !out.Committed || len(out.Applied) != 1 || out.Applied[0].Item != want.Item ||
-		out.Applied[0].Summary != want.Summary || out.Applied[0].To != want.To || len(out.SkippedItems) != 1 {
+	if !out.Changed || !out.Committed || len(out.Applied) != 1 || out.Applied[0].Item != "login-stack" ||
+		out.Applied[0].Summary != "merged https://github.com/acme/web/pull/12" || out.Applied[0].To != "DONE" || len(out.SkippedItems) != 1 {
 		t.Errorf("out %+v", out)
 	}
-	d.checkNote(t, edited(t,
-		"- 🔍 [web#12](https://github.com/acme/web/pull/12) login stack, in review ^login-stack",
-		"- ✅ [web#12](https://github.com/acme/web/pull/12) login stack, in review — merged https://github.com/acme/web/pull/12 ^login-stack",
-		"#### 🔄 Agent queue", "#### ✅ Agent queue"))
+	r := d.rec(t, "login-stack")
+	if r.State != note.Done || r.Closed != fixtureDate || r.Summary != "merged https://github.com/acme/web/pull/12" {
+		t.Errorf("record %+v", r)
+	}
 	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
-		"worklog(2026-10-16): refresh: ^login-stack IN_REVIEW to DONE\n") {
+		"worklog(2026-10-16): refresh: login-stack IN_REVIEW to DONE\n") {
 		t.Errorf("commit %q", log)
 	}
 }
 
-// TestRefreshRefusesUnparseable never writes a note that does not parse.
-func TestRefreshRefusesUnparseable(t *testing.T) {
+// TestRefreshWarnsOfAnUnreadableRecord applies what the readable records prove, and warns of
+// the one that does not parse, leaving it as it is.
+func TestRefreshWarnsOfAnUnreadableRecord(t *testing.T) {
 	t.Parallel()
-	d := fixtureDeps(t, settled(t)+"\n##### ⬜ stray\n", false)
-	if _, err := d.refreshWith(t.Context(), RefreshInput{}, refresh.Reconciler{Tracker: tracker.NewGitHub(noRun(t)), Rex: rex.Client{Run: noRun(t)}}); err == nil || !strings.Contains(err.Error(), "does not parse") {
-		t.Errorf("err %v", err)
+	recs := refreshRecords(t)
+	recs["broken"] = "---\nstate: [unclosed\n---\n"
+	d := vaultDeps(t, recs)
+	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
+	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Applied) != 1 || !slices.ContainsFunc(out.Warnings, func(w string) bool { return strings.Contains(w, "broken") }) {
+		t.Errorf("applied %+v, warnings %q", out.Applied, out.Warnings)
+	}
+	if got := d.recordFile(t, "broken"); got != recs["broken"] {
+		t.Errorf("the unreadable record was rewritten:\n%s", got)
 	}
 }
 
-// The fixture's dropped item, as a fresh dispatch leaves it: its agent is web-13, in pane w1/p1
-// of tab w1/t1 (rexAgent's tab 1).
-const (
-	oldForm      = "- ❌ [web#13](https://github.com/acme/web/issues/13) old form: dropped, superseded by #12 ^old-form"
-	oldFormFresh = "- ❌ [web#13](https://github.com/acme/web/issues/13) old form: dropped, superseded by #12 <!-- qm pane=w1/p1 ws=/ws/acme/web/issue-13 --> ^old-form"
-	oldFormDone  = "- ❌ [web#13](https://github.com/acme/web/issues/13) old form: dropped, superseded by #12 <!-- qm ws=/ws/acme/web/issue-13 --> ^old-form"
-	// A batch with no ref in its place, as a fresh dispatch leaves it: its agent is web-old-form,
-	// in its checkout named after its item id.
-	batchFresh = "- ❌ wave 1: dropped, superseded by #12 <!-- qm pane=w1/p1 ws=/ws/acme/web/old-form --> ^old-form"
-	batchDone  = "- ❌ wave 1: dropped, superseded by #12 <!-- qm ws=/ws/acme/web/old-form --> ^old-form"
-)
+// TestRefreshWritesRituals checks refresh's one mutation holds what it proved and the rituals' records.
+// (TestRefreshUpdatesRituals covers the rituals; this is the plan and them together.)
+func TestRefreshWritesRituals(t *testing.T) {
+	t.Parallel()
+	fails := true
+	d := ritualDeps(t, &fails)
+	for id, src := range refreshRecords(t) {
+		if err := os.MkdirAll(d.Config.Vault.Repo+"/worklog/items", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(d.Config.Vault.Repo+"/worklog/items/"+id+".md", []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
+	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Applied) != 1 || !d.hasRecord("ritual-gcloud") {
+		t.Errorf("out %+v", out)
+	}
+	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+		"worklog(2026-10-16): refresh: login-stack IN_REVIEW to DONE; ritual-gcloud due, ritual-claude due\n") {
+		t.Errorf("commit %q", log)
+	}
+}
 
-// TestRefreshClosesFinishedDispatch closes a DONE or DROPPED item's fresh dispatch tab once its
-// agent is idle or done, or gone, and drops pane= from its marker; it leaves a running agent, a
-// renamed one and a session's pane alone (spec §9.2, §11).
+// finished is a fresh dispatch's record as it is left: DROPPED, its agent web-13 in pane w1/p1
+// of tab w1/t1 (rexAgent's tab 1), its checkout at ws.
+func finished(t *testing.T, state, pane, ws string) string {
+	t.Helper()
+	fm := "state: " + state + "\nkind: issue\ntitle: old form\nrepo: acme/web\nref: acme/web#13\nsummary: superseded by #12\nclosed: 2026-10-15\n"
+	if pane != "" {
+		fm += "pane: " + pane + "\n"
+	}
+	if ws != "" {
+		fm += "ws: " + ws + "\n"
+	}
+	return recordSrc(t, "old-form", fm, "", "")
+}
+
+// TestRefreshClosesFinishedDispatch closes a DONE or DROPPED record's fresh dispatch tab once its
+// agent is idle or done, or gone, and drops its pane; it leaves a running agent, a renamed one
+// and a session's pane alone (spec §9.2, §11). The refresh package tests each case; this checks
+// the wiring through the verb: the tab closes, the record changes, the commit says so.
 func TestRefreshClosesFinishedDispatch(t *testing.T) {
 	t.Parallel()
 	const tabClose = "close w1/t1\n"
+	const ws = "/ws/acme/web/issue-13"
 	for _, c := range []struct {
-		name   string
-		marked string           // the item's line before
-		setup  func(fakeRex)    // rex's state
-		want   string           // the item's line after
-		close  bool             // tab close is called
-		apply  *refresh.Applied // what refresh reports applied; nil for nothing
-		skip   string           // what it reports skipped, "" for nothing
+		name  string
+		state string
+		pane  string
+		setup func(fakeRex)    // rex's state
+		close bool             // tab close is called
+		apply *refresh.Applied // what refresh reports applied; nil for nothing
+		skip  string           // what it reports skipped, "" for nothing
 	}{
-		{name: "idle", marked: oldFormFresh, want: oldFormDone, close: true,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "idle", "/ws/acme/web/issue-13", 1))
-			},
+		{name: "idle", state: "DROPPED", pane: "w1/p1", close: true,
+			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", ws, 1)) },
 			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1"}},
-		{name: "done, its name counted", marked: oldFormFresh, want: oldFormDone, close: true,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13-2", "done", "/ws/acme/web/issue-13", 1))
-			},
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1"}},
-		{name: "a DONE item", marked: strings.Replace(oldFormFresh, "❌", "✅", 1), want: strings.Replace(oldFormDone, "❌", "✅", 1), close: true,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "idle", "/ws/acme/web/issue-13", 1))
-			},
+		{name: "a DONE record", state: "DONE", pane: "w1/p1", close: true,
+			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", ws, 1)) },
 			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DONE", To: "DONE", Pane: "w1/p1", Tab: "w1/t1"}},
-		{name: "a batch's", marked: batchFresh, want: batchDone, close: true,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-old-form", "idle", "/ws/acme/web/old-form", 1))
-			},
-			apply: &refresh.Applied{Item: "old-form", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1"}},
-		{name: "a batch's, renamed", marked: batchFresh, want: batchFresh,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "idle", "/ws/acme/web/old-form", 1))
-			},
-			skip: `its worker in pane w1/p1 is named "web-13", not as its dispatch named it, so it keeps its tab`},
-		{name: "its agent exited", marked: oldFormFresh, want: oldFormDone, close: true,
-			setup: func(h fakeRex) {
-				h.agents()
-				h.panes(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Cwd: "/ws/acme/web/issue-13", Status: ""})
-			},
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1"}},
-		{name: "its pane gone", marked: oldFormFresh, want: oldFormDone,
+		{name: "its pane gone", state: "DROPPED", pane: "w1/p1",
 			setup: func(h fakeRex) { h.agents() },
 			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1"}},
-		{name: "its tab gone as it closes", marked: oldFormFresh, want: oldFormDone, close: true,
+		{name: "working", state: "DROPPED", pane: "w1/p1",
+			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "working", ws, 1)) },
+			skip:  "its worker web-13 in pane w1/p1 is working: its tab closes once it is idle or done"},
+		{name: "renamed", state: "DROPPED", pane: "w1/p1",
+			setup: func(h fakeRex) { h.agents(rexAgent("omp", "mine", "idle", ws, 1)) },
+			skip:  `its worker in pane w1/p1 is named "mine", not as its dispatch named it, so it keeps its tab`},
+		{name: "the close fails", state: "DROPPED", pane: "w1/p1", close: true,
 			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "idle", "/ws/acme/web/issue-13", 1))
-				h.fail("close", "Error: window gone (status=404 code=not_found)")
-			},
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1"}},
-		{name: "working", marked: oldFormFresh, want: oldFormFresh,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "working", "/ws/acme/web/issue-13", 1))
-			},
-			skip: "its worker web-13 in pane w1/p1 is working: its tab closes once it is idle or done"},
-		{name: "blocked", marked: oldFormFresh, want: oldFormFresh,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "blocked", "/ws/acme/web/issue-13", 1))
-			},
-			skip: "its worker web-13 in pane w1/p1 is blocked: its tab closes once it is idle or done"},
-		{name: "renamed", marked: oldFormFresh, want: oldFormFresh,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "mine", "idle", "/ws/acme/web/issue-13", 1))
-			},
-			skip: `its worker in pane w1/p1 is named "mine", not as its dispatch named it, so it keeps its tab`},
-		{name: "a session's agent", marked: oldFormFresh, want: oldFormFresh,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("claude", "web-claude", "idle", "/src/web", 1))
-			},
-			skip: `its worker in pane w1/p1 is named "web-claude", not as its dispatch named it, so it keeps its tab`},
-		{name: "a session send's pane", marked: strings.Replace(oldFormFresh, " ws=/ws/acme/web/issue-13", "", 1),
-			want:  strings.Replace(oldFormFresh, " ws=/ws/acme/web/issue-13", "", 1),
-			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", "/src/web", 1)) }},
-		{name: "the close fails", marked: oldFormFresh, want: oldFormFresh, close: true,
-			setup: func(h fakeRex) {
-				h.agents(rexAgent("omp", "web-13", "idle", "/ws/acme/web/issue-13", 1))
+				h.agents(rexAgent("omp", "web-13", "idle", ws, 1))
 				h.fail("close", "")
 			},
 			skip: "closing tab w1/t1 of pane w1/p1: rex api call session.close_window: close failed; retried next refresh"},
@@ -218,13 +214,13 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 			t.Parallel()
 			h := newFakeRex(t)
 			c.setup(h)
-			d := fixtureDeps(t, edited(t, oldForm, c.marked), true)
-			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: h.Client()}
+			src := finished(t, c.state, c.pane, ws)
+			d := vaultDeps(t, map[string]string{"old-form": src})
+			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, nil)), Rex: h.Client()}
 			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			d.checkNote(t, edited(t, oldForm, c.want))
 			if closed := strings.Contains(h.Writes(), tabClose); closed != c.close {
 				t.Errorf("tab closed: %v, want %v; calls:\n%s", closed, c.close, h.Writes())
 			}
@@ -246,23 +242,29 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 			if skip != c.skip {
 				t.Errorf("skipped %q, want %q", skip, c.skip)
 			}
+			r := d.rec(t, "old-form")
 			if c.apply != nil {
-				headline := "^old-form pane w1/p1 dropped"
+				if r.Pane != "" || r.WS != ws {
+					t.Errorf("record %+v: want its pane dropped and its checkout kept", r)
+				}
+				headline := "old-form pane w1/p1 dropped"
 				if c.apply.Tab != "" {
-					headline = "^old-form tab w1/t1 closed"
+					headline = "old-form tab w1/t1 closed"
 				}
 				if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
 					"worklog(2026-10-16): refresh: "+headline+"\n") {
 					t.Errorf("commit %q", log)
 				}
+			} else if got := d.recordFile(t, "old-form"); got != src {
+				t.Errorf("a record refresh left alone changed:\n%s", got)
 			}
 		})
 	}
 }
 
-// checkoutDeps is fixtureDeps with jj and git, and a project acme/web under projects.root: a
-// jj repo, or a git one, with one commit. Its fresh checkout for issue 13 is ws, made as
-// dispatch makes it, and the fixture's dropped item records it alone, its tab closed already.
+// checkoutDeps is deps with jj and git, and a project acme/web under projects.root: a jj repo,
+// or a git one, with one commit. Its fresh checkout for issue 13 is ws, made as dispatch makes
+// it, and the vault's DROPPED record old-form records it alone, its tab closed already.
 func checkoutDeps(t *testing.T, vcs string) (d Deps, project, ws string) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -270,7 +272,7 @@ func checkoutDeps(t *testing.T, vcs string) (d Deps, project, ws string) {
 		t.Fatal(err)
 	}
 	project, ws = filepath.Join(root, "src", "acme", "web"), filepath.Join(root, "ws", "acme", "web", "issue-13")
-	d = fixtureDeps(t, edited(t, oldForm, strings.Replace(oldForm, " ^old-form", " <!-- qm ws="+ws+" --> ^old-form", 1)), true)
+	d = vaultDeps(t, map[string]string{"old-form": finished(t, "DROPPED", "", ws)})
 	d.Config.Projects.Root = filepath.Join(root, "src")
 	if d.Git, err = exec.LookPath("git"); err != nil {
 		t.Fatal("git not found: run the tests in the dev shell")
@@ -303,12 +305,12 @@ func (d Deps) git(t *testing.T, args ...string) string {
 	return string(out)
 }
 
-// refreshCheckout refreshes d, which GitHub proves nothing about and whose items rex is never
-// asked about, and returns what it reports for the dropped item: applied, or skipped and why.
+// refreshCheckout refreshes d, which GitHub proves nothing about and whose records rex is never
+// asked about, and returns what it reports for the dropped record: applied, or skipped and why.
 func (d Deps) refreshCheckout(t *testing.T) (applied *refresh.Applied, skip string) {
 	t.Helper()
 	rec := d.reconciler()
-	rec.Tracker, rec.Rex = tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), rex.Client{Run: noRun(t)}
+	rec.Tracker, rec.Rex = tracker.NewGitHub(ghFake(t, nil)), rex.Client{Run: noRun(t)}
 	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 	if err != nil {
 		t.Fatal(err)
@@ -326,8 +328,7 @@ func (d Deps) refreshCheckout(t *testing.T) (applied *refresh.Applied, skip stri
 	return applied, skip
 }
 
-// checkRemoved checks that a refresh removed ws and dropped it from the item, whose marker went
-// with it, and committed that.
+// checkRemoved checks that a refresh removed ws and dropped it from the record, and committed that.
 func (d Deps) checkRemoved(t *testing.T, applied *refresh.Applied, skip, ws string) {
 	t.Helper()
 	if want := (refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Workspace: ws}); applied == nil ||
@@ -335,17 +336,19 @@ func (d Deps) checkRemoved(t *testing.T, applied *refresh.Applied, skip, ws stri
 		applied.Pane != "" || applied.Workspace != want.Workspace || skip != "" {
 		t.Errorf("applied %+v, skipped %q; want %+v", applied, skip, want)
 	}
-	d.checkNote(t, edited(t))
+	if r := d.rec(t, "old-form"); r.WS != "" || r.Pane != "" {
+		t.Errorf("the record still holds its checkout: %+v", r)
+	}
 	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("%s is still there: %v", ws, err)
 	}
 	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
-		"worklog(2026-10-16): refresh: ^old-form checkout removed\n") {
+		"worklog(2026-10-16): refresh: old-form checkout removed\n") {
 		t.Errorf("commit %q", log)
 	}
 }
 
-// TestRefreshRemovesFinishedCheckout removes a DONE or DROPPED item's fresh checkout once its
+// TestRefreshRemovesFinishedCheckout removes a DONE or DROPPED record's fresh checkout once its
 // tab is closed: a jj workspace snapshotted, forgotten and deleted; a git worktree removed, never
 // forced, so a dirty one stays until the next refresh finds it clean. Its issue-<N> branch
 // stays (spec §9.2, §11).
@@ -415,7 +418,9 @@ func TestRefreshRemovesFinishedCheckout(t *testing.T) {
 			!strings.Contains(skip, "contains modified or untracked files") || !strings.HasSuffix(skip, "; retried next refresh") {
 			t.Errorf("applied %+v, skipped %q", applied, skip)
 		}
-		d.checkNote(t, edited(t, oldForm, strings.Replace(oldForm, " ^old-form", " <!-- qm ws="+ws+" --> ^old-form", 1)))
+		if r := d.rec(t, "old-form"); r.WS != ws {
+			t.Errorf("a checkout that stays dropped from its record: %+v", r)
+		}
 		if _, err := os.Stat(filepath.Join(ws, "work.txt")); err != nil {
 			t.Fatal(err)
 		}
@@ -458,7 +463,7 @@ func TestRefreshWarnsOfPrivateTracker(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d := fixtureDeps(t, string(readFixture(t)), true)
+			d := vaultDeps(t, refreshRecords(t))
 			d.Beadwork = tracker.NewSyncedBeadwork(tracker.NewBeadwork(func(_ context.Context, _ string, args ...string) ([]byte, error) {
 				if args[0] == "sync" && tc.syncFails {
 					return nil, errors.New("offline")
@@ -497,16 +502,15 @@ func TestRefreshWarnsOfPrivateTracker(t *testing.T) {
 	}
 }
 
-// TestRefreshClosesPrivateTask closes the task of a DONE item through bw once, and shows a bw
+// TestRefreshClosesPrivateTask closes the task of a DONE record through bw once, and shows a bw
 // failure as a warning naming the task, with the refresh itself succeeding.
 func TestRefreshClosesPrivateTask(t *testing.T) {
 	t.Parallel()
-	const done = "- ✅ [web#17](https://github.com/acme/web/issues/17): settled, cookies only"
-	const task = "- ✅ [bw-a1b2](beadwork:acme/web/bw-a1b2): settled, cookies only ^bw1"
+	task := recordSrc(t, "bw1", "state: DONE\nkind: issue\ntitle: settled, cookies only\nrepo: acme/web\nref: beadwork:acme/web/bw-a1b2\nclosed: 2026-10-15\n", "", "")
 	for _, closeFails := range []bool{false, true} {
 		t.Run(map[bool]string{false: "closes", true: "bw fails"}[closeFails], func(t *testing.T) {
 			t.Parallel()
-			d := fixtureDeps(t, edited(t, done, task), true)
+			d := vaultDeps(t, map[string]string{"bw1": task})
 			var mu sync.Mutex
 			var closes []string
 			d.Beadwork = tracker.NewSyncedBeadwork(tracker.NewBeadwork(func(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -523,13 +527,13 @@ func TestRefreshClosesPrivateTask(t *testing.T) {
 				}
 				return nil, nil
 			}, func(string) (string, error) { return "/co/acme/web", nil }))
-			rec := refresh.Reconciler{Tracker: tracker.Router{GitHub: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Beadwork: d.Beadwork},
+			rec := refresh.Reconciler{Tracker: tracker.Router{GitHub: tracker.NewGitHub(ghFake(t, nil)), Beadwork: d.Beadwork},
 				Rex: rex.Client{Run: noRun(t)}}
 			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"close bw-a1b2 --reason worklog item ^bw1 is DONE"}; !slices.Equal(closes, want) {
+			if want := []string{"close bw-a1b2 --reason worklog record bw1 is DONE"}; !slices.Equal(closes, want) {
 				t.Errorf("closes %q, want %q", closes, want)
 			}
 			switch {
@@ -542,12 +546,13 @@ func TestRefreshClosesPrivateTask(t *testing.T) {
 	}
 }
 
-// TestRefreshWritesTriageCandidates keeps a project's triage candidates as items of its Triage
-// bucket, which the project does not have yet, through the real writer; a second refresh changes
-// nothing, and a project whose tracker fails warns while the others are written.
+// TestRefreshWritesTriageCandidates keeps a project's triage candidates as records of kind
+// triage, through the real writer, in a vault with no items directory yet; a second refresh
+// changes nothing, and a project whose tracker fails warns while the others are written.
 func TestRefreshWritesTriageCandidates(t *testing.T) {
 	t.Parallel()
-	d := fixtureDeps(t, settled(t), true)
+	d := vaultDeps(t, nil)
+	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {}, "acme/infra": {}}
 	gh := trackertest.New(t)
 	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 31}, Title: "login page crashes"})
 	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 32}, Title: "ready one", Labels: []string{tracker.Label}})
@@ -559,32 +564,26 @@ func TestRefreshWritesTriageCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Applied) != 1 || out.Applied[0].Item != "triage-web-31" || out.Applied[0].To != "TODO" {
-		t.Errorf("applied %+v", out.Applied)
+	if len(out.Applied) != 1 || out.Applied[0].Item != "web-31" || out.Applied[0].To != "TODO" {
+		t.Fatalf("applied %+v", out.Applied)
 	}
 	if !slices.Contains(out.Warnings, "acme/infra: triage candidates from gh: gh: rate limited") {
 		t.Errorf("warnings %q", out.Warnings)
 	}
-	b, err := os.ReadFile(out.Path)
-	if err != nil {
-		t.Fatal(err)
+	r := d.rec(t, "web-31")
+	if r.Kind != "triage" || r.State != note.Todo || r.Title != "login page crashes" || r.Ref.URL() != "https://github.com/acme/web/issues/31" {
+		t.Errorf("record %+v", r)
 	}
-	got := string(b)
-	if !strings.Contains(got, "#### ⬜ Triage\n\n- ⬜ [web#31](https://github.com/acme/web/issues/31): login page crashes ^triage-web-31\n") {
-		t.Errorf("note:\n%s", got)
-	}
-	if i := strings.Index(got, "#### ⬜ Triage"); i < strings.Index(got, "#### ⬜ Decisions for you") || i > strings.Index(got, " Your actions") {
-		t.Errorf("the Triage bucket is out of template order:\n%s", got)
-	}
+	got := d.recordFile(t, "web-31")
 	again, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(again.Applied) != 0 {
+	if len(again.Applied) != 0 || again.Changed {
 		t.Errorf("a second refresh applied %+v", again.Applied)
 	}
-	if b2, _ := os.ReadFile(again.Path); string(b2) != got {
-		t.Errorf("a second refresh rewrote the note:\n%s", b2)
+	if got2 := d.recordFile(t, "web-31"); got2 != got {
+		t.Errorf("a second refresh rewrote the record:\n%s", got2)
 	}
 }
 
@@ -599,7 +598,7 @@ func TestRefreshWarnsBelowBudgetFloor(t *testing.T) {
 	}{{"below", 100, true}, {"above", 4000, false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			d := fixtureDeps(t, settled(t), true)
+			d := vaultDeps(t, refreshRecords(t))
 			answers := ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
 			gh := func(ctx context.Context, args ...string) ([]byte, error) {
 				if strings.Join(args, " ") == "api rate_limit" {

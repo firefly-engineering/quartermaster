@@ -33,6 +33,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
@@ -72,8 +73,8 @@ func usage(stderr io.Writer) int {
 	_, _ = fmt.Fprintln(stderr, "usage: worklog version\n"+
 		"       worklog serve [--config <file>] [--vault <repo>]\n"+
 		"       worklog note [--config <file>] [--vault <repo>] "+verbs+" [<json input>]\n"+
-		"       worklog send <vault> <date> <item-id>\n"+
-		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <item-id | pane-id>\n"+
+		"       worklog send <vault> <date> <record-id>\n"+
+		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <record-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
@@ -173,8 +174,8 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		err = verifyPrivate(context.Background(), &cfg, h, stderr)
 	}
 	if err == nil && strings.HasPrefix(args[2], qmnote.RitualPrefix) {
-		// A ritual item's ▶ button shares the prompt buttons' one Shell command, which hands its
-		// vault, date and item id to send (spec §9.1): its id opens the ritual's tab.
+		// A ritual record's ▶ button shares the prompt buttons' one Shell command, which hands its
+		// vault, date and record id to send (spec §9.1): its id opens the ritual's tab.
 		return sendRitual(cfg, args, stdout, stderr, h)
 	}
 	if err == nil {
@@ -202,8 +203,8 @@ func sendRitual(cfg config.Config, args []string, stdout, stderr io.Writer, h ho
 	switch {
 	case !qmnote.IsDate(date):
 		err = fmt.Errorf("not a date: %q", date)
-	case !qmnote.ValidID(id):
-		err = fmt.Errorf("not an item id: %q", id)
+	case record.CheckID(id) != nil:
+		err = fmt.Errorf("not a record id: %q", id)
 	case !qmsend.SameDir(vault, filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)):
 		err = fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
 	default:

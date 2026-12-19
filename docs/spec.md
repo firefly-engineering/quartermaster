@@ -53,8 +53,8 @@ One binary, several subcommands:
 | Command | Role |
 |---|---|
 | `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]) |
-| `worklog send <vault> <date> <item-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
-| `worklog jump <item-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
+| `worklog send <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
+| `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base` and `Dashboard.md` at the vault's root ([§4.6], [ADR 0021]) |
 | `worklog migrate [--date <date>]` | one-off: turn the open items of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual item ([§6], [ADR 0019]) |
@@ -578,11 +578,11 @@ Every mutating tool takes the note's lock ([§7]), re-reads the note, applies on
 transition, writes, and commits one jj change. It does not run `refresh` first
 ([ADR 0008]). Every tool returns the affected units as structured JSON and the note's path.
 
-`item_upsert`, `item_transition`, `action_upsert`, `next_set`, `day_read` and `attention` act on
-records ([§4.5], [ADR 0021]): they take the vault-wide lock, write one or more files (a record, and
-the journal when `item_transition` files a Part), and commit once. `day_open` writes the journal
-([§4.7]). Until the dispatch, refresh and bosun tools move to records, `refresh`, `prompt_send`,
-`task_dispatch` and `rituals` still read and write the old note's layout.
+`item_upsert`, `item_transition`, `action_upsert`, `next_set`, `day_read`, `attention`, `refresh`,
+`rituals`, `prompt_send`, `task_dispatch` and `worklog send` act on records ([§4.5], [ADR 0021]):
+they take the vault-wide lock, write one or more files (a record, and the journal when
+`item_transition` files a Part), and commit once. `day_open` writes the journal ([§4.7]); bosun's
+client still speaks the old tool schemas until it moves onto these verbs.
 
 | Tool | Does | Draft equivalent |
 |---|---|---|
@@ -599,15 +599,15 @@ the journal when `item_transition` files a Part), and commit once. `day_open` wr
 | `status_set` | Rewrite the status line. | — |
 | `carryover_verdict` | Removed ([ADR 0021]): the journal has no carry-over. It takes any input and answers with an error naming the ADR, which says a record stays open until `item_transition` closes it. | — |
 | `migrate` | One-off: turn the open work items of the latest note of the old layout (or of `date`), and its carry-over rows not closed, into records, in one commit (§4.7): `{date?}`. Returns `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`. Idempotent: a record that exists is left alone and listed. The old note is never rewritten. The CLI form is `worklog migrate [--date <date>]`. | — |
-| `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the item (`worklog item ^id is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); the *Triage* bucket ([ADR 0018]): for each project with a section, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` item per candidate that no item of the project tracks yet, with the issue's ref and title and an id derived from the ref as dispatch derives it, behind the prefix `triage-` so it never shares an id with the *Agent queue* item bosun makes for the same ref (`triage-web-12`, `triage-eng-412`, `triage-bw-a1b2`); it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves an item of *Triage* with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other item: not one outside *Triage*, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` item with a `fresh` dispatch marker whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws=` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
-| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep the *Rituals* section ([§4.1]) to match, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers, and `harnesses` each harness's `{kind, account, pool?}` by name, so a caller can tell which account a tier draws on ([ADR 0020]); the checks run before the note's lock is taken. With no ritual configured it writes nothing and needs no note. `refresh` runs the same code, and returns the states as `rituals`. | — |
+| `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each configured project, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves an item of *Triage* with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `DONE` or `DROPPED` record with a `fresh` dispatch, it also closes the dispatch's tab once its worker is finished, and drops `pane`; on a later `refresh`, with `ws` alone left, it removes the dispatch's checkout and drops `ws` ([§9.2]). It reads every record in the vault, in id order, so `applied` is in id order; it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
+| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers, and `harnesses` each harness's `{kind, account, pool?}` by name, so a caller can tell which account a tier draws on ([ADR 0020]); the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `projects_read` | The projects the config declares, sorted by repo: `{projects: [{repo, linear?: {team, project?}}]}`, `linear` when `projects."o/r".linear` names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team from it ([bosun](bosun.md)). | — |
-| `prompt_send` | Send a work item's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane on the item's `qm` marker and leaves its state. | — |
-| `task_dispatch` | Start work on a ref, or on a work item by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. | `task_dispatch` |
+| `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane in the record's `pane` and leaves its state. | — |
+| `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. The record is claimed (`IN_PROGRESS`, with `pane` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). | `task_dispatch` |
 | `private_task` | Write to a project's private tracker ([ADR 0017]); the CLI verb is `private_task`. `{action: "create", project, title, description?, type?, priority? (0 to 4), labels?}` runs `bw create --silent` in the project's main checkout, which prints the new task's id alone, then `bw sync`, and returns the task's `beadwork:owner/repo/<task>` link in `ref`. The task always carries `needs-triage`, whatever `labels` says, as beadwork records no author. `{action: "comment", ref, text}` runs `bw comment` on an existing task, then syncs; an unknown id is an error naming it. A project with no `private = { remote = … }` (§3) is refused, naming that setting, and one whose guards fail never loads (§3). A title or comment starting with `-` is refused, as `bw` would read it as a flag. A failed `bw sync` is a line in `warnings`, never an error: the write has landed locally. It reads, lists and closes nothing, and writes no note, so it commits nothing and takes no `date`. | — |
 
 `worklog jump <item-id | pane-id>` focuses the pane with rex's `session.focus_block`; given an item id, it
-reads the pane from the item's `qm` marker in the note of `--date` (today's by default), and refuses an item
+reads the pane from the record's `pane` (`--date` is accepted and ignored), and refuses a record
 that records none, naming it. `worklog jump --back` calls `focus_history.reverse`. `jump` is a CLI command only,
 not a tool: an agent has no business moving the user's terminal focus.
 
@@ -689,7 +689,7 @@ the installed skill cannot drift ([ADR 0005]).
 
 ### 9.1 `worklog send` (▶ buttons)
 
-The Obsidian Shell commands plugin runs `worklog send <vault> <date> <item-id>` when
+The Obsidian Shell commands plugin runs `worklog send <vault> <date> <record-id>` when
 a button is clicked. Any web page can open an `obsidian://` URI, so the command takes only
 a date and an id and validates both: the date parses as ISO, the id matches §4.1, the note
 exists under the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
@@ -745,31 +745,34 @@ command. ▶ buttons, `prompt_send` and `task_dispatch` `session`
    workspace created before the agent fails to start is left in place and named.
 5. Paste the text into the agent's pane (`block.event`) and press Enter (`rex send-key`),
    with no shell in between, the text ending with the closing line the skill relies on
-   (`send.Closing`): update work item `^<id>`, or `owner/repo#N` for a prompt no block
-   holds, in the note at its path, and refresh *Next*. A send fails, and records nothing,
+   (`send.Closing`): update work item `<id>`, or `owner/repo#N` for a prompt no block
+   holds, in the record at its path. A send fails, and records nothing,
    when the agent does not take its prompt: no `working` or `blocked`, nor a status newer
    than the send, within 15 s ([ADR 0012]).
-6. Record the pane on the item, through the engine ([§7]): its `qm` marker becomes
-   `<!-- qm pane=<id> -->`, replacing any marker it had. A marker with `ws=` is a `fresh`
-   dispatch's (§9.2) and stays as it is: its worker remains the item's agent, and `refresh`
-   closes its tab and removes its checkout by that marker, so replacing it would orphan both
-   and defeat a re-dispatch's guards ([#146](https://github.com/firefly-engineering/quartermaster/issues/146)).
-   The result reports the note unchanged. The item's state is left alone. A failure here
+6. Record the pane on the record, through the engine ([§7]): its `pane` becomes the agent's,
+   replacing any it had. A record with `ws` is a `fresh` dispatch's (§9.2) and stays as it is:
+   its worker remains the record's agent, and `refresh` closes its tab and removes its checkout
+   by `pane` and `ws`, so replacing them would orphan both and defeat a re-dispatch's guards ([#146](https://github.com/firefly-engineering/quartermaster/issues/146)).
+   The result reports the record unchanged. The record's state is left alone, except by a
+   `task_dispatch` `session`, which claims it: one write sets `IN_PROGRESS` and `pane` before step 5
+   pastes, and puts the record back if the paste fails; a record with `ws` is refused (dispatch it
+   fresh). A failure here
    reports the pane prompted.
 
-`refresh` reads an item's reply from the pane its marker records, from its own closing
+`refresh` reads a record's reply from the pane it records, from its own closing
 line up to the next closing line in the pane ([§11]).
 
 Behaviour is a strict port of `worklog-send`; its self-check becomes the Go test suite.
 
 ### 9.2 `task_dispatch`
 
-Input: `{ref: "owner/repo#N" | "<workspace>/<TEAM>-<N>" | "beadwork:owner/repo/<task>" | item: "<item-id>", mode: "session" | "fresh", instruction?}`,
-with exactly one of `ref` and `item`. A Linear ref's project is the one whose note section
-holds its work item, so a Linear ref with no item in a project section is refused, asking for
-one ([ADR 0013]). A beadwork ref, a project's private task ([ADR 0017]), names its project, and
-its item, which a `fresh` dispatch needs, must sit in that project's section. An item with a ref is dispatched as its ref. A **batch**,
-an item with no ref, is dispatched in the project whose section holds it, with its own prompt:
+Input: `{ref: "owner/repo#N" | "<workspace>/<TEAM>-<N>" | "beadwork:owner/repo/<task>" | item: "<record-id>", mode: "session" | "fresh", instruction?}`,
+with exactly one of `ref` and `item`. The record is found by its ref, or by its id. A Linear ref's
+project is the record's `repo`, so a Linear ref with no record, or a record with no `repo`, is
+refused, asking for one ([ADR 0013]). A beadwork ref, a project's private task ([ADR 0017]), names
+its project, and its record, which a `fresh` dispatch needs, must hold that repo. A record with a
+ref is dispatched as its ref. A **batch**, a record with no ref, is dispatched in its `repo`'s
+project, with its own prompt:
 one with no prompt is refused, and so is an id starting with `issue-`, which would name a
 ref's checkout, or with `-`, which jj and git would read as a flag.
 
@@ -820,18 +823,18 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 
      A dispatch again, as after an escalation (step 9), reuses that checkout, so the new agent
      starts on the last one's work. Before creating anything, the project's workspace
-     included, when the item's marker records
-     `pane=` and `ws=`, it closes the previous agent's tab under step 7's guards, which also
+     included, when the record has
+     `pane` and `ws`, it closes the previous agent's tab under step 7's guards, which also
      frees its name. It refuses, "its worker is still running", while that agent is
      `working` or `blocked`, so two agents never write in one checkout. It refuses as well
      when the tab stays for any other reason, as a renamed agent, or the close fails. A pane
-     already gone, or a marker with no `ws=`, closes nothing.
+     already gone, or a record with no `ws`, closes nothing.
 
-     The marker is not the only way to find that agent: an item that no carry-over brought from an
-     earlier day's note, or whose marker was lost, has none. So the dispatch also lists rex's
+     The marker is not the only way to find that agent: a record whose `pane` was lost, or that
+     was created by hand, has none. So the dispatch also lists rex's
      agents, and treats each one named as this dispatch would name its agent, whatever its
      counter, and whose cwd is the checkout or inside it (paths cleaned, symlinks resolved;
-     an agent reporting no cwd does not match), as the marker's. Another owner's repo of the
+     an agent reporting no cwd does not match), as the record's. Another owner's repo of the
      same name has agents named alike but elsewhere: those are left alone, and the counter
      keeps the new agent's name apart. A match gets a finished one's tab closed under the same guards, and
      the dispatch refuses, "an agent of the name this dispatch uses is still running", naming its pane,
@@ -865,22 +868,31 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      default branch whose body carries `Fixes #<N>` (a Linear ref's names the Linear issue
      instead; a private task's holds none of the task), and move the work item to `IN_REVIEW`
      with the PR's link as its summary. A session's prompt and a batch's own are unchanged.
-  6. Record the pane id and checkout path on the work item (an HTML comment
-     `<!-- qm pane=<id> ws=<path> -->` on the item's line), and transition it to
-     `IN_PROGRESS`.
+  6. Claim the record, before the prompt reaches the agent: one write through the engine
+     ([§7]) sets `state: IN_PROGRESS`, the pane id (`pane`) and the checkout path (`ws`), and
+     step 5's paste follows it, so a second dispatch of the record, or a `refresh`, never sees an
+     unclaimed record with a running worker. A paste that fails puts the record back as it
+     was. A fresh dispatch of a ref with no record is refused, asking for `item_upsert`.
+
+  The claim is also the guard against dispatching twice: a record that is `IN_PROGRESS`,
+  `DONE` or `DROPPED` is refused, naming its state, before a workspace, a tab or an agent is
+  made. A record that is `TODO`, `WAITING` or `IN_REVIEW` is dispatched: `WAITING` is
+  escalation's re-dispatch (step 9) and `IN_REVIEW` is bosun's unblock re-dispatch, and both
+  have a stopped worker where `IN_PROGRESS` has a running one. A worker that exited leaves its
+  record `IN_PROGRESS` until `refresh` moves it to `WAITING` (spec §11), after which it is
+  dispatched again.
   7. Once the item is `IN_REVIEW`, `DONE` or `DROPPED`, each `refresh` closes the agent's tab
-     (`session.close_window`, the window the pane is in) and drops `pane=` from the
-     marker, so tabs do not pile up. `ws=` stays, for step 8; an `IN_REVIEW` item's stays until it is `DONE` or `DROPPED`, so unblock reuses the checkout. It closes the tab when both hold:
+     (`session.close_window`, the window the pane is in) and drops `pane`, so tabs do not pile up. `ws` stays, for step 8; an `IN_REVIEW` record's stays until it is `DONE` or `DROPPED`, so unblock reuses the checkout. It closes the tab when both hold:
      - the agent is `idle` or `done`, or no agent runs in the pane any more;
-     - the agent still bears its dispatch name, `<repo>-<N>`, a Linear ref's `<repo>-<team>-<n>`, a private task's `<repo>-<task-id>` or a batch's `<repo>-<item-id>`
-       with its counter, as step 4 gives it for the marker's `ws=` path.
+     - the agent still bears its dispatch name, `<repo>-<N>`, a Linear ref's `<repo>-<team>-<n>`, a private task's `<repo>-<task-id>` or a batch's `<repo>-<id>`
+       with its counter, as step 4 gives it for the record's `ws` path.
 
      A `working` or `blocked` agent, or one in any other status, is left for the next
      `refresh`. Relabelling the agent's pane keeps its tab, and `pane=` stays: that is how the
-     developer keeps one. A pane already gone just has `pane=` dropped. Only a marker with
-     `ws=` records a `fresh` dispatch, so a session's pane is never closed.
+     developer keeps one. A pane already gone just has `pane` dropped. Only a record with
+     `ws` records a `fresh` dispatch, so a session's pane is never closed.
   8. Once `pane=` is dropped, the next `refresh` removes the checkout from the project's
-     checkout, as step 2 made it, and drops `ws=`; the marker, then empty, goes. jj: snapshot
+     checkout, as step 2 made it, and drops `ws`. jj: snapshot
      it (`jj -R <ws> workspace update-stale`, then `jj -R <ws> status`), `jj workspace forget
      <name>` in the checkout, then delete its directory. A workspace whose commit was
      rewritten from another one, as linearising a stack does, is stale: `update-stale` first
@@ -938,18 +950,18 @@ own way; the README shows the snippets for `programs.agentSkills`,
 
 | Failure | Effect | Handling |
 |---|---|---|
-| Worker crashes | Item stays 🔄 | `refresh` asks rex for a `fresh` dispatch's recorded pane (a marker with `ws=`). Gone, or nothing but its shell runs in it, with no transition recorded: move to `WAITING` with "worker exited". Never to `DONE`. A session's pane, recorded by a send with no `ws=`, is the user's agent, not the item's worker: its leaving moves nothing ([§9.1]). |
-| Worker stops without moving its item | Item stays 🔄 `IN_PROGRESS` | `refresh` reads a `fresh` dispatch's pane (a marker with `ws=`): its agent `idle` or `done` and still bearing the name the dispatch gave it, with the item `IN_PROGRESS` and no other transition: move to `WAITING` with `stalled: worker idle in pane <pane>`; `attention` lists it. A working or renamed agent, and a session's pane, move nothing. |
+| Worker crashes | Item stays 🔄 | `refresh` asks rex for a `fresh` dispatch's recorded pane (a record with `ws`). Gone, or nothing but its shell runs in it, with no transition recorded: move to `WAITING` with "worker exited". Never to `DONE`. A session's pane, recorded by a send with no `ws=`, is the user's agent, not the item's worker: its leaving moves nothing ([§9.1]). |
+| Worker stops without moving its item | Item stays 🔄 `IN_PROGRESS` | `refresh` reads a `fresh` dispatch's pane (a record with `ws`): its agent `idle` or `done` and still bearing the name the dispatch gave it, with the item `IN_PROGRESS` and no other transition: move to `WAITING` with `stalled: worker idle in pane <pane>`; `attention` lists it. A working or renamed agent, and a session's pane, move nothing. |
 | Closing a finished `fresh` dispatch's tab fails | Tab stays, `pane=` stays | `refresh` reports the failure as a skipped item and carries on; the next `refresh` retries. A tab already gone counts as closed ([§9.2]). |
 | Removing a finished `fresh` dispatch's checkout fails (dirty git tree, permission error, failed forget) | Checkout stays, `ws=` stays | `refresh` reports the failure as a skipped item and carries on; the next `refresh` retries. It never forces a removal. A checkout already gone counts as removed, and a stale jj workspace is not a failure: its edits are snapshotted first ([§9.2]). |
-| `fresh` dispatch again while the previous worker runs | Two agents would write in one checkout | Refused, "its worker is still running", while the marker's agent is `working` or `blocked`; nothing is created and the item stays. Dispatch again once it is `idle` or `done` ([§9.2]). |
+| `fresh` dispatch again while the previous worker runs | Two agents would write in one checkout | Refused, "its worker is still running", while the record's agent is `working` or `blocked`; nothing is created and the item stays. Dispatch again once it is `idle` or `done` ([§9.2]). |
 | Worker can't finish | Item moves to `WAITING`, `question: …` or `stuck: …` | `question:` goes to the developer. `stuck:` from a non-claude tier is escalated once to `complex-implementation`, re-dispatched by a human; `stuck:` at a claude tier goes to the developer ([§9.2]). |
 | Process dies holding the lock | — | The OS frees an `flock` with the descriptor. |
 | Obsidian writes mid-mutation | Lost edit | Hash check and retry ([§7]); jj history for the narrow window left. |
 | Workspace for a ref already exists | `add` fails | Reuse it if it is the ref's; otherwise fail with its path. `git worktree prune` before a git add. |
 | Unparseable note (hand edit broke a structure) | — | Mutating tools refuse, naming the unit and line; `day_read` returns what it could parse plus the errors. Never rewrite what failed to parse. |
 | rex not found or not answering, label ambiguous or missing, or no checkout to open a project's workspace at | Send fails | Fail with the reason; the item stays **to send**. |
-| Reply to a sent item | `refresh` marks it **acked** with the reply's links | `refresh` reads the reply from the pane the item's `qm` marker records, once its agent is `idle` or `done`. An item that records no pane, such as one sent before sends recorded them, is skipped with why ([§9.1]). |
+| Reply to a sent item | `refresh` marks it **acked** with the reply's links | `refresh` reads the reply from the pane the record's `pane` holds, once its agent is `idle` or `done`. An item that records no pane, such as one sent before sends recorded them, is skipped with why ([§9.1]). |
 | Another prompt sent to the same pane | Its reply's links credited to the earlier item | A reply runs from the line after its item's full closing-line prefix, up to the next closing line for any work item or ref; a mention of `work item ^<id>` in reply prose matches neither. A later prompt's own body, before its closing line, still counts as the earlier reply: a prompt cannot open with a marker, since a slash command must come first ([#90](https://github.com/firefly-engineering/quartermaster/issues/90)). |
 
 ## 12. Open questions

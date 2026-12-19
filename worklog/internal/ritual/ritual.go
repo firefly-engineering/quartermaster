@@ -1,9 +1,9 @@
-// Package ritual checks the rituals of worklog.toml and keeps their items in the note's
-// *Rituals* section (ADR 0019).
+// Package ritual checks the rituals of worklog.toml and keeps a record for each (ADR 0019,
+// ADR 0021).
 //
 // A ritual's check is an argv a [Runner] runs with its stdout discarded: exit 0 means fine,
 // anything else, a timeout or a check that never started means due. Only a short line of the
-// check's stderr reaches the note, since a check may print a credential to stdout; stdout is
+// check's stderr reaches the record, since a check may print a credential to stdout; stdout is
 // never read, logged or returned.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: main gives
@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // Runner runs argv to the end, discarding its stdout, and returns nil on exit 0. A run that
@@ -123,106 +123,85 @@ func ActionText(a config.RitualAction) string {
 // passed is the summary of a ritual item closed because its check passed.
 const passed = "check passed"
 
-// Apply writes states, the result of CheckAll(rs), into src, a note's source, and returns the
-// new source and a line for each item it changed. A due ritual with no item gets a `TODO` one
-// in *Rituals*, which the note gains after *Next* when it has none; a due one whose item is
-// done or dropped reopens it; an open item of a due ritual keeps its state and takes the new
-// reason. A ritual whose check passed moves its open item to `DONE`, and one with no item, or a
-// settled one, writes nothing. An item of a ritual no longer configured stays as it is.
-func Apply(src []byte, r note.Renderer, rs []config.Ritual, states []State) ([]byte, []string, error) {
+// Apply writes states, the result of CheckAll(rs), into tx as records, one per ritual
+// (ADR 0021): kind `ritual`, id `ritual-<name>`, titled `<name> (<scope>): <action>`. A due
+// ritual with no record gets a `TODO` one, with its reason as the summary and `run`, the ▶ URL,
+// when its action is an argv; a due one whose record is done or dropped reopens it; an open
+// record of a due ritual keeps its state and takes the new reason. A ritual whose check passed
+// moves its open record to `DONE`, and one with no record, or a settled one, writes nothing. A
+// record of a ritual no longer configured stays as it is. runURL gives the ▶ URL of a ritual
+// record by its id, "" for none (a vault with no Shell commands id). It returns a line for each
+// record it changed.
+func Apply(tx *record.Tx, date string, rs []config.Ritual, states []State, runURL func(id string) string) ([]string, error) {
 	if len(rs) != len(states) {
-		return nil, nil, fmt.Errorf("%d rituals but %d states", len(rs), len(states))
+		return nil, fmt.Errorf("%d rituals but %d states", len(rs), len(states))
 	}
 	var changes []string
 	for i, st := range states {
-		n, err := note.Parse(src)
-		if err != nil {
-			return nil, nil, fmt.Errorf("the note does not parse: %w", err)
-		}
 		id := note.RitualID(rs[i].Name)
-		it := n.Item(id)
-		if it != nil && (n.Rituals == nil || !slices.Contains(n.Rituals.Items, it)) {
-			return nil, nil, fmt.Errorf("^%s is outside the ## %s section: a ritual's item lives there", id, note.RitualsSection)
+		r, err := tx.Get(id)
+		switch {
+		case errors.Is(err, record.ErrNotFound):
+			r = nil
+		case err != nil:
+			return nil, err
+		case r.Kind != record.KindRitual:
+			return nil, fmt.Errorf("%s is a record of kind %q: the id of a ritual's record is its own", id, r.Kind)
 		}
-		u := note.RitualUnit{Name: st.Name, Scope: st.Scope, Action: ActionText(rs[i].Action), Run: len(rs[i].Action.Argv) > 0}
-		was, _ := stateOf(it)
-		settled := it != nil && (was == note.Done || was == note.Dropped)
+		var was *record.Record
+		if r != nil {
+			was = r.Clone()
+		}
+		settled := r != nil && !r.Open()
+		title := Title(rs[i])
+		verb := "done"
 		switch {
 		case st.Due:
-			u.Icon, u.Summary = note.Todo.Icon(), st.Why
-			if it != nil && !settled {
-				u.Icon = it.Icon
+			verb = "due"
+			if r == nil {
+				r = &record.Record{ID: id, Kind: record.KindRitual, State: note.Todo, Created: date}
+			} else if settled {
+				r.State, r.Closed = note.Todo, ""
 			}
-		case it != nil && !settled:
-			u.Icon, u.Summary = note.Done.Icon(), passed
+			r.Title, r.Summary = title, st.Why
+			r.Run = ""
+			if len(rs[i].Action.Argv) > 0 && runURL != nil {
+				r.Run = runURL(id)
+			}
+		case r != nil && !settled:
+			if err := r.Move(note.Done, passed, date); err != nil {
+				return nil, fmt.Errorf("%s: %w", id, err)
+			}
 		default:
 			continue
 		}
-		var out []byte
-		if it == nil {
-			line, err := r.RitualItem(u)
-			if err != nil {
-				return nil, nil, fmt.Errorf("^%s: %w", id, err)
+		if was == nil {
+			if err := tx.Create(r); err != nil {
+				return nil, fmt.Errorf("%s: %w", id, err)
 			}
-			out = insert(n, src, r, line)
 		} else {
-			title, err := r.RitualTitle(u)
+			b0, err := was.Bytes()
 			if err != nil {
-				return nil, nil, fmt.Errorf("^%s: %w", id, err)
+				return nil, err
 			}
-			at := note.Span{Start: it.IconSpan.Start, End: it.Head.End}
-			if bytes.Equal(bytes.TrimRight(src[at.Start:at.End], "\n"), bytes.TrimRight(title, "\n")) {
+			b1, err := r.Bytes()
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Equal(b0, b1) {
 				continue
 			}
-			out = note.Replace(src, at, title)
+			if err := tx.Update(r); err != nil {
+				return nil, err
+			}
 		}
-		src = out
-		verb := "done"
-		if st.Due {
-			verb = "due"
-		}
-		changes = append(changes, "^"+id+" "+verb)
+		changes = append(changes, id+" "+verb)
 	}
-	return src, changes, nil
+	return changes, nil
 }
 
-func stateOf(it *note.Item) (note.State, bool) {
-	if it == nil {
-		return 0, false
-	}
-	return note.StateOf(it.Icon)
-}
-
-// insert writes a ritual's list line in *Rituals*, adding the section when the note has none.
-func insert(n *note.Note, src []byte, r note.Renderer, line []byte) []byte {
-	rs := n.Rituals
-	switch {
-	case rs == nil:
-		return note.InsertBlock(src, sectionAt(n, src), r.RitualsSection(line))
-	case rs.List == nil:
-		return note.InsertBlock(src, rs.End, line)
-	case string(src[rs.List.Start:rs.List.End]) == note.NothingLine:
-		return note.Replace(src, *rs.List, line)
-	}
-	at := rs.List.End
-	if at > 0 && src[at-1] != '\n' { // a list ending the note with no final newline
-		line = append([]byte("\n"), line...)
-	}
-	return note.Insert(src, at, line)
-}
-
-// sectionAt is where a new *Rituals* section goes: after *Next*, else before the first project,
-// Carry-over or Process section, else at the end.
-func sectionAt(n *note.Note, src []byte) int {
-	switch {
-	case n.Next != nil:
-		return n.Next.End
-	case len(n.Projects) > 0:
-		return n.Projects[0].Start
-	case n.CarryOver != nil:
-		return n.CarryOver.Start
-	case n.Process != nil:
-		return n.Process.Start
-	}
-	return len(src)
+// Title is the title of ritual r's record: its name, its scope and its action as text, on one
+// line.
+func Title(r config.Ritual) string {
+	return strings.Join(strings.Fields(r.Name+" ("+r.Scope+"): "+ActionText(r.Action)), " ")
 }

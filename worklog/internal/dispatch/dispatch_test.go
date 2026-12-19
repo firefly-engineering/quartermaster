@@ -17,40 +17,26 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
 const date = "2026-10-18"
 
-const fence = "```"
-
-// testNote holds a work item for each case: o/r#11 to dispatch, o/r#12 done, o/r#13 with a
-// prompt to another workspace, o/g#5 in a git project, o/r#14 twice.
-const testNote = "# Worklog — " + date + "\n" + `
-## ⬜ o/r
-
-### ⬜ What remains
-
-#### ⬜ Agent queue
-
-- ⬜ [r#11](https://github.com/o/r/issues/11): dispatch ^d11
-- ✅ [r#12](https://github.com/o/r/issues/12): done already ^d12
-- ⬜ [g#5](https://github.com/o/g/issues/5): in git ^g5
-- ⬜ [ENG-412](https://linear.app/acme/issue/ENG-412): linear ^l412
-- ⬜ [bw-a1b2](beadwork:o/r/bw-a1b2): private ^bwa1b2
-- ⬜ [bw-c3d4](beadwork:o/g/bw-c3d4): private, in the wrong section ^bwc3d4
-- ⬜ [r#14](https://github.com/o/r/issues/14): once ^d14a
-- ⬜ [r#14](https://github.com/o/r/issues/14): twice ^d14b
-
-##### ⬜ [r#13](https://github.com/o/r/issues/13): with a prompt
-
-[▶ send to iac](obsidian://shell-commands/?vault=worklog&execute=abc&_date=` + date + `&_item=d13) ^d13
-
-> [!prompt]- Prompt sent to iac
-> ` + fence + `herdr-prompt id=d13 to=iac
-> Please do it.
-> ` + fence + `
-`
+// testRecords holds a record for each case: o/r#11 to dispatch, o/r#12 done, o/r#13 with a
+// prompt to another workspace, o/g#5 in a git project, a Linear and two private tasks, and
+// batch, a record with no ref.
+var testRecords = []struct{ id, fm, to, prompt string }{
+	{"r-11", "state: TODO\nkind: issue\ntitle: dispatch\nrepo: o/r\nref: o/r#11\n", "", ""},
+	{"r-12", "state: DONE\nkind: issue\ntitle: done already\nrepo: o/r\nref: o/r#12\nclosed: 2026-10-01\n", "", ""},
+	{"g-5", "state: TODO\nkind: issue\ntitle: in git\nrepo: o/g\nref: o/g#5\n", "", ""},
+	{"acme-eng-412", "state: TODO\nkind: issue\ntitle: linear\nrepo: o/r\nref: acme/ENG-412\n", "", ""},
+	{"beadwork-bw-a1b2", "state: TODO\nkind: issue\ntitle: private\nrepo: o/r\nref: beadwork:o/r/bw-a1b2\n", "", ""},
+	{"beadwork-bw-c3d4", "state: TODO\nkind: issue\ntitle: private, in the wrong project\nrepo: o/r\nref: beadwork:o/g/bw-c3d4\n", "", ""},
+	{"r-13", "state: TODO\nkind: issue\ntitle: with a prompt\nrepo: o/r\nref: o/r#13\n", "iac", "Please do it."},
+	{"batch", "state: TODO\nkind: send\ntitle: a batch\nrepo: o/r\n", "r", "/mass-implement o/r #1 #2"},
+	{"waiting", "state: WAITING\nkind: issue\ntitle: stuck\nrepo: o/r\nref: o/r#15\nsummary: 'stuck: needs more'\n", "", ""},
+}
 
 // fixture is a vault holding testNote, a jj project o/r and a git project o/g, a workspace
 // root, and a Dispatcher on them with a fake rex, whose new tab is w1/t9, its pane w1/p9.
@@ -60,7 +46,8 @@ type fixture struct {
 	jjRepo    string
 	gitRepo   string
 	root      string
-	notePath  string
+	vault     string // the vault's directory, <repo>/worklog
+	initial   string // every record as written
 	jjBin     string
 	gitBin    string
 	toolchain []string // the env jj and git run with
@@ -83,8 +70,24 @@ func newFixture(t *testing.T) *fixture {
 	f.toolchain = []string{"HOME=" + home, "JJ_CONFIG=" + jjCfg, "GIT_CONFIG_GLOBAL=" + gitCfg, "GIT_CONFIG_NOSYSTEM=1"}
 
 	vaultRepo := t.TempDir()
-	f.notePath = filepath.Join(vaultRepo, "worklog", date+".md")
-	write(t, f.notePath, testNote)
+	f.vault = filepath.Join(vaultRepo, "worklog")
+	for _, r := range testRecords {
+		rec, err := record.Parse(r.id, []byte("---\n"+r.fm+"---\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.to != "" {
+			if err := rec.SetPrompt(r.to, r.prompt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := rec.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(f.vault, record.Dir, r.id+".md"), string(b))
+	}
+	f.initial = f.records(t)
 
 	f.jjRepo = filepath.Join(t.TempDir(), "r")
 	f.run(t, f.jjBin, "git", "init", f.jjRepo)
@@ -150,31 +153,48 @@ func (f *fixture) run(t *testing.T, bin string, args ...string) string {
 // started reports whether dispatch made anything in rex: finding a workspace only reads.
 func (f *fixture) started() bool { return f.rex.Writes() != "" }
 
-func (f *fixture) item(t *testing.T, id string) *note.Item {
+// rec reads record id back.
+func (f *fixture) rec(t *testing.T, id string) *record.Record {
 	t.Helper()
-	src, err := os.ReadFile(f.notePath)
+	r, err := (&record.Store{Engine: f.d.Engine}).Get(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := note.Parse(src)
-	if err != nil {
-		t.Fatalf("%v\n%s", err, src)
-	}
-	it := n.Item(id)
-	if it == nil {
-		t.Fatalf("no ^%s in\n%s", id, src)
-	}
-	return it
+	return r
 }
 
-func (f *fixture) noteSrc(t *testing.T) string {
+// records is every record's file, in id order, as one string: what a test compares to see
+// that nothing was written.
+func (f *fixture) records(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(f.notePath)
+	files, err := filepath.Glob(filepath.Join(f.vault, record.Dir, "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	var b strings.Builder
+	for _, p := range files {
+		src, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.WriteString(p + "\n" + string(src))
+	}
+	return b.String()
 }
+
+// path is the file of record id.
+// set edits record id through the store, as another tool would.
+func (f *fixture) set(t *testing.T, id string, edit func(*record.Record)) {
+	t.Helper()
+	if _, err := (&record.Store{Engine: f.d.Engine}).Update(context.Background(), date, "test", id, func(r *record.Record) error {
+		edit(r)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) path(id string) string { return filepath.Join(f.vault, record.Dir, id+".md") }
 
 func ref(t *testing.T, s string) note.Ref {
 	t.Helper()
@@ -220,7 +240,7 @@ func TestFreshJJ(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
-	if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "d11" || res.Reused || res.Mode != Fresh {
+	if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "r-11" || res.Reused || res.Mode != Fresh {
 		t.Errorf("result %+v", res)
 	}
 	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "issue-11"); !same(t, strings.TrimSpace(got), ws) {
@@ -230,16 +250,12 @@ func TestFreshJJ(t *testing.T) {
 		"When the work is committed, publish it: create the bookmark `issue-11` on its commit, push it with `jj git push -b issue-11`, " +
 		"open a pull request from `issue-11` on the default branch whose body carries a line `Fixes #11`, " +
 		"then move the work item to IN_REVIEW with the pull request's link as its summary.\n\nKeep it small.\n\nWhen this is done, update the worklog with the " +
-		"worklog skill: work item ^d11 in " + f.notePath + ". Record the outcome and refresh Next."
+		"worklog skill: work item r-11 in " + f.path("r-11") + ". Record the outcome and refresh Next."
 	if got, want := f.rex.Writes(), freshCalls(ws, 11, prompt); got != want {
 		t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
 	}
-	it := f.item(t, "d11")
-	if it.Icon != note.IconInProgress || it.Dispatch == nil || *it.Dispatch != (note.Dispatch{Pane: "w1/p9", Workspace: ws}) {
-		t.Errorf("item %+v dispatch %+v", it, it.Dispatch)
-	}
-	if !strings.Contains(f.noteSrc(t), "<!-- qm pane=w1/p9 ws="+ws+" --> ^d11\n") {
-		t.Errorf("note:\n%s", f.noteSrc(t))
+	if r := f.rec(t, "r-11"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws || r.Summary != freshSummary {
+		t.Errorf("record %+v", r)
 	}
 }
 
@@ -257,13 +273,13 @@ func TestFreshLinear(t *testing.T) {
 			if by == "ref" {
 				res, err = f.d.Dispatch(context.Background(), date, ref(t, "acme/ENG-412"), Fresh, "")
 			} else {
-				res, err = f.d.DispatchItem(context.Background(), date, "l412", Fresh, "")
+				res, err = f.d.DispatchItem(context.Background(), date, "acme-eng-412", Fresh, "")
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			ws := filepath.Join(f.root, "o", "r", "eng-412")
-			if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "l412" || res.Ref != "acme/ENG-412" {
+			if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "acme-eng-412" || res.Ref != "acme/ENG-412" {
 				t.Errorf("result %+v", res)
 			}
 			if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "eng-412"); !same(t, strings.TrimSpace(got), ws) {
@@ -273,12 +289,12 @@ func TestFreshLinear(t *testing.T) {
 				"When the work is committed, publish it: create the bookmark `eng-412` on its commit, push it with `jj git push -b eng-412`, " +
 				"open a pull request from `eng-412` on the default branch whose body carries the Linear issue eng-412 (https://linear.app/acme/issue/ENG-412), " +
 				"then move the work item to IN_REVIEW with the pull request's link as its summary.\n\nWhen this is done, update the worklog with the " +
-				"worklog skill: work item ^l412 in " + f.notePath + ". Record the outcome and refresh Next."
+				"worklog skill: work item acme-eng-412 in " + f.path("acme-eng-412") + ". Record the outcome and refresh Next."
 			if got, want := f.rex.Writes(), freshCallsNamed("r-eng-412", ws, prompt); got != want {
 				t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
 			}
-			if !strings.Contains(f.noteSrc(t), "<!-- qm pane=w1/p9 ws="+ws+" --> ^l412\n") {
-				t.Errorf("note:\n%s", f.noteSrc(t))
+			if r := f.rec(t, "acme-eng-412"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws {
+				t.Errorf("record %+v", r)
 			}
 			// The tab-close guard knows the agent by that name.
 			if !IsFreshAgent("r-eng-412", ws) || !IsFreshAgent("r-eng-412-2", ws) || IsFreshAgent("r-412", ws) {
@@ -307,13 +323,13 @@ func TestFreshBeadwork(t *testing.T) {
 			if by == "ref" {
 				res, err = f.d.Dispatch(context.Background(), date, ref(t, "beadwork:o/r/bw-a1b2"), Fresh, "Keep it small.")
 			} else {
-				res, err = f.d.DispatchItem(context.Background(), date, "bwa1b2", Fresh, "Keep it small.")
+				res, err = f.d.DispatchItem(context.Background(), date, "beadwork-bw-a1b2", Fresh, "Keep it small.")
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			ws := filepath.Join(f.root, "o", "r", "bw-a1b2")
-			if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "bwa1b2" || res.Ref != "beadwork:o/r/bw-a1b2" {
+			if res.Workspace != ws || res.Pane != "w1/p9" || res.Item != "beadwork-bw-a1b2" || res.Ref != "beadwork:o/r/bw-a1b2" {
 				t.Errorf("result %+v", res)
 			}
 			if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "bw-a1b2"); !same(t, strings.TrimSpace(got), ws) {
@@ -327,7 +343,7 @@ func TestFreshBeadwork(t *testing.T) {
 				"Never quote the task", "from the diff",
 				"create the bookmark `bw-a1b2` on its commit, push it with `jj git push -b bw-a1b2`",
 				"open a pull request from `bw-a1b2` on the default branch, with none of the task in it",
-				"move the work item to IN_REVIEW", "Keep it small.", "work item ^bwa1b2 in " + f.notePath,
+				"move the work item to IN_REVIEW", "Keep it small.", "work item beadwork-bw-a1b2 in " + f.path("beadwork-bw-a1b2"),
 			} {
 				if !strings.Contains(w, want) {
 					t.Errorf("rex writes lack %q:\n%s", want, w)
@@ -336,8 +352,8 @@ func TestFreshBeadwork(t *testing.T) {
 			if strings.Contains(w, "/implement") || strings.Contains(w, "/skill:implement") {
 				t.Errorf("a private task has no URL to implement:\n%s", w)
 			}
-			if !strings.Contains(f.noteSrc(t), "<!-- qm pane=w1/p9 ws="+ws+" --> ^bwa1b2\n") {
-				t.Errorf("note:\n%s", f.noteSrc(t))
+			if r := f.rec(t, "beadwork-bw-a1b2"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws {
+				t.Errorf("record %+v", r)
 			}
 			// The tab-close guard knows the agent by that name.
 			if !IsFreshAgent("r-bw-a1b2", ws) || !IsFreshAgent("r-bw-a1b2-2", ws) || IsFreshAgent("r-a1b2", ws) {
@@ -365,13 +381,13 @@ func TestFreshBeadworkRefuses(t *testing.T) {
 			f.Add(c)
 			return f
 		}, "beadwork:o/r/bw-a1b2", "is closed"},
-		{"item in another project's section", func(t *testing.T) tracker.Tracker {
+		{"record in another project", func(t *testing.T) tracker.Tracker {
 			f := trackertest.New(t)
 			c := task
 			c.Ref.Repo, c.Ref.Task = "o/g", "bw-c3d4"
 			f.Add(c)
 			return f
-		}, "beadwork:o/g/bw-c3d4", "is in the section"},
+		}, "beadwork:o/g/bw-c3d4", "is in the project"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -391,8 +407,9 @@ func TestFreshBeadworkRefuses(t *testing.T) {
 	}
 }
 
-// TestFreshReuses dispatches the same ref again: the workspace is reused, and the item, already
-// IN_PROGRESS, gets the new marker.
+// TestFreshReuses dispatches the same ref again, once its worker stopped and its record is
+// WAITING (an escalation's re-dispatch): the workspace is reused, and the record, claimed again,
+// gets the new marker.
 func TestFreshReuses(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -401,6 +418,10 @@ func TestFreshReuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(ws, "work.txt"), "in flight")
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "IN_PROGRESS") {
+		t.Fatalf("a record whose worker runs is dispatched again: %v", err)
+	}
+	f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: needs a bigger model" })
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -411,8 +432,8 @@ func TestFreshReuses(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(ws, "work.txt")); err != nil || string(b) != "in flight" {
 		t.Errorf("the workspace was clobbered: %q %v", b, err)
 	}
-	if strings.Count(f.noteSrc(t), "<!-- qm ") != 1 || f.item(t, "d11").Icon != note.IconInProgress {
-		t.Errorf("note:\n%s", f.noteSrc(t))
+	if r := f.rec(t, "r-11"); r.State != note.InProgress || r.WS != ws || r.Pane != "w1/p10" || r.Summary != freshSummary {
+		t.Errorf("record %+v", r)
 	}
 }
 
@@ -427,7 +448,7 @@ func TestFreshRefusesAnotherWorkspace(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), filepath.Base(elsewhere)) {
 			t.Fatalf("err %v, want the other workspace's path", err)
 		}
-		if f.started() || f.noteSrc(t) != testNote {
+		if f.started() || f.records(t) != f.initial {
 			t.Error("dispatch went on")
 		}
 	})
@@ -492,16 +513,20 @@ func TestFreshGit(t *testing.T) {
 	if b := strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "branch", "--show-current")); b != "issue-5" {
 		t.Errorf("branch %q", b)
 	}
-	if d := f.item(t, "g5").Dispatch; d == nil || d.Workspace != ws {
-		t.Errorf("dispatch %+v", d)
+	if r := f.rec(t, "g-5"); r.WS != ws {
+		t.Errorf("record %+v", r)
 	}
-	// Reused as it is; then, its directory gone, pruned and added again on its branch.
+	// Reused as it is, its worker stopped; then, its directory gone, pruned and added again on
+	// its branch.
+	waiting := func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" }
+	f.set(t, "g-5", waiting)
 	if res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/g#5"), Fresh, ""); err != nil || !res.Reused {
 		t.Fatalf("again: %+v %v", res, err)
 	}
 	if err := os.RemoveAll(ws); err != nil {
 		t.Fatal(err)
 	}
+	f.set(t, "g-5", waiting)
 	if res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/g#5"), Fresh, ""); err != nil || res.Reused {
 		t.Fatalf("after removal: %+v %v", res, err)
 	}
@@ -523,8 +548,8 @@ func TestFreshRexFails(t *testing.T) {
 	if _, err := os.Stat(ws); err != nil {
 		t.Errorf("workspace: %v", err)
 	}
-	if f.noteSrc(t) != testNote {
-		t.Errorf("the note changed:\n%s", f.noteSrc(t))
+	if f.records(t) != f.initial {
+		t.Errorf("the records changed:\n%s", f.records(t))
 	}
 }
 
@@ -543,23 +568,98 @@ func TestFreshPromptFails(t *testing.T) {
 		t.Errorf("err %v holds the prompt", err)
 	}
 	if !strings.Contains(err.Error(), "is not moved") {
-		t.Errorf("err %v does not say the item stays", err)
+		t.Errorf("err %v does not say the record stays", err)
 	}
-	if f.noteSrc(t) != testNote {
-		t.Errorf("the note changed:\n%s", f.noteSrc(t))
+	if f.records(t) != f.initial {
+		t.Errorf("the claim stayed after the prompt failed:\n%s", f.records(t))
 	}
 }
 
-// TestFreshNoteFails reports the started agent's pane when the note cannot be written.
-func TestFreshNoteFails(t *testing.T) {
+// TestFreshClaimFails reports the started agent's pane when the record cannot be claimed, and
+// never prompts it.
+func TestFreshClaimFails(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.rex.Edit(func(s *rextest.State) {
-		s.OnStart = &rextest.File{Path: f.notePath, Text: "# Worklog — " + date + "\n"}
+		s.OnStart = &rextest.File{Path: f.path("r-11"), Text: "not a record"}
 	})
 	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-	if err == nil || !strings.Contains(err.Error(), "w1/p9") || !strings.Contains(err.Error(), "not recorded") {
+	if err == nil || !strings.Contains(err.Error(), "w1/p9") || !strings.Contains(err.Error(), "not claimed") {
 		t.Fatalf("err %v, want the pane", err)
+	}
+	if strings.Contains(f.rex.Writes(), "/skill:implement") {
+		t.Errorf("the agent was prompted:\n%s", f.rex.Writes())
+	}
+}
+
+// TestFreshClaimsBeforePrompt: when rex is told to type the prompt, the record already reads
+// IN_PROGRESS with the agent's pane and the workspace (ADR 0021): the order is the claim, then
+// the work.
+func TestFreshClaimsBeforePrompt(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	seen := filepath.Join(t.TempDir(), "at-prompt.md")
+	f.rex.Edit(func(s *rextest.State) { s.OnPrompt = &rextest.Copy{From: f.path("r-11"), To: seen} })
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("rex was never prompted: %v", err)
+	}
+	r, err := record.Parse("r-11", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != res.Workspace {
+		t.Errorf("when rex was prompted the record was %s, pane %q, ws %q: want IN_PROGRESS in w1/p9 at %s", r.State, r.Pane, r.WS, res.Workspace)
+	}
+}
+
+// TestClaimed refuses a record that is claimed, naming its state, in both modes, before anything
+// is made or sent; WAITING and IN_REVIEW, which a stopped worker leaves, are dispatched again.
+func TestClaimed(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{Fresh, Session} {
+		for _, state := range []note.State{note.InProgress, note.Done, note.Dropped} {
+			t.Run(mode+"/"+state.String(), func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary, r.Closed = state, "x", "2026-10-01" })
+				before := f.records(t)
+				for _, run := range []func() error{
+					func() error {
+						_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), mode, "")
+						return err
+					},
+					func() error { _, err := f.d.DispatchItem(context.Background(), date, "r-11", mode, ""); return err },
+				} {
+					if err := run(); err == nil || !strings.Contains(err.Error(), state.String()) {
+						t.Errorf("err %v does not name %s", err, state)
+					}
+				}
+				if f.started() || f.records(t) != before {
+					t.Errorf("a refused dispatch acted")
+				}
+				if _, err := os.Stat(f.root); !os.IsNotExist(err) {
+					t.Errorf("workspace root: %v", err)
+				}
+			})
+		}
+	}
+	for _, state := range []note.State{note.Waiting, note.InReview} {
+		t.Run("again/"+state.String(), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = state, "stuck: x" })
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			if r := f.rec(t, "r-11"); r.State != note.InProgress || r.Summary != freshSummary {
+				t.Errorf("record %+v", r)
+			}
+		})
 	}
 }
 
@@ -574,16 +674,16 @@ func TestSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Pane != "w2/p1" || res.To != "iac" || res.Item != "d13" || !res.Note.Changed {
+		if res.Pane != "w2/p1" || res.To != "iac" || res.Item != "r-13" || !res.Note.Changed {
 			t.Errorf("result %+v", res)
 		}
 		want := "paste w2/p1 Please do it.\n\nToday.\n\nWhen this is done, update the " +
-			"worklog with the worklog skill: work item ^d13 in " + f.notePath + ". Record the outcome and refresh Next.\nsend-key w2/p1 enter\n"
+			"worklog with the worklog skill: work item r-13 in " + f.path("r-13") + ". Record the outcome and refresh Next.\nsend-key w2/p1 enter\n"
 		if got := f.rex.Writes(); got != want {
 			t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
 		}
-		if src := f.noteSrc(t); !strings.Contains(src, "_item=d13) <!-- qm pane=w2/p1 --> ^d13\n") || strings.Count(src, "<!-- qm ") != 1 {
-			t.Errorf("note:\n%s", f.noteSrc(t))
+		if r := f.rec(t, "r-13"); r.Pane != "w2/p1" || r.WS != "" || r.State != note.InProgress || r.Summary != sessionSummary {
+			t.Errorf("record %+v", r)
 		}
 	})
 	t.Run("a Linear ref, to the project of its item", func(t *testing.T) {
@@ -593,11 +693,11 @@ func TestSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Pane != "w1/p1" || res.To != "r" || res.Item != "l412" {
+		if res.Pane != "w1/p1" || res.To != "r" || res.Item != "acme-eng-412" {
 			t.Errorf("result %+v", res)
 		}
 		want := "paste w1/p1 /skill:implement https://linear.app/acme/issue/ENG-412" +
-			"\n\nWhen this is done, update the worklog with the worklog skill: work item ^l412 in " + f.notePath +
+			"\n\nWhen this is done, update the worklog with the worklog skill: work item acme-eng-412 in " + f.path("acme-eng-412") +
 			". Record the outcome and refresh Next.\nsend-key w1/p1 enter\n"
 		if got := f.rex.Writes(); got != want {
 			t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
@@ -606,7 +706,7 @@ func TestSession(t *testing.T) {
 	t.Run("/implement, to the project's session", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
-		for _, c := range []struct{ ref, what string }{{"o/r#11", "work item ^d11"}, {"o/r#40", "o/r#40"}} {
+		for _, c := range []struct{ ref, what, path string }{{"o/r#11", "work item r-11", f.path("r-11")}, {"o/r#40", "o/r#40", filepath.Join(f.vault, record.Dir)}} {
 			f.rex.ClearCalls()
 			res, err := f.d.Dispatch(context.Background(), date, ref(t, c.ref), "", "")
 			if err != nil {
@@ -617,14 +717,14 @@ func TestSession(t *testing.T) {
 			}
 			n := strings.TrimPrefix(c.ref, "o/r#")
 			want := "paste w1/p1 /skill:implement https://github.com/o/r/issues/" + n +
-				"\n\nWhen this is done, update the worklog with the worklog skill: " + c.what + " in " + f.notePath +
+				"\n\nWhen this is done, update the worklog with the worklog skill: " + c.what + " in " + c.path +
 				". Record the outcome and refresh Next.\nsend-key w1/p1 enter\n"
 			if got := f.rex.Writes(); got != want {
 				t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
 			}
 		}
-		if src := f.noteSrc(t); !strings.Contains(src, "dispatch <!-- qm pane=w1/p1 --> ^d11\n") || strings.Count(src, "<!-- qm ") != 1 {
-			t.Errorf("note:\n%s", f.noteSrc(t))
+		if r := f.rec(t, "r-11"); r.Pane != "w1/p1" || r.State != note.InProgress {
+			t.Errorf("record %+v", r)
 		}
 	})
 	t.Run("no available agent spawns one", func(t *testing.T) {
@@ -641,8 +741,8 @@ func TestSession(t *testing.T) {
 			"paste w1/p9 omp --model glm-5\nsend-key w1/p9 enter\npaste w1/p9 "; !strings.Contains(f.rex.Writes(), want) {
 			t.Errorf("rex writes:\n%s\nwant:\n%s", f.rex.Writes(), want)
 		}
-		if src := f.noteSrc(t); !strings.Contains(src, "<!-- qm pane=w1/p9 --> ^d11\n") {
-			t.Errorf("note:\n%s", src)
+		if r := f.rec(t, "r-11"); r.Pane != "w1/p9" {
+			t.Errorf("record %+v", r)
 		}
 	})
 }
@@ -655,8 +755,7 @@ func TestRefuses(t *testing.T) {
 	}{
 		{"o/r#12", Fresh, "DONE"},
 		{"o/r#12", Session, "DONE"},
-		{"o/r#14", Session, "^d14a, ^d14b"},
-		{"o/r#40", Fresh, "no work item"},
+		{"o/r#40", Fresh, "no record"},
 		{"x/y#1", Fresh, "x/y"},
 		{"o/r#11", "later", "mode"},
 		{"acme/ENG-999", Fresh, "item_upsert"},
@@ -666,8 +765,11 @@ func TestRefuses(t *testing.T) {
 			t.Errorf("%s %s: %v, want %q", c.ref, c.mode, err, c.want)
 		}
 	}
-	if _, err := f.d.Dispatch(context.Background(), "2026-10-17", ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "no note") {
-		t.Errorf("no note: %v", err)
+	if _, err := f.d.Dispatch(context.Background(), "2026-02-30", ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "not a date") {
+		t.Errorf("a bad date: %v", err)
+	}
+	if _, err := f.d.DispatchItem(context.Background(), date, "missing", Fresh, ""); err == nil || !strings.Contains(err.Error(), "no record missing") {
+		t.Errorf("no record: %v", err)
 	}
 	g := f.d
 	g.Config.Tiers = nil
@@ -680,7 +782,7 @@ func TestRefuses(t *testing.T) {
 	if _, err := g.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "whitespace") {
 		t.Errorf("a root with a space: %v", err)
 	}
-	if len(f.rex.Calls()) != 0 || f.noteSrc(t) != testNote {
+	if len(f.rex.Calls()) != 0 || f.records(t) != f.initial {
 		t.Error("a refused dispatch acted")
 	}
 	if _, err := os.Stat(f.root); !os.IsNotExist(err) {
@@ -851,11 +953,11 @@ func TestFreshFindsAgentByName(t *testing.T) {
 			f := newFixture(t)
 			f.agents(rex.Agent{Kind: "omp", Name: "r-11-2", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: ws(f, "issue-11"), Status: status})
 			_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-			want := "^d11: an agent of the name this dispatch uses is still running: r-11-2 in pane w1/p4 is " + status
+			want := "r-11: an agent of the name this dispatch uses is still running: r-11-2 in pane w1/p4 is " + status
 			if err == nil || !strings.Contains(err.Error(), want[1:]) {
 				t.Fatalf("err %v, want %q", err, want)
 			}
-			if f.started() || f.noteSrc(t) != testNote {
+			if f.started() || f.records(t) != f.initial {
 				t.Errorf("dispatch went on; rex writes:\n%s", f.rex.Writes())
 			}
 			if _, err := os.Stat(ws(f, "issue-11")); err == nil {
@@ -984,7 +1086,7 @@ func TestFreshCheckoutFails(t *testing.T) {
 		if got := f.run(t, f.gitBin, "-C", project, "worktree", "list", "--porcelain"); strings.Contains(got, "issue-11") {
 			t.Errorf("the worktree record is still there:\n%s", got)
 		}
-		if f.started() || f.noteSrc(t) != testNote {
+		if f.started() || f.records(t) != f.initial {
 			t.Error("dispatch went on")
 		}
 	})
@@ -1021,5 +1123,28 @@ func TestFreshGitCheckoutFails(t *testing.T) {
 	}
 	if _, err := os.Lstat(ws); err == nil {
 		t.Error("the half-made checkout is still there")
+	}
+}
+
+// TestFreshBatch dispatches a record with no ref by its id: its workspace, jj workspace and
+// agent are named after it, the prompt is the record's own, and the record is claimed.
+func TestFreshBatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	res, err := f.d.DispatchItem(context.Background(), date, "batch", Fresh, "Skip #2.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(f.root, "o", "r", "batch")
+	if res.Workspace != ws || res.Item != "batch" || res.Ref != "" || res.Path != f.path("batch") {
+		t.Errorf("result %+v", res)
+	}
+	prompt := "/skill:mass-implement o/r #1 #2\n\nSkip #2.\n\nWhen this is done, update the worklog with the worklog skill: work item batch in " +
+		f.path("batch") + ". Record the outcome and refresh Next."
+	if got, want := f.rex.Writes(), freshCallsNamed("r-batch", ws, prompt); got != want {
+		t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
+	}
+	if r := f.rec(t, "batch"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws {
+		t.Errorf("record %+v", r)
 	}
 }

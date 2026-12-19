@@ -36,31 +36,6 @@ func appendLine(src []byte, end int, lists []note.Span, line []byte) []byte {
 	return note.InsertBlock(src, end, line)
 }
 
-// appendToBucket writes line at the end of bucket b, in place of its `- —` when it holds
-// nothing else. A block, as a ##### item, never joins a list.
-func appendToBucket(src []byte, b *note.Bucket, line []byte, block bool) []byte {
-	if len(b.Lists) == 1 && len(b.Dashes) == 1 && b.Lists[0] == b.Dashes[0] && b.Lists[0].End == b.End &&
-		len(b.Items) == 0 && len(b.Entries) == 0 {
-		return note.Replace(src, b.Dashes[0], line)
-	}
-	if block {
-		return note.InsertBlock(src, b.End, line)
-	}
-	return appendLine(src, b.End, b.Lists, line)
-}
-
-// newBucketAt is where bucket, missing from What remains r, goes: before the first bucket after it
-// in template order, else at the end of r.
-func newBucketAt(r *note.Remains, bucket string) int {
-	order := slices.Index(note.BucketNames, bucket)
-	for _, b := range r.Buckets {
-		if slices.Index(note.BucketNames, b.Name) > order {
-			return b.Start
-		}
-	}
-	return r.End
-}
-
 // appendToProcess writes line at the end of Process, in place of its `- —` when that is all
 // it holds, adding the section at the end of the note when it has none.
 func appendToProcess(n *note.Note, src []byte, r note.Renderer, line []byte) []byte {
@@ -110,3 +85,17 @@ func removeLine(n *note.Note, src []byte, s note.Span) ([]byte, error) {
 
 // partName names Part number of project repo, as errors and headlines do.
 func partName(repo string, number int) string { return repo + ", Part " + strconv.Itoa(number) }
+
+// newProjectAt is where a new project section goes: after the last one, else before
+// Carry-over, else before Process, else at the end.
+func newProjectAt(n *note.Note, src []byte) int {
+	switch {
+	case len(n.Projects) > 0:
+		return n.Projects[len(n.Projects)-1].End
+	case n.CarryOver != nil:
+		return n.CarryOver.Start
+	case n.Process != nil:
+		return n.Process.Start
+	}
+	return len(src)
+}

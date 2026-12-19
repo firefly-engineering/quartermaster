@@ -20,7 +20,7 @@ const secret = "ya29.A0-SECRET-TOKEN"
 // gcloud's exits 1, printing a token to stdout, and claude's passes, printing one too.
 func ritualDeps(t *testing.T, claudeFails *bool) Deps {
 	t.Helper()
-	d := fixtureDeps(t, settled(t), true)
+	d := vaultDeps(t, nil)
 	d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "design": "omp"}
 	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}, "omp": {Kind: "omp", Account: "glm"}}
 	d.Config.Rituals = []config.Ritual{
@@ -57,18 +57,18 @@ func TestRituals(t *testing.T) {
 	if h := out.Harnesses["claude"]; h.Kind != "claude" || h.Account != "claude" || out.Harnesses["omp"].Account != "glm" {
 		t.Errorf("harnesses %v, want each harness's account", out.Harnesses)
 	}
-	got := d.note(t, fixtureDate)
-	for _, want := range []string{"## Rituals\n", "&_item=ritual-gcloud) — check failed: ERROR: reauth ^ritual-gcloud", "gcloud (project:acme/infra): `gcloud auth login` [▶ run](obsidian://shell-commands/?vault=",
-		"claude (harness:claude): Log in with the browser. — check failed: ERROR: reauth ^ritual-claude"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("note lacks %q:\n%s", want, got)
+	gcloud, claude := d.recordFile(t, "ritual-gcloud"), d.recordFile(t, "ritual-claude")
+	for _, want := range []string{"kind: ritual", "state: TODO", "summary: 'check failed: ERROR: reauth'",
+		"gcloud (project:acme/infra): `gcloud auth login`", "run: obsidian://shell-commands/?vault=", "&_item=ritual-gcloud"} {
+		if !strings.Contains(gcloud, want) {
+			t.Errorf("gcloud's record lacks %q:\n%s", want, gcloud)
 		}
 	}
-	if i, j, k := strings.Index(got, "## Next"), strings.Index(got, "## Rituals"), strings.Index(got, "## 🔄 acme/web"); i >= j || j >= k {
-		t.Errorf("Rituals is not between Next and the projects: %d %d %d", i, j, k)
+	if !strings.Contains(claude, "claude (harness:claude): Log in with the browser.") || strings.Contains(claude, "run:") {
+		t.Errorf("claude's record:\n%s", claude)
 	}
 	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
-		"worklog(2026-10-16): rituals: ^ritual-gcloud due, ^ritual-claude due\n") {
+		"worklog(2026-10-16): rituals: ritual-gcloud due, ritual-claude due\n") {
 		t.Errorf("commit %q", log)
 	}
 
@@ -86,15 +86,15 @@ func TestRituals(t *testing.T) {
 		t.Fatal(err)
 	}
 	for what, text := range map[string]string{
-		"note": d.note(t, fixtureDate), "output": string(b),
+		"record": d.recordFile(t, "ritual-gcloud") + d.recordFile(t, "ritual-claude"), "output": string(b),
 		"log": d.jj(t, "log", "--no-graph", "-T", "description"),
 	} {
 		if strings.Contains(text, secret) {
 			t.Errorf("the check's stdout is in the %s:\n%s", what, text)
 		}
 	}
-	if note := d.note(t, fixtureDate); !strings.Contains(note, "- ✅ claude (harness:claude): Log in with the browser. — check passed ^ritual-claude") {
-		t.Errorf("claude not DONE:\n%s", note)
+	if r := d.recordFile(t, "ritual-claude"); !strings.Contains(r, "state: DONE") || !strings.Contains(r, "summary: 'check passed'") {
+		t.Errorf("claude not DONE:\n%s", r)
 	}
 	if !strings.Contains(string(b), `"due": true`) || !strings.Contains(string(b), `"name": "gcloud"`) {
 		t.Errorf("output %s", b)
@@ -118,7 +118,7 @@ func ritualsTool(d Deps) Tool {
 
 func TestRitualsNoneConfigured(t *testing.T) {
 	t.Parallel()
-	d := newDeps(t, friday, nil, false) // no note, no jj: it must not need either
+	d := newDeps(t, friday, nil, false) // no records, no jj: it must not need either
 	out, err := d.rituals(t.Context(), RitualsInput{})
 	if err != nil || out.Changed || out.Rituals == nil || len(out.Rituals) != 0 {
 		t.Errorf("out %+v, err %v", out, err)
@@ -136,9 +136,8 @@ func TestRitualCheck(t *testing.T) {
 	if err != nil || !st.Due || st.Name != "gcloud" {
 		t.Fatalf("state %+v, err %v", st, err)
 	}
-	note := d.note(t, fixtureDate)
-	if !strings.Contains(note, "^ritual-gcloud") || strings.Contains(note, "ritual-claude") {
-		t.Errorf("only gcloud was checked:\n%s", note)
+	if !d.hasRecord("ritual-gcloud") || d.hasRecord("ritual-claude") {
+		t.Errorf("only gcloud was to be checked: gcloud %v, claude %v", d.hasRecord("ritual-gcloud"), d.hasRecord("ritual-claude"))
 	}
 }
 
@@ -166,11 +165,10 @@ func TestRefreshUpdatesRituals(t *testing.T) {
 	if len(out.Rituals) != 2 || !out.Rituals[0].Due {
 		t.Errorf("rituals %+v", out.Rituals)
 	}
-	note := d.note(t, fixtureDate)
-	if !strings.Contains(note, "^ritual-gcloud") || !strings.Contains(note, "^ritual-claude") || strings.Contains(note, secret) {
-		t.Errorf("refresh did not write the rituals:\n%s", note)
+	if !d.hasRecord("ritual-gcloud") || !d.hasRecord("ritual-claude") || strings.Contains(d.recordFile(t, "ritual-gcloud"), secret) {
+		t.Errorf("refresh did not write the rituals")
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.Contains(log, "no evidence of a change; ^ritual-gcloud due") {
+	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.Contains(log, "no evidence of a change; ritual-gcloud due") {
 		t.Errorf("commit %q", log)
 	}
 }

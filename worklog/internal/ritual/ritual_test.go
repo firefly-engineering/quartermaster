@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -11,7 +12,9 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 const token = "ya29.SECRET-TOKEN"
@@ -121,55 +124,52 @@ func TestCheckAllKeepsOrderAndRunsEach(t *testing.T) {
 	}
 }
 
-const base = `---
-date: 2026-05-01
----
+const date = "2026-05-01"
 
-# Worklog — 2026-05-01
+// vault is a vault of records for Apply to write in one mutation each.
+type vault struct {
+	t     *testing.T
+	store *record.Store
+}
 
-**09:00 UTC:** go
-
-## Objectives
-
-| Objective | Done when | Progress |
-|---|---|---|
-| a (o/r) | b | ⬜ |
-
-## Next
-
-1. nothing
-
-## ⬜ o/r
-
-### ⬜ What remains
-
-#### ⬜ Waiting
-
-- —
-
-## Process
-
-- —
-`
-
-func apply(t *testing.T, src string, rs []config.Ritual, states []State) (string, []string) {
+func newVault(t *testing.T) *vault {
 	t.Helper()
-	out, ch, err := Apply([]byte(src), note.Renderer{}, rs, states)
+	return &vault{t: t, store: &record.Store{Engine: &engine.Engine{Repo: t.TempDir()}}}
+}
+
+// apply runs Apply in one mutation.
+func (v *vault) apply(rs []config.Ritual, states []State) []string {
+	v.t.Helper()
+	var ch []string
+	_, err := v.store.Mutate(v.t.Context(), date, "rituals", func(tx *record.Tx) (string, error) {
+		var err error
+		ch, err = Apply(tx, date, rs, states, func(id string) string { return "obsidian://run?item=" + id })
+		return "rituals", err
+	})
 	if err != nil {
-		t.Fatal(err)
+		v.t.Fatal(err)
 	}
-	if _, err := note.Parse(out); err != nil {
-		t.Fatalf("the result does not parse: %v\n%s", err, out)
+	return ch
+}
+
+func (v *vault) get(id string) *record.Record {
+	v.t.Helper()
+	r, err := v.store.Get(id)
+	if err != nil {
+		v.t.Fatal(err)
 	}
-	return string(out), ch
+	return r
+}
+
+// file is record id's file, "" when it has none.
+func (v *vault) file(id string) string {
+	b, _ := os.ReadFile(v.store.Path(id))
+	return string(b)
 }
 
 func TestApply(t *testing.T) {
 	t.Parallel()
-	src := base
-	if _, err := note.Parse([]byte(src)); err != nil {
-		t.Fatalf("fixture: %v", err)
-	}
+	v := newVault(t)
 	gcloud, claude := rit("gcloud", "project:acme/infra"), rit("claude", "harness:claude")
 	claude.Action = config.RitualAction{Text: "Sign in with the browser."}
 	rs := []config.Ritual{gcloud, claude}
@@ -177,103 +177,104 @@ func TestApply(t *testing.T) {
 		return []State{{Name: "gcloud", Scope: gcloud.Scope, Due: true, Why: why}, {Name: "claude", Scope: claude.Scope}}
 	}
 
-	// A fine ritual with no item writes nothing.
-	out, ch := apply(t, src, rs, []State{{Name: "gcloud", Scope: gcloud.Scope}, {Name: "claude", Scope: claude.Scope}})
-	if out != src || len(ch) != 0 {
-		t.Fatalf("fine rituals changed the note: %v\n%s", ch, out)
+	// A fine ritual with no record writes nothing.
+	if ch := v.apply(rs, []State{{Name: "gcloud", Scope: gcloud.Scope}, {Name: "claude", Scope: claude.Scope}}); len(ch) != 0 || v.file("ritual-gcloud") != "" {
+		t.Fatalf("fine rituals wrote: %v", ch)
 	}
 
-	// Due: the section is added after Next, with the item.
-	out, ch = apply(t, src, rs, due("check failed: expired"))
-	n, _ := note.Parse([]byte(out))
-	it := n.Item("ritual-gcloud")
-	if it == nil || n.Rituals == nil || len(n.Rituals.Items) != 1 || it.Icon != note.Todo.Icon() {
-		t.Fatalf("no TODO ritual item:\n%s", out)
+	// Due: a TODO record of kind ritual, with a ▶ for an argv action.
+	ch := v.apply(rs, due("check failed: expired"))
+	r := v.get("ritual-gcloud")
+	if r.Kind != record.KindRitual || r.State != note.Todo || r.Summary != "check failed: expired" || r.Created != date ||
+		r.Title != "gcloud (project:acme/infra): `gcloud login`" || r.Run != "obsidian://run?item=ritual-gcloud" {
+		t.Fatalf("record %+v", r)
 	}
-	if n.Rituals.Start < n.Next.End || n.Projects[0].Start < n.Rituals.End {
-		t.Errorf("Rituals is not between Next and the projects:\n%s", out)
-	}
-	for _, want := range []string{"gcloud (project:acme/infra): `gcloud login`", "check failed: expired", "^ritual-gcloud"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("note lacks %q:\n%s", want, out)
-		}
-	}
-	if len(ch) != 1 || ch[0] != "^ritual-gcloud due" {
+	if len(ch) != 1 || ch[0] != "ritual-gcloud due" {
 		t.Errorf("changes = %v", ch)
 	}
 
 	// The same state again is idempotent.
-	if again, ch := apply(t, out, rs, due("check failed: expired")); again != out || len(ch) != 0 {
-		t.Errorf("a second run changed the note: %v\n%s", ch, again)
+	first := v.file("ritual-gcloud")
+	if ch := v.apply(rs, due("check failed: expired")); v.file("ritual-gcloud") != first || len(ch) != 0 {
+		t.Errorf("a second run changed the record: %v", ch)
 	}
 
-	// A new reason rewrites the summary, keeping the item open.
-	out2, _ := apply(t, out, rs, due("check timed out after 1s"))
-	if !strings.Contains(out2, "check timed out after 1s") || strings.Contains(out2, "expired") {
-		t.Errorf("summary not rewritten:\n%s", out2)
+	// A new reason rewrites the summary, keeping the record open.
+	v.apply(rs, due("check timed out after 1s"))
+	if r := v.get("ritual-gcloud"); r.Summary != "check timed out after 1s" || r.State != note.Todo {
+		t.Errorf("summary not rewritten: %+v", r)
 	}
 
-	// A second due ritual joins the list, with a sentence action.
+	// A second due ritual gets its own record, a sentence action having no ▶.
 	both := []State{{Name: "gcloud", Scope: gcloud.Scope, Due: true, Why: "check failed"}, {Name: "claude", Scope: claude.Scope, Due: true, Why: "check failed"}}
-	out3, _ := apply(t, out, rs, both)
-	n, _ = note.Parse([]byte(out3))
-	if len(n.Rituals.Items) != 2 || !strings.Contains(out3, "claude (harness:claude): Sign in with the browser.") {
-		t.Errorf("want two items:\n%s", out3)
-	}
-
-	// The check passes: the open item closes as DONE, the other stays.
-	passes := []State{{Name: "gcloud", Scope: gcloud.Scope}, {Name: "claude", Scope: claude.Scope, Due: true, Why: "check failed"}}
-	out4, ch := apply(t, out3, rs, passes)
-	n, _ = note.Parse([]byte(out4))
-	if g := n.Item("ritual-gcloud"); g.Icon != note.Done.Icon() || !strings.Contains(g.Title, "check passed") {
-		t.Errorf("gcloud = %+v:\n%s", g, out4)
-	}
-	if c := n.Item("ritual-claude"); c.Icon != note.Todo.Icon() {
+	v.apply(rs, both)
+	if c := v.get("ritual-claude"); c.Title != "claude (harness:claude): Sign in with the browser." || c.Run != "" || c.Kind != record.KindRitual {
 		t.Errorf("claude = %+v", c)
 	}
-	if len(ch) != 1 || ch[0] != "^ritual-gcloud done" {
+
+	// The check passes: the open record closes as DONE, the other stays.
+	passes := []State{{Name: "gcloud", Scope: gcloud.Scope}, {Name: "claude", Scope: claude.Scope, Due: true, Why: "check failed"}}
+	ch = v.apply(rs, passes)
+	if g := v.get("ritual-gcloud"); g.State != note.Done || g.Summary != "check passed" || g.Closed != date {
+		t.Errorf("gcloud = %+v", g)
+	}
+	if c := v.get("ritual-claude"); c.State != note.Todo {
+		t.Errorf("claude = %+v", c)
+	}
+	if len(ch) != 1 || ch[0] != "ritual-gcloud done" {
 		t.Errorf("changes = %v", ch)
 	}
-	// Fine again with a DONE item: nothing to write.
-	if again, ch := apply(t, out4, rs, passes); again != out4 || len(ch) != 0 {
-		t.Errorf("a settled item was rewritten: %v", ch)
+	// Fine again with a DONE record: nothing to write.
+	done := v.file("ritual-gcloud")
+	if ch := v.apply(rs, passes); v.file("ritual-gcloud") != done || len(ch) != 0 {
+		t.Errorf("a settled record was rewritten: %v", ch)
 	}
-	// Due again after DONE: it reopens.
-	out5, _ := apply(t, out4, rs, both)
-	n, _ = note.Parse([]byte(out5))
-	if n.Item("ritual-gcloud").Icon != note.Todo.Icon() || len(n.Rituals.Items) != 2 {
-		t.Errorf("not reopened in place:\n%s", out5)
+	// Due again after DONE: it reopens, in place.
+	v.apply(rs, both)
+	if g := v.get("ritual-gcloud"); g.State != note.Todo || g.Closed != "" {
+		t.Errorf("not reopened: %+v", g)
 	}
 }
 
-func TestApplyKeepsStateOfAnOpenItem(t *testing.T) {
+func TestApplyKeepsStateOfAnOpenRecord(t *testing.T) {
 	t.Parallel()
-	src := base
-	src = strings.Replace(src, "## ⬜ o/r", "## Rituals\n\n- ⏳ gcloud (global): `gcloud login` — old ^ritual-gcloud\n\n## ⬜ o/r", 1)
+	v := newVault(t)
 	g := rit("gcloud", "global")
-	out, _ := apply(t, src, []config.Ritual{g}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "new"}})
-	if !strings.Contains(out, "- ⏳ gcloud (global): `gcloud login` — new ^ritual-gcloud") {
-		t.Errorf("state or summary wrong:\n%s", out)
+	v.apply([]config.Ritual{g}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "old"}})
+	if _, err := v.store.Update(t.Context(), date, "test", "ritual-gcloud", func(r *record.Record) error {
+		r.State, r.Summary = note.Waiting, "old"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v.apply([]config.Ritual{g}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "new"}})
+	if r := v.get("ritual-gcloud"); r.State != note.Waiting || r.Summary != "new" {
+		t.Errorf("state or summary wrong: %+v", r)
 	}
 }
 
-func TestApplyRefusesAnIdOutsideRituals(t *testing.T) {
+func TestApplyRefusesAnIdOfAnotherKind(t *testing.T) {
 	t.Parallel()
-	src := strings.Replace(base, "- —\n\n## Process", "- ⬜ x ^ritual-gcloud\n\n## Process", 1)
-	_, _, err := Apply([]byte(src), note.Renderer{}, []config.Ritual{rit("gcloud", "global")}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "w"}})
-	if err == nil || !strings.Contains(err.Error(), "outside") {
+	v := newVault(t)
+	if _, err := v.store.Create(t.Context(), date, "test", &record.Record{ID: "ritual-gcloud", Kind: record.KindAction, Title: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := v.store.Mutate(t.Context(), date, "rituals", func(tx *record.Tx) (string, error) {
+		_, err := Apply(tx, date, []config.Ritual{rit("gcloud", "global")}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "w"}}, nil)
+		return "rituals", err
+	})
+	if err == nil || !strings.Contains(err.Error(), "kind") {
 		t.Errorf("err = %v", err)
 	}
 }
 
-func TestApplyKeepsAnActionFromBreakingTheLine(t *testing.T) {
+func TestApplyKeepsAnActionOnOneLine(t *testing.T) {
 	t.Parallel()
-	src := base
+	v := newVault(t)
 	g := rit("gcloud", "global")
-	g.Action = config.RitualAction{Text: "open the page — then sign in · twice"}
-	out, _ := apply(t, src, []config.Ritual{g}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "a — b"}})
-	n, _ := note.Parse([]byte(out))
-	if n.Item("ritual-gcloud") == nil {
-		t.Errorf("item lost:\n%s", out)
+	g.Action = config.RitualAction{Text: "open the page\n  then sign in"}
+	v.apply([]config.Ritual{g}, []State{{Name: "gcloud", Scope: "global", Due: true, Why: "a — b"}})
+	if r := v.get("ritual-gcloud"); r.Title != "gcloud (global): open the page then sign in" {
+		t.Errorf("title %q", r.Title)
 	}
 }

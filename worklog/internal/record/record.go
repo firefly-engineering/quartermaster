@@ -270,6 +270,9 @@ func (r *Record) Bytes() ([]byte, error) {
 			text = bytes.ReplaceAll(text, []byte("\n"), []byte(eol))
 		}
 		out.Write(text)
+		// The doc now reads as the fields do: a second call must write what this one did, not
+		// the text the record was read with.
+		r.raw = bytes.Clone(text)
 	}
 	out.WriteString("---" + eol)
 	out.WriteString(r.Body)

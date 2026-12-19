@@ -13,55 +13,59 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-const fence = "```"
+// date is the journal's date of every send; a record is not dated.
+const date = "2026-10-16"
 
-// testNote holds the self-check's two prompts in the format the parser places (spec §4.1):
-// a one-line prompt, and one whose body keeps a relative indent through the callout.
-const testNote = `# Worklog — 2026-10-16
+// testRecords are the records of the vault: a batch with a one-line prompt, two sends with a
+// prompt to the IaC workspace, one of them with a relative indent, and a record with none.
+var testRecords = []struct{ id, fm, to, prompt string }{
+	{"batch-c", "state: TODO\nkind: issue\ntitle: Run batch\nrepo: o/trunk\n", "trunk", "/mass-implement arbora-partners/trunk #871 #819"},
+	{"ask-iac", "state: TODO\nkind: send\ntitle: Deleter SA for IaC\nrepo: o/trunk\n", "IaC", "Please create the deleter SA.\n  Indented line.\nReply with links."},
+	{"send-bare", "state: TODO\nkind: send\ntitle: Bare canary\n", "IaC", "Please do it."},
+	{"bare", "state: TODO\nkind: send\ntitle: No prompt\n", "", ""},
+	{"claimed", "state: IN_PROGRESS\nkind: issue\ntitle: Taken\nrepo: o/trunk\n", "trunk", "Do the thing."},
+}
 
-## ⬜ o/r
+// writeRecord writes record id into the vault's items directory, with prompt block to and text
+// when to is not empty.
+func writeRecord(t *testing.T, vault, id, fm, to, text string) {
+	t.Helper()
+	r, err := record.Parse(id, []byte("---\n"+fm+"---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to != "" {
+		if err := r.SetPrompt(to, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := r.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(vault, record.Dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, record.Dir, id+".md"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
-### ⬜ What remains
+// getRecord reads record id back.
+func getRecord(t *testing.T, vault, id string) *record.Record {
+	t.Helper()
+	r, err := (&record.Store{Engine: &engine.Engine{Repo: vault}}).Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
 
-#### ⬜ Agent queue
-
-##### ⬜ Run batch
-
-[▶ Run batch](obsidian://shell-commands/?execute=x&_date=2026-10-16&_item=batch-c) ^batch-c
-
-> [!prompt]- Prompt sent to trunk
-> ` + fence + `herdr-prompt id=batch-c to=trunk
-> /mass-implement arbora-partners/trunk #871 #819
-> ` + fence + `
-
-#### ⬜ Sent to other repos
-
-##### ⬜ Deleter SA for IaC
-
-To send. ^ask-iac
-
-> [!prompt]- Prompt sent to IaC
-> ` + fence + `herdr-prompt id=ask-iac to=IaC
-> Please create the deleter SA.
->   Indented line.
-> Reply with links.
-> ` + fence + `
-
-##### ⬜ Bare canary
-
-^send-bare
-
-> [!prompt]- Prompt sent to IaC
-> ` + fence + `herdr-prompt id=send-bare to=IaC
-> Please do it.
-> ` + fence + `
-
-##### ⬜ No prompt
-
-Nothing to send. ^bare
-`
+// recordPath is the file of record id.
+func recordPath(vault, id string) string { return filepath.Join(vault, record.Dir, id+".md") }
 
 // writeScript writes a shell script at path, standing in for rex where the test needs no
 // session, only a run.
@@ -82,8 +86,8 @@ func writeScript(t *testing.T, path, script string) {
 func setup(t *testing.T, status string) (vault string, s Sender, f *rextest.Fake) {
 	t.Helper()
 	vault = t.TempDir()
-	if err := os.WriteFile(filepath.Join(vault, "2026-10-16.md"), []byte(testNote), 0o644); err != nil {
-		t.Fatal(err)
+	for _, r := range testRecords {
+		writeRecord(t, vault, r.id, r.fm, r.to, r.prompt)
 	}
 	f = rextest.New(t)
 	f.Edit(func(st *rextest.State) {
@@ -128,26 +132,19 @@ func assertNothingSent(t *testing.T, f *rextest.Fake) {
 	}
 }
 
-func TestNoteParses(t *testing.T) {
-	t.Parallel()
-	if _, err := note.Parse([]byte(testNote)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestSendOneLinePrompt(t *testing.T) {
 	t.Parallel()
 	vault, s, f := setup(t, "idle")
-	got, err := s.Send(context.Background(), vault, "2026-10-16", "batch-c")
+	got, err := s.Send(context.Background(), vault, date, "batch-c")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Sent{ID: "batch-c", To: "trunk", Pane: "wZ/p6", Path: filepath.Join(vault, "2026-10-16.md")}); got.ID != want.ID ||
+	if want := (Sent{ID: "batch-c", To: "trunk", Pane: "wZ/p6", Path: recordPath(vault, "batch-c")}); got.ID != want.ID ||
 		got.To != want.To || got.Pane != want.Pane || got.Path != want.Path || !got.Note.Changed {
 		t.Fatalf("got %+v, want %+v, recorded", got, want)
 	}
-	if b, err := os.ReadFile(got.Path); err != nil || !strings.Contains(string(b), "_item=batch-c) <!-- qm pane=wZ/p6 --> ^batch-c") {
-		t.Fatalf("the note does not record the pane: %v\n%s", err, b)
+	if r := getRecord(t, vault, "batch-c"); r.Pane != "wZ/p6" || r.WS != "" || r.State != note.Todo {
+		t.Fatalf("the record does not record the pane and leave its state: %+v", r)
 	}
 	if got.String() != "sent batch-c to trunk (wZ/p6)" {
 		t.Fatalf("message %q", got.String())
@@ -156,35 +153,40 @@ func TestSendOneLinePrompt(t *testing.T) {
 	if !strings.HasPrefix(out, "wZ/p6\n/mass-implement arbora-partners/trunk #871 #819\n\nWhen this is done, update the worklog") {
 		t.Fatalf("sent %q", out)
 	}
-	want := "^batch-c in " + filepath.Join(vault, "2026-10-16.md") + ". Record the outcome and refresh Next."
+	want := "work item batch-c in " + recordPath(vault, "batch-c") + ". Record the outcome and refresh Next."
 	if !strings.HasSuffix(out, want) {
 		t.Fatalf("sent %q, want suffix %q", out, want)
 	}
 }
 
-// TestSendPromptOnlyItem: a send on an item with a prompt and nothing else, as a vault
-// without Shell commands settings renders it, records its pane and keeps the note parsing:
-// the item's ▶ label is written in italics where its button would go, before the marker
-// (#168).
-func TestSendPromptOnlyItem(t *testing.T) {
+// TestSendPromptOnlyRecord: a send on a record with a prompt and nothing else records its pane
+// and keeps the record parsing.
+func TestSendPromptOnlyRecord(t *testing.T) {
 	t.Parallel()
 	vault, s, _ := setup(t, "idle")
-	got, err := s.Send(context.Background(), vault, "2026-10-16", "send-bare")
+	got, err := s.Send(context.Background(), vault, date, "send-bare")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Pane != "wX/p9" {
 		t.Fatalf("pane %q", got.Pane)
 	}
-	b, err := os.ReadFile(got.Path)
-	if err != nil {
+	if r := getRecord(t, vault, "send-bare"); r.Pane != "wX/p9" {
+		t.Fatalf("the pane is not recorded: %+v", r)
+	}
+}
+
+// TestSendKeepsFreshMarker: a send to a record a fresh dispatch started leaves its marker as
+// it is, since refresh closes the tab and removes the checkout by it.
+func TestSendKeepsFreshMarker(t *testing.T) {
+	t.Parallel()
+	vault, s, _ := setup(t, "idle")
+	writeRecord(t, vault, "fresh", "state: IN_PROGRESS\nkind: issue\ntitle: F\nrepo: o/trunk\npane: wZ/p3\nws: /w/o/trunk/issue-3\n", "trunk", "Go.")
+	if _, err := s.Send(context.Background(), vault, date, "fresh"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "*send to IaC* <!-- qm pane=wX/p9 --> ^send-bare") {
-		t.Fatalf("the pane is not recorded on the label:\n%s", b)
-	}
-	if _, err := note.Parse(b); err != nil {
-		t.Fatalf("the note no longer parses: %v", err)
+	if r := getRecord(t, vault, "fresh"); r.Pane != "wZ/p3" || r.WS != "/w/o/trunk/issue-3" || r.State != note.InProgress {
+		t.Fatalf("marker %+v", r)
 	}
 }
 
@@ -192,7 +194,7 @@ func TestSendPromptOnlyItem(t *testing.T) {
 func TestSendItemWithInstruction(t *testing.T) {
 	t.Parallel()
 	vault, s, f := setup(t, "idle")
-	if _, err := s.SendItem(context.Background(), vault, "2026-10-16", "batch-c", "Skip #819."); err != nil {
+	if _, err := s.SendItem(context.Background(), vault, date, "batch-c", "Skip #819."); err != nil {
 		t.Fatal(err)
 	}
 	if out := sent(t, f); !strings.HasPrefix(out, "wZ/p6\n/mass-implement arbora-partners/trunk #871 #819\n\nSkip #819.\n\nWhen this is done, update the worklog") {
@@ -207,13 +209,13 @@ func TestDeliver(t *testing.T) {
 	vault, s, f := setup(t, "idle")
 	p := Prompt{
 		To: Workspace{ID: "wX", Label: "IaC"}, Repo: "o/iac", Checkout: "/src/iac", Text: "/implement https://github.com/o/r/issues/3",
-		Date: "2026-10-16", Ref: "o/r#3",
+		Date: date, Ref: "o/r#3",
 	}
 	got, err := s.Deliver(context.Background(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(vault, "2026-10-16.md")
+	path := filepath.Join(vault, record.Dir)
 	if want := (Sent{ID: "o/r#3", To: "IaC", Pane: "wX/p9", Path: path}); got.ID != want.ID || got.To != want.To ||
 		got.Pane != want.Pane || got.Path != want.Path || got.Note.Changed {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -233,7 +235,7 @@ func TestDeliver(t *testing.T) {
 		{To: Workspace{Label: "trunk"}, Repo: p.Repo, Text: "go"},
 		{To: p.To, Repo: p.Repo, Text: " "},
 		{To: p.To, Text: "go"},
-		{To: p.To, Repo: p.Repo, Text: "go", Date: "2026-10-16"},
+		{To: p.To, Repo: p.Repo, Text: "go", Date: date},
 	} {
 		if _, err := s.Deliver(context.Background(), bad); err == nil {
 			t.Errorf("%+v: no error", bad)
@@ -246,7 +248,7 @@ func TestDeliver(t *testing.T) {
 func TestSendKeepsRelativeIndent(t *testing.T) {
 	t.Parallel()
 	vault, s, f := setup(t, "idle")
-	if _, err := s.Send(context.Background(), vault, "2026-10-16", "ask-iac"); err != nil {
+	if _, err := s.Send(context.Background(), vault, date, "ask-iac"); err != nil {
 		t.Fatal(err)
 	}
 	if out := sent(t, f); !strings.HasPrefix(out, "wX/p9\nPlease create the deleter SA.\n  Indented line.\nReply with links.\n\n") {
@@ -272,7 +274,7 @@ func TestSendAvailableStatuses(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			vault, s, f := setup(t, c.status)
-			if _, err := s.Send(context.Background(), vault, "2026-10-16", "batch-c"); err != nil {
+			if _, err := s.Send(context.Background(), vault, date, "batch-c"); err != nil {
 				t.Fatal(err)
 			}
 			if out := sent(t, f); !strings.HasPrefix(out, c.pane+"\n") {
@@ -287,14 +289,13 @@ func TestSendRefuses(t *testing.T) {
 	tests := []struct {
 		name, date, id, want string
 	}{
-		{"an id with shell syntax", "2026-10-16", "x;rm", "not an item id"},
-		{"an uppercase id", "2026-10-16", "Batch-c", "not an item id"},
-		{"an empty id", "2026-10-16", "", "not an item id"},
+		{"an id with shell syntax", date, "x;rm", "not a record id"},
+		{"an uppercase id", date, "Batch-c", "not a record id"},
+		{"an empty id", date, "", "not a record id"},
 		{"a path for a date", "../etc", "batch-c", "not a date"},
 		{"an impossible date", "2026-02-30", "batch-c", "not a date"},
-		{"a date with no note", "2026-10-17", "batch-c", "no note"},
-		{"an id with no item", "2026-10-16", "missing", "no prompt block"},
-		{"an item with no prompt", "2026-10-16", "bare", "no prompt block"},
+		{"an id with no record", date, "missing", "no such record"},
+		{"a record with no prompt", date, "bare", "no prompt block"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -308,12 +309,12 @@ func TestSendRefuses(t *testing.T) {
 		})
 	}
 	vault, s, f := setup(t, "idle")
-	if _, err := s.Send(context.Background(), t.TempDir(), "2026-10-16", "batch-c"); err == nil || !strings.Contains(err.Error(), "not the configured one") {
+	if _, err := s.Send(context.Background(), t.TempDir(), date, "batch-c"); err == nil || !strings.Contains(err.Error(), "not the configured one") {
 		t.Errorf("another vault: %v", err)
 	}
 	s.Config.Projects.Repos = nil
-	if _, err := s.Send(context.Background(), vault, "2026-10-16", "batch-c"); err == nil ||
-		err.Error() != `no project's session is in workspace "trunk": set projects."<owner>/<repo>".workspace = "trunk"` {
+	if _, err := s.Send(context.Background(), vault, date, "ask-iac"); err == nil ||
+		err.Error() != `no project's session is in workspace "IaC": set projects."<owner>/<repo>".workspace = "IaC"` {
 		t.Errorf("no project: %v", err)
 	}
 	assertNothingSent(t, f)
@@ -335,7 +336,7 @@ func TestSendRefusesAmbiguity(t *testing.T) {
 			t.Parallel()
 			vault, s, f := setup(t, "idle")
 			f.Edit(func(st *rextest.State) { st.Sessions = tt.spaces })
-			_, err := s.Send(context.Background(), vault, "2026-10-16", "batch-c")
+			_, err := s.Send(context.Background(), vault, date, "batch-c")
 			if err == nil || err.Error() != tt.want {
 				t.Fatalf("err %v, want %q", err, tt.want)
 			}
@@ -355,7 +356,7 @@ func TestRexFailure(t *testing.T) {
 		vault, s, _ := setup(t, "idle")
 		s.Rex = filepath.Join(t.TempDir(), "rex")
 		writeScript(t, s.Rex, tt.script)
-		if _, err := s.Send(context.Background(), vault, "2026-10-16", "batch-c"); err == nil || err.Error() != tt.want {
+		if _, err := s.Send(context.Background(), vault, date, "batch-c"); err == nil || err.Error() != tt.want {
 			t.Errorf("err %v, want %q", err, tt.want)
 		}
 	}
@@ -369,7 +370,7 @@ func TestRexEnv(t *testing.T) {
 	envFile := filepath.Join(filepath.Dir(s.Rex), "env")
 	writeScript(t, s.Rex, "echo \"$QM_PROBE\" > '"+envFile+"'\nexit 1\n")
 	s.Env = []string{"QM_PROBE=injected"}
-	_, _ = s.Send(context.Background(), vault, "2026-10-16", "batch-c")
+	_, _ = s.Send(context.Background(), vault, date, "batch-c")
 	if b, err := os.ReadFile(envFile); err != nil || string(b) != "injected\n" {
 		t.Fatalf("env %q, %v", b, err)
 	}
@@ -467,5 +468,64 @@ func TestStartTypesCommand(t *testing.T) {
 				t.Errorf("typed %q, want it to end %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestClaim moves a record to IN_PROGRESS with its pane in one mutation, before the prompt is
+// typed: the record already reads so when rex receives the paste.
+func TestClaim(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	seen := filepath.Join(t.TempDir(), "at-prompt.md")
+	f.Edit(func(st *rextest.State) { st.OnPrompt = &rextest.Copy{From: recordPath(vault, "batch-c"), To: seen} })
+	got, err := s.Claim(context.Background(), vault, date, "batch-c", "", "dispatched to a session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Note.Changed || got.Pane != "wZ/p6" {
+		t.Fatalf("got %+v", got)
+	}
+	b, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("rex was never prompted: %v", err)
+	}
+	if r, err := record.Parse("batch-c", b); err != nil || r.State != note.InProgress || r.Pane != "wZ/p6" {
+		t.Fatalf("when rex was prompted the record was %+v (%v), want IN_PROGRESS in pane wZ/p6", r, err)
+	}
+	if r := getRecord(t, vault, "batch-c"); r.State != note.InProgress || r.Summary != "dispatched to a session" || r.Pane != "wZ/p6" {
+		t.Fatalf("record %+v", r)
+	}
+}
+
+// TestClaimRefuses leaves a claimed or finished record, and one holding a checkout, alone and
+// sends nothing.
+func TestClaimRefuses(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	writeRecord(t, vault, "done", "state: DONE\nkind: issue\ntitle: D\nrepo: o/trunk\nclosed: 2026-10-01\n", "trunk", "Go.")
+	writeRecord(t, vault, "waiting", "state: WAITING\nkind: issue\ntitle: W\nrepo: o/trunk\nsummary: 'question: x'\n", "trunk", "Go.")
+	writeRecord(t, vault, "ws", "state: IN_REVIEW\nkind: issue\ntitle: R\nrepo: o/trunk\nws: /w/x\n", "trunk", "Go.")
+	for id, want := range map[string]string{"claimed": "IN_PROGRESS", "done": "DONE", "ws": "fresh dispatch's checkout"} {
+		_, err := s.Claim(context.Background(), vault, date, id, "", "dispatched")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err %v, want %q", id, err, want)
+		}
+	}
+	assertNothingSent(t, f)
+	if _, err := s.Claim(context.Background(), vault, date, "waiting", "", "dispatched"); err != nil {
+		t.Errorf("a WAITING record is dispatched again on purpose: %v", err)
+	}
+}
+
+// TestClaimPromptFails puts the record back as it was.
+func TestClaimPromptFails(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	f.Edit(func(st *rextest.State) { st.Fail = map[string]string{"prompt": ""} })
+	if _, err := s.Claim(context.Background(), vault, date, "batch-c", "", "dispatched"); err == nil {
+		t.Fatal("no error")
+	}
+	if r := getRecord(t, vault, "batch-c"); r.State != note.Todo || r.Pane != "" || r.Summary != "" {
+		t.Fatalf("record %+v", r)
 	}
 }

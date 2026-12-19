@@ -5,36 +5,21 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
-// The sent statuses an item in *Sent to other repos* goes through, as worklog/internal/note reads and
-// writes them.
+// The sent statuses a record of kind `send` goes through (spec §4.5): sentStatus reads them off
+// the record. The names are the ones `Applied.Status` reports.
 const (
-	statusToSend = note.SentToSend
-	statusSent   = note.SentSent
-	statusAcked  = note.SentAcked
-	statusDone   = note.SentDone
+	statusToSend = "to send" // no send has recorded a pane yet
+	statusSent   = "sent"    // prompted, no reply read yet
+	statusAcked  = "acked"   // a reply's links are in the summary
+	statusDone   = "done"    // GitHub proved the work done: the record is DONE
 )
 
-// line is what refresh reads from a work item's title before its summary.
-type line struct {
-	ref    note.Ref // the issue or PR its leading link names; the zero Ref for none
-	status string   // its sent status, "" for none
-}
-
-// parseLine reads work item it as worklog/internal/note parsed it: its ref, the GitHub issue or PR its
-// title's leading link names (a link further on is something it mentions, which proves nothing
-// about it), and its sent status (note.Sent).
-func parseLine(it *note.Item) line {
-	var l line
-	l.ref, _ = note.ParseRef(it.Ref, "")
-	if it.Sent != nil {
-		l.status = it.Sent.Status
-	}
-	return l
-}
+// ackedPrefix starts the summary of a `send` record whose reply was read: the links follow, as
+// the note's line once ended in them.
+const ackedPrefix = "acked: "
 
 // githubPrefix starts every link a reply is read for.
 const githubPrefix = "https://github.com/"
