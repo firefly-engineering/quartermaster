@@ -33,6 +33,7 @@ const (
 	Error  Kind = "error"  // a project's pass failed
 	Hold   Kind = "hold"   // `max_in_review` held back the picks
 	Triage Kind = "triage" // a triage dispatch failed
+	Budget Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
 )
 
 // Event is a condition that holds for a project.
@@ -229,6 +230,7 @@ var summaries = map[Kind]string{
 	Error:  "cleared: the pass ran without failing",
 	Hold:   "cleared: fewer items wait in review than max_in_review",
 	Triage: "cleared: no triage dispatch failed",
+	Budget: "cleared: GitHub's rate-limit budget recovered",
 }
 
 // say writes the line of an event the note could not take.
@@ -270,4 +272,12 @@ func TriageFailed(repo, ref string, err error) Event {
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	return Event{Kind: Triage, Repo: repo, Title: fmt.Sprintf("bosun could not dispatch the triage of %s: %s; label the issue with its repo yourself, or fix the cause and the next tick retries",
 		ref, line(first, 160))}
+}
+
+// BudgetLow is the event of the passes being held for GitHub's rate-limit budget: low says which
+// resources are below the floor, with what is left and when each resets. repo is the project the
+// item is filed under, one for the whole tick.
+func BudgetLow(repo, low string) Event {
+	return Event{Kind: Budget, Repo: repo, Title: fmt.Sprintf("bosun holds its GitHub passes, the rate-limit budget is low (%s); nothing to do, the first tick after the reset resumes",
+		line(low, 160))}
 }

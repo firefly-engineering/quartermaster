@@ -52,6 +52,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 	return refresh.Reconciler{
 		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
+		GH:       ghBudget(d),
 		Projects: d.Config.Projects,
 		Sources:  trk,
 		Insert: func(n *note.Note, src []byte, repo, bucket string, u note.ItemUnit) ([]byte, error) {
@@ -84,6 +85,7 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if err != nil {
 		return RefreshOutput{}, fmt.Errorf("the note does not parse: %w", err)
 	}
+	budget := rec.BudgetWarnings(ctx)
 	plan := rec.Gather(ctx, n)
 	var rituals []ritual.State // checked before the lock, as the plan is gathered
 	if rs := d.Config.Rituals; len(rs) > 0 {
@@ -114,7 +116,8 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if skipped == nil {
 		skipped = []refresh.Skipped{}
 	}
-	warnings := append(rec.PrivateWarnings(ctx), plan.Warnings()...)
+	warnings := append(budget, rec.PrivateWarnings(ctx)...)
+	warnings = append(warnings, plan.Warnings()...)
 	if d.Beadwork != nil {
 		warnings = append(warnings, d.Beadwork.Warnings()...)
 	}
@@ -148,4 +151,13 @@ func headline(applied []refresh.Applied) string {
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// ghBudget is the runner refresh reads the rate-limit budget through; nil when gh was not found,
+// so a refresh without gh warns of nothing here.
+func ghBudget(d Deps) refresh.Runner {
+	if d.GH == "" {
+		return nil
+	}
+	return refresh.Command("gh", d.GH, d.Env)
 }

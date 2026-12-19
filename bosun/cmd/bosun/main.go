@@ -180,7 +180,11 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	if err != nil {
 		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
 	}
-	err = errors.Join(expErr, mergePass(ctx, cfg, stdout, h, rec, bo), dispatchPass(ctx, cfg, stdout, h, rec, dir, bo))
+	// A pass whose GitHub rate-limit budget is low is held; the other still runs.
+	held := holdForBudget(ctx, cfg, stdout, h, rec)
+	err = errors.Join(expErr,
+		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo) }),
+		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo) }))
 	return errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
 }
 
@@ -237,6 +241,81 @@ func expandProjects(ctx context.Context, cfg config.Config, h host, out io.Write
 		errs = append(errs, fmt.Errorf("projects.%q: %w", f.Key(), f.Err))
 	}
 	return cfg, errors.Join(errs...)
+}
+
+// skippable runs pass unless the budget check held it.
+func skippable(held map[string]bool, name string, pass func() error) error {
+	if held[name] {
+		return nil
+	}
+	return pass()
+}
+
+// passResources are the GitHub rate-limit resources each pass draws on: the merge pass reads and
+// merges through gh api; the dispatch pass lists issues, which gh answers through GraphQL and
+// search, and reads PRs.
+var passResources = map[string][]tracker.Resource{
+	"auto-merge": {tracker.Core, tracker.GraphQL},
+	"dispatch":   {tracker.Core, tracker.GraphQL, tracker.Search},
+}
+
+// holdForBudget reads GitHub's remaining rate-limit budget, which costs none, before the passes,
+// and returns the passes to skip: those that draw on a resource below [github] budget_floor. It
+// prints one line and raises one event for the hold, filed under the first project of the
+// passes, and clears the event once every resource is above the floor. A budget it cannot read
+// holds nothing and changes no event: the passes run, as they did before the check.
+func holdForBudget(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) map[string]bool {
+	floor := cfg.GitHub.Floor()
+	var active []string // the passes that call GitHub
+	var anchor string   // the project the event is filed under
+	for _, name := range []string{"auto-merge", "dispatch"} {
+		repos := projectsWith(cfg, func(p config.Project) bool {
+			if name == "auto-merge" {
+				return p.AutoMerge != nil
+			}
+			return p.Dispatch != nil
+		})
+		if len(repos) == 0 {
+			continue
+		}
+		active = append(active, name)
+		if anchor == "" || repos[0] < anchor {
+			anchor = repos[0]
+		}
+	}
+	if floor == 0 || len(active) == 0 {
+		return nil // nothing to protect
+	}
+	gh, err := h.lookPath("gh")
+	if err != nil {
+		return nil // nothing to check with: the passes report a missing gh
+	}
+	budgets, err := tracker.ReadBudgets(ctx, runner(gh, h.environ))
+	if err != nil {
+		_, _ = fmt.Fprintf(stdout, "bosun: GitHub rate-limit budget unknown, running the passes: %v\n", err)
+		return nil
+	}
+	held := map[string]bool{}
+	var lows []tracker.Low
+	for _, name := range active {
+		if l := budgets.Low(floor, passResources[name]...); len(l) > 0 {
+			held[name] = true
+			for _, x := range l {
+				if !slices.ContainsFunc(lows, func(y tracker.Low) bool { return y.Resource == x.Resource }) {
+					lows = append(lows, x)
+				}
+			}
+		}
+	}
+	if len(lows) == 0 {
+		ev.Clear(events.Budget, anchor)
+		return nil
+	}
+	what := tracker.Describe(lows)
+	_, _ = fmt.Fprintf(stdout, "bosun: GitHub rate-limit budget is low (%s): skipping the %s pass(es) until the reset\n",
+		what, strings.Join(slices.Sorted(maps.Keys(held)), ", "))
+	ev.Raise(events.BudgetLow(anchor, what))
+	return held
 }
 
 // flushEvents writes the events the passes reported into today's note, through the worklog. With

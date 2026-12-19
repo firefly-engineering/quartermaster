@@ -94,22 +94,24 @@ func TestEachKindOnceThenDone(t *testing.T) {
 		s.Raise(events.PassFailed("dispatch", "o/r", errors.New("dispatch: o/r: boom")))
 		s.Raise(events.Held("o/r", 2, 3, 3))
 		s.Raise(events.TriageFailed("o/r", "acme/ENG-1", errors.New("rex not found")))
+		s.Raise(events.BudgetLow("o/r", "core 100/5000 left, resets 15:00 UTC"))
 	}
 	for i := 1; i <= 3; i++ {
 		if _, err := tick(t, n, raise); err != nil {
 			t.Fatal(err)
 		}
-		if len(n.log) != 3 {
+		if len(n.log) != 4 {
 			t.Fatalf("after tick %d the note was written %d times: %q", i, len(n.log), n.log)
 		}
 	}
-	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r"} {
+	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r", "bosun-budget-o-r"} {
 		i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == id })
 		if i < 0 || n.items[i].Repo != "o/r" || n.items[i].Bucket != "Decisions for you" || n.items[i].State != "TODO" {
 			t.Errorf("item %s = %+v", id, n.items)
 		}
 	}
-	if !strings.Contains(n.titles["bosun-error-o-r"], "boom") || !strings.Contains(n.titles["bosun-hold-o-r"], "review or merge the open PRs") {
+	if !strings.Contains(n.titles["bosun-error-o-r"], "boom") || !strings.Contains(n.titles["bosun-hold-o-r"], "review or merge the open PRs") ||
+		!strings.Contains(n.titles["bosun-budget-o-r"], "core 100/5000 left") {
 		t.Errorf("titles %v", n.titles)
 	}
 
@@ -118,16 +120,17 @@ func TestEachKindOnceThenDone(t *testing.T) {
 		s.Clear(events.Error, "o/r")
 		s.Clear(events.Hold, "o/r")
 		s.Clear(events.Triage, "o/r")
+		s.Clear(events.Budget, "o/r")
 	}
 	for i := 1; i <= 2; i++ {
 		if _, err := tick(t, n, clear); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(n.log) != 3 {
-		t.Fatalf("log %q, want three closes, once", n.log)
+	if len(n.log) != 4 {
+		t.Fatalf("log %q, want four closes, once", n.log)
 	}
-	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r"} {
+	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r", "bosun-budget-o-r"} {
 		if !slices.ContainsFunc(n.log, func(l string) bool { return strings.HasPrefix(l, "transition "+id+" DONE \"cleared: ") }) {
 			t.Errorf("%s not closed: %q", id, n.log)
 		}
