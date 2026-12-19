@@ -158,7 +158,11 @@ type listed struct {
 	Assignees []struct {
 		Login string `json:"login"`
 	} `json:"assignees"`
+	State string `json:"state"` // only a changes listing asks for it: gh's "OPEN" or "CLOSED"
 }
+
+// readyLimit is the most issues one `gh issue list` of Ready reads.
+const readyLimit = 200
 
 // Ready runs `gh issue list` for project's open issues labelled Label, up to 200. `--assignee`
 // takes one login, so a filter of several runs it once per login, `@me` for Me, and merges the
@@ -167,13 +171,22 @@ type listed struct {
 // Filter.GitHub goes to every run as `--search`, narrowed (see narrowed).
 // shortcut: issues past the first 200 (per login) are not listed; page with `gh api` once a
 // project keeps more than that ready at once.
+//
+// With Filter.Since set it lists the changes instead (see list); a list that fills the limit is
+// an error wrapping ErrTruncated, as the changes may be more than it read.
 func (g *GitHub) Ready(ctx context.Context, project string, filter Filter) ([]Issue, error) {
+	changes := !filter.Since.IsZero()
 	var base []string
-	if q := strings.TrimSpace(filter.GitHub); q != "" {
+	q := strings.TrimSpace(filter.GitHub)
+	switch {
+	case changes:
+		base = []string{"--search", sinceQuery(q, filter.Since)}
+	case q != "":
 		base = []string{"--search", narrowed(q)}
 	}
+	list := func(extra ...string) ([]Issue, error) { return g.list(ctx, project, changes, extra...) }
 	if len(filter.Assignees) == 0 {
-		return g.list(ctx, project, base...)
+		return list(base...)
 	}
 	var issues []Issue
 	seen := map[Ref]bool{}
@@ -181,7 +194,7 @@ func (g *GitHub) Ready(ctx context.Context, project string, filter Filter) ([]Is
 		if login == Me {
 			login = "@me"
 		}
-		some, err := g.list(ctx, project, append(slices.Clone(base), "--assignee", login)...)
+		some, err := list(append(slices.Clone(base), "--assignee", login)...)
 		if err != nil {
 			return nil, err
 		}
@@ -198,6 +211,16 @@ func (g *GitHub) Ready(ctx context.Context, project string, filter Filter) ([]Is
 	return issues, nil
 }
 
+// sinceQuery is the search of a changes listing: query (when set) wrapped so it can only narrow,
+// and the update time at or after since.
+func sinceQuery(query string, since time.Time) string {
+	u := "updated:>=" + since.UTC().Format(time.RFC3339)
+	if query == "" {
+		return u
+	}
+	return "(" + query + ") " + u
+}
+
 // narrowed is query wrapped so it can only narrow. gh ANDs --search with --label, --assignee and
 // its own `state:open`, but drops that state when the query itself has a closed or merged
 // clause (`is:closed`), which would widen the list to closed issues. Parenthesised, a query
@@ -207,10 +230,17 @@ func (g *GitHub) Ready(ctx context.Context, project string, filter Filter) ([]Is
 // and pkg/cmd/pr/shared/params.go (SearchQueryBuild).
 func narrowed(query string) string { return "(" + query + ") is:open" }
 
-// list runs one `gh issue list` of project's open issues labelled Label, with extra args.
-func (g *GitHub) list(ctx context.Context, project string, extra ...string) ([]Issue, error) {
-	args := append([]string{"issue", "list", "-R", project, "--label", Label, "--state", "open",
-		"--limit", "200", "--json", "number,title,body,url,labels,assignees"}, extra...)
+// list runs one `gh issue list` of project's open issues labelled Label, with extra args. With
+// changes it lists the issues the extra search selects in any state, labelled or not, and fills
+// each one's State (see Filter.Since).
+func (g *GitHub) list(ctx context.Context, project string, changes bool, extra ...string) ([]Issue, error) {
+	args := []string{"issue", "list", "-R", project, "--label", Label, "--state", "open",
+		"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees"}
+	if changes {
+		args = []string{"issue", "list", "-R", project, "--state", "all",
+			"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees,state"}
+	}
+	args = append(args, extra...)
 	out, err := g.gh(ctx, args...)
 	if err != nil {
 		return nil, err
@@ -219,6 +249,9 @@ func (g *GitHub) list(ctx context.Context, project string, extra ...string) ([]I
 	if err := json.Unmarshal(out, &ls); err != nil {
 		return nil, fmt.Errorf("gh: %s: %w", project, err)
 	}
+	if changes && len(ls) >= readyLimit {
+		return nil, fmt.Errorf("gh: %s: %d or more changes, more than one list reads: %w", project, readyLimit, ErrTruncated)
+	}
 	issues := make([]Issue, 0, len(ls))
 	for _, l := range ls {
 		// A search with a stray `)` can escape narrowed and add another repo's issues: drop them.
@@ -226,6 +259,9 @@ func (g *GitHub) list(ctx context.Context, project string, extra ...string) ([]I
 			continue
 		}
 		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
+		if changes && strings.EqualFold(l.State, "CLOSED") {
+			is.State = Closed
+		}
 		for _, lb := range l.Labels {
 			is.Labels = append(is.Labels, lb.Name)
 		}

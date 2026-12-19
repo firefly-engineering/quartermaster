@@ -83,7 +83,9 @@ max = 1                  # per repo, as an explicit table's; the global [dispatc
   the limit fails the owner's projects for the tick, as it may be cut short. An explicit
   `owner/repo` table keeps its own per-repo list (`gh issue list`), and so does a project with a
   `linear` source. One search per owner per tick keeps bosun well within GitHub's search limit
-  (30 a minute).
+  (30 a minute). After the first pass the search too asks only for the changes
+  ([below](#ready-issues-since-the-last-pass)): `updated:>=<watermark minus 5 min>` in place of
+  `--label` and `--state open`, so it sees what closed or lost its label.
 - **Checkout.** A listed repo with no checkout at `<projects.root>/<owner>/<repo>` is left out,
   with one line on the output: `bosun: o/r: no checkout at <dir>, so projects."o/*" leaves it out`.
   Dispatch runs in the checkout.
@@ -269,6 +271,33 @@ For each project that opted in, the pass lists the project's `ready-for-agent` i
 by the project's [filter](#filter). A project with a `linear` entry gets them from its Linear
 team, otherwise from its GitHub repo. A Linear
 issue is first resolved to a repo (above), and belongs to the project when that is it.
+
+#### Ready issues since the last pass
+
+A GitHub project's listing asks only for what changed. In its state directory (beside
+`pass.lock`) bosun keeps `ready.json`: for each listing, keyed by the project `owner/repo` or, for a wildcard's one search, `<owner>/*`, the
+start of the last pass whose listing succeeded (the watermark), the start of the last full
+listing, a signature of the filter, and the ready issues as that pass left them.
+
+- A listing passes `updated:>=<watermark minus 5 min>` to GitHub's search, so only issues
+  updated since come back, in any state and labelled or not. The five minutes absorb the skew
+  between the clocks.
+- Issues not returned keep their standing from the last list: bosun adds what comes back open
+  and `ready-for-agent`, and drops what came back closed or unlabelled.
+- **Once a day** the list is full and replaces the kept set: the first listing after the last
+  full one is 24 hours old. This catches a change that does not bump `updated_at`, and an issue
+  that left the project's assignee or search filter. A changed filter, or a clock that went
+  back before the stored time, also lists in full.
+- A changes listing that returns as many results as its limit (200 for a project's list, 1000
+  for an owner's search) may have missed some: bosun takes the full list in that same pass,
+  instead of keeping a set that silently lacks them.
+- A failed listing leaves its watermark where it was; the next pass reaches back from it.
+- A missing, unreadable or corrupt `ready.json` means a full list, never an error that stops the
+  tick. A file that cannot be written is reported on stdout and costs the next pass a full list.
+
+Linear and private (beadwork) listings are not kept: they list in full every pass. The
+expansion of an owner wildcard (`projects."<owner>/*"`) lists the owner's repos in full every
+tick; only the ready-issue listing is incremental.
 
 #### Private tasks
 

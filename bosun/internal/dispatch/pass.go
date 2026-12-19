@@ -16,9 +16,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
@@ -67,6 +69,10 @@ type Pass struct {
 	// it, which holds back everything.
 	Rituals    worklog.Rituals
 	RitualsErr error
+	// Ready keeps the ready issues of each GitHub project between passes, so a pass asks GitHub
+	// for the changes since the last one (package readystate). Nil lists in full every pass. The
+	// caller saves it after Run.
+	Ready *readystate.Store
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
@@ -307,7 +313,15 @@ func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) 
 			return r.ownerReady(ctx, owner, repo, filter)
 		}
 	}
-	return r.GitHub.Ready(ctx, repo, filter)
+	if r.Ready == nil {
+		return r.GitHub.Ready(ctx, repo, filter)
+	}
+	// The listing's key is the project. The signature is the filter, so a changed filter lists in full.
+	return r.Ready.List(repo, filterSig(filter), func(since time.Time) ([]tracker.Issue, error) {
+		f := filter
+		f.Since = since
+		return r.GitHub.Ready(ctx, repo, f)
+	})
 }
 
 // ownerList is one owner's ready issues, split by repo (lowercased), or why they could not be listed.
@@ -315,6 +329,9 @@ type ownerList struct {
 	byRepo map[string][]tracker.Issue
 	err    error
 }
+
+// filterSig names the filter of a listing in readystate: a listing kept under another is full.
+func filterSig(f tracker.Filter) string { return fmt.Sprintf("%q %q", f.Assignees, f.GitHub) }
 
 // ownerReady is the ready issues of repo, a project that came from owner's wildcard. The first
 // such repo asked for makes the pass's one search of the owner's issues (all projects of a
@@ -325,7 +342,18 @@ func (r *run) ownerReady(ctx context.Context, owner, repo string, filter tracker
 	if !ok {
 		l = &ownerList{byRepo: map[string][]tracker.Issue{}}
 		r.owners[owner] = l
-		all, err := r.GitHub.(tracker.OwnerReader).ReadyInOwner(ctx, tracker.OwnerReadyQuery{Owner: owner, Filter: filter})
+		reader := r.GitHub.(tracker.OwnerReader)
+		list := func(since time.Time) ([]tracker.Issue, error) {
+			return reader.ReadyInOwner(ctx, tracker.OwnerReadyQuery{Owner: owner, Filter: filter, Since: since})
+		}
+		var all []tracker.Issue
+		var err error
+		if r.Ready == nil {
+			all, err = list(time.Time{})
+		} else {
+			// One listing for the owner, under its wildcard's name, as a project's is under its own.
+			all, err = r.Ready.List(owner+"/*", filterSig(filter), list)
+		}
 		l.err = err
 		for _, is := range all {
 			key := strings.ToLower(is.Ref.Repo)

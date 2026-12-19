@@ -25,6 +25,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/private"
@@ -42,11 +43,12 @@ type host struct {
 	lookPath func(string) (string, error) // finds an executable on PATH
 	linear   string                       // Linear's GraphQL endpoint
 	isDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
+	now      func() time.Time             // the clock; nil is time.Now
 }
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
-	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, isDir: isDir}
+	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, isDir: isDir, now: time.Now}
 }
 
 func isDir(p string) bool {
@@ -166,7 +168,7 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		failAll(rec, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
 	}
-	err = errors.Join(expErr, mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec))
+	err = errors.Join(expErr, mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec, dir))
 	return errors.Join(err, flushEvents(ctx, cfg, h, rec))
 }
 
@@ -321,7 +323,7 @@ func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table. With
 // none, it looks up neither gh, the worklog nor Linear. A GitHub project's issues need gh on
 // PATH; with it missing the pass reports each such project and still serves the Linear ones.
-func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
@@ -351,7 +353,24 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		p.Beadwork = bw
 		p.Git = private.GitRunner(h.path("git"), h.environ) // `me` is git's user.name in the project's checkout
 	}
-	return p.Run(ctx, cfg)
+	// The ready issues are kept between passes in the state directory, so a pass asks GitHub for
+	// the changes since the last (docs/bosun.md). The pass's start is the clock. No state
+	// directory keeps none: every listing is full.
+	now := time.Now
+	if h.now != nil {
+		now = h.now
+	}
+	var path string
+	if dir != "" {
+		path = filepath.Join(dir, readystate.File)
+	}
+	p.Ready = readystate.Open(path, now())
+	err = p.Run(ctx, cfg)
+	if serr := p.Ready.Save(); serr != nil {
+		// Losing the state only costs the next pass a full list: say so, and do not fail the tick.
+		_, _ = fmt.Fprintf(stdout, "dispatch: %v; the next pass lists in full\n", serr)
+	}
+	return err
 }
 
 // verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks

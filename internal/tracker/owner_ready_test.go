@@ -2,9 +2,11 @@ package tracker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const searchOut = `[
@@ -86,5 +88,55 @@ func TestReadyInOwnerErrors(t *testing.T) {
 	}
 	if _, err := NewGitHub((&recorder{}).run).ReadyInOwner(t.Context(), OwnerReadyQuery{Owner: "o/x"}); err == nil {
 		t.Error("bad owner: want an error")
+	}
+}
+
+// TestReadyInOwnerSince: a changes search asks for every state and label, narrowed by the update
+// time, and keeps the unlabelled and closed issues it returns, with their State.
+func TestReadyInOwnerSince(t *testing.T) {
+	t.Parallel()
+	r := &recorder{out: `[
+ {"number":1,"url":"https://github.com/acme/web/issues/1","labels":[],"assignees":[],"state":"CLOSED","repository":{"nameWithOwner":"acme/web"}},
+ {"number":2,"url":"https://github.com/acme/api/issues/2","labels":[{"name":"ready-for-agent"}],"assignees":[],"state":"OPEN","repository":{"nameWithOwner":"acme/api"}}
+]`}
+	since := time.Date(2026, 12, 19, 7, 55, 0, 0, time.FixedZone("x", 3600))
+	got, err := NewGitHub(r.run).ReadyInOwner(t.Context(), OwnerReadyQuery{Owner: "acme", Filter: Filter{GitHub: "label:backend"}, Since: since})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].State != Closed || len(got[0].Labels) != 0 || got[1].State != Open {
+		t.Errorf("got %+v, want the closed unlabelled issue and the open one", got)
+	}
+	want := []string{"search", "issues", "--owner", "acme", "--archived=false", "--limit", "1000",
+		"--json", "number,title,body,url,labels,assignees,repository,state",
+		"(label:backend) updated:>=2026-12-19T06:55:00Z"}
+	if len(r.calls) != 1 || !slices.Equal(r.calls[0], want) {
+		t.Errorf("calls %q\nwant  %q", r.calls, want)
+	}
+}
+
+// TestChangesListThatFillsItsLimitIsTruncated: a changes listing at its limit wraps ErrTruncated,
+// for GitHub.Ready (readyLimit) and the owner search (ownerSearchLimit); a full listing does not.
+func TestChangesListThatFillsItsLimitIsTruncated(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	const row = `{"number":1,"url":"https://github.com/o/r/issues/1","repository":{"nameWithOwner":"o/r"}},`
+	rows := func(n int) string { return "[" + strings.Repeat(row, n-1) + `{}]` }
+	g := NewGitHub((&recorder{out: rows(readyLimit)}).run)
+	if _, err := g.Ready(t.Context(), "o/r", Filter{Since: since}); !errors.Is(err, ErrTruncated) {
+		t.Errorf("Ready changes at the limit: err = %v, want ErrTruncated", err)
+	}
+	if _, err := g.Ready(t.Context(), "o/r", Filter{}); errors.Is(err, ErrTruncated) {
+		t.Errorf("Ready in full at the limit: err = %v, want no ErrTruncated", err)
+	}
+	if _, err := NewGitHub((&recorder{out: rows(readyLimit - 1)}).run).Ready(t.Context(), "o/r", Filter{Since: since}); err != nil {
+		t.Errorf("Ready changes under the limit: %v", err)
+	}
+	o := NewGitHub((&recorder{out: rows(ownerSearchLimit)}).run)
+	if _, err := o.ReadyInOwner(t.Context(), OwnerReadyQuery{Owner: "o", Since: since}); !errors.Is(err, ErrTruncated) {
+		t.Errorf("owner changes at the limit: err = %v, want ErrTruncated", err)
+	}
+	if _, err := o.ReadyInOwner(t.Context(), OwnerReadyQuery{Owner: "o"}); err == nil || errors.Is(err, ErrTruncated) {
+		t.Errorf("owner in full at the limit: err = %v, want a plain error", err)
 	}
 }
