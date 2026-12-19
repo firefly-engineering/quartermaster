@@ -11,9 +11,10 @@ import (
 
 // Dispatch is a project's dispatch policy (ADR 0015 step 3): the one table that opts a project
 // into having new work picked for it. A project with no [projects."o/r".dispatch] table is
-// never picked from. Neither Tier nor Max has a default.
+// never picked from. Max has no default; Tier is optional: a tier belongs to a task, so a project's is
+// only a fallback stamp, and without it the worklog routes the item through its default tier.
 type Dispatch struct {
-	Tier   string `toml:"tier"`   // the work item's tier, from the worklog skill's table; required
+	Tier   string `toml:"tier"`   // a fallback tier for the project's items, from the worklog skill's table; optional
 	Weight int    `toml:"weight"` // orders projects at a tie, higher first; 0 when unset
 	Max    int    `toml:"max"`    // the most live fresh dispatches this project holds; required
 }
@@ -25,9 +26,7 @@ func (d Dispatch) validate() error {
 	switch {
 	case err != nil:
 		errs = append(errs, err)
-	case d.Tier == "":
-		errs = append(errs, fmt.Errorf("tier is required: one of %s", strings.Join(tiers, ", ")))
-	case !slices.Contains(tiers, d.Tier):
+	case d.Tier != "" && !slices.Contains(tiers, d.Tier):
 		errs = append(errs, fmt.Errorf("tier %q: not a tier; want one of %s", d.Tier, strings.Join(tiers, ", ")))
 	}
 	if d.Max < 1 {

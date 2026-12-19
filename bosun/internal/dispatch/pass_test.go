@@ -837,3 +837,19 @@ func TestItemIDOfATask(t *testing.T) {
 		}
 	}
 }
+
+func TestTierlessProjectUpsertsNoTier(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	cfg := ghCfg(2, "o/r")
+	cfg.Projects["o/r"] = config.Project{Dispatch: &config.Dispatch{Max: 3}}
+	n := &notes{}
+	if _, err := exec(t, n, f, nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier= title="issue 1"`, "dispatch r-1 fresh"}
+	if !slices.Equal(n.log, want) {
+		t.Errorf("log\n got %q\nwant %q", n.log, want)
+	}
+}

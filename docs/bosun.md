@@ -202,14 +202,16 @@ max = 4                          # the most live fresh dispatches in all, 1 or m
 max_in_review = 3                # optional, no limit when unset: hold the picks at this many IN_REVIEW items waiting on you, 1 or more
 
 [projects."acme/web".dispatch]
-tier = "basic-implementation"    # required: the work item's tier, from the worklog skill's tier table
+tier = "basic-implementation"    # optional: a fallback tier for the project's items, from the worklog skill's tier table
 max = 2                          # required: the most live fresh dispatches for this project, 1 or more
 weight = 10                      # optional, 0 when unset: higher first, at a tie (below)
 ```
 
-There is no default tier and no default cap, so a missing or unknown `tier`, or a missing or
-non-positive `max`, fails the load, as does a project table with no `[dispatch] max`. The tier
-is checked against the table the worklog skill owns (`skills/tiers.go`), so the worklog's own
+There is no default cap, so a missing or non-positive `max` fails the load, as does a project
+table with no `[dispatch] max`. A tier is a property of a task, not of a project, so `tier` is
+optional and only a fallback stamp: without it bosun upserts its items with no tier and the
+worklog's default tier applies. When set it is checked against the table the worklog skill owns
+(`skills/tiers.go`), and an unknown tier fails the load. The worklog's own
 routing ([ADR 0011](adr/0011-a-work-items-tier-routes-it-to-a-harness.md)) picks the harness. `weight`
 may be negative.
 
@@ -315,7 +317,7 @@ While a ritual is due, the pass holds back what its `scope` covers:
 
 bosun does not know the harness a tier routes to: the worklog does, through `[tiers]`. The verb
 therefore returns the table, and bosun resolves a tier as the worklog does, its own entry, else
-`default`. An item's tier is its own, `""` for none; a project's picks use its `dispatch.tier`.
+`default`. An item's tier is its own, `""` for none; a project's picks use its `dispatch.tier`, `""` when unset, which routes to `default`.
 
 The pass names each hold on its output, with the ritual and the reason its check gave:
 `dispatch: o/web: held back: ritual login (harness:claude) is due: check failed: expired`, or
