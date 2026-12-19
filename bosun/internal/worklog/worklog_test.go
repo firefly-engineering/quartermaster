@@ -42,11 +42,64 @@ func TestProject(t *testing.T) {
 	if want := map[string]string{"bw-a1b2-1": "beadwork:o/r/bw-a1b2.1", "ENG-4": "acme/ENG-4"}; !maps.Equal(p.Refs, want) {
 		t.Errorf("refs = %v, want %v", p.Refs, want)
 	}
-	if _, err := New(run, "").Project(t.Context(), "o/none"); err == nil || !strings.Contains(err.Error(), "no section for o/none") {
-		t.Errorf("missing section error = %v", err)
+	if !p.Section {
+		t.Errorf("section of o/r not seen: %+v", p)
+	}
+	// A project with no section in the journal is no error: it has no Part to go in.
+	if p, err := New(run, "").Project(t.Context(), "o/none"); err != nil || p.Section || len(p.Branches) != 0 {
+		t.Errorf("project with no section = %+v, %v", p, err)
 	}
 	if got[1][1] != "read" {
 		t.Errorf("without a config, args = %q", got[1])
+	}
+}
+
+// TestProjectWithoutJournal: day_read's null note leaves the records, the PRs of the IN_REVIEW
+// ones among them, and no section.
+func TestProjectWithoutJournal(t *testing.T) {
+	t.Parallel()
+	run := func(context.Context, ...string) ([]byte, error) {
+		return []byte(`{"path":"","errors":[],"note":null,"records":[
+ {"id":"a","state":"IN_REVIEW","repo":"o/r","ref":"o/r#1","pr":"https://github.com/o/r/pull/7","dispatch":{"ws":"/w/o/r/odd-name"}},
+ {"id":"b","state":"IN_REVIEW","repo":"o/r","pr":"o/r#8","dispatch":{"ws":"/w/o/r/b"}},
+ {"id":"h","state":"IN_REVIEW","repo":"o/r","pr":"o/r#12"},
+ {"id":"c","state":"IN_PROGRESS","repo":"o/r","pr":"o/r#9"},
+ {"id":"d","state":"IN_REVIEW","repo":"o/r","pr":"o/other#10"},
+ {"id":"e","state":"IN_REVIEW","repo":"o/other","pr":"o/other#11"},
+ {"id":"f","state":"IN_PROGRESS","repo":"o/r","dispatch":{"ws":"/w/o/r/issue-2"}}]}`), nil
+	}
+	p, err := New(run, "").Project(t.Context(), "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Section || !maps.Equal(p.PRs, map[int]string{7: "o/r#1", 8: ""}) || !maps.Equal(p.Branches, map[string]bool{"issue-2": true, "odd-name": true, "b": true}) {
+		t.Errorf("project = %+v", p)
+	}
+	ids := []string{}
+	for _, w := range p.Watched {
+		ids = append(ids, w.ID)
+	}
+	if !slices.Equal(ids, []string{"a", "b", "f"}) { // h, a hand-opened PR with no ws, is not watched
+		t.Errorf("watched = %v", ids)
+	}
+}
+
+func TestPRNumber(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]int{
+		"https://github.com/o/r/pull/12":  12,
+		"https://github.com/O/R/pull/12/": 12,
+		"o/r#13":                          13,
+		" o/r#14 ":                        14,
+		"o/x#1":                           0,
+		"o/r#x":                           0,
+		"https://github.com/o/r/issues/3": 0,
+		"":                                0,
+		"#5":                              0,
+	} {
+		if got, ok := PRNumber(in, "o/r"); got != want || ok != (want != 0) {
+			t.Errorf("PRNumber(%q) = %d, %v, want %d", in, got, ok, want)
+		}
 	}
 }
 

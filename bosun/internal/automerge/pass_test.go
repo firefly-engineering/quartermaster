@@ -56,6 +56,14 @@ type fakeNotes struct {
 	err     error
 	parts   []worklog.Part
 	partErr error
+	// moves is each Transition, "<id> <state> <summary>".
+	moves   []string
+	moveErr error
+}
+
+func (f *fakeNotes) Transition(_ context.Context, id, to, summary string) error {
+	f.moves = append(f.moves, id+" "+to+" "+summary)
+	return f.moveErr
 }
 
 func (f *fakeNotes) Project(context.Context, string) (worklog.Project, error) {
@@ -105,7 +113,7 @@ func note(branches ...string) *fakeNotes {
 	for _, x := range branches {
 		b[x] = true
 	}
-	return &fakeNotes{project: worklog.Project{Branches: b, NextPart: 3}}
+	return &fakeNotes{project: worklog.Project{Branches: b, Section: true, NextPart: 3}}
 }
 
 func TestPassMergesQualifyingStack(t *testing.T) {
@@ -223,7 +231,7 @@ func TestPassErrorsDoNotStopOtherProjects(t *testing.T) {
 	t.Parallel()
 	resp := stackResp()
 	f := &fakeGH{resp: resp, polls: []string{"merged"}}
-	n := &fakeNotes{project: worklog.Project{Branches: map[string]bool{"issue-1": true, "issue-2": true}, NextPart: 1}}
+	n := &fakeNotes{project: worklog.Project{Branches: map[string]bool{"issue-1": true, "issue-2": true}, Section: true, NextPart: 1}}
 	broken := &config.AutoMerge{MaxFiles: 1, MaxLines: 1}
 	ps := map[string]config.Project{"a/broken": {AutoMerge: broken}, "o/r": projects()["o/r"], "z/broken": {AutoMerge: broken}}
 	err := newPass(f, n, &bytes.Buffer{}).Run(t.Context(), ps)
@@ -338,15 +346,97 @@ func TestPassReportsEvents(t *testing.T) {
 		t.Errorf("raised %q cleared %q", s.raised, s.cleared)
 	}
 
-	// A project with no section in today's note is not an event: it would add the section.
+	// A failure of the worklog's read is an event like any other.
 	s = &sink{}
-	n := &fakeNotes{err: fmt.Errorf("today's note has no section for o/r: %w", worklog.ErrNoSection)}
+	n := &fakeNotes{err: errors.New("worklog down")}
 	p = newPass(&fakeGH{resp: stackResp()}, n, &bytes.Buffer{})
 	p.Events = s
 	if err := p.Run(t.Context(), projects()); err == nil {
 		t.Fatal("want the pass's error")
 	}
-	if len(s.raised) != 0 || len(s.cleared) != 0 {
+	if len(s.raised) != 1 || len(s.cleared) != 0 {
 		t.Errorf("raised %q cleared %q", s.raised, s.cleared)
+	}
+}
+
+// reviewed is a project read from records only, with no journal: #1 and #2 are the PRs of two
+// IN_REVIEW records, and no dispatch marker names their branches.
+func reviewed() *fakeNotes {
+	return &fakeNotes{project: worklog.Project{
+		PRs: map[int]string{1: "o/r#1", 2: "o/r#2"},
+		Watched: []worklog.Watch{
+			{ID: "r-1", State: "IN_REVIEW", PR: 1, Ref: "o/r#1"},
+			{ID: "r-2", State: "IN_REVIEW", PR: 2, Ref: "o/r#2"},
+		},
+	}}
+}
+
+// TestNoJournalMergesWatchedPRsAndSaysSoOnTheirRecords: with no journal section, an IN_REVIEW
+// record's PR is merged when it passes the gates, and each record's summary says so; no Part is
+// written.
+func TestNoJournalMergesWatchedPRsAndSaysSoOnTheirRecords(t *testing.T) {
+	t.Parallel()
+	f := &fakeGH{resp: stackResp(), polls: []string{"merged"}}
+	n := reviewed()
+	if err := newPass(f, n, &bytes.Buffer{}).Run(t.Context(), projects()); err != nil {
+		t.Fatal(err)
+	}
+	if !f.merged() || len(n.parts) != 0 {
+		t.Fatalf("merged %v, parts %v, want a merge and no Part", f.merged(), n.parts)
+	}
+	want := []string{
+		"r-1 IN_REVIEW bosun merged #1 with merge-async on #2; revert `merge1`",
+		"r-2 IN_REVIEW bosun merged #2 with merge-async on #2; revert `merge2`",
+	}
+	if !slices.Equal(n.moves, want) {
+		t.Errorf("moves = %q, want %q", n.moves, want)
+	}
+}
+
+// TestUnwatchedPRIsHeldOnDispatched: a PR that no dispatch's record watches (a hand-opened PR's
+// record has a pr and no ws, so Project leaves it out) is held on `dispatched`, journal or not.
+func TestUnwatchedPRIsHeldOnDispatched(t *testing.T) {
+	t.Parallel()
+	for _, section := range []bool{false, true} {
+		t.Run(fmt.Sprintf("section=%v", section), func(t *testing.T) {
+			t.Parallel()
+			f := &fakeGH{resp: stackResp(), polls: []string{"merged"}}
+			n := reviewed()
+			delete(n.project.PRs, 2) // #2 is on top of #1: the stack is held whole
+			n.project.Section, n.project.NextPart = section, 1
+			var out bytes.Buffer
+			if err := newPass(f, n, &out).Run(t.Context(), projects()); err != nil {
+				t.Fatal(err)
+			}
+			if f.merged() || len(n.moves) != 0 || len(n.parts) != 0 || !strings.Contains(out.String(), "not one of bosun's dispatches") {
+				t.Errorf("merged %v, moves %q, parts %v, out %q", f.merged(), n.moves, n.parts, out.String())
+			}
+		})
+	}
+}
+
+// TestJournalSectionKeepsThePart: with a section, the Part is written as ever and the records
+// are left alone, however the PRs came to be watched.
+func TestJournalSectionKeepsThePart(t *testing.T) {
+	t.Parallel()
+	f := &fakeGH{resp: stackResp(), polls: []string{"merged"}}
+	n := reviewed()
+	n.project.Section, n.project.NextPart = true, 4
+	if err := newPass(f, n, &bytes.Buffer{}).Run(t.Context(), projects()); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.parts) != 1 || n.parts[0].N != 4 || n.parts[0].Title != "Auto-merged" || len(n.moves) != 0 {
+		t.Errorf("parts %+v moves %q", n.parts, n.moves)
+	}
+}
+
+func TestRecordWriteFailureSaysMerged(t *testing.T) {
+	t.Parallel()
+	f := &fakeGH{resp: stackResp(), polls: []string{"merged"}}
+	n := reviewed()
+	n.moveErr = errors.New("locked")
+	err := newPass(f, n, &bytes.Buffer{}).Run(t.Context(), projects())
+	if err == nil || !strings.Contains(err.Error(), "merged, but the records say nothing of it") || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("err = %v", err)
 	}
 }

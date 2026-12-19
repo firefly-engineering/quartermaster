@@ -18,10 +18,14 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
-// Notes is the worklog as the pass uses it: today's note, through its CLI.
+// Notes is the worklog as the pass uses it, through its CLI: the project's records, and where
+// a merge is written, the journal's Part when it has one for the project, else the records.
 type Notes interface {
 	Project(ctx context.Context, repo string) (worklog.Project, error)
 	WritePart(ctx context.Context, p worklog.Part) error
+	// Transition moves a record to state with summary; to its own state, it rewrites only the
+	// summary.
+	Transition(ctx context.Context, id, to, summary string) error
 }
 
 // Part is how a merge is written to the note.
@@ -79,17 +83,12 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 			continue
 		}
 		err := p.project(ctx, repo, *pol, projects[repo])
-		switch {
-		case err == nil:
+		if err == nil {
 			p.Events.Clear(events.Error, repo)
-		case errors.Is(err, worklog.ErrNoSection):
-			// Nothing of the project's is in today's note: no event, which would add its section.
-		default:
-			p.Events.Raise(events.PassFailed("auto-merge", repo, err))
+			continue
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("auto-merge %s: %w", repo, err))
-		}
+		p.Events.Raise(events.PassFailed("auto-merge", repo, err))
+		errs = append(errs, fmt.Errorf("auto-merge %s: %w", repo, err))
 	}
 	return errors.Join(errs...)
 }
@@ -138,7 +137,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 			continue
 		}
 		p.Backoff.Forget(key)
-		if err := p.merge(ctx, repo, note.NextPart, s, vs); err != nil {
+		if err := p.merge(ctx, repo, note, s, vs); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
 		}
 		break
@@ -149,12 +148,25 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 // evaluate gates every PR of s. A stack with a PR that is not bosun's is judged on that gate
 // alone: no call is spent reading the rest of a stack that is no concern of ours.
 func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project, note worklog.Project, s Stack) ([]Verdict, error) {
+	// A PR of an IN_REVIEW record is watched as a dispatch's branch is: its head counts as one.
+	branches, refs := maps.Clone(note.Branches), maps.Clone(note.Refs)
+	if branches == nil {
+		branches, refs = map[string]bool{}, map[string]string{}
+	}
+	for _, o := range s {
+		if ref, ok := note.PRs[o.Number]; ok {
+			branches[o.Head] = true
+			if ref != "" && refs[o.Head] == "" {
+				refs[o.Head] = ref
+			}
+		}
+	}
 	foreign := false
 	vs := make([]Verdict, len(s))
 	for i, o := range s {
 		pr := PR{Number: o.Number, Head: o.Head, Fork: o.Fork}
 		vs[i] = Verdict{PR: pr}
-		if why := fail(GateDispatched, pol, note.Branches, pr); why != "" {
+		if why := fail(GateDispatched, pol, branches, pr); why != "" {
 			vs[i].Failed = []Failure{{Gate: GateDispatched, Reason: why}}
 			foreign = true
 		}
@@ -183,38 +195,64 @@ func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, p
 		}
 		pr.NotNative = notNative
 		if _, ok := IssueOf(o.Head); !ok {
-			p.readIssue(ctx, repo, proj, &pr, note.Refs[o.Head])
+			p.readIssue(ctx, repo, proj, &pr, refs[o.Head])
 		}
-		vs[i] = Evaluate(pol, note.Branches, pr)
+		vs[i] = Evaluate(pol, branches, pr)
 	}
 	return vs, nil
 }
 
-// merge merges s through its top PR and writes the Part. A Part that fails to write is an
-// error that says the merge happened.
-func (p Pass) merge(ctx context.Context, repo string, n int, s Stack, vs []Verdict) error {
+// merge merges s through its top PR and records it: as the "Auto-merged" Part when today's
+// journal has a section for the project, else on each PR's record, as its summary (the journal
+// is optional, and bosun never makes one). A record that fails to say so is an error that says
+// the merge happened.
+func (p Pass) merge(ctx context.Context, repo string, note worklog.Project, s Stack, vs []Verdict) error {
 	top := s.Top()
 	if err := p.GitHub.Merge(ctx, repo, top.Number); err != nil {
 		return err
 	}
 	p.say("%s: merged %s", repo, stackName(s))
+	where := "the note has no Part"
+	if !note.Section {
+		where = "the records say nothing of it"
+	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "bosun merged %s with merge-async on #%d; to undo, revert the merge commits, top first.\n", stackName(s), top.Number)
+	shas := map[int]string{}
 	for i := len(vs) - 1; i >= 0; i-- {
 		pr := vs[i].PR
 		sha, err := p.GitHub.MergeCommit(ctx, repo, pr.Number)
 		if err != nil {
-			return fmt.Errorf("merged, but the note has no Part: %w", err)
+			return fmt.Errorf("merged, but %s: %w", where, err)
 		}
+		shas[pr.Number] = sha
 		gates := make([]string, len(vs[i].Passed))
 		for j, g := range vs[i].Passed {
 			gates[j] = string(g)
 		}
 		fmt.Fprintf(&body, "- [%s#%d](%s) — passed %s; revert `%s`\n", repo, pr.Number, pr.URL, strings.Join(gates, ", "), sha)
 	}
-	err := p.Notes.WritePart(ctx, worklog.Part{Repo: repo, N: n, Kind: partKind, Title: partTitle, Icon: partIcon, Body: strings.TrimSuffix(body.String(), "\n")})
-	if err != nil {
-		return fmt.Errorf("merged, but the note has no Part: %w", err)
+	if note.Section {
+		err := p.Notes.WritePart(ctx, worklog.Part{Repo: repo, N: note.NextPart, Kind: partKind, Title: partTitle, Icon: partIcon, Body: strings.TrimSuffix(body.String(), "\n")})
+		if err != nil {
+			return fmt.Errorf("merged, but %s: %w", where, err)
+		}
+		return nil
+	}
+	var errs []error
+	for _, o := range s {
+		for _, w := range note.Watched {
+			if w.PR != o.Number && (w.Branch == "" || w.Branch != o.Head) {
+				continue
+			}
+			summary := fmt.Sprintf("bosun merged #%d with merge-async on #%d; revert `%s`", o.Number, top.Number, shas[o.Number])
+			if err := p.Notes.Transition(ctx, w.ID, w.State, summary); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", w.ID, err))
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("merged, but %s: %w", where, err)
 	}
 	return nil
 }
