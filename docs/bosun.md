@@ -260,7 +260,7 @@ Linear `team` (the worklog's `projects."o/r".linear.team`) is the issue's worksp
 issue's Linear project. `tracker.Issue` carries no Linear project, so the caller supplies it
 (empty when unknown, which resolves by team alone). The repo is the first of:
 
-1. **The note section** holding the issue, when it is already a work item.
+1. **The project** of the issue's open record, when it is already a work item.
 2. **A `repo:<repo>` label** on the issue naming a candidate by repo name, or
    `repo:<owner>/<repo>` when two candidates share a repo name. A label naming a non-candidate,
    an ambiguous bare name, or two different candidates is ignored.
@@ -362,9 +362,9 @@ A project with a `private` table ([ADR 0017](adr/0017-a-project-may-have-a-priva
 also has its private tracker's tasks listed: those labelled `ready-for-agent`, never
 `ready-for-human`, that no open task blocks. They join the shared issues in the project's one
 queue, [ranked](#order) together and held to the project's and the global caps. A failing tracker is
-reported, and the other's work is still picked. A task's work item has the task id lowercased as
-its id (`bw-a1b2`; a child task's `.` becomes `-`) and the ref `beadwork:owner/repo/<task>`, in
-the project's *Agent queue*, and is dispatched `fresh` like any other: its checkout, jj
+reported, and the other's work is still picked. A task's work item is the record of the ref
+`beadwork:owner/repo/<task>`, whose id the worklog derives from it (`beadwork-bw-a1b2`), and is
+dispatched `fresh` like any other: its checkout, jj
 workspace, branch and agent carry the task id ([spec §9.2](spec.md)). The agent's prompt holds
 the task's title, description and comments, and tells it to write the PR and the commits from the
 diff and never to quote the task, since the PR is public and the task is not. The PR's branch is
@@ -373,25 +373,30 @@ the task id, so the [unblock](#unblock) pass finds it as it finds any other.
 An issue is never picked when:
 
 - it has the label `ready-for-human`, the supervised mode;
-- today's note has a work item for it that is anything but a `TODO` without a dispatch
-  marker in the *Agent queue*: one with a live dispatch is never picked twice, and one the
-  developer or an agent is working (`IN_PROGRESS`, `IN_REVIEW`, `WAITING`) or has finished is
-  not new work. A `TODO` item with no marker in *Agent queue*, where bosun puts its own items,
-  is one an earlier pass left when its dispatch failed: it is dispatched again as it is, with no
-  second item and its own tier. A `TODO` item for the issue in any other bucket is the
-  developer's: the issue is skipped, and the pass says so
-  (`skipped: ^id is a TODO item in "<bucket>"`);
+- **its record is claimed** ([ADR 0021](adr/0021-work-items-are-records-and-the-day-is-a-journal.md)):
+  the record of the issue's ref (`record`, and the open records `read` lists) exists in any state
+  but `TODO`, whatever the day it was made. One an agent or the developer works (`IN_PROGRESS`,
+  `IN_REVIEW`, `WAITING`) and one that is finished (`DONE`, `DROPPED`) is not new work. `read`
+  lists only the open records, so a ref with none open is looked up by ref (`record`) to see a
+  closed one: the issue is skipped, and the pass says so (`skipped: ^id is DONE`). A `TODO` record
+  is the backlog: it is dispatched as it is, with no second record and its own tier, whether a
+  failed pass left it or the developer filed it, as long as it is of kind `issue`; a `TODO`
+  record of another kind (a triage, a decision) is not work to start, and the issue is skipped
+  with that said (`skipped: ^id is a TODO triage record, not an issue`). A dispatch the worklog
+  refuses because the record was claimed since the read (`it is claimed or finished already`) is
+  a skip too, never an error or an event;
 - it has an open blocker, so it waits ([below](#blocked-issues));
 - its project has no free slot (below).
 
-The note is today's only, read once with `worklog note read`. With no note for today (the
-worklog's `day_open` has not run) nothing is dispatched, silently, exit 0. The pass prints only
-what it did (a dispatch, a triage, a question, a skip) and errors: a quiet tick prints nothing. An issue
-of an earlier day's dispatch that no carry-over has put into today's note looks new to the pass,
-and its fresh dispatch goes on safely: the dispatch finds that day's agent in rex by the name it
-is about to use, whatever the item records ([§9.2](spec.md), [#220](https://github.com/firefly-engineering/quartermaster/issues/220)).
-It refuses, naming the pane, while that agent is working or blocked, and the issue is not
-started twice; a finished agent's tab is closed first.
+The pass reads the open records once with `worklog note read`, which also reads today's journal:
+with no journal for today (the worklog's `day_open` has not run) nothing is dispatched, silently,
+exit 0. Everything else, `refresh` and `rituals` included, needs no journal. The pass prints only
+what it did (a dispatch, a triage, a question, a skip) and errors: a quiet tick prints nothing. The
+claim check does not look at the day: a record made last week and still `IN_PROGRESS` claims its
+issue today, which a lookup of today's note alone missed. The dispatch of a record that has a
+checkout from an earlier dispatch finds that agent in rex by the name it is about to use. It
+refuses, naming the pane, while that agent is working or blocked, and the issue is not started
+twice; a finished agent's tab is closed first ([§9.2](spec.md)).
 
 ### Order
 
@@ -533,11 +538,13 @@ The merge pass starts no agent and is never held.
 
 Each pick is two `worklog note` calls:
 
-1. `item` (item_upsert) creates the work item in the project's *Agent queue*, in `TODO`: its id
-   is `<repo>-<N>` (`web-12`) or a Linear issue's lowercased identifier (`eng-412`), its title
-   the issue's (one line, without ` — `), its ref, and its tier (below);
+1. `item` (item_upsert) creates the work item, a record of kind `issue`, in `TODO`, with the
+   issue's ref, its title (one line, without ` — `) and its tier (below). Its id is the worklog's,
+   derived from the ref (`web-12`, `acme-eng-412`), and the reply carries it: bosun dispatches by
+   that id and keeps no map of its own. An open `TODO` record for the ref is reused, and no call
+   is made;
 2. `dispatch` (task_dispatch) with `"mode": "fresh"` starts the agent in the issue's own
-   workspace (spec §9.2).
+   workspace, after claiming the record (spec §9.2).
 
 **The tier** is the issue's `tier:<name>` label, a GitHub label or a Linear label of that name
 ([ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md)): triage writes it
@@ -548,7 +555,7 @@ unknown one is also said once, on the pick's output, as `dispatch: o/web#12: lab
 names no tier: no tier set`. A tier an item already has is never changed: bosun sets it only when it
 creates the item, so the developer's edit wins.
 
-A failed dispatch leaves the item `TODO`, is reported with the issue's ref on stderr, and the
+A failed dispatch leaves the record `TODO`, is reported with the issue's ref on stderr, and the
 pass goes on to the next pick. The next pass retries the item.
 
 ### A Linear issue with no repo
@@ -860,8 +867,8 @@ revert. If the merge succeeded but the Part could not be written, the error says
 
 ## Events
 
-What bosun meets in a tick that only the developer can settle is written into the day's note, so
-`attention` lists it ([ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md)).
+What bosun meets in a tick that only the developer can settle is written as records of kind
+`event`, so `attention` lists it ([ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md)).
 bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as before.
 
 | Kind | Item id | When it holds | Title (what it says and what you can do) |
@@ -879,30 +886,33 @@ differ only in where a `-`, `.`, `_` or `/` falls would share their events, and 
 The `budget`, `refresh` and `quota-<account>` events have no `<project>` part: it names no project, so its id cannot move with the
 configured projects.
 
-Each is an item of *Decisions for you* in the project's section, upserted with `item`
+Each is a record of kind `event` with the project as its `repo`, upserted with `item`
 (item_upsert) from the tick's end, once per kind and project, whichever pass reported it. The
-`budget`, `refresh` and `quota-<account>` events are the exception: their items, `bosun-budget`, `bosun-refresh` and `bosun-quota-<account>`, are those of the note-level `## Bosun`
-section ([spec §4.1](spec.md#41-addressable-units)), upserted with neither repo nor bucket and
-closed by id wherever it is, so a change in the configured projects cannot orphan it; `attention`
-lists it as it lists the others, `why` `event`, and a note without the section gains it after
-*Rituals* with the first such event. An item an older bosun filed under a project
+`budget`, `refresh` and `quota-<account>` events have no `repo`: they belong to no project, so
+their records, `bosun-budget`, `bosun-refresh` and `bosun-quota-<account>`, are found by id and
+closed by id, and a change in the configured projects cannot orphan them. `attention` lists
+each as it lists the others, `why` `event`. A record an older bosun filed under a project
 (`bosun-budget-<project>`) is left as it is: close it by hand.
 
-- **A new event** creates the item in `TODO`. A project with no section today gets one, as
-  `item_upsert` creates it: an event is not lost for lack of a section. The exception is the merge
-  pass finding no section for its project: that error is reported as before, but is no event, as it
-  would add a section for a project with nothing in today's note.
-- **A repeat** writes nothing: bosun reads the day (`read`) and leaves an open item whose title is
-  the one it would write. A changed title (the error's text, a count) rewrites the item.
-- **A clear**: a later tick whose pass checked the condition and found it gone moves the open item
-  to `DONE` (`transition`) with a summary starting `cleared:`. A pass that did not check it (the
-  hold's count when the dispatch pass failed before it, a triage the caps left for the next pass,
-  a project whose issues could not be listed) leaves the item as it is.
-- **Again after `DONE`**: a `DONE` item is never reopened ([spec §4.3](spec.md)), so the event that
-  holds again the same day is a new item, `bosun-<kind>-<project>--2` (`bosun-<kind>--2` for the
-  budget), then `--3`.
-- **The note cannot take it** (no note today, or a failing write): the event goes to the output as
-  `bosun: event ^<id>: <title>`, the other events are still written, and the write error is joined
-  into the tick's error. Nothing the passes did is undone.
+- **A new event** creates the record in `TODO`. The exception is the merge pass finding no
+  section for its project in today's journal: that error is reported as before, but is no event,
+  as it would be about a project with nothing in today's journal.
+- **A repeat** writes nothing: bosun reads the open records (`read`) and leaves an open record
+  whose title is the one it would write. A changed title (the error's text, a count) rewrites the
+  record.
+- **A clear**: a later tick whose pass checked the condition and found it gone moves the open
+  record to `DONE` (`transition`) with a summary starting `cleared:`. A pass that did not check it
+  (the hold's count when the dispatch pass failed before it, a triage the caps left for the next
+  pass, a project whose issues could not be listed) leaves the record as it is.
+- **Again after `DONE`**: a record is never reopened ([spec §4.3](spec.md)), so an event that
+  holds again after its clear is a new record, whatever the day, and the first record keeps its
+  history: `bosun-<kind>-<project>-again-2` (`bosun-<kind>-again-2` for an event of no project),
+  then `-again-3`. `read` lists open records only, so bosun finds the number by reading the ids
+  in turn with `record` (record_read), which sees a closed record, until one has none; an id has
+  no `--` (spec §4.5), hence the word. A project named `<x>-again-<n>` beside `<x>` is as
+  unsupported as the other pairs above.
+- **The vault cannot take it** (no journal today, which `read` needs, or a failing write): the
+  event goes to the output as `bosun: event ^<id>: <title>`, the other events are still written,
+  and the write error is joined into the tick's error. Nothing the passes did is undone.
 
-Nothing in the note is read or written except through the worklog's CLI.
+Nothing in the vault is read or written except through the worklog's CLI.

@@ -195,7 +195,7 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 }
 
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
-// reads the note. A day with no note is not an error, and what the worklog's guards leave for
+// reads the records, which needs no journal. What the worklog's guards leave for
 // later is no failure. Its failure is raised as an event and returned; success clears the event.
 func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil }) {
@@ -205,9 +205,6 @@ func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h hos
 	var r worklog.Refreshed
 	if err == nil {
 		r, err = wl.Refresh(ctx)
-	}
-	if errors.Is(err, worklog.ErrNoNote) {
-		return nil
 	}
 	if err != nil {
 		ev.Raise(events.RefreshFailed(err))
@@ -370,8 +367,13 @@ func flushEvents(ctx context.Context, cfg config.Config, h host, rec *events.Rec
 // noNotes is the notes of a tick that has no worklog: every call fails with why.
 type noNotes struct{ why error }
 
-func (n noNotes) Day(context.Context) (worklog.Day, error)          { return worklog.Day{}, n.why }
-func (n noNotes) UpsertItem(context.Context, worklog.NewItem) error { return n.why }
+func (n noNotes) Day(context.Context) (worklog.Day, error) { return worklog.Day{}, n.why }
+func (n noNotes) UpsertItem(context.Context, worklog.NewItem) (worklog.Item, error) {
+	return worklog.Item{}, n.why
+}
+func (n noNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bool, error) {
+	return worklog.Item{}, false, n.why
+}
 func (n noNotes) Transition(context.Context, string, string, string) error {
 	return n.why
 }
@@ -462,10 +464,8 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 	}
 	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h)}
 	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
-	// check that cannot run holds back everything. A day with no note has nothing to dispatch.
-	if p.Rituals, p.RitualsErr = wl.Rituals(ctx); errors.Is(p.RitualsErr, worklog.ErrNoNote) {
-		p.RitualsErr = nil
-	}
+	// check that cannot run holds back everything.
+	p.Rituals, p.RitualsErr = wl.Rituals(ctx)
 	if gh, err := h.lookPath("gh"); err == nil {
 		p.GitHub = tracker.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ)))
 		p.Reviews = automerge.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ)))

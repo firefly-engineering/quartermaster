@@ -365,6 +365,9 @@ esac
 case "$*" in
   "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
   "note --config /w/worklog.toml projects {}") echo '{"projects":[{"repo":"o/web"},{"repo":"o/lin","linear":{"team":"acme/ENG"}},{"repo":"o/off"}]}' ;;
+  "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
+  "note --config /w/worklog.toml item "*'"ref":"o/web#5"'*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
+  "note --config /w/worklog.toml item "*'"ref":"acme/ENG-3"'*) echo '{"record":{"id":"acme-eng-3","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -412,7 +415,7 @@ esac
 	for _, want := range []string{
 		"worklog note --config /w/worklog.toml item ", `"ref":"o/web#5"`,
 		"worklog note --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\"}",
-		`"ref":"acme/ENG-3"`, "dispatch {\"item\":\"eng-3\",\"mode\":\"fresh\"}",
+		`"ref":"acme/ENG-3"`, "dispatch {\"item\":\"acme-eng-3\",\"mode\":\"fresh\"}",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
@@ -545,6 +548,8 @@ esac
 case "$*" in
   "note --config /w/worklog.toml rituals {}") `+tt.rituals+` ;;
   "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
+  "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
+  "note --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1080,7 +1085,7 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"bosun-b
 }
 
 // TestTickRefreshes runs the worklog's refresh once, first, before the merge pass: a refresh that
-// fails is an event and fails the tick, and the passes still run; a day with no note is no error.
+// fails is an event and fails the tick, and the passes still run. It needs no journal, so a day with no note is not a case.
 func TestTickRefreshes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -1094,7 +1099,6 @@ func TestTickRefreshes(t *testing.T) {
 		{"a refresh that changes things", `echo '{"applied":[{"id":"a"},{"id":"b"}],"skipped_items":[],"warnings":["a tab waits on its guard"]}'`,
 			0, "refreshed the note: 2 change(s)", "", false},
 		{"a refresh that changes nothing", `echo '{"applied":[],"skipped_items":[{"id":"a"}]}'`, 0, "", "", false},
-		{"a day with no note", `echo "no note for 2026-12-19 at /v/x.md: day_open creates today's" >&2; exit 1`, 0, "", "", false},
 		{"a failing refresh", `echo "gh exploded" >&2; exit 1`, 1, "", "refresh: worklog note refresh", true},
 	}
 	for _, tt := range tests {
@@ -1189,6 +1193,8 @@ echo '`+usage(tt.remaining)+`'
 case "$*" in
   "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"tiers":{"default":"agy"},"harnesses":{"agy":{"kind":"antigravity","account":"antigravity","pool":"Gemini Models"}}}' ;;
   "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
+  "note --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)

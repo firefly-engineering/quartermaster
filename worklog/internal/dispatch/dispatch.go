@@ -120,7 +120,7 @@ func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instructio
 			return job{}, fmt.Errorf("%s is a %s, not work to start", id, rec.Kind)
 		}
 		if !rec.Open() {
-			return job{}, fmt.Errorf("%s is %s", id, rec.State)
+			return job{}, fmt.Errorf("not dispatched: %s is %s: %w", id, rec.State, record.ErrClaimed)
 		}
 		if rec.Ref != (note.Ref{}) {
 			repo, err := projectOf(rec.Ref, rec)

@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -25,6 +27,8 @@ type notes struct {
 	failDisp map[string]error // by item id: its dispatch fails
 	log      []string
 	prompts  map[string]string // by item id: the prompt it was created with
+	// closed holds the records day_read does not list, DONE or DROPPED or claimed, by id.
+	closed map[string]worklog.Item
 
 	instructions []string       // the instruction of each dispatch that had one
 	parts        []worklog.Part // every Part written
@@ -33,9 +37,24 @@ type notes struct {
 
 func (n *notes) Day(context.Context) (worklog.Day, error) { return n.day, n.dayErr }
 
-func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) error {
+// recordID is the id the worklog derives from a ref (record.ID), as far as the tests need: a
+// GitHub ref's `<repo>-<N>`, any other ref's words joined by `-`, lowercased.
+func recordID(ref string) string {
+	if i := strings.IndexByte(ref, '#'); i >= 0 {
+		return ref[strings.LastIndexByte(ref[:i], '/')+1:i] + "-" + ref[i+1:]
+	}
+	if task, ok := strings.CutPrefix(ref, "beadwork:"); ok {
+		return "beadwork-" + task[strings.LastIndexByte(task, '/')+1:]
+	}
+	return strings.ToLower(strings.NewReplacer("/", "-", ":", "-").Replace(ref))
+}
+
+func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item, error) {
+	if it.Ref != "" {
+		it.ID = recordID(it.Ref)
+	}
 	if err := n.failItem[it.ID]; err != nil {
-		return err
+		return worklog.Item{}, err
 	}
 	var extra string
 	if it.Prompt != nil {
@@ -45,8 +64,18 @@ func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) error {
 		}
 		n.prompts[it.ID] = it.Prompt.Text
 	}
-	n.log = append(n.log, fmt.Sprintf("item %s repo=%s bucket=%q ref=%s tier=%s title=%q%s", it.ID, it.Repo, it.Bucket, it.Ref, it.Tier, it.Title, extra))
-	return nil
+	n.log = append(n.log, fmt.Sprintf("item %s repo=%s kind=%q ref=%s tier=%s title=%q%s", it.ID, it.Repo, it.Kind, it.Ref, it.Tier, it.Title, extra))
+	return worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO", Ref: it.Ref, Tier: it.Tier}, nil
+}
+
+// Record reads a record in any state: an open one of the day, or one of closed.
+func (n *notes) Record(_ context.Context, by worklog.RecordBy) (worklog.Item, bool, error) {
+	for _, it := range slices.Concat(n.day.Items, slices.Collect(maps.Values(n.closed))) {
+		if by.ID != "" && it.ID == by.ID || by.Ref != "" && it.Ref == by.Ref {
+			return it, true, nil
+		}
+	}
+	return worklog.Item{}, false, nil
 }
 
 func (n *notes) Dispatch(_ context.Context, id, mode string) error {
@@ -123,8 +152,8 @@ func TestDispatchesInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		`item r-3 repo=o/r bucket="Agent queue" ref=o/r#3 tier=design title="issue 3"`, "dispatch r-3 fresh",
-		`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh",
+		`item r-3 repo=o/r kind="issue" ref=o/r#3 tier=design title="issue 3"`, "dispatch r-3 fresh",
+		`item r-1 repo=o/r kind="issue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh",
 	}
 	if !slices.Equal(n.log, want) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)
@@ -221,7 +250,7 @@ func TestNeverTwiceAndNeverHuman(t *testing.T) {
 	if _, err := exec(t, n, f, nil, ghCfg(9, "o/r")); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{`item r-8 repo=o/r bucket="Agent queue" ref=o/r#8 tier=design title="issue 8"`, "dispatch r-8 fresh"}
+	want := []string{`item r-8 repo=o/r kind="issue" ref=o/r#8 tier=design title="issue 8"`, "dispatch r-8 fresh"}
 	if !slices.Equal(n.log, want) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)
 	}
@@ -232,7 +261,7 @@ func TestRetriesATodoItem(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
 	f.Add(ready("o/r", 1))
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: worklog.KindIssue, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
 	if _, err := exec(t, n, f, nil, ghCfg(3, "o/r")); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +390,7 @@ func TestLinearSoleCandidateAndProject(t *testing.T) {
 	if _, err := exec(t, n, nil, f, linearCfg(false)); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{`item eng-1 repo=o/web bucket="Agent queue" ref=acme/ENG-1 tier=design title="lin 1"`, "dispatch eng-1 fresh"}
+	want := []string{`item acme-eng-1 repo=o/web kind="issue" ref=acme/ENG-1 tier=design title="lin 1"`, "dispatch acme-eng-1 fresh"}
 	if !slices.Equal(n.log, want) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)
 	}
@@ -392,7 +421,7 @@ func TestLinearLabelResolves(t *testing.T) {
 	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.log) != 2 || !strings.Contains(n.log[0], "repo=o/api") || n.log[1] != "dispatch eng-1 fresh" {
+	if len(n.log) != 2 || !strings.Contains(n.log[0], "repo=o/api") || n.log[1] != "dispatch acme-eng-1 fresh" {
 		t.Errorf("log %q", n.log)
 	}
 }
@@ -408,7 +437,7 @@ func TestLinearUnresolvedDispatchesATriage(t *testing.T) {
 	}
 	// One triage item, in the first candidate's section, then its session dispatch. No
 	// implementation dispatch: there is no repo yet.
-	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item which-repo-eng-1 repo=o/api bucket="Agent queue" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item which-repo-eng-1 repo=o/api kind="issue" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
 		n.log[1] != "dispatch which-repo-eng-1 session" {
 		t.Fatalf("log %q", n.log)
 	}
@@ -445,7 +474,7 @@ func TestLinearTriageStates(t *testing.T) {
 		{"agent gave up: the question is written", []string{LabelNeedsInfo}, []worklog.Item{triageItem("TODO", true)},
 			[]string{`transition which-repo-eng-1 WAITING "question: which repo?"`}},
 		{"label without an item: the item is made waiting", []string{LabelNeedsInfo}, nil,
-			[]string{`item which-repo-eng-1 repo=o/api bucket="Agent queue" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
+			[]string{`item which-repo-eng-1 repo=o/api kind="issue" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
 				`transition which-repo-eng-1 WAITING "question: which repo?"`}},
 		{"triage finished without a decision: nothing again", nil, []worklog.Item{triageItem("DONE", true)}, nil},
 	}
@@ -499,7 +528,7 @@ func TestLinearAnsweredQuestionCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(n.log) != 3 || !strings.HasPrefix(n.log[0], `transition which-repo-eng-1 DONE "answered: acme/ENG-1 belongs to o/web"`) ||
-		!strings.Contains(n.log[1], "repo=o/web") || n.log[2] != "dispatch eng-1 fresh" {
+		!strings.Contains(n.log[1], "repo=o/web") || n.log[2] != "dispatch acme-eng-1 fresh" {
 		t.Errorf("log %q", n.log)
 	}
 }
@@ -509,7 +538,7 @@ func TestLinearItemSectionResolves(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
 	f.Add(linReady(1, "repo:api"))
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", Bucket: worklog.AgentQueue, ID: "mine", State: "TODO", Ref: "acme/ENG-1"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", Kind: worklog.KindIssue, ID: "mine", State: "TODO", Ref: "acme/ENG-1"}}}}
 	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -557,25 +586,25 @@ func TestFullCapListsNothing(t *testing.T) {
 	}
 }
 
-// A TODO item with no marker is retried only in the Agent queue; in any other bucket it is the
-// developer's, and the pass says why it skipped the issue.
-func TestTodoItemBucket(t *testing.T) {
+// A TODO record with no marker is retried when it is an issue; a TODO record of another kind
+// (a triage, a decision) is not work bosun starts, and the pass says why it skipped the issue.
+func TestTodoRecordKind(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		bucket   string
+		kind     string
 		wantLog  []string
 		wantSkip bool
 	}{
-		{worklog.AgentQueue, []string{"dispatch mine fresh"}, false},
-		{"Your actions", nil, true},
-		{"Decisions for you", nil, true},
+		{worklog.KindIssue, []string{"dispatch mine fresh"}, false},
+		{"triage", nil, true},
+		{"decision", nil, true},
 		{"", nil, true},
 	} {
-		t.Run(tt.bucket, func(t *testing.T) {
+		t.Run(tt.kind, func(t *testing.T) {
 			t.Parallel()
 			f := trackertest.New(t)
 			f.Add(ready("o/r", 1))
-			n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Bucket: tt.bucket, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
+			n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: tt.kind, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
 			out, err := exec(t, n, f, nil, ghCfg(3, "o/r"))
 			if err != nil {
 				t.Fatal(err)
@@ -583,12 +612,86 @@ func TestTodoItemBucket(t *testing.T) {
 			if !slices.Equal(n.log, tt.wantLog) {
 				t.Errorf("log %q, want %q", n.log, tt.wantLog)
 			}
-			if skipped := strings.Contains(out, "o/r#1: skipped: ^mine is a TODO item in"); skipped != tt.wantSkip {
+			if skipped := strings.Contains(out, "o/r#1: skipped: ^mine is a TODO"); skipped != tt.wantSkip {
 				t.Errorf("out %q, skip reported = %v, want %v", out, skipped, tt.wantSkip)
 			}
 		})
 	}
 }
+
+// The claim check (ADR 0021): a record of the issue's ref that is past TODO claims it, whatever
+// the day it was made, and whether day_read lists it (open) or not (DONE, DROPPED). Nothing is
+// written or dispatched.
+func TestClaimedRecordIsNotPicked(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		n    *notes
+		want string
+	}{
+		{"in progress, made on an earlier day",
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "IN_PROGRESS", Ref: "o/r#1", Ws: "/w/r/issue-1"}}}},
+			"o/r#1: skipped: ^r-1 is IN_PROGRESS"},
+		{"in review",
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "IN_REVIEW", Ref: "o/r#1"}}}},
+			"o/r#1: skipped: ^r-1 is IN_REVIEW"},
+		{"done, closed",
+			&notes{closed: map[string]worklog.Item{"r-1": {Repo: "o/r", Kind: "issue", ID: "r-1", State: "DONE", Ref: "o/r#1"}}},
+			"o/r#1: skipped: ^r-1 is DONE"},
+		{"dropped, closed",
+			&notes{closed: map[string]worklog.Item{"r-1": {Repo: "o/r", Kind: "issue", ID: "r-1", State: "DROPPED", Ref: "o/r#1"}}},
+			"o/r#1: skipped: ^r-1 is DROPPED"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/r", 1))
+			out, err := exec(t, tt.n, f, nil, ghCfg(3, "o/r"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tt.n.log) != 0 || !strings.Contains(out, tt.want) {
+				t.Errorf("log %q, out %q, want no writes and %q", tt.n.log, out, tt.want)
+			}
+		})
+	}
+}
+
+// A dispatch the worklog refuses because the record was claimed since the read is a skip: no
+// error, no event.
+func TestRefusedDispatchIsASkip(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1))
+	n := &notes{failDisp: map[string]error{"r-1": fmt.Errorf("worklog note dispatch: not dispatched: r-1 is IN_PROGRESS: %w", worklog.ErrClaimed)}}
+	ev := events.New(nil)
+	var out bytes.Buffer
+	err := Pass{Notes: n, GitHub: f, Out: &out, Events: ev}.Run(t.Context(), ghCfg(3, "o/r"))
+	if err != nil {
+		t.Fatalf("err %v", err)
+	}
+	if !strings.Contains(out.String(), "o/r#1: skipped: ^r-1 was claimed meanwhile") {
+		t.Errorf("out %q", out.String())
+	}
+	var raised bytes.Buffer
+	_ = ev.Flush(t.Context(), &flushNotes{raised: &raised})
+	if raised.Len() != 0 {
+		t.Errorf("events raised: %s", raised.String())
+	}
+}
+
+// flushNotes records every item an event flush writes.
+type flushNotes struct{ raised *bytes.Buffer }
+
+func (f *flushNotes) Day(context.Context) (worklog.Day, error) { return worklog.Day{}, nil }
+func (f *flushNotes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item, error) {
+	f.raised.WriteString(it.ID + "\n")
+	return worklog.Item{ID: it.ID}, nil
+}
+func (f *flushNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bool, error) {
+	return worklog.Item{}, false, nil
+}
+func (f *flushNotes) Transition(context.Context, string, string, string) error { return nil }
 
 // A quiet pass prints nothing.
 func TestQuietPass(t *testing.T) {
@@ -712,15 +815,15 @@ func TestPrivateTasksJoinTheQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		`item bw-objv repo=o/r bucket="Agent queue" ref=beadwork:o/r/bw-objv tier=design title="task bw-objv"`, "dispatch bw-objv fresh",
-		`item bw-urg1 repo=o/r bucket="Agent queue" ref=beadwork:o/r/bw-urg1 tier=design title="task bw-urg1"`, "dispatch bw-urg1 fresh",
-		`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh",
-		`item bw-low1 repo=o/r bucket="Agent queue" ref=beadwork:o/r/bw-low1 tier=design title="task bw-low1"`, "dispatch bw-low1 fresh",
+		`item beadwork-bw-objv repo=o/r kind="issue" ref=beadwork:o/r/bw-objv tier=design title="task bw-objv"`, "dispatch beadwork-bw-objv fresh",
+		`item beadwork-bw-urg1 repo=o/r kind="issue" ref=beadwork:o/r/bw-urg1 tier=design title="task bw-urg1"`, "dispatch beadwork-bw-urg1 fresh",
+		`item r-1 repo=o/r kind="issue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh",
+		`item beadwork-bw-low1 repo=o/r kind="issue" ref=beadwork:o/r/bw-low1 tier=design title="task bw-low1"`, "dispatch beadwork-bw-low1 fresh",
 	}
 	if !slices.Equal(n.log, want) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)
 	}
-	if !strings.Contains(out, "beadwork:o/r/bw-urg1: dispatched ^bw-urg1 in o/r") {
+	if !strings.Contains(out, "beadwork:o/r/bw-urg1: dispatched ^beadwork-bw-urg1 in o/r") {
 		t.Errorf("out = %q", out)
 	}
 }
@@ -736,7 +839,7 @@ func TestPrivateTasksHoldTheProjectCap(t *testing.T) {
 	if _, err := execPrivate(t, n, g, b, nil, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.log) != 2 || n.log[1] != "dispatch bw-aaaa fresh" { // the task is the more urgent of the two
+	if len(n.log) != 2 || n.log[1] != "dispatch beadwork-bw-aaaa fresh" { // the task is the more urgent of the two
 		t.Errorf("log %q", n.log)
 	}
 }
@@ -851,7 +954,7 @@ func TestTierlessProjectUpsertsNoTier(t *testing.T) {
 	if _, err := exec(t, n, f, nil, cfg); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier= title="issue 1"`, "dispatch r-1 fresh"}
+	want := []string{`item r-1 repo=o/r kind="issue" ref=o/r#1 tier= title="issue 1"`, "dispatch r-1 fresh"}
 	if !slices.Equal(n.log, want) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)
 	}
@@ -887,7 +990,7 @@ func TestTierLabelSetsItemTier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []string{fmt.Sprintf(`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=%s title="issue 1"`, tt.wantTier), "dispatch r-1 fresh"}
+			want := []string{fmt.Sprintf(`item r-1 repo=o/r kind="issue" ref=o/r#1 tier=%s title="issue 1"`, tt.wantTier), "dispatch r-1 fresh"}
 			if !slices.Equal(n.log, want) {
 				t.Errorf("log\n got %q\nwant %q", n.log, want)
 			}

@@ -75,8 +75,8 @@ func TestExplicitTableKeepsItsPerRepoList(t *testing.T) {
 		t.Errorf("owner searches %d, per-repo lists %d, want 1 and 1", len(f.OwnerQueries()), len(f.Filters()))
 	}
 	want := []string{
-		`item api-2 repo=acme/api bucket="Agent queue" ref=acme/api#2 tier=explicit title="issue 2"`, "dispatch api-2 fresh",
-		`item web-1 repo=acme/web bucket="Agent queue" ref=acme/web#1 tier=design title="issue 1"`, "dispatch web-1 fresh",
+		`item api-2 repo=acme/api kind="issue" ref=acme/api#2 tier=explicit title="issue 2"`, "dispatch api-2 fresh",
+		`item web-1 repo=acme/web kind="issue" ref=acme/web#1 tier=design title="issue 1"`, "dispatch web-1 fresh",
 	}
 	if !slices.Equal(n.log, want) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)

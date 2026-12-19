@@ -243,6 +243,13 @@ func All(d Deps) []Tool {
 				"scope, due and why. With no ritual configured it writes nothing.",
 			Run: d.rituals,
 		},
+		Def[RecordReadInput, RecordReadOutput]{
+			Name: "record_read", Verb: "record", ReadOnly: true,
+			Description: "Read one record by id or by ref, in whatever state: DONE and DROPPED included, which day_read " +
+				"does not list. The record is null when none exists. It needs no journal. bosun takes a closed " +
+				"record's state from here: its claim check and its events' ids.",
+			Run: d.recordRead,
+		},
 		Def[ProjectsReadInput, ProjectsReadOutput]{
 			Name: "projects_read", Verb: "projects", ReadOnly: true,
 			Description: "List the projects the config declares, sorted, each with its Linear team and optional Linear " +

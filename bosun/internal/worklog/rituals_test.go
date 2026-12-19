@@ -43,14 +43,8 @@ func TestRituals(t *testing.T) {
 
 func TestRitualsErrors(t *testing.T) {
 	t.Parallel()
-	c := New(func(context.Context, ...string) ([]byte, error) {
-		return nil, errors.New("no note for 2026-12-18 at /v: day_open creates today's")
-	}, "")
-	if _, err := c.Rituals(t.Context()); !errors.Is(err, ErrNoNote) {
-		t.Errorf("no note: %v", err)
-	}
-	c = New(func(context.Context, ...string) ([]byte, error) { return nil, errors.New("boom") }, "")
-	if _, err := c.Rituals(t.Context()); err == nil || errors.Is(err, ErrNoNote) {
+	c := New(func(context.Context, ...string) ([]byte, error) { return nil, errors.New("boom") }, "")
+	if _, err := c.Rituals(t.Context()); err == nil {
 		t.Errorf("failure: %v", err)
 	}
 	c = New(func(context.Context, ...string) ([]byte, error) { return []byte("nope"), nil }, "")

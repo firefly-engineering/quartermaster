@@ -145,7 +145,7 @@ func (a *agents) Statuses(context.Context) (map[string]string, error) {
 // inReview is an IN_REVIEW item with a fresh dispatch in repo, on branch issue-N.
 func inReview(repo, id string, n int) worklog.Item {
 	return worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW", Ws: "/w/" + repo + "/issue-" + itoa(n), Pane: "s/" + id,
-		Ref: repo + "#" + itoa(n), Bucket: worklog.AgentQueue}
+		Ref: repo + "#" + itoa(n), Kind: worklog.KindIssue}
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -358,7 +358,7 @@ func TestUnblockBeforePicksAndCaps(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{"dispatch r-5 fresh instruction", "part o/r n=1 Agent batch: Unblocked",
-			`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh"}
+			`item r-1 repo=o/r kind="issue" ref=o/r#1 tier=design title="issue 1"`, "dispatch r-1 fresh"}
 		if !slices.Equal(n.log, want) {
 			t.Errorf("log\n got %q\nwant %q", n.log, want)
 		}
@@ -526,7 +526,7 @@ func TestUnblockCap(t *testing.T) {
 func TestUnblockPrivateTaskByBranch(t *testing.T) {
 	t.Parallel()
 	it := worklog.Item{Repo: "o/r", ID: "bw-a1b2", State: "IN_REVIEW", Ws: "/w/o/r/bw-a1b2", Pane: "s/bw-a1b2",
-		Ref: "beadwork:o/r/bw-a1b2", Bucket: worklog.AgentQueue}
+		Ref: "beadwork:o/r/bw-a1b2", Kind: worklog.KindIssue}
 	n := &notes{day: worklog.Day{Items: []worklog.Item{it}}}
 	open := automerge.Open{Number: 9, URL: "https://github.com/o/r/pull/9", Head: "bw-a1b2", HeadSHA: "sha9"}
 	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {open}},
