@@ -64,6 +64,10 @@ func (d Deps) carryOverVerdict(ctx context.Context, in CarryOverVerdictInput) (C
 			return nil, "", err
 		}
 		f := *in.Item
+		if f.Repo == "" || f.Bucket == "" {
+			return nil, "", fmt.Errorf("^%s: a keep moves the row into a project's bucket, and ## %s is not one: give its repo and bucket",
+				f.ID, note.BosunSection)
+		}
 		if f.Title == "" {
 			if f, err = d.oldItem(row, f); err != nil {
 				return nil, "", err

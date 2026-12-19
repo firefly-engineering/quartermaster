@@ -16,6 +16,7 @@ type NoteView struct {
 	Objectives    []ObjectiveView `json:"objectives"`
 	Next          []NextView      `json:"next" jsonschema:"the ordered actions of Next"`
 	Projects      []ProjectView   `json:"projects"`
+	Bosun         []ItemView      `json:"bosun" jsonschema:"the work items of the note-level ## Bosun section, which belong to no project, today bosun's global events; empty when the note has none"`
 	CarryOver     []CarryOverView `json:"carry_over"`
 	Process       []EntryView     `json:"process" jsonschema:"the Process list, without its - — placeholder"`
 	ManualActions []ManualAction  `json:"manual_actions" jsonschema:"every task checkbox, Next's included, in note order"`
@@ -157,6 +158,7 @@ func view(n *note.Note, src []byte) NoteView {
 		Objectives:    []ObjectiveView{},
 		Next:          []NextView{},
 		Projects:      []ProjectView{},
+		Bosun:         []ItemView{},
 		CarryOver:     []CarryOverView{},
 		Process:       []EntryView{},
 		ManualActions: []ManualAction{},
@@ -175,6 +177,11 @@ func view(n *note.Note, src []byte) NoteView {
 	if n.Next != nil {
 		for _, it := range n.Next.Items {
 			v.Next = append(v.Next, nextView(src, it))
+		}
+	}
+	if n.Bosun != nil {
+		for _, it := range n.Bosun.Items {
+			v.Bosun = append(v.Bosun, itemView(it))
 		}
 	}
 	for _, p := range n.Projects {

@@ -1,7 +1,8 @@
 // Package events writes bosun's events into the day's note (ADR 0018): what bosun met in a tick
 // that only the developer can settle, such as a project's pass failing, a `max_in_review` hold or
 // a triage dispatch that failed. Each is one item of *Decisions for you* in the project's section,
-// so `attention` lists it. docs/bosun.md specifies it.
+// or, when it belongs to no project, of the note's `## Bosun` section, so `attention` lists it.
+// docs/bosun.md specifies it.
 //
 // The passes report into a [Sink] as they run: [Sink.Raise] for a condition that holds, [Sink.Clear]
 // for one they checked and found gone. A pass reports nothing for a condition it could not
@@ -25,7 +26,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 )
 
-// Kind is a kind of event. It is the middle of the item's id: `bosun-<kind>-<project>`.
+// Kind is a kind of event. It is the middle of the item's id, `bosun-<kind>-<project>`, or its
+// whole tail when the event belongs to no project, `bosun-<kind>`.
 type Kind string
 
 // The kinds of event.
@@ -36,10 +38,11 @@ const (
 	Budget Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
 )
 
-// Event is a condition that holds for a project.
+// Event is a condition that holds: for the project named by Repo, or for no project at all when
+// Repo is empty, one event for the whole tick whose item belongs to the note's `## Bosun` section.
 type Event struct {
 	Kind Kind
-	Repo string // the project, owner/repo
+	Repo string // the project, owner/repo; "" when the event belongs to no project
 	// Title is one line that states the event and what the developer can do about it. It is the
 	// item's title, and an event whose title is the same as the note's is not written again.
 	Title string
@@ -119,11 +122,15 @@ func Project(repo string) string {
 	}, repo)
 }
 
-// ID is the id of the item of kind for repo: `bosun-<kind>-<project>`. A `DONE` item is never
-// reopened (spec §4.3), so an event that holds again after it was closed, in the same day's
-// note, takes the id of its n-th occurrence, `bosun-<kind>-<project>--<n>`, from the second.
+// ID is the id of the item of kind for repo: `bosun-<kind>-<project>`, or `bosun-<kind>` when
+// the event names no project. A `DONE` item is never reopened (spec §4.3), so an event that
+// holds again after it was closed, in the same day's note, takes the id of its n-th occurrence,
+// `bosun-<kind>-<project>--<n>`, from the second.
 func ID(kind Kind, repo string, n int) string {
-	id := "bosun-" + string(kind) + "-" + Project(repo)
+	id := "bosun-" + string(kind)
+	if p := Project(repo); p != "" {
+		id += "-" + p
+	}
 	if n > 1 {
 		id += "--" + strconv.Itoa(n)
 	}
@@ -149,7 +156,8 @@ func latest(day worklog.Day, kind Kind, repo string) (n int, it worklog.Item) {
 }
 
 // Flush writes the collected events into the day's note, in order of kind and project: a raised
-// event is upserted into *Decisions for you* when the note lacks it or has another title, and an
+// event of a project is upserted into *Decisions for you*, and one that belongs to no project
+// into the note's `## Bosun` section, when the note lacks it or has another title, and an
 // open item of a cleared one moves to `DONE`. A note that already says it is not written. A day
 // with no note takes none: the events go to out. A write that fails goes to out too, is joined
 // into the error that Flush returns, and leaves the other events to be written.
@@ -198,15 +206,22 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 
 func (r *Recorder) write(ctx context.Context, notes Notes, day worklog.Day, e Event) error {
 	n, it := latest(day, e.Kind, e.Repo)
+	// Where the event lives: the Decisions bucket of its project's section or, when it names no
+	// project, the note's `## Bosun` section, which day_read reports as the item's bucket and
+	// an upsert takes as neither repo nor bucket (spec §4.1).
+	home, bucket := worklog.Decisions, worklog.Decisions
+	if e.Repo == "" {
+		home, bucket = worklog.Bosun, ""
+	}
 	if n > 0 && !worklog.Terminal(it.State) {
-		if it.Bucket == worklog.Decisions && day.Titles[it.ID] == e.Title {
+		if it.Bucket == home && day.Titles[it.ID] == e.Title {
 			return nil // the note already says it
 		}
 	} else {
 		n++ // none yet, or the last one is closed: a new item
 	}
 	id := ID(e.Kind, e.Repo, n)
-	err := notes.UpsertItem(ctx, worklog.NewItem{ID: id, Repo: e.Repo, Bucket: worklog.Decisions, Title: e.Title})
+	err := notes.UpsertItem(ctx, worklog.NewItem{ID: id, Repo: e.Repo, Bucket: bucket, Title: e.Title})
 	if err != nil {
 		r.say(id, e.Title)
 		return fmt.Errorf("events: ^%s: %w", id, err)
@@ -275,9 +290,9 @@ func TriageFailed(repo, ref string, err error) Event {
 }
 
 // BudgetLow is the event of the passes being held for GitHub's rate-limit budget: low says which
-// resources are below the floor, with what is left and when each resets. repo is the project the
-// item is filed under, one for the whole tick.
-func BudgetLow(repo, low string) Event {
-	return Event{Kind: Budget, Repo: repo, Title: fmt.Sprintf("bosun holds its GitHub passes, the rate-limit budget is low (%s); nothing to do, the first tick after the reset resumes",
+// resources are below the floor, with what is left and when each resets. It belongs to no
+// project: its item is one of the note's `## Bosun` section, one for the whole tick.
+func BudgetLow(low string) Event {
+	return Event{Kind: Budget, Title: fmt.Sprintf("bosun holds its GitHub passes, the rate-limit budget is low (%s); nothing to do, the first tick after the reset resumes",
 		line(low, 160))}
 }

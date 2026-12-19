@@ -75,6 +75,10 @@ const ProcessSection = "Process"
 // RitualsSection is the name of the `## Rituals` section.
 const RitualsSection = "Rituals"
 
+// BosunSection is the name of the `## Bosun` section, the home of the work items that belong
+// to no project (spec §4.1).
+const BosunSection = "Bosun"
+
 // RitualPrefix starts the id of a ritual's work item: `ritual-<name>`.
 const RitualPrefix = "ritual-"
 
@@ -96,6 +100,7 @@ type Note struct {
 	Objectives  *Objectives
 	Next        *Next
 	Rituals     *Rituals
+	Bosun       *Bosun
 	Projects    []*Project
 	CarryOver   *CarryOver
 	Process     *Process
@@ -153,6 +158,14 @@ type NextItem struct {
 // Rituals is the `## Rituals` section, after *Next*: one list, whose items are the rituals'
 // work items (ADR 0019).
 type Rituals struct {
+	Span
+	List  *Span   // its list; nil without one
+	Items []*Item // the list's items with an id, in note order; also found by Note.Item
+}
+
+// Bosun is the `## Bosun` section, after *Rituals*: one list, whose items are the work items
+// that belong to no project, today bosun's events of a tick that no project owns (spec §4.1).
+type Bosun struct {
 	Span
 	List  *Span   // its list; nil without one
 	Items []*Item // the list's items with an id, in note order; also found by Note.Item

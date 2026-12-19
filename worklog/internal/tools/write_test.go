@@ -46,10 +46,15 @@ func settled(t *testing.T) string {
 // new one.
 func edited(t *testing.T, oldNew ...string) string {
 	t.Helper()
-	src := settled(t)
+	return editedFrom(t, settled(t), oldNew...)
+}
+
+// editedFrom is src with each old string, which must occur once in it, replaced by its new one.
+func editedFrom(t *testing.T, src string, oldNew ...string) string {
+	t.Helper()
 	for i := 0; i < len(oldNew); i += 2 {
 		if c := strings.Count(src, oldNew[i]); c != 1 {
-			t.Fatalf("%q occurs %d times in the fixture", oldNew[i], c)
+			t.Fatalf("%q occurs %d times in the base note", oldNew[i], c)
 		}
 		src = strings.Replace(src, oldNew[i], oldNew[i+1], 1)
 	}
@@ -389,6 +394,11 @@ func TestItemUpsertRefuses(t *testing.T) {
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "x", Ref: new("eng/412")}}, "<workspace>/<TEAM>-<N>"},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Repo: "acme/web", Bucket: "Waiting", Title: "x", Button: "go"}}, "prompt"},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "login-stack"}}, "title"},
+		{ItemUpsertInput{ItemFields: ItemFields{ID: "new"}}, "needs its title"},
+		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Bucket: "Agent queue", Title: "x"}}, "both its repo and bucket"},
+		// An item of ## Bosun is one list line.
+		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Title: "x", Body: "prose"}}, "one list line"},
+		{ItemUpsertInput{ItemFields: ItemFields{ID: "new", Title: "x", Prompt: &PromptInput{To: "web", Text: "go"}}}, "one list line"},
 		// An update may not drop a ##### item's prose or prompt by leaving them out.
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "session-store", Title: "x"}}, "##### item"},
 		{ItemUpsertInput{ItemFields: ItemFields{ID: "session-store", Title: "x", Body: "y"}}, "prompt"},
@@ -402,6 +412,111 @@ func TestItemUpsertRefuses(t *testing.T) {
 
 // SummarySepText is the separator as an error quotes it.
 const SummarySepText = `" — "`
+
+// bosunBudgetLine is the fixture's `## Bosun` item: the budget event, open (docs/bosun.md).
+const bosunBudgetLine = "- ⬜ bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes ^bosun-budget\n"
+
+// withBosun is the settled fixture with the note-level `## Bosun` section before the first
+// project.
+func withBosun(t *testing.T) string {
+	t.Helper()
+	return edited(t, "## 🔄 acme/web", "## Bosun\n\n"+bosunBudgetLine+"\n## 🔄 acme/web")
+}
+
+// An item that belongs to no project is created in the note-level `## Bosun` section, updated
+// in place, and never moved in or out of it (spec §4.1).
+func TestItemUpsertBosun(t *testing.T) {
+	t.Parallel()
+	const low = "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes"
+
+	t.Run("created after Next, when the note has no section", func(t *testing.T) {
+		t.Parallel()
+		d := fixtureDeps(t, settled(t), false)
+		out, err := d.itemUpsert(t.Context(), ItemUpsertInput{ItemFields: ItemFields{ID: "bosun-budget", Title: low}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.checkNote(t, edited(t, "3. [ ] Call the vendor · 10 min\n",
+			"3. [ ] Call the vendor · 10 min\n\n## Bosun\n\n"+bosunBudgetLine))
+		if !out.Created || out.Repo != "" || out.Bucket != "" || out.Item.ID != "bosun-budget" || out.Item.State != "TODO" {
+			t.Errorf("out %+v", out)
+		}
+	})
+
+	t.Run("created after Rituals, when the note has one", func(t *testing.T) {
+		t.Parallel()
+		src := edited(t, "## 🔄 acme/web",
+			"## Rituals\n\n- ⬜ gcloud (global): `gcloud auth login` — check failed: expired ^ritual-gcloud\n\n## 🔄 acme/web")
+		d := fixtureDeps(t, src, false)
+		if _, err := d.itemUpsert(t.Context(), ItemUpsertInput{ItemFields: ItemFields{ID: "bosun-budget", Title: low}}); err != nil {
+			t.Fatal(err)
+		}
+		d.checkNote(t, editedFrom(t, src, "^ritual-gcloud\n", "^ritual-gcloud\n\n## Bosun\n\n"+bosunBudgetLine))
+	})
+
+	t.Run("rewritten in place, keeping its state", func(t *testing.T) {
+		t.Parallel()
+		src := withBosun(t)
+		d := fixtureDeps(t, src, false)
+		out, err := d.itemUpsert(t.Context(), ItemUpsertInput{ItemFields: ItemFields{
+			ID:    "bosun-budget",
+			Title: "bosun holds its GitHub passes, the rate-limit budget is low (core 200/5000 left, resets 16:00 UTC); nothing to do, the first tick after the reset resumes",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.checkNote(t, editedFrom(t, src, bosunBudgetLine,
+			"- ⬜ bosun holds its GitHub passes, the rate-limit budget is low (core 200/5000 left, resets 16:00 UTC); nothing to do, the first tick after the reset resumes ^bosun-budget\n"))
+		if out.Created || out.Repo != "" || out.Bucket != "" || out.Item.State != "TODO" {
+			t.Errorf("out %+v", out)
+		}
+	})
+
+	t.Run("not moved into a bucket", func(t *testing.T) {
+		t.Parallel()
+		d := fixtureDeps(t, withBosun(t), false)
+		_, err := d.itemUpsert(t.Context(), ItemUpsertInput{ItemFields: ItemFields{
+			ID: "bosun-budget", Title: "x",
+			Repo: "acme/web", Bucket: "Agent queue",
+		}})
+		if err == nil || !strings.Contains(err.Error(), "does not move") {
+			t.Errorf("err = %v, want the move refused", err)
+		}
+		d.checkNote(t, withBosun(t))
+	})
+}
+
+// A Bosun item is closed by id, in its section: what bosun's recorder does once the budget
+// recovers (docs/bosun.md).
+func TestBosunItemTransition(t *testing.T) {
+	t.Parallel()
+	d := fixtureDeps(t, withBosun(t), true)
+	out, err := d.itemTransition(t.Context(), ItemTransitionInput{
+		Item: "bosun-budget", To: "DONE",
+		Summary: "cleared: GitHub's rate-limit budget recovered",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.checkNote(t, editedFrom(t, withBosun(t), bosunBudgetLine,
+		"- ✅ bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes — cleared: GitHub's rate-limit budget recovered ^bosun-budget\n"))
+	if out.From != "TODO" || out.To != "DONE" || out.Item == nil || out.Item.Repo != "" || out.Item.Bucket != "" ||
+		out.Item.Item.State != "DONE" {
+		t.Errorf("out %+v", out)
+	}
+
+	// Filing it into a Part is refused: a Part is a project's.
+	src := withBosun(t)
+	d = fixtureDeps(t, src, true)
+	if _, err := d.itemTransition(t.Context(), ItemTransitionInput{
+		Item: "bosun-budget", To: "DONE",
+		Summary: "cleared: GitHub's rate-limit budget recovered", Part: 1,
+	}); err == nil ||
+		!strings.Contains(err.Error(), "no Part files") {
+		t.Errorf("filing into a Part: %v, want the refusal", err)
+	}
+	d.checkNote(t, src)
+}
 
 func TestItemTransition(t *testing.T) {
 	t.Parallel()
@@ -788,6 +903,7 @@ func TestCarryOverVerdict(t *testing.T) {
 			{Row: 6, Verdict: "defer"},
 			{Row: 0, Verdict: "defer"},
 			{Row: 1, Verdict: "keep", Item: &ItemFields{ID: "x", Repo: "acme/infra"}},
+			{Row: 1, Verdict: "keep", Item: &ItemFields{ID: "x"}},
 		} {
 			if _, err := d.carryOverVerdict(t.Context(), in); err == nil {
 				t.Errorf("%+v: no error", in)

@@ -372,6 +372,29 @@ func TestDayRead(t *testing.T) {
 	}
 }
 
+// TestDayReadBosun returns the items of the note-level `## Bosun` section, which belong to no
+// project (spec §4.1).
+func TestDayReadBosun(t *testing.T) {
+	t.Parallel()
+	src := "# Worklog — 2026-10-19\n\n**08:00 UTC:** ok.\n\n## Bosun\n\n" +
+		"- ⬜ bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes ^bosun-budget\n" +
+		"- ✅ bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 14:00 UTC); nothing to do, the first tick after the reset resumes — cleared: GitHub's rate-limit budget recovered ^bosun-budget--2\n"
+	d := newDeps(t, monday, map[string]string{"2026-10-19.md": src}, false)
+	out, err := d.dayRead(t.Context(), DayReadInput{Date: "2026-10-19"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := out.Note
+	if len(v.Bosun) != 2 || v.Bosun[0].ID != "bosun-budget" || v.Bosun[0].State != "TODO" ||
+		v.Bosun[0].Title != "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes" {
+		t.Fatalf("bosun[0] = %+v", v.Bosun)
+	}
+	if v.Bosun[1].ID != "bosun-budget--2" || v.Bosun[1].State != "DONE" ||
+		v.Bosun[1].Title != "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 14:00 UTC); nothing to do, the first tick after the reset resumes — cleared: GitHub's rate-limit budget recovered" {
+		t.Fatalf("bosun[1] = %+v", v.Bosun[1])
+	}
+}
+
 // TestDayReadParseErrors returns what parsed, and the errors, never refusing.
 func TestDayReadParseErrors(t *testing.T) {
 	t.Parallel()

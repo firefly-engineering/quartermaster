@@ -1002,7 +1002,7 @@ case "$*" in
 esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
-echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"name":"Decisions for you","items":[{"id":"bosun-budget-o-r","title":"bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes","state":"TODO"}]}]}}]}}'
+echo '{"note":{"bosun":[{"id":"bosun-budget","title":"bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes","state":"TODO"}],"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
 `)
 	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
 	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n" +
@@ -1032,8 +1032,11 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"name
 	if strings.Contains(string(calls), "gh api repos/") || strings.Contains(string(calls), "gh api --paginate") {
 		t.Errorf("a pass called GitHub below the floor:\n%s", calls)
 	}
-	if n := strings.Count(string(calls), `item {"id":"bosun-budget-o-r","repo":"o/r","bucket":"Decisions for you"`); n != 1 {
-		t.Errorf("the event was upserted %d times, want once:\n%s", n, calls)
+	if n := strings.Count(string(calls), `item {"id":"bosun-budget","repo":"","bucket":""`); n != 1 {
+		t.Errorf("the event was upserted %d times, want once, naming no project:\n%s", n, calls)
+	}
+	if strings.Contains(string(calls), `"repo":"o/r","bucket":"Decisions for you"`) {
+		t.Errorf("the event named a project:\n%s", calls)
 	}
 
 	// The budget has recovered: the passes run, and the open event closes.
@@ -1046,7 +1049,7 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"name
 		t.Fatalf("tick = %d: %s", code, errb.String())
 	}
 	calls, _ = os.ReadFile(log)
-	for _, want := range []string{"gh api repos/o/r\n", `"id":"bosun-budget-o-r"`, `"to":"DONE"`, "cleared: GitHub's rate-limit budget recovered"} {
+	for _, want := range []string{"gh api repos/o/r\n", `"id":"bosun-budget"`, `"to":"DONE"`, "cleared: GitHub's rate-limit budget recovered"} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
 		}

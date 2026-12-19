@@ -37,8 +37,9 @@ budget_floor = 10   # percent of a resource's limit; 10 when unset; 0 turns the 
 A `budget_floor` outside 0 to 100 fails the load. A budget that cannot be read (`gh` missing, an
 answer that is not JSON) holds nothing: bosun prints `GitHub rate-limit budget unknown, running the
 passes` and goes on, since the passes report a missing `gh` themselves. The hold is the [`budget`
-event](#events), one for the tick, filed under the first project (by `owner/repo`) that has an
-`auto_merge` or `dispatch` policy, closed by a later tick that finds every resource above the floor.
+event](#events), one for the tick, which belongs to no project: its item is one of the note-level
+`## Bosun` section ([spec §4.1](spec.md#41-addressable-units)), closed by a later tick that finds
+every resource above the floor.
 
 The worklog's `refresh` shares the reader (`internal/tracker`), but warns instead of skipping, since
 the developer invoked it: a `warnings` line when a resource is below 10%, and it runs as usual.
@@ -752,15 +753,23 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 |---|---|---|---|
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
-| `budget` | `bosun-budget-<project>` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, filed under the first project with a policy | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
+| `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section, not of a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
 into `-`: `Acme/web_app` is `acme-web-app`, a valid item id. Two configured projects that
 differ only in where a `-`, `.`, `_` or `/` falls would share their events, and are not supported.
+The `budget` event has no `<project>` part: it names no project, so its id cannot move with the
+configured projects.
 
 Each is an item of *Decisions for you* in the project's section, upserted with `item`
-(item_upsert) from the tick's end, once per kind and project, whichever pass reported it:
+(item_upsert) from the tick's end, once per kind and project, whichever pass reported it. The
+`budget` event is the exception: its item, `bosun-budget`, is one of the note-level `## Bosun`
+section ([spec §4.1](spec.md#41-addressable-units)), upserted with neither repo nor bucket and
+closed by id wherever it is, so a change in the configured projects cannot orphan it; `attention`
+lists it as it lists the others, `why` `event`, and a note without the section gains it after
+*Rituals* with the first such event. An item an older bosun filed under a project
+(`bosun-budget-<project>`) is left as it is: close it by hand.
 
 - **A new event** creates the item in `TODO`. A project with no section today gets one, as
   `item_upsert` creates it: an event is not lost for lack of a section. The exception is the merge
@@ -773,7 +782,8 @@ Each is an item of *Decisions for you* in the project's section, upserted with `
   hold's count when the dispatch pass failed before it, a triage the caps left for the next pass,
   a project whose issues could not be listed) leaves the item as it is.
 - **Again after `DONE`**: a `DONE` item is never reopened ([spec §4.3](spec.md)), so the event that
-  holds again the same day is a new item, `bosun-<kind>-<project>--2`, then `--3`.
+  holds again the same day is a new item, `bosun-<kind>-<project>--2` (`bosun-<kind>--2` for the
+  budget), then `--3`.
 - **The note cannot take it** (no note today, or a failing write): the event goes to the output as
   `bosun: event ^<id>: <title>`, the other events are still written, and the write error is joined
   into the tick's error. Nothing the passes did is undone.
