@@ -263,7 +263,7 @@ func TestLoadDispatch(t *testing.T) {
 		{"max_in_review zero", "[dispatch]\nmax = 3\nmax_in_review = 0\n" + proj, "dispatch.max_in_review: want 1 or more"},
 		{"no global cap", proj, "dispatch.max is required"},
 		{"global cap zero", "[dispatch]\nmax = 0\n" + proj, "dispatch.max: want 1 or more"},
-		{"no tier", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\n", "tier is required"},
+		{"no tier is fine", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\n", ""},
 		{"unknown tier", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"nope\"\nmax = 2\n", `tier "nope": not a tier`},
 		{"no project cap", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\ntier = \"" + tier + "\"\n", "max: required"},
 		{"unknown key", "[dispatch]\nmax = 3\nbogus = 1\n" + proj, "unknown key dispatch.bogus"},
