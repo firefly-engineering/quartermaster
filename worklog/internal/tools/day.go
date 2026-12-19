@@ -98,7 +98,7 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 		Prepared: prepared, Added: added, Committed: res.Committed, Skipped: res.Skipped,
 	}
 	if s := res.Note.Status; s != nil {
-		o.Status = StatusView{Line: s.Line, Time: s.Time, Label: s.Label, Text: source(res.Src, s.Span)}
+		o.Status = StatusView{Line: s.Line, Time: s.Time, Label: s.Label, Text: note.Unescape(source(res.Src, s.Span))}
 	}
 	return o, nil
 }

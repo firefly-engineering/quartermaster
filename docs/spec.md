@@ -272,6 +272,14 @@ it changes, so everything else, including user prose, round-trips byte for byte
 | Rituals | the list under `## Rituals`, after *Next*: one work item per due ritual ([ADR 0019]) |
 | Process | the list under `## Process` |
 
+Free text is escaped. A caller's text (a title, summary, body, status line, objective, *Next* action, Part title or
+body, *Process* line, carry-over cell) reaches Obsidian as Markdown, where a bare `<owner>` is an HTML tag and is hidden.
+The renderer writes each `<` of that text as `\<`, a CommonMark backslash escape, except the one that opens the
+dispatch marker, and except inside code spans, fenced and indented code blocks (a `qm-prompt` block among them) and
+link destinations. A CommonMark autolink (`<https://…>`, `<mailto:…>`) is a link the writer meant: it stays verbatim,
+on write and on read. The parser reads `\<` back as `<` in every field it returns, so a read then a write leaves the
+note byte-identical. Other Markdown (`*`, `_`, `[`) is not escaped: callers write it on purpose.
+
 A work item's ref is the link opening its title, before the title text: `[<repo>#N](<url>): <title>`,
 read as `owner/repo#N` from its GitHub issue or PR URL, or as `<workspace>/<TEAM>-<N>` from its
 Linear issue URL, `https://linear.app/<workspace>/issue/<TEAM>-<N>`, which the renderer writes as

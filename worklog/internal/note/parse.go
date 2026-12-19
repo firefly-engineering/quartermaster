@@ -52,6 +52,7 @@ func parse(src []byte, checkNextRefs bool) (*Note, error) {
 	if checkNextRefs {
 		p.nextRefs()
 	}
+	p.n.unescape()
 	return p.n, p.err()
 }
 
