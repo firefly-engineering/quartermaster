@@ -17,6 +17,37 @@ func Insert(src []byte, at int, unit []byte) []byte {
 	return slices.Concat(src[:at], unit, src[at:])
 }
 
+// InsertRow adds a row to the table spanning table, after its last row, which ends at after
+// (0 for a table with none), and removes the table's blank rows. The row takes the place of
+// the first blank row that follows the last one, else goes at the table's end.
+func InsertRow(src []byte, table Span, after int, blank []Span, unit []byte) []byte {
+	at := table.End
+	for _, b := range blank {
+		if b.Start >= after {
+			at = b.Start
+			break
+		}
+	}
+	var out []byte
+	pos := 0
+	put := func(to int) { out = append(out, src[pos:to]...); pos = to }
+	inserted := false
+	for _, b := range blank {
+		if !inserted && at <= b.Start {
+			put(at)
+			out = append(out, unit...)
+			inserted = true
+		}
+		put(b.Start)
+		pos = b.End
+	}
+	if !inserted {
+		put(at)
+		out = append(out, unit...)
+	}
+	return append(out, src[pos:]...)
+}
+
 // InsertBlock inserts a block unit, as a ##### work item, at offset at, adding a blank line on
 // each side where the neighbouring line is not blank already.
 func InsertBlock(src []byte, at int, unit []byte) []byte {

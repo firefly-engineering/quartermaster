@@ -132,6 +132,7 @@ type Objectives struct {
 	Span
 	Table *Span // its table, header included; nil without one
 	Rows  []Objective
+	Blank []Span // its blank rows, which are no objectives
 }
 
 // Objective is one row of the objectives table. Cells hold their trimmed source.
@@ -294,6 +295,7 @@ type CarryOver struct {
 	Span
 	Table *Span // its table, header included; nil without one
 	Rows  []CarryOverRow
+	Blank []Span // its blank rows, which are no carry-over rows
 }
 
 // CarryOverRow is one row of the carry-over table. Cells hold their trimmed source.

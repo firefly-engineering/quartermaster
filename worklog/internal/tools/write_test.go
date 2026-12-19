@@ -32,7 +32,12 @@ func fixtureDeps(t *testing.T, src string, jj bool) Deps {
 // icons are not the derived ones (spec §4.2).
 func settled(t *testing.T) string {
 	t.Helper()
-	src := string(readFixture(t))
+	return settledFrom(t, string(readFixture(t)))
+}
+
+// settledFrom is src as a write leaves it, as settled is the fixture.
+func settledFrom(t *testing.T, src string) string {
+	t.Helper()
 	for _, r := range [][2]string{{"#### ⬜ Your actions\n", yourActions}, {"#### 🔍 Agent queue\n", queue}} {
 		if strings.Count(src, r[0]) != 1 {
 			t.Fatalf("no %q in the fixture", r[0])

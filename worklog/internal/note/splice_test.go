@@ -256,3 +256,20 @@ func TestSpliceRenderedUnit(t *testing.T) {
 		t.Error("bytes outside the unit changed")
 	}
 }
+
+// TestInsertRowReplacesBlankRows puts a row after the last real one, in the place of the blank
+// row that follows it, and drops the other blank rows.
+func TestInsertRowReplacesBlankRows(t *testing.T) {
+	t.Parallel()
+	const head = "# Worklog — 2026-10-18\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n"
+	src := []byte(head + "| x | y | ⬜ |\n|   |   |   |\n| z | y | ⬜ |\n|   |   |   |\n")
+	n, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := n.Objectives
+	got := string(InsertRow(src, *o.Table, o.Rows[len(o.Rows)-1].End, o.Blank, []byte("| new | n | ⬜ |\n")))
+	if want := head + "| x | y | ⬜ |\n| z | y | ⬜ |\n| new | n | ⬜ |\n"; got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

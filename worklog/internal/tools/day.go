@@ -163,12 +163,16 @@ func addCarryOver(n *note.Note, src []byte, r note.Renderer, prev string, units 
 		if err != nil {
 			return nil, err
 		}
-		at := c.Table.End
+		at, after := c.Table.End, 0
 		if len(c.Rows) > 0 {
 			at = c.Rows[len(c.Rows)-1].End
+			after = at
 		}
 		if at > 0 && src[at-1] != '\n' { // a table at the end of a note with no final newline
 			b = append([]byte("\n"), b...)
+		}
+		if len(c.Blank) > 0 {
+			return note.InsertRow(src, *c.Table, after, c.Blank, b), nil
 		}
 		return note.Insert(src, at, b), nil
 	case c != nil:
