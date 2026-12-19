@@ -226,7 +226,10 @@ func TestFreshJJ(t *testing.T) {
 	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "issue-11"); !same(t, strings.TrimSpace(got), ws) {
 		t.Errorf("workspace issue-11 at %s, want %s", got, ws)
 	}
-	prompt := "/skill:implement https://github.com/o/r/issues/11\n\nKeep it small.\n\nWhen this is done, update the worklog with the " +
+	prompt := "/skill:implement https://github.com/o/r/issues/11\n\n" +
+		"When the work is committed, publish it: create the bookmark `issue-11` on its commit, push it with `jj git push -b issue-11`, " +
+		"open a pull request from `issue-11` on the default branch whose body carries a line `Fixes #11`, " +
+		"then move the work item to IN_REVIEW with the pull request's link as its summary.\n\nKeep it small.\n\nWhen this is done, update the worklog with the " +
 		"worklog skill: work item ^d11 in " + f.notePath + ". Record the outcome and refresh Next."
 	if got, want := f.rex.Writes(), freshCalls(ws, 11, prompt); got != want {
 		t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
@@ -266,7 +269,10 @@ func TestFreshLinear(t *testing.T) {
 			if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "eng-412"); !same(t, strings.TrimSpace(got), ws) {
 				t.Errorf("workspace eng-412 at %s, want %s", got, ws)
 			}
-			prompt := "/skill:implement https://linear.app/acme/issue/ENG-412\n\nWhen this is done, update the worklog with the " +
+			prompt := "/skill:implement https://linear.app/acme/issue/ENG-412\n\n" +
+				"When the work is committed, publish it: create the bookmark `eng-412` on its commit, push it with `jj git push -b eng-412`, " +
+				"open a pull request from `eng-412` on the default branch whose body carries the Linear issue eng-412 (https://linear.app/acme/issue/ENG-412), " +
+				"then move the work item to IN_REVIEW with the pull request's link as its summary.\n\nWhen this is done, update the worklog with the " +
 				"worklog skill: work item ^l412 in " + f.notePath + ". Record the outcome and refresh Next."
 			if got, want := f.rex.Writes(), freshCallsNamed("r-eng-412", ws, prompt); got != want {
 				t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
@@ -318,7 +324,10 @@ func TestFreshBeadwork(t *testing.T) {
 				"window new w1 r-bw-a1b2 " + ws + "\n",
 				"Title: Make the thing fast", "Description:\nProfile it first.\nThen cache.",
 				"bob:\nTry the hash map.", "(unknown):\nNo author.", "on its branch `bw-a1b2`",
-				"Never quote the task", "from the diff", "Keep it small.", "work item ^bwa1b2 in " + f.notePath,
+				"Never quote the task", "from the diff",
+				"create the bookmark `bw-a1b2` on its commit, push it with `jj git push -b bw-a1b2`",
+				"open a pull request from `bw-a1b2` on the default branch, with none of the task in it",
+				"move the work item to IN_REVIEW", "Keep it small.", "work item ^bwa1b2 in " + f.notePath,
 			} {
 				if !strings.Contains(w, want) {
 					t.Errorf("rex writes lack %q:\n%s", want, w)
@@ -912,4 +921,19 @@ func TestFreshFindsAgentByName(t *testing.T) {
 			t.Fatalf("res %+v, err %v", res, err)
 		}
 	})
+}
+
+// TestPublishBranchIsCheckoutName pins that the branch a fresh dispatch's worker is told to push
+// is the name of the checkout's directory, the head branch bosun's passes look the PR up by.
+func TestPublishBranchIsCheckoutName(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, dir := SplitCheckout(res.Workspace)
+	if want := "jj git push -b " + dir + "`"; !strings.Contains(f.rex.Writes(), want) {
+		t.Errorf("the prompt does not push the branch %q, the checkout's directory name:\n%s", dir, f.rex.Writes())
+	}
 }

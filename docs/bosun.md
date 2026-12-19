@@ -493,7 +493,9 @@ An item is unblocked when all of these hold:
   action. The worklog refuses the dispatch of a running worker too, and that guard is the one
   that holds when rex is not on bosun's `PATH`;
 - its PR is open: the PR whose head branch is the checkout's directory name (`issue-<N>`, a
-  Linear identifier, a batch's item id), from the repo itself, not a fork;
+  Linear identifier, a batch's item id), from the repo itself, not a fork. A `fresh` dispatch of
+  a ref tells its worker to create that PR: push the bookmark of that name, open the PR with
+  `Fixes #<N>`, move the item to `IN_REVIEW` (spec §9.2, step 5);
 - the PR has evidence bosun has not handled (below).
 
 The item is then dispatched `fresh` (`dispatch` with `"mode": "fresh"` and an `instruction`).

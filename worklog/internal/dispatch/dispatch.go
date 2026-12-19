@@ -240,7 +240,7 @@ func (d Dispatcher) prompt(ctx context.Context, j job, instruction string) (stri
 		return d.privatePrompt(ctx, *j.ref, instruction)
 	}
 	if j.ref != nil {
-		return implement(*j.ref, instruction), nil
+		return implement(*j.ref, j.publish(*j.ref)+instructionTail(instruction)), nil
 	}
 	text := send.Text(j.item.Prompt)
 	if instruction = strings.TrimSpace(instruction); instruction != "" {
@@ -478,6 +478,38 @@ func implement(ref note.Ref, instruction string) string {
 	return text
 }
 
+// instructionTail is instruction as a paragraph to append, or nothing when it is blank.
+func instructionTail(instruction string) string {
+	if instruction = strings.TrimSpace(instruction); instruction == "" {
+		return ""
+	}
+	return "\n\n" + instruction
+}
+
+// publish is the paragraph that tells a fresh dispatch's worker to publish its work: push the
+// bookmark named like the checkout (the head branch bosun's unblock and merge passes look a
+// dispatch's PR up by), open the PR, and move the item to IN_REVIEW. The branch is j.name(),
+// the same value that names the checkout. A Linear ref's PR body names the Linear issue, since
+// `Fixes #N` would link nothing.
+func (j job) publish(ref note.Ref) string {
+	branch := j.name()
+	closes := fmt.Sprintf("a line `Fixes #%d`", ref.N)
+	if ref.Linear() {
+		closes = "the Linear issue " + linearName(ref) + " (" + ref.URL() + ")"
+	}
+	return fmt.Sprintf("\n\nWhen the work is committed, publish it: create the bookmark `%[1]s` on its commit, push it with `jj git push -b %[1]s`, "+
+		"open a pull request from `%[1]s` on the default branch whose body carries %[2]s, "+
+		"then move the work item to IN_REVIEW with the pull request's link as its summary.", branch, closes)
+}
+
+// publishPrivate is publish for a private task (ADR 0017): the same steps, with no task text in
+// the pull request.
+func publishPrivate(branch string) string {
+	return fmt.Sprintf("\n\nWhen the work is committed, publish it: create the bookmark `%[1]s` on its commit, push it with `jj git push -b %[1]s`, "+
+		"open a pull request from `%[1]s` on the default branch, with none of the task in it, "+
+		"then move the work item to IN_REVIEW with the pull request's link as its summary.", branch)
+}
+
 // privatePrompt is the prompt of a private task (ADR 0017): its title, description and
 // comments, read through the beadwork tracker, and what the agent must keep out of the pull
 // request, whose text others read while the task stays private.
@@ -511,6 +543,7 @@ func (d Dispatcher) privatePrompt(ctx context.Context, ref note.Ref, instruction
 	}
 	b.WriteString("\nThe task is private, and the pull request is not. Write the pull request's title and body and every commit message from the diff, " +
 		"as a reader who has never seen the task would need them. Never quote the task: not its title, its description, its comments, nor its id.")
+	b.WriteString(publishPrivate(name))
 	if instruction = strings.TrimSpace(instruction); instruction != "" {
 		b.WriteString("\n\n" + instruction)
 	}
