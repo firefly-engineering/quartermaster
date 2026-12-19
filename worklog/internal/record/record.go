@@ -1,0 +1,477 @@
+// Package record is the worklog's store of work items: one note per item, `items/<id>.md` in
+// the vault, its state and everything a view shows in YAML frontmatter, its `qm-prompt` block
+// and free notes in the body (ADR 0021, spec §4a). Reading is direct; every write goes through
+// the engine as one mutation, which may include the day's journal.
+package record
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+)
+
+// The frontmatter keys of a record, in the order a new record writes them.
+const (
+	KeyState   = "state"
+	KeyKind    = "kind"
+	KeyTitle   = "title"
+	KeyRepo    = "repo"
+	KeyRef     = "ref"
+	KeyTier    = "tier"
+	KeyRoute   = "route"
+	KeyLabels  = "labels"
+	KeySummary = "summary"
+	KeyPR      = "pr"
+	KeyNext    = "next"
+	KeyRun     = "run"
+	KeyPane    = "pane"
+	KeyWS      = "ws"
+	KeyCreated = "created"
+	KeyClosed  = "closed"
+	KeyDone    = "done"
+)
+
+// Kind is what a record is, the `kind` property a view filters on (ADR 0021): one of the
+// constants below.
+type Kind string
+
+// The kinds a record has.
+const (
+	KindIssue    Kind = "issue"    // a tracker issue's work: it has a ref
+	KindDecision Kind = "decision" // an entry of *Decisions for you*
+	KindTriage   Kind = "triage"   // an issue bosun could not place
+	KindAction   Kind = "action"   // a manual action, with a checkbox
+	KindRitual   Kind = "ritual"   // a due ritual
+	KindEvent    Kind = "event"    // an event of a bosun tick
+	KindSend     Kind = "send"     // work sent to another repo
+)
+
+// Kinds lists every kind, in the order above.
+func Kinds() []Kind {
+	return []Kind{KindIssue, KindDecision, KindTriage, KindAction, KindRitual, KindEvent, KindSend}
+}
+
+// Valid reports whether k is one of Kinds.
+func (k Kind) Valid() bool { return slices.Contains(Kinds(), k) }
+
+// Record is one work item. Its fields are its frontmatter's known keys; every other key, its
+// order and its comments are kept by Bytes as they were read (the developer adds properties in
+// Obsidian). A Record is a value to edit and hand back to a write: it holds no file.
+type Record struct {
+	ID string // the file name without `.md`; set by Parse, Get and Create
+
+	State   note.State  // required
+	Kind    Kind        // what the record is; Create defaults it to KindIssue for a record with a ref
+	Title   string      //
+	Repo    string      // owner/repo the work is in
+	Ref     tracker.Ref // the issue, zero for a record with none
+	Tier    string
+	Route   string
+	Labels  []string
+	Summary string
+	PR      string // the PR's URL or `owner/repo#N`, as written
+	Next    int    // the rank in *Next*; 0 is not ranked
+	Run     string // the ▶ URL
+	Pane    string // the dispatch marker: the pane last sent to
+	WS      string // the dispatch marker: a fresh dispatch's workspace
+	Created string // YYYY-MM-DD
+	Closed  string // YYYY-MM-DD
+	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
+
+	// Body is everything after the frontmatter: the prompt block and free notes. Edit it with
+	// SetPrompt and DropPrompt, or splice it by hand.
+	Body string
+
+	doc *yaml.Node // the frontmatter as read; nil for a record not read from a file
+	raw []byte     // the frontmatter's text between the fences, as read
+	eol string     // the opening fence's line end
+}
+
+// The errors a read wraps.
+var (
+	ErrNoFrontmatter = errors.New("no frontmatter")
+	ErrFrontmatter   = errors.New("bad frontmatter")
+)
+
+// Parse reads the record id from src: a leading `---` YAML block and the body after it.
+func Parse(id string, src []byte) (*Record, error) {
+	if err := CheckID(id); err != nil {
+		return nil, err
+	}
+	open := lineEnd(src, 0)
+	if open == 0 || !isFence(src[:open]) {
+		return nil, fmt.Errorf("%s: %w: the file must open with `---`", id, ErrNoFrontmatter)
+	}
+	closeAt, end := -1, 0
+	for off := open; off < len(src); off = end {
+		end = lineEnd(src, off)
+		if isFence(src[off:end]) {
+			closeAt = off
+			break
+		}
+	}
+	if closeAt < 0 {
+		return nil, fmt.Errorf("%s: %w: it opens with `---` and never closes", id, ErrNoFrontmatter)
+	}
+	r := &Record{ID: id, raw: src[open:closeAt], Body: string(src[end:])}
+	r.eol = string(src[len(bytes.TrimRight(src[:open], "\r\n")):open])
+	var doc yaml.Node
+	if err := yaml.Unmarshal(r.raw, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", id, ErrFrontmatter, err)
+	}
+	if len(doc.Content) == 0 {
+		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	}
+	m := doc.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: %w: want `key: value` lines", id, ErrFrontmatter)
+	}
+	r.doc = &doc
+	if err := r.decode(m); err != nil {
+		return nil, fmt.Errorf("%s: %w: %w", id, ErrFrontmatter, err)
+	}
+	return r, nil
+}
+
+func (r *Record) decode(m *yaml.Node) (err error) {
+	str := func(key string) string {
+		if v := value(m, key); v != nil && v.Kind == yaml.ScalarNode && v.Tag != "!!null" {
+			return v.Value
+		}
+		return ""
+	}
+	stateName := str(KeyState)
+	if r.State, err = note.ParseState(stateName); err != nil {
+		return fmt.Errorf("%s: %w", KeyState, err)
+	}
+	if r.Kind = Kind(str(KeyKind)); r.Kind != "" && !r.Kind.Valid() {
+		return fmt.Errorf("%s: %q is not a kind, want one of %v", KeyKind, r.Kind, Kinds())
+	}
+	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
+	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
+	r.Created, r.Closed = str(KeyCreated), str(KeyClosed)
+	if s := str(KeyRef); s != "" {
+		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
+			return fmt.Errorf("%s: %w", KeyRef, err)
+		}
+	}
+	if s := str(KeyNext); s != "" {
+		if r.Next, err = strconv.Atoi(s); err != nil || r.Next < 1 {
+			return fmt.Errorf("%s: %q is not a rank, want a positive integer or nothing", KeyNext, s)
+		}
+	}
+	if s := str(KeyDone); s != "" {
+		if r.Done, err = strconv.ParseBool(s); err != nil {
+			return fmt.Errorf("%s: %q is not true or false", KeyDone, s)
+		}
+	}
+	r.Labels = nil
+	if v := value(m, KeyLabels); v != nil {
+		switch {
+		case v.Kind == yaml.SequenceNode:
+			for _, c := range v.Content {
+				if c.Kind != yaml.ScalarNode {
+					return fmt.Errorf("%s: want a list of words", KeyLabels)
+				}
+				r.Labels = append(r.Labels, c.Value)
+			}
+		case v.Kind == yaml.ScalarNode && v.Tag != "!!null":
+			r.Labels = []string{v.Value}
+		}
+	}
+	return nil
+}
+
+// Bytes is the record's file: the frontmatter, then Body. A record read from a file whose
+// fields are as read comes back byte for byte; otherwise only the keys that changed are
+// rewritten, in place, and unknown keys, their order and their comments stay. A new record
+// writes its keys in the order of the Key constants, leaving out the empty ones.
+func (r *Record) Bytes() ([]byte, error) {
+	if r.State < note.Todo || r.State > note.Dropped {
+		return nil, fmt.Errorf("%s: %w: state %s", r.ID, ErrFrontmatter, r.State)
+	}
+	if r.Kind != "" && !r.Kind.Valid() {
+		return nil, fmt.Errorf("%s: %w: kind %q, want one of %v", r.ID, ErrFrontmatter, r.Kind, Kinds())
+	}
+	if r.Next < 0 {
+		return nil, fmt.Errorf("%s: next %d: want a positive rank or 0", r.ID, r.Next)
+	}
+	for _, l := range r.Labels {
+		if l == "" {
+			return nil, fmt.Errorf("%s: empty label", r.ID)
+		}
+	}
+	doc, fresh := r.doc, r.doc == nil
+	if fresh {
+		doc = &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
+	}
+	m := doc.Content[0]
+	changed := false
+	set := func(c bool) { changed = changed || c }
+	set(setStr(m, KeyState, r.State.String(), false))
+	set(setStr(m, KeyKind, string(r.Kind), false))
+	set(setStr(m, KeyTitle, r.Title, false))
+	set(setStr(m, KeyRepo, r.Repo, false))
+	ref := ""
+	if r.Ref != (tracker.Ref{}) {
+		ref = r.Ref.String()
+	}
+	set(setStr(m, KeyRef, ref, false))
+	set(setStr(m, KeyTier, r.Tier, false))
+	set(setStr(m, KeyRoute, r.Route, false))
+	set(setLabels(m, r.Labels))
+	set(setStr(m, KeySummary, r.Summary, false))
+	set(setStr(m, KeyPR, r.PR, false))
+	set(setNext(m, r.Next))
+	set(setStr(m, KeyRun, r.Run, false))
+	set(setStr(m, KeyPane, r.Pane, false))
+	set(setStr(m, KeyWS, r.WS, false))
+	set(setStr(m, KeyCreated, r.Created, true))
+	set(setStr(m, KeyClosed, r.Closed, true))
+	set(setDone(m, r.Done))
+
+	var out bytes.Buffer
+	eol := r.eol
+	if eol == "" {
+		eol = "\n"
+	}
+	out.WriteString("---" + eol)
+	if !fresh && !changed {
+		out.Write(r.raw)
+	} else {
+		var buf bytes.Buffer
+		enc := yaml.NewEncoder(&buf)
+		enc.SetIndent(2)
+		if err := enc.Encode(doc); err != nil {
+			return nil, fmt.Errorf("%s: %w: %w", r.ID, ErrFrontmatter, err)
+		}
+		if err := enc.Close(); err != nil {
+			return nil, fmt.Errorf("%s: %w: %w", r.ID, ErrFrontmatter, err)
+		}
+		text := buf.Bytes()
+		if eol != "\n" {
+			text = bytes.ReplaceAll(text, []byte("\n"), []byte(eol))
+		}
+		out.Write(text)
+	}
+	out.WriteString("---" + eol)
+	out.WriteString(r.Body)
+	return out.Bytes(), nil
+}
+
+// Prompt is the record's prompt block, nil when the body has none.
+func (r *Record) Prompt() (*note.Prompt, error) { return note.FindPrompt([]byte(r.Body), r.ID) }
+
+// SetPrompt writes the prompt block, `to` being a project's owner/repo or a workspace label: it
+// replaces the callout the body has, else appends one after the body's text. The rest of the
+// body is kept byte for byte.
+func (r *Record) SetPrompt(to, text string) error {
+	unit, err := note.RenderPrompt(r.ID, note.PromptUnit{To: to, Body: text})
+	if err != nil {
+		return err
+	}
+	old, err := r.Prompt()
+	if err != nil {
+		return err
+	}
+	body := []byte(r.Body)
+	if old != nil {
+		r.Body = string(note.Replace(body, old.Span, []byte(unit)))
+		return nil
+	}
+	if len(body) > 0 && !bytes.HasSuffix(body, []byte("\n")) {
+		body = append(body, '\n')
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		body = append(body, '\n')
+	}
+	r.Body = string(append(body, unit...))
+	return nil
+}
+
+// DropPrompt removes the prompt block, and reports whether there was one.
+func (r *Record) DropPrompt() (bool, error) {
+	old, err := r.Prompt()
+	if err != nil || old == nil {
+		return false, err
+	}
+	body := note.Remove([]byte(r.Body), old.Span)
+	r.Body = string(body)
+	return true, nil
+}
+
+// Open reports whether the record is not finished, `DONE` or `DROPPED`.
+func (r *Record) Open() bool { return r.State != note.Done && r.State != note.Dropped }
+
+// Claimed reports whether the record claims its issue: any state but `TODO` (ADR 0021).
+func (r *Record) Claimed() bool { return r.State != note.Todo }
+
+// Clone is a deep copy, for an edit that may be dropped.
+func (r *Record) Clone() *Record {
+	c := *r
+	c.Labels = slices.Clone(r.Labels)
+	if r.doc != nil {
+		d := cloneNode(r.doc)
+		c.doc = d
+	}
+	return &c
+}
+
+func cloneNode(n *yaml.Node) *yaml.Node {
+	c := *n
+	c.Content = make([]*yaml.Node, len(n.Content))
+	for i, x := range n.Content {
+		c.Content[i] = cloneNode(x)
+	}
+	return &c
+}
+
+// Frontmatter node editing.
+
+// value is the value node of key in mapping m, nil when absent.
+func value(m *yaml.Node, key string) *yaml.Node {
+	if i := keyIndex(m, key); i >= 0 {
+		return m.Content[i+1]
+	}
+	return nil
+}
+
+func keyIndex(m *yaml.Node, key string) int {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Kind == yaml.ScalarNode && m.Content[i].Value == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func remove(m *yaml.Node, i int) { m.Content = slices.Delete(m.Content, i, i+2) }
+
+func appendKey(m *yaml.Node, key string, v *yaml.Node) {
+	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
+}
+
+func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Tag == "!!null" }
+
+// setScalar makes the key's value the scalar val of tag, keeping the key's place and comments,
+// and a quoted style. It reports whether it changed the node. An existing scalar whose text is
+// val is left as written: its quoting, and a number's or date's form.
+func setScalar(m *yaml.Node, key, val, tag string) bool {
+	i := keyIndex(m, key)
+	if i < 0 {
+		appendKey(m, key, &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: val})
+		return true
+	}
+	v := m.Content[i+1]
+	if v.Kind == yaml.ScalarNode && !isNull(v) && v.Value == val {
+		return false
+	}
+	style := yaml.Style(0)
+	if v.Kind == yaml.ScalarNode && v.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 && tag == "!!str" {
+		style = v.Style & (yaml.SingleQuotedStyle | yaml.DoubleQuotedStyle)
+	}
+	*v = yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: val, Style: style,
+		HeadComment: v.HeadComment, LineComment: v.LineComment, FootComment: v.FootComment}
+	return true
+}
+
+// setStr sets a string property; "" removes it, unless it is already empty or null. A date is
+// written as a plain YAML date, as Obsidian's date property reads it.
+func setStr(m *yaml.Node, key, val string, date bool) bool {
+	i := keyIndex(m, key)
+	if val == "" {
+		if i < 0 || isNull(m.Content[i+1]) || m.Content[i+1].Kind == yaml.ScalarNode && m.Content[i+1].Value == "" {
+			return false
+		}
+		remove(m, i)
+		return true
+	}
+	tag := "!!str"
+	if date {
+		if _, err := time.Parse(time.DateOnly, val); err == nil {
+			tag = "!!timestamp"
+		}
+	}
+	return setScalar(m, key, val, tag)
+}
+
+func setNext(m *yaml.Node, n int) bool {
+	i := keyIndex(m, KeyNext)
+	if n == 0 {
+		if i < 0 || isNull(m.Content[i+1]) {
+			return false
+		}
+		remove(m, i)
+		return true
+	}
+	return setScalar(m, KeyNext, strconv.Itoa(n), "!!int")
+}
+
+// setDone writes the checkbox when true, or when the key is there.
+func setDone(m *yaml.Node, done bool) bool {
+	if i := keyIndex(m, KeyDone); i < 0 && !done {
+		return false
+	}
+	return setScalar(m, KeyDone, strconv.FormatBool(done), "!!bool")
+}
+
+func setLabels(m *yaml.Node, labels []string) bool {
+	i := keyIndex(m, KeyLabels)
+	if len(labels) == 0 {
+		if i < 0 || isNull(m.Content[i+1]) || m.Content[i+1].Kind == yaml.SequenceNode && len(m.Content[i+1].Content) == 0 {
+			return false
+		}
+		remove(m, i)
+		return true
+	}
+	if i >= 0 {
+		v := m.Content[i+1]
+		if v.Kind == yaml.SequenceNode && len(v.Content) == len(labels) {
+			same := true
+			for k, c := range v.Content {
+				same = same && c.Kind == yaml.ScalarNode && c.Value == labels[k]
+			}
+			if same {
+				return false
+			}
+		}
+		if v.Kind == yaml.ScalarNode && len(labels) == 1 && v.Value == labels[0] {
+			return false
+		}
+	}
+	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+	for _, l := range labels {
+		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l})
+	}
+	if i < 0 {
+		appendKey(m, KeyLabels, seq)
+		return true
+	}
+	if old := m.Content[i+1]; old.Kind == yaml.SequenceNode {
+		seq.Style = old.Style & yaml.FlowStyle
+		seq.HeadComment, seq.LineComment, seq.FootComment = old.HeadComment, old.LineComment, old.FootComment
+	}
+	m.Content[i+1] = seq
+	return true
+}
+
+// isFence reports whether line, with its line end, is a frontmatter `---` fence.
+func isFence(line []byte) bool {
+	return string(bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))) == "---"
+}
+
+// lineEnd is the offset after the line starting at off, its line end included.
+func lineEnd(src []byte, off int) int {
+	if i := bytes.IndexByte(src[off:], '\n'); i >= 0 {
+		return off + i + 1
+	}
+	return len(src)
+}

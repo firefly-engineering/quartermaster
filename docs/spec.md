@@ -422,6 +422,61 @@ drops a done *Next* line, but may not leave an open box in its place. A box know
 cannot be told from a new one once reworded, so a write that removes a ticked box known by its
 text may add no open box known by its text: making both changes takes two writes.
 
+### 4.5 Records
+
+A work item is a record ([ADR 0021]): one note, `<vault>/items/<id>.md`, in the vault beside the
+day's notes. Its frontmatter holds the state and everything a view shows; its body holds what
+no view shows. Code: `worklog/internal/record`.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `state` | one of §4.2's names | required; any state but `TODO` claims the issue |
+| `kind` | `issue`, `decision`, `triage`, `action`, `ritual`, `event` or `send` | what the record is; the property a view filters on. Create defaults it to `issue` for a record with a ref and refuses a record with neither; a value outside the list is refused |
+| `title` | string | |
+| `repo` | `owner/repo` | the project the work is in |
+| `ref` | `owner/repo#N`, `<workspace>/<TEAM>-<N>` or `beadwork:owner/repo/<task>` | the issue; one ref has one record |
+| `tier`, `route` | string | as on an item today (§4.1) |
+| `labels` | list of strings | |
+| `summary` | string | |
+| `pr` | string | the PR's URL or `owner/repo#N` |
+| `next` | positive integer | the rank in *Next*; absent when not ranked |
+| `run` | URL | the ▶ link |
+| `pane`, `ws` | string | the dispatch marker ([§9]) |
+| `created`, `closed` | `YYYY-MM-DD` | written as plain YAML dates |
+| `done` | boolean | a manual action's checkbox; written when true or already present |
+
+A key with no value is the same as an absent key, and a write drops a key whose field is empty.
+Any other key is the developer's (Obsidian properties) and is kept, with its place, its quoting
+and its comments, when a tool rewrites the record: the frontmatter is parsed with
+`go.yaml.in/yaml/v3` into a node tree, only the known keys that differ from what was read are
+edited in place, and a record whose fields are as read comes back byte for byte. When a
+rewrite does re-encode the frontmatter, YAML's own writer sets the layout: two-space indent,
+and a character outside the basic plane in a quoted string written as a `\U` escape (the same
+string). The body is everything after the closing `---`, spliced by source range
+([ADR 0002]); its `qm-prompt` block is the one a note's work item has (§4.1), `> [!prompt]-`
+callout and fence with `id=<id> to=<owner/repo or label>`, found and written by the note
+parser's own code.
+
+**Ids.** The id is the file name and the lookup key, derived from the ref by one function
+(`record.ID`):
+
+| Ref | Id | Example |
+|---|---|---|
+| GitHub `owner/repo#N` | `<repo>-<N>`, the repo name only, lowercased, each run of other characters one `-` | `quartermaster-268` |
+| Linear `<workspace>/<TEAM>-<N>` | `<workspace>-<team>-<N>`, lowercased | `acme-eng-412` |
+| beadwork `beadwork:owner/repo/<task>` | `beadwork-<task>`, lowercased, other characters `-` | `beadwork-bw-a1b2` |
+| none | a slug the creator names: lowercase letters, digits and single `-`, at most 100 characters | `ritual-weekly` |
+
+Two GitHub repos of different owners with one name, `a/web#12` and `b/web#12`, derive one id.
+The first created keeps it; the second takes `<owner>-<repo>-<N>` (`b-web-12`;
+`record.QualifiedID`), and a third that finds both taken is refused. A lookup by ref reads the
+derived id's file, then the qualified id's, and takes the first whose `ref` is the ref (the
+owner and repo compared in any case); it never scans the directory, so a record the developer
+renamed is not found by its ref. A record with the same ref as one that exists is refused.
+
+A record is written only by the engine ([§7]): one mutation may write any number of files, a
+record and the day's journal say, under the one lock, and commit them as one change.
+
 ## 5. Phases
 
 The day's cycle (open, unblock, AFK, land, capture, close) is judgement, and stays in the
@@ -489,21 +544,24 @@ explicit `at`; nothing estimates a time.
 
 A mutation runs this sequence ([ADR 0006]):
 
-1. Open `<vault>/.quartermaster/worklog/locks/<date>.lock` and take `flock(LOCK_EX)`, with a
-   timeout (default 10 s). The lock is an OS-held descriptor, so a dead process frees it. The
-   suite's `.quartermaster/` directory is listed in the vault's `.gitignore`; Obsidian hides
-   dot directories.
-2. Read the note and hash it.
+1. Open `<vault>/.quartermaster/worklog/locks/vault.lock` and take `flock(LOCK_EX)`, with a
+   timeout (default 10 s). One lock covers the whole vault, so a mutation of a record and one
+   of the day's note never interleave ([ADR 0021]). The lock is an OS-held descriptor, so a
+   dead process frees it. The suite's `.quartermaster/` directory is listed in the vault's
+   `.gitignore`; Obsidian hides dot directories.
+2. Read each file the mutation names (a note, records) and hash it. A mutation may write
+   several files, the records it changes and the day's journal ([§4.5]).
 3. Parse, apply the transition, render.
-4. Write `<note>.tmp.<random>` in the same directory, `fsync` it.
-5. Re-hash the note on disk. If it changed since step 2 (Obsidian does not take the lock),
-   discard the temp file and go back to step 2, at most 3 times, then fail.
-6. `rename` the temp file over the note.
-7. `jj -R <repo> commit -m "worklog(<date>): <tool>: <headline>" 'root:"<dir>/<date>.md"'`.
-   If the repo is not jj, skip and say so in the result. If the commit fails, rename the
-   content read in step 2 back over the note (remove it if it did not exist), so the note
-   on disk matches the last commit, and return the commit's error; if that restore fails
-   too, return both errors.
+4. Write `<file>.tmp.<random>` beside each changed file, in the same directory, `fsync` it.
+5. Re-hash every file read. If one changed since step 2 (Obsidian does not take the lock),
+   or one that was missing appeared, discard the temp files and go back to step 2, at most 3
+   times, then fail.
+6. `rename` each temp file over its file.
+7. `jj -R <repo> commit -m "worklog(<date>): <tool>: <headline>"` with a `root:"<dir>/<path>"`
+   fileset for each changed file, one change for all. If the repo is not jj, skip and say so
+   in the result. If the commit fails, rename the content read in step 2 back over every
+   file (remove one that did not exist), so the files on disk match the last commit, and
+   return the commit's error; if a restore fails too, return both errors.
 8. Release the lock.
 
 Step 5 narrows but cannot close the race with Obsidian, which writes without a lock; the
@@ -826,11 +884,13 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0018]: adr/0018-attention-reads-triage-and-events-from-the-note.md
 [ADR 0017]: adr/0017-a-project-may-have-a-private-tracker.md
 [ADR 0019]: adr/0019-rituals-keep-agents-unblocked.md
+[ADR 0021]: adr/0021-work-items-are-records-and-the-day-is-a-journal.md
 [§3]: #3-configuration
 [§4]: #4-the-note
 [§4.1]: #41-addressable-units
 [§4.3]: #43-transitions
 [§4.4]: #44-manual-actions
+[§4.5]: #45-records
 [§6]: #6-mcp-tools
 [§7]: #7-concurrency-and-persistence
 [§8]: #8-mcp-prompts
