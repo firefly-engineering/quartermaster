@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -55,16 +54,33 @@ func (d Deps) partWrite(ctx context.Context, in PartWriteInput) (PartWriteOutput
 	}
 	created := false
 	res, w, err := d.write(ctx, in.Date, "part_write", func(n *note.Note, src []byte, r note.Renderer) ([]byte, string, error) {
-		p, err := needProject(n, in.Repo)
-		if err != nil {
-			return nil, "", err
-		}
-		if c := len(slices.DeleteFunc(slices.Clone(p.Parts), func(pt *note.Part) bool { return pt.N != in.N })); c > 1 {
-			return nil, "", fmt.Errorf("%s has %d Parts numbered %d: which to rewrite is unclear", in.Repo, c, in.N)
+		if !note.ValidRepo(in.Repo) {
+			return nil, "", fmt.Errorf("repo %q: want owner/repo", in.Repo)
 		}
 		unit, err := r.Part(note.PartUnit{Icon: icon, N: in.N, Kind: in.Kind, Title: strings.TrimSpace(in.Title), Body: in.Body})
 		if err != nil {
 			return nil, "", err
+		}
+		p := projectOf(n, in.Repo)
+		if p == nil {
+			// A journal has no buckets to make a project's section: the first Part does.
+			created = true
+			section, err := r.Project(note.ProjectUnit{Icon: note.IconTodo, Repo: in.Repo, Parts: []note.PartUnit{
+				{Icon: icon, N: in.N, Kind: in.Kind, Title: strings.TrimSpace(in.Title), Body: in.Body}}})
+			if err != nil {
+				return nil, "", err
+			}
+			out, err := note.ListProject(note.InsertBlock(src, newProjectAt(n, src), section), n.FrontMatter, in.Repo)
+			if err != nil {
+				return nil, "", err
+			}
+			if err := checkPart(out, in.Repo, in.N, unit); err != nil {
+				return nil, "", err
+			}
+			return out, "add " + partName(in.Repo, in.N) + " — " + in.Kind, nil
+		}
+		if c := len(slices.DeleteFunc(slices.Clone(p.Parts), func(pt *note.Part) bool { return pt.N != in.N })); c > 1 {
+			return nil, "", fmt.Errorf("%s has %d Parts numbered %d: which to rewrite is unclear", in.Repo, c, in.N)
 		}
 		var out []byte
 		if old := partOf(p, in.N); old != nil {
@@ -124,79 +140,3 @@ func checkPart(out []byte, repo string, number int, unit []byte) error {
 	}
 	return nil
 }
-
-// fileItem moves work item id of n to DONE or DROPPED and files it into Part number of its
-// project (spec §6): in one write it leaves its bucket and its *Next* lines, and becomes a plain
-// line at the end of the Part, `- <icon> <title> — <summary>`, without its id, cost, route,
-// sent status, prose, button or prompt. An item already DONE or DROPPED keeps its last
-// summary when summary is empty.
-func fileItem(n *note.Note, src []byte, r note.Renderer, id string, to note.State, summary string, number int) ([]byte, error) {
-	if to != note.Done && to != note.Dropped {
-		return nil, fmt.Errorf("^%s: only a move to DONE or DROPPED files an item into a Part, not to %s", id, to)
-	}
-	it := n.Item(id)
-	if it == nil {
-		if n.Action(id) != nil {
-			return nil, fmt.Errorf("^%s is a manual action: ticking it leaves it where it is, so give no part", id)
-		}
-		return nil, fmt.Errorf("%w ^%s", note.ErrNoItem, id)
-	}
-	p := projectAt(n, it.Start)
-	if p == nil {
-		return nil, fmt.Errorf("^%s is an item of ## %s or *Rituals*, which no Part files: give no part", id, note.BosunSection)
-	}
-	b := bucketAt(p, it.Start)
-	if b == nil {
-		return nil, fmt.Errorf("^%s is in a Part already", id)
-	}
-	if partOf(p, number) == nil {
-		return nil, fmt.Errorf("^%s: %w: %s has no Part %d; part_write writes it first", id, ErrNoPart, p.Repo, number)
-	}
-	if strings.ContainsAny(summary, "\r\n") {
-		return nil, fmt.Errorf("^%s: summary %q: want one line", id, summary)
-	}
-	summary = strings.TrimSpace(summary)
-	// A move to its own state files an item already DONE or DROPPED: no transition, so no
-	// summary is needed.
-	if from, _ := note.StateOf(it.Icon); from != to {
-		if err := note.Transition(from, to, summary); err != nil {
-			return nil, fmt.Errorf("^%s: %w", id, err)
-		}
-	}
-	if _, was := note.SplitSummary(it.Title); summary == "" {
-		summary = was
-	}
-	title := it.Title
-	if it.Sent != nil {
-		title = it.Sent.Title // a filed ask is done with: its sent status goes with its id
-	}
-	line, err := r.Item(note.ItemUnit{Icon: to.Icon(), Title: note.Action(title), Summary: summary})
-	if err != nil {
-		return nil, fmt.Errorf("^%s: %w", id, err)
-	}
-	// Its Next lines go first, since a details link to an id the note lacks does not parse.
-	out := src
-	if n.Next != nil {
-		for _, x := range slices.Backward(n.Next.Items) {
-			if x.Ref == id {
-				out = note.Remove(out, x.Span)
-			}
-		}
-		if n, err = reparse(out); err != nil {
-			return nil, err
-		}
-		it = n.Item(id)
-		b = bucketAt(projectAt(n, it.Start), it.Start)
-	}
-	if out, err = removeItem(out, it, b); err != nil {
-		return nil, err
-	}
-	if n, err = reparse(out); err != nil {
-		return nil, err
-	}
-	pt := partOf(projectOf(n, p.Repo), number)
-	return appendLine(out, pt.End, pt.Lists, line), nil
-}
-
-// partHeadline is a filed item's headline ending.
-func partHeadline(number int) string { return ", into Part " + strconv.Itoa(number) }

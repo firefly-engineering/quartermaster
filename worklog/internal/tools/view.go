@@ -299,3 +299,8 @@ func parseErrors(err error) []ParseErrorView {
 	}
 	return out
 }
+
+func nextView(src []byte, it note.NextItem) NextView {
+	box := map[note.Box]string{note.Checked: "checked", note.Unchecked: "unchecked"}[it.Box]
+	return NextView{Line: it.Line, Text: note.Unescape(source(src, it.Span)), Box: box, Ref: it.Ref}
+}

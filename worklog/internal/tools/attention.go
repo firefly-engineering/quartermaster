@@ -3,17 +3,14 @@ package tools
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
-
-// decisionsBucket is the bucket of what only the user can settle.
-const decisionsBucket = "Decisions for you"
 
 // stuckPrefix starts the summary of a WAITING item whose dispatch escalated and waits on a
 // human to start it (spec §9.2, §11).
@@ -24,14 +21,14 @@ const questionPrefix = "question:"
 
 // AttentionInput is attention's input.
 type AttentionInput struct {
-	Date string `json:"date,omitempty" jsonschema:"the date of the note to read, YYYY-MM-DD; today (UTC) when absent"`
+	Date string `json:"date,omitempty" jsonschema:"ignored: records are not dated; accepted so a caller that passes one keeps working"`
 }
 
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
-	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the work item whose marker records it"`
-	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question:, stuck: or stalled:, and every open item in Decisions for you, Triage, Rituals or Bosun"`
-	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or the note has parse errors"`
+	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the record whose dispatch marker records it"`
+	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING with a summary starting question:, stuck: or stalled:, and every open record labelled decision, triage, ritual or event"`
+	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or a record could not be read"`
 }
 
 // InSessionView is a blocked agent pane.
@@ -45,13 +42,13 @@ type InSessionView struct {
 	Title     string `json:"title,omitempty" jsonschema:"that item's title"`
 }
 
-// AsyncView is a work item, or a decision entry, that waits on the user.
+// AsyncView is a record that waits on the user.
 type AsyncView struct {
-	Project string `json:"project" jsonschema:"owner/repo"`
-	Item    string `json:"item,omitempty" jsonschema:"the work item id; absent for a bucket entry with none"`
+	Project string `json:"project,omitempty" jsonschema:"the record's project, owner/repo; absent for a record with none"`
+	Item    string `json:"item" jsonschema:"the record id"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it, its pane is what jump takes; decision: an item of Decisions for you; triage: an open item of Triage; ritual: an open item of Rituals, a due ritual; event: an open item of Bosun, an event of a tick that belongs to no project"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it, its pane is what jump takes; decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
 	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:; why stalled: the summary after stalled:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
@@ -60,21 +57,18 @@ type AsyncView struct {
 }
 
 // attention lists what waits on the user (ADR 0014): blocked agent panes, read from rex, and
-// the note's questions and decisions. It never writes. Rex failing leaves the note's half.
-func (d Deps) attention(ctx context.Context, in AttentionInput) (AttentionOutput, error) {
-	_, src, err := d.readDay(in.Date)
-	if err != nil {
-		return AttentionOutput{}, err
-	}
-	n, perr := note.Parse(src)
+// the open records that ask something or wait on a decision. It never writes. Rex failing
+// leaves the records' half.
+func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput, error) {
 	out := AttentionOutput{InSession: []InSessionView{}, Async: []AsyncView{}}
-	if perr != nil {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("the note has parse errors, so some items may be missing: %v", perr))
+	rs, err := d.records().List(func(r *record.Record) bool { return !closed(r) && r.Kind != record.KindAction })
+	if err != nil {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("some records could not be read, so some items may be missing: %v", err))
 	}
-	byPane := map[string]located{}
-	for _, l := range locate(n) {
-		if l.item != nil && l.item.Dispatch != nil && l.item.Dispatch.Pane != "" {
-			byPane[l.item.Dispatch.Pane] = l
+	byPane := map[string]*record.Record{}
+	for _, r := range rs {
+		if r.Pane != "" {
+			byPane[r.Pane] = r
 		}
 	}
 
@@ -92,65 +86,36 @@ func (d Deps) attention(ctx context.Context, in AttentionInput) (AttentionOutput
 			continue
 		}
 		v := InSessionView{Pane: a.Pane, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
-		if l, ok := byPane[a.Pane]; ok {
-			v.Item, v.Project, v.Title = l.item.ID, l.repo, l.item.Bare
+		if r, ok := byPane[a.Pane]; ok {
+			v.Item, v.Project, v.Title = r.ID, r.Repo, r.Title
 		}
 		out.InSession = append(out.InSession, v)
 	}
 
-	for _, l := range locate(n) {
-		v := AsyncView{Project: l.repo, State: stateName(l.icon), Title: l.title}
-		open := l.icon != note.IconDone && l.icon != note.IconDropped
-		if it := l.item; it != nil {
-			v.Item = it.ID
-			if it.Dispatch != nil {
-				v.Pane = it.Dispatch.Pane
-			}
-			_, summary := note.SplitSummary(it.Title)
-			if q, ok := strings.CutPrefix(summary, questionPrefix); ok && l.icon == note.IconWaiting {
-				v.Why, v.Text = "question", strings.TrimSpace(q)
-			} else if q, ok := strings.CutPrefix(summary, stuckPrefix); ok && l.icon == note.IconWaiting {
-				v.Why, v.Text, v.Tier = "stuck", strings.TrimSpace(q), it.Tier
-			} else if q, ok := strings.CutPrefix(summary, refresh.StalledPrefix); ok && l.icon == note.IconWaiting {
-				v.Why, v.Text = "stalled", strings.TrimSpace(q)
-			}
-		}
-		if v.Why == "" && l.bucket == decisionsBucket && open {
+	for _, r := range rs {
+		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane}
+		waiting := r.State == note.Waiting
+		switch {
+		case waiting && strings.HasPrefix(r.Summary, questionPrefix):
+			v.Why, v.Text = "question", strings.TrimSpace(strings.TrimPrefix(r.Summary, questionPrefix))
+		case waiting && strings.HasPrefix(r.Summary, stuckPrefix):
+			v.Why, v.Text, v.Tier = "stuck", strings.TrimSpace(strings.TrimPrefix(r.Summary, stuckPrefix)), r.Tier
+			v.Ref = refString(r)
+		case waiting && strings.HasPrefix(r.Summary, refresh.StalledPrefix):
+			v.Why, v.Text = "stalled", strings.TrimSpace(strings.TrimPrefix(r.Summary, refresh.StalledPrefix))
+		case r.Kind == record.KindDecision:
 			v.Why = "decision"
+		case r.Kind == record.KindTriage:
+			v.Why, v.Ref = "triage", refString(r)
+		case r.Kind == record.KindRitual:
+			name := strings.TrimPrefix(r.ID, note.RitualPrefix)
+			v.Why, v.Title, v.Text, v.Scope = "ritual", name, r.Summary, ritualScope(d.Config.Rituals, name)
+		case r.Kind == record.KindEvent:
+			v.Why, v.Text = "event", r.Summary
+		default:
+			continue
 		}
-		if v.Why == "" && l.bucket == note.TriageBucket && open {
-			v.Why = "triage"
-		}
-		if (v.Why == "triage" || v.Why == "stuck") && l.item != nil {
-			v.Ref = l.item.Ref
-		}
-		if v.Why != "" {
-			out.Async = append(out.Async, v)
-		}
-	}
-	if n.Rituals != nil {
-		for _, it := range n.Rituals.Items {
-			if it.Icon == note.IconDone || it.Icon == note.IconDropped {
-				continue
-			}
-			name := strings.TrimPrefix(it.ID, note.RitualPrefix)
-			_, summary := note.SplitSummary(it.Title)
-			out.Async = append(out.Async, AsyncView{
-				Item: it.ID, Title: name, State: stateName(it.Icon), Why: "ritual",
-				Scope: ritualScope(d.Config.Rituals, name), Text: summary,
-			})
-		}
-	}
-	if n.Bosun != nil {
-		for _, it := range n.Bosun.Items {
-			if it.Icon == note.IconDone || it.Icon == note.IconDropped {
-				continue
-			}
-			_, summary := note.SplitSummary(it.Title)
-			out.Async = append(out.Async, AsyncView{
-				Item: it.ID, Title: it.Bare, State: stateName(it.Icon), Why: "event", Text: summary,
-			})
-		}
+		out.Async = append(out.Async, v)
 	}
 	return out, nil
 }
@@ -178,41 +143,4 @@ func workspaceLabels(ctx context.Context, rc rex.Client) (map[string]string, err
 		m[w.ID] = w.Label
 	}
 	return m, nil
-}
-
-// located is a work item, or a bucket entry with no id, with where the note puts it. An entry
-// has no item.
-type located struct {
-	repo, bucket string // bucket is "" for an item of a Part
-	line         int
-	item         *note.Item
-	icon         note.Icon
-	title        string
-}
-
-// locate lists every work item and bucket entry of n, in note order within each project: its
-// Parts' items, then its buckets'.
-func locate(n *note.Note) []located {
-	var out []located
-	for _, p := range n.Projects {
-		for _, pt := range p.Parts {
-			for _, it := range pt.Items {
-				out = append(out, located{repo: p.Repo, item: it, line: it.Line, icon: it.Icon, title: it.Bare})
-			}
-		}
-		if p.Remains == nil {
-			continue
-		}
-		for _, b := range p.Remains.Buckets {
-			start := len(out)
-			for _, it := range b.Items {
-				out = append(out, located{repo: p.Repo, bucket: b.Name, item: it, line: it.Line, icon: it.Icon, title: it.Bare})
-			}
-			for _, e := range b.Entries {
-				out = append(out, located{repo: p.Repo, bucket: b.Name, line: e.Line, icon: e.Icon, title: e.Text})
-			}
-			slices.SortStableFunc(out[start:], func(a, b located) int { return a.line - b.line })
-		}
-	}
-	return out
 }

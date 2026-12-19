@@ -231,3 +231,24 @@ func TestKindRoundTrips(t *testing.T) {
 		t.Error("an unknown kind was written")
 	}
 }
+
+// TestCheckbox: a manual action writes its done key even when unticked, and reads back as one.
+func TestCheckbox(t *testing.T) {
+	t.Parallel()
+	r := &Record{ID: "call-bank", State: note.Todo, Kind: KindAction, Title: "Call", Checkbox: true}
+	b, err := r.Bytes()
+	if err != nil || !strings.Contains(string(b), "done: false\n") {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	back, err := Parse("call-bank", b)
+	if err != nil || !back.Checkbox || back.Done {
+		t.Fatalf("%v %+v", err, back)
+	}
+	plain, err := Parse("x", []byte("---\nstate: TODO\n---\n"))
+	if err != nil || plain.Checkbox {
+		t.Fatalf("%v %+v", err, plain)
+	}
+	if out, err := plain.Bytes(); err != nil || strings.Contains(string(out), "done") {
+		t.Fatalf("%v %s", err, out)
+	}
+}

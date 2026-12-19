@@ -85,6 +85,9 @@ type Record struct {
 	Created string // YYYY-MM-DD
 	Closed  string // YYYY-MM-DD
 	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
+	// Checkbox is the `done` key's presence, so Done is written even when false. Decode sets it
+	// from the key; a new action record sets it. What makes a record an action is its Kind.
+	Checkbox bool
 
 	// Body is everything after the frontmatter: the prompt block and free notes. Edit it with
 	// SetPrompt and DropPrompt, or splice it by hand.
@@ -168,6 +171,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 			return fmt.Errorf("%s: %q is not a rank, want a positive integer or nothing", KeyNext, s)
 		}
 	}
+	r.Checkbox = value(m, KeyDone) != nil
 	if s := str(KeyDone); s != "" {
 		if r.Done, err = strconv.ParseBool(s); err != nil {
 			return fmt.Errorf("%s: %q is not true or false", KeyDone, s)
@@ -236,7 +240,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyWS, r.WS, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
-	set(setDone(m, r.Done))
+	set(setDone(m, r.Done, r.Checkbox))
 
 	var out bytes.Buffer
 	eol := r.eol
@@ -415,9 +419,10 @@ func setNext(m *yaml.Node, n int) bool {
 	return setScalar(m, KeyNext, strconv.Itoa(n), "!!int")
 }
 
-// setDone writes the checkbox when true, or when the key is there.
-func setDone(m *yaml.Node, done bool) bool {
-	if i := keyIndex(m, KeyDone); i < 0 && !done {
+// setDone writes the checkbox when true, when the record is a manual action (checkbox) or when
+// the key is there.
+func setDone(m *yaml.Node, done, checkbox bool) bool {
+	if i := keyIndex(m, KeyDone); i < 0 && !done && !checkbox {
 		return false
 	}
 	return setScalar(m, KeyDone, strconv.FormatBool(done), "!!bool")

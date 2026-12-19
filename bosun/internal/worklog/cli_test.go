@@ -45,14 +45,24 @@ func TestRealWorklog(t *testing.T) {
 	}
 	today := time.Now().UTC().Format(time.DateOnly)
 	src := "# Worklog — " + today + "\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n" +
-		"| Ship the fix (o/r#9) | merged | 🔄 started |\n| Old (o/r#2) | merged | ✅ done |\n\n## ⬜ o/r\n\n### ✅ Part 1 — Human session: earlier\n\n- done\n\n### ⬜ What remains\n\n#### ⬜ Agent queue\n\n" +
-		"##### 🔄 Go\n\nGo. <!-- qm pane=s/b ws=/w/o/r/issue-7 --> ^a\n\n" +
-		"##### 🔄 Session only\n\nGo. <!-- qm pane=s/c --> ^b\n\n" +
-		"##### 🔍 In review\n\nGo. <!-- qm pane=s/d ws=/w/o/r/issue-8 --> ^ir\n\n" +
-		"##### 🔄 [bw-a1b2.1](beadwork:o/r/bw-a1b2.1): Child task\n\nGo. <!-- qm pane=s/e ws=/w/o/r/bw-a1b2-1 --> ^bw\n"
+		"| Ship the fix (o/r#9) | merged | 🔄 started |\n| Old (o/r#2) | merged | ✅ done |\n\n## ⬜ o/r\n\n### ✅ Part 1 — Human session: earlier\n\n- done\n"
 	notePath := filepath.Join(vault, today+".md")
 	if err := os.WriteFile(notePath, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	// The work items are records (spec §4.5): files of items/, with the dispatch marker as keys.
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for id, rec := range map[string]string{
+		"a":                  "state: IN_PROGRESS\nkind: issue\ntitle: Go\nrepo: o/r\npane: s/b\nws: /w/o/r/issue-7\n",
+		"b":                  "state: IN_PROGRESS\nkind: issue\ntitle: Session only\nrepo: o/r\npane: s/c\n",
+		"ir":                 "state: IN_REVIEW\nkind: issue\ntitle: In review\nrepo: o/r\npane: s/d\nws: /w/o/r/issue-8\n",
+		"beadwork-bw-a1b2-1": "state: IN_PROGRESS\nkind: issue\ntitle: Child task\nrepo: o/r\nref: beadwork:o/r/bw-a1b2.1\npane: s/e\nws: /w/o/r/bw-a1b2-1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(vault, "items", id+".md"), []byte("---\n"+rec+"---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	env := []string{"HOME=" + tmp} // the worklog reads nothing of the developer's
@@ -123,14 +133,13 @@ func TestRealWorklog(t *testing.T) {
 		}
 	}
 
-	// Dispatch: the worklog accepts the input and finds the item, then fails to start an agent,
-	// as it has no rex and no checkout here (and this test never starts one). The item stays as
-	// it was: TODO, with no marker.
+	// Dispatch: task_dispatch still looks for its item in the day's note, not among the records
+	// (the dispatch moves onto records in the next ticket, #317), so it finds none, and the
+	// record stays as it was: TODO, with no marker. Nothing starts.
 	for id, mode := range map[string]string{"r-9": worklog.Fresh, "which-repo-eng-1": worklog.Session} {
 		err := c.Dispatch(t.Context(), id, mode)
-		if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
-			strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") {
-			t.Errorf("dispatch %s %s: %v, want the worklog's failure to start an agent", id, mode, err)
+		if err == nil || !strings.Contains(err.Error(), "no work item ^"+id) {
+			t.Errorf("dispatch %s %s: %v, want the note's \"no work item\"", id, mode, err)
 		}
 	}
 	if err := c.Dispatch(t.Context(), "nope", worklog.Fresh); err == nil || !strings.Contains(err.Error(), "no work item ^nope") {
@@ -141,7 +150,8 @@ func TestRealWorklog(t *testing.T) {
 	}
 
 	// A budget event with no project: upserted with neither repo nor bucket, read back as an
-	// item of the note's Bosun section, and closed by id.
+	// event record of no project, and closed by id: day_read lists open records only, so it then
+	// leaves Day.
 	if err := c.UpsertItem(t.Context(), worklog.NewItem{
 		ID:    "bosun-budget",
 		Title: "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes",
@@ -155,33 +165,32 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "bosun-budget", "DONE", "cleared: GitHub's rate-limit budget recovered"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil ||
-		!slices.Contains(day.Items, worklog.Item{Bucket: worklog.Bosun, ID: "bosun-budget", State: "DONE"}) {
+	if day, err = c.Day(t.Context()); err != nil || slices.ContainsFunc(day.Items, func(i worklog.Item) bool { return i.ID == "bosun-budget" }) {
 		t.Errorf("after the close: %+v, %v", day.Items, err)
 	}
-	if b, err := os.ReadFile(notePath); err != nil || !strings.Contains(string(b), "## Bosun\n") ||
-		!strings.Contains(string(b), "cleared: GitHub's rate-limit budget recovered ^bosun-budget") {
-		t.Errorf("the note's Bosun section: %v\n%s", err, b)
+	if b, err := os.ReadFile(filepath.Join(vault, "items", "bosun-budget.md")); err != nil || !strings.Contains(string(b), "state: DONE") ||
+		!strings.Contains(string(b), "cleared: GitHub") || !strings.Contains(string(b), "budget recovered") {
+		t.Errorf("the budget event's record: %v\n%s", err, b)
 	}
 
 	// A private task: the item bosun makes for it, id the lowercased task id and the ref its
-	// `beadwork:` link, is upserted, read back with that ref, and dispatched fresh as a ref the
+	// `beadwork:` link, is upserted as the record its ref names (`beadwork-bw-a1b2`, not bosun's
+	// `bw-a1b2`: the client translates the one bosun uses), read back with that ref, and dispatched fresh as a ref the
 	// worklog accepts: it gets as far as starting the agent, which fails here (no rex, no checkout).
 	if err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "bw-a1b2", Repo: "o/r", Bucket: worklog.AgentQueue, Title: "Make it fast",
 		Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}); err != nil {
 		t.Fatal(err)
 	}
 	if day, err = c.Day(t.Context()); err != nil ||
-		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
+		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "beadwork-bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
 		t.Errorf("the private task's item: %+v, %v", day.Items, err)
 	}
 	err = c.Dispatch(t.Context(), "bw-a1b2", worklog.Fresh)
-	if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
-		strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "ref") {
-		t.Errorf("dispatch of a private task's item: %v, want the worklog's failure to start an agent", err)
+	if err == nil || !strings.Contains(err.Error(), "no work item ^beadwork-bw-a1b2") {
+		t.Errorf("dispatch of a private task's item: %v, want the note's \"no work item\"", err)
 	}
 	if day, err = c.Day(t.Context()); err != nil ||
-		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
+		!slices.Contains(day.Items, worklog.Item{Repo: "o/r", Bucket: worklog.AgentQueue, ID: "beadwork-bw-a1b2", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}) {
 		t.Errorf("after the failed dispatch of the private task: %+v, %v", day.Items, err)
 	}
 
@@ -193,9 +202,8 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("items %+v lack %+v", day.Items, review)
 	}
 	err = c.DispatchWith(t.Context(), "ir", worklog.Fresh, "Fix `lint`:\n\n- https://github.com/o/r/pull/8#discussion_r1 (a \"quote\")")
-	if err == nil || !strings.HasPrefix(err.Error(), "worklog note dispatch: ") || strings.Contains(err.Error(), "no work item") ||
-		strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "instruction") || strings.Contains(err.Error(), "is IN_REVIEW") {
-		t.Errorf("dispatch of an IN_REVIEW item with an instruction: %v, want the worklog's failure to start an agent", err)
+	if err == nil || !strings.Contains(err.Error(), "no work item ^ir") {
+		t.Errorf("dispatch of an IN_REVIEW item with an instruction: %v, want the note's \"no work item\"", err)
 	}
 	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, review) {
 		t.Errorf("after the failed re-dispatch: %+v, %v", day.Items, err)
@@ -233,9 +241,9 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
 		t.Fatal(err)
 	}
-	got, err = os.ReadFile(notePath)
+	got, err = os.ReadFile(filepath.Join(vault, "items", "which-repo-eng-1.md"))
 	if err != nil || !strings.Contains(string(got), "Triage ENG-1: which repo?") || !strings.Contains(string(got), "answered: acme/ENG-1 belongs to o/r") {
-		t.Errorf("note after the answer:\n%s", got)
+		t.Errorf("record after the answer:\n%s", got)
 	}
 
 	// The item that asks, as the pass writes it: a title ending in the issue's URL, no ref, WAITING.
@@ -250,49 +258,55 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
 	}
 
-	// bosun's events: one upsert and one close. The event of a project the note has no section
-	// for creates the section; an unchanged one rewrites nothing; a cleared one is DONE, and the
-	// same event again is a new item, as a DONE item is never reopened. No rex is involved.
+	// bosun's events, records of kind event: one upsert and one close. An unchanged one rewrites
+	// nothing; a cleared one is DONE and no longer listed. The same event again finds the closed
+	// record, which the worklog never reopens: the client says so (ErrClosed) where the note's
+	// day gave a new `--2` item. day_read lists no closed record, so the recorder cannot number
+	// past it; the move onto records (#318) has to read them.
 	eventTitle := `bosun's dispatch pass failed for o/new: dispatch: o/new: "quoted" (parens): a, b; fix the cause, the next tick retries`
-	flush := func(raise func(events.Sink)) {
+	eventFile := filepath.Join(vault, "items", "bosun-error-o-new.md")
+	flush := func(raise func(events.Sink)) error {
 		t.Helper()
 		var out strings.Builder
 		rec := events.New(&out)
 		raise(rec)
-		if err := rec.Flush(t.Context(), c); err != nil || out.Len() != 0 {
-			t.Fatalf("flush: %v, out %q", err, out.String())
-		}
+		return rec.Flush(t.Context(), c)
 	}
-	flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) })
+	if err := flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) }); err != nil {
+		t.Fatal(err)
+	}
 	if day, err = c.Day(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if want := (worklog.Item{Repo: "o/new", Bucket: worklog.Decisions, ID: "bosun-error-o-new", State: "TODO"}); !slices.Contains(day.Items, want) || day.Titles["bosun-error-o-new"] != eventTitle {
 		t.Errorf("event item: %+v, title %q", day.Items, day.Titles["bosun-error-o-new"])
 	}
-	before, err := os.ReadFile(notePath)
-	if err != nil || !strings.Contains(string(before), "## ⬜ o/new") {
-		t.Fatalf("the event of a project with no section creates it: %v\n%s", err, before)
+	before, err := os.ReadFile(eventFile)
+	if err != nil || !strings.Contains(string(before), "kind: event") {
+		t.Fatalf("the event's record: %v\n%s", err, before)
 	}
-	flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) })
-	if after, err := os.ReadFile(notePath); err != nil || string(after) != string(before) {
-		t.Errorf("an unchanged event rewrote the note: %v\n%s", err, after)
+	if err := flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) }); err != nil {
+		t.Fatal(err)
 	}
-	flush(func(s events.Sink) { s.Clear(events.Error, "o/new") })
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/new", Bucket: worklog.Decisions, ID: "bosun-error-o-new", State: "DONE"}) {
+	if after, err := os.ReadFile(eventFile); err != nil || string(after) != string(before) {
+		t.Errorf("an unchanged event rewrote its record: %v\n%s", err, after)
+	}
+	if err := flush(func(s events.Sink) { s.Clear(events.Error, "o/new") }); err != nil {
+		t.Fatal(err)
+	}
+	if day, err = c.Day(t.Context()); err != nil || slices.ContainsFunc(day.Items, func(i worklog.Item) bool { return i.ID == "bosun-error-o-new" }) {
 		t.Errorf("after the clear: %+v, %v", day.Items, err)
 	}
-	if got, err = os.ReadFile(notePath); err != nil || !strings.Contains(string(got), "cleared: the pass ran without failing") {
-		t.Errorf("note after the clear (%v):\n%s", err, got)
+	if got, err = os.ReadFile(eventFile); err != nil || !strings.Contains(string(got), "state: DONE") || !strings.Contains(string(got), "cleared: the pass ran without failing") {
+		t.Errorf("record after the clear (%v):\n%s", err, got)
 	}
-	flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) })
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/new", Bucket: worklog.Decisions, ID: "bosun-error-o-new--2", State: "TODO"}) {
-		t.Errorf("the event again: %+v, %v", day.Items, err)
+	if err := flush(func(s events.Sink) { s.Raise(events.Event{Kind: events.Error, Repo: "o/new", Title: eventTitle}) }); !errors.Is(err, worklog.ErrClosed) {
+		t.Errorf("the event again: %v, want ErrClosed", err)
 	}
 
 	// Rituals: a config with a failing project ritual, a passing global one and a failing
 	// harness one runs the real checks; the states and the [tiers] table come back, and the note
-	// gets the due ritual's item.
+	// gets the due ritual's record.
 	rcfg := filepath.Join(tmp, "rituals.toml")
 	falseBin, err := exec.LookPath("false") // the checks are absolute: the worklog's env has no PATH
 	if err != nil {
@@ -321,6 +335,7 @@ func TestRealWorklog(t *testing.T) {
 	if !slices.Equal(rs.States, wantStates) || rs.Harness("") != "claude" || rs.Harness("design") != "claude" {
 		t.Errorf("rituals %+v, want %+v and every tier on claude", rs, wantStates)
 	}
+	// The rituals still write the note's Rituals section until #317.
 	if got, err = os.ReadFile(notePath); err != nil || !strings.Contains(string(got), "^ritual-gcloud") || strings.Contains(string(got), "^ritual-vpn") {
 		t.Errorf("note after rituals (%v):\n%s", err, got)
 	}
@@ -363,6 +378,7 @@ func TestRealWorklog(t *testing.T) {
 	if _, err := worklog.New(run, cfg2).Day(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
 		t.Errorf("Day with no note: %v, want ErrNoNote", err)
 	}
+	// Refresh still reads the day's note until #317.
 	if _, err := worklog.New(run, cfg2).Refresh(t.Context()); !errors.Is(err, worklog.ErrNoNote) {
 		t.Errorf("Refresh with no note: %v, want ErrNoNote", err)
 	}
