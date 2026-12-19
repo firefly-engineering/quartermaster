@@ -37,7 +37,7 @@ func TestEvaluate(t *testing.T) {
 		why  string
 	}{
 		{name: "all pass"},
-		{name: "not dispatched", pr: func(p *PR) { p.Head = "feature" }, gate: GateDispatched, why: "not one of today's dispatches"},
+		{name: "not dispatched", pr: func(p *PR) { p.Head = "feature" }, gate: GateDispatched, why: "not one of bosun's dispatches"},
 		{name: "fork", pr: func(p *PR) { p.Fork = true }, gate: GateDispatched, why: "fork"},
 		{name: "not a native stack", pr: func(p *PR) { p.NotNative = "not an open GitHub native stack" }, gate: GateNativeStack, why: "native stack"},
 		{name: "check failing", pr: func(p *PR) { p.Checks = append(p.Checks, Check{Name: "lint", Why: "failure"}) }, gate: GateChecks, why: "lint (failure)"},

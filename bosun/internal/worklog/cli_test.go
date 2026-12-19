@@ -3,6 +3,7 @@ package worklog_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -429,8 +430,20 @@ func TestRealWorklog(t *testing.T) {
 	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-4", Title: "Backlog", State: "TODO", Ref: "o/r#4"}); len(nday.Items) != 1 || nday.Items[0] != want || len(nday.Objectives) != 0 || len(nday.Parts) != 0 {
 		t.Errorf("Day with no journal: %+v, want the one record and nothing of the journal", nday)
 	}
-	if _, err := nc.Project(t.Context(), "o/r"); !errors.Is(err, worklog.ErrNoSection) {
-		t.Errorf("Project with no journal: %v, want ErrNoSection", err)
+	// The merge pass reads the project from its records: an IN_REVIEW record's `pr` is watched
+	// with no journal, and what became of it is said on the record's summary, still with none.
+	if err := os.WriteFile(filepath.Join(empty, "worklog", "items", "r-5.md"), []byte("---\nstate: IN_REVIEW\nkind: issue\ntitle: Review\nrepo: o/r\nref: o/r#5\npr: https://github.com/o/r/pull/50\nws: /w/o/r/odd-name\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	proj, err := nc.Project(t.Context(), "o/r")
+	if err != nil || proj.Section || !maps.Equal(proj.PRs, map[int]string{50: "o/r#5"}) || len(proj.Watched) != 1 || proj.Watched[0].ID != "r-5" {
+		t.Errorf("Project with no journal: %+v, %v, want the PR of r-5 and no section", proj, err)
+	}
+	if err := nc.Transition(t.Context(), "r-5", "IN_REVIEW", "bosun merged #50"); err != nil {
+		t.Errorf("summary with no journal: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(empty, "worklog", "items", "r-5.md")); err != nil || !strings.Contains(string(b), "bosun merged #50") {
+		t.Errorf("r-5 after the merge: %q, %v, want its summary", b, err)
 	}
 	pick, err := nc.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "Pick", Ref: "o/r#11"})
 	if err != nil || pick.ID != "r-11" {
@@ -443,8 +456,8 @@ func TestRealWorklog(t *testing.T) {
 	if err := nc.Transition(t.Context(), ev.ID, "DONE", "cleared: ok"); err != nil {
 		t.Errorf("transition with no journal: %v", err)
 	}
-	if nday, err = nc.Day(t.Context()); err != nil || len(nday.Items) != 2 {
-		t.Errorf("Day after: %+v, %v, want the backlog record and the pick, the event closed", nday, err)
+	if nday, err = nc.Day(t.Context()); err != nil || len(nday.Items) != 3 {
+		t.Errorf("Day after: %+v, %v, want the backlog record, the review and the pick, the event closed", nday, err)
 	}
 	if _, err := os.Stat(filepath.Join(empty, "worklog", time.Now().UTC().Format(time.DateOnly)+".md")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a journal was created: %v", err)

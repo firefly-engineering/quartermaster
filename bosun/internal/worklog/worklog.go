@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/claim"
@@ -29,15 +31,18 @@ func New(run Runner, config string) *Client { return &Client{run: run, config: c
 // view is the part of day_read's output bosun uses: the journal's Parts by project, its
 // objectives, and the open records, which are the work items (spec §4.5, §6).
 type view struct {
-	Note struct {
-		Objectives []struct {
-			Objective string `json:"objective"`
-			DoneWhen  string `json:"done_when"`
-			State     string `json:"state"`
-		} `json:"objectives"`
-		Projects []projectView `json:"projects"`
-	} `json:"note"`
+	Note    *noteView    `json:"note"` // nil when there is no journal for today
 	Records []recordView `json:"records"`
+}
+
+// noteView is the journal as day_read gives it.
+type noteView struct {
+	Objectives []struct {
+		Objective string `json:"objective"`
+		DoneWhen  string `json:"done_when"`
+		State     string `json:"state"`
+	} `json:"objectives"`
+	Projects []projectView `json:"projects"`
 }
 
 // projectView is a project's section of the journal: its Parts.
@@ -61,32 +66,50 @@ type recordView struct {
 	Ref      string `json:"ref"`
 	Tier     string `json:"tier"`
 	Kind     string `json:"kind"`
+	PR       string `json:"pr"`
 	Dispatch *struct {
 		Pane string `json:"pane"`
 		Ws   string `json:"ws"`
 	} `json:"dispatch"`
 }
 
-// Project is what bosun reads of a project's section in today's note.
+// Watch is one open record of a project the merge pass watches: a record whose work has a PR
+// to merge, or a `fresh` dispatch's checkout whose branch names it.
+type Watch struct {
+	ID     string
+	State  string
+	Branch string // the checkout's last path element, the dispatch's branch; "" for none
+	PR     int    // the PR of an IN_REVIEW record's `pr`; 0 for none
+	Ref    string // the record's ref; "" for none
+}
+
+// Project is what bosun reads of the records of a project, and of its section in today's
+// journal when there is one.
 type Project struct {
-	// Branches are the names of the checkouts the section's `fresh` dispatch markers record
-	// (`ws=` paths' last element): `issue-<N>`, a Linear identifier, a private task's id or a batch's item id.
-	// Each is the branch of a dispatch (spec §9.2).
+	// Branches are the names of the checkouts the project's records' `fresh` dispatch markers
+	// record (`ws=` paths' last element): `issue-<N>`, a Linear identifier, a private task's id
+	// or a batch's item id. Each is the branch of a dispatch (spec §9.2).
 	Branches map[string]bool
-	// Refs maps a branch of Branches to the ref its work item's title links, as the note writes
-	// it (`owner/repo#N`, `<workspace>/<TEAM>-<N>`, `beadwork:owner/repo/<task>`), for the items
-	// that link one. A private child task `bw-a1b2.1` is checked out as `bw-a1b2-1`, so only
-	// the item's ref says which task a branch is. The ref is not validated here.
+	// Refs maps a branch of Branches to the ref its record carries (`owner/repo#N`,
+	// `<workspace>/<TEAM>-<N>`, `beadwork:owner/repo/<task>`), for the records that have one. A
+	// private child task `bw-a1b2.1` is checked out as `bw-a1b2-1`, so only the record's ref
+	// says which task a branch is. The ref is not validated here.
 	Refs map[string]string
-	// NextPart is the number a new Part takes: one after the highest.
+	// PRs are the PRs of the project's IN_REVIEW records that carry a `pr` and a `fresh`
+	// dispatch's ws, by number, to the record's ref ("" for none). Such a PR is bosun's whatever
+	// its branch is called. A record with a `pr` and no ws is not here: it is no dispatch's.
+	PRs map[int]string
+	// Watched is every record behind Branches and PRs, to say on it what became of its PR.
+	Watched []Watch
+	// Section reports whether today's journal has a section for the project, which is where a
+	// Part goes. Without one the journal is optional: the merge is said on the records.
+	Section bool
+	// NextPart is the number a new Part takes: one after the highest. Meaningful with Section.
 	NextPart int
 }
 
-// ErrNoSection is the error of reading a project's section of a note that has none for it.
-var ErrNoSection = errors.New("no section")
-
-// Project reads repo's section of today's note. A note with no section for repo is an
-// [ErrNoSection] error.
+// Project reads the records of repo and, when today's journal has a section for it, the next
+// Part number. A day with no journal, or a journal with no section for repo, is no error.
 func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	out, err := c.call(ctx, "read", map[string]any{})
 	if err != nil {
@@ -96,24 +119,59 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Project{}, fmt.Errorf("worklog note read: %w", err)
 	}
-	i := slices.IndexFunc(v.Note.Projects, func(p projectView) bool { return p.Repo == repo })
-	if i < 0 {
-		return Project{}, fmt.Errorf("today's note has no section for %s: %w", repo, ErrNoSection)
-	}
-	p := Project{Branches: map[string]bool{}, Refs: map[string]string{}, NextPart: 1}
-	for _, pt := range v.Note.Projects[i].Parts {
-		p.NextPart = max(p.NextPart, pt.N+1)
-	}
-	for _, r := range v.Records {
-		if r.Repo == repo && r.Dispatch != nil && r.Dispatch.Ws != "" {
-			branch := filepath.Base(r.Dispatch.Ws)
-			p.Branches[branch] = true
-			if r.Ref != "" {
-				p.Refs[branch] = r.Ref
+	p := Project{Branches: map[string]bool{}, Refs: map[string]string{}, PRs: map[int]string{}, NextPart: 1}
+	if v.Note != nil {
+		if i := slices.IndexFunc(v.Note.Projects, func(p projectView) bool { return p.Repo == repo }); i >= 0 {
+			p.Section = true
+			for _, pt := range v.Note.Projects[i].Parts {
+				p.NextPart = max(p.NextPart, pt.N+1)
 			}
 		}
 	}
+	for _, r := range v.Records {
+		if r.Repo != repo {
+			continue
+		}
+		w := Watch{ID: r.ID, State: r.State, Ref: r.Ref}
+		if r.Dispatch != nil && r.Dispatch.Ws != "" {
+			w.Branch = filepath.Base(r.Dispatch.Ws)
+			p.Branches[w.Branch] = true
+			if r.Ref != "" {
+				p.Refs[w.Branch] = r.Ref
+			}
+		}
+		// A `pr` finds a PR, it is no proof bosun started it: only a record that a `fresh` dispatch
+		// marked (a ws) is bosun's, so a hand-opened PR's record watches nothing (ADR 0016).
+		if r.State == "IN_REVIEW" && w.Branch != "" {
+			if n, ok := PRNumber(r.PR, repo); ok {
+				w.PR = n
+				p.PRs[n] = r.Ref
+			}
+		}
+		if w.Branch != "" || w.PR != 0 {
+			p.Watched = append(p.Watched, w)
+		}
+	}
 	return p, nil
+}
+
+// PRNumber is the number of the PR of repo that pr names, a record's `pr`: a URL
+// (`https://github.com/owner/repo/pull/N`) or `owner/repo#N`. ok is false for any other text,
+// and for a PR of another repo.
+func PRNumber(pr, repo string) (int, bool) {
+	pr = strings.TrimSpace(pr)
+	var path string
+	if r, num, ok := strings.Cut(pr, "#"); ok {
+		path = r + "/pull/" + num
+	} else if u, err := url.Parse(pr); err == nil && u.Host != "" {
+		path = strings.Trim(u.Path, "/")
+	}
+	got, num, ok := strings.Cut(path, "/pull/")
+	if !ok || !strings.EqualFold(got, repo) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(num)
+	return n, err == nil && n > 0
 }
 
 // Part is a Part to write whole (part_write).
@@ -188,12 +246,14 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 		return Day{}, fmt.Errorf("worklog note read: %w", err)
 	}
 	var d Day
-	for _, o := range v.Note.Objectives {
-		d.Objectives = append(d.Objectives, Objective{Text: o.Objective + " " + o.DoneWhen, State: o.State})
-	}
-	for _, p := range v.Note.Projects {
-		for _, pt := range p.Parts {
-			d.Parts = append(d.Parts, Part{Repo: p.Repo, N: pt.N, Kind: pt.Kind, Title: pt.Title, Icon: pt.Icon, Body: pt.Body})
+	if v.Note != nil {
+		for _, o := range v.Note.Objectives {
+			d.Objectives = append(d.Objectives, Objective{Text: o.Objective + " " + o.DoneWhen, State: o.State})
+		}
+		for _, p := range v.Note.Projects {
+			for _, pt := range p.Parts {
+				d.Parts = append(d.Parts, Part{Repo: p.Repo, N: pt.N, Kind: pt.Kind, Title: pt.Title, Icon: pt.Icon, Body: pt.Body})
+			}
 		}
 	}
 	for _, r := range v.Records {

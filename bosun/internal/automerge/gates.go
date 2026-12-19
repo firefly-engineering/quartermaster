@@ -120,7 +120,7 @@ func fail(g Gate, pol config.AutoMerge, branches map[string]bool, pr PR) string 
 		case pr.Fork:
 			return "head is in a fork"
 		case !branches[pr.Head]:
-			return fmt.Sprintf("head branch %s is not one of today's dispatches", pr.Head)
+			return fmt.Sprintf("head branch %s is not one of bosun's dispatches", pr.Head)
 		}
 	case GateNativeStack:
 		return pr.NotNative

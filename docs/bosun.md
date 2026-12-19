@@ -813,7 +813,7 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 
 | Gate | Passes when |
 |---|---|
-| `dispatched` | the head is in the repo, and its branch names a checkout a `fresh` dispatch marker (`ws=`) in the project's section of today's note records: `issue-<N>`, a Linear identifier or a batch's item id (spec §9.2). The note is read with `worklog note read`; with no note for today, or no section for the project, nothing is merged (the one pass that still needs the journal) |
+| `dispatched` | the head is in the repo, and the project's open records watch it: its branch names a checkout a `fresh` dispatch marker (`ws=`) records (`issue-<N>`, a Linear identifier or a batch's item id, spec §9.2), or the PR is the `pr` of an `IN_REVIEW` record of the project (a URL or `owner/repo#N`) that also has such a marker, so a branch need not be named like the checkout. A record's `pr` only finds a PR: an `IN_REVIEW` record with a `pr` and no `ws`, as a hand-opened PR's, is not a dispatch (ADR 0016), and its PR is held on this gate. Both are read from the records with `worklog note read`, so the gate needs no journal: with none for today, the open records are still read and watched |
 | `native-stack` | a stack of several PRs is exactly one open GitHub native stack (above); a lone PR passes |
 | `checks` | every check run on the head has completed as success, neutral or skipped, and every commit status is success; at least one check is reported. All checks count, not only the branch-protection's required ones |
 | `mergeable` | not a draft, and GitHub reports it mergeable (no conflicts); a mergeability GitHub has not computed yet holds the stack until the next pass |
@@ -840,7 +840,7 @@ are), is the task `beadwork:o/r/bw-a1b2`, read through `bw` in the project's che
 two label gates. bosun does not know the project's beadwork prefix, so any branch of a task id's
 shape is looked up, and one that is no task is an unknown task. A child task's id has a `.`
 (`bw-a1b2.1`) that a dispatch turns into `-` (`bw-a1b2-1`), so the shape alone cannot name it:
-the task is first taken from today's note, as the `beadwork:o/r/<task>` ref of the work item whose
+the task is first taken from the records, as the `beadwork:o/r/<task>` ref of the work item whose
 `fresh` dispatch checkout (`ws=`, its last element) is the branch (read with `worklog note read`).
 That mapping wins over the shape. Only a beadwork ref of the project's own repo, whose task's
 dispatch name is the branch, is accepted; any other ref, or a branch no dispatch names, maps by
@@ -862,10 +862,21 @@ before). Both shapes are as GitHub answered. The failure statuses are not observ
 `error`, `cancelled` or `conflict`, or no end after the polls, is an error and writes nothing. At most one stack is merged per project and pass: a merge changes what the
 others sit on, so they wait for the next pass.
 
-Each merge is then written as a Part with `worklog note part`, numbered after the project's
-highest, `Land`, titled `Auto-merged`, icon ✅. Its body names the top PR, then one line per PR,
-top first: a link to it, the gates it passed, and its merge commit (`merge_commit_sha`) to
-revert. If the merge succeeded but the Part could not be written, the error says so.
+The journal is optional here
+([ADR 0021](adr/0021-work-items-are-records-and-the-day-is-a-journal.md)): the pass finds the PRs
+to watch from the records, and bosun never creates a journal. Each merge is recorded where there
+is room for it:
+
+- With today's journal and a section for the project, the merge is written as a Part with
+  `worklog note part`, numbered after the project's highest, `Land`, titled `Auto-merged`, icon ✅.
+  Its body names the top PR, then one line per PR, top first: a link to it, the gates it passed,
+  and its merge commit (`merge_commit_sha`) to revert.
+- With no journal for today, or none with a section for the project, each watched PR's record
+  gets a `summary` (`worklog note transition` to the record's own state): `bosun merged #N with
+  merge-async on #<top>; revert <sha>`. The record stays in its state; `refresh` moves it to
+  `DONE` once GitHub shows the PR merged.
+
+If the merge succeeded but the Part or a summary could not be written, the error says so.
 
 ## Events
 
@@ -896,9 +907,7 @@ closed by id, and a change in the configured projects cannot orphan them. `atten
 each as it lists the others, `why` `event`. A record an older bosun filed under a project
 (`bosun-budget-<project>`) is left as it is: close it by hand.
 
-- **A new event** creates the record in `TODO`. The exception is the merge pass finding no
-  section for its project in today's journal: that error is reported as before, but is no event,
-  as it would be about a project with nothing in today's journal.
+- **A new event** creates the record in `TODO`.
 - **A repeat** writes nothing: bosun reads the open records (`read`) and leaves an open record
   whose title is the one it would write. A changed title (the error's text, a count) rewrites the
   record.
