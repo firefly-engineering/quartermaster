@@ -117,7 +117,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		if it.Ref != "" {
 			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
 		}
-		if it.Ws != "" && !worklog.Terminal(it.State) {
+		if it.Ws != "" && it.State == "IN_PROGRESS" { // the agents running now
 			r.live[it.Repo]++
 			r.liveAll++
 		}
@@ -274,7 +274,7 @@ type run struct {
 	day     worklog.Day
 	byRef   map[string][]worklog.Item // today's work items by ref
 	byID    map[string]worklog.Item
-	live    map[string]int // live fresh dispatches by project
+	live    map[string]int // running fresh dispatches (IN_PROGRESS) by project
 	gate    gate           // what the due rituals hold back
 	liveAll int
 	owners  map[string]*ownerList // each wildcard owner's one search of the pass

@@ -150,6 +150,9 @@ func TestCapsHold(t *testing.T) {
 		{"project cap full", []worklog.Item{live("o/a", "i50"), live("o/a", "i51"), live("o/a", "i52")}, ghCfg(9, "o/a", "o/b"), []string{"dispatch b-1 fresh"}},
 		{"a done dispatch is not live", []worklog.Item{{Repo: "o/a", ID: "i50", State: "DONE", Ws: "/w/x", Ref: "o/a#50"}, {Repo: "o/b", ID: "i51", State: "DROPPED", Ws: "/w/y"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
 		{"a session marker is not a fresh one", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_PROGRESS", Pane: "s/p", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"an IN_REVIEW dispatch does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_REVIEW", Ws: "/w/x", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a WAITING dispatch does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "WAITING", Ws: "/w/x", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a TODO item with a checkout does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "TODO", Ws: "/w/x", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
 		{"live dispatches of other projects count globally", []worklog.Item{live("o/z", "i60")}, ghCfg(1, "o/a"), nil},
 	}
 	for _, tt := range tests {

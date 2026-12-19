@@ -220,9 +220,10 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 // comment the Part of handled evidence does not hold. It takes and returns the slots, so what it
 // leaves is what the picks share.
 //
-// An item with a `fresh` marker is counted live already: its idle agent holds the slot its
-// replacement takes over, so an unblock leaves the free slots as they are, and is admitted unless
-// a cap is already exceeded. It never starts a second agent in a checkout: the worklog closes the
+// An `IN_REVIEW` item holds no slot: its idle agent is not running. An unblock moves it to
+// `IN_PROGRESS`, so each takes one slot of the global cap and one of its project's, and is held
+// back, to be tried next pass, when either is full. A dispatch that fails still takes its slot.
+// It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	r.pruneWatched(repos)
@@ -240,10 +241,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 		if len(items) == 0 {
 			continue
 		}
-		if left.global < 0 || left.project[repo] < 0 {
-			continue // over a cap: nothing more is started in it
-		}
-		r.unblockProject(ctx, repo, items)
+		r.unblockProject(ctx, repo, items, &left)
 	}
 	return left
 }
@@ -280,7 +278,7 @@ func readFingerprint(pr automerge.Open, checks []automerge.Check, comments []aut
 	return backoff.Fingerprint(parts...)
 }
 
-func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.Item) {
+func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.Item, left *slots) {
 	if r.Reviews == nil {
 		return // gh is not available: the picks report it for the project's issues
 	}
@@ -347,6 +345,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			}
 			continue
 		}
+		if left.global <= 0 || left.project[repo] <= 0 {
+			continue // a cap is full: the evidence waits for a slot, and the item is due next pass
+		}
+		left.global--
+		left.project[repo]--
 		if err := r.Notes.DispatchWith(ctx, it.ID, worklog.Fresh, ev.instruction(pr.URL)); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
