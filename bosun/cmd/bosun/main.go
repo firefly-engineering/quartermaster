@@ -180,12 +180,46 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	if err != nil {
 		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
 	}
-	// A pass whose GitHub rate-limit budget is low is held; the other still runs.
+	// The note is refreshed before the passes (step 0, ADR 0015): merged work is DONE, finished
+	// tabs are closed and their slots free when the dispatch pass counts them. A failure is an event
+	// and the passes run on the note as it is.
+	// A pass whose GitHub rate-limit budget is low is held, the refresh too, since it reads
+	// GitHub; the others still run.
 	held := holdForBudget(ctx, cfg, stdout, h, rec)
-	err = errors.Join(expErr,
+	refreshErr := skippable(held, "refresh", func() error { return refreshNote(ctx, cfg, stdout, h, rec) })
+	err = errors.Join(expErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo) }),
 		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo) }))
 	return errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
+}
+
+// refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
+// reads the note. A day with no note is not an error, and what the worklog's guards leave for
+// later is no failure. Its failure is raised as an event and returned; success clears the event.
+func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
+	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil }) {
+		return nil
+	}
+	wl, err := worklogClient(cfg, h)
+	var r worklog.Refreshed
+	if err == nil {
+		r, err = wl.Refresh(ctx)
+	}
+	if errors.Is(err, worklog.ErrNoNote) {
+		return nil
+	}
+	if err != nil {
+		ev.Raise(events.RefreshFailed(err))
+		return fmt.Errorf("refresh: %w", err)
+	}
+	ev.Clear(events.Refresh, "")
+	if r.Applied > 0 {
+		_, _ = fmt.Fprintf(stdout, "bosun: refreshed the note: %d change(s)\n", r.Applied)
+	}
+	for _, w := range r.Warnings {
+		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s\n", w)
+	}
+	return nil
 }
 
 // resolveLinear sets each project's Linear source in cfg from the worklog's config, through
@@ -255,6 +289,7 @@ func skippable(held map[string]bool, name string, pass func() error) error {
 // merges through gh api; the dispatch pass lists issues, which gh answers through GraphQL and
 // search, and reads PRs.
 var passResources = map[string][]tracker.Resource{
+	"refresh":    {tracker.Core, tracker.GraphQL},
 	"auto-merge": {tracker.Core, tracker.GraphQL},
 	"dispatch":   {tracker.Core, tracker.GraphQL, tracker.Search},
 }
@@ -268,9 +303,12 @@ var passResources = map[string][]tracker.Resource{
 func holdForBudget(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) map[string]bool {
 	floor := cfg.GitHub.Floor()
 	var active []string // the passes that call GitHub
-	for _, name := range []string{"auto-merge", "dispatch"} {
+	for _, name := range []string{"refresh", "auto-merge", "dispatch"} {
 		repos := projectsWith(cfg, func(p config.Project) bool {
-			if name == "auto-merge" {
+			switch name {
+			case "refresh":
+				return p.AutoMerge != nil || p.Dispatch != nil
+			case "auto-merge":
 				return p.AutoMerge != nil
 			}
 			return p.Dispatch != nil

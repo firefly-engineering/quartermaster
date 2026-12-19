@@ -325,6 +325,34 @@ func (c *Client) Transition(ctx context.Context, id, to, summary string) error {
 	return err
 }
 
+// Refreshed is what bosun reads of a `refresh`'s result.
+type Refreshed struct {
+	Applied  int      // the changes the evidence proved and refresh wrote: a merged PR's DONE, a closed tab
+	Warnings []string // one line each, as the worklog says them
+}
+
+// Refresh reconciles today's note with GitHub and rex (`refresh`, ADR 0011): merged work moves to
+// DONE, a finished `fresh` dispatch's tab closes and its checkout goes. What the worklog's guards
+// leave for later (a tab whose agent still works) is skipped, not an error. A day with no note is
+// ErrNoNote.
+func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
+	out, err := c.call(ctx, "refresh", map[string]any{})
+	if err != nil {
+		if strings.Contains(err.Error(), noNote) {
+			return Refreshed{}, fmt.Errorf("%w: %w", ErrNoNote, err)
+		}
+		return Refreshed{}, err
+	}
+	var v struct {
+		Applied  []json.RawMessage `json:"applied"`
+		Warnings []string          `json:"warnings"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return Refreshed{}, fmt.Errorf("worklog note refresh: %w", err)
+	}
+	return Refreshed{Applied: len(v.Applied), Warnings: v.Warnings}, nil
+}
+
 func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, error) {
 	b, err := json.Marshal(input)
 	if err != nil {
