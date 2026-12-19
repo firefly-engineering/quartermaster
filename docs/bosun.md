@@ -71,6 +71,19 @@ max = 1                  # per repo, as an explicit table's; the global [dispatc
 - **Listing.** At the start of each tick, once the pass lock is held and before any pass,
   bosun lists the owner's repos with `gh repo list <owner> --no-archived`. The list is never
   cached or written to the config. A tick with no wildcard lists nothing.
+- **Ready issues.** The dispatch pass lists a wildcard's ready issues with one search per owner,
+  not one list per repo: `gh search issues --owner <owner> --label ready-for-agent --state open
+  --archived=false`, paged to `gh`'s 1000-result limit, each result carrying its repo. The first
+  repo of the owner the pass lists asks, and the others are answered from that search; a pass
+  that is at its caps for every repo of the owner makes none. The results are split per repo, and
+  those of a repo the wildcard left out (no checkout, archived) are dropped; the rest are ranked and
+  capped as an explicit project's. The [filter](#filter) goes to the search: a `github` query as
+  its search terms, a single `assignee` as `--assignee`; several assignees are applied to the
+  results, since a search ANDs them, and `me` is then read with `gh api user`. A search that fills
+  the limit fails the owner's projects for the tick, as it may be cut short. An explicit
+  `owner/repo` table keeps its own per-repo list (`gh issue list`), and so does a project with a
+  `linear` source. One search per owner per tick keeps bosun well within GitHub's search limit
+  (30 a minute).
 - **Checkout.** A listed repo with no checkout at `<projects.root>/<owner>/<repo>` is left out,
   with one line on the output: `bosun: o/r: no checkout at <dir>, so projects."o/*" leaves it out`.
   Dispatch runs in the checkout.

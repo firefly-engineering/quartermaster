@@ -746,7 +746,7 @@ case "$*" in
   "repo list o --no-archived --limit 1000 --json nameWithOwner")
     echo '[{"nameWithOwner":"o/web"},{"nameWithOwner":"o/api"},{"nameWithOwner":"o/nocheckout"},{"nameWithOwner":"o/off"}]' ;;
   "repo list bad "*) echo "HTTP 404" >&2; exit 1 ;;
-  "issue list -R o/web "*) echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]' ;;
+  "search issues --owner o "*) echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[],"repository":{"nameWithOwner":"o/web"}},{"number":9,"title":"No checkout","body":"","url":"https://github.com/o/nocheckout/issues/9","labels":[{"name":"ready-for-agent"}],"assignees":[],"repository":{"nameWithOwner":"o/nocheckout"}}]' ;;
   "issue list -R "*) echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -795,12 +795,15 @@ func TestTickWildcardProjects(t *testing.T) {
 	if code != 1 || !strings.Contains(errb.String(), `projects."bad/*"`) {
 		t.Errorf("tick = %d %q, want 1 naming bad/*", code, errb.String())
 	}
-	for _, want := range []string{"gh repo list o --no-archived", "issue list -R o/web", "issue list -R o/api", "issue list -R p/web", `"id":"web-5"`} {
+	for _, want := range []string{"gh repo list o --no-archived", "search issues --owner o --label ready-for-agent", "issue list -R p/web", `"id":"web-5"`} {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("calls lack %q:\n%s", want, log)
 		}
 	}
-	if strings.Contains(string(log), "issue list -R o/nocheckout") {
+	if strings.Count(string(log), "search issues") != 1 || strings.Contains(string(log), "issue list -R o/") {
+		t.Errorf("want one search of o and no per-repo list of its repos:\n%s", log)
+	}
+	if strings.Contains(string(log), "nocheckout\",\"bucket") || strings.Contains(string(log), "nocheckout-9") {
 		t.Errorf("a repo with no checkout was dispatched in:\n%s", log)
 	}
 	if !strings.Contains(out.String(), "bosun: o/nocheckout: no checkout at /r/o/nocheckout") {

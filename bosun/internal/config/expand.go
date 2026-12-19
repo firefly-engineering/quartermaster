@@ -48,6 +48,7 @@ func (c Config) Expand(ctx context.Context, lister tracker.RepoLister, hasChecko
 	if out.Projects == nil {
 		out.Projects = map[string]Project{}
 	}
+	out.FromWildcard = map[string]string{}
 	explicit := map[string]bool{}
 	for repo := range c.Projects {
 		explicit[strings.ToLower(repo)] = true
@@ -67,6 +68,7 @@ func (c Config) Expand(ctx context.Context, lister tracker.RepoLister, hasChecko
 				continue
 			}
 			out.Projects[repo] = c.Wildcards[owner]
+			out.FromWildcard[repo] = owner
 		}
 	}
 	return out, ex

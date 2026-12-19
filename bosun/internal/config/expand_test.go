@@ -134,3 +134,20 @@ func TestExpandWithoutWildcardsListsNothing(t *testing.T) {
 		t.Errorf("projects = %v, listings = %v", got.Projects, l.Listings())
 	}
 }
+
+func TestExpandRecordsTheWildcardOfEachRepo(t *testing.T) {
+	t.Parallel()
+	repos := trackertest.NewRepos()
+	repos.Add("acme/web", "acme/api")
+	c := Config{
+		Projects:  map[string]Project{"acme/api": {}},
+		Wildcards: map[string]Project{"acme": {}},
+	}
+	out, _ := c.Expand(t.Context(), repos, func(string) bool { return true })
+	if want := map[string]string{"acme/web": "acme"}; len(out.FromWildcard) != 1 || out.FromWildcard["acme/web"] != "acme" {
+		t.Errorf("FromWildcard = %v, want %v (an explicit table is no wildcard's)", out.FromWildcard, want)
+	}
+	if c.FromWildcard != nil {
+		t.Error("Expand changed its receiver")
+	}
+}
