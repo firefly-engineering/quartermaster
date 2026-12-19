@@ -1,1 +1,95 @@
-AGENTS.md
+# AGENTS.md
+
+quartermaster is a suite of agent tools ([ADR 0009](docs/adr/0009-quartermaster-is-the-suite.md)).
+Its first tool, the `worklog` Go binary, keeps the day's Obsidian worklog note and dispatches its
+work to agents under rex, served as MCP tools. Read [`docs/spec.md`](docs/spec.md) first (bosun: [`docs/bosun.md`](docs/bosun.md));
+decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md).
+
+## Layout
+
+| Path | Holds |
+|---|---|
+| `worklog/cmd/worklog/` | the `worklog` binary's entry point |
+| `bosun/cmd/bosun/` | the `bosun` binary's entry point: `version`, `tick` ([`docs/bosun.md`](docs/bosun.md), ADR 0015) |
+| `bosun/internal/config/` | bosun's config loading: defaults, then `bosun.toml`, then `--config`; `Expand` turns `projects."<owner>/*"` tables into projects each tick |
+| `bosun/internal/resolve/` | which repo a Linear issue belongs to: note section, `repo:` label, sole candidate (ADR 0013) |
+| `bosun/internal/pass/` | the pass lock: a non-blocking flock in bosun's state directory, so passes never overlap |
+| `bosun/internal/readystate/` | `ready.json` in the state directory: per listing key, the watermark, last full-list time and kept ready issues (blocked ones too, with their blockers), so a listing asks GitHub for the changes since; the refs already announced as waiting (docs/bosun.md) |
+| `bosun/internal/backoff/` | per-ref backoff state in bosun's state directory (`backoff.json`): an unchanged watched PR or stack is re-checked at doubling intervals up to a cap, a change resets it (docs/bosun.md, Backoff) |
+| `bosun/internal/glob/` | path globs for the auto-merge policy: `path.Match` per segment, `**` spans directories; no regex |
+| `bosun/internal/worklog/` | bosun's client of the worklog CLI (`worklog note read`, `part`, `item`, `dispatch`, `transition`): a project's dispatch branches and next Part number, today's objectives and items, writing a Part or an item, dispatching one, moving one |
+| `bosun/internal/dispatch/` | the dispatch pass (ADR 0015 steps 2-4): unblock `IN_REVIEW` items whose PR has a red check or new review comments (`unblock.go`), then pick `ready-for-agent` issues of the opted-in projects, rank them, hold the caps, upsert an *Agent queue* item and `fresh` dispatch it; triage a Linear issue with no repo |
+| `bosun/internal/events/` | bosun's events (ADR 0018): the passes report a project's failure, a `max_in_review` hold, a failed triage dispatch or GitHub's low rate-limit budget into a `Sink`; the `Recorder` upserts each as an item of *Decisions for you*, or of the note-level `## Bosun` section when it belongs to no project, at the tick's end and closes it once clear |
+| `bosun/internal/automerge/` | the merge pass (ADR 0016): the policy gates (pure), stack finding, `merge-async` on the top PR through `gh api`, the "Auto-merged" Part |
+| `internal/command/` | runs an external executable directly, with injected env and dir, for rex, gh (through `internal/tracker`), dispatch's jj and git, and a Linear workspace's `api_key_command` |
+| `worklog/internal/config/` | config loading: defaults, then `worklog.toml`, then flags (spec §3) |
+| `worklog/internal/dispatch/` | `task_dispatch`: session mode, and fresh mode in a jj workspace (spec §9.2, ADR 0004); the tab-close guards refresh shares |
+| `worklog/internal/engine/` | the mutation engine: lock, hash check, rename, jj commit; the only writer of a note (ADR 0006) |
+| `internal/tracker/` | the `Tracker` interface behind every issue call (read, list `ready-for-agent`, comment, set label or state), its GitHub implementation over `gh`, and its Linear one over Linear's GraphQL API with `net/http` (ADR 0013); `RepoLister`, an owner's unarchived repos, which GitHub implements; `OwnerReader`, an owner's ready issues in one search, likewise |
+| `internal/projects/` | where a project's checkout is, by convention `<projects.root>/<owner>/<repo>`: `~` expansion and the path, shared by the worklog's and bosun's config |
+| `internal/private/` | a project's private tracker config (`private = { remote }`), its remote's checks (exists, URL is not origin's), and the runners over bw and git (ADR 0017) |
+| `internal/ghcache/` | the ETag cache of `gh api` GET reads (`If-None-Match`, a 304 serves the kept body and costs no rate limit), in a directory `main` injects: bosun's state directory, the worklog's cache directory; `ghcachetest` is a fake gh with ETags |
+| `internal/tracker/trackertest/` | a fake tracker, in memory, for the tests of the packages that call one |
+| `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
+| `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |
+| `worklog/internal/note/` | the note parser: every unit of spec §4.1 by source range (ADR 0002) |
+| `worklog/internal/refresh/` | `refresh`: reconcile the note from GitHub, rex and ticked checkboxes; close finished `fresh` dispatch tabs and remove their checkouts (ADR 0003, ADR 0011) |
+| `worklog/internal/send/` | the one send path for ▶, `prompt_send` and `task_dispatch` session: pick or spawn an agent of the tier's harness, open the project's workspace on demand, record the pane (spec §9.1, §9.2); the agent naming dispatch shares |
+| `worklog/internal/server/` | the MCP server (`worklog serve`): the prompts, cut from the embedded skill |
+| `worklog/internal/tools/` | every MCP tool and `note` verb, one `Def` each (spec §6) |
+| `skills/worklog/` | the worklog skill: one source for the installed skill and the `workflow_rules` prompt (ADR 0005) |
+| `skills/worktree-build-cache/` | the worktree-build-cache skill: do fresh workspaces reuse the shared caches; skill-only (ADR 0010) |
+| `skills/mass-implement/` | the mass-implement skill: implement a DAG of tickets, then ship a clean PR stack; skill-only (ADR 0010) |
+| `skills/embed.go` | embeds the worklog skill into the binary |
+| `skills/tiers.go` | cuts the tier list from the embedded skill's tier table, for config and `item_upsert` (ADR 0011) |
+| `.claude-plugin/plugin.json` | the skill bundle's manifest |
+| `nix/` | package, skill bundle, home-manager module, checks |
+
+## Development
+
+- `direnv allow` or `nix develop`: the toolchain comes from toolbox (`go-toolchain`, `just`,
+  `nix-toolchain`, `vcs-toolchain`). Add tools there, not ad hoc.
+- `just check` runs fmt-check, lint and tests; `just flake-check` runs `nix flake check`.
+  CI runs both.
+- Every x86_64 Linux CI job uses `runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, never a
+  hardcoded label. `CI_RUNNER` is a repo variable, flipped org-wide by `just ci-runner` in
+  firefly-engineering/.org. macOS and arm jobs stay pinned.
+- `goToolchainVersion` in `flake.nix` picks one toolbox `go-toolchain` version for both the
+  shell and the package; the package's Go is read from its pin map, never written here.
+- Both binaries are built from `nix/package.nix` with one `vendorHash` (`proxyVendor`, so it
+  does not depend on which packages a tool imports). Update it when `go.mod` or `go.sum`
+  change.
+
+## Worktree build expectations
+
+- Build: `go build ./...` from the repo root. Tests: `just test`.
+- Warm incremental: build 0.36s, tests 0.19s. Fresh jj workspace: build 0.76s,
+  tests 1.67s (measured 2026-10-18).
+- Verdict: shared cache healthy. `just test` passes `-trimpath -buildvcs=false`
+  so results hit across workspaces; only `worklog/internal/note` re-runs (reads
+  `testdata/` and its own sources from disk, ~1.4s).
+- Tripwire: if a fresh-workspace `just test` exceeds 4s or `go build ./...`
+  exceeds 3s, cache sharing broke: run the worktree-build-cache benchmark
+  before touching build config.
+
+## Conventions
+
+- Parse markdown with goldmark and splice source ranges (ADR 0002). No regex parsers.
+- No package reads the environment or cwd. `main` resolves paths and passes them down.
+- Every note mutation goes through the lock, check, rename and commit sequence (ADR 0006).
+- Built-in defaults stay neutral: no developer's preference (a model, a harness, a path)
+  becomes a default. A personal choice lives in that developer's own config, stated in full.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for firefly-engineering/quartermaster, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.

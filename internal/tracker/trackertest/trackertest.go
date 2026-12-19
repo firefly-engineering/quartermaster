@@ -281,6 +281,7 @@ func clone(is tracker.Issue) tracker.Issue {
 	is.Labels = slices.Clone(is.Labels)
 	is.Assignees = slices.Clone(is.Assignees)
 	is.Comments = slices.Clone(is.Comments)
+	is.BlockedBy = slices.Clone(is.BlockedBy)
 	return is
 }
 

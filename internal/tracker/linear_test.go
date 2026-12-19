@@ -464,3 +464,28 @@ func TestLinearReadyNative(t *testing.T) {
 		t.Errorf("filter %v", filter)
 	}
 }
+
+// TestLinearReadyBlockedBy: an inverse `blocks` relation names a blocker, open unless its
+// workflow state is completed or canceled; any other relation type is no blocker.
+func TestLinearReadyBlockedBy(t *testing.T) {
+	t.Parallel()
+	l, f := newLinear(t, map[string]string{"Ready": `{"data":{"issues":{"nodes":[` +
+		`{"number":3,"title":"A","url":"https://linear.app/acme/issue/ENG-3/a","labels":{"nodes":[]},"inverseRelations":{"nodes":[` +
+		`{"type":"blocks","issue":{"number":1,"team":{"key":"ENG"},"state":{"type":"started"}}},` +
+		`{"type":"blocks","issue":{"number":2,"team":{"key":"OPS"},"state":{"type":"completed"}}},` +
+		`{"type":"blocks","issue":{"number":4,"team":{"key":"ENG"},"state":{"type":"canceled"}}},` +
+		`{"type":"related","issue":{"number":9,"team":{"key":"ENG"},"state":{"type":"started"}}}]}},` +
+		`{"number":5,"title":"B","url":"https://linear.app/acme/issue/ENG-5/b","labels":{"nodes":[]},"inverseRelations":{"nodes":[]}}]}}}`})
+	got, err := l.Ready(t.Context(), "acme/ENG", Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := func(team string, n int) Ref { return Ref{Workspace: "acme", Team: team, N: n} }
+	want := []Blocker{{ref("ENG", 1), Open}, {ref("OPS", 2), Closed}, {ref("ENG", 4), Closed}}
+	if len(got) != 2 || !slices.Equal(got[0].BlockedBy, want) || !got[0].Blocked() || got[1].Blocked() {
+		t.Errorf("got %+v, want ENG-3 blocked by %+v and ENG-5 free", got, want)
+	}
+	if q := f.requests()[0].Query; !strings.Contains(q, "inverseRelations") {
+		t.Errorf("query %q does not ask for inverseRelations", q)
+	}
+}

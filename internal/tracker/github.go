@@ -175,6 +175,31 @@ type listed struct {
 		Login string `json:"login"`
 	} `json:"assignees"`
 	State string `json:"state"` // only a changes listing asks for it: gh's "OPEN" or "CLOSED"
+	// BlockedBy is the issues that block this one, `gh issue list`'s only: gh search has no such field.
+	BlockedBy struct {
+		Nodes []struct {
+			Number int    `json:"number"`
+			State  string `json:"state"`
+			URL    string `json:"url"`
+		} `json:"nodes"`
+	} `json:"blockedBy"`
+}
+
+// blockers are l's blockers as Blockers, the ones whose URL names no issue dropped.
+func (l listed) blockers() []Blocker {
+	var out []Blocker
+	for _, n := range l.BlockedBy.Nodes {
+		r, ok := RefFromURL(n.URL)
+		if !ok {
+			continue
+		}
+		st := Open
+		if strings.EqualFold(n.State, "CLOSED") {
+			st = Closed
+		}
+		out = append(out, Blocker{Ref: r, State: st})
+	}
+	return out
 }
 
 // readyLimit is the most issues one `gh issue list` of Ready reads.
@@ -251,10 +276,10 @@ func narrowed(query string) string { return "(" + query + ") is:open" }
 // each one's State (see Filter.Since).
 func (g *GitHub) list(ctx context.Context, project string, changes bool, extra ...string) ([]Issue, error) {
 	args := []string{"issue", "list", "-R", project, "--label", Label, "--state", "open",
-		"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees"}
+		"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees,blockedBy"}
 	if changes {
 		args = []string{"issue", "list", "-R", project, "--state", "all",
-			"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees,state"}
+			"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees,state,blockedBy"}
 	}
 	args = append(args, extra...)
 	out, err := g.gh(ctx, args...)
@@ -274,7 +299,8 @@ func (g *GitHub) list(ctx context.Context, project string, changes bool, extra .
 		if r, ok := RefFromURL(l.URL); !ok || !strings.EqualFold(r.Repo, project) {
 			continue
 		}
-		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
+		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open,
+			BlockedBy: l.blockers()}
 		if changes && strings.EqualFold(l.State, "CLOSED") {
 			is.State = Closed
 		}
