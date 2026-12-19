@@ -27,6 +27,9 @@ type Config struct {
 	// Projects is each opted-in project's entry, keyed by owner/repo: the owner/repo tables of
 	// the file's projects table.
 	Projects map[string]Project `toml:"-"`
+	// Wildcards is each owner's entry, keyed by owner: the <owner>/* tables, which opt in every
+	// unarchived repo of the owner. [Config.Expand] turns them into Projects each tick.
+	Wildcards map[string]Project `toml:"-"`
 	// ProjectsRoot is projects.root, the root of the checkouts, which every project has at
 	// <root>/<owner>/<repo>, as the worklog's are. It is the same string beside the owner/repo
 	// tables in the file's projects table, so no owner/repo is named root. `~` is expanded.
@@ -76,29 +79,13 @@ func (c Config) validate() error {
 	}
 	for _, repo := range slices.Sorted(maps.Keys(c.Projects)) {
 		if !tracker.ValidRepo(repo) {
-			errs = append(errs, fmt.Errorf("projects.%q: want owner/repo", repo))
+			errs = append(errs, fmt.Errorf("projects.%q: %s", repo, wantKey))
 			continue
 		}
-		if pr := c.Projects[repo]; pr.Private != nil {
-			if err := pr.Private.Validate(); err != nil {
-				errs = append(errs, fmt.Errorf("projects.%q.private: %w", repo, err))
-			}
-		}
-		if f := c.Projects[repo].Filter; f != nil {
-			if err := f.validate(); err != nil {
-				errs = append(errs, fmt.Errorf("projects.%q.filter.%w", repo, err))
-			}
-		}
-		if d := c.Projects[repo].Dispatch; d != nil {
-			if err := d.validate(); err != nil {
-				errs = append(errs, fmt.Errorf("projects.%q.dispatch: %w", repo, err))
-			}
-		}
-		if am := c.Projects[repo].AutoMerge; am != nil {
-			if err := am.validate(); err != nil {
-				errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", repo, err))
-			}
-		}
+		errs = append(errs, c.validateProject(repo, c.Projects[repo])...)
+	}
+	for _, owner := range slices.Sorted(maps.Keys(c.Wildcards)) {
+		errs = append(errs, c.validateProject(owner+"/*", c.Wildcards[owner])...)
 	}
 	if c.Dispatch != nil && c.Dispatch.Max < 1 {
 		errs = append(errs, errors.New("dispatch.max: want 1 or more"))
@@ -106,7 +93,8 @@ func (c Config) validate() error {
 	if c.Dispatch != nil && c.Dispatch.MaxInReview != nil && *c.Dispatch.MaxInReview < 1 {
 		errs = append(errs, errors.New("dispatch.max_in_review: want 1 or more"))
 	}
-	if c.Dispatch == nil && slices.ContainsFunc(slices.Collect(maps.Values(c.Projects)), func(p Project) bool { return p.Dispatch != nil }) {
+	if c.Dispatch == nil && slices.ContainsFunc(slices.Concat(slices.Collect(maps.Values(c.Projects)), slices.Collect(maps.Values(c.Wildcards))),
+		func(p Project) bool { return p.Dispatch != nil }) {
 		errs = append(errs, errors.New("dispatch.max is required, the global cap, once a project has a dispatch table"))
 	}
 	for _, ws := range slices.Sorted(maps.Keys(c.Linear)) {
@@ -150,6 +138,36 @@ func (c *Config) ResolveLinear(byRepo map[string]LinearSource) error {
 		c.Projects[repo] = pr
 	}
 	return errors.Join(errs...)
+}
+
+// wantKey is what a key of the projects table may be.
+const wantKey = `want owner/repo, or <owner>/* for every repo of an owner`
+
+// validateProject reports why p, the entry named key (an owner/repo or an <owner>/*), is not a
+// project.
+func (c Config) validateProject(key string, p Project) []error {
+	var errs []error
+	if p.Private != nil {
+		if err := p.Private.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.private: %w", key, err))
+		}
+	}
+	if f := p.Filter; f != nil {
+		if err := f.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.filter.%w", key, err))
+		}
+	}
+	if d := p.Dispatch; d != nil {
+		if err := d.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.dispatch: %w", key, err))
+		}
+	}
+	if am := p.AutoMerge; am != nil {
+		if err := am.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", key, err))
+		}
+	}
+	return errs
 }
 
 // Options are Load's inputs, all resolved by main.
@@ -221,6 +239,13 @@ func load(opts Options) (Config, error) {
 		if err := md.PrimitiveDecode(file.Projects[key], &p); err != nil {
 			return Config{}, fmt.Errorf("%s: projects.%q: %w", path, key, err)
 		}
+		if owner, ok := wildcardOwner(key); ok {
+			if cfg.Wildcards == nil {
+				cfg.Wildcards = map[string]Project{}
+			}
+			cfg.Wildcards[owner] = p
+			continue
+		}
 		if cfg.Projects == nil {
 			cfg.Projects = map[string]Project{}
 		}
@@ -239,4 +264,10 @@ func load(opts Options) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// wildcardOwner is the owner of key when key is an <owner>/* table's.
+func wildcardOwner(key string) (string, bool) {
+	owner, star, ok := strings.Cut(key, "/")
+	return owner, ok && star == "*" && tracker.ValidRepo(owner+"/x")
 }

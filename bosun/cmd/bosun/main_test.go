@@ -733,3 +733,98 @@ esac
 		t.Errorf("stdout = %q, want the stack held for its private task's label", out.String())
 	}
 }
+
+// wildcardHost is a tick over projects."o/*" and projects."bad/*" with an explicit "p/web", through
+// a fake gh and a fake worklog: gh lists o's repos (web, api, a checkout-less one) and fails for
+// bad. Only /r/o/web and /r/o/api and /r/p/web have a checkout.
+func wildcardHost(t *testing.T) (cfgFile string, h host, calls string) {
+	t.Helper()
+	bin, home := t.TempDir(), t.TempDir()
+	calls = filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh", `echo "gh $*" >> `+calls+`
+case "$*" in
+  "repo list o --no-archived --limit 1000 --json nameWithOwner")
+    echo '[{"nameWithOwner":"o/web"},{"nameWithOwner":"o/api"},{"nameWithOwner":"o/nocheckout"},{"nameWithOwner":"o/off"}]' ;;
+  "repo list bad "*) echo "HTTP 404" >&2; exit 1 ;;
+  "issue list -R o/web "*) echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]' ;;
+  "issue list -R "*) echo '[]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+calls+`
+case "$*" in
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile = filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n[projects]\nroot = \"/r\"\n" +
+		"[projects.\"o/*\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 1\n" +
+		"[projects.\"bad/*\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 1\n" +
+		"[projects.\"p/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 1\n" +
+		"[projects.\"o/off\"]\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h = testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	h.isDir = func(p string) bool {
+		return slices.Contains([]string{"/r/o/web", "/r/o/api", "/r/o/off", "/r/p/web"}, p)
+	}
+	return cfgFile, h, calls
+}
+
+func TestTickWildcardProjects(t *testing.T) {
+	t.Parallel()
+	cfgFile, h, calls := wildcardHost(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h)
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bad/* fails its listing: the tick fails naming it, and the other projects still ran.
+	if code != 1 || !strings.Contains(errb.String(), `projects."bad/*"`) {
+		t.Errorf("tick = %d %q, want 1 naming bad/*", code, errb.String())
+	}
+	for _, want := range []string{"gh repo list o --no-archived", "issue list -R o/web", "issue list -R o/api", "issue list -R p/web", `"id":"web-5"`} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("calls lack %q:\n%s", want, log)
+		}
+	}
+	if strings.Contains(string(log), "issue list -R o/nocheckout") {
+		t.Errorf("a repo with no checkout was dispatched in:\n%s", log)
+	}
+	if !strings.Contains(out.String(), "bosun: o/nocheckout: no checkout at /r/o/nocheckout") {
+		t.Errorf("stdout lacks the checkout warning: %q", out.String())
+	}
+	if !strings.Contains(string(log), `"repo":"bad/*"`) || !strings.Contains(string(log), "repo listing") {
+		t.Errorf("the listing failure was not raised as an event:\n%s", log)
+	}
+}
+
+func TestTickWithoutWildcardsListsNoRepos(t *testing.T) {
+	t.Parallel()
+	cfgFile, h, calls := wildcardHost(t)
+	b, err := os.ReadFile(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := strings.NewReplacer("[projects.\"o/*\".dispatch]", "[projects.\"o/x\".dispatch]", "[projects.\"bad/*\".dispatch]", "[projects.\"bad/x\".dispatch]")
+	if err := os.WriteFile(cfgFile, []byte(plain.Replace(string(b))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	run([]string{"tick", "--config", cfgFile}, &out, &errb, h)
+	if log, _ := os.ReadFile(calls); strings.Contains(string(log), "repo list") {
+		t.Errorf("repos were listed with no wildcard:\n%s", log)
+	}
+}

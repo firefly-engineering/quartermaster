@@ -41,11 +41,17 @@ type host struct {
 	environ  []string                     // the whole environment, which gh and the worklog run with
 	lookPath func(string) (string, error) // finds an executable on PATH
 	linear   string                       // Linear's GraphQL endpoint
+	isDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
 }
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
-	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint}
+	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, isDir: isDir}
+}
+
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
 }
 
 func main() {
@@ -126,9 +132,6 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyPrivate(context.Background(), &cfg, h, stdout); err != nil {
-		return err
-	}
 	dir := stateDir(h.home)
 	if dir == "" {
 		return errors.New("no home directory: cannot place the state directory")
@@ -142,21 +145,28 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		return err
 	}
 	defer release()
+	ctx := context.Background()
+	rec := events.New(stdout)
+	// The wildcards are listed once, under the lock, before any pass: every pass then reads the
+	// same projects. A failed listing is that owner's failure, the others still run.
+	cfg, expErr := expandProjects(ctx, cfg, h, stdout, rec)
+	if err := verifyPrivate(ctx, &cfg, h, stdout); err != nil {
+		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
+	}
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
 	// it picks.
 	// What the passes met that needs the developer is written into the note once, after both: a
 	// failed write goes to the output and fails the tick no earlier than the passes would.
-	ctx := context.Background()
-	rec := events.New(stdout)
-	// The worklog's config declares each project's Linear team (spec §3); the passes need it.
+	// The worklog's config declares each project's Linear team (spec §3); the passes need it. It is
+	// read after the wildcards are expanded, so an expanded project gets its team too.
 	if err := resolveLinear(ctx, &cfg, h); err != nil {
 		err = fmt.Errorf("linear: %w", err)
 		failAll(rec, "auto-merge", projectsWith(cfg, func(p config.Project) bool { return p.AutoMerge != nil }), err)
 		failAll(rec, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
-		return errors.Join(err, flushEvents(ctx, cfg, h, rec))
+		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
 	}
-	err = errors.Join(mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec))
+	err = errors.Join(expErr, mergePass(ctx, cfg, stdout, h, rec), dispatchPass(ctx, cfg, stdout, h, rec))
 	return errors.Join(err, flushEvents(ctx, cfg, h, rec))
 }
 
@@ -180,6 +190,39 @@ func resolveLinear(ctx context.Context, cfg *config.Config, h host) error {
 		byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
 	}
 	return cfg.ResolveLinear(byRepo)
+}
+
+// expandProjects is cfg with its <owner>/* tables turned into projects, listed live through gh
+// (config.Config.Expand): the repos left out for want of a checkout are said on out, and an owner
+// whose listing fails is raised as the failure of its `<owner>/*` project, to be written with the
+// other events, and is in the error returned beside the config, which has the other owners' repos:
+// the passes run on. With no wildcard, nothing is looked up.
+func expandProjects(ctx context.Context, cfg config.Config, h host, out io.Writer, ev events.Sink) (config.Config, error) {
+	if len(cfg.Wildcards) == 0 {
+		return cfg, nil
+	}
+	var run tracker.Runner
+	if gh, err := h.lookPath("gh"); err != nil {
+		run = func(context.Context, ...string) ([]byte, error) { return nil, err }
+	} else {
+		run = runner(gh, h.environ)
+	}
+	has := h.isDir
+	if has == nil {
+		has = func(string) bool { return false }
+	}
+	cfg, ex := cfg.Expand(ctx, tracker.NewGitHub(run), has)
+	var errs []error
+	for _, line := range ex.Skipped {
+		if _, err := fmt.Fprintf(out, "bosun: %s\n", line); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, f := range ex.Failed {
+		ev.Raise(events.PassFailed("repo listing", f.Key(), f.Err))
+		errs = append(errs, fmt.Errorf("projects.%q: %w", f.Key(), f.Err))
+	}
+	return cfg, errors.Join(errs...)
 }
 
 // flushEvents writes the events the passes reported into today's note, through the worklog. With

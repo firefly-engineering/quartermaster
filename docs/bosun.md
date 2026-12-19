@@ -54,7 +54,36 @@ fails on a malformed `team` or an empty `project`. A `linear` key under a projec
 fails bosun's load, with a message that names `worklog.toml`: the two copies could drift. A tick
 whose worklog cannot give the mapping (an older worklog with no `projects` verb, a failing
 command) fails both passes, which report each of their projects, instead of running with none.
-Load fails on a key that is not `owner/repo` or an unknown key.
+Load fails on a key that is not `owner/repo` or `<owner>/*`, or an unknown key.
+
+#### Every repo of an owner
+
+`[projects."<owner>/*"]` opts in every unarchived repo of an owner with one table, so a new repo
+needs no config edit. It takes the sub-tables a project takes (`dispatch`, `filter`,
+`auto_merge`, `linear`, `private`), each applying to every repo it covers:
+
+```toml
+[projects."acme/*".dispatch]
+tier = "..."
+max = 1                  # per repo, as an explicit table's; the global [dispatch] max still bounds the total
+```
+
+- **Listing.** At the start of each tick, once the pass lock is held and before any pass,
+  bosun lists the owner's repos with `gh repo list <owner> --no-archived`. The list is never
+  cached or written to the config. A tick with no wildcard lists nothing.
+- **Checkout.** A listed repo with no checkout at `<projects.root>/<owner>/<repo>` is left out,
+  with one line on the output: `bosun: o/r: no checkout at <dir>, so projects."o/*" leaves it out`.
+  Dispatch runs in the checkout.
+- **Precedence.** An explicit `[projects."owner/repo"]` table wins over the wildcard for that
+  repo, whole: the two never merge, so an explicit table with no `dispatch` makes the repo one
+  the wildcard's dispatch does not cover. Names match case-insensitively.
+- **Failure.** A listing that fails (an unknown owner, no `gh`, a network error) is that
+  `<owner>/*` project's failure: an event under *Decisions for you* ([ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md)),
+  a non-zero tick, and the owner's repos are left out of that tick. The other owners and
+  projects run as usual. A listing that fills `gh`'s 1000-repo limit is a failure too, as it may
+  be cut short.
+
+Load fails on `*/repo`, `owner/x*` and any other glob, naming the accepted forms.
 
 A project may have a private tracker ([ADR 0017](adr/0017-a-project-may-have-a-private-tracker.md)), as in the worklog's config (spec §3):
 
