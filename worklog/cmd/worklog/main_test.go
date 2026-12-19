@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
@@ -294,7 +295,7 @@ func TestLinearKeys(t *testing.T) {
 	dir := t.TempDir()
 	script := func(name, body string) string {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		if err := exectest.WriteScript(p, body); err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -340,7 +341,7 @@ func TestLinearKeys(t *testing.T) {
 func script(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+	if err := exectest.WriteScript(p, body); err != nil {
 		t.Fatal(err)
 	}
 	return p

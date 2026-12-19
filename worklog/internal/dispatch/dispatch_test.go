@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -1052,7 +1053,7 @@ func (f *fixture) failingJJ(t *testing.T) string {
 		"  " + f.gitBin + " -C \"$QM_PROJECT\" worktree add --detach \"$last\" >/dev/null 2>&1\n" +
 		"  echo 'Error: signing failed' >&2\n  exit 1\nfi\n" +
 		"exec " + f.jjBin + " \"$@\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := exectest.WriteExecutable(bin, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	return bin
@@ -1113,7 +1114,7 @@ func TestFreshGitCheckoutFails(t *testing.T) {
 		"for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
 		"if [ -n \"$add\" ]; then mkdir -p \"$last\"; echo 'fatal: no' >&2; exit 128; fi\n" +
 		"exec " + f.gitBin + " \"$@\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := exectest.WriteExecutable(bin, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	f.d.Git = bin

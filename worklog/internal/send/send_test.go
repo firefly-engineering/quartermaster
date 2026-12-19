@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -71,11 +71,7 @@ func recordPath(vault, id string) string { return filepath.Join(vault, record.Di
 // session, only a run.
 func writeScript(t *testing.T, path, script string) {
 	t.Helper()
-	// Hold ForkLock so no parallel fork inherits the write fd: golang/go#22315 (ETXTBSY).
-	syscall.ForkLock.RLock()
-	err := os.WriteFile(path, []byte("#!/bin/sh\n"+script), 0o755)
-	syscall.ForkLock.RUnlock()
-	if err != nil {
+	if err := exectest.WriteScript(path, script); err != nil {
 		t.Fatal(err)
 	}
 }
