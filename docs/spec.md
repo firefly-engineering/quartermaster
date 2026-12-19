@@ -673,6 +673,13 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      description and comments, names the branch (the task id, not to be renamed), and tells the
      agent to write the PR's title and body and every commit message from the diff, never
      quoting the task, as the PR is public and the task is not.
+     A ref's prompt, a private task's too, then tells the worker what to publish, because
+     bosun's passes find its PR by head branch: create the bookmark named like the checkout
+     (`issue-<N>`, a Linear ref's lowercased identifier, a private task's lowercased id; the
+     same value that names the checkout), push it with `jj git push -b <name>`, open a PR on the
+     default branch whose body carries `Fixes #<N>` (a Linear ref's names the Linear issue
+     instead; a private task's holds none of the task), and move the work item to `IN_REVIEW`
+     with the PR's link as its summary. A session's prompt and a batch's own are unchanged.
   6. Record the pane id and checkout path on the work item (an HTML comment
      `<!-- qm pane=<id> ws=<path> -->` on the item's line), and transition it to
      `IN_PROGRESS`.
