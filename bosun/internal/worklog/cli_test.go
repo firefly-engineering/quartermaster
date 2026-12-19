@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -298,6 +299,25 @@ func TestRealWorklog(t *testing.T) {
 	}
 	if got, err = os.ReadFile(notePath); err != nil || !strings.Contains(string(got), "^ritual-gcloud") || strings.Contains(string(got), "^ritual-vpn") {
 		t.Errorf("note after rituals (%v):\n%s", err, got)
+	}
+
+	// Linears: the worklog's config declares the Linear mapping, and the verb returns it.
+	lcfg := filepath.Join(tmp, "linear.toml")
+	ltoml := "[vault]\nrepo = " + strconv.Quote(repo) + "\ndir = \"worklog\"\n" +
+		"[linear.acme]\napi_key_command = [\"k\"]\n" +
+		"[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", project = \"Checkout\" }\n" +
+		"[projects.\"o/s\"]\nlinear = { team = \"acme/OPS\" }\n" +
+		"[projects.\"o/t\"]\nworkspace = \"t\"\n"
+	if err := os.WriteFile(lcfg, []byte(ltoml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := worklog.New(run, lcfg).Linears(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := "Checkout"
+	if want := map[string]worklog.Linear{"o/r": {Team: "acme/ENG", Project: &checkout}, "o/s": {Team: "acme/OPS"}}; !reflect.DeepEqual(ls, want) {
+		t.Errorf("linears %+v, want %+v", ls, want)
 	}
 
 	// A day with no note is ErrNoNote: the CLI's text is all there is to match.

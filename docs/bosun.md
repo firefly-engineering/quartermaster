@@ -37,18 +37,24 @@ the cwd.
 
 ### Projects
 
-`[projects."<owner>/<repo>"]` declares a project bosun works on. Its `linear` entry says which
-Linear issues belong to it:
+`[projects."<owner>/<repo>"]` declares a project bosun works on. Which Linear issues belong to it
+is not declared here: the worklog's config declares it once, as `projects."<owner>/<repo>".linear`
+(spec §3), and bosun reads it through `worklog note projects` at the start of a tick that runs
+the dispatch or the merge pass:
 
 ```toml
+# worklog.toml
 [projects."acme/web"]
 linear = { team = "acme/ENG", project = "Checkout" }   # project is optional
 ```
 
 `team` is `<workspace>/<TEAM>` (the ref forms of ADR 0013, such as `acme/ENG`); `project` is a
-Linear project's name, non-empty when set, and narrows the team to that project. Load fails
-on a key that is not `owner/repo`, a malformed `team`, an empty `project`, or an unknown key.
-Only bosun picks Linear issues, so this mapping lives here, not in the worklog's config.
+Linear project's name, non-empty when set, and narrows the team to that project. The worklog's load
+fails on a malformed `team` or an empty `project`. A `linear` key under a project in `bosun.toml`
+fails bosun's load, with a message that names `worklog.toml`: the two copies could drift. A tick
+whose worklog cannot give the mapping (an older worklog with no `projects` verb, a failing
+command) fails both passes, which report each of their projects, instead of running with none.
+Load fails on a key that is not `owner/repo` or an unknown key.
 
 A project may have a private tracker ([ADR 0017](adr/0017-a-project-may-have-a-private-tracker.md)), as in the worklog's config (spec §3):
 
@@ -170,12 +176,12 @@ api_key_command = ["security", "find-generic-password", "-s", "acme-linear", "-w
 once, when a Linear call first needs it, and the key is never written in config. A failing
 command's error carries its standard error only. The command is required (empty or missing fails
 the load), and a project that has a `dispatch` table or an `auto_merge` table and a Linear team
-needs that team's workspace here. The dispatch pass and the merge pass call Linear.
+(from the worklog's config) needs that team's workspace here; the tick fails when it does not. The dispatch pass and the merge pass call Linear.
 
 ### Which repo a Linear issue belongs to
 
 Several projects may map the same team. The candidates for an issue are the projects whose
-`linear.team` is the issue's workspace and team, and whose `linear.project`, when set, is the
+Linear `team` (the worklog's `projects."o/r".linear.team`) is the issue's workspace and team, and whose `project`, when set, is the
 issue's Linear project. `tracker.Issue` carries no Linear project, so the caller supplies it
 (empty when unknown, which resolves by team alone). The repo is the first of:
 
@@ -512,8 +518,9 @@ max_lines = 400                              # lines added plus deleted, per PR,
 There are no developer-specific defaults: the policy, and `[worklog]` if `worklog` is not on
 `PATH`, are the developer's. `gh` is looked up on `PATH`; both run with `tick`'s environment, so
 `gh` finds its own credentials. A malformed glob, a missing or non-positive cap, a project key
-that is not `owner/repo`, a relative `worklog.config`, or a project with a Linear team and no
-`[linear.<workspace>]` for it (see [Linear access](#linear-access)) fails the load.
+that is not `owner/repo` or a relative `worklog.config` fails the load; a project with a Linear
+team (from the worklog) and no `[linear.<workspace>]` for it (see [Linear access](#linear-access))
+fails the tick.
 
 Globs are matched against the repo-relative, slash-separated path, by whole segment: each
 segment is a `path.Match` pattern, and a segment that is exactly `**` stands for any number of
@@ -551,7 +558,7 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 
 A PR's issue is the one its branch names. `issue-<N>` is a GitHub issue of the repo, read with
 `gh`. A Linear identifier, `eng-412`, is read through the Linear tracker with the workspace's key:
-the project's `linear.team` (`acme/ENG`) gives the workspace, and the branch's prefix must be that
+the project's Linear team (`acme/ENG`, from the worklog's config) gives the workspace, and the branch's prefix must be that
 team's key, compared without regard to case (a dispatch lowercases the identifier), so `eng-412`
 is `acme/ENG-412`. bosun never guesses a workspace. Both label gates then read that issue's
 labels as for a GitHub one: its `no-automerge` or `ready-for-human` holds the stack, their
