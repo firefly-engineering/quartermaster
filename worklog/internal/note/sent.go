@@ -112,7 +112,7 @@ func sentTail(u SentUnit) (string, error) {
 	}
 	tail := " " + sentArrow + " " + u.To + ", **" + u.Status + "**"
 	if note := strings.TrimSpace(u.Note); note != "" {
-		tail += ", " + note
+		tail += ", " + Escape(note)
 	}
 	return tail, nil
 }

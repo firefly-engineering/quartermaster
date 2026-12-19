@@ -188,7 +188,7 @@ func (r Renderer) Status(u StatusUnit) ([]byte, error) {
 	if u.Label != "" {
 		head += ", " + u.Label
 	}
-	return []byte("**" + head + ":** " + u.Text + "\n"), nil
+	return []byte("**" + Escape(head) + ":** " + Escape(u.Text) + "\n"), nil
 }
 
 // Objective renders one objectives table row.
@@ -383,9 +383,9 @@ func (r Renderer) NextLine(n int, u NextUnit) ([]byte, error) {
 		return nil, fmt.Errorf("next %q: a button needs a Ref to send", u.Action)
 	}
 	box := map[Box]string{NoBox: "", Unchecked: "[ ] ", Checked: "[x] "}[u.Box]
-	parts := []string{box + u.Action}
+	parts := []string{box + Escape(u.Action)}
 	if u.Cost != "" {
-		parts = append(parts, u.Cost)
+		parts = append(parts, Escape(u.Cost))
 	}
 	if u.Ref != "" {
 		parts = append(parts, "[[#^"+u.Ref+"|details]]")
@@ -440,7 +440,7 @@ func (r Renderer) Item(u ItemUnit) ([]byte, error) {
 		return nil, fmt.Errorf("%s: a button needs a prompt to send", what)
 	}
 	var para []string
-	if body := strings.TrimSuffix(u.Body, "\n"); body != "" {
+	if body := EscapeBlock(strings.TrimSuffix(u.Body, "\n")); body != "" {
 		para = strings.Split(body, "\n")
 		if slices.ContainsFunc(para, isBlank) {
 			return nil, fmt.Errorf("%s: a blank line in the body would end its paragraph", what)
@@ -448,7 +448,7 @@ func (r Renderer) Item(u ItemUnit) ([]byte, error) {
 	}
 	var tail []string // the body's last sentences: cost, route and tier
 	if u.Cost != "" {
-		tail = append(tail, costMark+u.Cost+".")
+		tail = append(tail, costMark+Escape(u.Cost)+".")
 	}
 	if u.Route != "" {
 		tail = append(tail, routeMark+"`"+u.Route+"`.")
@@ -567,10 +567,10 @@ func (r Renderer) title(u ItemUnit) (what, title string, err error) {
 		}
 		title += link + ": "
 	}
-	title += u.Title
+	title += Escape(u.Title)
 	if !u.Heading {
 		if u.Cost != "" {
-			title += fieldSep + u.Cost
+			title += fieldSep + Escape(u.Cost)
 		}
 		if u.Route != "" {
 			title += fieldSep + routeMark + "`" + u.Route + "`"
@@ -581,7 +581,7 @@ func (r Renderer) title(u ItemUnit) (what, title string, err error) {
 	}
 	title += sent
 	if u.Summary != "" {
-		title += SummarySep + u.Summary
+		title += SummarySep + Escape(u.Summary)
 	}
 	if !u.Heading && u.ID != "" {
 		if u.Dispatch != nil {
@@ -731,7 +731,7 @@ func part(pt PartUnit) ([]string, error) {
 	}
 	head := "### " + string(pt.Icon) + " Part " + strconv.Itoa(pt.N) + " — " + pt.Kind
 	if pt.Title != "" {
-		head += ": " + pt.Title
+		head += ": " + Escape(pt.Title)
 	}
 	blocks := []string{head + "\n"}
 	body := strings.Trim(pt.Body, "\n")
@@ -744,7 +744,7 @@ func part(pt PartUnit) ([]string, error) {
 			return nil, fmt.Errorf("Part %d: its body may hold no heading, which would end the Part", pt.N)
 		}
 	}
-	return append(blocks, body+"\n"), nil
+	return append(blocks, EscapeBlock(body)+"\n"), nil
 }
 
 // Part renders a Part whole, heading and body, to splice over one or into its project.
@@ -789,7 +789,7 @@ func actionText(u ActionUnit) (string, error) {
 	if w := strings.Fields(text); strings.HasPrefix(w[len(w)-1], "^") {
 		return "", fmt.Errorf("%s: the text ends in a block id; set ID instead", what)
 	}
-	return " " + text + " ^" + u.ID + "\n", nil
+	return " " + Escape(text) + " ^" + u.ID + "\n", nil
 }
 
 // RewordAction rewrites manual action a's text after its box, keeping its marker, indent, box
@@ -823,7 +823,7 @@ func (r Renderer) ProcessLine(text string) ([]byte, error) {
 	if w := strings.Fields(text); strings.HasPrefix(w[len(w)-1], "^") {
 		return nil, fmt.Errorf("process entry %q: an entry has no block id", text)
 	}
-	return []byte("- " + text + "\n"), nil
+	return []byte("- " + Escape(text) + "\n"), nil
 }
 
 // Project renders a project section, to splice into a note that lacks it.
@@ -973,7 +973,7 @@ func prompt(id string, p PromptUnit) (string, error) {
 	return b.String(), nil
 }
 
-// tableRow renders a table row, each cell as Cell writes it.
+// tableRow renders a table row, each cell as Escape and Cell write it.
 func tableRow(cells ...string) ([]byte, error) {
 	var b strings.Builder
 	b.WriteString("|")
@@ -981,7 +981,7 @@ func tableRow(cells ...string) ([]byte, error) {
 		if err := oneLine("table cell", c); err != nil {
 			return nil, err
 		}
-		b.WriteString(" " + Cell(c) + " |")
+		b.WriteString(" " + Cell(Escape(c)) + " |")
 	}
 	return []byte(b.String() + "\n"), nil
 }
@@ -1011,7 +1011,7 @@ func list(lines []string, what string) (string, error) {
 		if err := oneLine(what, l); err != nil {
 			return "", err
 		}
-		b.WriteString("- " + l + "\n")
+		b.WriteString("- " + Escape(l) + "\n")
 	}
 	return b.String(), nil
 }

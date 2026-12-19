@@ -42,6 +42,6 @@ func (d Deps) statusSet(ctx context.Context, in StatusSetInput) (StatusSetOutput
 	}
 	s := res.Note.Status
 	return StatusSetOutput{Written: w, Status: StatusView{
-		Line: s.Line, Time: s.Time, Label: s.Label, Text: source(res.Src, s.Span),
+		Line: s.Line, Time: s.Time, Label: s.Label, Text: note.Unescape(source(res.Src, s.Span)),
 	}}, nil
 }

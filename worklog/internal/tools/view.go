@@ -163,7 +163,7 @@ func view(n *note.Note, src []byte) NoteView {
 		Anchors:       []AnchorView{},
 	}
 	if s := n.Status; s != nil {
-		v.Status = &StatusView{Line: s.Line, Time: s.Time, Label: s.Label, Text: source(src, s.Span)}
+		v.Status = &StatusView{Line: s.Line, Time: s.Time, Label: s.Label, Text: note.Unescape(source(src, s.Span))}
 	}
 	if n.Objectives != nil {
 		for _, o := range n.Objectives.Rows {
@@ -225,7 +225,7 @@ func partView(src []byte, pt *note.Part) PartView {
 	for _, it := range pt.Items {
 		items = append(items, itemView(it))
 	}
-	body := strings.TrimLeft(source(src, note.Span{Start: pt.Heading.End, End: pt.End}), "\r\n")
+	body := strings.TrimLeft(note.UnescapeBlock(source(src, note.Span{Start: pt.Heading.End, End: pt.End})), "\r\n")
 	return PartView{Line: pt.Line, Icon: string(pt.Icon), N: pt.N, Kind: pt.Kind, Title: pt.Title, Body: body, Items: items}
 }
 
