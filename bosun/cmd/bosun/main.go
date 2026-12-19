@@ -261,13 +261,13 @@ var passResources = map[string][]tracker.Resource{
 
 // holdForBudget reads GitHub's remaining rate-limit budget, which costs none, before the passes,
 // and returns the passes to skip: those that draw on a resource below [github] budget_floor. It
-// prints one line and raises one event for the hold, filed under the first project of the
-// passes, and clears the event once every resource is above the floor. A budget it cannot read
-// holds nothing and changes no event: the passes run, as they did before the check.
+// prints one line and raises one event for the hold, which belongs to no project: its item is
+// one of the note's `## Bosun` section (spec §4.1). It clears the event once every resource is
+// above the floor. A budget it cannot read holds nothing and changes no event: the passes run,
+// as they did before the check.
 func holdForBudget(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) map[string]bool {
 	floor := cfg.GitHub.Floor()
 	var active []string // the passes that call GitHub
-	var anchor string   // the project the event is filed under
 	for _, name := range []string{"auto-merge", "dispatch"} {
 		repos := projectsWith(cfg, func(p config.Project) bool {
 			if name == "auto-merge" {
@@ -279,9 +279,6 @@ func holdForBudget(ctx context.Context, cfg config.Config, stdout io.Writer, h h
 			continue
 		}
 		active = append(active, name)
-		if anchor == "" || repos[0] < anchor {
-			anchor = repos[0]
-		}
 	}
 	if floor == 0 || len(active) == 0 {
 		return nil // nothing to protect
@@ -308,13 +305,13 @@ func holdForBudget(ctx context.Context, cfg config.Config, stdout io.Writer, h h
 		}
 	}
 	if len(lows) == 0 {
-		ev.Clear(events.Budget, anchor)
+		ev.Clear(events.Budget, "")
 		return nil
 	}
 	what := tracker.Describe(lows)
 	_, _ = fmt.Fprintf(stdout, "bosun: GitHub rate-limit budget is low (%s): skipping the %s pass(es) until the reset\n",
 		what, strings.Join(slices.Sorted(maps.Keys(held)), ", "))
-	ev.Raise(events.BudgetLow(anchor, what))
+	ev.Raise(events.BudgetLow(what))
 	return held
 }
 

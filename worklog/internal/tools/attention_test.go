@@ -81,6 +81,30 @@ func TestAttention(t *testing.T) {
 	d.checkNote(t, attentionNote(t))
 }
 
+// TestAttentionBosun lists an open item of the note-level `## Bosun` section, an event of a
+// tick that belongs to no project, and not a settled one.
+func TestAttentionBosun(t *testing.T) {
+	t.Parallel()
+	src := strings.Replace(attentionNote(t), "## 🔄 acme/web",
+		"## Bosun\n\n"+
+			"- ⬜ bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes ^bosun-budget\n"+
+			"- ✅ an event that has settled is not listed ^bosun-budget-done\n\n"+
+			"## 🔄 acme/web", 1)
+	d := sendDeps(t, src, newFakeRex(t))
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AsyncView{
+		Item: "bosun-budget", State: "TODO", Why: "event",
+		Title: "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes",
+	}
+	if n := len(out.Async); n != 7 || out.Async[n-1] != want {
+		t.Errorf("async:\n%+v\nwant the budget event, and only it, last:\n%+v", out.Async, want)
+	}
+	d.checkNote(t, src)
+}
+
 // TestAttentionWithoutRex still lists the note's half, and says why the rest is missing.
 func TestAttentionWithoutRex(t *testing.T) {
 	t.Parallel()

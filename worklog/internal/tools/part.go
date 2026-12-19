@@ -142,6 +142,9 @@ func fileItem(n *note.Note, src []byte, r note.Renderer, id string, to note.Stat
 		return nil, fmt.Errorf("%w ^%s", note.ErrNoItem, id)
 	}
 	p := projectAt(n, it.Start)
+	if p == nil {
+		return nil, fmt.Errorf("^%s is an item of ## %s or *Rituals*, which no Part files: give no part", id, note.BosunSection)
+	}
 	b := bucketAt(p, it.Start)
 	if b == nil {
 		return nil, fmt.Errorf("^%s is in a Part already", id)

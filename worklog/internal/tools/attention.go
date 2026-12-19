@@ -29,7 +29,7 @@ type AttentionInput struct {
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the work item whose marker records it"`
-	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question: or stuck:, and every open item in Decisions for you, Triage or Rituals"`
+	Async     []AsyncView     `json:"async" jsonschema:"every WAITING item whose summary starts question: or stuck:, and every open item in Decisions for you, Triage, Rituals or Bosun"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or the note has parse errors"`
 }
 
@@ -50,7 +50,7 @@ type AsyncView struct {
 	Item    string `json:"item,omitempty" jsonschema:"the work item id; absent for a bucket entry with none"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; decision: an item of Decisions for you; triage: an open item of Triage; ritual: an open item of Rituals, a due ritual"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; decision: an item of Decisions for you; triage: an open item of Triage; ritual: an open item of Rituals, a due ritual; event: an open item of Bosun, an event of a tick that belongs to no project"`
 	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
@@ -135,6 +135,17 @@ func (d Deps) attention(ctx context.Context, in AttentionInput) (AttentionOutput
 			out.Async = append(out.Async, AsyncView{
 				Item: it.ID, Title: name, State: stateName(it.Icon), Why: "ritual",
 				Scope: ritualScope(d.Config.Rituals, name), Text: summary,
+			})
+		}
+	}
+	if n.Bosun != nil {
+		for _, it := range n.Bosun.Items {
+			if it.Icon == note.IconDone || it.Icon == note.IconDropped {
+				continue
+			}
+			_, summary := note.SplitSummary(it.Title)
+			out.Async = append(out.Async, AsyncView{
+				Item: it.ID, Title: it.Bare, State: stateName(it.Icon), Why: "event", Text: summary,
 			})
 		}
 	}

@@ -39,11 +39,17 @@ func (n *note) UpsertItem(_ context.Context, it worklog.NewItem) error {
 		n.titles = map[string]string{}
 	}
 	n.titles[it.ID] = it.Title
+	// where it lands: its bucket, or the note's Bosun section when it names no project, as
+	// day_read reports the item back
+	at := it.Bucket
+	if it.Repo == "" {
+		at = worklog.Bosun
+	}
 	if i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == it.ID }); i >= 0 {
-		n.items[i].Bucket = it.Bucket // an update keeps the state
+		n.items[i].Bucket = at // an update keeps the state
 		return nil
 	}
-	n.items = append(n.items, worklog.Item{Repo: it.Repo, Bucket: it.Bucket, ID: it.ID, State: "TODO"})
+	n.items = append(n.items, worklog.Item{Repo: it.Repo, Bucket: at, ID: it.ID, State: "TODO"})
 	return nil
 }
 
@@ -84,6 +90,12 @@ func TestProject(t *testing.T) {
 	if got := events.ID(events.Hold, "o/r", 2); got != "bosun-hold-o-r--2" {
 		t.Errorf("second occurrence = %q", got)
 	}
+	if got := events.ID(events.Budget, "", 1); got != "bosun-budget" {
+		t.Errorf("ID with no project = %q, want bosun-budget", got)
+	}
+	if got := events.ID(events.Budget, "", 2); got != "bosun-budget--2" {
+		t.Errorf("second occurrence with no project = %q", got)
+	}
 }
 
 // Each kind is upserted once over repeated ticks, and moved to DONE once clear.
@@ -94,7 +106,7 @@ func TestEachKindOnceThenDone(t *testing.T) {
 		s.Raise(events.PassFailed("dispatch", "o/r", errors.New("dispatch: o/r: boom")))
 		s.Raise(events.Held("o/r", 2, 3, 3))
 		s.Raise(events.TriageFailed("o/r", "acme/ENG-1", errors.New("rex not found")))
-		s.Raise(events.BudgetLow("o/r", "core 100/5000 left, resets 15:00 UTC"))
+		s.Raise(events.BudgetLow("core 100/5000 left, resets 15:00 UTC"))
 	}
 	for i := 1; i <= 3; i++ {
 		if _, err := tick(t, n, raise); err != nil {
@@ -104,14 +116,18 @@ func TestEachKindOnceThenDone(t *testing.T) {
 			t.Fatalf("after tick %d the note was written %d times: %q", i, len(n.log), n.log)
 		}
 	}
-	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r", "bosun-budget-o-r"} {
+	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r"} {
 		i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == id })
 		if i < 0 || n.items[i].Repo != "o/r" || n.items[i].Bucket != "Decisions for you" || n.items[i].State != "TODO" {
 			t.Errorf("item %s = %+v", id, n.items)
 		}
 	}
+	if i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == "bosun-budget" }); i < 0 ||
+		n.items[i].Repo != "" || n.items[i].Bucket != worklog.Bosun || n.items[i].State != "TODO" {
+		t.Errorf("budget item = %+v, want no project and the Bosun section", n.items)
+	}
 	if !strings.Contains(n.titles["bosun-error-o-r"], "boom") || !strings.Contains(n.titles["bosun-hold-o-r"], "review or merge the open PRs") ||
-		!strings.Contains(n.titles["bosun-budget-o-r"], "core 100/5000 left") {
+		!strings.Contains(n.titles["bosun-budget"], "core 100/5000 left") {
 		t.Errorf("titles %v", n.titles)
 	}
 
@@ -120,7 +136,7 @@ func TestEachKindOnceThenDone(t *testing.T) {
 		s.Clear(events.Error, "o/r")
 		s.Clear(events.Hold, "o/r")
 		s.Clear(events.Triage, "o/r")
-		s.Clear(events.Budget, "o/r")
+		s.Clear(events.Budget, "")
 	}
 	for i := 1; i <= 2; i++ {
 		if _, err := tick(t, n, clear); err != nil {
@@ -130,10 +146,66 @@ func TestEachKindOnceThenDone(t *testing.T) {
 	if len(n.log) != 4 {
 		t.Fatalf("log %q, want four closes, once", n.log)
 	}
-	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r", "bosun-budget-o-r"} {
+	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r", "bosun-budget"} {
 		if !slices.ContainsFunc(n.log, func(l string) bool { return strings.HasPrefix(l, "transition "+id+" DONE \"cleared: ") }) {
 			t.Errorf("%s not closed: %q", id, n.log)
 		}
+	}
+}
+
+// A budget event belongs to no project: it is upserted with neither repo nor bucket, and
+// closed by id, so a change in the configured projects cannot orphan it. An item an older
+// bosun filed under a project is neither matched nor closed.
+func TestBudgetEventHasNoProject(t *testing.T) {
+	t.Parallel()
+	raise := func(s events.Sink) { s.Raise(events.BudgetLow("core 100/5000 left, resets 15:00 UTC")) }
+	clear := func(s events.Sink) { s.Clear(events.Budget, "") }
+	n := &note{}
+	for i := 1; i <= 2; i++ {
+		if _, err := tick(t, n, raise); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-budget repo= bucket="" title="bosun holds its GitHub passes`) {
+		t.Fatalf("log %q, want one upsert of ^bosun-budget naming no project", n.log)
+	}
+	n.log = nil
+	for _, step := range []func(events.Sink){clear, raise, raise} {
+		if _, err := tick(t, n, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	for _, it := range n.items {
+		ids = append(ids, it.ID+":"+it.State+":"+it.Bucket)
+	}
+	if want := []string{"bosun-budget:DONE:" + worklog.Bosun, "bosun-budget--2:TODO:" + worklog.Bosun}; !slices.Equal(ids, want) {
+		t.Errorf("items %q, want %q", ids, want)
+	}
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], "transition bosun-budget DONE \"cleared: ") ||
+		!strings.HasPrefix(n.log[1], "item bosun-budget--2 repo=") {
+		t.Errorf("log %q, want the close by id then the second occurrence", n.log)
+	}
+
+	// An older bosun filed the event under a project: the new id is written beside it, and the
+	// clear closes only its own.
+	const title = "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes"
+	n = &note{
+		items:  []worklog.Item{{Repo: "o/old", Bucket: worklog.Decisions, ID: "bosun-budget-o-old", State: "TODO"}},
+		titles: map[string]string{"bosun-budget-o-old": title},
+	}
+	if _, err := tick(t, n, raise); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], "item bosun-budget repo=") {
+		t.Fatalf("log %q, want the event's own item", n.log)
+	}
+	n.log = nil
+	if _, err := tick(t, n, clear); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], "transition bosun-budget DONE") {
+		t.Errorf("log %q, want only the event's own item closed", n.log)
 	}
 }
 

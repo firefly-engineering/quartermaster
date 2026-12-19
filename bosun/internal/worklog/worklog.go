@@ -136,8 +136,8 @@ type Objective struct {
 
 // Item is a work item of today's note, as day_read gives it.
 type Item struct {
-	Repo   string // the project section holding it, owner/repo
-	Bucket string // the bucket holding it, such as AgentQueue
+	Repo   string // the project section holding it, owner/repo; "" for an item of the note's Bosun section
+	Bucket string // the bucket holding it, such as AgentQueue, or Bosun for the note-level section of that name
 	ID     string
 	State  string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
 	Ref    string // the issue or PR its title links, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
@@ -152,7 +152,7 @@ func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
 // Day is what bosun reads of today's note for the dispatch pass.
 type Day struct {
 	Objectives []Objective
-	Items      []Item // every work item with an id, in every project's buckets
+	Items      []Item // every work item with an id, in every project's buckets and the Bosun section
 	Parts      []Part // every Part of every project, as written: a Part bosun wrote reads back whole
 	// Titles maps an item's id to its title as day_read gives it, whole: with its ref's link, its
 	// tier and its summary when it has them, as the note writes the line. For an item with none of
@@ -194,6 +194,17 @@ type dayView struct {
 				} `json:"buckets"`
 			} `json:"remains"`
 		} `json:"projects"`
+		Bosun []struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			State    string `json:"state"`
+			Ref      string `json:"ref"`
+			Tier     string `json:"tier"`
+			Dispatch *struct {
+				Pane string `json:"pane"`
+				Ws   string `json:"ws"`
+			} `json:"dispatch"`
+		} `json:"bosun"`
 	} `json:"note"`
 }
 
@@ -235,6 +246,18 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 			}
 		}
 	}
+	// The items of the note-level Bosun section belong to no project (spec §4.1).
+	for _, it := range v.Note.Bosun {
+		if it.ID == "" {
+			continue
+		}
+		i := Item{Bucket: Bosun, ID: it.ID, State: it.State, Ref: it.Ref, Tier: it.Tier}
+		if it.Dispatch != nil {
+			i.Pane, i.Ws = it.Dispatch.Pane, it.Dispatch.Ws
+		}
+		d.Items = append(d.Items, i)
+		d.Titles[it.ID] = it.Title
+	}
 	return d, nil
 }
 
@@ -260,6 +283,11 @@ const AgentQueue = "Agent queue"
 
 // Decisions is the bucket bosun's events go in: what only the developer can settle (ADR 0018).
 const Decisions = "Decisions for you"
+
+// Bosun is the note-level section bosun's events that belong to no project go in (spec §4.1):
+// the bucket day_read reports their items in. An upsert names it by giving neither repo nor
+// bucket.
+const Bosun = "Bosun"
 
 // UpsertItem creates the work item it.
 func (c *Client) UpsertItem(ctx context.Context, it NewItem) error {

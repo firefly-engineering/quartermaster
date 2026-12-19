@@ -17,8 +17,8 @@ import (
 // ItemFields are a work item as item_upsert writes it, and as carryover_verdict's keep does.
 type ItemFields struct {
 	ID     string       `json:"id" jsonschema:"the item id: lowercase letters, digits and -, unique in the note"`
-	Repo   string       `json:"repo,omitempty" jsonschema:"its project, owner/repo; needed to create, unchanged when absent"`
-	Bucket string       `json:"bucket,omitempty" jsonschema:"its bucket: Decisions for you, Triage, Your actions, Agent queue, Sent to other repos, Outside input: chase or Waiting; needed to create, unchanged when absent"`
+	Repo   string       `json:"repo,omitempty" jsonschema:"its project, owner/repo; a new item with neither repo nor bucket is created in the note-level ## Bosun section, the home of work items that belong to no project; needed to create into a bucket, unchanged when absent"`
+	Bucket string       `json:"bucket,omitempty" jsonschema:"its bucket: Decisions for you, Triage, Your actions, Agent queue, Sent to other repos, Outside input: chase or Waiting; needed with a repo to create, unchanged when absent"`
 	Title  string       `json:"title,omitempty" jsonschema:"one line, after its icon and ref link, without the separator ' — '; needed to create"`
 	Ref    *string      `json:"ref,omitempty" jsonschema:"the issue or PR it is about, owner/repo#N, or #N in its project, or a Linear issue, <workspace>/<TEAM>-<N>; rendered as a full link. On update unchanged when absent; null clears it"`
 	Cost   *string      `json:"cost,omitempty" jsonschema:"what it costs the user, as: 20 min. On update unchanged when absent; null clears it"`
@@ -45,7 +45,9 @@ type PromptInput struct {
 // state, summary and place, unless repo or bucket move it, stay as they are, and so do its ref,
 // cost, route and tier when absent or "". It refuses to drop a ##### item's body and prompt by
 // leaving them out; an explicit null prompt drops the prompt, and a null ref, cost, route or tier
-// clears it.
+// clears it. A new item with neither repo nor bucket is created in the note-level `## Bosun`
+// section (spec §4.1), the home of work items that belong to no project; an item there is one
+// list line, updated in place and never moved.
 type ItemUpsertInput struct {
 	Date string `json:"date,omitempty" jsonschema:"the note's date, YYYY-MM-DD; today (UTC) when absent"`
 	ItemFields
@@ -102,8 +104,12 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 					return nil, "", err
 				}
 			}
+			at := in.Repo + ", " + in.Bucket
+			if in.Repo == "" && in.Bucket == "" {
+				at = note.BosunSection
+			}
 			out, err := createItem(n, src, r, in.ItemFields, s.Icon(), "")
-			return out, "add ^" + in.ID + " to " + in.Repo + ", " + in.Bucket, err
+			return out, "add ^" + in.ID + " to " + at, err
 		}
 		if in.State != "" {
 			return nil, "", fmt.Errorf("^%s exists: item_transition moves it, item_upsert keeps its state", in.ID)
@@ -232,16 +238,25 @@ func kept(v *string, was string, null bool) *string {
 }
 
 // createItem writes f as a new work item with icon and summary at the end of its bucket,
-// creating the project section, its What remains or the bucket when the note lacks them.
+// creating the project section, its What remains or the bucket when the note lacks them; with
+// neither repo nor bucket, it writes one list line of the note-level `## Bosun` section, the
+// home of work items that belong to no project (spec §4.1).
 func createItem(n *note.Note, src []byte, r note.Renderer, f ItemFields, icon note.Icon, summary string) ([]byte, error) {
 	if !note.ValidID(f.ID) {
 		return nil, fmt.Errorf("invalid item id ^%s: lowercase letters, digits and - only", f.ID)
 	}
-	if f.Repo == "" || f.Bucket == "" || strings.TrimSpace(f.Title) == "" {
-		return nil, fmt.Errorf("a new work item ^%s needs its repo, bucket and title", f.ID)
+	if strings.TrimSpace(f.Title) == "" {
+		return nil, fmt.Errorf("a new work item ^%s needs its title", f.ID)
+	}
+	if (f.Repo == "") != (f.Bucket == "") {
+		return nil, fmt.Errorf("a new work item ^%s needs both its repo and bucket, or neither: with neither it is created in ## %s",
+			f.ID, note.BosunSection)
 	}
 	if usedID(n, f.ID) {
 		return nil, fmt.Errorf("^%s already names a manual action or anchor in the note", f.ID)
+	}
+	if f.Repo == "" {
+		return insertBosunItem(n, src, r, f, icon, summary)
 	}
 	if !slices.Contains(note.BucketNames, f.Bucket) {
 		return nil, fmt.Errorf("unknown bucket %q: want one of %s", f.Bucket, strings.Join(note.BucketNames, ", "))
@@ -251,6 +266,54 @@ func createItem(n *note.Note, src []byte, r note.Renderer, f ItemFields, icon no
 		return nil, err
 	}
 	return insertItem(n, src, r, f.Repo, f.Bucket, u)
+}
+
+// insertBosunItem writes f as one list line of the `## Bosun` section, creating the section
+// after *Rituals*, or *Next*, when the note lacks it.
+func insertBosunItem(n *note.Note, src []byte, r note.Renderer, f ItemFields, icon note.Icon, summary string) ([]byte, error) {
+	u, err := unit(f, "", icon, summary)
+	if err != nil {
+		return nil, err
+	}
+	if u.Heading {
+		return nil, fmt.Errorf("^%s: an item of ## %s is one list line: no body or prompt", f.ID, note.BosunSection)
+	}
+	line, err := r.Item(u)
+	if err != nil {
+		return nil, err
+	}
+	b := n.Bosun
+	switch {
+	case b == nil:
+		return note.InsertBlock(src, bosunSectionAt(n, src), r.BosunSection(line)), nil
+	case b.List == nil:
+		return note.InsertBlock(src, b.End, line), nil
+	case string(src[b.List.Start:b.List.End]) == note.NothingLine:
+		return note.Replace(src, *b.List, line), nil
+	}
+	at := b.List.End
+	if at > 0 && src[at-1] != '\n' { // a list ending the note with no final newline
+		line = append([]byte("\n"), line...)
+	}
+	return note.Insert(src, at, line), nil
+}
+
+// bosunSectionAt is where a new `## Bosun` section goes: after *Rituals*, else after *Next*,
+// else before the first project, Carry-over or Process section, else at the end.
+func bosunSectionAt(n *note.Note, src []byte) int {
+	switch {
+	case n.Rituals != nil:
+		return n.Rituals.End
+	case n.Next != nil:
+		return n.Next.End
+	case len(n.Projects) > 0:
+		return n.Projects[0].Start
+	case n.CarryOver != nil:
+		return n.CarryOver.Start
+	case n.Process != nil:
+		return n.Process.Start
+	}
+	return len(src)
 }
 
 // usedID reports whether id names a manual action or an anchor.
@@ -263,6 +326,9 @@ func usedID(n *note.Note, id string) bool {
 // rewritten in place; a list item keeps its marker, indent and nested lines. Given another
 // repo or bucket, or a change of form, it moves to the end of its bucket.
 func updateItem(n *note.Note, src []byte, r note.Renderer, it *note.Item, f ItemFields) ([]byte, string, error) {
+	if n.Bosun != nil && within(it.Span, n.Bosun.Span) {
+		return updateBosunItem(src, r, it, f)
+	}
 	p := projectAt(n, it.Start)
 	b := bucketAt(p, it.Start)
 	if b == nil {
@@ -329,6 +395,32 @@ func updateItem(n *note.Note, src []byte, r note.Renderer, it *note.Item, f Item
 	}
 	out, err = insertItem(n, out, r, f.Repo, f.Bucket, u)
 	return out, "move ^" + f.ID + " to " + f.Repo + ", " + f.Bucket, err
+}
+
+// updateBosunItem rewrites work item it, of the `## Bosun` section, from f in place: it is one
+// list line, and item_upsert moves no item in or out of the section.
+func updateBosunItem(src []byte, r note.Renderer, it *note.Item, f ItemFields) ([]byte, string, error) {
+	if f.Repo != "" || f.Bucket != "" {
+		return nil, "", fmt.Errorf("^%s is an item of ## %s, which item_upsert does not move: leave its repo and bucket out",
+			f.ID, note.BosunSection)
+	}
+	if strings.TrimSpace(f.Title) == "" {
+		return nil, "", fmt.Errorf("^%s: an update rewrites the item, so it needs its title", f.ID)
+	}
+	f.Ref, f.Cost, f.Route = kept(f.Ref, it.Ref, f.null.ref), kept(f.Cost, it.Cost, f.null.cost),
+		kept(f.Route, it.Route, f.null.route)
+	f.Tier = kept(f.Tier, it.Tier, f.null.tier)
+	_, summary := note.SplitSummary(it.Title)
+	u, err := unit(f, "", it.Icon, summary)
+	if err != nil {
+		return nil, "", err
+	}
+	if u.Heading {
+		return nil, "", fmt.Errorf("^%s: an item of ## %s is one list line: no body or prompt", f.ID, note.BosunSection)
+	}
+	u.Dispatch = it.Dispatch
+	out, err := r.ItemTitle(u)
+	return note.Replace(src, note.Span{Start: it.IconSpan.Start, End: it.Head.End}, out), "update ^" + f.ID, err
 }
 
 // removeItem removes work item it from bucket b, putting back `- —` when it leaves b with nothing.

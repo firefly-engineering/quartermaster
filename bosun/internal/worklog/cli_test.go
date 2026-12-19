@@ -140,6 +140,30 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("after the failed dispatch: %+v, %v", day.Items, err)
 	}
 
+	// A budget event with no project: upserted with neither repo nor bucket, read back as an
+	// item of the note's Bosun section, and closed by id.
+	if err := c.UpsertItem(t.Context(), worklog.NewItem{
+		ID:    "bosun-budget",
+		Title: "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if day, err = c.Day(t.Context()); err != nil ||
+		!slices.Contains(day.Items, worklog.Item{Bucket: worklog.Bosun, ID: "bosun-budget", State: "TODO"}) {
+		t.Errorf("the budget event's item: %+v, %v", day.Items, err)
+	}
+	if err := c.Transition(t.Context(), "bosun-budget", "DONE", "cleared: GitHub's rate-limit budget recovered"); err != nil {
+		t.Fatal(err)
+	}
+	if day, err = c.Day(t.Context()); err != nil ||
+		!slices.Contains(day.Items, worklog.Item{Bucket: worklog.Bosun, ID: "bosun-budget", State: "DONE"}) {
+		t.Errorf("after the close: %+v, %v", day.Items, err)
+	}
+	if b, err := os.ReadFile(notePath); err != nil || !strings.Contains(string(b), "## Bosun\n") ||
+		!strings.Contains(string(b), "cleared: GitHub's rate-limit budget recovered ^bosun-budget") {
+		t.Errorf("the note's Bosun section: %v\n%s", err, b)
+	}
+
 	// A private task: the item bosun makes for it, id the lowercased task id and the ref its
 	// `beadwork:` link, is upserted, read back with that ref, and dispatched fresh as a ref the
 	// worklog accepts: it gets as far as starting the agent, which fails here (no rex, no checkout).
