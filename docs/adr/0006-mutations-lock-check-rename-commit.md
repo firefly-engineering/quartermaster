@@ -7,7 +7,9 @@ Every mutation runs one sequence:
 3. Splice and write a temp file.
 4. Re-hash the note on disk, and retry if it changed.
 5. Rename the temp file over the note.
-6. Commit the note alone as one jj change.
+6. Commit the note alone as one jj change. If the commit fails, rename the content read in
+   step 2 back over the note and return the commit's error, so an uncommitted write never
+   lingers for a later commit to sweep up under its own description.
 
 ## Why
 
