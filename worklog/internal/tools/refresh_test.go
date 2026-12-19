@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -584,5 +585,42 @@ func TestRefreshWritesTriageCandidates(t *testing.T) {
 	}
 	if b2, _ := os.ReadFile(again.Path); string(b2) != got {
 		t.Errorf("a second refresh rewrote the note:\n%s", b2)
+	}
+}
+
+// TestRefreshWarnsBelowBudgetFloor reads the rate-limit budget through a fake gh: below the
+// floor refresh warns and still applies what GitHub proves; above it, no warning.
+func TestRefreshWarnsBelowBudgetFloor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		remaining int
+		warns     bool
+	}{{"below", 100, true}, {"above", 4000, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := fixtureDeps(t, settled(t), true)
+			answers := ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
+			gh := func(ctx context.Context, args ...string) ([]byte, error) {
+				if strings.Join(args, " ") == "api rate_limit" {
+					return []byte(fmt.Sprintf(`{"resources":{"core":{"limit":5000,"remaining":%d,"reset":1800000000},"graphql":{"limit":5000,"remaining":5000,"reset":1800000000}}}`, tc.remaining)), nil
+				}
+				return answers(ctx, args...)
+			}
+			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(gh), GH: gh, Rex: rex.Client{Run: noRun(t)}}
+			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Applied) == 0 {
+				t.Errorf("refresh did not run: %+v", out)
+			}
+			got := slices.ContainsFunc(out.Warnings, func(w string) bool {
+				return strings.Contains(w, "rate-limit budget is low (core 100/5000 left")
+			})
+			if got != tc.warns {
+				t.Errorf("budget warning = %v, want %v: %q", got, tc.warns, out.Warnings)
+			}
+		})
 	}
 }

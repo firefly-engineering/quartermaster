@@ -431,3 +431,32 @@ func TestLoadBackoff(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadGitHubBudgetFloor(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, toml string
+		want       int
+		wantErr    string
+	}{
+		{"default", "", 10, ""},
+		{"set", "[github]\nbudget_floor = 25\n", 25, ""},
+		{"off", "[github]\nbudget_floor = 0\n", 0, ""},
+		{"over 100", "[github]\nbudget_floor = 101\n", 0, "github.budget_floor"},
+		{"negative", "[github]\nbudget_floor = -1\n", 0, "github.budget_floor"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || cfg.GitHub.Floor() != tt.want {
+				t.Fatalf("floor = %d, %v; want %d", cfg.GitHub.Floor(), err, tt.want)
+			}
+		})
+	}
+}

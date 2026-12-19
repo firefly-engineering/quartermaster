@@ -982,3 +982,92 @@ esac
 		t.Errorf("lists:\n%s", strings.Join(lists, "\n"))
 	}
 }
+
+// TestTickHoldsPassesBelowBudgetFloor reads the rate-limit budget through a fake gh: below the
+// floor no pass calls GitHub, one line is printed and one event is raised into the note; once the
+// budget has recovered the passes run again and the event closes.
+func TestTickHoldsPassesBelowBudgetFloor(t *testing.T) {
+	t.Parallel()
+	bin := t.TempDir()
+	log := filepath.Join(bin, "calls")
+	budget := filepath.Join(bin, "budget.json")
+	const low = `{"resources":{"core":{"limit":5000,"remaining":100,"reset":1800000000},"graphql":{"limit":5000,"remaining":5000,"reset":1800000000},"search":{"limit":30,"remaining":30,"reset":1800000000}}}`
+	const ok = `{"resources":{"core":{"limit":5000,"remaining":4000,"reset":1800000000},"graphql":{"limit":5000,"remaining":5000,"reset":1800000000},"search":{"limit":30,"remaining":30,"reset":1800000000}}}`
+	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
+case "$*" in
+  "api rate_limit") cat `+budget+` ;;
+  "api repos/o/r") echo '{"default_branch":"main"}' ;;
+  "api --paginate repos/o/r/pulls?state=open&per_page=100") echo '[]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"name":"Decisions for you","items":[{"id":"bosun-budget-o-r","title":"bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes","state":"TODO"}]}]}}]}}'
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n" +
+		"[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(t.TempDir())
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		return "", errors.New("looked up " + name)
+	}
+
+	if err := os.WriteFile(budget, []byte(low), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "GitHub rate-limit budget is low (core 100/5000 left") || !strings.Contains(out.String(), "skipping the auto-merge pass") {
+		t.Errorf("stdout = %q, want the one line saying the pass is skipped", out.String())
+	}
+	calls, _ := os.ReadFile(log)
+	if strings.Contains(string(calls), "gh api repos/") || strings.Contains(string(calls), "gh api --paginate") {
+		t.Errorf("a pass called GitHub below the floor:\n%s", calls)
+	}
+	if n := strings.Count(string(calls), `item {"id":"bosun-budget-o-r","repo":"o/r","bucket":"Decisions for you"`); n != 1 {
+		t.Errorf("the event was upserted %d times, want once:\n%s", n, calls)
+	}
+
+	// The budget has recovered: the passes run, and the open event closes.
+	if err := os.WriteFile(budget, []byte(ok), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.home = t.TempDir()
+	out.Reset()
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	calls, _ = os.ReadFile(log)
+	for _, want := range []string{"gh api repos/o/r\n", `"id":"bosun-budget-o-r"`, `"to":"DONE"`, "cleared: GitHub's rate-limit budget recovered"} {
+		if !strings.Contains(string(calls), want) {
+			t.Errorf("calls lack %q:\n%s", want, calls)
+		}
+	}
+
+	// A floor of 0 reads no budget.
+	if err := os.WriteFile(budget, []byte(low), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	off := filepath.Join(t.TempDir(), "bosun.toml")
+	if err := os.WriteFile(off, []byte(toml+"[github]\nbudget_floor = 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.home = t.TempDir()
+	if err := os.WriteFile(log, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"tick", "--config", off}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "rate_limit") || !strings.Contains(string(calls), "gh api repos/o/r") {
+		t.Errorf("budget_floor = 0 still checked the budget, or held the pass:\n%s", calls)
+	}
+}

@@ -72,6 +72,7 @@ type Reconciler struct {
 	Tracker  tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
 	Rex      rex.Client      // calls rex
 	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
+	GH       Runner          // runs gh, to read the rate-limit budget; nil reads none
 	Projects config.Projects // where that checkout's project is, and which tracker each lists its triage from
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a

@@ -15,7 +15,33 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+
+## The rate-limit budget
+
+Right after the lock, before any pass, `tick` reads GitHub's remaining rate-limit budget with
+`gh api rate_limit`, which GitHub does not count against any limit. The resources are `core`
+(REST), `graphql` and `search`; the merge pass draws on `core` and `graphql`, the dispatch pass
+on those and `search`. bosun does not read the response headers of its own calls.
+
+A pass that draws on a resource with less than the floor left is skipped for the tick, with one
+line: `bosun: GitHub rate-limit budget is low (core 100/5000 left, resets 15:00 UTC): skipping the
+auto-merge pass(es) until the reset`. The other pass still runs. The next tick reads again, so the
+passes resume on the first tick after the reset (or once anything else raised the budget).
+
+```toml
+[github]
+budget_floor = 10   # percent of a resource's limit; 10 when unset; 0 turns the check off
+```
+
+A `budget_floor` outside 0 to 100 fails the load. A budget that cannot be read (`gh` missing, an
+answer that is not JSON) holds nothing: bosun prints `GitHub rate-limit budget unknown, running the
+passes` and goes on, since the passes report a missing `gh` themselves. The hold is the [`budget`
+event](#events), one for the tick, filed under the first project (by `owner/repo`) that has an
+`auto_merge` or `dispatch` policy, closed by a later tick that finds every resource above the floor.
+
+The worklog's `refresh` shares the reader (`internal/tracker`), but warns instead of skipping, since
+the developer invoked it: a `warnings` line when a resource is below 10%, and it runs as usual.
 
 ## The pass lock
 
@@ -726,6 +752,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 |---|---|---|---|
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
+| `budget` | `bosun-budget-<project>` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, filed under the first project with a policy | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
