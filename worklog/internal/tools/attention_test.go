@@ -213,3 +213,30 @@ func TestAttentionRituals(t *testing.T) {
 		t.Errorf("async after gcloud left the config: %+v, want ritual-gcloud with no scope", got)
 	}
 }
+
+// TestAttentionStalled lists a WAITING item whose summary starts stalled:, with its pane for jump.
+func TestAttentionStalled(t *testing.T) {
+	t.Parallel()
+	src := edited(t, "- Wave 2 after the stack lands.\n",
+		"- ⏳ [web#23](https://github.com/acme/web/issues/23): warm the cache — stalled: worker idle in pane w1/p5 <!-- qm pane=w1/p5 ws=/ws/warm --> ^warm\n"+
+			"- 🔄 [web#24](https://github.com/acme/web/issues/24): still going — stalled: not a waiting item ^going\n")
+	d := sendDeps(t, src, newFakeRex(t))
+	var out bytes.Buffer
+	if err := RunVerb(t.Context(), All(d), "attention", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var got AttentionOutput
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := AsyncView{Project: "acme/web", Item: "warm", Title: "warm the cache", State: "WAITING", Why: "stalled", Text: "worker idle in pane w1/p5", Pane: "w1/p5"}
+	var stalled []AsyncView
+	for _, v := range got.Async {
+		if v.Why == "stalled" {
+			stalled = append(stalled, v)
+		}
+	}
+	if !slices.Equal(stalled, []AsyncView{want}) {
+		t.Errorf("stalled %+v, want only %+v", stalled, want)
+	}
+}

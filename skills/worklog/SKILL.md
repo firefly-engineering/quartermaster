@@ -30,7 +30,7 @@ Without it, stop and say so: never edit the note by hand instead.
 |---|---|
 | `day_open` | create today's note, with the previous note's open items as carry-over rows |
 | `day_read` | read a note: status, objectives, *Next*, items by project and bucket, states, parse errors |
-| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the item whose marker records the pane) and `WAITING` items asking a `question:` or `stuck:` (with its tier), and items open in *Decisions for you*, *Triage*, *Rituals* or *Bosun* (`async`; a ritual's `why` is `ritual`, with its `scope` and the check's reason; a *Bosun* item's `why` is `event`, an event of a tick that belongs to no project) |
+| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the item whose marker records the pane) and `WAITING` items asking a `question:`, `stuck:` (with its tier) or `stalled:`, and items open in *Decisions for you*, *Triage*, *Rituals* or *Bosun* (`async`; a ritual's `why` is `ritual`, with its `scope` and the check's reason; a *Bosun* item's `why` is `event`, an event of a tick that belongs to no project) |
 | `objective_set` | add, refine, progress or settle an objective |
 | `item_upsert` | create or rewrite a work item: title, ref, cost, route, tier, body, prompt and button label, and in *Sent to other repos* its `sent` status; with neither repo nor bucket, one list line of the note-level *Bosun* section, for work that belongs to no project; a rewrite keeps a ref, cost, route or tier left out, and `null` clears one |
 | `item_transition` | move a work item to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, file a done or dropped item into that Part, by a move there or to its own state |
@@ -368,6 +368,13 @@ naming the item. A worker that can't finish moves its item to `WAITING` with
 
 A `worker exited` summary is `refresh`'s, not the worker's: it only knows the agent is gone.
 Read what the worker left before you treat it as either.
+
+A `stalled: worker idle in pane <pane>` summary is `refresh`'s too: the worker's agent went
+idle while its item was still `IN_PROGRESS`, so it stopped without saying why (it may have
+finished and not published). `attention` lists it with the pane. Read the pane (the
+user reaches it with `worklog jump <pane>`) and then act: when the work is committed, publish it (push,
+open the PR, move the item to `IN_REVIEW`); when it is not, re-dispatch the item as for
+`stuck:`, below. Never leave it: it holds the project's dispatch slot.
 
 When you read a worker's report, act on it once:
 

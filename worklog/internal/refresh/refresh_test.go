@@ -723,3 +723,49 @@ func TestInReviewClosesIdleTab(t *testing.T) {
 		t.Errorf("note:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+// TestInProgressStalledWorker moves an IN_PROGRESS item to WAITING `stalled:` when its fresh
+// worker is idle or done and still bears its dispatch name. A working worker, a renamed one and
+// a session's agent (no ws=) leave the item alone.
+func TestInProgressStalledWorker(t *testing.T) {
+	t.Parallel()
+	const head = "# Worklog — 2026-10-18\n\n## 🔄 o/r\n\n### 🔄 What remains\n\n#### 🔄 Agent queue\n\n"
+	const ws = "/ws/o/r/issue-"
+	line := func(n int, marker string) string {
+		return fmt.Sprintf("- 🔄 [r#%d](https://github.com/o/r/issues/%d): fix it <!-- qm %s --> ^i%d\n", n, n, marker, n)
+	}
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-2", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Status: rex.Working})
+		s.Agent(rex.Agent{Kind: "claude", Name: "mine", Workspace: "w3", Tab: "w3/t1", Pane: "w3/p1", Status: rex.Idle})
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-4", Workspace: "w4", Tab: "w4/t1", Pane: "w4/p1", Status: rex.Done})
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-5", Workspace: "w5", Tab: "w5/t1", Pane: "w5/p1", Status: rex.Idle})
+	})
+	src := head + line(1, "pane=w1/p1 ws="+ws+"1") + line(2, "pane=w2/p1 ws="+ws+"2") +
+		line(3, "pane=w3/p1 ws="+ws+"3") + line(4, "pane=w4/p1 ws="+ws+"4") + line(5, "pane=w5/p1")
+	n, err := note.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := map[string]reply{}
+	for i := 1; i <= 5; i++ {
+		replies[fmt.Sprintf("o/r#%d", i)] = reply{out: issue("OPEN", "", "")}
+	}
+	gh := &fake{t: t, keyOf: ghKey(t), replies: replies}
+	plan := Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()}.Gather(t.Context(), n)
+	if w := rx.Writes(); w != "" {
+		t.Errorf("rex writes %q, want none", w)
+	}
+	_, applied, _, err := plan.Apply([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Applied{
+		{Item: "i1", Ref: "o/r#1", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w1/p1"},
+		{Item: "i4", Ref: "o/r#4", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w4/p1"},
+	}
+	if !slices.EqualFunc(applied, want, equalApplied) {
+		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, want)
+	}
+}

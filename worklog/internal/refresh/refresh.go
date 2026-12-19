@@ -26,7 +26,9 @@
 //     failure is a warning ([Plan.Warnings]) naming the task, and fails no other step.
 //   - rex, for an IN_PROGRESS item with a dispatch marker, which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
-//     item goes to WAITING, never DONE.
+//     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
+//     the name the dispatch gave it stopped without moving its item: it goes to WAITING with
+//     [StalledPrefix], for attention to list. A working or renamed agent, and a session's, move nothing.
 //   - rex, for an item in *Sent to other repos* marked **sent** or **acked**: the agent it
 //     was sent to, once settled, has replied when its output after the item's prompt holds
 //     GitHub links; the item is marked **acked** and the new links are added to its line. Its
@@ -208,7 +210,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, it *note.Item, sent bool) 
 	// a send, is the user's agent, and its leaving says nothing of the item.
 	if it.Dispatch != nil && it.Dispatch.Pane != "" && it.Dispatch.Workspace != "" && from == note.InProgress {
 		checked = true
-		waiting, reason := g.worker(ctx, it.Dispatch.Pane)
+		waiting, reason := g.worker(ctx, it.Dispatch.Pane, it.Dispatch.Workspace)
 		if waiting != "" {
 			p.moves = append(p.moves, m.transition(note.Waiting, waiting))
 			return
