@@ -2,6 +2,7 @@ package automerge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
@@ -43,7 +45,15 @@ type Pass struct {
 	Out      io.Writer // one line per decision
 	// Events is where the pass reports a project's failure (package events); nil keeps none.
 	Events events.Sink
+	// Backoff spaces out re-reading a stack that stayed unchanged (package backoff); nil reads
+	// every stack every pass.
+	Backoff *backoff.Store
 }
+
+// watchPrefix starts the key of a stack in the backoff state, followed by its repo and name.
+const watchPrefix = "merge "
+
+func watchKey(repo string, s Stack) string { return watchPrefix + repo + " " + stackName(s) }
 
 // Run merges, for each project with an auto_merge policy, the stack that qualifies; a project
 // without one is never touched. At most one stack is merged per project and pass: a merge
@@ -53,6 +63,15 @@ func (p Pass) Run(ctx context.Context, projects map[string]config.Project) error
 	if p.Events == nil {
 		p.Events = events.Discard
 	}
+	// A project that has no policy no longer watches its stacks.
+	p.Backoff.Prune(func(k string) bool {
+		repo, ok := strings.CutPrefix(k, watchPrefix)
+		if !ok {
+			return true
+		}
+		repo, _, _ = strings.Cut(repo, " ")
+		return projects[repo].AutoMerge != nil
+	})
 	var errs []error
 	for _, repo := range slices.Sorted(maps.Keys(projects)) {
 		pol := projects[repo].AutoMerge
@@ -94,17 +113,31 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 	for _, s := range skipped {
 		p.say("%s: %s", repo, s)
 	}
+	// A stack that is gone (merged, closed, or changed in membership) is no longer watched.
+	watched := map[string]bool{}
+	for _, s := range stacks {
+		watched[watchKey(repo, s)] = true
+	}
+	p.Backoff.Prune(func(k string) bool {
+		return !strings.HasPrefix(k, watchPrefix+repo+" ") || watched[k]
+	})
 	var errs []error
 	for _, s := range stacks {
+		key := watchKey(repo, s)
+		if !p.Backoff.Due(key) {
+			continue // unchanged at its last read: not due, and no call is made for it
+		}
 		vs, err := p.evaluate(ctx, repo, pol, proj, note, s)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
 			continue
 		}
 		if !Qualifies(vs) {
+			p.Backoff.Observe(key, fingerprint(s, vs))
 			p.say("%s: %s held: %s", repo, stackName(s), strings.Join(Held(vs), "; "))
 			continue
 		}
+		p.Backoff.Forget(key)
 		if err := p.merge(ctx, repo, note.NextPart, s, vs); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
 		}
@@ -193,4 +226,13 @@ func stackName(s Stack) string {
 		nums[i] = "#" + strconv.Itoa(o.Number)
 	}
 	return strings.Join(nums, ", ")
+}
+
+// fingerprint is what a read of s found: the open PRs as listed (heads, base, labels, draft) and
+// what the gates loaded of each (checks, mergeability, size, issue labels) with their verdicts.
+// Any difference is a change.
+func fingerprint(s Stack, vs []Verdict) string {
+	a, _ := json.Marshal(s)
+	b, _ := json.Marshal(vs)
+	return backoff.Fingerprint(string(a), string(b))
 }

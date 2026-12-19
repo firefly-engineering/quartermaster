@@ -71,6 +71,7 @@ let
       enable = true;
       interval = 300;
       settings.worklog.command = "/custom/worklog";
+      settings.backoff.tick = "10m";
     };
   };
   # The timer's PATH: the profile's bin, then the extra entries, then the system defaults.
@@ -122,6 +123,19 @@ let
     boundCommand home == pkgs.lib.getExe qm.worklog
     && boundCommand overridden == "/custom/worklog"
     && boundCommand bosunOnly == null;
+  # The backoff's tick is derived from the interval; an explicit one in settings wins.
+  boundTick =
+    cfg:
+    pkgs.lib.attrByPath [
+      "programs"
+      "quartermaster"
+      "bosun"
+      "settings"
+      "backoff"
+      "tick"
+    ] null cfg.config;
+  backoffTick =
+    boundTick home == "300s" && boundTick withExtraPath == "300s" && boundTick overridden == "10m";
   timer =
     if pkgs.stdenv.hostPlatform.isDarwin then
       config.launchd.agents.bosun.config.StartInterval == 300
@@ -140,6 +154,7 @@ assert timer;
 assert refusesNoInterval;
 assert workPath;
 assert workCommand;
+assert backoffTick;
 {
   package = qm.worklog;
   bosun = qm.bosun;
@@ -166,6 +181,8 @@ assert workCommand;
     pkgs.runCommand "bosun-module-check" { } ''
       grep -qFx '[worklog]' ${bosunToml}
       grep -qFx 'command = "${pkgs.lib.getExe qm.worklog}"' ${bosunToml}
+      grep -qFx '[backoff]' ${bosunToml}
+      grep -qFx 'tick = "300s"' ${bosunToml}
       ${pkgs.lib.optionalString (!pkgs.stdenv.hostPlatform.isDarwin) ''
         # The rendered unit quotes the whole assignment, so a PATH entry with a space stays one value.
         grep -qFx 'Environment="PATH=${timerPath spaced [ "/opt/my dir/bin" ]}"' \

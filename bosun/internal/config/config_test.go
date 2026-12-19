@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
@@ -395,4 +396,38 @@ func firstTier(t *testing.T) string {
 		t.Fatalf("tiers: %v, %v", tiers, err)
 	}
 	return tiers[0]
+}
+
+func TestLoadBackoff(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, toml, wantErr string
+		base, max           time.Duration
+	}{
+		{"defaults", "", "", 5 * time.Minute, 2 * time.Hour},
+		{"cap", "[backoff]\nmax = \"1h\"\n", "", 5 * time.Minute, time.Hour},
+		{"tick and cap", "[backoff]\ntick = \"10m\"\nmax = \"30m\"\n", "", 10 * time.Minute, 30 * time.Minute},
+		{"not a duration", "[backoff]\nmax = \"soon\"\n", "backoff.max", 0, 0},
+		{"not positive", "[backoff]\ntick = \"0s\"\n", "backoff.tick", 0, 0},
+		{"cap under tick", "[backoff]\ntick = \"10m\"\nmax = \"5m\"\n", "backoff.max: want at least tick", 0, 0},
+		{"unknown key", "[backoff]\nmin = \"1m\"\n", "unknown key backoff.min", 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if base, max := cfg.Backoff.Durations(); base != tt.base || max != tt.max {
+				t.Errorf("durations = %v, %v; want %v, %v", base, max, tt.base, tt.max)
+			}
+		})
+	}
 }

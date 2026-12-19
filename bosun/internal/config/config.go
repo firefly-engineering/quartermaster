@@ -43,6 +43,7 @@ type Config struct {
 	PrivateOff map[string]string `toml:"-"`
 	Filter     *Filter           `toml:"filter"` // every project's, unless it has its own
 	Worklog    Worklog           `toml:"worklog"`
+	Backoff    Backoff           `toml:"backoff"`
 	Dispatch   *Limits           `toml:"dispatch"` // the global cap; required once a project has a dispatch table
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
 	Linear map[string]LinearWorkspace `toml:"linear"`
@@ -105,6 +106,9 @@ func (c Config) validate() error {
 		if err := c.Linear[ws].validate(); err != nil {
 			errs = append(errs, fmt.Errorf("linear.%q.%w", ws, err))
 		}
+	}
+	if err := c.Backoff.validate(); err != nil {
+		errs = append(errs, fmt.Errorf("backoff.%w", err))
 	}
 	if c.Worklog.Config != "" && !filepath.IsAbs(c.Worklog.Config) {
 		errs = append(errs, fmt.Errorf("worklog.config %q is not an absolute path", c.Worklog.Config))
@@ -225,9 +229,10 @@ func load(opts Options) (Config, error) {
 		Projects map[string]toml.Primitive   `toml:"projects"`
 		Filter   **Filter                    `toml:"filter"`
 		Worklog  *Worklog                    `toml:"worklog"`
+		Backoff  *Backoff                    `toml:"backoff"`
 		Dispatch **Limits                    `toml:"dispatch"`
 		Linear   *map[string]LinearWorkspace `toml:"linear"`
-	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear}
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)

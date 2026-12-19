@@ -86,6 +86,11 @@ in
         programs.quartermaster.bosun.settings.worklog.command = lib.mkIf worklogCfg.enable (
           lib.mkDefault (lib.getExe worklogCfg.package)
         );
+        # The backoff's tick is the timer's interval, which bosun cannot see: derive it, never state
+        # it twice. A value the developer sets in `settings` wins.
+        programs.quartermaster.bosun.settings.backoff.tick = lib.mkIf (cfg.interval != null) (
+          lib.mkDefault "${toString cfg.interval}s"
+        );
         xdg.configFile."quartermaster/bosun.toml" = lib.mkIf (cfg.settings != { }) {
           source = toml.generate "bosun.toml" cfg.settings;
         };
