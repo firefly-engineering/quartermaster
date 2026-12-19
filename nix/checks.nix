@@ -51,6 +51,30 @@ let
       extraPath = [ "/opt/homebrew/bin" ];
     };
   };
+  withEnv = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      environment.SSH_AUTH_SOCK = "/run/my agent.sock";
+    };
+  };
+  envPathSet = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      environment.PATH = "/x";
+    };
+  };
+  refusesEnvPath = !(builtins.tryEval envPathSet.activationPackage.drvPath).success;
+  # The extra variable sits beside PATH on the platform being checked.
+  envExtra =
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      withEnv.config.launchd.agents.bosun.config.EnvironmentVariables.SSH_AUTH_SOCK
+      == "/run/my agent.sock"
+      && envPath withEnv == timerPath withEnv [ ]
+    else
+      builtins.elem "\"SSH_AUTH_SOCK=/run/my agent.sock\"" withEnv.config.systemd.user.services.bosun.Service.Environment
+      && envPath withEnv == timerPath withEnv [ ];
   spaced = homeWith {
     programs.quartermaster.bosun = {
       enable = true;
@@ -153,6 +177,8 @@ assert builtins.elem qm.bosun config.home.packages;
 assert timer;
 assert refusesNoInterval;
 assert workPath;
+assert envExtra;
+assert refusesEnvPath;
 assert workCommand;
 assert backoffTick;
 {

@@ -617,6 +617,7 @@ programs.quartermaster.bosun = {
   interval = 300;    # seconds between passes; required, no default
   settings = { };    # → quartermaster/bosun.toml
   extraPath = [ ];   # directories added to the timer's PATH; empty by default
+  environment = { }; # extra environment variables for the timer; empty by default
 };
 ```
 
@@ -626,6 +627,19 @@ bare one. The module gives it `PATH` as the home-manager profile's `bin`
 (`/usr/bin:/bin:/usr/sbin:/sbin`), on both platforms. A tool outside those directories, such as
 Homebrew's `/opt/homebrew/bin`, is found only if its directory is in `extraPath`. Whatever bosun
 runs, a ritual check ([rituals](rituals.md)) included, runs with this `PATH`.
+
+The timer does not inherit the rest of your shell's environment either. `environment` adds
+variables to the launchd agent's `EnvironmentVariables` and the systemd service's `Environment`.
+The usual one is `SSH_AUTH_SOCK`: jj (and git) run under the timer sign commits with whatever
+agent that variable names, and without it launchd hands them the system agent, which holds none
+of your keys:
+
+```nix
+programs.quartermaster.bosun.environment.SSH_AUTH_SOCK = "/path/to/agent.socket";
+```
+
+`PATH` is the module's: setting `environment.PATH` fails evaluation with an assertion; use
+`extraPath`.
 
 When `programs.quartermaster.worklog.enable` is set in the same config, the module sets
 `settings.worklog.command` to that package's `worklog` executable (`mkDefault`, so an explicit
