@@ -22,6 +22,7 @@ func ritualDeps(t *testing.T, claudeFails *bool) Deps {
 	t.Helper()
 	d := fixtureDeps(t, settled(t), true)
 	d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "design": "omp"}
+	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}, "omp": {Kind: "omp", Account: "glm"}}
 	d.Config.Rituals = []config.Ritual{
 		{Name: "gcloud", Scope: "project:acme/infra", Check: []string{"gcloud", "token"},
 			Action: config.RitualAction{Argv: []string{"gcloud", "auth", "login"}}, Timeout: config.Duration(time.Second)},
@@ -52,6 +53,9 @@ func TestRituals(t *testing.T) {
 	}
 	if len(out.Tiers) != 2 || out.Tiers["default"] != "claude" || out.Tiers["design"] != "omp" {
 		t.Errorf("tiers %v, want the [tiers] table", out.Tiers)
+	}
+	if h := out.Harnesses["claude"]; h.Kind != "claude" || h.Account != "claude" || out.Harnesses["omp"].Account != "glm" {
+		t.Errorf("harnesses %v, want each harness's account", out.Harnesses)
 	}
 	got := d.note(t, fixtureDate)
 	for _, want := range []string{"## Rituals\n", "&_item=ritual-gcloud) — check failed: ERROR: reauth ^ritual-gcloud", "gcloud (project:acme/infra): `gcloud auth login` [▶ run](obsidian://shell-commands/?vault=",

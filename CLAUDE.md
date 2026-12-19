@@ -30,6 +30,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `internal/private/` | a project's private tracker config (`private = { remote }`), its remote's checks (exists, URL is not origin's), and the runners over bw and git (ADR 0017) |
 | `internal/ghcache/` | the ETag cache of `gh api` GET reads (`If-None-Match`, a 304 serves the kept body and costs no rate limit), in a directory `main` injects: bosun's state directory, the worklog's cache directory; `ghcachetest` is a fake gh with ETags |
 | `internal/tracker/trackertest/` | a fake tracker, in memory, for the tests of the packages that call one |
+| `internal/quota/` | an account's usage and pace (ADR 0020): `agy usage --json` and Claude Code's status line parsed into windows, `Evaluate` (pure), the cached claude reading (`Record`, `Load`), and the `Meter` bosun judges accounts with |
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |
 | `worklog/internal/note/` | the note parser: every unit of spec §4.1 by source range (ADR 0002) |

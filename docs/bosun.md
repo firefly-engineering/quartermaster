@@ -468,6 +468,67 @@ If the verb fails, the pass fails closed: it dispatches nothing, unblocks nothin
 error, `dispatch: the rituals could not be checked, so nothing is dispatched this tick: ...`,
 which fails the tick. The merge pass still runs.
 
+### Quota
+
+Per [ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md), bosun paces each
+**account**'s agent quota: it picks nothing, and unblocks nothing, whose tier routes to a harness of
+an account that has used its plan faster than the plan renews. An account is the login a harness
+draws on: `account` on a `[harness.<name>]`, its `kind` when absent, so every claude harness shares
+one quota. An antigravity harness may name `pool`, an `agy usage` group such as `"Gemini Models"`,
+to count only that group's windows. Harnesses of one account are of one kind.
+
+The pace, per window the CLI reports (`5h`, `weekly`), is a line from 0 at the window's start to 1
+at its reset:
+
+```
+used <= (length - (reset - now)) / length + pace_margin
+```
+
+An account is **on pace** when every window is. A window with no reset time (unused, or just
+reset) is on pace. `[quota] pace_margin`, a fraction from 0 to 1, is neutral by default (0):
+
+```toml
+[quota]
+pace_margin = 0.05   # let an account run 5% of a window ahead of the line
+```
+
+**Reading usage.** Before it picks, the dispatch pass reads the account of every harness that a
+`[tiers]` entry routes to, once per account and pool:
+
+- *antigravity*: `agy usage --json`, which makes no model call (`command.data.groups[].buckets[]`:
+  `window`, `remaining_fraction`, optional `reset_time`). `agy` is looked up on `PATH`.
+- *claude*: Claude Code gives `rate_limits` only to a session's status line, so
+  `worklog quota record --account <name>` keeps what its status line passes it, with the time, in
+  the worklog's cache directory (`$XDG_CACHE_HOME`, else `~/.cache`, `/quartermaster/worklog`), and
+  bosun reads that. The reading is as fresh as the last reply of a session on this machine. For
+  a status line that already runs a script:
+
+  ```sh
+  #!/bin/sh
+  input=$(cat)
+  printf '%s' "$input" | worklog quota record --account claude   # prints nothing, exits 0
+  printf '%s' "$input" | jq -r '"\(.model.display_name)"'       # your own status line
+  ```
+
+  Any other kind of harness is not paced.
+
+A reading that cannot be had is **unknown**, and holds nothing: agy failing or missing, no reading
+kept, or a reading taken before a window's reset (it describes the window before). The pass says so,
+one line per account and pool per tick: `dispatch: quota of claude unknown, holding nothing: no
+reading kept: pipe the status line into ...`.
+
+**The hold.** While an account is ahead of pace, the pass skips each issue whose tier (its
+`tier:` label, else its project's) routes to one of its harnesses, a triage dispatch of such a
+project, and the unblock of an `IN_REVIEW` item of such a tier. The first hold of a harness is
+named on the output: `dispatch: held back for harness claude: the claude account is ahead of pace:
+5h window 80% used, 50% elapsed, resets ...`. Running agents are never stopped, and `task_dispatch`,
+`prompt_send` and ▶, which the developer starts, are never held. The hold is the
+[`quota-<account>` event](#events), which `attention` lists, so you see it before starting work by
+hand; a later tick that reads the account on pace closes it. Work whose tier routes to another
+account goes on.
+
+The merge pass starts no agent and is never held.
+
 ### A pick
 
 Each pick is two `worklog note` calls:
@@ -808,18 +869,19 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
 | `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section, not of a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
+| `quota-<account>` | `bosun-quota-<account>` | an account's [quota](#quota) is ahead of pace and the picks and unblocks of its tiers are held; one per account, which belongs to no project: its item is one of the note-level `## Bosun` section. `<account>` is sanitised as `<project>` is | `bosun holds picks for the claude account, its quota is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); running agents go on, picks resume once it is back on pace` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
 into `-`: `Acme/web_app` is `acme-web-app`, a valid item id. Two configured projects that
 differ only in where a `-`, `.`, `_` or `/` falls would share their events, and are not supported.
-The `budget` and `refresh` events have no `<project>` part: it names no project, so its id cannot move with the
+The `budget`, `refresh` and `quota-<account>` events have no `<project>` part: it names no project, so its id cannot move with the
 configured projects.
 
 Each is an item of *Decisions for you* in the project's section, upserted with `item`
 (item_upsert) from the tick's end, once per kind and project, whichever pass reported it. The
-`budget` and `refresh` events are the exception: their items, `bosun-budget` and `bosun-refresh`, are those of the note-level `## Bosun`
+`budget`, `refresh` and `quota-<account>` events are the exception: their items, `bosun-budget`, `bosun-refresh` and `bosun-quota-<account>`, are those of the note-level `## Bosun`
 section ([spec §4.1](spec.md#41-addressable-units)), upserted with neither repo nor bucket and
 closed by id wherever it is, so a change in the configured projects cannot orphan it; `attention`
 lists it as it lists the others, `why` `event`, and a note without the section gains it after

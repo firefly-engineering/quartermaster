@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -604,5 +605,41 @@ func TestRitualAction(t *testing.T) {
 	}
 	if err := act(t.Context(), []string{"missing"}); err == nil {
 		t.Error("a missing program started")
+	}
+}
+
+// `quota record` keeps a status line's usage for the account and ignores garbage: it prints
+// nothing and exits 0, so a status line can pipe into it unconditionally (ADR 0020).
+func TestQuotaRecord(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	record := func(in string, args ...string) (int, string) {
+		h.stdin = strings.NewReader(in)
+		var out, errb bytes.Buffer
+		code := run(append([]string{"quota", "record"}, args...), &out, &errb, h)
+		return code, out.String() + errb.String()
+	}
+	const sample = `{"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":1766188800}}}`
+	if code, out := record(sample, "--account", "claude"); code != 0 || out != "" {
+		t.Fatalf("code %d, output %q", code, out)
+	}
+	r, err := quota.Load(cacheDir(h.getenv, h.home), "claude")
+	if err != nil || !r.Taken.Equal(h.now()) || len(r.Windows) != 1 || r.Windows[0].Used != 0.125 {
+		t.Fatalf("reading %+v, %v", r, err)
+	}
+	for _, in := range []string{"", "garbage", "{}", "\x00\xff"} {
+		if code, out := record(in, "--account", "claude"); code != 0 || out != "" {
+			t.Errorf("%q: code %d, output %q", in, code, out)
+		}
+	}
+	if r2, _ := quota.Load(cacheDir(h.getenv, h.home), "claude"); len(r2.Windows) != 1 {
+		t.Errorf("garbage replaced the reading: %+v", r2)
+	}
+	if code, _ := record(sample); code != 2 {
+		t.Errorf("no --account: code %d, want 2", code)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"quota"}, &out, &errb, h); code != 2 {
+		t.Errorf("bare quota: code %d", code)
 	}
 }

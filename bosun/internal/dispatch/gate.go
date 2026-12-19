@@ -102,3 +102,11 @@ func (r *run) sayHeldItem(repo string, it worklog.Item, rit worklog.Ritual) {
 		r.report(err)
 	}
 }
+
+// sayQuotaItem says that the quota of an account keeps item it from being unblocked, once per
+// harness: quotaHolds has said the harness's hold already, so this only names the item.
+func (r *run) sayQuotaItem(repo string, it worklog.Item, why string) {
+	if err := r.say(fmt.Sprintf("dispatch: %s: ^%s not unblocked: %s", repo, it.ID, why)); err != nil {
+		r.report(err)
+	}
+}

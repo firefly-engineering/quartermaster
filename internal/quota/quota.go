@@ -1,0 +1,102 @@
+// Package quota reads an account's usage of its agent plan and says whether it is on pace (ADR
+// 0020): used no faster than the plan renews, pro-rated to the time left before each window's
+// reset. The pace is a pure function ([Evaluate]); the readings come from `agy usage --json`
+// ([ParseAgy]) and from Claude Code's status line, which `worklog quota record` keeps in the
+// worklog's cache directory ([Record], [Load]). A [Meter] ties them together for bosun.
+//
+// The package reads neither the environment nor the cwd: the caller passes the cache directory,
+// the clock and the way to run agy.
+package quota
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The kinds of harness whose usage a reading exists for.
+const (
+	KindClaude      = "claude"
+	KindAntigravity = "antigravity"
+)
+
+// Paced reports whether usage can be read for a harness of kind.
+func Paced(kind string) bool { return kind == KindClaude || kind == KindAntigravity }
+
+// The windows a plan renews by, as agy names them.
+const (
+	Window5h     = "5h"
+	WindowWeekly = "weekly"
+)
+
+// Length is the length of the window called name, and whether it is one this package knows.
+func Length(name string) (time.Duration, bool) {
+	switch name {
+	case Window5h:
+		return 5 * time.Hour, true
+	case WindowWeekly:
+		return 7 * 24 * time.Hour, true
+	}
+	return 0, false
+}
+
+// Window is the usage of one renewal window.
+type Window struct {
+	Name  string        `json:"name"`            // Window5h or WindowWeekly
+	Used  float64       `json:"used"`            // the fraction of the allowance spent, 0 to 1
+	Reset time.Time     `json:"reset,omitzero"`  // when the window renews; zero when the reading has none
+	Len   time.Duration `json:"length,omitzero"` // the window's length
+}
+
+// State is whether an account is on pace.
+type State int
+
+// The states. Unknown is what usage that cannot be read, or is older than a reset, gives.
+const (
+	OnPace State = iota
+	Over
+	Unknown
+)
+
+func (s State) String() string {
+	return [...]string{"on pace", "ahead of pace", "unknown"}[s]
+}
+
+// Verdict is the pace of an account and, for Over and Unknown, why.
+type Verdict struct {
+	State State
+	Why   string
+}
+
+// Evaluate is the pace of windows, read at taken and judged at now: a window is on pace when
+// `used <= (length - (reset - now)) / length + margin`, with no reset time on pace, and a window
+// whose reset has passed since taken unknown, as its reading is of the window before. Any window
+// over makes the account Over; else any unknown makes it Unknown.
+func Evaluate(windows []Window, taken, now time.Time, margin float64) Verdict {
+	var over, unknown []string
+	for _, w := range windows {
+		if w.Reset.IsZero() {
+			continue // unused or just reset
+		}
+		if !now.Before(w.Reset) && taken.Before(w.Reset) {
+			unknown = append(unknown, fmt.Sprintf("%s window reset at %s, after the reading", w.Name, w.Reset.UTC().Format(time.RFC3339)))
+			continue
+		}
+		elapsed := 1.0
+		if w.Len > 0 {
+			elapsed = float64(w.Len-w.Reset.Sub(now)) / float64(w.Len)
+		}
+		elapsed = min(max(elapsed, 0), 1)
+		if w.Used > elapsed+margin {
+			over = append(over, fmt.Sprintf("%s window %.0f%% used, %.0f%% elapsed, resets %s",
+				w.Name, w.Used*100, elapsed*100, w.Reset.UTC().Format(time.RFC3339)))
+		}
+	}
+	switch {
+	case len(over) > 0:
+		return Verdict{Over, strings.Join(over, "; ")}
+	case len(unknown) > 0:
+		return Verdict{Unknown, strings.Join(unknown, "; ")}
+	}
+	return Verdict{State: OnPace}
+}

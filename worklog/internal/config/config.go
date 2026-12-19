@@ -22,6 +22,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/projects"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
@@ -135,6 +136,21 @@ type Harness struct {
 	Kind    string   `toml:"kind"`
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`
+	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
+	// empty means Kind, so every harness of a kind shares one quota. Harnesses of one account
+	// share a kind.
+	Account string `toml:"account"`
+	// Pool narrows an antigravity account to one of its pools, an `agy usage` group's name such
+	// as "Gemini Models"; empty counts every pool.
+	Pool string `toml:"pool"`
+}
+
+// AccountName is the account h draws on: Account, or Kind when it names none.
+func (h Harness) AccountName() string {
+	if h.Account != "" {
+		return h.Account
+	}
+	return h.Kind
 }
 
 // Program is the word typed to start h's agent: Command, or Kind when Command is empty. Neither
@@ -376,11 +392,22 @@ func validateHarnesses(cfg Config) error {
 		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
 		}
+		if p := cfg.Harness[name].Pool; p != "" && kind != quota.KindAntigravity {
+			return fmt.Errorf("harness.%s.pool is for an antigravity harness: kind %q has no pools", name, kind)
+		}
 		if base, k, ok := counterOf(name); ok && k > 1 {
 			if _, other := cfg.Harness[base]; other {
 				return fmt.Errorf("harness %q reads as agent %q's %d-th: rename one, as an agent's name carries its harness's", name, base, k)
 			}
 		}
+	}
+	kinds := map[string]string{} // the kind of each account
+	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
+		h := cfg.Harness[name]
+		if k, ok := kinds[h.AccountName()]; ok && k != h.Kind {
+			return fmt.Errorf("harness.%s: account %q is of kind %q, not %q: one login is one program's", name, h.AccountName(), k, h.Kind)
+		}
+		kinds[h.AccountName()] = h.Kind
 	}
 	if _, ok := cfg.Tiers[DefaultTier]; !ok {
 		return errors.New("[tiers] has no default: every tier it does not list goes there")
