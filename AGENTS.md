@@ -46,6 +46,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `skills/mass-implement/` | the mass-implement skill: implement a DAG of tickets, then ship a clean PR stack; skill-only (ADR 0010) |
 | `skills/embed.go` | embeds the worklog skill into the binary |
 | `skills/tiers.go` | cuts the tier list from the embedded skill's tier table, for config and `item_upsert` (ADR 0011) |
+| `docs/embed.go` | embeds docs/rituals.md for the config test; no binary imports it |
 | `.claude-plugin/plugin.json` | the skill bundle's manifest |
 | `nix/` | package, skill bundle, home-manager module, checks |
 
@@ -75,10 +76,9 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
   so results hit across workspaces. A test must not open a fixture by a relative
   path: that keys Go's test cache by the checkout, and `worklog/internal/tools`
   re-ran in every fresh workspace (~30s) until its fixtures were embedded (#340; `note`,
-  `quota` and `dashboard` in #343). A fuzz target's `f.Fuzz` opens `testdata/fuzz` the
-  same way: skip it unless `-fuzz` is set or a crasher is saved, as `FuzzSpliceNoop` does.
-  `worklog/internal/config` still re-runs per workspace (it reads `docs/rituals.md`,
-  1.1s, #344), in parallel with the rest. `TestRealWorklog` re-runs on every `just test`
+  `quota` and `dashboard` in #343; `config` in #344). A fuzz target's `f.Fuzz` opens
+  `testdata/fuzz` the same way: skip it unless `-fuzz` is set or a crasher is saved, as
+  `FuzzSpliceNoop` does. Only `TestRealWorklog` re-runs on every `just test`
   by design (it builds the worklog binary, which Go's test cache cannot see), ~2.5s, and is
   the floor of the wall time. Uncached `worklog/internal/tools` (`-count=1`) is still
   ~25-31s: it is the cost of any edit to a package it imports, not a cache miss.
