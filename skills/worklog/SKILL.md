@@ -347,7 +347,12 @@ the item's `tier`, from this table only.
 | `quality-review` | review a change for correctness and the repo's standards | `session` | `/code-review` |
 | `security-review` | review a change for security holes | `session` | `/security-review` |
 
-Give an item its route's default tier. Raise an `/implement` item to
+The route table's tier column is a suggestion for triage, not a stamp: a task's tier is the
+`tier:<name>` label on its issue ([ADR 0020](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md)).
+When triage makes an issue `ready-for-agent`, it adds the label for the tier that best fits the
+work (a GitHub label, or a Linear label of the same name), and bosun copies it onto the item it
+creates. An item you write yourself from an issue takes that issue's label; with none, give it its
+route's default tier. Raise an `/implement` item to
 `complex-implementation` when its ticket leaves a call open or spans modules. A route the
 table does not list gets the tier that best fits its work. A batch takes any one of its
 tickets' tiers. When the user overrides a tier, by asking or by editing the note, keep

@@ -78,7 +78,7 @@ prompt.
 
 ## Session
 
-An available agent of a **harness**'s kind in the project's **workspace** and checkout,
+An available agent of a **harness** in the project's **workspace** and checkout,
 picked for each prompt rather than fixed. Its workspace may be created on demand, and the
 tool never closes it ([ADR 0011](docs/adr/0011-a-work-items-tier-routes-it-to-a-harness.md)).
 Not rex's session, which is a workspace.

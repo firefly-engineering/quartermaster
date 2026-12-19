@@ -386,9 +386,9 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"tiers.default", `"claude"`, "not defined"},
 		},
 		{
-			name: "two harnesses of one kind",
-			file: "[harness.claude]\nkind = \"claude\"\n[harness.glm]\nkind = \"omp\"\n[harness.kimi]\nkind = \"omp\"\n",
-			want: []string{`"glm"`, `"kimi"`, `"omp"`},
+			name: "a harness named as another's second agent",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.claude-2]\nkind = \"claude\"\n",
+			want: []string{`"claude-2"`, `"claude"`, "agent"},
 		},
 		{
 			name: "a harness without a kind",
@@ -589,5 +589,38 @@ func TestLoadProjectLinear(t *testing.T) {
 				t.Errorf("Linear = %+v", l)
 			}
 		})
+	}
+}
+
+// Several harnesses may share a kind (ADR 0020): claude at two models, and antigravity.
+func TestLoadHarnessesOfOneKind(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, DefaultPath: write(t, `
+[harness.fast]
+kind = "claude"
+args = ["--model", "haiku"]
+[harness.deep]
+kind = "claude"
+args = ["--model", "opus", "--effort", "high"]
+[harness.agy]
+kind = "antigravity"
+command = "agy"
+args = ["--model", "m", "--effort", "low"]
+[tiers]
+default = "fast"
+design = "deep"
+research = "agy"
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.HarnessesOfKind("claude"); !reflect.DeepEqual(got, []string{"deep", "fast"}) {
+		t.Errorf("HarnessesOfKind(claude) = %v", got)
+	}
+	if name, h := cfg.HarnessFor("research"); name != "agy" || h.Program() != "agy" || h.Kind != "antigravity" {
+		t.Errorf("research -> %q %+v", name, h)
+	}
+	if h := cfg.Harness["agy"]; h.Prompt("/implement x") != "/implement x" {
+		t.Errorf("antigravity rewrites a slash command: %q", h.Prompt("/implement x"))
 	}
 }

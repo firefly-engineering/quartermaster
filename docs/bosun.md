@@ -289,9 +289,10 @@ weight = 10                      # optional, 0 when unset: higher first, at a ti
 ```
 
 There is no default cap, so a missing or non-positive `max` fails the load, as does a project
-table with no `[dispatch] max`. A tier is a property of a task, not of a project, so `tier` is
-optional and only a fallback stamp: without it bosun upserts its items with no tier and the
-worklog's default tier applies. When set it is checked against the table the worklog skill owns
+table with no `[dispatch] max`. A tier is a property of a task, not of a project: it comes from the
+issue's `tier:<name>` label (below), so `tier` is optional and only a fallback stamp for an issue
+with no usable label: without it bosun upserts its items with no tier and the worklog's default tier
+applies. When set it is checked against the table the worklog skill owns
 (`skills/tiers.go`), and an unknown tier fails the load. The worklog's own
 routing ([ADR 0011](adr/0011-a-work-items-tier-routes-it-to-a-harness.md)) picks the harness. `weight`
 may be negative.
@@ -448,12 +449,12 @@ While a ritual is due, the pass holds back what its `scope` covers:
 | Scope | Holds back |
 |---|---|
 | `global` | everything: no unblock, no pick |
-| `harness:<name>` | an unblock of an item, and a pick in a project, whose tier routes to that harness |
+| `harness:<name>` | an unblock of an item, and a pick whose tier routes to that harness: the tier of the issue's label, else its project's |
 | `project:<owner/repo>` | that project's unblocks and picks |
 
 bosun does not know the harness a tier routes to: the worklog does, through `[tiers]`. The verb
 therefore returns the table, and bosun resolves a tier as the worklog does, its own entry, else
-`default`. An item's tier is its own, `""` for none; a project's picks use its `dispatch.tier`, `""` when unset, which routes to `default`.
+`default`. An item's tier is its own, `""` for none. A pick's is its issue's `tier:` label, else its project's `dispatch.tier`, `""` when unset, which routes to `default`. A project whose own tier routes to a held harness is held whole: its picks are not looked at one by one.
 
 The pass names each hold on its output, with the ritual and the reason its check gave:
 `dispatch: o/web: held back: ritual login (harness:claude) is due: check failed: expired`, or
@@ -473,9 +474,18 @@ Each pick is two `worklog note` calls:
 
 1. `item` (item_upsert) creates the work item in the project's *Agent queue*, in `TODO`: its id
    is `<repo>-<N>` (`web-12`) or a Linear issue's lowercased identifier (`eng-412`), its title
-   the issue's (one line, without ` — `), its ref, and the project's tier;
+   the issue's (one line, without ` — `), its ref, and its tier (below);
 2. `dispatch` (task_dispatch) with `"mode": "fresh"` starts the agent in the issue's own
    workspace (spec §9.2).
+
+**The tier** is the issue's `tier:<name>` label, a GitHub label or a Linear label of that name
+([ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md)): triage writes it
+when it makes the issue `ready-for-agent`, and bosun copies it onto the item it creates. The name is
+checked against the table the worklog skill owns (`skills/tiers.go`). No label, or one naming no
+tier, leaves the project's `dispatch.tier` (none when unset, so `[tiers] default` applies); an
+unknown one is also said once, on the pick's output, as `dispatch: o/web#12: label tier:nonsense
+names no tier: no tier set`. A tier an item already has is never changed: bosun sets it only when it
+creates the item, so the developer's edit wins.
 
 A failed dispatch leaves the item `TODO`, is reported with the issue's ref on stderr, and the
 pass goes on to the next pick. The next pass retries the item.

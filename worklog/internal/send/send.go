@@ -4,7 +4,7 @@
 // Any web page can open the button's obsidian:// URI, so the only inputs are a date and an
 // item id, both validated. The prompt text comes from the user's own note, and reaches
 // rex as an argument, never through a shell. The work item's tier picks a harness through
-// config, and the harness's kind picks the agent, or one is spawned when none is available
+// config, and the harness's name picks the agent, or one is spawned when none is available
 // (ADR 0011). Each send records the agent's pane on the item, through the engine.
 package send
 
@@ -316,16 +316,16 @@ func (s Sender) project(n *note.Note, it *note.Item, label string) (string, erro
 }
 
 // agent is the agent p goes to for harness name, h: the first in `agent list` order in p's
-// workspace, of h's kind, idle or done, whose cwd is p's checkout or under it. A fresh
+// workspace, of harness name (Matches), idle or done, whose cwd is p's checkout or under it. A fresh
 // dispatch's agent works in a checkout of its own, so it is never picked. With none available,
-// busy ones of the kind included, it spawns one.
+// busy ones of the harness included, it spawns one.
 func (s Sender) agent(ctx context.Context, p Prompt, name string, h config.Harness) (rex.Agent, error) {
 	agents, err := s.client().AgentList(ctx)
 	if err != nil {
 		return rex.Agent{}, err
 	}
 	for _, a := range agents {
-		if a.Workspace == p.To.ID && a.Kind == h.Kind && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd) {
+		if a.Workspace == p.To.ID && Matches(s.Config, p.Repo, a, name) && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd) {
 			return a, nil
 		}
 	}

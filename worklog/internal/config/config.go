@@ -129,16 +129,17 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 
 // Harness is an agent program and how rex starts it: its kind, the process name rex reports
-// for it, the command that starts it, and its arguments (ADR 0011). Config holds at most one
-// harness per kind.
+// for it, the command that starts it, and its arguments (ADR 0011). Several harnesses may
+// share a kind, told apart by their names and arguments (ADR 0020).
 type Harness struct {
 	Kind    string   `toml:"kind"`
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`
 }
 
-// Program is the word typed to start h's agent: Command, or Kind when Command is empty. Agents
-// are matched by Kind, never by Program.
+// Program is the word typed to start h's agent: Command, or Kind when Command is empty. Neither
+// matches an agent: Kind is the process rex reports, and the harness's name, which send gives
+// the agent's, says which harness it is (send.HarnessOf).
 func (h Harness) Program() string {
 	if h.Command != "" {
 		return h.Command
@@ -364,7 +365,6 @@ func validateHarnesses(cfg Config) error {
 	if _, ok := cfg.Harness[reservedHarness]; ok {
 		return errors.New("[harness.worker] is gone: name your harnesses and map tiers to them in [tiers]")
 	}
-	byKind := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
 		if !validHarnessName(name) {
 			return fmt.Errorf("harness.%s: a harness name must match [a-z][a-z0-9_-]*", strconv.Quote(name))
@@ -376,10 +376,11 @@ func validateHarnesses(cfg Config) error {
 		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
 		}
-		if other, ok := byKind[kind]; ok {
-			return fmt.Errorf("harnesses %q and %q are both of kind %q: keep one harness per kind", other, name, kind)
+		if base, k, ok := counterOf(name); ok && k > 1 {
+			if _, other := cfg.Harness[base]; other {
+				return fmt.Errorf("harness %q reads as agent %q's %d-th: rename one, as an agent's name carries its harness's", name, base, k)
+			}
 		}
-		byKind[kind] = name
 	}
 	if _, ok := cfg.Tiers[DefaultTier]; !ok {
 		return errors.New("[tiers] has no default: every tier it does not list goes there")
@@ -489,6 +490,29 @@ func validateRituals(cfg *Config) error {
 		}
 	}
 	return nil
+}
+
+// counterOf splits name, a harness name, into the name before a trailing `-<k>` and k, as send
+// numbers the agents of one harness: ok is false when name ends in no such number.
+func counterOf(name string) (base string, k int, ok bool) {
+	i := strings.LastIndexByte(name, '-')
+	if i <= 0 {
+		return "", 0, false
+	}
+	k, err := strconv.Atoi(name[i+1:])
+	return name[:i], k, err == nil
+}
+
+// HarnessesOfKind is the names of the harnesses of kind, sorted.
+func (c Config) HarnessesOfKind(kind string) []string {
+	var names []string
+	for name, h := range c.Harness {
+		if h.Kind == kind {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // validHarnessName reports whether name matches [a-z][a-z0-9_-]*, so it fits an agent name.

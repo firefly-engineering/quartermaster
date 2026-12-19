@@ -13,3 +13,10 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the right-hand column to match whatever vocabulary you actually use.
+
+## Tier label
+
+When triage makes an issue `ready-for-agent`, it also adds `tier:<name>`, `<name>` being a tier of
+the worklog skill's `## Tiers` table (`tier:basic-implementation`, `tier:complex-implementation`).
+bosun copies it onto the work item it creates ([ADR 0020](../adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md)).
+No label leaves the item with no tier, which the worklog routes through `[tiers] default`.

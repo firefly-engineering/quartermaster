@@ -131,3 +131,24 @@ func TestRitualsUnknownFailsClosed(t *testing.T) {
 		t.Errorf("log %q", n.log)
 	}
 }
+
+// A harness ritual holds back an issue whose tier label routes to that harness, though its
+// project's own tier routes elsewhere; an issue of another harness goes.
+func TestRitualGatesLabelledTier(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1, "tier:refactoring")) // not in tiers: [tiers] default, claude
+	f.Add(ready("o/a", 2, "tier:"+tier))       // omp, as the project's own
+	n := &notes{}
+	var out strings.Builder
+	p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: worklog.Rituals{States: []worklog.Ritual{due("login", "harness:claude")}, Tiers: tiers}}
+	if err := p.Run(t.Context(), ghCfg(9, "o/a")); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := dispatched(n), []string{"dispatch a-2 fresh"}; !slices.Equal(got, want) {
+		t.Errorf("dispatches %q, want %q", got, want)
+	}
+	if !strings.Contains(out.String(), "o/a#1: held back: ritual login") {
+		t.Errorf("report lacks the hold:\n%s", &out)
+	}
+}
