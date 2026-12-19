@@ -139,7 +139,7 @@ func All(d Deps) []Tool {
 			Description: "List what waits on the user, read-only (ADR 0014, ADR 0018). in_session: every agent pane whose " +
 				"program reports blocked, with the record whose dispatch marker records the pane, if any. async: every " +
 				"open record that is WAITING with a summary starting question:, stuck: (with its tier) or stalled:, and " +
-				"every open record labelled decision, triage, ritual or event. Each has its project, record id and pane " +
+				"every open record of kind decision, triage, ritual or event. Each has its project, record id and pane " +
 				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +
 				"warning says so",
 			Run: d.attention,
@@ -184,8 +184,8 @@ func All(d Deps) []Tool {
 		},
 		Def[ProcessSetInput, ProcessSetOutput]{
 			Name: "process_set", Verb: "process",
-			Description: "Add a Process entry, or reword or settle one by its 1-based place. A settled entry " +
-				"leaves Process, so the next day_open does not carry it over.",
+			Description: "Legacy: add a Process entry to a note of the old layout, or reword or settle one by its 1-based place. " +
+				"Nothing carries Process over: a process change to keep is a decision record (item_upsert).",
 			Run: d.processSet,
 		},
 		Def[NextSetInput, NextSetOutput]{
@@ -223,22 +223,21 @@ func All(d Deps) []Tool {
 		},
 		Def[RefreshInput, RefreshOutput]{
 			Name: "refresh", Verb: "refresh",
-			Description: "Reconcile the note with GitHub, Linear and rex, applying only what the evidence proves " +
+			Description: "Reconcile the records with GitHub, Linear and rex, applying only what the evidence proves " +
 				"(spec §11): a merged PR or an issue closed as completed moves its item to DONE with the PR or " +
 				"commit; an issue closed as not planned or a duplicate, to DROPPED; a dispatched IN_PROGRESS " +
 				"item whose pane is gone or whose agent exited, to WAITING (\"worker exited\"), never DONE; a " +
 				"reply with links to an item sent to another repo marks it acked. On a DONE or DROPPED item's fresh " +
 				"dispatch, it closes the finished worker's tab, then, on a later refresh, removes its checkout, never " +
-				"forced. Keeps each project's triage candidates as items of its Triage bucket, and moves one to DONE " +
-				"once its issue leaves triage. Also ticks paired checkboxes " +
-				"and derives icons. Returns what it changed and every item it checked and left, with why.",
+				"forced. Keeps each project's triage candidates as records of kind triage, and moves one to DONE " +
+				"once its issue leaves triage. Returns what it changed and every record it checked and left, with why.",
 			Run: d.refresh,
 		},
 		Def[RitualsInput, RitualsOutput]{
 			Name: "rituals", Verb: "rituals",
-			Description: "Run every configured ritual's check (ADR 0019) and keep the note's Rituals section to match: " +
-				"a due ritual (check exits non-zero, times out or does not start) gets a ritual-<name> item, with its scope " +
-				"and action, and a ritual whose check passes moves its open item to DONE. A check's stdout is discarded " +
+			Description: "Run every configured ritual's check (ADR 0019) and keep its records to match: " +
+				"a due ritual (check exits non-zero, times out or does not start) gets a ritual-<name> record of kind ritual, with its scope " +
+				"and action, and a ritual whose check passes moves its open record to DONE. A check's stdout is discarded " +
 				"and never written; the item's summary holds one short line of its stderr. Returns each ritual's name, " +
 				"scope, due and why. With no ritual configured it writes nothing.",
 			Run: d.rituals,
@@ -262,20 +261,19 @@ func All(d Deps) []Tool {
 				"with the closing line asking it to update the item. The item's tier picks the harness through [tiers] " +
 				"(default when it has none); the prompt goes to the first idle or done agent of that harness (matched by name, not kind) there " +
 				"whose cwd is in the project's checkout. With none, it spawns one of the harness in a new tab there, which " +
-				"stays as the session. Records the pane on the item's marker (pane=), unless the marker records a fresh " +
-				"dispatch (ws=), which it keeps, and leaves the item's state.",
+				"stays as the session. Records the pane in the record's pane, unless the record has a ws (a fresh " +
+				"dispatch), which it keeps, and leaves the record's state.",
 			Run: d.promptSend,
 		},
 		Def[TaskDispatchInput, TaskDispatchOutput]{
 			Name: "task_dispatch", Verb: "dispatch",
-			Description: "Start work on a ref, a GitHub owner/repo#N or a Linear <workspace>/<TEAM>-<N> (whose project is the one whose note " +
-				"section holds its work item, which it must have), a private task beadwork:owner/repo/<task> (its item must be in its repo's section), or a work item by id: a batch, which has no ref, or an " +
+			Description: "Start work on a ref, a GitHub owner/repo#N or a Linear <workspace>/<TEAM>-<N> (whose project is its record's repo, which it must have), a private task beadwork:owner/repo/<task> (its record's repo must be that repo), or a work item by id: a batch, which has no ref, or an " +
 				"item dispatched as its ref. Mode session (the default) sends the work item's prompt, or /implement <url>, " +
 				"to the project's session as prompt_send does, and records the pane on the work item. Mode fresh " +
 				"creates or reuses the ref's workspace, named issue-<N>, a Linear issue's lowercased identifier or a private task's lowercased id, or the batch's, named after its item id (jj workspace, else git " +
 				"worktree, under dispatch.workspace_root), starts the harness [tiers] maps the item's tier to (default " +
 				"when it has none) in a new tab there and prompts it, with /implement <url>, a private task's title, description and comments, or the batch's prompt, " +
-				"then records the pane and workspace on the work item and moves it to IN_PROGRESS. Dispatched fresh " +
+				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane and ws). Dispatched fresh " +
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
 			Run: d.taskDispatch,
 		},

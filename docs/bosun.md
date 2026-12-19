@@ -37,8 +37,8 @@ budget_floor = 10   # percent of a resource's limit; 10 when unset; 0 turns the 
 A `budget_floor` outside 0 to 100 fails the load. A budget that cannot be read (`gh` missing, an
 answer that is not JSON) holds nothing: bosun prints `GitHub rate-limit budget unknown, running the
 passes` and goes on, since the passes report a missing `gh` themselves. The worklog's `refresh` is held like a pass, since it reads GitHub too. The hold is the [`budget`
-event](#events), one for the tick, which belongs to no project: its item is one of the note-level
-`## Bosun` section ([spec §4.1](spec.md#41-addressable-units)), closed by a later tick that finds
+event](#events), one for the tick, which belongs to no project: its record is of kind `event` with no repo
+([spec §4.5](spec.md#45-records)), closed by a later tick that finds
 every resource above the floor.
 
 The worklog's `refresh` shares the reader (`internal/tracker`), but warns instead of skipping, since
@@ -875,9 +875,9 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 |---|---|---|---|
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
-| `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section, not of a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
-| `quota-<account>` | `bosun-quota-<account>` | an account's [quota](#quota) is ahead of pace and the picks and unblocks of its tiers are held; one per account, which belongs to no project: its item is one of the note-level `## Bosun` section. `<account>` is sanitised as `<project>` is | `bosun holds picks for the claude account, its quota is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); running agents go on, picks resume once it is back on pace` |
-| `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its item is one of the note-level `## Bosun` section | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
+| `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its record is of kind `event` with no repo, not a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
+| `quota-<account>` | `bosun-quota-<account>` | an account's [quota](#quota) is ahead of pace and the picks and unblocks of its tiers are held; one per account, which belongs to no project: its record is of kind `event` with no repo. `<account>` is sanitised as `<project>` is | `bosun holds picks for the claude account, its quota is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); running agents go on, picks resume once it is back on pace` |
+| `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

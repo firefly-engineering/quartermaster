@@ -37,7 +37,7 @@ shown by the **dashboard**.
 
 ## Project
 
-A GitHub repo, `owner/repo`, worked on that day. Has one section in the note.
+A GitHub repo, `owner/repo`. A day's **journal** has a section for each project it has a Part for.
 
 ## Part
 
@@ -46,15 +46,14 @@ batch Part records the run of a **batch**, or of one ticket's `/implement`.
 
 ## Bucket
 
-A fixed-name group under a project's *What remains*, in notes before records. Superseded by
-the **dashboard**'s views. _Avoid_ in new text.
+History: a fixed-name group under a project's *What remains*, in notes before **records**. Superseded
+by the **dashboard**'s views. _Avoid_ in new text.
 
 ## Work item
 
-A unit of work with an **item id** and a **state**, kept as a **record**. Its id comes from
-its ref (`quartermaster-268`), or is a slug when it has none.
-Agent-tracked ones carry a status icon. A **manual action** carries a task checkbox
-instead and belongs to the user.
+A unit of work with an **item id**, a **kind** and a **state**, kept as a **record**. Its id comes from
+its ref (`quartermaster-268`), or is a slug when it has none. A **manual action** is one the user ticks
+and belongs to them.
 
 ## Batch
 
@@ -68,13 +67,13 @@ The next skill that moves a work item, such as `/triage`, `/implement` or
 
 ## Prompt
 
-The self-contained text a work item sends to a session, kept in its `qm-prompt`
-block (`herdr-prompt` in older notes, still read).
+The self-contained text a work item sends to a session, kept in its **record**'s body (in a
+`qm-prompt` block; `herdr-prompt` in older notes, still read).
 
 ## Button
 
-A ▶ link in the note that makes Obsidian run `worklog send` for one work item's
-prompt.
+A ▶ link, a **record**'s `run` property, that makes Obsidian run `worklog send` for one work
+item's prompt.
 
 ## Session
 
@@ -132,7 +131,7 @@ to a stronger harness.
 An issue, PR or task, unambiguous across projects: `owner/repo#N` on GitHub,
 `<workspace>/<TEAM>-<N>` on Linear ([ADR 0013](docs/adr/0013-linear-is-a-second-tracker.md)), or
 `beadwork:owner/repo/<task>` for a task on a project's private tracker, such as
-`beadwork:acme/web/bw-a1b2`, written in a note as the link `[bw-a1b2](beadwork:acme/web/bw-a1b2)`
+`beadwork:acme/web/bw-a1b2`, written as the link `[bw-a1b2](beadwork:acme/web/bw-a1b2)`
 ([ADR 0017](docs/adr/0017-a-project-may-have-a-private-tracker.md)).
 
 ## Tracker
@@ -159,7 +158,7 @@ What waits on the developer: an agent **pane** reporting `blocked`, a work item 
 ## Ritual
 
 Something only the developer can renew, that agents stall without: a harness's login, a cloud
-CLI's reauthentication. Declared with a check, and listed under *Rituals* while due
+CLI's reauthentication. Declared with a check, and kept as a **record** while due
 ([ADR 0019](docs/adr/0019-rituals-keep-agents-unblocked.md)). _Avoid_: chore, routine.
 
 ## Triage candidate
@@ -183,6 +182,21 @@ A project's deterministic gates under which bosun merges a PR stack with no huma
 A work item's note, `items/<id>.md`: its state and what views show in frontmatter, its
 prompt in the body. Its state outlives the day: in any state but `TODO`, it claims its issue.
 
+## Kind
+
+What a **record** is: an issue to work, a decision for the developer, an issue to triage, a manual
+action, a ritual, one of bosun's events, or work sent to another repo. The **dashboard**'s views tell
+records apart by it.
+
+## Claim
+
+A **record** in any state but `TODO`: its issue is taken, whatever the day, and bosun never picks it.
+Creating a record claims nothing; dispatching it does.
+
+## Journal
+
+See **Note**: the day's note, which says what the day was and holds no work items.
+
 ## Dashboard
 
 The static note whose views, over the **records**, show *Next*, what waits on the user, what
@@ -190,5 +204,5 @@ runs, what is in review, the agent queue and the backlog.
 
 ## Carry-over
 
-The open items of the previous note, each given a **verdict**: keep, defer or drop. Only in
-notes before **records**, which need none.
+History: the open items of the previous note, each given a **verdict**: keep, defer or drop. Only in
+notes before **records**, which need none. _Avoid_ in new text.
