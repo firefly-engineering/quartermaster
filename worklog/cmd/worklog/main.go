@@ -27,6 +27,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -47,14 +48,15 @@ type host struct {
 	cwd      string   // relative --config and --vault resolve against it; "" when unknown
 	lookPath func(string) (string, error)
 	now      func() time.Time
-	exe      string // this executable's path, which a ritual's tab runs; "" when unknown
+	exe      string    // this executable's path, which a ritual's tab runs; "" when unknown
+	stdin    io.Reader // what `quota record` reads; nil reads nothing
 }
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	exe, _ := os.Executable()
-	return host{exe: exe,
+	return host{exe: exe, stdin: os.Stdin,
 		getenv: os.Getenv, environ: os.Environ(), home: home, cwd: cwd,
 		lookPath: exec.LookPath, now: time.Now,
 	}
@@ -72,7 +74,8 @@ func usage(stderr io.Writer) int {
 		"       worklog send <vault> <date> <item-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <item-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
-		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>")
+		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
+		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
 
@@ -97,6 +100,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return jump(args[1:], stdout, stderr, h)
 	case "ritual":
 		return ritualVerb(args[1:], stdout, stderr, h)
+	case "quota":
+		return quotaVerb(args[1:], stderr, h)
 	case "send":
 		if len(args) != 4 {
 			return usage(stderr)
@@ -204,6 +209,32 @@ func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stderr, "worklog ritual:", err)
 		return 1
 	}
+	return 0
+}
+
+// quotaVerb is `worklog quota record --account <name>` (ADR 0020): it keeps the status line JSON
+// on stdin as the account's latest usage reading, in the cache directory. A status line pipes
+// into it unconditionally, so it prints nothing and exits 0 on any input, whatever it cannot
+// keep; only a command line that is no `record --account <name>` is a usage error.
+func quotaVerb(args []string, stderr io.Writer, h host) int {
+	if len(args) == 0 || args[0] != "record" {
+		return usage(stderr)
+	}
+	fs := flag.NewFlagSet("quota record", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	account := fs.String("account", "", "the account the reading is of: a harness's account, its kind by default")
+	if err := fs.Parse(args[1:]); err != nil || *account == "" || fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	var in []byte
+	if h.stdin != nil {
+		in, _ = io.ReadAll(io.LimitReader(h.stdin, 1<<20))
+	}
+	now := time.Now
+	if h.now != nil {
+		now = h.now
+	}
+	_ = quota.Record(quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), *account, in, now())
 	return 0
 }
 
@@ -327,14 +358,7 @@ func absolute(p, cwd string) string {
 // quartermaster/worklog. A relative XDG_CACHE_HOME is ignored, as the XDG spec requires. It
 // returns "" when neither base is known, which keeps the cache in memory only.
 func cacheDir(getenv func(string) string, home string) string {
-	base := getenv("XDG_CACHE_HOME")
-	if !filepath.IsAbs(base) {
-		if home == "" {
-			return ""
-		}
-		base = filepath.Join(home, ".cache")
-	}
-	return filepath.Join(base, "quartermaster", "worklog")
+	return quota.CacheDir(getenv("XDG_CACHE_HOME"), home)
 }
 
 // deps are the tools' dependencies, from the configuration and the host.

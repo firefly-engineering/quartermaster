@@ -1156,3 +1156,78 @@ esac
 		})
 	}
 }
+
+// TestTickPacesQuota holds the picks of a tier that routes to an antigravity account ahead of
+// pace, read through a fake agy, and writes its event; an account on pace dispatches (ADR 0020).
+func TestTickPacesQuota(t *testing.T) {
+	t.Parallel()
+	const issue = `echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]'`
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	// A 5h window that resets in 2.5h: half of it has elapsed.
+	usage := func(remaining string) string {
+		return `{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":` + remaining +
+			`,"reset_time":"` + now.Add(150*time.Minute).Format(time.RFC3339) + `"}]}]}}}`
+	}
+	for _, tt := range []struct {
+		name      string
+		remaining string
+		dispatch  bool
+	}{{"ahead of pace", "0.2", false}, {"on pace", "0.8", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			bin, home := t.TempDir(), t.TempDir()
+			log := filepath.Join(bin, "calls")
+			gh := script(t, bin, "gh", `case "$*" in
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy") `+issue+` ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+			agy := script(t, bin, "agy", `[ "$*" = "usage --json" ] || exit 1
+echo '`+usage(tt.remaining)+`'
+`)
+			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"tiers":{"default":"agy"},"harnesses":{"agy":{"kind":"antigravity","account":"antigravity","pool":"Gemini Models"}}}' ;;
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+			cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+			toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
+				"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n"
+			if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h := testHost(home)
+			h.now = func() time.Time { return now }
+			h.lookPath = func(name string) (string, error) {
+				switch name {
+				case "gh":
+					return gh, nil
+				case "agy":
+					return agy, nil
+				}
+				if filepath.IsAbs(name) {
+					return name, nil
+				}
+				return "", errors.New("not found: " + name)
+			}
+			var out, errb bytes.Buffer
+			if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+				t.Fatalf("tick = %d: %s", code, errb.String())
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(calls), `"mode":"fresh"`); got != tt.dispatch {
+				t.Errorf("dispatched = %v, want %v:\n%s", got, tt.dispatch, calls)
+			}
+			// The project's tier routes through [tiers] default to agy; the event is written only
+			// when the account is ahead of pace.
+			if got := strings.Contains(string(calls), "bosun-quota-antigravity"); got == tt.dispatch {
+				t.Errorf("event written = %v, dispatched %v:\n%s", got, tt.dispatch, calls)
+			}
+		})
+	}
+}

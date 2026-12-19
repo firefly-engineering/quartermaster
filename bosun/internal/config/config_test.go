@@ -460,3 +460,31 @@ func TestLoadGitHubBudgetFloor(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadQuotaPaceMargin(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, toml string
+		want       float64
+		wantErr    string
+	}{
+		{"default is neutral", "", 0, ""},
+		{"set", "[quota]\npace_margin = 0.05\n", 0.05, ""},
+		{"over 1", "[quota]\npace_margin = 1.5\n", 0, "quota.pace_margin"},
+		{"negative", "[quota]\npace_margin = -0.1\n", 0, "quota.pace_margin"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || cfg.Quota.PaceMargin != tt.want {
+				t.Fatalf("margin = %v, %v; want %v", cfg.Quota.PaceMargin, err, tt.want)
+			}
+		})
+	}
+}

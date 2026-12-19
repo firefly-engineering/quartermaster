@@ -24,13 +24,26 @@ type RitualsOutput struct {
 	Written
 	Rituals []ritual.State    `json:"rituals" jsonschema:"every configured ritual, in config order, with whether its check says it is due; empty when none is configured"`
 	Tiers   map[string]string `json:"tiers" jsonschema:"the [tiers] table: a tier, or default, to the harness it routes to; how a caller maps a harness: ritual's scope to the tiers it covers"`
+	// Harnesses is each harness's kind, account and pool, which bosun paces the quota of (ADR 0020).
+	Harnesses map[string]HarnessAccount `json:"harnesses" jsonschema:"each harness's kind, account (its kind when it names none) and antigravity pool, by the harness's name; how a caller maps a harness to the quota it draws on"`
+}
+
+// HarnessAccount is the login a harness draws on.
+type HarnessAccount struct {
+	Kind    string `json:"kind"`
+	Account string `json:"account"`
+	Pool    string `json:"pool,omitempty"`
 }
 
 // rituals runs every ritual's check and keeps the note's *Rituals* section to match (ADR 0019).
 // With no ritual configured it writes nothing, and needs no note.
 func (d Deps) rituals(ctx context.Context, in RitualsInput) (RitualsOutput, error) {
 	states, w, err := d.checkRituals(ctx, in.Date, "rituals", d.Config.Rituals)
-	return RitualsOutput{Written: w, Rituals: states, Tiers: maps.Clone(d.Config.Tiers)}, err
+	hs := make(map[string]HarnessAccount, len(d.Config.Harness))
+	for name, h := range d.Config.Harness {
+		hs[name] = HarnessAccount{Kind: h.Kind, Account: h.AccountName(), Pool: h.Pool}
+	}
+	return RitualsOutput{Written: w, Rituals: states, Tiers: maps.Clone(d.Config.Tiers), Harnesses: hs}, err
 }
 
 // RitualCheck runs the check of the one ritual called name and updates its item in the note of

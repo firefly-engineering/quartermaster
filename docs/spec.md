@@ -92,6 +92,8 @@ args = ["--model", "glm-5"]
 [harness.agy]
 kind = "antigravity"            # the process name rex reports for it
 command = "agy"                 # optional: the word typed to start it, when not the kind
+pool = "Gemini Models"          # optional, antigravity: the `agy usage` group it draws on
+# account = "work"              # optional: the login it draws on, which bosun paces (ADR 0020); its kind when absent
 
 [tiers]                         # a work item's tier to a harness name
 default = "claude"              # every tier not listed, and every item with no tier
@@ -117,7 +119,9 @@ Rex is the multiplexer agents run under ([ADR 0012]), and every section describe
 A **harness** is `[harness.<name>]`: a `kind`, the name rex reports for its agent's
 foreground process; an optional `command`, the one word typed to
 start it, `kind` when absent or empty (a wrapper such as `agy`, which execs the process
-`antigravity`); and its `args`. `[tiers]` maps a
+`antigravity`); its `args`; an optional `account`, the login it draws on, `kind` when absent, so bosun
+paces the quota of every harness of an account together ([ADR 0020]); and, for kind `antigravity`,
+an optional `pool`, one of `agy usage`'s groups, to count only that group's windows. `[tiers]` maps a
 work item's tier to a harness name; a tier it does not list, and an item with no tier, go
 to `default` ([ADR 0011]). The built-in defaults are one harness, `claude` (kind
 `claude`, no args), and `[tiers]` naming only `default = "claude"`: with no user
@@ -130,6 +134,8 @@ never merge inside a table. After merging, each of these is a load error:
   `## Tiers` table ([ADR 0005]); the error lists the valid ones;
 - a `[tiers]` value names a harness that is not defined;
 - a harness has no `kind`;
+- a harness has a `pool` and is not of kind `antigravity`;
+- one `account` is named by harnesses of two kinds;
 - a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
   carries its harness's, so the two could not be told apart);
 - a harness `command` has whitespace: it is one word, and its arguments go in `args`;
@@ -444,7 +450,7 @@ transition, writes, and commits one jj change. It does not run `refresh` first
 | `status_set` | Rewrite the status line. | — |
 | `carryover_verdict` | Record keep / defer / drop on a carry-over row; keep moves it into its project's bucket. A keep with no title, on a row linking a work item as `[[<prev>#^<id>\|^<id>]]`, takes that item's title from the note the link names, without its ref link, cost, route, tier, sent status and summary, and its ref, cost, route and tier unless given; any other row's text is the title. The row stays as written. | — |
 | `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the item (`worklog item ^id is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); the *Triage* bucket ([ADR 0018]): for each project with a section, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` item per candidate that no item of the project tracks yet, with the issue's ref and title and an id derived from the ref as dispatch derives it, behind the prefix `triage-` so it never shares an id with the *Agent queue* item bosun makes for the same ref (`triage-web-12`, `triage-eng-412`, `triage-bw-a1b2`); it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves an item of *Triage* with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other item: not one outside *Triage*, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched item, ticked checkboxes. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` item with a `fresh` dispatch marker whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws=` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `DONE` or `DROPPED` item with a `fresh` dispatch marker, it also closes the dispatch's tab once its worker is finished, and drops `pane=` from the marker; on a later `refresh`, with `ws=` alone left, it removes the dispatch's checkout and drops `ws=`, and the marker with it ([§9.2]). It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
-| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep the *Rituals* section ([§4.1]) to match, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers}`, the rituals in config order, `why` the reason when due, and `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers; the checks run before the note's lock is taken. With no ritual configured it writes nothing and needs no note. `refresh` runs the same code, and returns the states as `rituals`. | — |
+| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep the *Rituals* section ([§4.1]) to match, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers, and `harnesses` each harness's `{kind, account, pool?}` by name, so a caller can tell which account a tier draws on ([ADR 0020]); the checks run before the note's lock is taken. With no ritual configured it writes nothing and needs no note. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `projects_read` | The projects the config declares, sorted by repo: `{projects: [{repo, linear?: {team, project?}}]}`, `linear` when `projects."o/r".linear` names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team from it ([bosun](bosun.md)). | — |
 | `prompt_send` | Send a work item's prompt block to its session; the tool form of `worklog send` ([§9.1]). It records the prompted pane on the item's `qm` marker and leaves its state. | — |
 | `task_dispatch` | Start work on a ref, or on a work item by id, such as a batch, which has no ref ([§9.2]). Exactly one of the two is given. | `task_dispatch` |
@@ -465,6 +471,16 @@ returns at once and waits on nothing: the tab's own process learns the action ex
 click. The tab stays open after the program ends, to read its output. A sentence action, or a name no
 `[[rituals]]` entry has, opens nothing and is an error. `ritual` is a CLI command only, not a tool: an agent
 never runs an action, and quartermaster runs one only for a click.
+
+`worklog quota record --account <name>` keeps the usage of an account ([ADR 0020]): it reads on stdin the JSON
+Claude Code passes a status line ([statusline](https://code.claude.com/docs/en/statusline)): `rate_limits.five_hour`
+and `rate_limits.seven_day`, each with `used_percentage` (0 to 100, possibly a float) and `resets_at` (epoch seconds),
+either of which may be missing. It keeps the latest reading, with the time it was taken, as
+`quota-<account>.json` in the worklog's cache directory (`$XDG_CACHE_HOME`, else `~/.cache`, then
+`quartermaster/worklog`), replaced atomically, and bosun reads it to [pace](bosun.md#quota) the account. It prints
+nothing and exits 0 on any input, garbage or none included, so a status line can pipe into it unconditionally;
+input with no usage leaves the kept reading as it is. A command line that is not `record --account <name>` is a
+usage error, exit 2. It reads no config and writes no note. `quota` is a CLI command only, not a tool.
 
 Times come from the clock (UTC). A tool that records an event the user timed takes an
 explicit `at`; nothing estimates a time.

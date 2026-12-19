@@ -31,6 +31,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
@@ -459,7 +460,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo}
+	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h)}
 	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
 	// check that cannot run holds back everything. A day with no note has nothing to dispatch.
 	if p.Rituals, p.RitualsErr = wl.Rituals(ctx); errors.Is(p.RitualsErr, worklog.ErrNoNote) {
@@ -498,6 +499,25 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		_, _ = fmt.Fprintf(stdout, "dispatch: %v; the next pass lists in full\n", serr)
 	}
 	return err
+}
+
+// agyTimeout bounds `agy usage --json`, which makes no model call.
+const agyTimeout = 30 * time.Second
+
+// quotaMeter reads each account's usage for the quota hold (ADR 0020): claude's from the
+// worklog's cache directory, where `worklog quota record` keeps it, antigravity's from `agy usage
+// --json` when agy is on PATH. [quota] pace_margin is the margin.
+func quotaMeter(cfg config.Config, h host) quota.Meter {
+	m := quota.Meter{Dir: quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
+	if agy, err := h.lookPath("agy"); err == nil {
+		run := runner(agy, h.environ)
+		m.Agy = func(ctx context.Context) ([]byte, error) {
+			ctx, cancel := context.WithTimeout(ctx, agyTimeout)
+			defer cancel()
+			return run(ctx, "usage", "--json")
+		}
+	}
+	return m
 }
 
 // verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks

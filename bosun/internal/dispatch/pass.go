@@ -74,6 +74,9 @@ type Pass struct {
 	// it, which holds back everything.
 	Rituals    worklog.Rituals
 	RitualsErr error
+	// Quota paces each account's agent quota (ADR 0020): a pick or unblock whose tier routes to a
+	// harness of an account ahead of pace is held back. Nil paces none.
+	Quota Quota
 	// Ready keeps the ready issues of each GitHub project between passes, so a pass asks GitHub
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
 	// caller saves it after Run.
@@ -113,6 +116,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
 	}
+	r.paceQuota(ctx)
 	for _, it := range day.Items {
 		r.byID[it.ID] = it
 		if it.Ref != "" {
@@ -287,6 +291,10 @@ type run struct {
 	unlisted map[string]bool
 	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
 	statuses map[string]string
+	// quotaHold is why each harness of an account ahead of pace is held, by harness's name, and
+	// quotaTold the harnesses whose hold the report has said (quota.go).
+	quotaHold map[string]string
+	quotaTold map[string]bool
 }
 
 func (r *run) report(err error) { r.errs = append(r.errs, err) }
@@ -537,7 +545,14 @@ func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 	ref := is.Ref.String()
 	// The project's own tier held the whole project back already (announceHeld); the tier the
 	// issue's label gives may route to a harness a due ritual holds back, which only this issue is.
-	if tier, _, _, _ := tierOf(is, pr.Dispatch.Tier); tier != pr.Dispatch.Tier {
+	tier, _, _, _ := tierOf(is, pr.Dispatch.Tier)
+	if why, held := r.quotaHolds(tier); held {
+		if err := r.say(fmt.Sprintf("dispatch: %s: held back: %s", ref, why)); err != nil {
+			r.report(err)
+		}
+		return candidate{}, false
+	}
+	if tier != pr.Dispatch.Tier {
 		if rit, held := r.gate.holds(repo, tier); held {
 			if err := r.say(fmt.Sprintf("dispatch: %s: held back: %s", ref, describe(rit))); err != nil {
 				r.report(err)
@@ -665,6 +680,9 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		return candidate{}, false
 	case have && t.Marked():
 		return candidate{}, false // its agent is working
+	}
+	if _, held := r.quotaHolds(pr.Dispatch.Tier); held {
+		return candidate{}, false // the triage agent draws on the account that is ahead of pace
 	}
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
 	c.run = func(ctx context.Context) error {

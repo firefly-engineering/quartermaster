@@ -624,3 +624,39 @@ research = "agy"
 		t.Errorf("antigravity rewrites a slash command: %q", h.Prompt("/implement x"))
 	}
 }
+
+// A harness's account is its kind unless it names one, and a pool is antigravity's (ADR 0020).
+func TestLoadHarnessAccounts(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, DefaultPath: write(t, `
+[harness.fast]
+kind = "claude"
+[harness.work]
+kind = "claude"
+account = "work"
+[harness.agy]
+kind = "antigravity"
+pool = "Gemini Models"
+[tiers]
+default = "fast"
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"fast": "claude", "work": "work", "agy": "antigravity"} {
+		if got := cfg.Harness[name].AccountName(); got != want {
+			t.Errorf("%s account = %q, want %q", name, got, want)
+		}
+	}
+	if cfg.Harness["agy"].Pool != "Gemini Models" {
+		t.Errorf("pool = %q", cfg.Harness["agy"].Pool)
+	}
+	for name, body := range map[string]string{
+		"pool of a claude harness": "[harness.c]\nkind = \"claude\"\npool = \"x\"\n[tiers]\ndefault = \"c\"\n",
+		"one account of two kinds": "[harness.c]\nkind = \"claude\"\naccount = \"a\"\n[harness.o]\nkind = \"omp\"\naccount = \"a\"\n[tiers]\ndefault = \"c\"\n",
+	} {
+		if _, err := Load(Options{Home: home, DefaultPath: write(t, body)}); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+}

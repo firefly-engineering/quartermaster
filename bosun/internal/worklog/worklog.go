@@ -382,6 +382,15 @@ type Ritual struct {
 type Rituals struct {
 	States []Ritual
 	Tiers  map[string]string // a tier, or "default", to a harness's name
+	// Harnesses is each harness's kind and account, by its name, which the quota pace is judged by.
+	Harnesses map[string]Harness
+}
+
+// Harness is a harness's kind and the login it draws on (ADR 0020).
+type Harness struct {
+	Kind    string `json:"kind"`
+	Account string `json:"account"`
+	Pool    string `json:"pool,omitempty"` // an antigravity account's pool; "" for all
 }
 
 // Scope prefixes of a ritual, the worklog's `harness:<name>` and `project:<owner/repo>`.
@@ -433,13 +442,14 @@ func (c *Client) Rituals(ctx context.Context) (Rituals, error) {
 		return Rituals{}, err
 	}
 	var v struct {
-		Rituals []Ritual          `json:"rituals"`
-		Tiers   map[string]string `json:"tiers"`
+		Rituals   []Ritual           `json:"rituals"`
+		Tiers     map[string]string  `json:"tiers"`
+		Harnesses map[string]Harness `json:"harnesses"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Rituals{}, fmt.Errorf("worklog note rituals: %w", err)
 	}
-	return Rituals{States: v.Rituals, Tiers: v.Tiers}, nil
+	return Rituals{States: v.Rituals, Tiers: v.Tiers, Harnesses: v.Harnesses}, nil
 }
 
 // Linear is the Linear source of a project, as the worklog's config declares it

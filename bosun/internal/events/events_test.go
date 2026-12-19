@@ -301,3 +301,32 @@ func TestTitlesAreOneLine(t *testing.T) {
 		t.Errorf("title is %d runes", len([]rune(long.Title)))
 	}
 }
+
+// A quota event is one item per account in the note's Bosun section, `bosun-quota-<account>`,
+// closed once the account is back on pace.
+func TestQuotaEventPerAccount(t *testing.T) {
+	t.Parallel()
+	if got := events.ID(events.QuotaKind("Work Claude"), "", 1); got != "bosun-quota-work-claude" {
+		t.Errorf("ID = %q", got)
+	}
+	n := &note{}
+	over := func(s events.Sink) {
+		s.Raise(events.QuotaOver("claude", "5h window 80% used, 50% elapsed"))
+		s.Clear(events.QuotaKind("antigravity"), "")
+	}
+	if _, err := tick(t, n, over); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-quota-claude repo= bucket="" title="bosun holds picks for the claude account`) {
+		t.Fatalf("log %q", n.log)
+	}
+	if _, err := tick(t, n, over); err != nil || len(n.log) != 1 {
+		t.Fatalf("a repeat wrote: %q, %v", n.log, err)
+	}
+	if _, err := tick(t, n, func(s events.Sink) { s.Clear(events.QuotaKind("claude"), "") }); err != nil {
+		t.Fatal(err)
+	}
+	if last := n.log[len(n.log)-1]; last != `transition bosun-quota-claude DONE "cleared: the account is back on pace"` {
+		t.Errorf("log %q", n.log)
+	}
+}

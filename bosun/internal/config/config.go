@@ -48,6 +48,7 @@ type Config struct {
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
 	Linear map[string]LinearWorkspace `toml:"linear"`
 	GitHub GitHub                     `toml:"github"`
+	Quota  Quota                      `toml:"quota"`
 }
 
 // Project is one project's entry in bosun.toml.
@@ -113,6 +114,9 @@ func (c Config) validate() error {
 	}
 	if err := c.GitHub.validate(); err != nil {
 		errs = append(errs, fmt.Errorf("github.%w", err))
+	}
+	if err := c.Quota.validate(); err != nil {
+		errs = append(errs, fmt.Errorf("quota.%w", err))
 	}
 	if c.Worklog.Config != "" && !filepath.IsAbs(c.Worklog.Config) {
 		errs = append(errs, fmt.Errorf("worklog.config %q is not an absolute path", c.Worklog.Config))
@@ -237,7 +241,8 @@ func load(opts Options) (Config, error) {
 		Dispatch **Limits                    `toml:"dispatch"`
 		Linear   *map[string]LinearWorkspace `toml:"linear"`
 		GitHub   *GitHub                     `toml:"github"`
-	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub}
+		Quota    *Quota                      `toml:"quota"`
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)

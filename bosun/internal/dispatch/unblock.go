@@ -235,6 +235,10 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 					r.sayHeldItem(repo, it, rit)
 					continue // a due ritual covers its agent's login
 				}
+				if why, held := r.quotaHolds(it.Tier); held {
+					r.sayQuotaItem(repo, it, why)
+					continue // its agent's account is ahead of pace
+				}
 				items = append(items, it)
 			}
 		}

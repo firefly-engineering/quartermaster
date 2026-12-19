@@ -40,6 +40,11 @@ const (
 	Refresh Kind = "refresh"
 )
 
+// QuotaKind is the kind of the event of account being ahead of pace (ADR 0020): `quota-<account>`,
+// the account sanitised as [Project] does, so its item is `bosun-quota-<account>` in the note's
+// `## Bosun` section. Each account has its own event.
+func QuotaKind(account string) Kind { return Kind("quota-" + Project(account)) }
+
 // Event is a condition that holds: for the project named by Repo, or for no project at all when
 // Repo is empty, one event for the whole tick whose item belongs to the note's `## Bosun` section.
 type Event struct {
@@ -236,7 +241,7 @@ func (r *Recorder) close(ctx context.Context, notes Notes, day worklog.Day, k ke
 	if n == 0 || worklog.Terminal(it.State) {
 		return nil
 	}
-	if err := notes.Transition(ctx, it.ID, "DONE", summaries[k.kind]); err != nil {
+	if err := notes.Transition(ctx, it.ID, "DONE", summary(k.kind)); err != nil {
 		return fmt.Errorf("events: ^%s stays open: %w", it.ID, err)
 	}
 	return nil
@@ -248,6 +253,14 @@ var summaries = map[Kind]string{
 	Hold:   "cleared: fewer items wait in review than max_in_review",
 	Triage: "cleared: no triage dispatch failed",
 	Budget: "cleared: GitHub's rate-limit budget recovered",
+}
+
+// summary is the summary of the item of kind that a tick closes.
+func summary(kind Kind) string {
+	if strings.HasPrefix(string(kind), "quota-") {
+		return "cleared: the account is back on pace"
+	}
+	return summaries[kind]
 }
 
 // say writes the line of an event the note could not take.
@@ -305,4 +318,13 @@ func RefreshFailed(err error) Event {
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	return Event{Kind: Refresh, Title: fmt.Sprintf("bosun could not refresh the note: %s; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries",
 		line(first, 160))}
+}
+
+// QuotaOver is the event of account being ahead of its quota's pace: why says which windows,
+// with what is used and when each resets. It belongs to no project: its item is one of the
+// note's `## Bosun` section, `bosun-quota-<account>`. Picks and unblocks of tiers that route to
+// the account are held; running agents and what the developer starts by hand are not.
+func QuotaOver(account, why string) Event {
+	return Event{Kind: QuotaKind(account), Title: fmt.Sprintf("bosun holds picks for the %s account, its quota is ahead of pace (%s); running agents go on, picks resume once it is back on pace",
+		line(account, 40), line(why, 160))}
 }
