@@ -190,13 +190,13 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 	}{
 		{name: "idle", state: "DROPPED", pane: "w1/p1", close: true,
 			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", ws, 1)) },
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1"}},
+			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1", Workspace: ws}},
 		{name: "a DONE record", state: "DONE", pane: "w1/p1", close: true,
 			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", ws, 1)) },
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DONE", To: "DONE", Pane: "w1/p1", Tab: "w1/t1"}},
+			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DONE", To: "DONE", Pane: "w1/p1", Tab: "w1/t1", Workspace: ws}},
 		{name: "its pane gone", state: "DROPPED", pane: "w1/p1",
 			setup: func(h fakeRex) { h.agents() },
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1"}},
+			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Workspace: ws}},
 		{name: "working", state: "DROPPED", pane: "w1/p1",
 			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "working", ws, 1)) },
 			skip:  "its worker web-13 in pane w1/p1 is working: its tab closes once it is idle or done"},
@@ -216,7 +216,10 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 			c.setup(h)
 			src := finished(t, c.state, c.pane, ws)
 			d := vaultDeps(t, map[string]string{"old-form": src})
-			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, nil)), Rex: h.Client()}
+			// The checkout is gone already: removing it prunes the project's worktrees.
+			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, nil)), Rex: h.Client(),
+				Git:      func(context.Context, ...string) ([]byte, error) { return nil, nil },
+				Projects: config.Projects{Root: "/src"}}
 			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
 			if err != nil {
 				t.Fatal(err)
@@ -229,7 +232,7 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 				applied = []refresh.Applied{*c.apply}
 			}
 			if !slices.EqualFunc(out.Applied, applied, func(a, b refresh.Applied) bool {
-				return a.Item == b.Item && a.Ref == b.Ref && a.From == b.From && a.To == b.To && a.Pane == b.Pane && a.Tab == b.Tab
+				return a.Item == b.Item && a.Ref == b.Ref && a.From == b.From && a.To == b.To && a.Pane == b.Pane && a.Tab == b.Tab && a.Workspace == b.Workspace
 			}) {
 				t.Errorf("applied %+v, want %+v", out.Applied, applied)
 			}
@@ -244,12 +247,12 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 			}
 			r := d.rec(t, "old-form")
 			if c.apply != nil {
-				if r.Pane != "" || r.WS != ws {
-					t.Errorf("record %+v: want its pane dropped and its checkout kept", r)
+				if r.Pane != "" || r.WS != "" {
+					t.Errorf("record %+v: want its pane and its checkout dropped", r)
 				}
-				headline := "old-form pane w1/p1 dropped"
+				headline := "old-form pane w1/p1 dropped checkout removed"
 				if c.apply.Tab != "" {
-					headline = "old-form tab w1/t1 closed"
+					headline = "old-form tab w1/t1 closed checkout removed"
 				}
 				if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
 					"worklog(2026-10-16): refresh: "+headline+"\n") {

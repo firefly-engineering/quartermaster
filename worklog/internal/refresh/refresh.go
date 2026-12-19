@@ -39,17 +39,17 @@
 // `triage` keep the project's triage candidates (ADR 0018), and move to DONE once their issue
 // leaves triage (see triage.go). A tracker that cannot be listed is a warning, never a failure.
 //
-// One step writes outside the vault, on a DONE or DROPPED record whose marker is a fresh
-// dispatch's (`pane` and `ws`): when its pane's agent is idle or done and still bears the name
-// the dispatch gave it, or no agent runs in the pane, Gather closes the pane's tab, and
-// Apply drops `pane` from the record; `ws` stays. A pane already gone just loses `pane`. A
-// running agent is left for the next refresh, and a renamed one keeps its tab: renaming it is
-// how the developer keeps one. A session send's pane, with no `ws`, is never closed.
-//
-// The next refresh, finding `ws` alone, removes that checkout, and Apply drops `ws`. A jj workspace is snapshotted, forgotten in its project and deleted; a git
-// worktree is removed, never forced, so a dirty one stays. A checkout already gone is forgotten,
-// or pruned. A removal that fails keeps `ws` for the next refresh to retry. The checkout's
-// issue-<N> branch is never deleted.
+// One step writes outside the vault, for a record whose marker is a fresh dispatch's (`pane` and
+// `ws`) that is DONE or DROPPED, or that this refresh moves there: when its pane's agent is idle
+// or done and still bearing the name the dispatch gave it, or no agent runs in the pane, Gather
+// closes the pane's tab, and once the tab is closed or gone removes the checkout; Apply moves
+// the record and drops `pane` and `ws`, in one mutation. A pane already gone just loses `pane`.
+// A running agent keeps its tab, and its checkout with it, for a later refresh, and a renamed one
+// keeps its tab: renaming it is how the developer keeps one. A session send's pane, with no
+// `ws`, is never closed. A jj workspace is snapshotted, forgotten in its project and deleted; a
+// git worktree is removed, never forced, so a dirty one stays. A checkout already gone is
+// forgotten, or pruned. A removal that fails keeps `ws` for a later refresh to retry. The
+// checkout's issue-<N> branch is never deleted.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the tracker, jj and
 // git come in as a tracker.Tracker and Runners, rex as a rex.Client, and the projects' checkouts from the
@@ -95,7 +95,7 @@ type Applied struct {
 	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
 	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch: the pane dropped from its marker"`
 	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch: the tab closed with it; absent when it was gone already"`
-	// Workspace is set alone, on the refresh after the one that drops Pane.
+	// Workspace is set with Pane, or alone for a record whose tab was closed already.
 	Workspace string `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 }
 
@@ -149,8 +149,8 @@ type gatherer struct {
 // Gather asks GitHub and rex about every record of recs that is not DONE or DROPPED, in the
 // order given, and returns what the answers prove. recs is every record of the vault: the
 // triage step looks a candidate's ref up among them. A DONE or DROPPED record's finished fresh
-// dispatch has its tab closed here, and its pane dropped by Apply; once its pane is dropped, its
-// checkout is removed here, and its ws dropped by Apply.
+// dispatch has its tab closed here, then its checkout removed, and its pane and ws dropped by
+// Apply; so does a record the plan moves to DONE or DROPPED.
 func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}}
 	p := Plan{}
@@ -211,6 +211,14 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
 			if e.to == note.Done && status != "" {
 				m.wasStatus, m.Status = status, statusDone // GitHub proves the ask done
 			}
+			if rec.WS != "" {
+				// A fresh dispatch's worker is done with it: close its tab and remove its
+				// checkout in this refresh, where its guards allow.
+				var reason string
+				if m, reason = g.release(ctx, m, rec); reason != "" {
+					p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
+				}
+			}
 			p.moves = append(p.moves, m)
 			return
 		}
@@ -270,10 +278,9 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
 	}
 }
 
-// finished closes the tab of a DONE or DROPPED record's fresh dispatch, when its worker is
-// done with it, and plans dropping its pane from the record. A record with no ws is not a
-// fresh dispatch's, so its pane is never closed. A record with a ws alone, its tab closed, has
-// its checkout removed, and plans dropping its ws.
+// finished releases the fresh dispatch of a DONE or DROPPED record, when its worker is done
+// with it (see release). A record with no ws is not a fresh dispatch's, so its pane is never
+// closed.
 func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 	if rec.WS == "" {
 		return
@@ -284,19 +291,33 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 	if rec.Ref != (note.Ref{}) {
 		m.Ref = rec.Ref.String()
 	}
-	var reason string
-	if rec.Pane != "" {
-		m.Pane = rec.Pane
-		m.Tab, reason = g.closeTab(ctx, rec.Pane, rec.WS)
-	} else {
-		m.Workspace = rec.WS
-		reason = g.removeCheckout(ctx, rec.WS)
-	}
+	m, reason := g.release(ctx, m, rec)
 	if reason != "" {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
+	}
+	if m.Pane == "" && m.Workspace == "" {
 		return
 	}
 	p.moves = append(p.moves, m)
+}
+
+// release closes the tab of rec's fresh dispatch and, once the tab is closed or gone, removes its
+// checkout, and plans dropping what it released from the record: m's Pane, then its Workspace. A
+// guard or a failure that stops it is returned as the reason, and what comes after it is left for
+// a later refresh. rec has a ws.
+func (g *gatherer) release(ctx context.Context, m move, rec *record.Record) (move, string) {
+	if rec.Pane != "" {
+		tab, reason := g.closeTab(ctx, rec.Pane, rec.WS)
+		if reason != "" {
+			return m, reason
+		}
+		m.Pane, m.Tab = rec.Pane, tab
+	}
+	if reason := g.removeCheckout(ctx, rec.WS); reason != "" {
+		return m, reason
+	}
+	m.Workspace = rec.WS
+	return m, ""
 }
 
 // closeTask closes the private task (ADR 0017) of a DONE record whose ref is one, when it is still
@@ -378,29 +399,28 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.Task != "" {
 		return nil // the task was closed when the plan was made; the record stays as it is
 	}
-	switch {
-	case m.Workspace != "":
-		if r.WS != m.Workspace {
-			return fmt.Errorf("it no longer records ws %s", m.Workspace)
+	if m.Workspace != "" && r.WS != m.Workspace {
+		return fmt.Errorf("it no longer records ws %s", m.Workspace)
+	}
+	if m.Pane != "" && r.Pane != m.Pane {
+		return fmt.Errorf("it no longer records pane %s", m.Pane)
+	}
+	if m.Workspace == "" && m.Pane == "" && (r.Pane != m.pane || r.WS != m.ws) {
+		return fmt.Errorf("its marker changed since refresh read it")
+	}
+	if m.state != m.from {
+		if err := r.Move(m.state, m.Summary, date); err != nil {
+			return err
 		}
+	}
+	if m.ack != "" {
+		r.Summary = m.ack
+	}
+	if m.Workspace != "" {
 		r.WS = ""
-	case m.Pane != "":
-		if r.Pane != m.Pane {
-			return fmt.Errorf("it no longer records pane %s", m.Pane)
-		}
+	}
+	if m.Pane != "" {
 		r.Pane = ""
-	default:
-		if r.Pane != m.pane || r.WS != m.ws {
-			return fmt.Errorf("its marker changed since refresh read it")
-		}
-		if m.state != m.from {
-			if err := r.Move(m.state, m.Summary, date); err != nil {
-				return err
-			}
-		}
-		if m.ack != "" {
-			r.Summary = m.ack
-		}
 	}
 	return tx.Update(r)
 }
