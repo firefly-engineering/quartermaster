@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"embed"
 	"flag"
 	"os"
 	"path/filepath"
@@ -17,15 +18,22 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files")
 
+// Embedded, not read from disk: a file the test opens by a relative path keys Go's test cache
+// by its path in the checkout, so every fresh jj workspace would re-run this package.
+//
+//go:embed testdata
+var goldens embed.FS
+
 func golden(t *testing.T, name string, got []byte) {
 	t.Helper()
-	p := filepath.Join("testdata", name)
 	if *update {
-		if err := os.WriteFile(p, got, 0o644); err != nil {
+		// The embedded copy is the one from before the write: there is nothing to compare.
+		if err := os.WriteFile(filepath.Join("testdata", name), got, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		return
 	}
-	want, err := os.ReadFile(p)
+	want, err := goldens.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}

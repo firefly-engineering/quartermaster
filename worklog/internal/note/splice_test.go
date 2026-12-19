@@ -2,8 +2,8 @@ package note
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
+	"flag"
+	"io/fs"
 	"testing"
 )
 
@@ -12,7 +12,7 @@ func seedNotes(t testing.TB) [][]byte {
 	t.Helper()
 	var out [][]byte
 	for _, f := range []string{"2026-10-18.md", "units.md"} {
-		b, err := os.ReadFile(filepath.Join("testdata", f))
+		b, err := fixtures.ReadFile("testdata/" + f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,6 +114,12 @@ func TestSpliceNoop(t *testing.T) {
 }
 
 func FuzzSpliceNoop(f *testing.F) {
+	// f.Fuzz opens testdata/fuzz by path, which keys Go's test cache by the checkout, as a fixture
+	// read from disk would. TestSpliceNoop runs the same seeds, so without -fuzz this has work
+	// only once a crasher is saved there.
+	if _, err := fs.Stat(fixtures, "testdata/fuzz"); err != nil && flag.Lookup("test.fuzz").Value.String() == "" {
+		f.Skip("no saved crasher, and TestSpliceNoop covers the seeds")
+	}
 	for _, src := range seedNotes(f) {
 		f.Add(src)
 	}
@@ -228,7 +234,7 @@ func TestInsertBlock(t *testing.T) {
 // that unit and nothing else.
 func TestSpliceRenderedUnit(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile(filepath.Join("testdata", "units.md"))
+	src, err := fixtures.ReadFile("testdata/units.md")
 	if err != nil {
 		t.Fatal(err)
 	}

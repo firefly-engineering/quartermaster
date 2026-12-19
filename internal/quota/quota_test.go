@@ -2,14 +2,20 @@ package quota
 
 import (
 	"context"
+	"embed"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Embedded, not read from disk: a file the test opens by a relative path keys Go's test cache
+// by its path in the checkout, so every fresh jj workspace would re-run this package.
+//
+//go:embed testdata
+var fixtures embed.FS
 
 var now = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
@@ -64,7 +70,7 @@ func TestEvaluateWhyNamesTheWindow(t *testing.T) {
 
 func TestParseAgy(t *testing.T) {
 	t.Parallel()
-	out, err := os.ReadFile("testdata/agy-usage.json")
+	out, err := fixtures.ReadFile("testdata/agy-usage.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +160,7 @@ func TestRecordAndLoad(t *testing.T) {
 
 func TestMeter(t *testing.T) {
 	t.Parallel()
-	out, _ := os.ReadFile("testdata/agy-usage.json")
+	out, _ := fixtures.ReadFile("testdata/agy-usage.json")
 	agy := func(ctx context.Context) ([]byte, error) { return out, nil }
 	// 2026-12-19 12:00: the Gemini 5h window resets at 23:12, so it is 3.5% elapsed; weekly 98% remains.
 	m := Meter{Agy: agy, Now: func() time.Time { return now }}

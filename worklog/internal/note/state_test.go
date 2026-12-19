@@ -3,8 +3,6 @@ package note
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -232,7 +230,7 @@ func TestDeriveIconsSpan(t *testing.T) {
 // TestDeriveIconsUnits: the hand-written icons of units.md already follow the rule.
 func TestDeriveIconsUnits(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile(filepath.Join("testdata", "units.md"))
+	src, err := fixtures.ReadFile("testdata/units.md")
 	if err != nil {
 		t.Fatal(err)
 	}

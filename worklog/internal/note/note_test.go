@@ -6,8 +6,6 @@ import (
 	goparser "go/parser"
 	"go/token"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,7 +20,7 @@ import (
 // TestRealNote parses a day's note as the worklog skill wrote it.
 func TestRealNote(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile(filepath.Join("testdata", "2026-10-18.md"))
+	src, err := fixtures.ReadFile("testdata/2026-10-18.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +246,7 @@ func TestCarryOverRowRef(t *testing.T) {
 // TestUnits covers the units the two notes above do not hold.
 func TestUnits(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile(filepath.Join("testdata", "units.md"))
+	src, err := fixtures.ReadFile("testdata/units.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,12 +507,16 @@ func TestCRLFFrontMatter(t *testing.T) {
 // TestNoRegexp keeps ADR 0002's rule mechanical: the parser imports no regexp package.
 func TestNoRegexp(t *testing.T) {
 	t.Parallel()
-	files, err := filepath.Glob("*.go")
+	files, err := fs.Glob(sources, "*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("glob: %v %v", files, err)
 	}
 	for _, f := range files {
-		af, err := goparser.ParseFile(token.NewFileSet(), f, nil, goparser.ImportsOnly)
+		src, err := sources.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		af, err := goparser.ParseFile(token.NewFileSet(), f, src, goparser.ImportsOnly)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,7 +621,7 @@ func at(src []byte, s Span) string { return string(src[s.Start:s.End]) }
 // placeholder missing from the table fails the test, so it tracks the template.
 func filledTemplate(t *testing.T) []byte {
 	t.Helper()
-	tmpl, err := os.ReadFile("testdata/template-old.md")
+	tmpl, err := fixtures.ReadFile("testdata/template-old.md")
 	if err != nil {
 		t.Fatal(err)
 	}
