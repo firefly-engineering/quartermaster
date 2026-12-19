@@ -26,6 +26,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/skills"
 )
 
 // LabelNeedsInfo is the label the triage agent puts on a Linear issue it could not place, after
@@ -534,6 +535,16 @@ func (r *run) linear(ctx context.Context, repo string, is tracker.Issue) (candid
 func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
+	// The project's own tier held the whole project back already (announceHeld); the tier the
+	// issue's label gives may route to a harness a due ritual holds back, which only this issue is.
+	if tier, _, _, _ := tierOf(is, pr.Dispatch.Tier); tier != pr.Dispatch.Tier {
+		if rit, held := r.gate.holds(repo, tier); held {
+			if err := r.say(fmt.Sprintf("dispatch: %s: held back: %s", ref, describe(rit))); err != nil {
+				r.report(err)
+			}
+			return candidate{}, false
+		}
+	}
 	c := candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}
 	for _, o := range r.day.Objectives {
 		if !worklog.Terminal(o.State) && mentions(o.Text, is) {
@@ -564,7 +575,7 @@ func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 	c.run = func(ctx context.Context) error {
 		if !existing {
 			err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-				ID: id, Repo: repo, Bucket: worklog.AgentQueue, Title: title(is.Title, ref), Ref: ref, Tier: pr.Dispatch.Tier,
+				ID: id, Repo: repo, Bucket: worklog.AgentQueue, Title: title(is.Title, ref), Ref: ref, Tier: r.tier(is, pr.Dispatch.Tier),
 			})
 			if err != nil {
 				return fmt.Errorf("dispatch: %s: %w", ref, err)
@@ -576,6 +587,56 @@ func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, repo))
 	}
 	return c, true
+}
+
+// tier is the tier of the work item made for issue is (ADR 0020), as tierOf says, with a label
+// that names no tier said once: the item is made right after, and a tier an item already has is
+// never changed, as tier is asked only for an item about to be made.
+func (r *run) tier(is tracker.Issue, fallback string) string {
+	tier, unknown, bad, err := tierOf(is, fallback)
+	switch {
+	case err != nil:
+		r.report(fmt.Errorf("dispatch: %s: tier label: %w", is.Ref, err))
+	case bad:
+		if err := r.say(fmt.Sprintf("dispatch: %s: label %s%s names no tier: no tier set", is.Ref, TierLabelPrefix, unknown)); err != nil {
+			r.report(err)
+		}
+	}
+	return tier
+}
+
+// tierOf is the tier the `tier:<name>` label of issue is gives its item. No label, and a label
+// naming no tier of the worklog skill's table, leave fallback, the project's own tier, "" for
+// none, so the worklog routes the item through [tiers] default; unknown is the name such a label
+// gave, and bad that there was one.
+func tierOf(is tracker.Issue, fallback string) (tier, unknown string, bad bool, err error) {
+	name, ok := TierLabel(is.Labels)
+	if !ok {
+		return fallback, "", false, nil
+	}
+	tiers, err := skills.Tiers()
+	if err != nil {
+		return fallback, "", false, err
+	}
+	if !slices.Contains(tiers, name) {
+		return fallback, name, true, nil
+	}
+	return name, "", false, nil
+}
+
+// TierLabelPrefix starts the label that gives an issue's tier: `tier:<name>`.
+const TierLabelPrefix = "tier:"
+
+// TierLabel is the name in the first `tier:<name>` label among labels, and whether there is one.
+// The prefix and the name are compared lowercased.
+func TierLabel(labels []string) (name string, ok bool) {
+	for _, l := range labels {
+		l = strings.ToLower(strings.TrimSpace(l))
+		if n, found := strings.CutPrefix(l, TierLabelPrefix); found {
+			return strings.TrimSpace(n), true
+		}
+	}
+	return "", false
 }
 
 // triage decides what an issue no `repo:` label places needs, among the repos enabled that it

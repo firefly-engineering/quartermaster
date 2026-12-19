@@ -51,7 +51,8 @@ and exits: 0 when signed in, 1 otherwise. It sends no model request, so it spend
 is cheap to run on every `refresh` and `bosun tick`.
 
 The harness scope needs a `[harness.agy]` table (`kind = "antigravity"`, `command = "agy"`) in
-your config.
+your config. A harness scope names a harness, not a kind: with `[harness.fast]` and `[harness.deep]`
+both of kind `claude`, `harness:deep` gates only the tiers `[tiers]` routes to `deep`.
 
 ```toml
 [[rituals]]

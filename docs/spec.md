@@ -90,7 +90,7 @@ kind = "omp"
 args = ["--model", "glm-5"]
 
 [harness.agy]
-kind = "antigravity"            # the process name rex reports; agents are matched by it
+kind = "antigravity"            # the process name rex reports for it
 command = "agy"                 # optional: the word typed to start it, when not the kind
 
 [tiers]                         # a work item's tier to a harness name
@@ -115,7 +115,7 @@ Rex is the multiplexer agents run under ([ADR 0012]), and every section describe
 **workspace** is a rex session, a **tab** a window and a **pane** a block.
 
 A **harness** is `[harness.<name>]`: a `kind`, the name rex reports for its agent's
-foreground process, which agents are matched by; an optional `command`, the one word typed to
+foreground process; an optional `command`, the one word typed to
 start it, `kind` when absent or empty (a wrapper such as `agy`, which execs the process
 `antigravity`); and its `args`. `[tiers]` maps a
 work item's tier to a harness name; a tier it does not list, and an item with no tier, go
@@ -129,13 +129,19 @@ never merge inside a table. After merging, each of these is a load error:
 - a `[tiers]` key is neither `default` nor a tier of the list cut from the worklog skill's
   `## Tiers` table ([ADR 0005]); the error lists the valid ones;
 - a `[tiers]` value names a harness that is not defined;
-- a harness has no `kind`, or two harnesses share one (the error names both);
+- a harness has no `kind`;
+- a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
+  carries its harness's, so the two could not be told apart);
 - a harness `command` has whitespace: it is one word, and its arguments go in `args`;
 - a harness name does not match `[a-z][a-z0-9_-]*`;
 - `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses and map tiers to
   them in `[tiers]`". `worker` is a reserved name.
 
-A harness no tier names is allowed.
+A harness no tier names is allowed. Several harnesses may share a kind ([ADR 0020]): claude at
+two models is two harnesses of kind `claude`, told apart by their names and `args` (`--model`,
+`--effort`). Kind `antigravity` runs `agy` (`command = "agy"`), a wrapper that execs the process
+`antigravity`, the name rex reports; it reports OSC 7501 like claude, takes `--model` and
+`--effort` in `args`, and expands `/<skill>` itself, so a prompt reaches it as written.
 
 A **project** is keyed by `owner/repo`. Every ref the server handles is `owner/repo#N`
 ([ADR 0007]), for a Linear issue `<workspace>/<TEAM>-<N>` ([ADR 0013]), such as `acme/ENG-412`, or
@@ -534,16 +540,22 @@ command. ▶ buttons, `prompt_send` and `task_dispatch` `session`
 2. Resolve the harness from the item's tier through `[tiers]`, or `[tiers] default` when
    the item has none (§3).
 3. Pick the agent. An agent is a pane whose foreground program is not its shell: its kind
-   is that program's name, its name the pane's label, and its status what the program last
+   is that program's name, its name the pane's label (which says its harness, below), and its status what the program last
    reported to rex (`program_status`), none when it reported nothing. Rex lists them
    workspace by workspace (`session.list`), pane by pane (`session.list_blocks`). The agent
-   is the first in that order that is in the workspace, of the harness's `kind`, `idle` or
+   is the first in that order that is in the workspace, of the harness (below), `idle` or
    `done`, and whose cwd is the checkout or under it, compared by whole path components
    (§9.2). A `working` agent would queue the prompt behind its turn, and a `blocked` one
    shows an approval prompt that typed text could answer, so neither is sent to, nor is one
    in any other status, or none. A `fresh` dispatch's agent works in its own checkout, so it
-   is never picked. An agent started by hand counts when it matches.
-4. With no available agent, none at all or only busy ones of the kind, spawn one of the
+   is never picked. **An agent is of a harness by its name** ([ADR 0020]): send names a spawn
+   `<repo>-<harness>[-<k>]` (step 4), so the name carries the harness and survives a refresh, a
+   new bosun tick or a restart, with no record kept elsewhere (`send.HarnessOf`, `send.Matches`).
+   An agent whose name carries a harness of its own kind is that harness's, and never another's
+   of the same kind. An agent with no such name, started by hand, counts for its kind's harness
+   when the kind has exactly one, and for none when it has several. A fresh dispatch's agent is
+   named for its issue (§9.2), and is found by that name and its checkout, never by harness.
+4. With no available agent, none at all or only busy ones of the harness, spawn one of the
    harness. In a workspace step 1 just created, it takes the workspace's initial shell pane;
    in any other, a new tab (`rex window new --focus=false`) in the workspace, its cwd at the
    checkout, labelled with the agent's name. Then it starts the agent in the pane: it labels
@@ -791,6 +803,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [ADR 0008]: adr/0008-mutating-tools-do-not-refresh.md
 [ADR 0010]: adr/0010-a-suite-member-may-be-skill-only.md
 [ADR 0011]: adr/0011-a-work-items-tier-routes-it-to-a-harness.md
+[ADR 0020]: adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md
 [ADR 0012]: adr/0012-rex-is-a-second-multiplexer.md
 [ADR 0013]: adr/0013-linear-is-a-second-tracker.md
 [ADR 0014]: adr/0014-attention-is-read-from-rex.md

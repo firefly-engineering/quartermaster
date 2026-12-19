@@ -856,3 +856,44 @@ func TestTierlessProjectUpsertsNoTier(t *testing.T) {
 		t.Errorf("log\n got %q\nwant %q", n.log, want)
 	}
 }
+
+// The issue's tier:<name> label becomes the item's tier (ADR 0020); a missing label, or one
+// naming no tier, leaves the project's fallback, and the unknown one is said once.
+func TestTierLabelSetsItemTier(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		labels   []string
+		project  string // the project's fallback tier
+		wantTier string
+		wantSaid bool
+	}{
+		{"a tier label", []string{"tier:complex-implementation"}, "", "complex-implementation", false},
+		{"it beats the project's tier", []string{"tier:refactoring"}, "design", "refactoring", false},
+		{"no label", nil, "", "", false},
+		{"no label keeps the project's", nil, "design", "design", false},
+		{"another label", []string{"bug"}, "", "", false},
+		{"an unknown tier", []string{"tier:nonsense"}, "", "", true},
+		{"an empty tier", []string{"tier:"}, "", "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/r", 1, tt.labels...))
+			cfg := ghCfg(2, "o/r")
+			cfg.Projects["o/r"] = config.Project{Dispatch: &config.Dispatch{Tier: tt.project, Max: 3}}
+			n := &notes{}
+			out, err := exec(t, n, f, nil, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{fmt.Sprintf(`item r-1 repo=o/r bucket="Agent queue" ref=o/r#1 tier=%s title="issue 1"`, tt.wantTier), "dispatch r-1 fresh"}
+			if !slices.Equal(n.log, want) {
+				t.Errorf("log\n got %q\nwant %q", n.log, want)
+			}
+			if said := strings.Count(out, "names no tier"); (said == 1) != tt.wantSaid || said > 1 {
+				t.Errorf("said %d times, want said=%v:\n%s", said, tt.wantSaid, out)
+			}
+		})
+	}
+}

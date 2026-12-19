@@ -9,6 +9,7 @@ package rextest
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,9 @@ type State struct {
 	// or by start or prompt for a paste that starts an agent in a shell or prompts one. The value
 	// is what the call writes to standard error; "" is "<key> failed".
 	Fail map[string]string
+	// Execs maps a program word typed into a shell to the process that then holds its foreground,
+	// for a wrapper that execs another: `agy` to `antigravity`. A word it lacks runs as itself.
+	Execs map[string]string
 	// OnStart is written when a paste starts an agent: a change the test makes while it starts.
 	OnStart *File
 	// Next numbers the next session `new` makes, as w<Next>, and the next window and block
@@ -424,7 +428,7 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 				return nil, err
 			}
 			if fields := strings.Fields(c.text); len(fields) > 0 {
-				b.Kind, b.Status, b.Reports = fields[0], rex.Idle, b.Reports+1
+				b.Kind, b.Status, b.Reports = cmp.Or(s.Execs[fields[0]], fields[0]), rex.Idle, b.Reports+1
 			}
 			if s.OnStart != nil {
 				if err := os.WriteFile(s.OnStart.Path, []byte(s.OnStart.Text), 0o644); err != nil {
