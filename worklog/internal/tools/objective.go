@@ -48,7 +48,7 @@ func (d Deps) objectiveSet(ctx context.Context, in ObjectiveSetInput) (Objective
 		rows := n.Objectives.Rows
 		if in.Row == 0 {
 			row = len(rows) + 1
-			return addObjective(in, src, n.Objectives.Table.End, r)
+			return addObjective(in, src, n.Objectives, r)
 		}
 		if in.Row > len(rows) {
 			return nil, "", fmt.Errorf("row %d: the note has %d objectives", in.Row, len(rows))
@@ -64,8 +64,8 @@ func (d Deps) objectiveSet(ctx context.Context, in ObjectiveSetInput) (Objective
 	}}, nil
 }
 
-// addObjective appends a row to the table ending at end.
-func addObjective(in ObjectiveSetInput, src []byte, end int, r note.Renderer) ([]byte, string, error) {
+// addObjective appends a row to the objectives table, in place of its blank rows.
+func addObjective(in ObjectiveSetInput, src []byte, obj *note.Objectives, r note.Renderer) ([]byte, string, error) {
 	if strings.TrimSpace(in.Objective) == "" || strings.TrimSpace(in.DoneWhen) == "" {
 		return nil, "", errors.New("a new objective needs its objective and done_when")
 	}
@@ -86,7 +86,11 @@ func addObjective(in ObjectiveSetInput, src []byte, end int, r note.Renderer) ([
 	if err != nil {
 		return nil, "", err
 	}
-	return note.Insert(src, end, line), "add objective: " + in.Objective, nil
+	after := 0
+	if n := len(obj.Rows); n > 0 {
+		after = obj.Rows[n-1].End
+	}
+	return note.InsertRow(src, *obj.Table, after, obj.Blank, line), "add objective: " + in.Objective, nil
 }
 
 // setObjective rewrites row o from what in sets; the rest of the row stays as written.

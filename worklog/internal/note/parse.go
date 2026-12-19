@@ -983,12 +983,13 @@ func (p *parser) listItem(li, first ast.Node) {
 func (p *parser) table(t *extast.Table) {
 	switch p.sec {
 	case secObjectives:
-		rows, ok := p.rows(t, &p.objTable, "Objectives", "Objective", "Done when", "Progress")
+		rows, blank, ok := p.rows(t, &p.objTable, "Objectives", "Objective", "Done when", "Progress")
 		if !ok {
 			return
 		}
 		table := p.blockSpan(t)
 		p.n.Objectives.Table = &table
+		p.n.Objectives.Blank = blank
 		for _, r := range rows {
 			lead, _, _ := strings.Cut(r.cells[2], " ")
 			if !Icon(lead).isState() {
@@ -1000,12 +1001,13 @@ func (p *parser) table(t *extast.Table) {
 			})
 		}
 	case secCarryOver:
-		rows, ok := p.rows(t, &p.carryTable, "Carry-over", "Item", "State now", "Verdict")
+		rows, blank, ok := p.rows(t, &p.carryTable, "Carry-over", "Item", "State now", "Verdict")
 		if !ok {
 			return
 		}
 		table := p.blockSpan(t)
 		p.n.CarryOver.Table = &table
+		p.n.CarryOver.Blank = blank
 		for _, r := range rows {
 			row := CarryOverRow{Span: r.span, Item: r.cells[0], State: r.cells[1], Verdict: r.cells[2]}
 			row.RefNote, row.Ref = p.blockRef(r.first)
@@ -1049,15 +1051,16 @@ type row struct {
 	first ast.Node // its first cell
 }
 
-// rows checks a section's one table against its header and returns its body rows.
-func (p *parser) rows(t *extast.Table, seen *bool, section string, header ...string) ([]row, bool) {
+// rows checks a section's one table against its header and returns its body rows, and the
+// spans of its blank rows (every cell empty, as an editor's table tool appends them), which
+// are no rows.
+func (p *parser) rows(t *extast.Table, seen *bool, section string, header ...string) (rows []row, blank []Span, ok bool) {
 	line := p.line(t)
 	if *seen {
 		p.errorf(line, "## %s holds one table", section)
-		return nil, false
+		return nil, nil, false
 	}
 	*seen = true
-	var rows []row
 	for r := t.FirstChild(); r != nil; r = r.NextSibling() {
 		var cells []string
 		for c := r.FirstChild(); c != nil; c = c.NextSibling() {
@@ -1066,14 +1069,19 @@ func (p *parser) rows(t *extast.Table, seen *bool, section string, header ...str
 		if _, isHeader := r.(*extast.TableHeader); isHeader {
 			if !slices.Equal(cells, header) {
 				p.errorf(line, "the %s table header must be | %s |", section, strings.Join(header, " | "))
-				return nil, false
+				return nil, nil, false
 			}
 			continue
 		}
 		start := p.lineStart(r.Pos())
-		rows = append(rows, row{span: p.span(start, p.lineEnd(start)), cells: cells, first: r.FirstChild()})
+		span := p.span(start, p.lineEnd(start))
+		if !slices.ContainsFunc(cells, func(c string) bool { return c != "" }) {
+			blank = append(blank, span)
+			continue
+		}
+		rows = append(rows, row{span: span, cells: cells, first: r.FirstChild()})
 	}
-	return rows, true
+	return rows, blank, true
 }
 
 // unplaced reports every ^id and prompt block the structure walk did not place.
