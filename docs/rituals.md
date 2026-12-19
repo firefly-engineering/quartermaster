@@ -11,6 +11,13 @@ variable runs `sh -c`. It sets the variable for its own child only, never in qua
 environment. Its standard output is discarded and the first line of its standard error becomes
 the item's summary, so each script below prints a one-line reason on stderr when it is due.
 
+A check runs with the `PATH` of the timer that runs `bosun tick`, not your shell's: the
+home-manager profile's `bin`, then the `extraPath` entries of `programs.quartermaster.bosun`,
+then `/usr/bin:/bin:/usr/sbin:/sbin` ([bosun packaging](bosun.md#packaging)). A tool installed
+elsewhere, Homebrew's `/opt/homebrew/bin` for instance, must be added to `extraPath`, or the
+check reads as due with `command not found` (exit non-zero means due) and bosun holds the
+dispatches its scope covers.
+
 ## Claude Code
 
 `claude auth status --json` exits 1 when logged out and otherwise prints `loggedIn` and
