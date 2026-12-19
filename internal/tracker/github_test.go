@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // recorder answers gh with out, or err, and keeps the args of each call.
@@ -344,5 +345,25 @@ func TestReadyDropsOtherRepos(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Ref != (Ref{Repo: "o/r", N: 1}) {
 		t.Errorf("Ready = %+v, want only o/r#1", got)
+	}
+}
+
+func TestReadySince(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{out: `[{"number":3,"title":"A","body":"","url":"https://github.com/o/r/issues/3","labels":[],"assignees":[],"state":"CLOSED"},` +
+		`{"number":4,"title":"B","body":"","url":"https://github.com/o/r/issues/4","labels":[{"name":"ready-for-agent"}],"assignees":[],"state":"OPEN"}]`}
+	since := time.Date(2026, 12, 19, 7, 55, 0, 0, time.FixedZone("x", 3600))
+	got, err := NewGitHub(rec.run).Ready(t.Context(), "o/r", Filter{GitHub: "label:backend", Since: since})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].State != Closed || got[1].State != Open || got[1].Labels[0] != Label {
+		t.Errorf("got %+v", got)
+	}
+	want := []string{"issue", "list", "-R", "o/r", "--state", "all", "--limit", "200",
+		"--json", "number,title,body,url,labels,assignees,state",
+		"--search", "(label:backend) updated:>=2026-12-19T06:55:00Z"}
+	if len(rec.calls) != 1 || !slices.Equal(rec.calls[0], want) {
+		t.Errorf("calls %q\nwant  %q", rec.calls, want)
 	}
 }

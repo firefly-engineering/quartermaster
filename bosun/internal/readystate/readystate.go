@@ -1,0 +1,186 @@
+// Package readystate keeps what bosun last saw of a listing of ready issues, so the next pass
+// can ask the tracker for the changes since instead of the whole list (docs/bosun.md, "Ready
+// issues since the last pass"). The state is one file, ready.json, in bosun's state directory.
+//
+// A listing is named by a key: a project, `owner/repo`, or a whole owner's wildcard,
+// `owner/*`. For each key the Store keeps the start of the last
+// pass whose listing succeeded (the watermark), the start of the last full listing, and the
+// ready issues as that pass left them.
+//
+// The package reads neither the environment nor the cwd: the caller gives the path and the
+// time.
+package readystate
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+)
+
+const (
+	// File is the state file's name, in bosun's state directory.
+	File = "ready.json"
+	// Overlap is how far before the watermark a changes listing reaches, to absorb the skew
+	// between bosun's clock and the tracker's.
+	Overlap = 5 * time.Minute
+	// FullEvery is how old the last full listing may be before the next listing is full again.
+	// It catches a change that does not bump the issue's update time.
+	FullEvery = 24 * time.Hour
+)
+
+// entry is what is kept for one key.
+type entry struct {
+	// Sig names what was listed, such as the project's filter: a listing under another Sig is
+	// full, since the kept issues answer another question.
+	Sig       string          `json:"sig"`
+	Watermark time.Time       `json:"watermark"` // the start of the last pass whose listing succeeded
+	Full      time.Time       `json:"full"`      // the start of the last full listing
+	Issues    []tracker.Issue `json:"issues"`    // the ready issues as that listing left them
+}
+
+// Store is the state of one pass: loaded at its start, saved at its end. It is safe for parallel
+// use.
+type Store struct {
+	path string
+	now  time.Time
+
+	mu      sync.Mutex
+	entries map[string]entry
+}
+
+// Open reads the state at path for a pass that started at now. A file that is missing or does
+// not parse is no state: every listing is then full, and the pass goes on. An empty path keeps
+// nothing on disk, so every listing is full.
+func Open(path string, now time.Time) *Store {
+	s := &Store{path: path, now: now, entries: map[string]entry{}}
+	if path == "" {
+		return s
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return s
+	}
+	var file struct {
+		Listings map[string]entry `json:"listings"`
+	}
+	if json.Unmarshal(b, &file) == nil && file.Listings != nil {
+		s.entries = file.Listings
+	}
+	return s
+}
+
+// Listing is one call of a tracker's list: since is the zero time for the full list, else the
+// time from which the changes are wanted. A full list returns the open issues labelled ready; a
+// changes list returns every issue updated since, in any state and labelled or not
+// (tracker.Filter.Since), so that Store can tell what left the ready set.
+type Listing func(since time.Time) ([]tracker.Issue, error)
+
+// List returns the ready issues of key, newest first by number. It asks list for the changes
+// since the watermark minus Overlap and merges them into the kept set: an issue that came back
+// open and ready replaces its kept one, any other that came back is dropped. It asks for the
+// full list instead, replacing the kept set, when there is no usable state for key, when sig
+// differs from the kept one, when the last full list is FullEvery old, when the stored times
+// lie in the future, or when the changes list fails with tracker.ErrTruncated (it filled its
+// limit, so it may lack changes). A failing list is returned and leaves the key's state as it was, so the
+// watermark does not move.
+func (s *Store) List(key, sig string, list Listing) ([]tracker.Issue, error) {
+	s.mu.Lock()
+	e, ok := s.entries[key]
+	s.mu.Unlock()
+	full := !ok || e.Sig != sig || e.Full.IsZero() || e.Watermark.IsZero() ||
+		s.now.Sub(e.Full) >= FullEvery || e.Watermark.After(s.now) || e.Full.After(s.now)
+	if !full {
+		changes, err := list(e.Watermark.Add(-Overlap))
+		if err == nil {
+			return s.merge(key, sig, e, changes), nil
+		}
+		// A changes list that filled its limit may have missed some: take the full list, in this
+		// same pass, rather than keep a set that silently lacks them.
+		if !errors.Is(err, tracker.ErrTruncated) {
+			return nil, err
+		}
+	}
+	issues, err := list(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	s.set(key, entry{Sig: sig, Watermark: s.now, Full: s.now, Issues: issues})
+	return slices.Clone(issues), nil
+}
+
+// merge folds changes into e's kept issues and keeps the result under key.
+func (s *Store) merge(key, sig string, e entry, changes []tracker.Issue) []tracker.Issue {
+	kept := map[tracker.Ref]tracker.Issue{}
+	for _, is := range e.Issues {
+		kept[is.Ref] = is
+	}
+	for _, is := range changes {
+		if is.State == tracker.Open && !is.PullRequest && ready(is) {
+			kept[is.Ref] = is
+		} else {
+			delete(kept, is.Ref)
+		}
+	}
+	issues := make([]tracker.Issue, 0, len(kept))
+	for _, is := range kept {
+		issues = append(issues, is)
+	}
+	slices.SortFunc(issues, func(a, b tracker.Issue) int {
+		return cmp.Or(cmp.Compare(a.Ref.Repo, b.Ref.Repo), cmp.Compare(b.Ref.N, a.Ref.N))
+	})
+	s.set(key, entry{Sig: sig, Watermark: s.now, Full: e.Full, Issues: issues})
+	return slices.Clone(issues)
+}
+
+func ready(is tracker.Issue) bool {
+	return slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.Label) })
+}
+
+func (s *Store) set(key string, e entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries[key] = e
+}
+
+// Save writes the state, by a rename so a crash leaves the old file whole. With no path it does
+// nothing.
+func (s *Store) Save() error {
+	if s.path == "" {
+		return nil
+	}
+	s.mu.Lock()
+	b, err := json.MarshalIndent(struct {
+		Listings map[string]entry `json:"listings"`
+	}{s.entries}, "", "  ")
+	s.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("ready state: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return fmt.Errorf("ready state: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), File+".*")
+	if err != nil {
+		return fmt.Errorf("ready state: %w", err)
+	}
+	_, werr := tmp.Write(append(b, '\n'))
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("ready state: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("ready state: %w", err)
+	}
+	return nil
+}

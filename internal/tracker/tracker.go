@@ -194,7 +194,17 @@ type Filter struct {
 	// `--priority 1`: only --type, --label, --priority and --grep (see CheckBeadworkFilter). Only
 	// beadwork reads it, which keeps the tasks `bw list` lists too, so it only narrows. Empty is none.
 	Beadwork []string
+	// Since, when set, asks for the changes: GitHub then lists every issue of the project updated
+	// at or after Since, in any state and labelled or not (State and Labels say what each is now),
+	// so a caller holding an earlier list sees what closed or lost its label. Assignees and GitHub
+	// still narrow it. Zero asks for the open issues labelled Label, as ever. Only GitHub reads
+	// it; a caller that sets it asks GitHub alone.
+	Since time.Time
 }
+
+// ErrTruncated is wrapped by the error of a changes listing (Filter.Since, OwnerReadyQuery.Since)
+// that filled its limit: the changes may be more than it read, so the caller lists in full.
+var ErrTruncated = errors.New("listing truncated")
 
 // Tracker is one issue tracker. Every method but Ready takes the issue's Ref; Ready takes a
 // project: `owner/repo` on GitHub, a team as `<workspace>/<TEAM>` on Linear.
@@ -203,7 +213,7 @@ type Tracker interface {
 	// ErrNotFound.
 	Issue(ctx context.Context, ref Ref) (Issue, error)
 	// Ready lists the project's open issues labelled Label that pass filter, in the tracker's
-	// order.
+	// order, or with filter.Since set, the changes since (see Filter).
 	Ready(ctx context.Context, project string, filter Filter) ([]Issue, error)
 	// Triage lists the project's open issues that wait on the developer's triage (NeedsTriage),
 	// in the tracker's order, never widening past the project. A LabelNeedsInfo issue carries its

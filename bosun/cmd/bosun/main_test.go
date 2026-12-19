@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
@@ -829,5 +831,65 @@ func TestTickWithoutWildcardsListsNoRepos(t *testing.T) {
 	run([]string{"tick", "--config", cfgFile}, &out, &errb, h)
 	if log, _ := os.ReadFile(calls); strings.Contains(string(log), "repo list") {
 		t.Errorf("repos were listed with no wildcard:\n%s", log)
+	}
+}
+
+// TestDispatchPassKeepsReadyState runs the dispatch pass twice with a fixed clock: the first lists
+// in full and leaves ready.json in the state directory, the second asks GitHub for the changes
+// since the first's start, five minutes before it.
+func TestDispatchPassKeepsReadyState(t *testing.T) {
+	t.Parallel()
+	bin, home, state := t.TempDir(), t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
+case "$*" in
+  "issue list -R o/web --label ready-for-agent --state open"*|"issue list -R o/web --state all"*)
+    echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[],"state":"OPEN"}]' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `case "$*" in
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
+		"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.Options{Home: home, Config: cfgFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	t0 := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
+		h.now = func() time.Time { return now }
+		var out bytes.Buffer
+		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state); err != nil {
+			t.Fatalf("%v\n%s", err, &out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(state, "ready.json")); err != nil {
+		t.Error(err)
+	}
+	calls, _ := os.ReadFile(log)
+	var lists []string
+	for _, l := range strings.Split(string(calls), "\n") {
+		if strings.HasPrefix(l, "gh issue list") {
+			lists = append(lists, l)
+		}
+	}
+	if len(lists) != 2 || !strings.Contains(lists[0], "--state open") || strings.Contains(lists[0], "updated:") ||
+		!strings.Contains(lists[1], "--state all") || !strings.Contains(lists[1], "--search updated:>=2026-12-19T07:55:00Z") {
+		t.Errorf("lists:\n%s", strings.Join(lists, "\n"))
 	}
 }

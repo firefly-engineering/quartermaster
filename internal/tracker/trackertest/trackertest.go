@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
@@ -27,6 +28,9 @@ type Fake struct {
 	owners    []tracker.OwnerReadyQuery
 	failOwner map[string]error
 
+	updated   map[tracker.Ref]time.Time
+	failReady map[string]error
+
 	failTriage map[string]error
 	triages    []string
 }
@@ -37,7 +41,8 @@ var _ tracker.OwnerReader = (*Fake)(nil)
 // New is an empty fake.
 func New(t *testing.T) *Fake {
 	t.Helper()
-	return &Fake{issues: map[tracker.Ref]*tracker.Issue{}, fail: map[tracker.Ref]error{}, failTriage: map[string]error{}}
+	return &Fake{issues: map[tracker.Ref]*tracker.Issue{}, fail: map[tracker.Ref]error{}, failTriage: map[string]error{},
+		updated: map[tracker.Ref]time.Time{}, failReady: map[string]error{}}
 }
 
 // Add puts is in the fake, replacing the issue with its Ref. An issue with no State is Open.
@@ -51,6 +56,25 @@ func (f *Fake) Add(is tracker.Issue) {
 		f.order = append(f.order, is.Ref)
 	}
 	f.issues[is.Ref] = &is
+}
+
+// Touch records that ref was updated at at, which Ready's Filter.Since reads. An issue never
+// touched was updated at the zero time, so no Since lists it.
+func (f *Fake) Touch(ref tracker.Ref, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.updated[ref] = at
+}
+
+// FailReady makes every Ready call about project return err; nil lifts it.
+func (f *Fake) FailReady(project string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err == nil {
+		delete(f.failReady, project)
+		return
+	}
+	f.failReady[project] = err
 }
 
 // SetMe makes login the key's own user, the one tracker.Me names in a Filter. Until it is set,
@@ -113,7 +137,9 @@ func (f *Fake) Filters() []tracker.Filter {
 // order they were added. An issue passes an assignee filter when one of its Assignees is listed,
 // tracker.Me standing for the login SetMe gave. The fake applies only Assignees: the native
 // filters (GitHub, Linear) are tracker syntax it does not evaluate, so it records them for
-// Filters and lists as if they were empty.
+// Filters and lists as if they were empty. With Filter.Since set it lists the changes, as GitHub
+// does: every issue of the project, in any state and labelled or not, whose Touch time is at or
+// after Since.
 func (f *Fake) Ready(ctx context.Context, project string, filter tracker.Filter) ([]tracker.Issue, error) {
 	f.mu.Lock()
 	f.ready = append(f.ready, filter)
@@ -124,6 +150,9 @@ func (f *Fake) Ready(ctx context.Context, project string, filter tracker.Filter)
 func (f *Fake) readyNoRecord(_ context.Context, project string, filter tracker.Filter) ([]tracker.Issue, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failReady[project]; err != nil {
+		return nil, err
+	}
 	logins := make([]string, 0, len(filter.Assignees))
 	for _, login := range filter.Assignees {
 		if login == tracker.Me {
@@ -140,6 +169,12 @@ func (f *Fake) readyNoRecord(_ context.Context, project string, filter tracker.F
 	var out []tracker.Issue
 	for _, ref := range f.order {
 		is := f.issues[ref]
+		if !filter.Since.IsZero() {
+			if inProject(ref, project) && passes(is) && !f.updated[ref].Before(filter.Since) && !f.updated[ref].IsZero() {
+				out = append(out, clone(*is))
+			}
+			continue
+		}
 		if inProject(ref, project) && is.State == tracker.Open && slices.Contains(is.Labels, tracker.Label) && passes(is) {
 			out = append(out, clone(*is))
 		}
@@ -272,8 +307,8 @@ func (f *Fake) FailOwner(owner string, err error) {
 
 // ReadyInOwner lists the open issues of every repo of q.Owner (a GitHub `owner/repo` ref)
 // carrying tracker.Label and passing q.Filter, in the order they were added, with Ready's
-// filtering rules. It lists an issue of an archived repo too: the fake knows no archive, and the
-// caller keeps the repos it opted in.
+// filtering rules, and with q.Since set it lists the changes as Ready does. It lists an issue of
+// an archived repo too: the fake knows no archive, and the caller keeps the repos it opted in.
 func (f *Fake) ReadyInOwner(ctx context.Context, q tracker.OwnerReadyQuery) ([]tracker.Issue, error) {
 	f.mu.Lock()
 	f.owners = append(f.owners, q)
@@ -293,7 +328,9 @@ func (f *Fake) ReadyInOwner(ctx context.Context, q tracker.OwnerReadyQuery) ([]t
 	// readyNoRecord leaves Filters to the per-repo Ready calls.
 	var out []tracker.Issue
 	for _, repo := range projects {
-		some, err := f.readyNoRecord(ctx, repo, q.Filter)
+		filter := q.Filter
+		filter.Since = q.Since
+		some, err := f.readyNoRecord(ctx, repo, filter)
 		if err != nil {
 			return nil, err
 		}
