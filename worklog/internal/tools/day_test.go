@@ -471,18 +471,18 @@ func TestMCP(t *testing.T) {
 	}
 
 	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "item_upsert", Arguments: map[string]any{
-		"id": "flaky", "repo": "acme/web", "bucket": "Agent queue", "title": "flaky test", "ref": "#9",
+		"repo": "acme/web", "title": "flaky test", "ref": "#9",
 	}})
 	if err != nil || res.IsError {
 		t.Fatalf("item_upsert: %v %+v", err, res)
 	}
 	var upserted ItemUpsertOutput
-	if err := remarshal(res.StructuredContent, &upserted); err != nil || !upserted.Created || upserted.Item.ID != "flaky" ||
-		!strings.HasSuffix(upserted.Path, "2026-10-19.md") {
+	if err := remarshal(res.StructuredContent, &upserted); err != nil || !upserted.Created || upserted.Record.ID != "web-9" ||
+		!strings.HasSuffix(upserted.Path, "items/web-9.md") {
 		t.Fatalf("item_upsert: %v %+v", err, upserted)
 	}
 	// The schema refuses an input without its required fields.
-	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "item_transition", Arguments: map[string]any{"item": "flaky"}})
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "item_transition", Arguments: map[string]any{"item": "web-9"}})
 	if err == nil && !res.IsError {
 		t.Fatalf("item_transition without to: %+v", res)
 	}

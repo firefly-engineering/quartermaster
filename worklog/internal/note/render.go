@@ -909,10 +909,14 @@ func (r Renderer) button(label, id string) (string, error) {
 	if !IsDate(r.Date) {
 		return "", fmt.Errorf("button: note date %q: want YYYY-MM-DD", r.Date)
 	}
-	uri := buttonURI + "?vault=" + queryValue(r.Vault) +
-		"&execute=" + queryValue(r.CommandID) +
-		"&_date=" + r.Date + "&_item=" + id
-	return "[" + buttonMark + label + "](" + uri + ")", nil
+	return "[" + buttonMark + label + "](" + RunURL(r.Vault, r.CommandID, r.Date, id) + ")", nil
+}
+
+// RunURL is the URI of a work item's ▶: the Shell commands command commandID of the vault, run
+// with the note's date and the item's id. A record's `run` property holds it (ADR 0021).
+func RunURL(vault, commandID, date, item string) string {
+	return buttonURI + "?vault=" + queryValue(vault) + "&execute=" + queryValue(commandID) +
+		"&_date=" + date + "&_item=" + item
 }
 
 // itemButton is the ▶ button of work item id, or its label in italics where the button

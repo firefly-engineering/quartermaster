@@ -268,19 +268,32 @@ type DayReadInput struct {
 
 // DayReadOutput is day_read's result.
 type DayReadOutput struct {
-	Path   string           `json:"path" jsonschema:"the note's path"`
-	Note   NoteView         `json:"note" jsonschema:"every unit the parser could place"`
-	Errors []ParseErrorView `json:"errors" jsonschema:"the units it could not, by line; empty when the note parses"`
+	Path     string           `json:"path" jsonschema:"the journal's path"`
+	Note     NoteView         `json:"note" jsonschema:"every unit the parser could place. A journal holds the status, objectives and Parts; a note of the old layout, read for history with date, holds its buckets, Next and carry-over too"`
+	Errors   []ParseErrorView `json:"errors" jsonschema:"the units it could not, by line; empty when the note parses"`
+	Records  []RecordView     `json:"records" jsonschema:"the open records, now, whatever the date: those in Next first, by rank, then by project and id; a ticked manual action is not open"`
+	Warnings []string         `json:"warnings,omitempty" jsonschema:"a file of items/ that is no record, and was skipped"`
 }
 
-// dayRead returns a note as structured data, with what failed to parse. It never writes.
+// dayRead returns the day's journal as structured data, with what failed to parse, and the open
+// records. It never writes. A note of the old layout is read for history.
 func (d Deps) dayRead(_ context.Context, in DayReadInput) (DayReadOutput, error) {
+	out := DayReadOutput{Errors: []ParseErrorView{}, Records: []RecordView{}}
 	path, src, err := d.readDay(in.Date)
 	if err != nil {
 		return DayReadOutput{}, err
 	}
 	n, perr := note.Parse(src)
-	return DayReadOutput{Path: path, Note: view(n, src), Errors: parseErrors(perr)}, nil
+	v := view(n, src)
+	out.Path, out.Note, out.Errors = path, v, parseErrors(perr)
+	rs, err := openRecords(d.records())
+	if err != nil {
+		out.Warnings = append(out.Warnings, "records skipped: "+err.Error())
+	}
+	if out.Records, err = recordViews(rs); err != nil {
+		return DayReadOutput{}, err
+	}
+	return out, nil
 }
 
 // readDay is the note of date, YYYY-MM-DD, today's when it is "": its path and its source. A

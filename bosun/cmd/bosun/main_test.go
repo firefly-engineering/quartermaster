@@ -262,7 +262,7 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"id":"bosun-error-o-r"`, `"repo":"o/r"`, `"bucket":"Decisions for you"`, "bosun's auto-merge pass failed for o/r"} {
+	for _, want := range []string{`"id":"bosun-error-o-r"`, `"repo":"o/r"`, `"kind":"event"`, "bosun's auto-merge pass failed for o/r"} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
 		}
@@ -410,9 +410,9 @@ esac
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"worklog note --config /w/worklog.toml item ", `"id":"web-5"`, `"ref":"o/web#5"`,
+		"worklog note --config /w/worklog.toml item ", `"ref":"o/web#5"`,
 		"worklog note --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\"}",
-		`"id":"eng-3"`, `"ref":"acme/ENG-3"`, "dispatch {\"item\":\"eng-3\",\"mode\":\"fresh\"}",
+		`"ref":"acme/ENG-3"`, "dispatch {\"item\":\"eng-3\",\"mode\":\"fresh\"}",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
@@ -468,7 +468,7 @@ esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/web","parts":[{"n":1,"kind":"Human session","title":"x","icon":"✅","body":""}],"remains":{"buckets":[{"name":"Agent queue","items":[{"id":"web-5","state":"IN_REVIEW","ref":"o/web#5","dispatch":{"pane":"s/b","ws":"/w/o/web/issue-5"}}]}]}}]}}' ;;
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/web","parts":[{"n":1,"kind":"Human session","title":"x","icon":"✅","body":""}]}]},"records":[{"id":"web-5","kind":"issue","repo":"o/web","state":"IN_REVIEW","ref":"o/web#5","dispatch":{"pane":"s/b","ws":"/w/o/web/issue-5"}}]}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -615,7 +615,7 @@ esac
 `)
 	wl := script(t, bin, "worklog", `case "$*" in
   "note projects {}") echo '{"projects":[{"repo":"o/r","linear":{"team":"acme/ENG"}}]}' ;;
-  *) echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"items":[{"dispatch":{"ws":"/w/eng-5"}}]}]}}]}}' ;;
+  *) echo '{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"eng-5","repo":"o/r","dispatch":{"ws":"/w/eng-5"}}]}' ;;
 esac
 `)
 	key := script(t, bin, "key", "echo lin_key_for_test\n")
@@ -788,7 +788,7 @@ func TestTickMergePassReadsPrivateTask(t *testing.T) {
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `)
-	wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":{"buckets":[{"items":[{"dispatch":{"ws":"/w/bw-a1b2"}}]}]}}]}}'
+	wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"bw-a1b2","repo":"o/r","dispatch":{"ws":"/w/bw-a1b2"}}]}'
 `)
 	bw := script(t, bin, "bw", `case "$1" in
   sync) ;;
@@ -887,7 +887,7 @@ func TestTickWildcardProjects(t *testing.T) {
 	if code != 1 || !strings.Contains(errb.String(), `projects."bad/*"`) {
 		t.Errorf("tick = %d %q, want 1 naming bad/*", code, errb.String())
 	}
-	for _, want := range []string{"gh repo list o --no-archived", "search issues --owner o --label ready-for-agent", "issue list -R p/web", `"id":"web-5"`} {
+	for _, want := range []string{"gh repo list o --no-archived", "search issues --owner o --label ready-for-agent", "issue list -R p/web", `"ref":"o/web#5"`} {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("calls lack %q:\n%s", want, log)
 		}
@@ -895,7 +895,7 @@ func TestTickWildcardProjects(t *testing.T) {
 	if strings.Count(string(log), "search issues") != 2 || strings.Contains(string(log), "issue list -R o/") {
 		t.Errorf("want one search of o, one of its blocked issues, and no per-repo list of its repos:\n%s", log)
 	}
-	if strings.Contains(string(log), "nocheckout\",\"bucket") || strings.Contains(string(log), "nocheckout-9") {
+	if strings.Contains(string(log), "nocheckout#9") || strings.Contains(string(log), "nocheckout-9") {
 		t.Errorf("a repo with no checkout was dispatched in:\n%s", log)
 	}
 	if !strings.Contains(out.String(), "bosun: o/nocheckout: no checkout at /r/o/nocheckout") {
@@ -1003,7 +1003,7 @@ case "$*" in
 esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
-echo '{"note":{"bosun":[{"id":"bosun-budget","title":"bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes","state":"TODO"}],"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
+echo '{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"bosun-budget","kind":"event","title":"bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes","state":"TODO"}]}'
 `)
 	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
 	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n" +
@@ -1036,10 +1036,10 @@ echo '{"note":{"bosun":[{"id":"bosun-budget","title":"bosun holds its GitHub pas
 	if strings.Contains(string(calls), " refresh {}") {
 		t.Errorf("the refresh ran below the floor:\n%s", calls)
 	}
-	if n := strings.Count(string(calls), `item {"id":"bosun-budget","repo":"","bucket":""`); n != 1 {
+	if n := strings.Count(string(calls), `item {"id":"bosun-budget","title":"`); n != 1 {
 		t.Errorf("the event was upserted %d times, want once, naming no project:\n%s", n, calls)
 	}
-	if strings.Contains(string(calls), `"repo":"o/r","bucket":"Decisions for you"`) {
+	if strings.Contains(string(calls), `"id":"bosun-budget","repo":"o/r"`) {
 		t.Errorf("the event named a project:\n%s", calls)
 	}
 

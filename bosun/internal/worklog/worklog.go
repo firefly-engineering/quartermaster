@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Runner runs the worklog executable with args and returns its standard output.
@@ -19,33 +20,53 @@ type Runner = func(ctx context.Context, args ...string) ([]byte, error)
 type Client struct {
 	run    Runner
 	config string // the worklog's --config file, "" for its own default
+
+	mu  sync.Mutex
+	ids map[string]string // a NewItem's id to the id of the record the worklog made of it, when they differ
 }
 
 // New is a Client that runs the worklog through run, with its --config file when config is set.
 func New(run Runner, config string) *Client { return &Client{run: run, config: config} }
 
-// view is the part of day_read's output bosun uses.
+// view is the part of day_read's output bosun uses: the journal's Parts by project, its
+// objectives, and the open records, which are the work items (spec §4.5, §6).
 type view struct {
 	Note struct {
-		Projects []section `json:"projects"`
+		Objectives []struct {
+			Objective string `json:"objective"`
+			DoneWhen  string `json:"done_when"`
+			State     string `json:"state"`
+		} `json:"objectives"`
+		Projects []projectView `json:"projects"`
 	} `json:"note"`
+	Records []recordView `json:"records"`
 }
 
-type section struct {
+// projectView is a project's section of the journal: its Parts.
+type projectView struct {
 	Repo  string `json:"repo"`
 	Parts []struct {
-		N int `json:"n"`
+		N     int    `json:"n"`
+		Kind  string `json:"kind"`
+		Title string `json:"title"`
+		Icon  string `json:"icon"`
+		Body  string `json:"body"`
 	} `json:"parts"`
-	Remains *struct {
-		Buckets []struct {
-			Items []struct {
-				Ref      string `json:"ref"`
-				Dispatch *struct {
-					Ws string `json:"ws"`
-				} `json:"dispatch"`
-			} `json:"items"`
-		} `json:"buckets"`
-	} `json:"remains"`
+}
+
+// recordView is the part of a record view bosun uses.
+type recordView struct {
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Title    string `json:"title"`
+	Repo     string `json:"repo"`
+	Ref      string `json:"ref"`
+	Tier     string `json:"tier"`
+	Kind     string `json:"kind"`
+	Dispatch *struct {
+		Pane string `json:"pane"`
+		Ws   string `json:"ws"`
+	} `json:"dispatch"`
 }
 
 // Project is what bosun reads of a project's section in today's note.
@@ -77,25 +98,20 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Project{}, fmt.Errorf("worklog note read: %w", err)
 	}
-	i := slices.IndexFunc(v.Note.Projects, func(p section) bool { return p.Repo == repo })
+	i := slices.IndexFunc(v.Note.Projects, func(p projectView) bool { return p.Repo == repo })
 	if i < 0 {
 		return Project{}, fmt.Errorf("today's note has no section for %s: %w", repo, ErrNoSection)
 	}
-	sec := v.Note.Projects[i]
 	p := Project{Branches: map[string]bool{}, Refs: map[string]string{}, NextPart: 1}
-	for _, pt := range sec.Parts {
+	for _, pt := range v.Note.Projects[i].Parts {
 		p.NextPart = max(p.NextPart, pt.N+1)
 	}
-	if sec.Remains != nil {
-		for _, b := range sec.Remains.Buckets {
-			for _, it := range b.Items {
-				if it.Dispatch != nil && it.Dispatch.Ws != "" {
-					branch := filepath.Base(it.Dispatch.Ws)
-					p.Branches[branch] = true
-					if it.Ref != "" {
-						p.Refs[branch] = it.Ref
-					}
-				}
+	for _, r := range v.Records {
+		if r.Repo == repo && r.Dispatch != nil && r.Dispatch.Ws != "" {
+			branch := filepath.Base(r.Dispatch.Ws)
+			p.Branches[branch] = true
+			if r.Ref != "" {
+				p.Refs[branch] = r.Ref
 			}
 		}
 	}
@@ -160,54 +176,6 @@ type Day struct {
 	Titles map[string]string
 }
 
-// dayView is the part of day_read's output the dispatch pass uses.
-type dayView struct {
-	Note struct {
-		Objectives []struct {
-			Objective string `json:"objective"`
-			DoneWhen  string `json:"done_when"`
-			State     string `json:"state"`
-		} `json:"objectives"`
-		Projects []struct {
-			Repo  string `json:"repo"`
-			Parts []struct {
-				N     int    `json:"n"`
-				Kind  string `json:"kind"`
-				Title string `json:"title"`
-				Icon  string `json:"icon"`
-				Body  string `json:"body"`
-			} `json:"parts"`
-			Remains *struct {
-				Buckets []struct {
-					Name  string `json:"name"`
-					Items []struct {
-						ID       string `json:"id"`
-						Title    string `json:"title"`
-						State    string `json:"state"`
-						Ref      string `json:"ref"`
-						Tier     string `json:"tier"`
-						Dispatch *struct {
-							Pane string `json:"pane"`
-							Ws   string `json:"ws"`
-						} `json:"dispatch"`
-					} `json:"items"`
-				} `json:"buckets"`
-			} `json:"remains"`
-		} `json:"projects"`
-		Bosun []struct {
-			ID       string `json:"id"`
-			Title    string `json:"title"`
-			State    string `json:"state"`
-			Ref      string `json:"ref"`
-			Tier     string `json:"tier"`
-			Dispatch *struct {
-				Pane string `json:"pane"`
-				Ws   string `json:"ws"`
-			} `json:"dispatch"`
-		} `json:"bosun"`
-	} `json:"note"`
-}
-
 // Day reads today's note (`read`). A day with no note is ErrNoNote.
 func (c *Client) Day(ctx context.Context) (Day, error) {
 	out, err := c.call(ctx, "read", map[string]any{})
@@ -217,7 +185,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 		}
 		return Day{}, err
 	}
-	var v dayView
+	var v view
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Day{}, fmt.Errorf("worklog note read: %w", err)
 	}
@@ -229,36 +197,37 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 		for _, pt := range p.Parts {
 			d.Parts = append(d.Parts, Part{Repo: p.Repo, N: pt.N, Kind: pt.Kind, Title: pt.Title, Icon: pt.Icon, Body: pt.Body})
 		}
-		if p.Remains == nil {
-			continue
-		}
-		for _, b := range p.Remains.Buckets {
-			for _, it := range b.Items {
-				if it.ID == "" {
-					continue
-				}
-				i := Item{Repo: p.Repo, Bucket: b.Name, ID: it.ID, State: it.State, Ref: it.Ref, Tier: it.Tier}
-				if it.Dispatch != nil {
-					i.Pane, i.Ws = it.Dispatch.Pane, it.Dispatch.Ws
-				}
-				d.Items = append(d.Items, i)
-				d.Titles[it.ID] = it.Title
-			}
-		}
 	}
-	// The items of the note-level Bosun section belong to no project (spec §4.1).
-	for _, it := range v.Note.Bosun {
-		if it.ID == "" {
-			continue
-		}
-		i := Item{Bucket: Bosun, ID: it.ID, State: it.State, Ref: it.Ref, Tier: it.Tier}
-		if it.Dispatch != nil {
-			i.Pane, i.Ws = it.Dispatch.Pane, it.Dispatch.Ws
+	// The work items are the open records, whatever the day: day_read lists no closed one.
+	for _, r := range v.Records {
+		i := Item{Repo: r.Repo, Bucket: bucketOf(r), ID: r.ID, State: r.State, Ref: r.Ref, Tier: r.Tier}
+		if r.Dispatch != nil {
+			i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 		}
 		d.Items = append(d.Items, i)
-		d.Titles[it.ID] = it.Title
+		d.Titles[r.ID] = r.Title
 	}
 	return d, nil
+}
+
+// bucketOf is the bucket of the pre-records note a record stands for, which the callers still
+// ask: an event or decision is *Decisions for you*, or the note-level Bosun section when it has
+// no project; an issue or a send is the Agent queue.
+func bucketOf(r recordView) string {
+	switch r.Kind {
+	case "event", "decision":
+		if r.Repo == "" {
+			return Bosun
+		}
+		return Decisions
+	case "triage":
+		return "Triage"
+	case "ritual":
+		return "Rituals"
+	case "action":
+		return "Actions"
+	}
+	return AgentQueue
 }
 
 // Prompt is a work item's prompt block, which a session dispatch sends.
@@ -267,14 +236,31 @@ type Prompt struct {
 	Text string `json:"text"` // the self-contained prompt
 }
 
-// NewItem is a work item to create (`item`, item_upsert) in a project's bucket, in TODO.
+// NewItem is a work item to create (`item`, item_upsert), a record (spec §4.5), in TODO.
 type NewItem struct {
-	ID     string  `json:"id"`
-	Repo   string  `json:"repo"`
-	Bucket string  `json:"bucket"`
-	Title  string  `json:"title"`
+	// ID is the record's id. A record with a Ref takes the id the worklog derives from it, which
+	// may differ (a Linear or beadwork ref's): the client then translates this id on Dispatch and
+	// Transition. A record with no Ref needs it.
+	ID string
+	// Repo is the project's owner/repo; "" for none.
+	Repo string
+	// Bucket is the pre-records bucket the item stands for: AgentQueue makes an issue record,
+	// Decisions or Bosun an event record.
+	Bucket string
+	Title  string
+	Ref    string
+	Tier   string
+	Prompt *Prompt
+}
+
+// itemInput is item_upsert's input as bosun writes it.
+type itemInput struct {
+	ID     string  `json:"id,omitempty"`
+	Repo   string  `json:"repo,omitempty"`
 	Ref    string  `json:"ref,omitempty"`
+	Title  string  `json:"title"`
 	Tier   string  `json:"tier,omitempty"`
+	Kind   string  `json:"kind"`
 	Prompt *Prompt `json:"prompt,omitempty"`
 }
 
@@ -289,10 +275,56 @@ const Decisions = "Decisions for you"
 // bucket.
 const Bosun = "Bosun"
 
-// UpsertItem creates the work item it.
+// ErrClosed is the error of an upsert that found its record already `DONE` or `DROPPED`: the
+// worklog never reopens a closed record, and day_read lists only the open ones, so the caller
+// could not tell.
+var ErrClosed = errors.New("the record is closed")
+
+// UpsertItem creates the work item it as a record (item_upsert): a record that is found by its
+// ref, or by its id, is updated and not created again.
 func (c *Client) UpsertItem(ctx context.Context, it NewItem) error {
-	_, err := c.call(ctx, "item", it)
-	return err
+	in := itemInput{Repo: it.Repo, Ref: it.Ref, Title: it.Title, Tier: it.Tier, Prompt: it.Prompt, Kind: "issue"}
+	if it.Ref == "" {
+		in.ID = it.ID // a record with a ref takes the id its ref gives
+	}
+	if it.Bucket == Decisions || it.Bucket == Bosun || it.Bucket == "" {
+		in.Kind = "event"
+	}
+	out, err := c.call(ctx, "item", in)
+	if err != nil {
+		return err
+	}
+	var v struct {
+		Record struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return fmt.Errorf("worklog note item: %w", err)
+	}
+	if Terminal(v.Record.State) {
+		return fmt.Errorf("worklog note item: %s is %s: %w", v.Record.ID, v.Record.State, ErrClosed)
+	}
+	if v.Record.ID != "" && v.Record.ID != it.ID {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.ids == nil {
+			c.ids = map[string]string{}
+		}
+		c.ids[it.ID] = v.Record.ID
+	}
+	return nil
+}
+
+// recordID is the id of the record that the item id names: the one UpsertItem made of it, else id.
+func (c *Client) recordID(id string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r, ok := c.ids[id]; ok {
+		return r
+	}
+	return id
 }
 
 // Dispatch modes, as task_dispatch names them (spec §9.2).
@@ -311,7 +343,7 @@ func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 // item's own (task_dispatch's `instruction`). A fresh dispatch of an item that has a checkout
 // reuses it, once the previous worker's tab closes under the worklog's guards.
 func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string) error {
-	in := map[string]string{"item": id, "mode": mode}
+	in := map[string]string{"item": c.recordID(id), "mode": mode}
 	if instruction != "" {
 		in["instruction"] = instruction
 	}
@@ -321,7 +353,7 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 
 // Transition moves the item id to state to with summary (`transition`, item_transition).
 func (c *Client) Transition(ctx context.Context, id, to, summary string) error {
-	_, err := c.call(ctx, "transition", map[string]string{"item": id, "to": to, "summary": summary})
+	_, err := c.call(ctx, "transition", map[string]string{"item": c.recordID(id), "to": to, "summary": summary})
 	return err
 }
 

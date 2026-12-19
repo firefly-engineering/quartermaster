@@ -127,17 +127,20 @@ func All(d Deps) []Tool {
 		},
 		Def[DayReadInput, DayReadOutput]{
 			Name: "day_read", Verb: "read", ReadOnly: true,
-			Description: "Return a day's note as structured data: status, objectives, Next, items by project " +
-				"and bucket with their states, carry-over, Process and manual actions, plus any parse errors.",
+			Description: "Return the day's journal as structured data (status, objectives, Parts, parse errors) and the open " +
+				"records: those in Next first, by rank, then by project and id, each with its state, ref, tier, route, " +
+				"summary, rank, ▶ link, prompt and dispatch marker. A date reads an older note, of the old layout " +
+				"too, for history; the records are always the open ones now.",
 			Run: d.dayRead,
 		},
 		Def[AttentionInput, AttentionOutput]{
 			Name: "attention", Verb: "attention", ReadOnly: true,
 			Description: "List what waits on the user, read-only (ADR 0014, ADR 0018). in_session: every agent pane whose " +
-				"program reports blocked, with the work item whose marker records the pane, if any. async: every " +
-				"WAITING item whose summary starts question:, stuck: (with its tier) or stalled:, and every open item in " +
-				"Decisions for you or Triage. Each has its project, item id and pane where known; `worklog jump` takes a pane or an item id. Needs " +
-				"rex for in_session only: without it, a warning says so.",
+				"program reports blocked, with the record whose dispatch marker records the pane, if any. async: every " +
+				"open record that is WAITING with a summary starting question:, stuck: (with its tier) or stalled:, and " +
+				"every open record labelled decision, triage, ritual or event. Each has its project, record id and pane " +
+				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +
+				"warning says so",
 			Run: d.attention,
 		},
 		Def[ObjectiveSetInput, ObjectiveSetOutput]{
@@ -149,19 +152,20 @@ func All(d Deps) []Tool {
 		},
 		Def[ItemUpsertInput, ItemUpsertOutput]{
 			Name: "item_upsert", Verb: "item",
-			Description: "Create a work item in a project's bucket, or rewrite one: title, ref (owner/repo#N, or <workspace>/<TEAM>-<N> for Linear, " +
-				"rendered as a full link), cost, route, body, and a prompt for its ▶ button. A new project, What " +
-				"remains or bucket is created as needed. An update rewrites the item from the input, keeping its " +
-				"state and summary; a repo or bucket moves it. It warns, and writes all the same, when the item " +
-				"is TODO with a /… route and no prompt, so no ▶ button.",
+			Description: "Create a work item, a record items/<id>.md, or update one: title, repo, ref (owner/repo#N, " +
+				"<workspace>/<TEAM>-<N> for Linear, or beadwork:owner/repo/<task>; it names the record), tier, route, " +
+				"labels, free notes, and a prompt for its ▶ link. The id is derived from the ref; a record with no ref " +
+				"names its own. There is no bucket. An update changes only the fields given and keeps the state, summary " +
+				"and rank. It warns, and writes all the same, when the record is TODO with a /… route and no prompt, " +
+				"so no ▶ link",
 			Run: d.itemUpsert,
 		},
 		Def[ItemTransitionInput, ItemTransitionOutput]{
 			Name: "item_transition", Verb: "transition",
-			Description: "Move a work item through the state model (spec §4.3) with a summary: the PR, commit, " +
-				"evidence or reason. Refuses an illegal move. A manual action can only be ticked, to DONE. With " +
-				"part N and a move to DONE or DROPPED, the item leaves its bucket and Next and becomes a plain line " +
-				"in its project's Part N, with its summary and without its id, button or prompt.",
+			Description: "Move a record through the state model (spec §4.3) with a summary: the PR, commit, evidence or " +
+				"reason. Refuses an illegal move. Any state but TODO claims the record's issue. DONE or DROPPED sets its " +
+				"closed date and takes it out of Next. A manual action can only be ticked, to DONE. With part N, the " +
+				"journal's Part N of the record's project gains a line linking the record, in the same commit",
 			Run: d.itemTransition,
 		},
 		Def[PartWriteInput, PartWriteOutput]{
@@ -173,9 +177,8 @@ func All(d Deps) []Tool {
 		},
 		Def[ActionUpsertInput, ActionUpsertOutput]{
 			Name: "action_upsert", Verb: "action",
-			Description: "Create, reword or move a manual action: a checkbox with an id that only the user can " +
-				"do, in a project's bucket (Your actions by default) or Part, or in Process. It keeps the box as it " +
-				"is: item_transition ticks it, and nothing unticks it.",
+			Description: "Create, reword or move a manual action: a record with a done checkbox, that only the user can do. " +
+				"It keeps the box as it is: item_transition ticks it, and nothing unticks it",
 			Run: d.actionUpsert,
 		},
 		Def[ProcessSetInput, ProcessSetOutput]{
@@ -186,9 +189,9 @@ func All(d Deps) []Tool {
 		},
 		Def[NextSetInput, NextSetOutput]{
 			Name: "next_set", Verb: "next",
-			Description: "Replace Next with at most five actions, each named by its work item, manual action " +
-				"or anchor id. The server renders each line: action, cost, details link and ▶ button. It warns, " +
-				"and writes all the same, for each work item that is TODO with a /… route and no prompt, so no ▶ button.",
+			Description: "Write the ranks of Next: the named records, in order, get 1..n (at most five) and every other " +
+				"record loses its rank, in one commit. A finished record cannot be ranked. It warns, and writes all " +
+				"the same, for a TODO record with a /… route and no prompt",
 			Run: d.nextSet,
 		},
 		Def[StatusSetInput, StatusSetOutput]{

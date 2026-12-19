@@ -1,10 +1,8 @@
 package tools
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -27,17 +25,6 @@ func partOf(p *note.Project, number int) *note.Part {
 		return nil
 	}
 	return p.Parts[i]
-}
-
-// needProject is project repo of n, or an error naming the tool that creates its section.
-func needProject(n *note.Note, repo string) (*note.Project, error) {
-	if !note.ValidRepo(repo) {
-		return nil, fmt.Errorf("repo %q: want owner/repo", repo)
-	}
-	if p := projectOf(n, repo); p != nil {
-		return p, nil
-	}
-	return nil, fmt.Errorf("the note has no section for %s: item_upsert creates it with its first work item", repo)
 }
 
 // appendLine writes line at end, the end of a section whose top-level lists are lists: joining
@@ -72,45 +59,6 @@ func newBucketAt(r *note.Remains, bucket string) int {
 		}
 	}
 	return r.End
-}
-
-// ensureBucket returns src with bucket in project repo, adding What remains (every bucket, in
-// template order) or the bucket when the project lacks it, and the note parsed from it. The
-// project must have its section.
-func ensureBucket(n *note.Note, src []byte, r note.Renderer, repo, bucket string) ([]byte, *note.Note, *note.Bucket, error) {
-	if !slices.Contains(note.BucketNames, bucket) {
-		return nil, nil, nil, fmt.Errorf("unknown bucket %q: want one of %s", bucket, strings.Join(note.BucketNames, ", "))
-	}
-	p, err := needProject(n, repo)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	var add []byte
-	at := 0
-	switch {
-	case p.Remains == nil:
-		var all []note.BucketUnit
-		for _, name := range note.BucketNames {
-			all = append(all, note.BucketUnit{Icon: note.IconNone, Name: name})
-		}
-		add, err = r.Remains(note.IconNone, all)
-		at = p.End
-	case !slices.ContainsFunc(p.Remains.Buckets, func(b *note.Bucket) bool { return b.Name == bucket }):
-		add, err = r.Bucket(note.BucketUnit{Icon: note.IconNone, Name: bucket})
-		at = newBucketAt(p.Remains, bucket)
-	}
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if add != nil {
-		src = note.InsertBlock(src, at, add)
-		if n, err = reparse(src); err != nil {
-			return nil, nil, nil, err
-		}
-		p = projectOf(n, repo)
-	}
-	i := slices.IndexFunc(p.Remains.Buckets, func(b *note.Bucket) bool { return b.Name == bucket })
-	return src, n, p.Remains.Buckets[i], nil
 }
 
 // appendToProcess writes line at the end of Process, in place of its `- —` when that is all
