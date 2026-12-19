@@ -1,8 +1,6 @@
 package tools
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,11 +14,7 @@ import (
 // trailing row of blank cells under each table.
 func obsidianFixture(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "2026-10-16-obsidian.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
+	return string(obsidianFixtureSrc)
 }
 
 func mustParse(t *testing.T, src string) *note.Note {

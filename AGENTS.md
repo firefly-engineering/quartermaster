@@ -67,16 +67,22 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 ## Worktree build expectations
 
 - Build: `go build ./...` from the repo root. Tests: `just test`.
-- Warm incremental: build 0.36s, tests 0.19s. Fresh jj workspace: build 0.76s,
-  tests 1.67s (measured 2026-10-18).
+- Warm incremental: build 0.36s, tests 2.5s. Fresh jj workspace: build 0.76s,
+  tests 3.4s. Build numbers measured 2026-10-18; test numbers measured 2026-12-19
+  (fresh: min 3.38s over 5 runs; warm: min 2.53s over 3 runs).
 - Verdict: shared cache healthy. `just test` passes `-trimpath -buildvcs=false`
-  so results hit across workspaces; only `worklog/internal/note` re-runs (reads
-  `testdata/` and its own sources from disk, ~1.4s). `TestRealWorklog` re-runs on
-  every `just test` by design (it builds the worklog binary, which Go's test cache
-  cannot see): warm `just test` is ~2.5s (measured 2026-12-19).
+  so results hit across workspaces. A test must not open a fixture by a relative
+  path: that keys Go's test cache by the checkout, and `worklog/internal/tools`
+  re-ran in every fresh workspace (~30s) until its fixtures were embedded (#340).
+  `worklog/internal/note`, `quota` and `dashboard` still re-run per workspace (they
+  read `testdata/` from disk, 1-1.3s each) but in parallel with the rest, so they
+  do not set the wall time. `TestRealWorklog` re-runs on every `just test` by design
+  (it builds the worklog binary, which Go's test cache cannot see), ~3.2s, and is
+  the floor of the wall time. Uncached `worklog/internal/tools` (`-count=1`) is still
+  ~25-31s: it is the cost of any edit to a package it imports, not a cache miss.
 - Tripwire: if a fresh-workspace `just test` exceeds 4s or `go build ./...`
   exceeds 3s, cache sharing broke: run the worktree-build-cache benchmark
-  before touching build config.
+  before touching build config. Headroom is ~0.6s at the last measurement.
 
 ## Conventions
 
