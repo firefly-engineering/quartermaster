@@ -51,6 +51,20 @@ in
       '';
     };
 
+    environment = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        SSH_AUTH_SOCK = "/Users/me/Library/Containers/com.example.agent/socket.ssh";
+      };
+      description = ''
+        Environment variables the timer gains beside `PATH`, on launchd and systemd alike. jj and
+        git run under the timer sign commits with whatever agent `SSH_AUTH_SOCK` names, and the
+        timer does not inherit the shell's. `PATH` is the module's: set `extraPath` instead.
+        Empty by default.
+      '';
+    };
+
     interval = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.positive;
       default = null;
@@ -79,6 +93,10 @@ in
             assertion = cfg.interval != null;
             message = "programs.quartermaster.bosun.interval is not set: state, in seconds, how often `bosun tick` runs; bosun has no default.";
           }
+          {
+            assertion = !(cfg.environment ? PATH);
+            message = "programs.quartermaster.bosun.environment.PATH is not allowed: the module builds the timer's PATH; add directories to programs.quartermaster.bosun.extraPath.";
+          }
         ];
         home.packages = [ cfg.package ];
         # With worklog enabled in the same config, bosun runs that worklog; a value the developer
@@ -106,7 +124,9 @@ in
               (lib.getExe cfg.package)
               "tick"
             ];
-            EnvironmentVariables.PATH = timerPath;
+            EnvironmentVariables = cfg.environment // {
+              PATH = timerPath;
+            };
             StartInterval = cfg.interval;
             ProcessType = "Background";
             StandardOutPath = "${logDir}/tick.log";
@@ -121,7 +141,10 @@ in
           Service = {
             Type = "oneshot";
             # The whole assignment is quoted, so a directory with a space stays one value.
-            Environment = [ "\"PATH=${timerPath}\"" ];
+            Environment = [
+              "\"PATH=${timerPath}\""
+            ]
+            ++ lib.mapAttrsToList (name: value: "\"${name}=${value}\"") cfg.environment;
             ExecStart = "${lib.getExe cfg.package} tick";
           };
         };
