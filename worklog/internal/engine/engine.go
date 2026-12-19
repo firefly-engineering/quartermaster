@@ -75,7 +75,9 @@ var (
 // runs edit on it, settles the result (reconciled *Next* pairs, derived icons, no box
 // unticked), and renames it over the note unless the note changed meanwhile, in which case it
 // starts over, at most maxRetries times. In a jj repo it then commits the note alone as
-// `worklog(<date>): <tool>: <headline>`. A note that does not parse is never written.
+// `worklog(<date>): <tool>: <headline>`; if that commit fails, the note is put back to what it
+// was and the commit's error is returned (joined with the restore's, if that failed too). A note that does
+// not parse is never written.
 func (e *Engine) Mutate(ctx context.Context, date, tool string, edit Edit) (Result, error) {
 	if _, err := time.Parse(time.DateOnly, date); err != nil {
 		return Result{}, fmt.Errorf("not a date: %q", date)
@@ -109,6 +111,8 @@ func (e *Engine) Mutate(ctx context.Context, date, tool string, edit Edit) (Resu
 
 	res := Result{Path: notePath}
 	var headline string
+	var before []byte // the note as the written attempt read it, to put back if the commit fails
+	var hadNote bool
 	for attempt := 0; ; attempt++ {
 		raw, existed, err := readNote(notePath) // raw is what the re-hash compares against
 		if err != nil {
@@ -162,6 +166,7 @@ func (e *Engine) Mutate(ctx context.Context, date, tool string, edit Edit) (Resu
 			_ = os.Remove(tmp)
 			return Result{}, err
 		}
+		before, hadNote = raw, existed
 		res.Changed = true
 		break
 	}
@@ -176,10 +181,36 @@ func (e *Engine) Mutate(ctx context.Context, date, tool string, edit Edit) (Resu
 	rel := filepath.ToSlash(filepath.Join(e.Dir, date+".md"))
 	msg := fmt.Sprintf("worklog(%s): %s: %s", date, tool, strings.TrimSpace(headline))
 	if err := e.commit(ctx, timeout, msg, rel); err != nil {
+		// Put the note back, so it does not stay changed with no commit recording it.
+		if rerr := restore(vault, notePath, date, before, hadNote); rerr != nil {
+			return res, errors.Join(err, fmt.Errorf("restoring the note: %w", rerr))
+		}
+		res.Changed = false
+		res.Note, res.Src = nil, nil
 		return res, err
 	}
 	res.Committed = true
 	return res, nil
+}
+
+// restore puts the note back to what it was before the write: raw when it existed, else no note.
+// It goes through the same temp file and rename as the write.
+func restore(vault, notePath, date string, raw []byte, existed bool) error {
+	if !existed {
+		if err := os.Remove(notePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return syncDir(vault)
+	}
+	tmp, err := writeTemp(vault, date, raw)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, notePath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return syncDir(vault)
 }
 
 // ensureIgnored adds ignoreEntry to the repo's .gitignore when it lacks it, and commits that

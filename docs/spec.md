@@ -478,7 +478,10 @@ A mutation runs this sequence ([ADR 0006]):
    discard the temp file and go back to step 2, at most 3 times, then fail.
 6. `rename` the temp file over the note.
 7. `jj -R <repo> commit -m "worklog(<date>): <tool>: <headline>" 'root:"<dir>/<date>.md"'`.
-   If the repo is not jj, skip and say so in the result.
+   If the repo is not jj, skip and say so in the result. If the commit fails, rename the
+   content read in step 2 back over the note (remove it if it did not exist), so the note
+   on disk matches the last commit, and return the commit's error; if that restore fails
+   too, return both errors.
 8. Release the lock.
 
 Step 5 narrows but cannot close the race with Obsidian, which writes without a lock; the

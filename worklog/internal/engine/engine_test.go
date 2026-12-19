@@ -648,3 +648,80 @@ func TestLockReleasedWhenHolderKilled(t *testing.T) {
 		t.Fatalf("after the holder died: %v", err)
 	}
 }
+
+// failingJJ makes a vault in a repo that looks like jj's, whose jj is a script that runs body
+// and exits 1: the commit fails, as under a launchd agent that cannot sign.
+func failingJJ(t *testing.T, body string) vault {
+	t.Helper()
+	v := newVault(t, fixture, false)
+	if err := os.Mkdir(filepath.Join(v.Repo, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(v.Repo, ".gitignore"), []byte(ignoreEntry+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v.JJ = filepath.Join(t.TempDir(), "jj")
+	script := "#!/bin/sh\n" + body + "\necho 'signing failed' >&2\nexit 1\n"
+	if err := os.WriteFile(v.JJ, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestMutateRestoresTheNoteWhenTheCommitFails(t *testing.T) {
+	t.Parallel()
+	v := failingJJ(t, "")
+	_, err := v.Mutate(t.Context(), date, "item_transition", tick("renew"))
+	if err == nil || !strings.Contains(err.Error(), "jj commit") || !strings.Contains(err.Error(), "signing failed") {
+		t.Fatalf("got %v, want the commit's error", err)
+	}
+	if got := v.read(t); got != fixture {
+		t.Errorf("the note was not restored:\n%s", got)
+	}
+	v.noStrays(t)
+	// The lock is released.
+	unlock, lerr := lock(t.Context(), filepath.Join(v.Repo, "worklog", lockDir, date+".lock"), time.Second)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	unlock()
+}
+
+func TestMutateRemovesANewNoteWhenTheCommitFails(t *testing.T) {
+	t.Parallel()
+	v := failingJJ(t, "")
+	if err := os.Remove(v.path); err != nil {
+		t.Fatal(err)
+	}
+	_, err := v.Mutate(t.Context(), date, "t", func(*note.Note, []byte) ([]byte, string, error) {
+		return []byte(fixture), "create", nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "jj commit") {
+		t.Fatalf("got %v, want the commit's error", err)
+	}
+	if _, serr := os.Stat(v.path); !errors.Is(serr, os.ErrNotExist) {
+		t.Errorf("the new note stayed: %v", serr)
+	}
+	v.noStrays(t)
+}
+
+func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
+	t.Parallel()
+	// The failing jj leaves a directory with a file in it where the note was, so the rename
+	// that restores the note fails.
+	v := failingJJ(t, "")
+	notePath := v.path
+	script := "#!/bin/sh\nrm -f '" + notePath + "'\nmkdir -p '" + notePath + "/x'\necho 'signing failed' >&2\nexit 1\n"
+	if err := os.WriteFile(v.JJ, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := v.Mutate(t.Context(), date, "t", tick("renew"))
+	if err == nil || !strings.Contains(err.Error(), "signing failed") || !strings.Contains(err.Error(), "restoring the note") {
+		t.Fatalf("got %v, want both errors", err)
+	}
+	unlock, lerr := lock(t.Context(), filepath.Join(v.Repo, "worklog", lockDir, date+".lock"), time.Second)
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	unlock()
+}
