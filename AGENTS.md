@@ -27,6 +27,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `internal/tracker/` | the `Tracker` interface behind every issue call (read, list `ready-for-agent`, comment, set label or state), its GitHub implementation over `gh`, and its Linear one over Linear's GraphQL API with `net/http` (ADR 0013); `RepoLister`, an owner's unarchived repos, which GitHub implements; `OwnerReader`, an owner's ready issues in one search, likewise |
 | `internal/projects/` | where a project's checkout is, by convention `<projects.root>/<owner>/<repo>`: `~` expansion and the path, shared by the worklog's and bosun's config |
 | `internal/private/` | a project's private tracker config (`private = { remote }`), its remote's checks (exists, URL is not origin's), and the runners over bw and git (ADR 0017) |
+| `internal/ghcache/` | the ETag cache of `gh api` GET reads (`If-None-Match`, a 304 serves the kept body and costs no rate limit), in a directory `main` injects: bosun's state directory, the worklog's cache directory; `ghcachetest` is a fake gh with ETags |
 | `internal/tracker/trackertest/` | a fake tracker, in memory, for the tests of the packages that call one |
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |

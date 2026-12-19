@@ -25,6 +25,10 @@ prints `bosun: another pass is running; nothing to do` and exits 0, since the ti
 again. The lock is the open descriptor's, so the OS frees it when its holder dies. The
 worklog's lock (spec §7) waits up to a timeout; bosun's never waits, so the two share no code.
 
+## The ETag cache
+
+The merge and dispatch passes read GitHub through `gh api` REST calls (the open PRs, a PR, its files, its check runs, its review comments, an issue). `tick` keeps the (ETag, body) of each plain GET in `gh-etag.json` in the state directory and sends the ETag back as `If-None-Match` (`internal/ghcache`, spec §7.1). An unchanged answer is a 304, which does not count against the rate limit, and the kept body is used. Entries not stored or served for 7 days are dropped; a missing or corrupt file is an empty cache. Mutations (`merge-async`) and paginated reads of more than one page are not cached.
+
 ## Configuration
 
 `$XDG_CONFIG_HOME/quartermaster/bosun.toml` (`~/.config/...` when unset); `--config <file>`

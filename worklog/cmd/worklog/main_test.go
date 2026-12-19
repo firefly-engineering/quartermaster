@@ -125,6 +125,32 @@ func TestDefaultConfigPath(t *testing.T) {
 	}
 }
 
+func TestCacheDir(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, xdg, home, want string
+	}{
+		{"XDG_CACHE_HOME wins", "/xdg", "/home/u", "/xdg/quartermaster/worklog"},
+		{"unset falls back to ~/.cache", "", "/home/u", "/home/u/.cache/quartermaster/worklog"},
+		{"a relative XDG_CACHE_HOME is ignored", "rel", "/home/u", "/home/u/.cache/quartermaster/worklog"},
+		{"no home and no XDG_CACHE_HOME gives no path", "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			getenv := func(k string) string {
+				if k == "XDG_CACHE_HOME" {
+					return tt.xdg
+				}
+				return ""
+			}
+			if got := cacheDir(getenv, tt.home); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSkillEmbedded(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"worklog/SKILL.md", "worklog/template.md"} {

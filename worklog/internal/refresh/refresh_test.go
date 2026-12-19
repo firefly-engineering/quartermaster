@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -34,19 +35,42 @@ type reply struct {
 func (f *fake) run(_ context.Context, args ...string) ([]byte, error) {
 	k := f.keyOf(args)
 	f.calls = append(f.calls, k)
-	r, ok := f.replies[k]
+	base, closerAsk := strings.CutSuffix(k, closerKey)
+	r, ok := f.replies[base]
 	if !ok {
 		f.t.Errorf("unexpected call %q", k)
 		return nil, errors.New("unexpected call")
 	}
+	if closerAsk { // the GraphQL call for what closed an issue, from the reply's `_closer`
+		var x struct {
+			Closer json.RawMessage `json:"_closer"`
+		}
+		_ = json.Unmarshal([]byte(r.out), &x)
+		nodes := "[]"
+		if len(x.Closer) > 0 {
+			nodes = `[{"closer":` + string(x.Closer) + `}]`
+		}
+		return []byte(`{"data":{"repository":{"issue":{"timelineItems":{"nodes":` + nodes + `}}}}}`), r.err
+	}
 	return []byte(r.out), r.err
 }
 
-// ghKey keys a gh call by the ref it asks about, after checking it is the GraphQL query.
+// closerKey ends the key of the GraphQL call that asks what closed an issue.
+const closerKey = " closer"
+
+// ghKey keys a gh call by the ref it asks about: the REST read of the issue, or the GraphQL
+// call for what closed it.
 func ghKey(t *testing.T) func([]string) string {
 	return func(args []string) string {
+		if len(args) == 2 && args[0] == "api" {
+			// api repos/<owner>/<name>/issues/<n>
+			parts := strings.Split(args[1], "/")
+			if len(parts) == 5 && parts[0] == "repos" && parts[3] == "issues" {
+				return parts[1] + "/" + parts[2] + "#" + parts[4]
+			}
+		}
 		if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
-			t.Errorf("gh %v: want gh api graphql", args)
+			t.Errorf("gh %v: want gh api repos/<repo>/issues/<n> or gh api graphql", args)
 			return ""
 		}
 		var owner, name, number string
@@ -64,27 +88,36 @@ func ghKey(t *testing.T) func([]string) string {
 				t.Errorf("gh: unexpected flag %s %s", args[i], args[i+1])
 			}
 		}
-		return owner + "/" + name + "#" + number
+		return owner + "/" + name + "#" + number + closerKey
 	}
 }
 
-// issue and pr are gh's GraphQL replies.
+// issue and pr are gh's REST replies, state as GitHub's GraphQL spells it (OPEN, CLOSED, MERGED)
+// and reason likewise. An issue's closer, if any, rides in `_closer`, which the fake serves as
+// the GraphQL answer for what closed it.
 func issue(state, reason, closer string) string {
-	nodes := "[]"
-	if closer != "" {
-		nodes = `[{"closer":` + closer + `}]`
-	}
 	r := "null"
 	if reason != "" {
-		r = `"` + reason + `"`
+		r = `"` + strings.ToLower(reason) + `"`
 	}
-	return `{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"` + state +
-		`","stateReason":` + r + `,"url":"https://github.com/o/r/issues/0","timelineItems":{"nodes":` + nodes + `}}}}}`
+	c := ""
+	if closer != "" {
+		c = `,"_closer":` + closer
+	}
+	return `{"state":"` + strings.ToLower(state) + `","state_reason":` + r +
+		`,"html_url":"https://github.com/o/r/issues/0"` + c + `}`
 }
 
 func pr(state, url string) string {
-	return `{"data":{"repository":{"issueOrPullRequest":{"__typename":"PullRequest","state":"` + state +
-		`","url":"` + url + `"}}}}`
+	merged := "null"
+	if state == "MERGED" {
+		merged = `"2026-01-01T00:00:00Z"`
+	}
+	st := "open"
+	if state != "OPEN" {
+		st = "closed"
+	}
+	return `{"state":"` + st + `","html_url":"` + url + `","pull_request":{"merged_at":` + merged + `}}`
 }
 
 const (
@@ -165,7 +198,7 @@ func TestGatherAndApply(t *testing.T) {
 		"o/r#10":     {out: issue("OPEN", "", "")},
 		"o/r#11":     {out: issue("CLOSED", "COMPLETED", byPR)},
 		"o/r#12":     {out: issue("CLOSED", "", "")},
-		"o/r#13":     {err: errors.New("gh api graphql: HTTP 502")},
+		"o/r#13":     {err: errors.New("gh api: HTTP 502")},
 		"o/r#14":     {out: issue("CLOSED", "COMPLETED", "")},
 		"o/r#17":     {out: issue("OPEN", "", "")},
 		"o/infra#40": {out: issue("OPEN", "", "")},
@@ -219,7 +252,7 @@ func TestGatherAndApply(t *testing.T) {
 		"working":   "o/r#9 is open; its worker claude in pane w1/p9 is working",
 		"waits":     "o/r#10 is open",
 		"no-reason": "o/r#12 is closed with no reason recorded",
-		"gh-fails":  "gh: gh api graphql: HTTP 502",
+		"gh-fails":  "gh: gh api: HTTP 502",
 		"unsent":    "o/infra#41 is open; not sent yet",
 		"session":   "o/r#17 is open",
 	}

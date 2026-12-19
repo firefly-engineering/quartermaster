@@ -28,24 +28,14 @@ func NewGitHub(run Runner) *GitHub { return &GitHub{run: run} }
 
 var _ Tracker = (*GitHub)(nil)
 
-// query asks GitHub about one ref, an issue or a PR alike. For an issue it asks what closed
-// it, a commit or a PR, which `gh issue view --json` has no field for.
-const query = `query($owner: String!, $name: String!, $number: Int!) {
+// closerQuery asks GitHub what closed an issue, a commit or a PR, which the REST issue has no
+// field for.
+const closerQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    issueOrPullRequest(number: $number) {
-      __typename
-      ... on Issue {
-        title
-        body
-        state
-        stateReason
-        url
-        labels(first: 100) { nodes { name } }
-        timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
-          nodes { ... on ClosedEvent { closer { __typename ... on Commit { url } ... on PullRequest { url } } } }
-        }
+    issue(number: $number) {
+      timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
+        nodes { ... on ClosedEvent { closer { __typename ... on Commit { url } ... on PullRequest { url } } } }
       }
-      ... on PullRequest { title body state url labels(first: 100) { nodes { name } } }
     }
   }
 }`
@@ -56,18 +46,26 @@ type labelNodes struct {
 	} `json:"nodes"`
 }
 
-// reply is gh's answer to query.
-type reply struct {
+// restIssue is GitHub's REST answer for an issue, which is also its answer for a PR.
+type restIssue struct {
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	State       string `json:"state"`
+	StateReason string `json:"state_reason"`
+	URL         string `json:"html_url"`
+	Labels      []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	PullRequest *struct {
+		MergedAt *time.Time `json:"merged_at"`
+	} `json:"pull_request"`
+}
+
+// closerReply is gh's answer to closerQuery.
+type closerReply struct {
 	Data struct {
 		Repository *struct {
-			IssueOrPullRequest *struct {
-				Typename      string     `json:"__typename"`
-				Title         string     `json:"title"`
-				Body          string     `json:"body"`
-				State         string     `json:"state"`
-				StateReason   string     `json:"stateReason"`
-				URL           string     `json:"url"`
-				Labels        labelNodes `json:"labels"`
+			Issue *struct {
 				TimelineItems struct {
 					Nodes []struct {
 						Closer *struct {
@@ -75,7 +73,7 @@ type reply struct {
 						} `json:"closer"`
 					} `json:"nodes"`
 				} `json:"timelineItems"`
-			} `json:"issueOrPullRequest"`
+			} `json:"issue"`
 		} `json:"repository"`
 	} `json:"data"`
 }
@@ -102,48 +100,66 @@ func (g *GitHub) gh(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// Issue reads ref with one GraphQL call, as an issue or as a PR.
+// Issue reads ref with one REST read, `gh api repos/<repo>/issues/<n>`, as an issue or as a PR.
+// A read of what has not changed is a 304 once the caller has put a ghcache in front of gh, and
+// costs no rate limit. An issue that is closed costs one GraphQL call more, for what closed it.
 func (g *GitHub) Issue(ctx context.Context, ref Ref) (Issue, error) {
 	if err := github(ref); err != nil {
 		return Issue{}, err
 	}
-	owner, name, _ := strings.Cut(ref.Repo, "/")
-	out, err := g.gh(ctx, "api", "graphql", "-f", "query="+query, "-f", "owner="+owner, "-f", "name="+name,
-		"-F", "number="+strconv.Itoa(ref.N))
+	out, err := g.gh(ctx, "api", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N))
 	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return Issue{}, fmt.Errorf("%s is not on GitHub: %w", ref, ErrNotFound)
+		}
 		return Issue{}, err
 	}
-	var r reply
-	if err := json.Unmarshal(out, &r); err != nil {
+	var x restIssue
+	if err := json.Unmarshal(out, &x); err != nil {
 		return Issue{}, fmt.Errorf("gh: %s: %w", ref, err)
 	}
-	if r.Data.Repository == nil || r.Data.Repository.IssueOrPullRequest == nil {
-		return Issue{}, fmt.Errorf("%s is not on GitHub: %w", ref, ErrNotFound)
-	}
-	x := r.Data.Repository.IssueOrPullRequest
-	is := Issue{Ref: ref, Title: x.Title, Body: x.Body, URL: x.URL, PullRequest: x.Typename == "PullRequest"}
-	for _, l := range x.Labels.Nodes {
+	is := Issue{Ref: ref, Title: x.Title, Body: x.Body, URL: x.URL, PullRequest: x.PullRequest != nil}
+	for _, l := range x.Labels {
 		is.Labels = append(is.Labels, l.Name)
 	}
 	switch {
-	case x.Typename != "Issue" && x.Typename != "PullRequest":
-		return Issue{}, fmt.Errorf("gh: %s is a %s", ref, x.Typename)
-	case x.State == "OPEN":
+	case x.State == "open":
 		is.State = Open
-	case x.State == "CLOSED":
-		is.State = Closed
-	case x.State == "MERGED" && is.PullRequest:
+	case x.State == "closed" && is.PullRequest && x.PullRequest.MergedAt != nil:
 		is.State = Merged
+	case x.State == "closed":
+		is.State = Closed
 	default:
-		return Issue{}, fmt.Errorf("gh: %s is %s %s", ref, x.Typename, x.State)
+		return Issue{}, fmt.Errorf("gh: %s is %s", ref, x.State)
 	}
 	if is.State == Closed && !is.PullRequest {
 		is.Reason = Reason(strings.ToLower(x.StateReason))
-		if n := x.TimelineItems.Nodes; len(n) > 0 && n[len(n)-1].Closer != nil {
-			is.ClosedBy = n[len(n)-1].Closer.URL
+		if is.ClosedBy, err = g.closedBy(ctx, ref); err != nil {
+			return Issue{}, err
 		}
 	}
 	return is, nil
+}
+
+// closedBy is the URL of the commit or PR that closed issue ref, "" when none is recorded.
+func (g *GitHub) closedBy(ctx context.Context, ref Ref) (string, error) {
+	owner, name, _ := strings.Cut(ref.Repo, "/")
+	out, err := g.gh(ctx, "api", "graphql", "-f", "query="+closerQuery, "-f", "owner="+owner, "-f", "name="+name,
+		"-F", "number="+strconv.Itoa(ref.N))
+	if err != nil {
+		return "", err
+	}
+	var r closerReply
+	if err := json.Unmarshal(out, &r); err != nil {
+		return "", fmt.Errorf("gh: %s: %w", ref, err)
+	}
+	if r.Data.Repository == nil || r.Data.Repository.Issue == nil {
+		return "", fmt.Errorf("%s is not on GitHub: %w", ref, ErrNotFound)
+	}
+	if n := r.Data.Repository.Issue.TimelineItems.Nodes; len(n) > 0 && n[len(n)-1].Closer != nil {
+		return n[len(n)-1].Closer.URL, nil
+	}
+	return "", nil
 }
 
 // listed is one element of `gh issue list --json`.
