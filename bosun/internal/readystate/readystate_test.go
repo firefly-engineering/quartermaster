@@ -216,3 +216,25 @@ func TestTruncatedChangesListFallsBackToFull(t *testing.T) {
 		t.Errorf("a full list that fails keeps its error: %v", err)
 	}
 }
+
+// TestAnnounce: a ref is announced once until it is released, and the record survives Save and Open.
+func TestAnnounce(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), File)
+	now := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+	s := Open(path, now)
+	if !s.Announce("o/r#1") || s.Announce("o/r#1") {
+		t.Fatal("the first Announce must say true, the second false")
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(path, now)
+	if s.Announce("o/r#1") {
+		t.Error("an announced ref was announced again after a reload")
+	}
+	s.Release("o/r#1")
+	if !s.Announce("o/r#1") {
+		t.Error("a released ref is not announced again")
+	}
+}

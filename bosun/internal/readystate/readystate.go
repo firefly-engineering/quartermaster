@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -55,13 +56,22 @@ type Store struct {
 
 	mu      sync.Mutex
 	entries map[string]entry
+	waiting map[string]bool // the refs whose wait on a blocker the pass has announced
+}
+
+// file is ready.json.
+type file struct {
+	Listings map[string]entry `json:"listings"`
+	// Waiting is the refs of the issues held back by an open blocker that a pass has said so of, so
+	// that it says it once (Announce).
+	Waiting []string `json:"waiting,omitempty"`
 }
 
 // Open reads the state at path for a pass that started at now. A file that is missing or does
 // not parse is no state: every listing is then full, and the pass goes on. An empty path keeps
 // nothing on disk, so every listing is full.
 func Open(path string, now time.Time) *Store {
-	s := &Store{path: path, now: now, entries: map[string]entry{}}
+	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}}
 	if path == "" {
 		return s
 	}
@@ -69,11 +79,12 @@ func Open(path string, now time.Time) *Store {
 	if err != nil {
 		return s
 	}
-	var file struct {
-		Listings map[string]entry `json:"listings"`
-	}
-	if json.Unmarshal(b, &file) == nil && file.Listings != nil {
-		s.entries = file.Listings
+	var f file
+	if json.Unmarshal(b, &f) == nil && f.Listings != nil {
+		s.entries = f.Listings
+		for _, ref := range f.Waiting {
+			s.waiting[ref] = true
+		}
 	}
 	return s
 }
@@ -145,6 +156,26 @@ func ready(is tracker.Issue) bool {
 	return slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.Label) })
 }
 
+// Announce reports whether ref has not been announced as waiting on a blocker since it was last
+// released, and records that it now is: the first pass that holds an issue back says so, the
+// passes after it do not. The record is kept by Save.
+func (s *Store) Announce(ref string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting[ref] {
+		return false
+	}
+	s.waiting[ref] = true
+	return true
+}
+
+// Release forgets that ref was announced, as it waits no longer, so the next wait is said again.
+func (s *Store) Release(ref string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.waiting, ref)
+}
+
 func (s *Store) set(key string, e entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -158,9 +189,8 @@ func (s *Store) Save() error {
 		return nil
 	}
 	s.mu.Lock()
-	b, err := json.MarshalIndent(struct {
-		Listings map[string]entry `json:"listings"`
-	}{s.entries}, "", "  ")
+	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting))}
+	b, err := json.MarshalIndent(f, "", "  ")
 	s.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("ready state: %w", err)

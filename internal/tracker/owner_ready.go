@@ -107,6 +107,10 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 		}
 		return nil, fmt.Errorf("ready issues of %s: %d or more, more than one search reads", q.Owner, ownerSearchLimit)
 	}
+	blocked, err := g.blockedInOwner(ctx, q.Owner)
+	if err != nil {
+		return nil, err
+	}
 	issues := make([]Issue, 0, len(rows))
 	for _, l := range rows {
 		repo := l.Repository.NameWithOwner
@@ -131,7 +135,67 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 		}) {
 			continue
 		}
+		if blocked[strings.ToLower(repo)+"#"+strconv.Itoa(l.Number)] {
+			bs, err := g.blockers(ctx, is.Ref)
+			if err != nil {
+				return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
+			}
+			is.BlockedBy = bs
+		}
 		issues = append(issues, is)
 	}
 	return issues, nil
+}
+
+// blockedInOwner is the owner's open ready issues that have an open blocker, as `repo#N`
+// lowercased: one more search, `is:blocked`. `gh search issues` has no blockedBy field to ask for
+// the blockers with the rows, and `-is:blocked` would drop a blocked issue from the listing, so
+// that the issue could not be picked when its blocker closes (that close may not bump the issue's
+// update time, which a changes listing reads); the search only says which issues to read the
+// blockers of (blockers).
+func (g *GitHub) blockedInOwner(ctx context.Context, owner string) (map[string]bool, error) {
+	out, err := g.gh(ctx, "search", "issues", "--owner", owner, "--label", Label, "--state", "open",
+		"--archived=false", "--limit", strconv.Itoa(ownerSearchLimit), "--json", "number,repository", "is:blocked")
+	if err != nil {
+		return nil, fmt.Errorf("ready issues of %s: blocked: %w", owner, err)
+	}
+	var rows []searched
+	if err := json.Unmarshal(out, &rows); err != nil {
+		return nil, fmt.Errorf("ready issues of %s: parse gh's answer for blocked issues: %w", owner, err)
+	}
+	blocked := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		blocked[strings.ToLower(r.Repository.NameWithOwner)+"#"+strconv.Itoa(r.Number)] = true
+	}
+	return blocked, nil
+}
+
+// blockers reads the issues that block ref with one REST read, `gh api
+// repos/<repo>/issues/<n>/dependencies/blocked_by`, which a ghcache in front of gh makes free
+// while nothing changed. shortcut: the first page (30 blockers) only.
+func (g *GitHub) blockers(ctx context.Context, ref Ref) ([]Blocker, error) {
+	out, err := g.gh(ctx, "api", "repos/"+ref.Repo+"/issues/"+strconv.Itoa(ref.N)+"/dependencies/blocked_by")
+	if err != nil {
+		return nil, fmt.Errorf("%s: blockers: %w", ref, err)
+	}
+	var rows []struct {
+		State string `json:"state"`
+		URL   string `json:"html_url"`
+	}
+	if err := json.Unmarshal(out, &rows); err != nil {
+		return nil, fmt.Errorf("%s: parse blockers: %w", ref, err)
+	}
+	var bs []Blocker
+	for _, r := range rows {
+		b, ok := RefFromURL(r.URL)
+		if !ok {
+			continue
+		}
+		st := Open
+		if strings.EqualFold(r.State, "closed") {
+			st = Closed
+		}
+		bs = append(bs, Blocker{Ref: b, State: st})
+	}
+	return bs, nil
 }

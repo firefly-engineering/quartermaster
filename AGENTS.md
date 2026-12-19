@@ -14,7 +14,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `bosun/internal/config/` | bosun's config loading: defaults, then `bosun.toml`, then `--config`; `Expand` turns `projects."<owner>/*"` tables into projects each tick |
 | `bosun/internal/resolve/` | which repo a Linear issue belongs to: note section, `repo:` label, sole candidate (ADR 0013) |
 | `bosun/internal/pass/` | the pass lock: a non-blocking flock in bosun's state directory, so passes never overlap |
-| `bosun/internal/readystate/` | `ready.json` in the state directory: per listing key, the watermark, last full-list time and kept ready issues, so a listing asks GitHub for the changes since (docs/bosun.md) |
+| `bosun/internal/readystate/` | `ready.json` in the state directory: per listing key, the watermark, last full-list time and kept ready issues (blocked ones too, with their blockers), so a listing asks GitHub for the changes since; the refs already announced as waiting (docs/bosun.md) |
 | `bosun/internal/backoff/` | per-ref backoff state in bosun's state directory (`backoff.json`): an unchanged watched PR or stack is re-checked at doubling intervals up to a cap, a change resets it (docs/bosun.md, Backoff) |
 | `bosun/internal/glob/` | path globs for the auto-merge policy: `path.Match` per segment, `**` spans directories; no regex |
 | `bosun/internal/worklog/` | bosun's client of the worklog CLI (`worklog note read`, `part`, `item`, `dispatch`, `transition`): a project's dispatch branches and next Part number, today's objectives and items, writing a Part or an item, dispatching one, moving one |

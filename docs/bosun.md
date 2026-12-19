@@ -330,6 +330,31 @@ Linear and private (beadwork) listings are not kept: they list in full every pas
 expansion of an owner wildcard (`projects."<owner>/*"`) lists the owner's repos in full every
 tick; only the ready-issue listing is incremental.
 
+#### Blocked issues
+
+An issue with at least one open blocker waits: it is not picked, gets no item in the *Agent queue*
+and is not dispatched. A closed blocker does not count. The first pass that holds an issue back
+prints `dispatch: o/r#307 waits on o/r#268` (naming an open blocker), and no event is raised,
+since a blocker is not the developer's to act on. The pass does not say it again until the issue
+has been released and held anew.
+
+- **GitHub** (a native dependency): `gh issue list` asks for `blockedBy` along with the issue.
+  The owner search cannot (`gh search issues` has no such field), and `-is:blocked` would drop a
+  blocked issue from the kept set, so that it could not be picked when its blocker closes. The
+  search lists the owner's issues as it did, a second search with `is:blocked` says which of
+  them have an open blocker (so the second search costs one more of the 30 a minute per owner per
+  tick), and the blockers of those are read with `gh api repos/<repo>/issues/<n>/dependencies/blocked_by`.
+- **Linear**: an inverse `blocks` relation from an issue whose workflow state type is not
+  `completed` or `canceled`.
+- **Becoming unblocked.** Closing a blocker may not bump the blocked issue's `updated_at`, so
+  the [incremental listing](#ready-issues-since-the-last-pass) would not return it until the
+  daily full list. A blocked issue therefore stays in `ready.json` with its blockers, and at pick
+  time each blocker that was open is read again through the ETag cache (a 304 is free, and a
+  GitHub read of an unchanged blocker is one). The issue is picked on the first tick after its
+  last blocker closes. A blocker that cannot be read holds the issue and fails the project's
+  pass. `ready.json` also keeps the refs already announced, to say each wait once.
+- Private (beadwork) tasks skip open blockers as [below](#private-tasks).
+
 #### Private tasks
 
 A project with a `private` table ([ADR 0017](adr/0017-a-project-may-have-a-private-tracker.md))
@@ -355,6 +380,7 @@ An issue is never picked when:
   second item and its own tier. A `TODO` item for the issue in any other bucket is the
   developer's: the issue is skipped, and the pass says so
   (`skipped: ^id is a TODO item in "<bucket>"`);
+- it has an open blocker, so it waits ([below](#blocked-issues));
 - its project has no free slot (below).
 
 The note is today's only, read once with `worklog note read`. With no note for today (the

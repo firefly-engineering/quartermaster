@@ -433,6 +433,9 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue // the supervised mode: never picked
 		}
+		if r.waits(ctx, repo, is) {
+			continue
+		}
 		if is.Ref.Linear() {
 			if c, ok := r.linear(ctx, repo, is); ok {
 				cs = append(cs, c)
@@ -457,6 +460,45 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		}
 	}
 	return cs
+}
+
+// waits reports whether issue is has an open blocker, which holds it back: it is not picked, and
+// no item is made for it. A blocker the listing saw as open is read again (a GitHub one through
+// the ETag cache, which a 304 makes free), as it may have closed without the issue changing, so
+// that the issue is picked on the first pass after its last blocker closes. A blocker that cannot
+// be read holds the issue and fails the project's pass. The first pass to hold an issue says so.
+func (r *run) waits(ctx context.Context, repo string, is tracker.Issue) bool {
+	ref := is.Ref.String()
+	var on tracker.Ref
+	for _, b := range is.BlockedBy {
+		if b.State != tracker.Open {
+			continue
+		}
+		if !b.Ref.Linear() && r.GitHub != nil {
+			cur, err := r.GitHub.Issue(ctx, b.Ref)
+			if err != nil {
+				r.fail(repo, fmt.Errorf("dispatch: %s: blocker %s: %w", ref, b.Ref, err))
+				return true
+			}
+			if cur.State != tracker.Open {
+				continue
+			}
+		}
+		on = b.Ref
+		break
+	}
+	if on == (tracker.Ref{}) {
+		if r.Ready != nil {
+			r.Ready.Release(ref)
+		}
+		return false
+	}
+	if r.Ready == nil || r.Ready.Announce(ref) {
+		if err := r.say(fmt.Sprintf("dispatch: %s waits on %s", ref, on)); err != nil {
+			r.report(err)
+		}
+	}
+	return true
 }
 
 // linear is the candidate for a Linear issue listed under project repo, if it is repo's.

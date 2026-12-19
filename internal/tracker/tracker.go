@@ -127,7 +127,21 @@ type Issue struct {
 	Comments    []Comment // the comments, oldest first: beadwork's Issue and Ready fill it; Triage fills it for a LabelNeedsInfo issue on GitHub and Linear. Otherwise empty
 	Project     string    // Linear: the name of the Linear project it is in, "" for none; Ready and Issue fill it
 	StateType   string    // Linear: the type of its workflow state, such as "started" or TriageType; Issue and Triage fill it
+	BlockedBy   []Blocker // the issues that block it, open or closed as the listing saw them: GitHub's and Linear's Ready fill it, ReadyInOwner for the blocked ones. See Blocked
 	Author      string    // GitHub's login or Linear's display name of its reporter; Triage fills it for a LabelNeedsInfo issue only, "" for beadwork, which records none
+}
+
+// Blocker is an issue that blocks another (a native GitHub dependency, or a Linear `blocks`
+// relation), with the state it had when it was read.
+type Blocker struct {
+	Ref   Ref
+	State State
+}
+
+// Blocked reports whether the issue has a blocker that is still open, as its listing saw it. A
+// caller that holds the issue for a while re-reads the blockers (Issue) before it trusts this.
+func (is Issue) Blocked() bool {
+	return slices.ContainsFunc(is.BlockedBy, func(b Blocker) bool { return b.State == Open })
 }
 
 // Comment is one comment on an issue or task.
