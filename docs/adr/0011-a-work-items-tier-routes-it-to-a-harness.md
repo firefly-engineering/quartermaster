@@ -24,6 +24,8 @@ and ADR 0003 only in letting `refresh` write outside the note: it closes a finis
 dispatch's tab and removes its checkout, under guards. It still reconciles on read, with no
 daemon.
 
+Partly superseded by [ADR 0020](0020-harnesses-are-configured-agents-and-accounts-are-paced.md): several harnesses may share a kind, and agents are matched by harness.
+
 ## Why
 
 The developer wants design, decisions, research and complex work on claude, and
