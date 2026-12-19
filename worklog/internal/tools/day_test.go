@@ -135,11 +135,7 @@ func TestDayOpenAfterWeekend(t *testing.T) {
 // TestDayOpenKeepsObsidianRows carries a padded table's rows as written, and not its blank row.
 func TestDayOpenKeepsObsidianRows(t *testing.T) {
 	t.Parallel()
-	b, err := os.ReadFile(filepath.Join("testdata", "2026-10-16-obsidian.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(b)}, false)
+	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(obsidianFixtureSrc)}, false)
 	out, err := d.dayOpen(t.Context(), DayOpenInput{})
 	if err != nil {
 		t.Fatal(err)

@@ -2,7 +2,6 @@ package tools
 
 import (
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -140,11 +139,7 @@ func TestMigrateFixture(t *testing.T) {
 // TestMigrateObsidianPadded reads the table-padded note as the other.
 func TestMigrateObsidianPadded(t *testing.T) {
 	t.Parallel()
-	b, err := os.ReadFile(filepath.Join("testdata", "2026-10-16-obsidian.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := migrateDeps(t, map[string]string{fixtureDate + ".md": string(b)}, false)
+	d := migrateDeps(t, map[string]string{fixtureDate + ".md": string(obsidianFixtureSrc)}, false)
 	out, err := d.migrate(t.Context(), MigrateInput{})
 	if err != nil {
 		t.Fatal(err)
