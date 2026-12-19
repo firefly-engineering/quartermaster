@@ -215,6 +215,19 @@ func (g *gatherer) item(ctx context.Context, p *Plan, it *note.Item, sent bool) 
 		}
 		reasons = append(reasons, reason)
 	}
+	// An IN_REVIEW item's worker has nothing left to do once its PR is up: its tab closes, and
+	// its checkout stays for unblock to reuse.
+	if it.Dispatch != nil && it.Dispatch.Pane != "" && it.Dispatch.Workspace != "" && from == note.InReview {
+		checked = true
+		c := m
+		c.To, c.state, c.Pane = from.String(), from, it.Dispatch.Pane
+		var reason string
+		if c.Tab, reason = g.closeTab(ctx, c.Pane, it.Dispatch.Workspace); reason == "" {
+			p.moves = append(p.moves, c)
+			return
+		}
+		reasons = append(reasons, reason)
+	}
 	if sent {
 		checked = true
 		switch l.status {
