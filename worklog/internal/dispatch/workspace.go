@@ -49,8 +49,43 @@ func (d Dispatcher) jjWorkspace(ctx context.Context, project, ws, name string) (
 	if err := free(ws); err != nil {
 		return false, err
 	}
-	_, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "workspace", "add", "--name", name, ws)
-	return false, err
+	if _, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "workspace", "add", "--name", name, ws); err != nil {
+		return false, errors.Join(err, d.jjCleanup(ctx, project, ws, name))
+	}
+	return false, nil
+}
+
+// jjCleanup undoes a failed `jj workspace add` of ws, which was free before it ran: it forgets
+// the workspace when jj registered it, removes the directory, and prunes the git worktree record
+// the add made in project, so the next attempt finds nothing in its way. Callers reach it only
+// for a ws they found free, never for a checkout that was there before.
+func (d Dispatcher) jjCleanup(ctx context.Context, project, ws, name string) error {
+	var errs []error
+	out, err := d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "workspace", "list", "-T", `name ++ "\n"`)
+	switch {
+	case err != nil:
+		errs = append(errs, err)
+	case slices.Contains(strings.Split(out, "\n"), name):
+		if _, err := d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "workspace", "forget", name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(append(errs, d.removeMade(ctx, project, ws))...)
+}
+
+// removeMade deletes ws and prunes project's git worktree records, which no longer have a
+// directory to point at. A project with no .git has no records to prune.
+func (d Dispatcher) removeMade(ctx context.Context, project, ws string) error {
+	var errs []error
+	if err := os.RemoveAll(ws); err != nil {
+		errs = append(errs, fmt.Errorf("removing the half-made checkout: %w", err))
+	}
+	if _, err := os.Lstat(filepath.Join(project, ".git")); err == nil {
+		if _, err := d.run(ctx, "git", d.Git, project, "-C", project, "worktree", "prune"); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (d Dispatcher) gitWorktree(ctx context.Context, project, ws, name string) (bool, error) {
@@ -79,12 +114,14 @@ func (d Dispatcher) gitWorktree(ctx context.Context, project, ws, name string) (
 	if err := free(ws); err != nil {
 		return false, err
 	}
+	add := []string{"worktree", "add", "-b", name, ws}
 	if _, err := git("rev-parse", "--verify", "--quiet", branch); err == nil {
-		_, err = git("worktree", "add", ws, name)
-		return false, err
+		add = []string{"worktree", "add", ws, name}
 	}
-	_, err = git("worktree", "add", "-b", name, ws)
-	return false, err
+	if _, err := git(add...); err != nil {
+		return false, errors.Join(err, d.removeMade(ctx, project, ws))
+	}
+	return false, nil
 }
 
 type worktree struct{ path, branch string }

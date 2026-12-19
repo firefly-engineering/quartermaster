@@ -937,3 +937,89 @@ func TestPublishBranchIsCheckoutName(t *testing.T) {
 		t.Errorf("the prompt does not push the branch %q, the checkout's directory name:\n%s", dir, f.rex.Writes())
 	}
 }
+
+// failingJJ is a jj that fails `workspace add` partway, as a signing error does: it makes the
+// directory and the git worktree record of the colocated project, then exits 1. Anything else
+// goes to the real jj.
+func (f *fixture) failingJJ(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "jj")
+	script := "#!/bin/sh\n" +
+		"for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
+		"if [ -n \"$add\" ]; then\n" +
+		"  " + f.gitBin + " -C \"$QM_PROJECT\" worktree add --detach \"$last\" >/dev/null 2>&1\n" +
+		"  echo 'Error: signing failed' >&2\n  exit 1\nfi\n" +
+		"exec " + f.jjBin + " \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// TestFreshCheckoutFails leaves no checkout when `jj workspace add` fails after it made the
+// directory and the git worktree record, so the next attempt is not in its way; a directory
+// that was there before is left alone.
+func TestFreshCheckoutFails(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*fixture, string, string) {
+		f := newFixture(t)
+		project := filepath.Join(t.TempDir(), "colocated")
+		f.run(t, f.jjBin, "git", "init", "--colocate", project)
+		f.run(t, f.jjBin, "-R", project, "new", "-m", "base")
+		f.d.Config.Projects.Repos["o/r"] = config.Project{Path: project}
+		f.d.JJ = f.failingJJ(t)
+		f.d.Env = append(slices.Clone(f.toolchain), "QM_PROJECT="+project)
+		return f, project, filepath.Join(f.root, "o", "r", "issue-11")
+	}
+	t.Run("what it made is removed", func(t *testing.T) {
+		t.Parallel()
+		f, project, ws := setup(t)
+		_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err == nil || !strings.Contains(err.Error(), "signing failed") {
+			t.Fatalf("err %v, want jj's reason", err)
+		}
+		if _, err := os.Lstat(ws); err == nil {
+			t.Error("the half-made checkout is still there")
+		}
+		if got := f.run(t, f.gitBin, "-C", project, "worktree", "list", "--porcelain"); strings.Contains(got, "issue-11") {
+			t.Errorf("the worktree record is still there:\n%s", got)
+		}
+		if f.started() || f.noteSrc(t) != testNote {
+			t.Error("dispatch went on")
+		}
+	})
+	t.Run("a directory that was there is left alone", func(t *testing.T) {
+		t.Parallel()
+		f, _, ws := setup(t)
+		write(t, filepath.Join(ws, "mine.txt"), "keep")
+		_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err == nil || !strings.Contains(err.Error(), "exists and is not the ref's workspace") {
+			t.Fatalf("err %v", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(ws, "mine.txt")); err != nil || string(b) != "keep" {
+			t.Errorf("the directory was touched: %q %v", b, err)
+		}
+	})
+}
+
+// TestFreshGitCheckoutFails removes the directory a failed `git worktree add` left.
+func TestFreshGitCheckoutFails(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	bin := filepath.Join(t.TempDir(), "git")
+	script := "#!/bin/sh\n" +
+		"for a; do [ \"$a\" = add ] && add=1; last=$a; done\n" +
+		"if [ -n \"$add\" ]; then mkdir -p \"$last\"; echo 'fatal: no' >&2; exit 128; fi\n" +
+		"exec " + f.gitBin + " \"$@\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.d.Git = bin
+	ws := filepath.Join(f.root, "o", "g", "issue-5")
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/g#5"), Fresh, ""); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := os.Lstat(ws); err == nil {
+		t.Error("the half-made checkout is still there")
+	}
+}

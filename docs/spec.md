@@ -632,6 +632,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      integration links the PR ([ADR 0013]); `<owner>/<repo>` is its item's project. A beadwork ref's is
      named after its task id, lowercased, with any character but a letter, digit or `-` made a
      `-` (`bw-a1b2`, a child's `bw-a1b2-1`). An existing checkout for the ref is reused, never clobbered.
+     A creation that fails partway leaves no checkout: the directory it made is removed, a jj
+     workspace it registered is forgotten, and the git worktree record is pruned; the error is
+     reported with the cleanup's own, if that failed too. A directory that was there before is
+     never removed: it is the refusal above.
 
      A dispatch again, as after an escalation (step 9), reuses that checkout, so the new agent
      starts on the last one's work. Before creating anything, the project's workspace

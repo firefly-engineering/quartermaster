@@ -9,7 +9,8 @@
 // (CloseTab), or refuses while that agent runs. It finds it by the item's marker and, for an item
 // with none, by the name it is about to give the new agent.
 //
-// The order is the failure contract: workspace, then agent, then note. A rex failure leaves
+// The order is the failure contract: workspace, then agent, then note. A workspace that fails
+// partway is removed, never one that was there before. A rex failure leaves
 // the workspace in place and the item as it was; a note failure after the agent started
 // reports the pane, so the user can record it by hand.
 //
