@@ -105,15 +105,22 @@ isolated checkout and a new agent (`fresh`). Its mode is independent of the **ti
 
 ## Harness
 
-An agent program and how it is launched, named in config: its kind, the program it runs,
-its arguments and model, such as claude, or omp on a GLM model. One per kind. A prompt
+A named agent configuration: its kind, the program it runs, and its arguments, model and
+effort among them, such as claude on Opus at high effort. Several may share a kind, and an
+agent started for one is never reused for another. It draws on an **account**. A prompt
 reaches a harness through its **tier**, never by naming it.
 
 ## Tier
 
 The class of work a work item belongs to, such as design or well-specified implementation,
-from a closed list the worklog skill owns. Config maps each tier to one **harness**. A route
-gives the default tier, and the item may override it. _Avoid_: lane.
+from a closed list the worklog skill owns. Config maps each tier to one **harness**. A task's
+tier is set at triage, as a label on its issue; with none, the default tier applies.
+_Avoid_: lane.
+
+## Account
+
+The login a **harness**'s agents draw on, and whose quota they share, such as one Claude
+subscription. An account is **on pace** while no quota window is used faster than it renews.
 
 ## Escalation
 
