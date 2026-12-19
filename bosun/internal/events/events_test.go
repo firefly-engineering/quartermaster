@@ -13,44 +13,58 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 )
 
-// note is a fake worklog that keeps a day: item_upsert and item_transition change it as the real
-// ones do, and every write is logged.
+// note is a fake worklog that keeps the records: item_upsert and item_transition change them as
+// the real ones do, day_read lists the open ones only and record_read any, and every write is
+// logged.
 type note struct {
-	items    []worklog.Item
-	titles   map[string]string
+	items    []worklog.Item // every record, closed ones too
 	noNote   bool
 	failItem map[string]error // by item id: its upsert fails
 	log      []string
+}
+
+func (n *note) title(id string) string {
+	for _, i := range n.items {
+		if i.ID == id {
+			return i.Title
+		}
+	}
+	return ""
 }
 
 func (n *note) Day(context.Context) (worklog.Day, error) {
 	if n.noNote {
 		return worklog.Day{}, worklog.ErrNoNote
 	}
-	return worklog.Day{Items: slices.Clone(n.items), Titles: n.titles}, nil
+	var d worklog.Day
+	for _, i := range n.items {
+		if !worklog.Terminal(i.State) {
+			d.Items = append(d.Items, i)
+		}
+	}
+	return d, nil
 }
 
-func (n *note) UpsertItem(_ context.Context, it worklog.NewItem) error {
+func (n *note) Record(_ context.Context, by worklog.RecordBy) (worklog.Item, bool, error) {
+	for _, i := range n.items {
+		if i.ID == by.ID {
+			return i, true, nil
+		}
+	}
+	return worklog.Item{}, false, nil
+}
+
+func (n *note) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item, error) {
 	if err := n.failItem[it.ID]; err != nil {
-		return err
+		return worklog.Item{}, err
 	}
-	n.log = append(n.log, fmt.Sprintf("item %s repo=%s bucket=%q title=%q", it.ID, it.Repo, it.Bucket, it.Title))
-	if n.titles == nil {
-		n.titles = map[string]string{}
-	}
-	n.titles[it.ID] = it.Title
-	// where it lands: its bucket, or the note's Bosun section when it names no project, as
-	// day_read reports the item back
-	at := it.Bucket
-	if it.Repo == "" {
-		at = worklog.Bosun
-	}
+	n.log = append(n.log, fmt.Sprintf("item %s repo=%s kind=%q title=%q", it.ID, it.Repo, it.Kind, it.Title))
 	if i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == it.ID }); i >= 0 {
-		n.items[i].Bucket = at // an update keeps the state
-		return nil
+		n.items[i].Title = it.Title // an update keeps the state
+		return n.items[i], nil
 	}
-	n.items = append(n.items, worklog.Item{Repo: it.Repo, Bucket: at, ID: it.ID, State: "TODO"})
-	return nil
+	n.items = append(n.items, worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO"})
+	return n.items[len(n.items)-1], nil
 }
 
 func (n *note) Transition(_ context.Context, id, to, summary string) error {
@@ -87,13 +101,13 @@ func TestProject(t *testing.T) {
 			t.Errorf("ID %q is no item id", id)
 		}
 	}
-	if got := events.ID(events.Hold, "o/r", 2); got != "bosun-hold-o-r--2" {
+	if got := events.ID(events.Hold, "o/r", 2); got != "bosun-hold-o-r-again-2" {
 		t.Errorf("second occurrence = %q", got)
 	}
 	if got := events.ID(events.Budget, "", 1); got != "bosun-budget" {
 		t.Errorf("ID with no project = %q, want bosun-budget", got)
 	}
-	if got := events.ID(events.Budget, "", 2); got != "bosun-budget--2" {
+	if got := events.ID(events.Budget, "", 2); got != "bosun-budget-again-2" {
 		t.Errorf("second occurrence with no project = %q", got)
 	}
 }
@@ -118,17 +132,17 @@ func TestEachKindOnceThenDone(t *testing.T) {
 	}
 	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r"} {
 		i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == id })
-		if i < 0 || n.items[i].Repo != "o/r" || n.items[i].Bucket != "Decisions for you" || n.items[i].State != "TODO" {
+		if i < 0 || n.items[i].Repo != "o/r" || n.items[i].Kind != worklog.KindEvent || n.items[i].State != "TODO" {
 			t.Errorf("item %s = %+v", id, n.items)
 		}
 	}
 	if i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == "bosun-budget" }); i < 0 ||
-		n.items[i].Repo != "" || n.items[i].Bucket != worklog.Bosun || n.items[i].State != "TODO" {
-		t.Errorf("budget item = %+v, want no project and the Bosun section", n.items)
+		n.items[i].Repo != "" || n.items[i].Kind != worklog.KindEvent || n.items[i].State != "TODO" {
+		t.Errorf("budget item = %+v, want an event of no project", n.items)
 	}
-	if !strings.Contains(n.titles["bosun-error-o-r"], "boom") || !strings.Contains(n.titles["bosun-hold-o-r"], "review or merge the open PRs") ||
-		!strings.Contains(n.titles["bosun-budget"], "core 100/5000 left") {
-		t.Errorf("titles %v", n.titles)
+	if !strings.Contains(n.title("bosun-error-o-r"), "boom") || !strings.Contains(n.title("bosun-hold-o-r"), "review or merge the open PRs") ||
+		!strings.Contains(n.title("bosun-budget"), "core 100/5000 left") {
+		t.Errorf("titles %+v", n.items)
 	}
 
 	n.log = nil
@@ -153,7 +167,7 @@ func TestEachKindOnceThenDone(t *testing.T) {
 	}
 }
 
-// A budget event belongs to no project: it is upserted with neither repo nor bucket, and
+// A budget event belongs to no project: it is upserted with no repo, and
 // closed by id, so a change in the configured projects cannot orphan it. An item an older
 // bosun filed under a project is neither matched nor closed.
 func TestBudgetEventHasNoProject(t *testing.T) {
@@ -166,7 +180,7 @@ func TestBudgetEventHasNoProject(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-budget repo= bucket="" title="bosun holds its GitHub passes`) {
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-budget repo= kind="event" title="bosun holds its GitHub passes`) {
 		t.Fatalf("log %q, want one upsert of ^bosun-budget naming no project", n.log)
 	}
 	n.log = nil
@@ -177,13 +191,13 @@ func TestBudgetEventHasNoProject(t *testing.T) {
 	}
 	var ids []string
 	for _, it := range n.items {
-		ids = append(ids, it.ID+":"+it.State+":"+it.Bucket)
+		ids = append(ids, it.ID+":"+it.State+":"+it.Kind)
 	}
-	if want := []string{"bosun-budget:DONE:" + worklog.Bosun, "bosun-budget--2:TODO:" + worklog.Bosun}; !slices.Equal(ids, want) {
+	if want := []string{"bosun-budget:DONE:event", "bosun-budget-again-2:TODO:event"}; !slices.Equal(ids, want) {
 		t.Errorf("items %q, want %q", ids, want)
 	}
 	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], "transition bosun-budget DONE \"cleared: ") ||
-		!strings.HasPrefix(n.log[1], "item bosun-budget--2 repo=") {
+		!strings.HasPrefix(n.log[1], "item bosun-budget-again-2 repo=") {
 		t.Errorf("log %q, want the close by id then the second occurrence", n.log)
 	}
 
@@ -191,8 +205,7 @@ func TestBudgetEventHasNoProject(t *testing.T) {
 	// clear closes only its own.
 	const title = "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes"
 	n = &note{
-		items:  []worklog.Item{{Repo: "o/old", Bucket: worklog.Decisions, ID: "bosun-budget-o-old", State: "TODO"}},
-		titles: map[string]string{"bosun-budget-o-old": title},
+		items: []worklog.Item{{Repo: "o/old", Kind: worklog.KindEvent, ID: "bosun-budget-o-old", State: "TODO", Title: title}},
 	}
 	if _, err := tick(t, n, raise); err != nil {
 		t.Fatal(err)
@@ -237,7 +250,7 @@ func TestReraisedAfterDone(t *testing.T) {
 	for _, it := range n.items {
 		ids = append(ids, it.ID+":"+it.State)
 	}
-	want := []string{"bosun-hold-o-r:DONE", "bosun-hold-o-r--2:DONE", "bosun-hold-o-r--3:TODO"}
+	want := []string{"bosun-hold-o-r:DONE", "bosun-hold-o-r-again-2:DONE", "bosun-hold-o-r-again-3:TODO"}
 	if !slices.Equal(ids, want) {
 		t.Errorf("items %q, want %q", ids, want)
 	}
@@ -317,7 +330,7 @@ func TestQuotaEventPerAccount(t *testing.T) {
 	if _, err := tick(t, n, over); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-quota-claude repo= bucket="" title="bosun holds picks for the claude account`) {
+	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-quota-claude repo= kind="event" title="bosun holds picks for the claude account`) {
 		t.Fatalf("log %q", n.log)
 	}
 	if _, err := tick(t, n, over); err != nil || len(n.log) != 1 {

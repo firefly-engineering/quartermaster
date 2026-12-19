@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
 // ErrClaimed is the error of claiming a record that is claimed already, or finished.
-var ErrClaimed = errors.New("it is claimed or finished already")
+var ErrClaimed = errors.New(claim.Refused)
 
 // Move moves r, a work item (not a manual action), to state to with summary, as spec §4.3 says:
 // a move that closes it sets `closed` to date and takes it out of *Next*; a summary replaces the

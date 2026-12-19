@@ -40,7 +40,8 @@ const Question = "question: which repo?"
 // Notes is the worklog's CLI as the pass uses it; *worklog.Client is one.
 type Notes interface {
 	Day(ctx context.Context) (worklog.Day, error)
-	UpsertItem(ctx context.Context, it worklog.NewItem) error
+	UpsertItem(ctx context.Context, it worklog.NewItem) (worklog.Item, error)
+	Record(ctx context.Context, by worklog.RecordBy) (worklog.Item, bool, error)
 	Dispatch(ctx context.Context, id, mode string) error
 	DispatchWith(ctx context.Context, id, mode, instruction string) error
 	WritePart(ctx context.Context, p worklog.Part) error
@@ -277,7 +278,7 @@ type run struct {
 	Pass
 	cfg     config.Config
 	day     worklog.Day
-	byRef   map[string][]worklog.Item // today's work items by ref
+	byRef   map[string][]worklog.Item // the open records by ref
 	byID    map[string]worklog.Item
 	live    map[string]int // running fresh dispatches (IN_PROGRESS) by project
 	gate    gate           // what the due rituals hold back
@@ -451,7 +452,7 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 			}
 			continue
 		}
-		if c, ok := r.implement(repo, is); ok {
+		if c, ok := r.implement(ctx, repo, is); ok {
 			cs = append(cs, c)
 		}
 	}
@@ -464,7 +465,7 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue
 		}
-		if c, ok := r.implement(repo, is); ok {
+		if c, ok := r.implement(ctx, repo, is); ok {
 			cs = append(cs, c)
 		}
 	}
@@ -523,7 +524,7 @@ func (r *run) linear(ctx context.Context, repo string, is tracker.Issue) (candid
 		if res.Repo != repo {
 			return candidate{}, false
 		}
-		return r.implement(repo, is)
+		return r.implement(ctx, repo, is)
 	}
 	var enabled []string
 	for _, c := range res.Candidates {
@@ -540,7 +541,7 @@ func (r *run) linear(ctx context.Context, repo string, is tracker.Issue) (candid
 // implement is the candidate that starts the work of issue is, in project repo: a new work item
 // and its fresh dispatch, or the fresh dispatch of the `TODO` item an earlier pass left. Any
 // other work item for the issue, or a live dispatch, leaves it alone.
-func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
+func (r *run) implement(ctx context.Context, repo string, is tracker.Issue) (candidate, bool) {
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
 	// The project's own tier held the whole project back already (announceHeld); the tier the
@@ -566,42 +567,76 @@ func (r *run) implement(repo string, is tracker.Issue) (candidate, bool) {
 			c.objective = true
 		}
 	}
+	// The claim check (ADR 0021): the record of the issue's ref, whatever the day it was made.
+	// Only a TODO record, the backlog, or none at all is new work.
 	var id string
 	switch items := r.byRef[ref]; {
 	case len(items) == 0:
-		id = itemID(is.Ref)
-		if _, taken := r.byID[id]; taken {
-			r.fail(repo, fmt.Errorf("dispatch: %s: the note has an item ^%s for another ref", ref, id))
+		// day_read lists the open records only: a closed one for the ref, DONE or DROPPED, is
+		// the issue's work finished or given up, and a ready label left on it does not reopen it.
+		closed, err := r.recordOf(ctx, worklog.RecordBy{Ref: ref})
+		switch {
+		case err != nil:
+			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
+			return candidate{}, false
+		case closed != nil:
+			r.skipClaimed(ref, *closed)
 			return candidate{}, false
 		}
-	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Bucket == worklog.AgentQueue:
-		id = items[0].ID // a pick of bosun's whose dispatch failed: bosun puts its items in the Agent queue
+	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Kind == worklog.KindIssue:
+		id = items[0].ID // the backlog's: a record made by a pick whose dispatch failed, or by hand
 	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked():
-		// A TODO item anywhere else is the developer's, not bosun's to start.
-		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is a TODO item in %q, not the %q bosun's items go in, so it is yours",
-			ref, items[0].ID, items[0].Bucket, worklog.AgentQueue)); err != nil {
+		// A TODO record of another kind, a triage or a decision, is not work bosun starts.
+		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is a TODO %s record, not an issue, so it is not bosun's to start",
+			ref, items[0].ID, items[0].Kind)); err != nil {
 			r.report(err)
 		}
 		return candidate{}, false
 	default:
-		return candidate{}, false // a work item with a dispatch, or one past TODO, is no new work
+		r.skipClaimed(ref, items[0]) // a record past TODO, or a dispatch, is no new work
+		return candidate{}, false
 	}
-	existing := len(r.byRef[ref]) == 1
 	c.run = func(ctx context.Context) error {
-		if !existing {
-			err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-				ID: id, Repo: repo, Bucket: worklog.AgentQueue, Title: title(is.Title, ref), Ref: ref, Tier: r.tier(is, pr.Dispatch.Tier),
+		if id == "" {
+			it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
+				Repo: repo, Kind: worklog.KindIssue, Title: title(is.Title, ref), Ref: ref, Tier: r.tier(is, pr.Dispatch.Tier),
 			})
 			if err != nil {
 				return fmt.Errorf("dispatch: %s: %w", ref, err)
 			}
+			if it.Claimed() { // claimed between the read and the write
+				r.skipClaimed(ref, it)
+				return nil
+			}
+			id = it.ID
 		}
 		if err := r.Notes.Dispatch(ctx, id, worklog.Fresh); err != nil {
+			if errors.Is(err, worklog.ErrClaimed) {
+				// Someone claimed it since the read: the work is theirs, which is no failure.
+				return r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s was claimed meanwhile", ref, id))
+			}
 			return fmt.Errorf("dispatch: %s: ^%s stays TODO: %w", ref, id, err)
 		}
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, repo))
 	}
 	return c, true
+}
+
+// recordOf reads the record by, whatever its state: nil when there is none, or when it is TODO
+// (a backlog record is no claim, and an open one is in the day already).
+func (r *run) recordOf(ctx context.Context, by worklog.RecordBy) (*worklog.Item, error) {
+	it, ok, err := r.Notes.Record(ctx, by)
+	if err != nil || !ok || !it.Claimed() {
+		return nil, err
+	}
+	return &it, nil
+}
+
+// skipClaimed says that the issue ref is left alone because its record is claimed or finished.
+func (r *run) skipClaimed(ref string, it worklog.Item) {
+	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, it.State)); err != nil {
+		r.report(err)
+	}
 }
 
 // tier is the tier of the work item made for issue is (ADR 0020), as tierOf says, with a label
@@ -670,6 +705,15 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	ref := is.Ref.String()
 	id := "which-repo-" + itemID(is.Ref)
 	t, have := r.byID[id]
+	if !have {
+		// A closed triage record is not listed: the question is settled, or the developer dropped it.
+		if closed, err := r.recordOf(ctx, worklog.RecordBy{ID: id}); err != nil {
+			r.fail(repo, fmt.Errorf("dispatch: %s: %w", is.Ref, err))
+			return candidate{}, false
+		} else if closed != nil {
+			return candidate{}, false
+		}
+	}
 	needsInfo := slices.Contains(is.Labels, LabelNeedsInfo)
 	ident := is.Ref.Team + "-" + strconv.Itoa(is.Ref.N)
 	switch {
@@ -687,8 +731,8 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
 	c.run = func(ctx context.Context) error {
 		if !have {
-			err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-				ID: id, Repo: repo, Bucket: worklog.AgentQueue, Title: "Triage " + ident + ": which repo?",
+			_, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
+				ID: id, Repo: repo, Kind: worklog.KindIssue, Title: "Triage " + ident + ": which repo?",
 				Tier:   pr.Dispatch.Tier,
 				Prompt: &worklog.Prompt{To: repo, Text: triagePrompt(is, enabled)},
 			})
@@ -697,6 +741,9 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 			}
 		}
 		if err := r.Notes.Dispatch(ctx, id, worklog.Session); err != nil {
+			if errors.Is(err, worklog.ErrClaimed) {
+				return r.say(fmt.Sprintf("dispatch: %s: skipped: triage ^%s was claimed meanwhile", ref, id))
+			}
 			return fmt.Errorf("dispatch: %s: triage ^%s stays TODO: %w", ref, id, err)
 		}
 		return r.say(fmt.Sprintf("dispatch: %s: no repo; dispatched a triage agent ^%s via %s", ref, id, repo))
@@ -709,9 +756,9 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue, have bool) {
 	ref := is.Ref.String()
 	if !have {
-		it := worklog.NewItem{ID: id, Repo: repo, Bucket: worklog.AgentQueue,
+		it := worklog.NewItem{ID: id, Repo: repo, Kind: worklog.KindIssue,
 			Title: ident + ": " + title(is.Title, ident) + " (" + is.URL + ")"}
-		if err := r.Notes.UpsertItem(ctx, it); err != nil {
+		if _, err := r.Notes.UpsertItem(ctx, it); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 			return
 		}

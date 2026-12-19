@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 )
 
 const readJSON = `{"path":"/v/2026-12-18.md","errors":[],"note":{"projects":[
@@ -74,27 +76,31 @@ func TestWritePart(t *testing.T) {
 }
 
 // TestUpsertItem: a record with a ref takes the id its ref gives, so the id is not sent, and
-// Dispatch and Transition name the record by the id the worklog made; an event or an item with no
-// ref is sent with its id and kind; a record the worklog finds closed is ErrClosed.
+// the upsert returns the id the worklog made, which Dispatch and Transition name it by; an event
+// or an item with no ref is sent with its id and kind.
 func TestUpsertItem(t *testing.T) {
 	t.Parallel()
 	var got [][]string
-	reply := `{"created":true,"record":{"id":"acme-eng-412","state":"TODO"}}`
+	reply := `{"created":true,"record":{"id":"acme-eng-412","state":"TODO","kind":"issue","repo":"o/r","ref":"acme/ENG-412"}}`
 	run := func(_ context.Context, args ...string) ([]byte, error) {
 		got = append(got, args)
 		return []byte(reply), nil
 	}
 	c := New(run, "")
-	if err := c.UpsertItem(t.Context(), NewItem{ID: "eng-412", Repo: "o/r", Bucket: AgentQueue, Title: "T", Ref: "acme/ENG-412", Tier: "design"}); err != nil {
+	it, err := c.UpsertItem(t.Context(), NewItem{Repo: "o/r", Kind: KindIssue, Title: "T", Ref: "acme/ENG-412", Tier: "design"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"repo":"o/r","ref":"acme/ENG-412","title":"T","tier":"design","kind":"issue"}`; got[0][1] != "item" || got[0][2] != want {
 		t.Errorf("args = %q, want item %s", got[0], want)
 	}
-	if err := c.Dispatch(t.Context(), "eng-412", Fresh); err != nil {
+	if it.ID != "acme-eng-412" || it.Claimed() || it.Kind != KindIssue {
+		t.Errorf("item = %+v", it)
+	}
+	if err := c.Dispatch(t.Context(), it.ID, Fresh); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Transition(t.Context(), "eng-412", "WAITING", "question: x"); err != nil {
+	if err := c.Transition(t.Context(), it.ID, "WAITING", "question: x"); err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"item":"acme-eng-412","mode":"fresh"}`; got[1][1] != "dispatch" || got[1][2] != want {
@@ -105,21 +111,52 @@ func TestUpsertItem(t *testing.T) {
 	}
 
 	reply = `{"created":true,"record":{"id":"bosun-error-o-r","state":"TODO"}}`
-	if err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-error-o-r", Repo: "o/r", Bucket: Decisions, Title: "E"}); err != nil {
+	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-error-o-r", Repo: "o/r", Kind: KindEvent, Title: "E"}); err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"id":"bosun-error-o-r","repo":"o/r","title":"E","kind":"event"}`; got[3][2] != want {
 		t.Errorf("event args = %q, want %s", got[3], want)
 	}
-	if err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-budget", Bucket: Bosun, Title: "B"}); err != nil {
+	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-budget", Kind: KindEvent, Title: "B"}); err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"id":"bosun-budget","title":"B","kind":"event"}`; got[4][2] != want {
-		t.Errorf("note-level event args = %q, want %s", got[4], want)
+		t.Errorf("event of no project, args = %q, want %s", got[4], want)
 	}
+}
 
-	reply = `{"created":false,"record":{"id":"bosun-error-o-r","state":"DONE"}}`
-	if err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-error-o-r", Repo: "o/r", Bucket: Decisions, Title: "E"}); !errors.Is(err, ErrClosed) {
-		t.Errorf("upsert of a closed record: %v, want ErrClosed", err)
+// TestRecord: a record is read by id or by ref, in any state; a null record is none.
+func TestRecord(t *testing.T) {
+	t.Parallel()
+	var got []string
+	reply := `{"record":{"id":"web-9","state":"DONE","kind":"issue","repo":"o/web","ref":"o/web#9","title":"T"}}`
+	run := func(_ context.Context, args ...string) ([]byte, error) { got = args; return []byte(reply), nil }
+	c := New(run, "")
+	it, ok, err := c.Record(t.Context(), RecordBy{Ref: "o/web#9"})
+	if err != nil || !ok || it.ID != "web-9" || it.State != "DONE" || !it.Claimed() {
+		t.Fatalf("%+v %v %v", it, ok, err)
+	}
+	if got[1] != "record" || got[2] != `{"ref":"o/web#9"}` {
+		t.Errorf("args = %q", got)
+	}
+	reply = `{"record":null}`
+	if _, ok, err := c.Record(t.Context(), RecordBy{ID: "x"}); ok || err != nil || got[2] != `{"id":"x"}` {
+		t.Errorf("none: %v %v %q", ok, err, got)
+	}
+}
+
+// TestDispatchRefused: the worklog's refusal of a claimed record is ErrClaimed, whatever else its
+// text says; any other failure is not.
+func TestDispatchRefused(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: not dispatched: web-9 is IN_PROGRESS: " + claim.Refused)
+	}, "")
+	if err := c.Dispatch(t.Context(), "web-9", Fresh); !errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "web-9 is IN_PROGRESS") {
+		t.Errorf("refused: %v", err)
+	}
+	c = New(func(context.Context, ...string) ([]byte, error) { return nil, errors.New("rex not found") }, "")
+	if err := c.Dispatch(t.Context(), "web-9", Fresh); err == nil || errors.Is(err, ErrClaimed) {
+		t.Errorf("failure: %v", err)
 	}
 }

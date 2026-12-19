@@ -10,7 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 )
 
 // Runner runs the worklog executable with args and returns its standard output.
@@ -20,9 +21,6 @@ type Runner = func(ctx context.Context, args ...string) ([]byte, error)
 type Client struct {
 	run    Runner
 	config string // the worklog's --config file, "" for its own default
-
-	mu  sync.Mutex
-	ids map[string]string // a NewItem's id to the id of the record the worklog made of it, when they differ
 }
 
 // New is a Client that runs the worklog through run, with its --config file when config is set.
@@ -134,7 +132,8 @@ func (c *Client) WritePart(ctx context.Context, p Part) error {
 	return err
 }
 
-// ErrNoNote is the error of reading a day with no note: the worklog's `day_open` has not run.
+// ErrNoNote is the error of reading a day with no journal: the worklog's `day_open` has not run.
+// Only Day reads one.
 var ErrNoNote = errors.New("no note for today")
 
 // noNote is how the worklog's CLI starts the error of a read of a day with no note
@@ -150,33 +149,41 @@ type Objective struct {
 	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
 }
 
-// Item is a work item of today's note, as day_read gives it.
+// Kinds of record, as the worklog names them (spec §4.5). bosun writes these two.
+const (
+	KindIssue = "issue" // work on an issue, dispatched to an agent
+	KindEvent = "event" // something only the developer can settle (ADR 0018)
+)
+
+// Item is a work item: a record (spec §4.5), as day_read and record_read give it.
 type Item struct {
-	Repo   string // the project section holding it, owner/repo; "" for an item of the note's Bosun section
-	Bucket string // the bucket holding it, such as AgentQueue, or Bosun for the note-level section of that name
-	ID     string
-	State  string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
-	Ref    string // the issue or PR its title links, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
-	Tier   string
-	Pane   string // its dispatch marker's pane, "" for none
-	Ws     string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
+	Repo  string // the project it is in, owner/repo; "" for none, as a bosun event of no project
+	Kind  string // issue, decision, triage, action, ritual, event or send
+	ID    string // the record's id
+	Title string
+	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
+	Ref   string // the issue or PR it is about, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
+	Tier  string
+	Pane  string // its dispatch marker's pane, "" for none
+	Ws    string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
 }
 
 // Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
 func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
 
-// Day is what bosun reads of today's note for the dispatch pass.
+// Claimed reports whether the item's record is past TODO: an agent works it, it waits in review
+// or on someone, or it is finished. A TODO record is the backlog (ADR 0021).
+func (i Item) Claimed() bool { return i.State != "TODO" }
+
+// Day is what bosun reads of today's journal and the open records for the dispatch pass.
 type Day struct {
 	Objectives []Objective
-	Items      []Item // every work item with an id, in every project's buckets and the Bosun section
+	Items      []Item // every open record, whatever the day it was made: day_read lists no closed one
 	Parts      []Part // every Part of every project, as written: a Part bosun wrote reads back whole
-	// Titles maps an item's id to its title as day_read gives it, whole: with its ref's link, its
-	// tier and its summary when it has them, as the note writes the line. For an item with none of
-	// those, it is the title the item was written with.
-	Titles map[string]string
 }
 
-// Day reads today's note (`read`). A day with no note is ErrNoNote.
+// Day reads today's journal and the open records (`read`). A day whose journal is not open
+// (day_open has not run) is ErrNoNote.
 func (c *Client) Day(ctx context.Context) (Day, error) {
 	out, err := c.call(ctx, "read", map[string]any{})
 	if err != nil {
@@ -189,7 +196,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Day{}, fmt.Errorf("worklog note read: %w", err)
 	}
-	d := Day{Titles: map[string]string{}}
+	var d Day
 	for _, o := range v.Note.Objectives {
 		d.Objectives = append(d.Objectives, Objective{Text: o.Objective + " " + o.DoneWhen, State: o.State})
 	}
@@ -198,36 +205,45 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 			d.Parts = append(d.Parts, Part{Repo: p.Repo, N: pt.N, Kind: pt.Kind, Title: pt.Title, Icon: pt.Icon, Body: pt.Body})
 		}
 	}
-	// The work items are the open records, whatever the day: day_read lists no closed one.
 	for _, r := range v.Records {
-		i := Item{Repo: r.Repo, Bucket: bucketOf(r), ID: r.ID, State: r.State, Ref: r.Ref, Tier: r.Tier}
-		if r.Dispatch != nil {
-			i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
-		}
-		d.Items = append(d.Items, i)
-		d.Titles[r.ID] = r.Title
+		d.Items = append(d.Items, r.item())
 	}
 	return d, nil
 }
 
-// bucketOf is the bucket of the pre-records note a record stands for, which the callers still
-// ask: an event or decision is *Decisions for you*, or the note-level Bosun section when it has
-// no project; an issue or a send is the Agent queue.
-func bucketOf(r recordView) string {
-	switch r.Kind {
-	case "event", "decision":
-		if r.Repo == "" {
-			return Bosun
-		}
-		return Decisions
-	case "triage":
-		return "Triage"
-	case "ritual":
-		return "Rituals"
-	case "action":
-		return "Actions"
+// item is r as bosun's Item.
+func (r recordView) item() Item {
+	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Tier: r.Tier}
+	if r.Dispatch != nil {
+		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}
-	return AgentQueue
+	return i
+}
+
+// Record reads one record by id or by ref, in whatever state (`record`, record_read): day_read
+// lists the open ones only, so this is how bosun sees a closed record. ok is false when there is
+// none.
+func (c *Client) Record(ctx context.Context, by RecordBy) (it Item, ok bool, err error) {
+	out, err := c.call(ctx, "record", by)
+	if err != nil {
+		return Item{}, false, err
+	}
+	var v struct {
+		Record *recordView `json:"record"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return Item{}, false, fmt.Errorf("worklog note record: %w", err)
+	}
+	if v.Record == nil {
+		return Item{}, false, nil
+	}
+	return v.Record.item(), true, nil
+}
+
+// RecordBy names the record to read: by its id, or by the ref of its issue. Give one.
+type RecordBy struct {
+	ID  string `json:"id,omitempty"`
+	Ref string `json:"ref,omitempty"`
 }
 
 // Prompt is a work item's prompt block, which a session dispatch sends.
@@ -238,15 +254,13 @@ type Prompt struct {
 
 // NewItem is a work item to create (`item`, item_upsert), a record (spec §4.5), in TODO.
 type NewItem struct {
-	// ID is the record's id. A record with a Ref takes the id the worklog derives from it, which
-	// may differ (a Linear or beadwork ref's): the client then translates this id on Dispatch and
-	// Transition. A record with no Ref needs it.
+	// ID is the record's id, needed for a record with no Ref. A record with a Ref takes the id
+	// the worklog derives from it, which UpsertItem returns.
 	ID string
 	// Repo is the project's owner/repo; "" for none.
 	Repo string
-	// Bucket is the pre-records bucket the item stands for: AgentQueue makes an issue record,
-	// Decisions or Bosun an event record.
-	Bucket string
+	// Kind is KindIssue or KindEvent.
+	Kind   string
 	Title  string
 	Ref    string
 	Tier   string
@@ -264,67 +278,25 @@ type itemInput struct {
 	Prompt *Prompt `json:"prompt,omitempty"`
 }
 
-// AgentQueue is the bucket bosun's items go in.
-const AgentQueue = "Agent queue"
-
-// Decisions is the bucket bosun's events go in: what only the developer can settle (ADR 0018).
-const Decisions = "Decisions for you"
-
-// Bosun is the note-level section bosun's events that belong to no project go in (spec §4.1):
-// the bucket day_read reports their items in. An upsert names it by giving neither repo nor
-// bucket.
-const Bosun = "Bosun"
-
-// ErrClosed is the error of an upsert that found its record already `DONE` or `DROPPED`: the
-// worklog never reopens a closed record, and day_read lists only the open ones, so the caller
-// could not tell.
-var ErrClosed = errors.New("the record is closed")
-
-// UpsertItem creates the work item it as a record (item_upsert): a record that is found by its
-// ref, or by its id, is updated and not created again.
-func (c *Client) UpsertItem(ctx context.Context, it NewItem) error {
-	in := itemInput{Repo: it.Repo, Ref: it.Ref, Title: it.Title, Tier: it.Tier, Prompt: it.Prompt, Kind: "issue"}
+// UpsertItem creates the work item it as a record (item_upsert), or updates the one that its
+// ref, or else its id, names: a record is never made twice. It returns the record as written,
+// whose id is the one to dispatch and transition by: a ref's, which differs from it.ID.
+func (c *Client) UpsertItem(ctx context.Context, it NewItem) (Item, error) {
+	in := itemInput{Repo: it.Repo, Ref: it.Ref, Title: it.Title, Tier: it.Tier, Prompt: it.Prompt, Kind: it.Kind}
 	if it.Ref == "" {
 		in.ID = it.ID // a record with a ref takes the id its ref gives
 	}
-	if it.Bucket == Decisions || it.Bucket == Bosun || it.Bucket == "" {
-		in.Kind = "event"
-	}
 	out, err := c.call(ctx, "item", in)
 	if err != nil {
-		return err
+		return Item{}, err
 	}
 	var v struct {
-		Record struct {
-			ID    string `json:"id"`
-			State string `json:"state"`
-		} `json:"record"`
+		Record recordView `json:"record"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return fmt.Errorf("worklog note item: %w", err)
+		return Item{}, fmt.Errorf("worklog note item: %w", err)
 	}
-	if Terminal(v.Record.State) {
-		return fmt.Errorf("worklog note item: %s is %s: %w", v.Record.ID, v.Record.State, ErrClosed)
-	}
-	if v.Record.ID != "" && v.Record.ID != it.ID {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.ids == nil {
-			c.ids = map[string]string{}
-		}
-		c.ids[it.ID] = v.Record.ID
-	}
-	return nil
-}
-
-// recordID is the id of the record that the item id names: the one UpsertItem made of it, else id.
-func (c *Client) recordID(id string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if r, ok := c.ids[id]; ok {
-		return r
-	}
-	return id
+	return v.Record.item(), nil
 }
 
 // Dispatch modes, as task_dispatch names them (spec §9.2).
@@ -332,6 +304,11 @@ const (
 	Session = "session" // sends the item's prompt to the project's session
 	Fresh   = "fresh"   // starts a new agent in the ref's own workspace
 )
+
+// ErrClaimed is the error of a dispatch the worklog refused because its record is claimed or
+// finished (IN_PROGRESS, DONE or DROPPED): someone else has the work, which is no failure of
+// bosun's (ADR 0021).
+var ErrClaimed = errors.New(claim.Refused)
 
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was.
@@ -343,17 +320,26 @@ func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 // item's own (task_dispatch's `instruction`). A fresh dispatch of an item that has a checkout
 // reuses it, once the previous worker's tab closes under the worklog's guards.
 func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string) error {
-	in := map[string]string{"item": c.recordID(id), "mode": mode}
+	in := map[string]string{"item": id, "mode": mode}
 	if instruction != "" {
 		in["instruction"] = instruction
 	}
 	_, err := c.call(ctx, "dispatch", in)
+	if err != nil && strings.Contains(err.Error(), claim.Refused) {
+		return claimed{err}
+	}
 	return err
 }
 
+// claimed is a refused dispatch's error, as the worklog says it, which is ErrClaimed.
+type claimed struct{ error }
+
+func (e claimed) Is(target error) bool { return target == ErrClaimed }
+func (e claimed) Unwrap() error        { return e.error }
+
 // Transition moves the item id to state to with summary (`transition`, item_transition).
 func (c *Client) Transition(ctx context.Context, id, to, summary string) error {
-	_, err := c.call(ctx, "transition", map[string]string{"item": c.recordID(id), "to": to, "summary": summary})
+	_, err := c.call(ctx, "transition", map[string]string{"item": id, "to": to, "summary": summary})
 	return err
 }
 
@@ -363,16 +349,13 @@ type Refreshed struct {
 	Warnings []string // one line each, as the worklog says them
 }
 
-// Refresh reconciles today's note with GitHub and rex (`refresh`, ADR 0011): merged work moves to
-// DONE, a finished `fresh` dispatch's tab closes and its checkout goes. What the worklog's guards
-// leave for later (a tab whose agent still works) is skipped, not an error. A day with no note is
-// ErrNoNote.
+// Refresh reconciles the records with GitHub, Linear and rex (`refresh`, ADR 0011): merged work
+// moves to DONE, a finished `fresh` dispatch's tab closes and its checkout goes. What the
+// worklog's guards leave for later (a tab whose agent still works) is skipped, not an error. It
+// needs no journal.
 func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
 	out, err := c.call(ctx, "refresh", map[string]any{})
 	if err != nil {
-		if strings.Contains(err.Error(), noNote) {
-			return Refreshed{}, fmt.Errorf("%w: %w", ErrNoNote, err)
-		}
 		return Refreshed{}, err
 	}
 	var v struct {
@@ -462,15 +445,11 @@ func (r Ritual) Project() string {
 	return p
 }
 
-// Rituals runs the worklog's ritual checks (`rituals`), which also keeps the note's Rituals
-// section to match. A day with no note, which the worklog needs only when a ritual is
-// configured, is ErrNoNote.
+// Rituals runs the worklog's ritual checks (`rituals`), which also keeps the `ritual-<name>`
+// records to match. It needs no journal.
 func (c *Client) Rituals(ctx context.Context) (Rituals, error) {
 	out, err := c.call(ctx, "rituals", map[string]any{})
 	if err != nil {
-		if strings.Contains(err.Error(), noNote) {
-			return Rituals{}, fmt.Errorf("%w: %w", ErrNoNote, err)
-		}
 		return Rituals{}, err
 	}
 	var v struct {

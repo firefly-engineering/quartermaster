@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -355,6 +356,13 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		left.global--
 		left.project[repo]--
 		if err := r.Notes.DispatchWith(ctx, it.ID, worklog.Fresh, ev.instruction(pr.URL)); err != nil {
+			if errors.Is(err, worklog.ErrClaimed) {
+				// The record moved since the read (merged, dropped, taken): not bosun's to unblock.
+				if err := r.say(fmt.Sprintf("dispatch: %s: unblock ^%s skipped: it was claimed or finished meanwhile", repo, it.ID)); err != nil {
+					r.report(err)
+				}
+				continue
+			}
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
 		}
