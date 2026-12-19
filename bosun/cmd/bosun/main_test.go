@@ -16,6 +16,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -42,6 +43,38 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// lockGrace bounds how long a test waits for a pass lock that was released. The lock is the open
+// file's flock, which fork shares: while a parallel test forks a child (to run a fake gh), that
+// child holds a copy of every descriptor open at the fork, a released lock's included, until it
+// execs, a few milliseconds. A pass that finds the lock busy then does nothing, as it should, so a
+// test that needs the lock back or a second tick to run waits that out rather than race it.
+const lockGrace = 5 * time.Second
+
+// lockWithin is pass.Lock, retried for as long as it answers busy, up to grace.
+func lockWithin(path string, grace time.Duration) (func(), error) {
+	deadline := time.Now().Add(grace)
+	for {
+		release, err := pass.Lock(path)
+		if !errors.Is(err, pass.ErrBusy) || time.Now().After(deadline) {
+			return release, err
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// tickWithin runs the tick, again while it reports another pass running, up to grace (see lockGrace).
+func tickWithin(args []string, h host, grace time.Duration) (code int, out, errb string) {
+	deadline := time.Now().Add(grace)
+	for {
+		var o, e bytes.Buffer
+		code = run(args, &o, &e, h)
+		if !strings.Contains(o.String(), "another pass is running") || time.Now().After(deadline) {
+			return code, o.String(), e.String()
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestTickTakesAndReleasesLock(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -50,7 +83,7 @@ func TestTickTakesAndReleasesLock(t *testing.T) {
 		t.Fatalf("tick = %d: %s", code, errb.String())
 	}
 	lockPath := filepath.Join(home, ".local/share/quartermaster/bosun/pass.lock")
-	release, err := pass.Lock(lockPath)
+	release, err := lockWithin(lockPath, lockGrace)
 	if err != nil {
 		t.Fatalf("lock not released after tick: %v", err)
 	}
@@ -148,9 +181,18 @@ func TestDefaultConfigPath(t *testing.T) {
 	}
 }
 
-// script writes an executable shell script into dir and returns its path.
+// ghPreamble makes a fake gh answer the conditional reads the ETag cache sends: `api -i ...`
+// runs as `api ...`, behind the status line and blank line `-i` prints, with no ETag. The
+// script's own case patterns and its log therefore see the plain call.
+const ghPreamble = `if [ "$1 $2" = "api -i" ]; then shift 2; set -- api "$@"; printf 'HTTP/2.0 200 OK\r\n\r\n'; fi
+`
+
+// script writes an executable shell script into dir and returns its path. A gh gets ghPreamble.
 func script(t *testing.T, dir, name, body string) string {
 	t.Helper()
+	if name == "gh" {
+		body = ghPreamble + body
+	}
 	p := filepath.Join(dir, name)
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatal(err)
@@ -244,6 +286,53 @@ esac
 	if code := run([]string{"tick", "--config", cfg2}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "auto-merge o/r") ||
 		!strings.Contains(errb.String(), "vault locked") || !strings.Contains(out.String(), "bosun: event ^bosun-error-o-r: bosun's auto-merge pass failed for o/r") {
 		t.Fatalf("tick = %d, out %q, err %q", code, out.String(), errb.String())
+	}
+}
+
+// TestTickKeepsETags runs two ticks through a fake gh that gives the repo read an ETag and answers
+// 304 to it: the first tick stores the ETag in the state directory, the second sends it and is
+// served the kept body, so the pass still reads the default branch.
+func TestTickKeepsETags(t *testing.T) {
+	t.Parallel()
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh-etag", `echo "gh $*" >> `+log+`
+case "$*" in
+  "api -i repos/o/r") printf 'HTTP/2.0 200 OK\r\nEtag: W/"1"\r\n\r\n{"default_branch":"main"}\n' ;;
+  "api -i -H If-None-Match: W/\"1\" repos/o/r") printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo 'gh: HTTP 304' >&2; exit 1 ;;
+  "api -i --paginate repos/o/r/pulls?state=open&per_page=100") printf 'HTTP/2.0 200 OK\r\n\r\n[]\n' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n" +
+		"[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	for i := range 2 {
+		if code, _, errb := tickWithin([]string{"tick", "--config", cfgFile}, h, lockGrace); code != 0 {
+			t.Fatalf("tick %d = %d: %s", i, code, errb)
+		}
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), `gh api -i -H If-None-Match: W/"1" repos/o/r`) {
+		t.Errorf("the second tick sent no If-None-Match:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir(home), ghcache.File)); err != nil {
+		t.Errorf("no cache in the state directory: %v", err)
 	}
 }
 

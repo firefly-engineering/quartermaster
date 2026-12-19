@@ -25,6 +25,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -322,6 +323,20 @@ func absolute(p, cwd string) string {
 	return filepath.Join(cwd, p)
 }
 
+// cacheDir is the worklog's cache directory: $XDG_CACHE_HOME, else ~/.cache, joined with
+// quartermaster/worklog. A relative XDG_CACHE_HOME is ignored, as the XDG spec requires. It
+// returns "" when neither base is known, which keeps the cache in memory only.
+func cacheDir(getenv func(string) string, home string) string {
+	base := getenv("XDG_CACHE_HOME")
+	if !filepath.IsAbs(base) {
+		if home == "" {
+			return ""
+		}
+		base = filepath.Join(home, ".cache")
+	}
+	return filepath.Join(base, "quartermaster", "worklog")
+}
+
 // deps are the tools' dependencies, from the configuration and the host.
 func deps(cfg config.Config, h host) tools.Deps {
 	// Each "" is fine until a tool needs it: jj for a jj vault or project, git for a git
@@ -332,7 +347,8 @@ func deps(cfg config.Config, h host) tools.Deps {
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
 	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
-		Ritual: ritualRunner(h), Act: ritualAction(h), Exe: h.exe, Home: h.home,
+		GHCache: ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
+		Ritual:  ritualRunner(h), Act: ritualAction(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h)}
 }

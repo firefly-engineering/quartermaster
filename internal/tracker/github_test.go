@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache/ghcachetest"
 )
 
 // recorder answers gh with out, or err, and keeps the args of each call.
@@ -21,40 +24,69 @@ func (r *recorder) run(_ context.Context, args ...string) ([]byte, error) {
 	return []byte(r.out), r.err
 }
 
-func graphql(typename, state, reason, closer string) string {
-	nodes := "[]"
-	if closer != "" {
-		nodes = `[{"closer":{"url":"` + closer + `"}}]`
-	}
+// rest is GitHub's REST answer for an issue, or for a PR when merged is not "".
+func rest(state, reason string, pr bool, merged string) string {
 	r := "null"
 	if reason != "" {
 		r = `"` + reason + `"`
 	}
-	return `{"data":{"repository":{"issueOrPullRequest":{"__typename":"` + typename + `","title":"T","body":"B","state":"` +
-		state + `","stateReason":` + r + `,"url":"https://github.com/o/r/issues/7","labels":{"nodes":[{"name":"ready-for-agent"},{"name":"bug"}]},` +
-		`"timelineItems":{"nodes":` + nodes + `}}}}}`
+	p := ""
+	if pr {
+		m := "null"
+		if merged != "" {
+			m = `"` + merged + `"`
+		}
+		p = `,"pull_request":{"merged_at":` + m + `}`
+	}
+	return `{"title":"T","body":"B","state":"` + state + `","state_reason":` + r +
+		`,"html_url":"https://github.com/o/r/issues/7","labels":[{"name":"ready-for-agent"},{"name":"bug"}]` + p + `}`
+}
+
+// closer is GitHub's GraphQL answer to closerQuery.
+func closer(url string) string {
+	nodes := "[]"
+	if url != "" {
+		nodes = `[{"closer":{"url":"` + url + `"}}]`
+	}
+	return `{"data":{"repository":{"issue":{"timelineItems":{"nodes":` + nodes + `}}}}}`
+}
+
+// byCall answers each gh call with the answer for its first non-flag arg after "api", and keeps
+// the args of each call.
+type byCall struct {
+	answers map[string]string
+	calls   [][]string
+}
+
+func (b *byCall) run(_ context.Context, args ...string) ([]byte, error) {
+	b.calls = append(b.calls, args)
+	out, ok := b.answers[args[1]]
+	if !ok {
+		return nil, errors.New("unexpected " + strings.Join(args, " "))
+	}
+	return []byte(out), nil
 }
 
 func TestIssue(t *testing.T) {
 	t.Parallel()
 	ref := Ref{Repo: "o/r", N: 7}
 	for _, c := range []struct {
-		name, out string
-		want      Issue
+		name, out, closer string
+		want              Issue
 	}{
-		{"open", graphql("Issue", "OPEN", "", ""), Issue{State: Open}},
-		{"closed by a PR", graphql("Issue", "CLOSED", "COMPLETED", "https://github.com/o/r/pull/9"),
+		{"open", rest("open", "", false, ""), "", Issue{State: Open}},
+		{"closed by a PR", rest("closed", "completed", false, ""), closer("https://github.com/o/r/pull/9"),
 			Issue{State: Closed, Reason: Completed, ClosedBy: "https://github.com/o/r/pull/9"}},
-		{"closed, nothing recorded", graphql("Issue", "CLOSED", "NOT_PLANNED", ""), Issue{State: Closed, Reason: NotPlanned}},
-		{"closed with no reason", graphql("Issue", "CLOSED", "", ""), Issue{State: Closed}},
-		{"duplicate", graphql("Issue", "CLOSED", "DUPLICATE", ""), Issue{State: Closed, Reason: Duplicate}},
-		{"open PR", graphql("PullRequest", "OPEN", "", ""), Issue{State: Open, PullRequest: true}},
-		{"merged PR", graphql("PullRequest", "MERGED", "", ""), Issue{State: Merged, PullRequest: true}},
-		{"closed PR", graphql("PullRequest", "CLOSED", "", ""), Issue{State: Closed, PullRequest: true}},
+		{"closed, nothing recorded", rest("closed", "not_planned", false, ""), closer(""), Issue{State: Closed, Reason: NotPlanned}},
+		{"closed with no reason", rest("closed", "", false, ""), closer(""), Issue{State: Closed}},
+		{"duplicate", rest("closed", "duplicate", false, ""), closer(""), Issue{State: Closed, Reason: Duplicate}},
+		{"open PR", rest("open", "", true, ""), "", Issue{State: Open, PullRequest: true}},
+		{"merged PR", rest("closed", "", true, "2026-01-02T03:04:05Z"), "", Issue{State: Merged, PullRequest: true}},
+		{"closed PR", rest("closed", "", true, ""), "", Issue{State: Closed, PullRequest: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			rec := &recorder{out: c.out}
+			rec := &byCall{answers: map[string]string{"repos/o/r/issues/7": c.out, "graphql": c.closer}}
 			got, err := NewGitHub(rec.run).Issue(t.Context(), ref)
 			if err != nil {
 				t.Fatal(err)
@@ -64,11 +96,38 @@ func TestIssue(t *testing.T) {
 			if !equal(got, c.want) {
 				t.Errorf("got %+v\nwant %+v", got, c.want)
 			}
-			want := []string{"api", "graphql", "-f", "query=" + query, "-f", "owner=o", "-f", "name=r", "-F", "number=7"}
-			if len(rec.calls) != 1 || !slices.Equal(rec.calls[0], want) {
+			if want := []string{"api", "repos/o/r/issues/7"}; !slices.Equal(rec.calls[0], want) {
+				t.Errorf("first call %q, want %q", rec.calls[0], want)
+			}
+			// Only a closed issue asks what closed it.
+			if wantCalls := map[bool]int{true: 2, false: 1}[c.closer != ""]; len(rec.calls) != wantCalls {
 				t.Errorf("calls %q", rec.calls)
 			}
 		})
+	}
+}
+
+// TestIssueNotModified: over a fake gh behind a ghcache, the second read of an issue is a 304
+// and returns the same issue.
+func TestIssueNotModified(t *testing.T) {
+	t.Parallel()
+	ref := Ref{Repo: "o/r", N: 7}
+	fake := ghcachetest.New()
+	fake.Set("repos/o/r/issues/7", `W/"e1"`, rest("open", "", true, ""))
+	g := NewGitHub(ghcache.Open(t.TempDir(), ghcache.DefaultMaxAge, nil).Wrap(fake.Run))
+	first, err := g.Issue(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := g.Issue(t.Context(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equal(first, second) || second.Title != "T" || !second.PullRequest {
+		t.Errorf("first %+v, second %+v", first, second)
+	}
+	if full, nm := fake.Answers(); full != 1 || nm != 1 {
+		t.Errorf("full %d, not modified %d; want 1 and 1", full, nm)
 	}
 }
 
@@ -77,20 +136,20 @@ func TestIssueErrors(t *testing.T) {
 	ref := Ref{Repo: "o/r", N: 7}
 	ctx := t.Context()
 
-	_, err := NewGitHub((&recorder{out: `{"data":{"repository":{"issueOrPullRequest":null}}}`}).run).Issue(ctx, ref)
+	_, err := NewGitHub((&recorder{err: errors.New("gh: Not Found (HTTP 404)")}).run).Issue(ctx, ref)
 	if !errors.Is(err, ErrNotFound) || err.Error() != "o/r#7 is not on GitHub: not found" {
 		t.Errorf("missing: %v", err)
 	}
-	_, err = NewGitHub((&recorder{err: errors.New("gh api graphql: HTTP 502")}).run).Issue(ctx, ref)
-	if err == nil || err.Error() != "gh: gh api graphql: HTTP 502" {
+	_, err = NewGitHub((&recorder{err: errors.New("gh api: HTTP 502")}).run).Issue(ctx, ref)
+	if err == nil || err.Error() != "gh: gh api: HTTP 502" {
 		t.Errorf("failing: %v", err)
 	}
 	_, err = NewGitHub((&recorder{out: "not json"}).run).Issue(ctx, ref)
 	if err == nil || !strings.HasPrefix(err.Error(), "gh: o/r#7: ") {
 		t.Errorf("garbled: %v", err)
 	}
-	_, err = NewGitHub((&recorder{out: graphql("Issue", "MERGED", "", "")}).run).Issue(ctx, ref)
-	if err == nil || err.Error() != "gh: o/r#7 is Issue MERGED" {
+	_, err = NewGitHub((&recorder{out: rest("locked", "", false, "")}).run).Issue(ctx, ref)
+	if err == nil || err.Error() != "gh: o/r#7 is locked" {
 		t.Errorf("odd state: %v", err)
 	}
 	_, err = NewGitHub(nil).Issue(ctx, ref)

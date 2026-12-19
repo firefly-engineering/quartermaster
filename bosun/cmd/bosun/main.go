@@ -28,6 +28,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -44,6 +45,9 @@ type host struct {
 	linear   string                       // Linear's GraphQL endpoint
 	isDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
 	now      func() time.Time             // the clock; nil is time.Now
+	// ghCache is the ETag cache of gh's REST reads, in the state directory: runTick opens it.
+	// Nil caches nothing.
+	ghCache *ghcache.Cache
 }
 
 func osHost() host {
@@ -147,6 +151,7 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		return err
 	}
 	defer release()
+	h.ghCache = ghcache.Open(dir, ghcache.DefaultMaxAge, nil)
 	ctx := context.Background()
 	rec := events.New(stdout)
 	// The wildcards are listed once, under the lock, before any pass: every pass then reads the
@@ -277,7 +282,7 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host,
 		return fmt.Errorf("auto-merge: %w", err)
 	}
 	p := automerge.Pass{
-		GitHub: automerge.NewGitHub(runner(gh, h.environ)),
+		GitHub: automerge.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ))),
 		Notes:  wl,
 		Out:    stdout,
 		Events: ev,
@@ -339,8 +344,8 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		p.RitualsErr = nil
 	}
 	if gh, err := h.lookPath("gh"); err == nil {
-		p.GitHub = tracker.NewGitHub(runner(gh, h.environ))
-		p.Reviews = automerge.NewGitHub(runner(gh, h.environ))
+		p.GitHub = tracker.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ)))
+		p.Reviews = automerge.NewGitHub(h.ghCache.Wrap(runner(gh, h.environ)))
 	}
 	// Without rex the unblock step leaves a running worker to the worklog's own guard.
 	if path, err := h.lookPath("rex"); err == nil {

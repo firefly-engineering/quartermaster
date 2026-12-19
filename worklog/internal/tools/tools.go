@@ -25,6 +25,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -38,9 +39,12 @@ type Deps struct {
 	JJ     string           // jj's path, "" when not found
 	Git    string           // git's path, "" when not found
 	GH     string           // gh's path, "" when not found
-	Rex    string           // rex's path, "" when not found
-	Env    []string         // the environment jj, git, gh and rex run with
-	Ritual ritual.Runner    // runs a ritual's check, stdout discarded; nil fails every check to start
+	// GHCache is the ETag cache of gh's REST reads, in the worklog's cache directory; nil
+	// caches nothing.
+	GHCache *ghcache.Cache
+	Rex     string        // rex's path, "" when not found
+	Env     []string      // the environment jj, git, gh and rex run with
+	Ritual  ritual.Runner // runs a ritual's check, stdout discarded; nil fails every check to start
 	// Act runs a ritual's action in the terminal it is called from, with the standard streams
 	// of that process, so the developer can answer it; nil runs none (RitualExec).
 	Act    func(ctx context.Context, argv []string) error

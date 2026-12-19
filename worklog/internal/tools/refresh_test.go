@@ -20,21 +20,20 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
-// ghFake answers gh's question about each ref, keyed `owner/repo#N`, with its JSON. A question
-// it has no answer for fails the test.
+// ghFake answers gh's REST read of each issue or PR, keyed `owner/repo#N`, with its JSON. A
+// question it has no answer for fails the test.
 func ghFake(t *testing.T, answers map[string]string) refresh.Runner {
 	return func(_ context.Context, args ...string) ([]byte, error) {
-		var owner, name, number string
-		for _, a := range args {
-			if v, ok := strings.CutPrefix(a, "owner="); ok {
-				owner = v
-			} else if v, ok := strings.CutPrefix(a, "name="); ok {
-				name = v
-			} else if v, ok := strings.CutPrefix(a, "number="); ok {
-				number = v
-			}
+		// api repos/<owner>/<name>/issues/<n>
+		var parts []string
+		if len(args) == 2 && args[0] == "api" {
+			parts = strings.Split(args[1], "/")
 		}
-		ref := owner + "/" + name + "#" + number
+		if len(parts) != 5 || parts[0] != "repos" || parts[3] != "issues" {
+			t.Errorf("gh %v: want gh api repos/<repo>/issues/<n>", args)
+			return nil, errors.New("unexpected")
+		}
+		ref := parts[1] + "/" + parts[2] + "#" + parts[4]
 		out, ok := answers[ref]
 		if !ok {
 			t.Errorf("gh asked about %s", ref)
@@ -53,9 +52,9 @@ func noRun(t *testing.T) func(context.Context, ...string) ([]byte, error) {
 }
 
 const (
-	openIssue = `{"data":{"repository":{"issueOrPullRequest":{"__typename":"Issue","state":"OPEN","url":"https://github.com/acme/web/issues/14"}}}}`
-	mergedPR  = `{"data":{"repository":{"issueOrPullRequest":{"__typename":"PullRequest","state":"MERGED","url":"https://github.com/acme/web/pull/12"}}}}`
-	openPR    = `{"data":{"repository":{"issueOrPullRequest":{"__typename":"PullRequest","state":"OPEN","url":"https://github.com/acme/web/pull/12"}}}}`
+	openIssue = `{"state":"open","html_url":"https://github.com/acme/web/issues/14"}`
+	mergedPR  = `{"state":"closed","html_url":"https://github.com/acme/web/pull/12","pull_request":{"merged_at":"2026-01-01T00:00:00Z"}}`
+	openPR    = `{"state":"open","html_url":"https://github.com/acme/web/pull/12","pull_request":{"merged_at":null}}`
 )
 
 // TestRefreshSettles refreshes a note that GitHub proves nothing about: the write still ticks

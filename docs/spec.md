@@ -477,6 +477,18 @@ Step 5 narrows but cannot close the race with Obsidian, which writes without a l
 window is the time between 5 and 6. Section-scoped splicing ([§4]) keeps a lost race
 cheap to merge by hand, and the jj history keeps every version.
 
+### 7.1 GitHub's ETag cache
+
+`refresh` reads each GitHub issue and PR with one REST call, `gh api repos/<repo>/issues/<n>`
+(an issue that is closed costs one GraphQL call more, for what closed it). The call goes
+through an ETag cache (`internal/ghcache`): the (ETag, body) of every plain `gh api <endpoint>`
+GET is kept in `gh-etag.json` in the worklog's cache directory, `$XDG_CACHE_HOME/quartermaster/worklog/`
+(`~/.cache/...` when unset), resolved once in `main` and passed down. A repeat read sends
+`If-None-Match`; GitHub answers 304, which does not count against the rate limit, and the kept
+body is the answer. Entries not stored or served for 7 days are dropped, and a file that is
+missing or corrupt is an empty cache, never an error. Calls that are not a plain GET (a
+mutation, GraphQL, `gh issue list`) are never cached.
+
 ## 8. MCP prompts
 
 | Prompt | Content |
