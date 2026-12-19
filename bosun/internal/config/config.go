@@ -30,6 +30,10 @@ type Config struct {
 	// Wildcards is each owner's entry, keyed by owner: the <owner>/* tables, which opt in every
 	// unarchived repo of the owner. [Config.Expand] turns them into Projects each tick.
 	Wildcards map[string]Project `toml:"-"`
+	// FromWildcard names, for each repo [Config.Expand] added to Projects, the owner of the
+	// wildcard it came from, so a pass can list the issues of all of an owner's repos at once.
+	// Empty on a loaded config, and for an explicit project.
+	FromWildcard map[string]string `toml:"-"`
 	// ProjectsRoot is projects.root, the root of the checkouts, which every project has at
 	// <root>/<owner>/<repo>, as the worklog's are. It is the same string beside the owner/repo
 	// tables in the file's projects table, so no owner/repo is named root. `~` is expanded.

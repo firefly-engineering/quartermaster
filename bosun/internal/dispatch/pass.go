@@ -97,7 +97,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		p.Events = events.Discard
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
+		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
 		gate: newGate(p.Rituals)}
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
@@ -267,6 +267,7 @@ type run struct {
 	live    map[string]int // live fresh dispatches by project
 	gate    gate           // what the due rituals hold back
 	liveAll int
+	owners  map[string]*ownerList // each wildcard owner's one search of the pass
 	errs    []error
 	failed  map[string]error       // the first failure of each project, which the error event names
 	triaged map[string]triageState // what the pass found of each project's triage dispatch
@@ -301,7 +302,44 @@ func (r *run) issues(ctx context.Context, repo string) ([]tracker.Issue, error) 
 	if r.GitHub == nil {
 		return nil, errors.New("gh is not available")
 	}
+	if owner := r.cfg.FromWildcard[repo]; owner != "" {
+		if _, ok := r.GitHub.(tracker.OwnerReader); ok {
+			return r.ownerReady(ctx, owner, repo, filter)
+		}
+	}
 	return r.GitHub.Ready(ctx, repo, filter)
+}
+
+// ownerList is one owner's ready issues, split by repo (lowercased), or why they could not be listed.
+type ownerList struct {
+	byRepo map[string][]tracker.Issue
+	err    error
+}
+
+// ownerReady is the ready issues of repo, a project that came from owner's wildcard. The first
+// such repo asked for makes the pass's one search of the owner's issues (all projects of a
+// wildcard share its filter), and the others are answered from it: the search lists every repo of
+// the owner, and only those the wildcard opted in, which a repo with no checkout is not, are kept.
+func (r *run) ownerReady(ctx context.Context, owner, repo string, filter tracker.Filter) ([]tracker.Issue, error) {
+	l, ok := r.owners[owner]
+	if !ok {
+		l = &ownerList{byRepo: map[string][]tracker.Issue{}}
+		r.owners[owner] = l
+		all, err := r.GitHub.(tracker.OwnerReader).ReadyInOwner(ctx, tracker.OwnerReadyQuery{Owner: owner, Filter: filter})
+		l.err = err
+		for _, is := range all {
+			key := strings.ToLower(is.Ref.Repo)
+			l.byRepo[key] = append(l.byRepo[key], is)
+		}
+	}
+	if l.err != nil {
+		return nil, l.err
+	}
+	issues := slices.Clone(l.byRepo[strings.ToLower(repo)])
+	for i := range issues {
+		issues[i].Ref.Repo = repo // the project's own spelling, which its items' refs use
+	}
+	return issues, nil
 }
 
 // privateIssues lists the ready tasks of project repo's private tracker (ADR 0017), or none when

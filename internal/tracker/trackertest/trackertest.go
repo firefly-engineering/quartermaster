@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -15,20 +16,23 @@ import (
 
 // Fake is an in-memory tracker.Tracker, safe for parallel use.
 type Fake struct {
-	mu     sync.Mutex
-	issues map[tracker.Ref]*tracker.Issue
-	order  []tracker.Ref
-	fail   map[tracker.Ref]error
-	reads  []tracker.Ref
-	log    []string
-	me     string
-	ready  []tracker.Filter
+	mu        sync.Mutex
+	issues    map[tracker.Ref]*tracker.Issue
+	order     []tracker.Ref
+	fail      map[tracker.Ref]error
+	reads     []tracker.Ref
+	log       []string
+	me        string
+	ready     []tracker.Filter
+	owners    []tracker.OwnerReadyQuery
+	failOwner map[string]error
 
 	failTriage map[string]error
 	triages    []string
 }
 
 var _ tracker.Tracker = (*Fake)(nil)
+var _ tracker.OwnerReader = (*Fake)(nil)
 
 // New is an empty fake.
 func New(t *testing.T) *Fake {
@@ -110,10 +114,16 @@ func (f *Fake) Filters() []tracker.Filter {
 // tracker.Me standing for the login SetMe gave. The fake applies only Assignees: the native
 // filters (GitHub, Linear) are tracker syntax it does not evaluate, so it records them for
 // Filters and lists as if they were empty.
-func (f *Fake) Ready(_ context.Context, project string, filter tracker.Filter) ([]tracker.Issue, error) {
+func (f *Fake) Ready(ctx context.Context, project string, filter tracker.Filter) ([]tracker.Issue, error) {
+	f.mu.Lock()
+	f.ready = append(f.ready, filter)
+	f.mu.Unlock()
+	return f.readyNoRecord(ctx, project, filter)
+}
+
+func (f *Fake) readyNoRecord(_ context.Context, project string, filter tracker.Filter) ([]tracker.Issue, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.ready = append(f.ready, filter)
 	logins := make([]string, 0, len(filter.Assignees))
 	for _, login := range filter.Assignees {
 		if login == tracker.Me {
@@ -237,4 +247,57 @@ func clone(is tracker.Issue) tracker.Issue {
 	is.Assignees = slices.Clone(is.Assignees)
 	is.Comments = slices.Clone(is.Comments)
 	return is
+}
+
+// OwnerQueries is each ReadyInOwner call's query, in order.
+func (f *Fake) OwnerQueries() []tracker.OwnerReadyQuery {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.owners)
+}
+
+// FailOwner makes every ReadyInOwner call about owner return err; nil lifts it.
+func (f *Fake) FailOwner(owner string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failOwner == nil {
+		f.failOwner = map[string]error{}
+	}
+	if err == nil {
+		delete(f.failOwner, owner)
+		return
+	}
+	f.failOwner[owner] = err
+}
+
+// ReadyInOwner lists the open issues of every repo of q.Owner (a GitHub `owner/repo` ref)
+// carrying tracker.Label and passing q.Filter, in the order they were added, with Ready's
+// filtering rules. It lists an issue of an archived repo too: the fake knows no archive, and the
+// caller keeps the repos it opted in.
+func (f *Fake) ReadyInOwner(ctx context.Context, q tracker.OwnerReadyQuery) ([]tracker.Issue, error) {
+	f.mu.Lock()
+	f.owners = append(f.owners, q)
+	err := f.failOwner[q.Owner]
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	var projects []string
+	for _, ref := range f.order {
+		if o, _, _ := strings.Cut(ref.Repo, "/"); !ref.Linear() && !ref.Beadwork() && strings.EqualFold(o, q.Owner) && !slices.Contains(projects, ref.Repo) {
+			projects = append(projects, ref.Repo)
+		}
+	}
+	f.mu.Unlock()
+	// readyNoRecord leaves Filters to the per-repo Ready calls.
+	var out []tracker.Issue
+	for _, repo := range projects {
+		some, err := f.readyNoRecord(ctx, repo, q.Filter)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, some...)
+	}
+	return out, nil
 }
