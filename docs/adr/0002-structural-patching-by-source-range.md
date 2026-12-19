@@ -5,6 +5,8 @@ table row, list item, work item, fence) by the unit's source byte range, renders
 unit, and splices the new bytes into the original source. Nothing is re-rendered from an
 AST.
 
+Under [ADR 0021](0021-work-items-are-records-and-the-day-is-a-journal.md), a record's frontmatter is read and written with a YAML parser; its body and the journal are still spliced by range.
+
 ## Why
 
 goldmark has no faithful markdown renderer, and no parser round-trips arbitrary user prose

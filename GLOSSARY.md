@@ -21,10 +21,10 @@ of its skill.
 
 ## Note
 
-One markdown file per working day, `YYYY-MM-DD.md` in the vault, holding the day's live
-state across every project. A living document: each update rewrites it into the current
-state, and the vault's jj history keeps the timeline. The **previous note** is the latest
-dated note before today.
+One markdown file per working day, `YYYY-MM-DD.md` in the vault: the day's **journal**. It
+holds the status line, the day's objectives and its Parts, which link the **work items** they
+concern; what is open lives in their **records**, not in the note. The **previous note** is
+the latest dated note before today.
 
 ## Objective
 
@@ -32,7 +32,8 @@ A goal for the day, naming its project and a checkable **done-condition**.
 
 ## Next
 
-The ordered list of the user's next actions, at most five, each pointing at a **work item**.
+The ordered list of the user's next actions, at most five, each a **work item** with a rank,
+shown by the **dashboard**.
 
 ## Project
 
@@ -45,12 +46,13 @@ batch Part records the run of a **batch**, or of one ticket's `/implement`.
 
 ## Bucket
 
-A fixed-name group under a project's *What remains*: *Decisions for you*, *Triage*,
-*Your actions*, *Agent queue*, *Sent to other repos*, *Outside input: chase*, *Waiting*.
+A fixed-name group under a project's *What remains*, in notes before records. Superseded by
+the **dashboard**'s views. _Avoid_ in new text.
 
 ## Work item
 
-An addressable entry in a bucket or Part, with an **item id** (`^<id>`) and a **state**.
+A unit of work with an **item id** and a **state**, kept as a **record**. Its id comes from
+its ref (`quartermaster-268`), or is a slug when it has none.
 Agent-tracked ones carry a status icon. A **manual action** carries a task checkbox
 instead and belongs to the user.
 
@@ -169,6 +171,17 @@ dispatches `ready-for-agent` issues while slots are free
 A project's deterministic gates under which bosun merges a PR stack with no human
 ([ADR 0016](docs/adr/0016-auto-merge-is-a-per-project-policy.md)). _Avoid_: auto-approve.
 
+## Record
+
+A work item's note, `items/<id>.md`: its state and what views show in frontmatter, its
+prompt in the body. Its state outlives the day: in any state but `TODO`, it claims its issue.
+
+## Dashboard
+
+The static note whose views, over the **records**, show *Next*, what waits on the user, what
+runs, what is in review, the agent queue and the backlog.
+
 ## Carry-over
 
-The open items of the previous note, each given a **verdict**: keep, defer or drop.
+The open items of the previous note, each given a **verdict**: keep, defer or drop. Only in
+notes before **records**, which need none.

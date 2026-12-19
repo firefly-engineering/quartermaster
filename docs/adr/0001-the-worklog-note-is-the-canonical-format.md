@@ -11,6 +11,8 @@ One part of the draft stays: a **manual action** is a plain task checkbox (`- [ 
 `1. [ ]` in *Next*). That lets the user tick it in Obsidian without knowing the icon
 convention.
 
+Superseded by [ADR 0021](0021-work-items-are-records-and-the-day-is-a-journal.md): work items are records, and the daily note is a journal.
+
 ## Why
 
 Two formats would mean two parsers and two templates. Every skill phase would also need
