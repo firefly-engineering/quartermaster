@@ -3,17 +3,18 @@ package command
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 )
 
 // script writes an executable shell script with body and returns its path.
 func script(t *testing.T, body string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "fake")
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+	if err := exectest.WriteScript(p, body); err != nil {
 		t.Fatal(err)
 	}
 	return p

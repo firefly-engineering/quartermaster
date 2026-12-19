@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
 
@@ -185,11 +186,7 @@ func New(t *testing.T) *Fake {
 		<-done
 		_ = req.Close()
 	})
-	// Hold ForkLock so no parallel fork inherits the write fd: golang/go#22315 (ETXTBSY).
-	syscall.ForkLock.RLock()
-	err = os.WriteFile(f.Bin, []byte(fmt.Sprintf(script, quote(dir))), 0o755)
-	syscall.ForkLock.RUnlock()
-	if err != nil {
+	if err := exectest.WriteExecutable(f.Bin, []byte(fmt.Sprintf(script, quote(dir)))); err != nil {
 		t.Fatal(err)
 	}
 	return f

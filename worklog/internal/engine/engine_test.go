@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -662,7 +663,7 @@ func failingJJ(t *testing.T, body string) vault {
 	}
 	v.JJ = filepath.Join(t.TempDir(), "jj")
 	script := "#!/bin/sh\n" + body + "\necho 'signing failed' >&2\nexit 1\n"
-	if err := os.WriteFile(v.JJ, []byte(script), 0o755); err != nil {
+	if err := exectest.WriteExecutable(v.JJ, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -712,7 +713,7 @@ func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
 	v := failingJJ(t, "")
 	notePath := v.path
 	script := "#!/bin/sh\nrm -f '" + notePath + "'\nmkdir -p '" + notePath + "/x'\necho 'signing failed' >&2\nexit 1\n"
-	if err := os.WriteFile(v.JJ, []byte(script), 0o755); err != nil {
+	if err := exectest.WriteExecutable(v.JJ, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	_, err := v.Mutate(t.Context(), date, "t", tick("renew"))

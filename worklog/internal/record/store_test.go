@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -260,7 +261,7 @@ func TestFailedCommitRestoresRecordAndJournal(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".quartermaster/\n"), 0o644)
 	s.Engine.JJ = filepath.Join(t.TempDir(), "jj")
-	_ = os.WriteFile(s.Engine.JJ, []byte("#!/bin/sh\necho 'signing failed' >&2\nexit 1\n"), 0o755)
+	_ = exectest.WriteScript(s.Engine.JJ, "echo 'signing failed' >&2\nexit 1\n")
 	_, err := s.Mutate(t.Context(), day, "t", func(tx *Tx) (string, error) {
 		if err := tx.Create(&Record{ID: "x", Kind: KindEvent}); err != nil {
 			return "", err
