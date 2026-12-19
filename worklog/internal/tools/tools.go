@@ -120,9 +120,10 @@ func All(d Deps) []Tool {
 	return []Tool{
 		Def[DayOpenInput, DayOpenOutput]{
 			Name: "day_open", Verb: "open",
-			Description: "Create today's note from the template, with every open item of the previous note " +
-				"(the latest dated note before today) as a carry-over row. A note prepared ahead is kept: it gains " +
-				"only the rows it does not carry yet, and its status line reads open. One that does not parse is refused.",
+			Description: "Create today's journal (ADR 0021): the status line and the previous note's unmet objectives, as " +
+				"written. No Next, no buckets, no carry-over: the open work items are records, on the dashboard. A note " +
+				"prepared ahead is kept: it gains only the unmet objectives it lacks, and its status line reads open. " +
+				"One that does not parse is refused.",
 			Run: d.dayOpen,
 		},
 		Def[DayReadInput, DayReadOutput]{
@@ -201,9 +202,17 @@ func All(d Deps) []Tool {
 		},
 		Def[CarryOverVerdictInput, CarryOverVerdictOutput]{
 			Name: "carryover_verdict", Verb: "verdict",
-			Description: "Record keep, defer or drop on a carry-over row, by its 1-based row. Keep also writes " +
-				"the row's work item into its project's bucket; drop needs its reason.",
+			Description: "Removed (ADR 0021): the journal has no carry-over. Always an error naming the ADR. A work item is " +
+				"a record that stays open until item_transition closes it.",
 			Run: d.carryOverVerdict,
+		},
+		Def[MigrateInput, MigrateOutput]{
+			Name: "migrate", Verb: "migrate",
+			Description: "One-off (ADR 0021): turn the open work items of the latest note of the old layout, and its carry-over " +
+				"rows not closed, into records, one commit. Idempotent: a record that exists is left alone and reported. The old " +
+				"note is not rewritten. Returns the records created, the existing ones and a map from each old item id to " +
+				"its record's id.",
+			Run: d.migrate,
 		},
 		Def[DashboardInput, DashboardOutput]{
 			Name: "dashboard", Verb: "dashboard",

@@ -93,6 +93,8 @@ type Record struct {
 	// SetPrompt and DropPrompt, or splice it by hand.
 	Body string
 
+	props []property // properties outside the known keys, set by SetProperty and written after them
+
 	doc *yaml.Node // the frontmatter as read; nil for a record not read from a file
 	raw []byte     // the frontmatter's text between the fences, as read
 	eol string     // the opening fence's line end
@@ -241,6 +243,9 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setDone(m, r.Done, r.Checkbox))
+	for _, p := range r.props {
+		set(setStr(m, p.key, p.val, false))
+	}
 
 	var out bytes.Buffer
 	eol := r.eol
@@ -269,6 +274,31 @@ func (r *Record) Bytes() ([]byte, error) {
 	out.WriteString("---" + eol)
 	out.WriteString(r.Body)
 	return out.Bytes(), nil
+}
+
+// property is a key outside the schema, written as a string.
+type property struct{ key, val string }
+
+// SetProperty sets key, a property outside the record's known keys, to the string val: a write
+// puts it after the known keys of a new record, or in place when the file has it, and keeps
+// every other unknown key as it was. An empty val removes it. The migration writes `was` this
+// way, the id a record had in the old note. A known key is refused: its field sets it.
+func (r *Record) SetProperty(key, val string) error {
+	switch key {
+	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyCreated, KeyClosed, KeyDone:
+		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
+	case "":
+		return fmt.Errorf("%s: a property needs a name", r.ID)
+	}
+	for i := range r.props {
+		if r.props[i].key == key {
+			r.props[i].val = val
+			return nil
+		}
+	}
+	r.props = append(r.props, property{key, val})
+	return nil
 }
 
 // Prompt is the record's prompt block, nil when the body has none.
@@ -322,6 +352,7 @@ func (r *Record) Claimed() bool { return r.State != note.Todo }
 func (r *Record) Clone() *Record {
 	c := *r
 	c.Labels = slices.Clone(r.Labels)
+	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)
 		c.doc = d

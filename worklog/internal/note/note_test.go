@@ -614,14 +614,30 @@ func checkSpans(t *testing.T, src []byte, n *Note) {
 
 func at(src []byte, s Span) string { return string(src[s.Start:s.End]) }
 
-// filledTemplate returns the markdown block of the skill's template.md with every placeholder
-// filled. A placeholder missing from the table fails the test, so it tracks the template.
+// filledTemplate returns the markdown block of the old layout's template, testdata/template-old.md
+// (the skill's template.md before the journal, ADR 0021), with every placeholder filled. A
+// placeholder missing from the table fails the test, so it tracks the template.
 func filledTemplate(t *testing.T) []byte {
+	t.Helper()
+	tmpl, err := os.ReadFile("testdata/template-old.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fillTemplate(t, tmpl)
+}
+
+// filledJournalTemplate is filledTemplate for the skill's template.md, the journal's.
+func filledJournalTemplate(t *testing.T) []byte {
 	t.Helper()
 	tmpl, err := fs.ReadFile(skills.Worklog, "worklog/template.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return fillTemplate(t, tmpl)
+}
+
+func fillTemplate(t *testing.T, tmpl []byte) []byte {
+	t.Helper()
 	doc := goldmark.New().Parser().Parse(text.NewReader(tmpl))
 	var block []byte
 	for c := doc.FirstChild(); c != nil; c = c.NextSibling() {
@@ -658,6 +674,7 @@ func filledTemplate(t *testing.T) []byte {
 		"title":                                  "spec",
 		"running / done":                         "done",
 		"one line per decision with its link · or a Ticket | PR | Outcome table · or the merge and its post-merge ops": "- ✅ decided.",
+		"one line per record with its link · or a Ticket | PR | Outcome table · or the merge and its post-merge ops":   "- ✅ [[items/quartermaster-2|spec]] decided.",
 		"question":       "is the parser strict?",
 		"…":              "#3",
 		"skill":          "/grill-with-docs",

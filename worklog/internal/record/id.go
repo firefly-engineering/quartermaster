@@ -67,6 +67,17 @@ func SlugID(s string) (string, error) {
 	return s, nil
 }
 
+// Slug is s as an id of a record with no ref: lowercased, each run of characters outside letters
+// and digits one `-`, the ends trimmed and at most 100 long (SlugID's rules), so `bosun-x--2`
+// is `bosun-x-2`. It is "" when s holds no letter or digit.
+func Slug(s string) string {
+	s = slug(s)
+	if len(s) > maxID {
+		s = strings.TrimRight(s[:maxID], "-")
+	}
+	return s
+}
+
 // CheckID reports whether id is a valid id, of any origin.
 func CheckID(id string) error {
 	ok := id != "" && len(id) <= maxID && id[0] != '-' && id[len(id)-1] != '-' && !strings.Contains(id, "--") &&

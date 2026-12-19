@@ -157,7 +157,7 @@ type ProjectUnit struct {
 	Buckets []BucketUnit
 }
 
-// Day is a whole note, as day_open writes it.
+// Day is a whole note of the old layout, as day_open wrote it before the journal.
 type Day struct {
 	Date       string // YYYY-MM-DD
 	Previous   string // the previous note's date, "" for none
@@ -613,31 +613,17 @@ func refLink(f Ref) (string, error) {
 	return "[" + label + "](" + f.URL() + ")", nil
 }
 
-// Note renders a whole note from d, in template.md's layout. Its buttons carry d.Date, the
-// note's own date, whatever r.Date holds.
-func (r Renderer) Note(d Day) ([]byte, error) {
-	if !IsDate(d.Date) {
-		return nil, fmt.Errorf("note date %q: want YYYY-MM-DD", d.Date)
-	}
-	r.Date = d.Date
-	if d.Previous != "" && !IsDate(d.Previous) {
-		return nil, fmt.Errorf("previous date %q: want YYYY-MM-DD", d.Previous)
-	}
-	var blocks []string
-	add := func(b ...string) { blocks = append(blocks, b...) }
-
-	fm := "---\ndate: " + d.Date + "\n"
-	if d.Previous != "" {
-		fm += "previous: \"[[" + d.Previous + "]]\"\n"
-	}
-	var repos []string
-	for _, p := range d.Projects {
-		repos = append(repos, p.Repo)
+// frontMatter renders a note's front matter: its date, the previous note's, the projects listed
+// (each once) and the worklog tag.
+func frontMatter(date, previous string, repos []string) (string, error) {
+	fm := "---\ndate: " + date + "\n"
+	if previous != "" {
+		fm += "previous: \"[[" + previous + "]]\"\n"
 	}
 	var listed []string
-	for _, repo := range append(repos, d.Repos...) {
+	for _, repo := range repos {
 		if !isRepo(repo) {
-			return nil, fmt.Errorf("project repo %q: want owner/repo", repo)
+			return "", fmt.Errorf("project repo %q: want owner/repo", repo)
 		}
 		if !slices.Contains(listed, repo) {
 			listed = append(listed, repo)
@@ -651,7 +637,92 @@ func (r Renderer) Note(d Day) ([]byte, error) {
 	for _, repo := range listed {
 		fm += projectEntry(repo, "\n")
 	}
-	add(fm+"tags:\n  - worklog\n---\n", "# Worklog — "+d.Date+"\n")
+	return fm + "tags:\n  - worklog\n---\n", nil
+}
+
+// Journal is a day's journal, as day_open writes it (ADR 0021): the status line, the day's
+// objectives and, as the day goes, its Parts. It holds no Next, no buckets and no carry-over:
+// the open work items are records.
+type Journal struct {
+	Date       string // YYYY-MM-DD
+	Previous   string // the previous note's date, "" for none
+	Status     StatusUnit
+	Objectives []ObjectiveUnit
+	// Rows are objectives rows carried over as written, whole lines ending in "\n", after
+	// Objectives.
+	Rows     [][]byte
+	Projects []ProjectUnit // each with its Parts and no buckets
+}
+
+// Journal renders a whole journal from j, in template.md's layout.
+func (r Renderer) Journal(j Journal) ([]byte, error) {
+	if !IsDate(j.Date) {
+		return nil, fmt.Errorf("note date %q: want YYYY-MM-DD", j.Date)
+	}
+	r.Date = j.Date
+	if j.Previous != "" && !IsDate(j.Previous) {
+		return nil, fmt.Errorf("previous date %q: want YYYY-MM-DD", j.Previous)
+	}
+	var repos []string
+	for _, p := range j.Projects {
+		if len(p.Buckets) > 0 {
+			return nil, fmt.Errorf("project %s: a journal has no buckets", p.Repo)
+		}
+		repos = append(repos, p.Repo)
+	}
+	fm, err := frontMatter(j.Date, j.Previous, repos)
+	if err != nil {
+		return nil, err
+	}
+	status, err := r.Status(j.Status)
+	if err != nil {
+		return nil, err
+	}
+	objectives := "| Objective | Done when | Progress |\n|---|---|---|\n"
+	for _, o := range j.Objectives {
+		b, err := r.Objective(o)
+		if err != nil {
+			return nil, err
+		}
+		objectives += string(b)
+	}
+	for _, row := range j.Rows {
+		objectives += string(row)
+	}
+	blocks := []string{fm, "# Worklog — " + j.Date + "\n", string(status), "## Objectives\n", objectives}
+	for _, p := range j.Projects {
+		b, err := r.project(p)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, b...)
+	}
+	return []byte(strings.Join(blocks, "\n")), nil
+}
+
+// Note renders a whole note of the old layout from d, the layout of the notes before the
+// journal (ADR 0021), which the parser still reads. Its buttons carry d.Date, the note's own
+// date, whatever r.Date holds.
+func (r Renderer) Note(d Day) ([]byte, error) {
+	if !IsDate(d.Date) {
+		return nil, fmt.Errorf("note date %q: want YYYY-MM-DD", d.Date)
+	}
+	r.Date = d.Date
+	if d.Previous != "" && !IsDate(d.Previous) {
+		return nil, fmt.Errorf("previous date %q: want YYYY-MM-DD", d.Previous)
+	}
+	var blocks []string
+	add := func(b ...string) { blocks = append(blocks, b...) }
+
+	var repos []string
+	for _, p := range d.Projects {
+		repos = append(repos, p.Repo)
+	}
+	fm, err := frontMatter(d.Date, d.Previous, append(repos, d.Repos...))
+	if err != nil {
+		return nil, err
+	}
+	add(fm, "# Worklog — "+d.Date+"\n")
 
 	status, err := r.Status(d.Status)
 	if err != nil {

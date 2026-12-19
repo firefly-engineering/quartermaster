@@ -71,3 +71,8 @@ func titleRef(title string) (ref Ref, rest string, ok bool) {
 	}
 	return f, rest, true
 }
+
+// TitleRef reads the ref of the link that opens title, a work item's title as the renderer
+// writes it, and the title after the link and its `: `, "" when no text follows. ok is false
+// for a title that does not open with a link to an issue or a PR.
+func TitleRef(title string) (ref Ref, rest string, ok bool) { return titleRef(title) }

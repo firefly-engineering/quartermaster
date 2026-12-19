@@ -77,6 +77,7 @@ func usage(stderr io.Writer) int {
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
+		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
@@ -102,6 +103,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return jump(args[1:], stdout, stderr, h)
 	case "dashboard":
 		return dashboardVerb(args[1:], stdout, stderr, h)
+	case "migrate":
+		return migrateVerb(args[1:], stdout, stderr, h)
 	case "ritual":
 		return ritualVerb(args[1:], stdout, stderr, h)
 	case "quota":
@@ -133,6 +136,29 @@ func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog dashboard:", err)
+		return 1
+	}
+	return 0
+}
+
+// migrateVerb turns the open items of the latest note of the old layout into records (ADR 0021),
+// once; the note of --date instead when given. Running it again changes nothing.
+func migrateVerb(args []string, stdout, stderr io.Writer, h host) int {
+	var date string
+	cfg, rest, err := configFlagsWith("migrate", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.StringVar(&date, "date", "", "migrate the note of this date, YYYY-MM-DD, not the latest of the old layout")
+	})
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
+		return usage(stderr)
+	}
+	if err == nil {
+		var in []byte
+		if in, err = json.Marshal(tools.MigrateInput{Date: date}); err == nil {
+			err = tools.RunVerb(context.Background(), tools.All(deps(cfg, h)), "migrate", in, stdout)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog migrate:", err)
 		return 1
 	}
 	return 0
