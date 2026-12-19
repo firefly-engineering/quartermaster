@@ -205,6 +205,13 @@ func All(d Deps) []Tool {
 				"the row's work item into its project's bucket; drop needs its reason.",
 			Run: d.carryOverVerdict,
 		},
+		Def[DashboardInput, DashboardOutput]{
+			Name: "dashboard", Verb: "dashboard",
+			Description: "Write Work items.base (the Bases views over the records: Next, Waiting on you, In progress, " +
+				"In review, Agent queue, Backlog) and Dashboard.md (which embeds them) at the vault's root, beside the " +
+				"dated notes. A file the developer edited is kept unless force; one already as generated is left alone.",
+			Run: d.dashboard,
+		},
 		Def[RefreshInput, RefreshOutput]{
 			Name: "refresh", Verb: "refresh",
 			Description: "Reconcile the note with GitHub, Linear and rex, applying only what the evidence proves " +

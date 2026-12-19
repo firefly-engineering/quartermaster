@@ -1,0 +1,80 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+)
+
+// What dashboard did to a file.
+const (
+	DashboardWritten   = "written"
+	DashboardUnchanged = "unchanged"
+	DashboardKept      = "kept"
+)
+
+// DashboardInput is dashboard's input.
+type DashboardInput struct {
+	Force bool `json:"force,omitempty" jsonschema:"overwrite a file the developer edited, with the generated one"`
+}
+
+// DashboardFile is what dashboard did to one file.
+type DashboardFile struct {
+	Path   string `json:"path" jsonschema:"the file's path"`
+	Result string `json:"result" jsonschema:"written (new, or overwritten by force), unchanged (already as generated) or kept (edited by the developer: use force to replace it)"`
+}
+
+// DashboardOutput is dashboard's result.
+type DashboardOutput struct {
+	Files     []DashboardFile `json:"files"`
+	Committed bool            `json:"committed" jsonschema:"the files were committed as one jj change"`
+	Skipped   string          `json:"skipped,omitempty" jsonschema:"why they were not committed"`
+}
+
+// dashboard writes Work items.base and Dashboard.md at the vault's root (ADR 0021), the folder
+// beside the dated notes and `items/`. A file that exists and differs from what is generated
+// is the developer's, who owns the layout once it is written: it is kept unless force. A file
+// already as generated is left alone, so a second run changes nothing.
+func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput, error) {
+	if _, err := d.vault(); err != nil {
+		return DashboardOutput{}, err
+	}
+	gen := []struct {
+		rel string
+		src []byte
+	}{{dashboard.BaseFile, dashboard.Base()}, {dashboard.PageFile, dashboard.Page()}}
+	results := make([]string, len(gen))
+	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "dashboard",
+		func(r engine.Reader) (engine.Plan, error) {
+			plan := engine.Plan{Headline: "write the dashboard"}
+			for i, g := range gen {
+				cur, existed, err := r.Read(g.rel)
+				if err != nil {
+					return engine.Plan{}, err
+				}
+				switch {
+				case existed && bytes.Equal(cur, g.src):
+					results[i] = DashboardUnchanged
+				case existed && !in.Force:
+					results[i] = DashboardKept
+				default:
+					results[i] = DashboardWritten
+					plan.Writes = append(plan.Writes, engine.Write{Rel: g.rel, Src: g.src})
+				}
+			}
+			return plan, nil
+		})
+	if err != nil {
+		return DashboardOutput{}, fmt.Errorf("dashboard: %w", err)
+	}
+	out := DashboardOutput{Committed: res.Committed, Skipped: res.Skipped}
+	vault, _ := d.vault()
+	for i, g := range gen {
+		out.Files = append(out.Files, DashboardFile{Path: vault + "/" + g.rel, Result: results[i]})
+	}
+	return out, nil
+}

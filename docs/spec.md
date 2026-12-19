@@ -55,6 +55,7 @@ One binary, several subcommands:
 | `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]) |
 | `worklog send <vault> <date> <item-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <item-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
+| `worklog dashboard [--force]` | write `Work items.base` and `Dashboard.md` at the vault's root ([§4.6], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual item ([§6], [ADR 0019]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -476,6 +477,28 @@ renamed is not found by its ref. A record with the same ref as one that exists i
 
 A record is written only by the engine ([§7]): one mutation may write any number of files, a
 record and the day's journal say, under the one lock, and commit them as one change.
+
+### 4.6 The dashboard
+
+`worklog dashboard` (also the `dashboard` tool, verb `dashboard`) writes two files at the
+vault's root, the folder Obsidian opens, beside the dated notes and `items/`
+(`<vault.repo>/<vault.dir>`, the root the engine and `record.Dir` resolve against):
+
+- `Work items.base`: Bases views over `file.inFolder("items")`, in Obsidian's syntax
+  (<https://obsidian.md/help/bases/syntax>). *Next* (a `next` rank, open, sorted by `next`
+  ascending, stored as `sort: [{property: next, direction: ASC}]`), *Waiting on you* (`WAITING`
+  with a `question:`, `stuck:` or `stalled:` summary, plus open records whose `kind` is
+  `decision`, `triage`, `action`, `ritual` or `event`), *In progress*, *In review*,
+  *Agent queue* (`kind == "issue" && state == "TODO" && route` not empty) and *Backlog* (open, grouped by `repo`). A `formula.icon`
+  column gives the state's icon; the `run` column is the ▶, a URL property Obsidian renders as
+  a link. A view tells kinds apart by the `kind` property ([§4.5]), never by a file name.
+- `Dashboard.md`: a heading and an embed (`![[Work items.base#Next]]`) for each view.
+
+Both are written through the engine in one commit. A file that exists and differs from what is
+generated is the developer's, who owns the layout once it is written: it is kept unless
+`--force`. A file already as generated is left alone, so a second run changes nothing. To open
+it, run `worklog dashboard` once, then open `Dashboard` in Obsidian; the views refresh as the
+records change.
 
 ## 5. Phases
 
@@ -899,6 +922,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 [§4.4]: #44-manual-actions
 [§4.5]: #45-records
 [§6]: #6-mcp-tools
+[§4.6]: #46-the-dashboard
 [§7]: #7-concurrency-and-persistence
 [§8]: #8-mcp-prompts
 [§9]: #9-sending-and-dispatch

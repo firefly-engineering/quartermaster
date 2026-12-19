@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -75,6 +76,7 @@ func usage(stderr io.Writer) int {
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <item-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
+		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
@@ -98,6 +100,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return note(args[1:], stdout, stderr, h)
 	case "jump":
 		return jump(args[1:], stdout, stderr, h)
+	case "dashboard":
+		return dashboardVerb(args[1:], stdout, stderr, h)
 	case "ritual":
 		return ritualVerb(args[1:], stdout, stderr, h)
 	case "quota":
@@ -109,6 +113,29 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return send(args[1:], stdout, stderr, h)
 	}
 	return usage(stderr)
+}
+
+// dashboardVerb writes the vault's Work items.base and Dashboard.md (ADR 0021); a file the
+// developer edited is kept unless --force.
+func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
+	var force bool
+	cfg, rest, err := configFlagsWith("dashboard", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.BoolVar(&force, "force", false, "overwrite a file you edited with the generated one")
+	})
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
+		return usage(stderr)
+	}
+	if err == nil {
+		var in []byte
+		if in, err = json.Marshal(tools.DashboardInput{Force: force}); err == nil {
+			err = tools.RunVerb(context.Background(), tools.All(deps(cfg, h)), "dashboard", in, stdout)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog dashboard:", err)
+		return 1
+	}
+	return 0
 }
 
 // send runs the ▶ button handler (spec §9.1) with the default configuration, and rex and jj

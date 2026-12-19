@@ -141,10 +141,27 @@ func TestMutateFilesRetriesWhenAReadFileChanges(t *testing.T) {
 	}
 }
 
+func TestMutateFilesWritesABaseFile(t *testing.T) {
+	t.Parallel()
+	v := newVault(t, fixture, true)
+	res, err := v.MutateFiles(t.Context(), date, "dashboard", func(r Reader) (Plan, error) {
+		if _, _, err := r.Read("Work items.base"); err != nil {
+			return Plan{}, err
+		}
+		return Plan{Headline: "dashboard", Writes: []Write{{Rel: "Work items.base", Src: []byte("views: []\n")}}}, nil
+	})
+	if err != nil || !res.Committed || !res.Changed {
+		t.Fatalf("result %+v, err %v", res, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(v.Repo, "worklog", "Work items.base")); err != nil || string(b) != "views: []\n" {
+		t.Errorf("base: %q %v", b, err)
+	}
+}
+
 func TestMutateFilesRefusesBadPaths(t *testing.T) {
 	t.Parallel()
 	v := newVault(t, fixture, false)
-	for _, rel := range []string{"../x.md", "/x.md", "items/../../x.md", ".quartermaster/x.md", "items/a.txt", "items//a.md", "a.md.tmp.1", ""} {
+	for _, rel := range []string{"../x.md", "/x.md", "items/../../x.md", ".quartermaster/x.md", "items/a.txt", "x.base.tmp.1", ".base", "items//a.md", "a.md.tmp.1", ""} {
 		_, err := v.MutateFiles(t.Context(), date, "t", func(r Reader) (Plan, error) {
 			_, _, err := r.Read(rel)
 			return Plan{}, err
