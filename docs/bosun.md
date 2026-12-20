@@ -872,7 +872,7 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 
 | Gate | Passes when |
 |---|---|
-| `dispatched` | the head is in the repo, and the project's open records watch it: its branch names a checkout a `fresh` dispatch marker (`ws=`) records (`issue-<N>`, a Linear identifier or a batch's item id, spec §9.2), or the PR is the `pr` of an `IN_REVIEW` record of the project (a URL or `owner/repo#N`) that also has such a marker, so a branch need not be named like the checkout. A record's `pr` only finds a PR: an `IN_REVIEW` record with a `pr` and no `ws`, as a hand-opened PR's, is not a dispatch (ADR 0016), and its PR is held on this gate. Both are read from the records with `worklog note read`, so the gate needs no journal: with none for today, the open records are still read and watched |
+| `dispatched` | the head is in the repo, and the project's open records watch it: its branch names a checkout a `fresh` dispatch marker (`ws=`) records (`issue-<N>`, a Linear identifier or a batch's item id, spec §9.2), or starts with a `fresh`-dispatched batch's checkout name followed by `/` or `-` (or names one of that batch's members' issues), or the PR is the `pr` of an `IN_REVIEW` record of the project (a URL or `owner/repo#N`) that has a `ws` or belongs to a batch that has one, so a branch need not be named like the checkout. A record's `pr` only finds a PR: an `IN_REVIEW` record with a `pr` and no `ws` (nor a `fresh`-dispatched batch), as a hand-opened PR's, is not a dispatch (ADR 0016), and its PR is held on this gate. Both are read from the records with `worklog note read`, so the gate needs no journal: with none for today, the open records are still read and watched |
 | `native-stack` | a stack of several PRs is exactly one open GitHub native stack (above); a lone PR passes |
 | `checks` | every check run on the head has completed as success, neutral or skipped, and every commit status is success; at least one check is reported. All checks count, not only the branch-protection's required ones |
 | `mergeable` | not a draft, and GitHub reports it mergeable (no conflicts); a mergeability GitHub has not computed yet holds the stack until the next pass |
@@ -882,14 +882,14 @@ Every PR of a stack must pass every gate, and one failing PR holds the whole sta
 | `no-automerge` | neither the PR nor its issue has the label `no-automerge` |
 | `ready-for-human` | its issue does not have the label `ready-for-human` |
 
-A PR's issue is the one its branch names. `issue-<N>` is a GitHub issue of the repo, read with
+A PR's issue is the one its branch names, or its watched record's ref when the PR was watched through a record's `pr`. `issue-<N>` is a GitHub issue of the repo, read with
 `gh`. A Linear identifier, `eng-412`, is read through the Linear tracker with the workspace's key:
 the project's Linear team (`acme/ENG`, from the worklog's config) gives the workspace, and the branch's prefix must be that
 team's key, compared without regard to case (a dispatch lowercases the identifier), so `eng-412`
-is `acme/ENG-412`. bosun never guesses a workspace. Both label gates then read that issue's
+is `acme/ENG-412`. bosun never guesses a workspace. For a branch prefixed by a batch's checkout name (`<batch-id>/...` or `<batch-id>-...`), bosun checks the suffix as a GitHub or Linear issue, or else reads every member ref of the batch so any member's `no-automerge` or `ready-for-human` holds the whole stack. Both label gates then read that issue's
 labels as for a GitHub one: its `no-automerge` or `ready-for-human` holds the stack, their
 absence passes. An issue bosun cannot read fails the two gates closed with "its issue could not be
-checked" and the reason, never passing blind: a batch's item id, a branch whose prefix is not the
+checked" and the reason, never passing blind: a batch with no members, a branch whose prefix is not the
 project's team (or a project with no `linear` entry), a workspace with no key, or a Linear API
 error or missing issue. The PR's own `no-automerge` label is still read.
 

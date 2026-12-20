@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/claim"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 // Runner runs the worklog executable with args and returns its standard output.
@@ -97,9 +98,13 @@ type Project struct {
 	// says which task a branch is. The ref is not validated here.
 	Refs map[string]string
 	// PRs are the PRs of the project's IN_REVIEW records that carry a `pr` and a `fresh`
-	// dispatch's ws, by number, to the record's ref ("" for none). Such a PR is bosun's whatever
-	// its branch is called. A record with a `pr` and no ws is not here: it is no dispatch's.
+	// dispatch's ws (or belong to a batch that has one), by number, to the record's ref ("" for
+	// none). Such a PR is bosun's whatever its branch is called. A record with a `pr` and no ws
+	// (nor a fresh-dispatched batch) is not here: it is no dispatch's.
 	PRs map[int]string
+	// Batches are the checkout names of the project's fresh-dispatched batch records (ADR 0023),
+	// mapped to their members' refs. Any branch named after a batch's checkout is bosun's.
+	Batches map[string][]string
 	// Watched is every record behind Branches and PRs, to say on it what became of its PR.
 	Watched []Watch
 	// Section reports whether today's journal has a section for the project, which is where a
@@ -120,7 +125,13 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Project{}, fmt.Errorf("worklog note read: %w", err)
 	}
-	p := Project{Branches: map[string]bool{}, Refs: map[string]string{}, PRs: map[int]string{}, NextPart: 1}
+	p := Project{
+		Branches: map[string]bool{},
+		Refs:     map[string]string{},
+		PRs:      map[int]string{},
+		Batches:  map[string][]string{},
+		NextPart: 1,
+	}
 	if v.Note != nil {
 		if i := slices.IndexFunc(v.Note.Projects, func(p projectView) bool { return p.Repo == repo }); i >= 0 {
 			p.Section = true
@@ -129,21 +140,46 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 			}
 		}
 	}
+	// First pass: find the fresh-dispatched checkouts of the project's batches, so each member
+	// inherits its batch's dispatch proof (members carry no ws of their own, ADR 0023).
+	batchWS := map[string]string{}
+	for _, r := range v.Records {
+		if r.Repo == repo && r.Kind == KindBatch && r.Dispatch != nil && r.Dispatch.Ws != "" {
+			b := filepath.Base(r.Dispatch.Ws)
+			batchWS[r.ID] = b
+			p.Batches[b] = nil
+		}
+	}
 	for _, r := range v.Records {
 		if r.Repo != repo {
 			continue
 		}
 		w := Watch{ID: r.ID, State: r.State, Ref: r.Ref}
+		dispatched := false
 		if r.Dispatch != nil && r.Dispatch.Ws != "" {
+			dispatched = true
 			w.Branch = filepath.Base(r.Dispatch.Ws)
 			p.Branches[w.Branch] = true
 			if r.Ref != "" {
 				p.Refs[w.Branch] = r.Ref
 			}
+		} else if b := batchWS[r.Batch]; b != "" {
+			dispatched = true
+			if r.Ref != "" {
+				p.Batches[b] = append(p.Batches[b], r.Ref)
+				if br := refBranch(r.Ref, repo); br != "" {
+					w.Branch = br
+					p.Branches[br] = true
+					if p.Refs[br] == "" {
+						p.Refs[br] = r.Ref
+					}
+				}
+			}
 		}
 		// A `pr` finds a PR, it is no proof bosun started it: only a record that a `fresh` dispatch
-		// marked (a ws) is bosun's, so a hand-opened PR's record watches nothing (ADR 0016).
-		if r.State == "IN_REVIEW" && w.Branch != "" {
+		// marked (a ws, or a member of a batch that has one) is bosun's, so a hand-opened PR's
+		// record watches nothing (ADR 0016).
+		if r.State == "IN_REVIEW" && dispatched {
 			if n, ok := PRNumber(r.PR, repo); ok {
 				w.PR = n
 				p.PRs[n] = r.Ref
@@ -154,6 +190,28 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 		}
 	}
 	return p, nil
+}
+
+// refBranch is the dispatch branch name for rawRef in repo (spec §9.2): `issue-<N>`, a Linear
+// issue's lowercased identifier (`eng-412`), or a private task's lowercased id (`bw-a1b2`).
+// Returns "" for a ref that does not belong to repo or fails to parse.
+func refBranch(rawRef, repo string) string {
+	ref, err := tracker.ParseRef(rawRef, "")
+	if err != nil {
+		return ""
+	}
+	switch {
+	case ref.Beadwork():
+		if !strings.EqualFold(ref.Repo, repo) {
+			return ""
+		}
+		return tracker.TaskName(ref.Task)
+	case ref.Linear():
+		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
+	case strings.EqualFold(ref.Repo, repo):
+		return "issue-" + strconv.Itoa(ref.N)
+	}
+	return ""
 }
 
 // PRNumber is the number of the PR of repo that pr names, a record's `pr`: a URL

@@ -13,6 +13,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 )
 
 // fakeGH answers gh api calls from a table keyed by endpoint, and records every call. A key
@@ -439,4 +441,164 @@ func TestRecordWriteFailureSaysMerged(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "merged, but the records say nothing of it") || !strings.Contains(err.Error(), "locked") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// batchStackResp is a repo o/r with a 2-PR native stack (#10 on head1, #11 on head2), both green
+// and small, with GitHub issues #1 and #2 ready-for-agent.
+func batchStackResp(head1, head2 string) map[string]string {
+	pull := func(n, head, base string) string {
+		return fmt.Sprintf(`{"number":%s,"html_url":"https://github.com/o/r/pull/%s","draft":false,"labels":[],
+			"head":{"ref":%q,"sha":"sha%s","repo":{"full_name":"o/r"}},"base":{"ref":%q}}`, n, n, head, n, base)
+	}
+	m := map[string]string{
+		"repos/o/r":                                 `{"default_branch":"main"}`,
+		"repos/o/r/stacks?per_page=100":             `[{"open":true,"pull_requests":[{"number":10},{"number":11}]}]`,
+		pr[:len(pr)-1] + "?state=open&per_page=100": "[" + pull("10", head1, "main") + "," + pull("11", head2, head1) + "]",
+		"repos/o/r/issues/1":                        `{"labels":[{"name":"ready-for-agent"}]}`,
+		"repos/o/r/issues/2":                        `{"labels":[{"name":"ready-for-agent"}]}`,
+	}
+	for _, n := range []string{"10", "11"} {
+		m[pr+n] = `{"mergeable":true,"draft":false,"additions":10,"deletions":5,"changed_files":1,"merged":true,"merge_commit_sha":"merge` + n + `"}`
+		m[pr+n+"/files?per_page=100"] = `[{"filename":"src/f` + n + `.go"}]`
+		m["repos/o/r/commits/sha"+n+"/check-runs?per_page=100"] = `{"check_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}`
+		m["repos/o/r/commits/sha"+n+"/status"] = `{"statuses":[]}`
+	}
+	return m
+}
+
+// TestPassMergesBatchStack: a batch's PR stack passes dispatched (by checkout prefix or watched
+// member PRs), checks its members' issues against label gates, and merges as one unit.
+func TestPassMergesBatchStack(t *testing.T) {
+	t.Parallel()
+	const batchID = "bosun-batch-r-1"
+	batchNote := func() *fakeNotes {
+		return &fakeNotes{project: worklog.Project{
+			Branches: map[string]bool{batchID: true},
+			Batches:  map[string][]string{batchID: {"o/r#1", "o/r#2"}},
+			Watched:  []worklog.Watch{{ID: batchID, State: "IN_PROGRESS", Branch: batchID}},
+			Section:  true,
+			NextPart: 2,
+		}}
+	}
+	tests := []struct {
+		name  string
+		head1 string
+		head2 string
+		notes func() *fakeNotes
+		edit  func(map[string]string)
+		want  string // "" expects merge of #10, #11 via top #11
+	}{
+		{
+			name:  "checkout-prefixed issue branches merge as one stack",
+			head1: batchID + "/issue-1", head2: batchID + "/issue-2",
+			notes: batchNote,
+		},
+		{
+			name:  "checkout-dashed branches check member issues and merge",
+			head1: batchID + "-step-1", head2: batchID + "-step-2",
+			notes: batchNote,
+		},
+		{
+			name:  "member ready-for-human holds the batch stack",
+			head1: batchID + "-step-1", head2: batchID + "-step-2",
+			notes: batchNote,
+			edit:  func(m map[string]string) { m["repos/o/r/issues/2"] = `{"labels":[{"name":"ready-for-human"}]}` },
+			want:  "ready-for-human: its issue is ready-for-human",
+		},
+		{
+			name:  "member no-automerge holds the batch stack",
+			head1: batchID + "/issue-1", head2: batchID + "/issue-2",
+			notes: batchNote,
+			edit:  func(m map[string]string) { m["repos/o/r/issues/1"] = `{"labels":[{"name":"no-automerge"}]}` },
+			want:  "#10 no-automerge: its issue has the label",
+		},
+		{
+			name:  "arbitrary branches watched through IN_REVIEW member PRs merge",
+			head1: "ticket-1", head2: "ticket-2",
+			notes: func() *fakeNotes {
+				return &fakeNotes{project: worklog.Project{
+					Branches: map[string]bool{batchID: true},
+					PRs:      map[int]string{10: "o/r#1", 11: "o/r#2"},
+					Batches:  map[string][]string{batchID: {"o/r#1", "o/r#2"}},
+					Section:  true, NextPart: 2,
+				}}
+			},
+		},
+		{
+			name:  "similar prefix without separator is not dispatched",
+			head1: batchID + "0/issue-1", head2: batchID + "0/issue-2",
+			notes: batchNote,
+			want:  "#10 dispatched: head branch " + batchID + "0/issue-1 is not one of bosun's dispatches",
+		},
+		{
+			name:  "retry batch suffix -again-2 does not match open batch",
+			head1: batchID + "-again-2", head2: batchID + "-again-2/issue-2",
+			notes: batchNote,
+			want:  "#10 dispatched: head branch " + batchID + "-again-2 is not one of bosun's dispatches",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			resp := batchStackResp(tt.head1, tt.head2)
+			if tt.edit != nil {
+				tt.edit(resp)
+			}
+			f := &fakeGH{resp: resp, polls: []string{"pending", "merged"}}
+			n := tt.notes()
+			var out bytes.Buffer
+			if err := newPass(f, n, &out).Run(t.Context(), projects()); err != nil {
+				t.Fatal(err)
+			}
+			if tt.want != "" {
+				if f.merged() || !strings.Contains(out.String(), tt.want) {
+					t.Fatalf("merged %v, out %q, want held with %q", f.merged(), out.String(), tt.want)
+				}
+				return
+			}
+			if !f.merged() || len(n.parts) != 1 || !strings.Contains(out.String(), "o/r: merged #10, #11") {
+				t.Fatalf("merged %v, parts %+v, out %q", f.merged(), n.parts, out.String())
+			}
+			if !slices.Contains(f.calls, "api --method PUT repos/o/r/pulls/11/merge-async") {
+				t.Errorf("calls = %q, want merge-async on top PR #11", f.calls)
+			}
+		})
+	}
+
+	t.Run("no journal records merge once on batch record", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeGH{resp: batchStackResp(batchID+"/issue-1", batchID+"/issue-2"), polls: []string{"merged"}}
+		n := batchNote()
+		n.project.Section = false
+		if err := newPass(f, n, &bytes.Buffer{}).Run(t.Context(), projects()); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{batchID + " IN_PROGRESS bosun merged #10, #11 with merge-async on #11; revert #11 `merge11`, #10 `merge10`"}
+		if !f.merged() || len(n.parts) != 0 || !slices.Equal(n.moves, want) {
+			t.Errorf("merged %v, parts %+v, moves %q, want %q", f.merged(), n.parts, n.moves, want)
+		}
+	})
+
+	t.Run("linear batch stack checks Linear member issues and merges", func(t *testing.T) {
+		t.Parallel()
+		const linBatch = "bosun-batch-acme-eng-1"
+		f := &fakeGH{resp: batchStackResp(linBatch+"/eng-1", linBatch+"/eng-2"), polls: []string{"merged"}}
+		lin := trackertest.New(t)
+		lin.Add(tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: 1}})
+		lin.Add(tracker.Issue{Ref: tracker.Ref{Workspace: "acme", Team: "ENG", N: 2}})
+		n := &fakeNotes{project: worklog.Project{
+			Branches: map[string]bool{linBatch: true},
+			Batches:  map[string][]string{linBatch: {"acme/ENG-1", "acme/ENG-2"}},
+			Section:  true, NextPart: 1,
+		}}
+		var out bytes.Buffer
+		ps := newPass(f, n, &out)
+		ps.Linear = lin
+		if err := ps.Run(t.Context(), linearProjects()); err != nil {
+			t.Fatal(err)
+		}
+		if !f.merged() || len(n.parts) != 1 || len(lin.Reads()) != 2 {
+			t.Fatalf("merged %v, parts %+v, reads %v, out %q", f.merged(), n.parts, lin.Reads(), out.String())
+		}
+	})
 }

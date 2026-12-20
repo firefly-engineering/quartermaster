@@ -74,17 +74,26 @@ func (g *GitHub) Load(ctx context.Context, repo string, o Open) (PR, error) {
 		return pr, err
 	}
 	if issue, ok := IssueOf(o.Head); ok {
-		i, err := one[struct {
-			Labels []label `json:"labels"`
-		}](ctx, g, "repos/"+repo+"/issues/"+strconv.Itoa(issue))
+		labels, err := g.IssueLabels(ctx, repo, issue)
 		if err != nil {
 			return pr, err
 		}
-		pr.IssueLabels = names(i.Labels)
+		pr.IssueLabels = labels
 	} else {
 		pr.IssueUnread = "branch " + o.Head + " names no GitHub issue"
 	}
 	return pr, nil
+}
+
+// IssueLabels reads the labels of GitHub issue n of repo.
+func (g *GitHub) IssueLabels(ctx context.Context, repo string, n int) ([]string, error) {
+	i, err := one[struct {
+		Labels []label `json:"labels"`
+	}](ctx, g, "repos/"+repo+"/issues/"+strconv.Itoa(n))
+	if err != nil {
+		return nil, err
+	}
+	return names(i.Labels), nil
 }
 
 // checks are the check runs and commit statuses of sha. A check run is green when it has

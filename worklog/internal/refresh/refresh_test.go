@@ -969,3 +969,181 @@ func TestInReviewTakesItsPRFromTheSummary(t *testing.T) {
 		t.Errorf("set %+v", r)
 	}
 }
+
+// TestBatchRefresh: a batch record stays open while any member is open (or it has none), moves
+// to DONE once every member is DONE or DROPPED, moves to DROPPED when every member is DROPPED,
+// and closes its tab and removes its checkout under the same guards as any fresh dispatch.
+func TestBatchRefresh(t *testing.T) {
+	t.Parallel()
+	const (
+		batchID = "bosun-batch-r-1"
+		ws      = "/ws/o/r/" + batchID
+	)
+	projects := config.Projects{Root: "/src"}
+
+	t.Run("partial stays open", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-" + batchID, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Working})
+		})
+		v := newVault(t)
+		v.add(batchID, "state: IN_PROGRESS\nkind: batch\nrepo: o/r\npane: w1/p1\nws: "+ws+"\n")
+		v.add("r-1", "state: IN_PROGRESS\nkind: issue\nrepo: o/r\nref: o/r#1\nbatch: "+batchID+"\n")
+		v.add("r-2", "state: IN_PROGRESS\nkind: issue\nrepo: o/r\nref: o/r#2\nbatch: "+batchID+"\n")
+		gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{
+			"o/r#1": {out: issue("CLOSED", "COMPLETED", byPR)},
+			"o/r#2": {out: issue("OPEN", "", "")},
+		}}
+		git := &gitCalls{}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(applied) != 1 || applied[0].Item != "r-1" || applied[0].To != "DONE" {
+			t.Fatalf("applied %+v", applied)
+		}
+		if r := v.get(batchID); r.State != note.InProgress || r.Pane != "w1/p1" || r.WS != ws {
+			t.Errorf("batch %+v, want still IN_PROGRESS with marker", r)
+		}
+		if w := rx.Writes(); w != "" || len(git.calls) != 0 {
+			t.Errorf("rex writes %q, git calls %q, want none", w, git.calls)
+		}
+		if !slices.ContainsFunc(skipped, func(s Skipped) bool { return s.Item == batchID && strings.Contains(s.Reason, "still open") }) {
+			t.Errorf("skipped %+v, want batch named with still open", skipped)
+		}
+	})
+
+	t.Run("all done closes batch, tab and checkout", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-" + batchID, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+		})
+		v := newVault(t)
+		v.add(batchID, "state: IN_PROGRESS\nkind: batch\nrepo: o/r\npane: w1/p1\nws: "+ws+"\n")
+		v.add("r-1", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nbatch: "+batchID+"\nclosed: 2026-10-17\n")
+		v.add("r-2", "state: IN_REVIEW\nkind: issue\nrepo: o/r\nref: o/r#2\nbatch: "+batchID+"\n")
+		gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{
+			"o/r#2": {out: issue("CLOSED", "COMPLETED", byPR)},
+		}}
+		git := &gitCalls{}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(skipped) != 0 {
+			t.Errorf("skipped %+v", skipped)
+		}
+		var gotBatch *Applied
+		for i := range applied {
+			if applied[i].Item == batchID {
+				gotBatch = &applied[i]
+			}
+		}
+		if gotBatch == nil || gotBatch.To != "DONE" || gotBatch.Pane != "w1/p1" || gotBatch.Tab != "w1/t1" || gotBatch.Workspace != ws {
+			t.Fatalf("applied %+v", applied)
+		}
+		if r := v.get(batchID); r.State != note.Done || r.Closed != date || r.Pane != "" || r.WS != "" {
+			t.Errorf("batch %+v", r)
+		}
+		if w := rx.Writes(); w != "close w1/t1\n" || len(git.calls) != 1 {
+			t.Errorf("rex writes %q, git calls %q", w, git.calls)
+		}
+	})
+
+	t.Run("mixed done and dropped moves batch to DONE", func(t *testing.T) {
+		t.Parallel()
+		v := newVault(t)
+		v.add(batchID, "state: IN_REVIEW\nkind: batch\nrepo: o/r\nws: "+ws+"\n")
+		v.add("r-1", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nbatch: "+batchID+"\nclosed: 2026-10-17\n")
+		v.add("r-2", "state: IN_PROGRESS\nkind: issue\nrepo: o/r\nref: o/r#2\nbatch: "+batchID+"\n")
+		gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{
+			"o/r#2": {out: issue("CLOSED", "NOT_PLANNED", "")},
+		}}
+		git := &gitCalls{}
+		_, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rextest.New(t).Client(), Git: git.run, Projects: projects})
+		if len(skipped) != 0 {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if r := v.get(batchID); r.State != note.Done || r.WS != "" {
+			t.Errorf("batch %+v, want DONE with ws cleared", r)
+		}
+		if len(git.calls) != 1 {
+			t.Errorf("git calls %q, want checkout removed", git.calls)
+		}
+	})
+
+	t.Run("all dropped moves batch to DROPPED and releases tab and checkout", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-" + batchID, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Done})
+		})
+		v := newVault(t)
+		v.add(batchID, "state: IN_PROGRESS\nkind: batch\nrepo: o/r\npane: w1/p1\nws: "+ws+"\n")
+		v.add("r-1", "state: DROPPED\nkind: issue\nrepo: o/r\nref: o/r#1\nbatch: "+batchID+"\nclosed: 2026-10-17\n")
+		v.add("r-2", "state: IN_PROGRESS\nkind: issue\nrepo: o/r\nref: o/r#2\nbatch: "+batchID+"\n")
+		gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{
+			"o/r#2": {out: issue("CLOSED", "NOT_PLANNED", "")},
+		}}
+		git := &gitCalls{}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(skipped) != 0 {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if !slices.ContainsFunc(applied, func(a Applied) bool {
+			return a.Item == batchID && a.To == "DROPPED" && a.Tab == "w1/t1" && a.Workspace == ws
+		}) {
+			t.Fatalf("applied %+v", applied)
+		}
+		if r := v.get(batchID); r.State != note.Dropped || r.Closed != date || r.Pane != "" || r.WS != "" {
+			t.Errorf("batch %+v", r)
+		}
+		if w := rx.Writes(); w != "close w1/t1\n" || len(git.calls) != 1 {
+			t.Errorf("rex writes %q, git calls %q", w, git.calls)
+		}
+	})
+
+	t.Run("working agent: batch closes, tab and checkout kept", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-" + batchID, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Working})
+		})
+		v := newVault(t)
+		v.add(batchID, "state: IN_PROGRESS\nkind: batch\nrepo: o/r\npane: w1/p1\nws: "+ws+"\n")
+		v.add("r-1", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nbatch: "+batchID+"\nclosed: 2026-10-17\n")
+		git := &gitCalls{}
+		_, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(skipped) != 1 || skipped[0].Item != batchID {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if r := v.get(batchID); r.State != note.Done || r.Pane != "w1/p1" || r.WS != ws {
+			t.Errorf("batch %+v, want DONE keeping pane and ws", r)
+		}
+		if w := rx.Writes(); w != "" || len(git.calls) != 0 {
+			t.Errorf("rex writes %q, git calls %q", w, git.calls)
+		}
+	})
+
+	t.Run("batch with no members stays open", func(t *testing.T) {
+		t.Parallel()
+		v := newVault(t)
+		v.add("empty-batch", "state: TODO\nkind: batch\nrepo: o/r\n")
+		applied, _ := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client()})
+		if len(applied) != 0 || v.get("empty-batch").State != note.Todo {
+			t.Errorf("applied %+v, state %s", applied, v.get("empty-batch").State)
+		}
+	})
+
+	t.Run("member added before Apply skips closing the batch", func(t *testing.T) {
+		t.Parallel()
+		v := newVault(t)
+		v.add(batchID, "state: IN_PROGRESS\nkind: batch\nrepo: o/r\n")
+		v.add("r-1", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nbatch: "+batchID+"\nclosed: 2026-10-17\n")
+		plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client()})
+		v.add("r-2", "state: TODO\nkind: issue\nrepo: o/r\nref: o/r#2\nbatch: "+batchID+"\n")
+		applied, skipped, err := v.apply(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(applied) != 0 || v.get(batchID).State != note.InProgress || len(skipped) != 1 || skipped[0].Item != batchID {
+			t.Errorf("applied %+v, skipped %+v, state %s", applied, skipped, v.get(batchID).State)
+		}
+	})
+}

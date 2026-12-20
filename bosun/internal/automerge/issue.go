@@ -42,6 +42,39 @@ func NoteTaskRef(repo, branch, noteRef string) (ref tracker.Ref, ok bool) {
 	return ref, true
 }
 
+// matchBatch reports whether branch comes from one of the batch checkouts in batches: exact
+// match, `<batch>/...`, or `<batch>-...` (excluding bosun's `-again-` retry id suffix). When
+// more than one matches, the longest batch name wins; rest is the part after the separator.
+func matchBatch(batches map[string][]string, branch string) (batch, rest string, ok bool) {
+	for b := range batches {
+		if b == "" || len(b) <= len(batch) {
+			continue
+		}
+		switch {
+		case branch == b:
+			batch, rest, ok = b, "", true
+		case strings.HasPrefix(branch, b+"/"):
+			if r := branch[len(b)+1:]; r != "" {
+				batch, rest, ok = b, r, true
+			}
+		case strings.HasPrefix(branch, b+"-"):
+			if r := branch[len(b)+1:]; r != "" && !strings.HasPrefix(r, "again-") {
+				batch, rest, ok = b, r, true
+			}
+		}
+	}
+	return batch, rest, ok
+}
+
+// linearMatches reports whether ref is a Linear issue of src's workspace and team.
+func linearMatches(ref tracker.Ref, src *config.LinearSource) bool {
+	if src == nil || !ref.Linear() {
+		return false
+	}
+	ws, team, err := tracker.ParseTeam(src.Team)
+	return err == nil && strings.EqualFold(ref.Workspace, ws) && strings.EqualFold(ref.Team, team)
+}
+
 // readIssue fills pr's issue labels from the issue its non-GitHub branch names, or says in
 // IssueUnread why they could not be read: the label gates fail closed on that.
 //
@@ -52,19 +85,46 @@ func NoteTaskRef(repo, branch, noteRef string) (ref tracker.Ref, ok bool) {
 // read as Linear. The choice is made on the branch's shape alone, never on whether the issue
 // exists, so a missing issue does not fall through to the other tracker.
 //
-// Before all that, a project with a private tracker takes the task from today's note: the
-// beadwork ref of the work item whose `fresh` dispatch checkout is the branch (noteRef, "" for
-// none; see NoteTaskRef). It wins over the shape, so a child task's branch maps to its task.
-func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, pr *PR, noteRef string) {
-	if proj.Private != nil {
-		if ref, ok := NoteTaskRef(repo, pr.Head, noteRef); ok {
-			p.read(ctx, p.Beadwork, "private tracker", ref, pr)
+// Before all that, noteRef (from the watched record's ref, "" for none) resolves the issue when
+// it belongs to this project: a beadwork child task via NoteTaskRef, a GitHub issue of repo, or
+// a Linear issue of proj.Linear. A branch from a batch checkout (batches) then checks its suffix
+// as a GitHub or Linear issue, or else reads every member ref of the batch so any member label
+// holds the stack.
+func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, pr *PR, noteRef string, batches map[string][]string) {
+	if noteRef != "" {
+		if ref, err := tracker.ParseRef(noteRef, ""); err == nil {
+			switch {
+			case ref.Beadwork():
+				if proj.Private != nil && ref.Repo == repo && tracker.TaskName(ref.Task) == pr.Head {
+					pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Beadwork, "private tracker", ref)
+					return
+				}
+			case !ref.Linear() && strings.EqualFold(ref.Repo, repo):
+				pr.IssueLabels, pr.IssueUnread = p.readGitHub(ctx, repo, ref.N)
+				return
+			case linearMatches(ref, proj.Linear):
+				pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Linear, "Linear", ref)
+				return
+			}
+		}
+	}
+	if batch, rest, ok := matchBatch(batches, pr.Head); ok {
+		if n, ok := IssueOf(rest); ok {
+			pr.IssueLabels, pr.IssueUnread = p.readGitHub(ctx, repo, n)
+			return
+		}
+		if ref, err := LinearRef(rest, proj.Linear); err == nil {
+			pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Linear, "Linear", ref)
+			return
+		}
+		if members := batches[batch]; len(members) > 0 {
+			p.readBatchRefs(ctx, repo, proj, members, pr)
 			return
 		}
 	}
 	ref, lerr := LinearRef(pr.Head, proj.Linear)
 	if lerr == nil {
-		p.read(ctx, p.Linear, "Linear", ref, pr)
+		pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Linear, "Linear", ref)
 		return
 	}
 	if proj.Private == nil && !tracker.ValidTask(pr.Head) {
@@ -76,27 +136,74 @@ func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, p
 		pr.IssueUnread = lerr.Error() + "; " + terr.Error()
 		return
 	}
-	p.read(ctx, p.Beadwork, "private tracker", ref, pr)
+	pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Beadwork, "private tracker", ref)
+}
+
+// readRef reads the labels of ref against repo and proj, returning an unread reason when ref
+// does not belong to the project or its tracker cannot be read.
+func (p Pass) readRef(ctx context.Context, repo string, proj config.Project, ref tracker.Ref) (labels []string, unread string) {
+	switch {
+	case ref.Beadwork():
+		if proj.Private == nil || !strings.EqualFold(ref.Repo, repo) {
+			return nil, fmt.Sprintf("batch member %s does not belong to %s's private tracker", ref, repo)
+		}
+		return p.read(ctx, p.Beadwork, "private tracker", ref)
+	case ref.Linear():
+		if !linearMatches(ref, proj.Linear) {
+			return nil, fmt.Sprintf("batch member %s does not match the project's Linear team", ref)
+		}
+		return p.read(ctx, p.Linear, "Linear", ref)
+	case strings.EqualFold(ref.Repo, repo):
+		return p.readGitHub(ctx, repo, ref.N)
+	default:
+		return nil, fmt.Sprintf("batch member %s does not belong to %s", ref, repo)
+	}
+}
+
+// readGitHub reads GitHub issue n of repo, returning an unread reason on error.
+func (p Pass) readGitHub(ctx context.Context, repo string, n int) ([]string, string) {
+	labels, err := p.GitHub.IssueLabels(ctx, repo, n)
+	if err != nil {
+		return nil, fmt.Sprintf("reading %s#%d: %v", repo, n, err)
+	}
+	return labels, ""
+}
+
+// readBatchRefs reads every member ref of a batch and unions their labels onto pr; any member
+// whose labels cannot be read fails closed via IssueUnread.
+func (p Pass) readBatchRefs(ctx context.Context, repo string, proj config.Project, refs []string, pr *PR) {
+	var all []string
+	for _, raw := range refs {
+		ref, err := tracker.ParseRef(raw, "")
+		if err != nil {
+			pr.IssueUnread = fmt.Sprintf("batch member %q: %v", raw, err)
+			return
+		}
+		labels, unread := p.readRef(ctx, repo, proj, ref)
+		if unread != "" {
+			pr.IssueUnread = unread
+			return
+		}
+		all = append(all, labels...)
+	}
+	pr.IssueLabels, pr.IssueUnread = all, ""
 }
 
 // read reads ref through t, which is nil when the pass has no access to that tracker.
-func (p Pass) read(ctx context.Context, t tracker.Tracker, what string, ref tracker.Ref, pr *PR) {
+func (p Pass) read(ctx context.Context, t tracker.Tracker, what string, ref tracker.Ref) ([]string, string) {
 	if t == nil {
-		pr.IssueUnread = "no " + what + " access for " + ref.String()
-		return
+		return nil, "no " + what + " access for " + ref.String()
 	}
 	is, err := t.Issue(ctx, ref)
 	if err != nil {
-		pr.IssueUnread = fmt.Sprintf("reading %s: %v", ref, err)
-		return
+		return nil, fmt.Sprintf("reading %s: %v", ref, err)
 	}
 	// A tracker that syncs before reading (beadwork) reports a failed sync as a warning, and
 	// its labels may then be stale: a no-automerge added elsewhere would be missed. Hold.
 	if w, ok := t.(interface{ Warnings() []string }); ok {
 		if ws := w.Warnings(); len(ws) > 0 {
-			pr.IssueUnread = fmt.Sprintf("reading %s: its labels may be stale: %s", ref, strings.Join(ws, "; "))
-			return
+			return nil, fmt.Sprintf("reading %s: its labels may be stale: %s", ref, strings.Join(ws, "; "))
 		}
 	}
-	pr.IssueLabels, pr.IssueUnread = is.Labels, ""
+	return is.Labels, ""
 }
