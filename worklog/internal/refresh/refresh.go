@@ -24,6 +24,10 @@
 //     way round, Gather closes a DONE item's task when it is still open, once (the next refresh
 //     finds it closed), with a reason naming the item; a DROPPED item's task stays open. A bw
 //     failure is a warning ([Plan.Warnings]) naming the task, and fails no other step.
+//   - batches, for a record of kind `batch` with members (ADR 0023): once every member is DONE
+//     or DROPPED (after this refresh's own moves), the batch moves to DONE (DROPPED when every
+//     member is DROPPED), closing its tab and removing its checkout in the same refresh. A batch
+//     with any open member, or with none, stays open.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
@@ -160,10 +164,18 @@ type gatherer struct {
 func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}}
 	p := Plan{}
+	var batches []*record.Record
+	members := map[string][]*record.Record{}
 	for _, rec := range recs {
+		if rec.Batch != "" {
+			members[rec.Batch] = append(members[rec.Batch], rec)
+		}
 		switch rec.Kind {
 		case record.KindAction, record.KindRitual, record.KindEvent, record.KindDecision:
 			continue // the user's, or a view of a check: no ref to read, no worker
+		case record.KindBatch:
+			batches = append(batches, rec) // checked after members so their moves count in the same pass
+			continue
 		}
 		// A triage record of a tracked ref is the triage step's, which closes it with the reason
 		// its issue left triage.
@@ -172,8 +184,77 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		}
 		g.item(ctx, &p, rec)
 	}
+	states := map[string]note.State{}
+	for _, rec := range recs {
+		states[rec.ID] = rec.State
+	}
+	for _, m := range p.moves {
+		if m.state != 0 {
+			states[m.Item] = m.state
+		}
+	}
+	for _, rec := range batches {
+		g.batch(ctx, &p, rec, members[rec.ID], states)
+	}
 	g.triage(ctx, recs, &p)
 	return p
+}
+
+// batch checks one batch record after its members (ADR 0023): once every member is DONE or
+// DROPPED (at least one member), it moves to DONE (DROPPED when all are dropped) and releases
+// its fresh dispatch's tab and checkout in the same refresh. Otherwise it stays open and runs
+// the normal record checks (worker, IN_REVIEW tab close, PR backfill).
+func (g *gatherer) batch(ctx context.Context, p *Plan, rec *record.Record, ms []*record.Record, states map[string]note.State) {
+	from := rec.State
+	if from == note.Done || from == note.Dropped {
+		g.finished(ctx, p, rec)
+		return
+	}
+	if len(ms) == 0 {
+		g.item(ctx, p, rec)
+		return
+	}
+	to, summary, open := batchOutcome(ms, func(r *record.Record) note.State { return states[r.ID] })
+	if open > 0 {
+		g.item(ctx, p, rec, fmt.Sprintf("%d of %d members still open", open, len(ms)))
+		return
+	}
+	m := move{Applied: Applied{Item: rec.ID, From: from.String()}, from: from, kind: rec.Kind,
+		summary: rec.Summary, pane: rec.Pane, ws: rec.WS}.transition(to, summary)
+	if rec.WS != "" {
+		var reason string
+		if m, reason = g.release(ctx, p, m, rec); reason != "" {
+			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Reason: reason})
+		}
+	}
+	p.moves = append(p.moves, m)
+}
+
+// batchOutcome judges a batch from its members' states: when open is 0 (and ms is non-empty),
+// to is DROPPED if every member is DROPPED, else DONE, with a summary naming the outcome.
+func batchOutcome(ms []*record.Record, stateOf func(*record.Record) note.State) (to note.State, summary string, open int) {
+	var done, dropped int
+	for _, m := range ms {
+		switch stateOf(m) {
+		case note.Done:
+			done++
+		case note.Dropped:
+			dropped++
+		default:
+			open++
+		}
+	}
+	if len(ms) == 0 || open > 0 {
+		return 0, "", open
+	}
+	switch {
+	case done == 0:
+		return note.Dropped, "all members dropped", 0
+	case dropped == 0:
+		return note.Done, "all members done", 0
+	default:
+		return note.Done, fmt.Sprintf("all members finished (%d done, %d dropped)", done, dropped), 0
+	}
 }
 
 // sentStatus is the status of a `send` record (spec §4.5): to send until a send records its
@@ -192,7 +273,7 @@ func sentStatus(r *record.Record) string {
 
 // item checks one record: GitHub first, as the strongest evidence, then its worker, then a
 // reply. The first that proves a change wins.
-func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
+func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraReasons ...string) {
 	from := rec.State
 	if from == note.Done || from == note.Dropped {
 		if from == note.Done {
@@ -212,8 +293,8 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
 		// record's pr, and a record it leaves gets a change of its own.
 		m.PR = record.PRIn(rec.Summary)
 	}
-	var reasons []string
-	checked := false
+	reasons := append([]string(nil), extraReasons...)
+	checked := len(extraReasons) > 0
 	if rec.Ref != (note.Ref{}) {
 		checked = true
 		e := g.github(ctx, rec.Ref)
@@ -429,6 +510,16 @@ func (m move) apply(tx *record.Tx, date string) error {
 	}
 	if m.Workspace == "" && m.Pane == "" && (r.Pane != m.pane || r.WS != m.ws) {
 		return fmt.Errorf("its marker changed since refresh read it")
+	}
+	if m.kind == record.KindBatch && m.state != m.from && (m.state == note.Done || m.state == note.Dropped) {
+		ms, err := tx.List(record.InBatch(r.ID))
+		if err != nil {
+			return err
+		}
+		to, _, open := batchOutcome(ms, func(r *record.Record) note.State { return r.State })
+		if len(ms) == 0 || open > 0 || to != m.state {
+			return errors.New("its members changed since refresh read it")
+		}
 	}
 	if m.state != m.from {
 		if err := r.Move(m.state, m.Summary, date); err != nil {

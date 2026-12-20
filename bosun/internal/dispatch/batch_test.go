@@ -256,13 +256,17 @@ func TestMixedTierIsATier(t *testing.T) {
 	}
 }
 
-// TestBatchInReviewCountsOnce: a batch and its members are one review against max_in_review.
+// TestBatchInReviewCountsOnce: a batch and its members are one review against max_in_review,
+// whether the batch record itself is IN_REVIEW or still IN_PROGRESS while its members are IN_REVIEW.
 func TestBatchInReviewCountsOnce(t *testing.T) {
 	t.Parallel()
 	m1, m2 := todo(1, "b"), todo(2, "b")
 	m1.State, m2.State = "IN_REVIEW", "IN_REVIEW"
-	r := &run{cfg: ghCfg(9, "o/r", "o/s"), day: worklog.Day{Items: []worklog.Item{batchRec("b", "IN_REVIEW"), m1, m2, {Repo: "o/s", ID: "s-1", State: "IN_REVIEW"}}}}
-	if got := r.humanGated([]string{"o/r", "o/s"}); got != 2 {
-		t.Errorf("counted %d, want 2", got)
+	other := worklog.Item{Repo: "o/s", ID: "s-1", State: "IN_REVIEW"}
+	for _, batchState := range []string{"IN_REVIEW", "IN_PROGRESS"} {
+		r := &run{cfg: ghCfg(9, "o/r", "o/s"), day: worklog.Day{Items: []worklog.Item{batchRec("b", batchState), m1, m2, other}}}
+		if got := r.humanGated([]string{"o/r", "o/s"}); got != 2 {
+			t.Errorf("batch %s: counted %d, want 2", batchState, got)
+		}
 	}
 }

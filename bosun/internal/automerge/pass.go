@@ -148,10 +148,14 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 // evaluate gates every PR of s. A stack with a PR that is not bosun's is judged on that gate
 // alone: no call is spent reading the rest of a stack that is no concern of ours.
 func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, proj config.Project, note worklog.Project, s Stack) ([]Verdict, error) {
-	// A PR of an IN_REVIEW record is watched as a dispatch's branch is: its head counts as one.
+	// A PR of an IN_REVIEW record, or a branch from a batch's checkout, is watched as a
+	// dispatch's branch is: its head counts as one.
 	branches, refs := maps.Clone(note.Branches), maps.Clone(note.Refs)
 	if branches == nil {
-		branches, refs = map[string]bool{}, map[string]string{}
+		branches = map[string]bool{}
+	}
+	if refs == nil {
+		refs = map[string]string{}
 	}
 	for _, o := range s {
 		if ref, ok := note.PRs[o.Number]; ok {
@@ -159,6 +163,9 @@ func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, p
 			if ref != "" && refs[o.Head] == "" {
 				refs[o.Head] = ref
 			}
+		}
+		if _, _, ok := matchBatch(note.Batches, o.Head); ok {
+			branches[o.Head] = true
 		}
 	}
 	foreign := false
@@ -195,7 +202,7 @@ func (p Pass) evaluate(ctx context.Context, repo string, pol config.AutoMerge, p
 		}
 		pr.NotNative = notNative
 		if _, ok := IssueOf(o.Head); !ok {
-			p.readIssue(ctx, repo, proj, &pr, refs[o.Head])
+			p.readIssue(ctx, repo, proj, &pr, refs[o.Head], note.Batches)
 		}
 		vs[i] = Evaluate(pol, branches, pr)
 	}
@@ -240,16 +247,40 @@ func (p Pass) merge(ctx context.Context, repo string, note worklog.Project, s St
 		return nil
 	}
 	var errs []error
+	done := map[string]bool{}
+	record := func(w worklog.Watch, summary string) {
+		done[w.ID] = true
+		if err := p.Notes.Transition(ctx, w.ID, w.State, summary); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", w.ID, err))
+		}
+	}
 	for _, o := range s {
 		for _, w := range note.Watched {
 			if w.PR != o.Number && (w.Branch == "" || w.Branch != o.Head) {
 				continue
 			}
-			summary := fmt.Sprintf("bosun merged #%d with merge-async on #%d; revert `%s`", o.Number, top.Number, shas[o.Number])
-			if err := p.Notes.Transition(ctx, w.ID, w.State, summary); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", w.ID, err))
-			}
+			record(w, fmt.Sprintf("bosun merged #%d with merge-async on #%d; revert `%s`", o.Number, top.Number, shas[o.Number]))
 		}
+	}
+	var revs []string
+	for i := len(s) - 1; i >= 0; i-- {
+		revs = append(revs, fmt.Sprintf("#%d `%s`", s[i].Number, shas[s[i].Number]))
+	}
+	for _, w := range note.Watched {
+		if done[w.ID] || w.Branch == "" {
+			continue
+		}
+		if _, isBatch := note.Batches[w.Branch]; !isBatch {
+			continue
+		}
+		owns := slices.ContainsFunc(s, func(o Open) bool {
+			b, _, ok := matchBatch(note.Batches, o.Head)
+			return ok && b == w.Branch
+		})
+		if !owns {
+			continue
+		}
+		record(w, fmt.Sprintf("bosun merged %s with merge-async on #%d; revert %s", stackName(s), top.Number, strings.Join(revs, ", ")))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("merged, but %s: %w", where, err)

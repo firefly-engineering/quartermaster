@@ -84,6 +84,46 @@ func TestProjectWithoutJournal(t *testing.T) {
 	}
 }
 
+// TestProjectBatch: a fresh-dispatched batch watches its checkout name (with its members' refs),
+// its members' own issue branches, and its IN_REVIEW members' PRs; a batch with no ws watches none.
+func TestProjectBatch(t *testing.T) {
+	t.Parallel()
+	run := func(context.Context, ...string) ([]byte, error) {
+		return []byte(`{"path":"","errors":[],"note":null,"records":[
+ {"id":"bosun-batch-r-1","kind":"batch","state":"IN_PROGRESS","repo":"o/r","dispatch":{"pane":"p1","ws":"/w/o/r/bosun-batch-r-1"}},
+ {"id":"r-1","kind":"issue","state":"IN_PROGRESS","repo":"o/r","ref":"o/r#1","batch":"bosun-batch-r-1"},
+ {"id":"r-2","kind":"issue","state":"IN_REVIEW","repo":"o/r","ref":"o/r#2","batch":"bosun-batch-r-1","pr":"https://github.com/o/r/pull/12"},
+ {"id":"acme-eng-3","kind":"issue","state":"IN_PROGRESS","repo":"o/r","ref":"acme/ENG-3","batch":"bosun-batch-r-1"},
+ {"id":"wave-todo","kind":"batch","state":"TODO","repo":"o/r"},
+ {"id":"r-9","kind":"issue","state":"IN_REVIEW","repo":"o/r","ref":"o/r#9","batch":"wave-todo","pr":"o/r#19"}]}`), nil
+	}
+	p, err := New(run, "").Project(t.Context(), "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBranches := map[string]bool{"bosun-batch-r-1": true, "issue-1": true, "issue-2": true, "eng-3": true}
+	if !maps.Equal(p.Branches, wantBranches) {
+		t.Errorf("branches = %v, want %v", p.Branches, wantBranches)
+	}
+	wantRefs := map[string]string{"issue-1": "o/r#1", "issue-2": "o/r#2", "eng-3": "acme/ENG-3"}
+	if !maps.Equal(p.Refs, wantRefs) {
+		t.Errorf("refs = %v, want %v", p.Refs, wantRefs)
+	}
+	if wantPRs := map[int]string{12: "o/r#2"}; !maps.Equal(p.PRs, wantPRs) {
+		t.Errorf("prs = %v, want %v", p.PRs, wantPRs)
+	}
+	if len(p.Batches) != 1 || !slices.Equal(p.Batches["bosun-batch-r-1"], []string{"o/r#1", "o/r#2", "acme/ENG-3"}) {
+		t.Errorf("batches = %v", p.Batches)
+	}
+	var ids []string
+	for _, w := range p.Watched {
+		ids = append(ids, w.ID)
+	}
+	if want := []string{"bosun-batch-r-1", "r-1", "r-2", "acme-eng-3"}; !slices.Equal(ids, want) {
+		t.Errorf("watched = %v, want %v", ids, want)
+	}
+}
+
 func TestPRNumber(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]int{
