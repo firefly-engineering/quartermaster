@@ -1,4 +1,4 @@
-package automerge
+package ghstack
 
 import "fmt"
 

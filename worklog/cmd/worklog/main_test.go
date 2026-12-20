@@ -712,3 +712,114 @@ func TestMigrateCommand(t *testing.T) {
 		t.Errorf("an argument: code %d, want 2", code)
 	}
 }
+
+// reviewHost is a host with a vault holding IN_REVIEW record rv, whose PR is o/r#7, a fake rex
+// with an idle worker in its pane, a fake tuicr that logs its arguments and prints comments, and
+// a fake gh.
+func reviewHost(t *testing.T, comments string, command string) (h host, vault, log string, fake *rextest.Fake) {
+	t.Helper()
+	h = testHost(t)
+	repo := t.TempDir()
+	vault = filepath.Join(repo, "worklog")
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec := "---\nstate: IN_REVIEW\nkind: issue\ntitle: T\nrepo: o/r\npr: https://github.com/o/r/pull/7\npane: w1/p2\n---\n"
+	if err := os.WriteFile(filepath.Join(vault, "items", "rv.md"), []byte(rec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	log = filepath.Join(bin, "log")
+	script(t, bin, "tuicr", `echo "tuicr $*" >> `+log+"\n"+
+		`if [ "$1" = review ]; then cat <<'EOF'
+`+comments+"\nEOF\nfi\n")
+	script(t, bin, "gh", `echo "gh $*" >> `+log+"\n"+
+		`case "$*" in
+"api repos/o/r") echo '{"default_branch":"main"}' ;;
+"api --paginate repos/o/r/pulls?state=open&per_page=100") echo '[{"number":7,"html_url":"u","head":{"ref":"h","sha":"s","repo":{"full_name":"o/r"}},"base":{"ref":"main"}}]' ;;
+esac
+`)
+	cfg := filepath.Join(h.home, ".config", "quartermaster", "worklog.toml")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[vault]\nrepo = " + strconv.Quote(repo) + "\n" + command
+	if err := os.WriteFile(cfg, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake = rextest.New(t)
+	fake.Edit(func(s *rextest.State) {
+		s.Workspace("w1", "r")
+		s.Agent(rex.Agent{Kind: "claude", Workspace: "w1", Tab: "w1/t2", Pane: "w1/p2", Cwd: "/src/r", Status: rex.Idle})
+	})
+	h.lookPath = func(name string) (string, error) {
+		switch name {
+		case "rex":
+			return fake.Bin, nil
+		case "tuicr", "gh":
+			return filepath.Join(bin, name), nil
+		}
+		return "", errors.New("not found")
+	}
+	h.exe = "/bin/worklog"
+	return h, vault, log, fake
+}
+
+// TestReviewFlow: a send on the IN_REVIEW record opens the review tab; the tab's program runs
+// the configured tuicr on the PR, finds no comments, asks, and merges on y.
+func TestReviewFlow(t *testing.T) {
+	t.Parallel()
+	h, vault, log, fake := reviewHost(t, `[]`, "[review]\ncommand = [\"tuicr\"]\n")
+	var out, errb bytes.Buffer
+	if code := run([]string{"send", vault, "2026-10-16", "rv"}, &out, &errb, h); code != 0 {
+		t.Fatalf("send: code %d, stderr %q", code, errb.String())
+	}
+	if want := "window run w1 review rv /src/r /bin/worklog review --date 2026-10-16 rv\n"; fake.Writes() != want {
+		t.Fatalf("send wrote:\n%s\nwant:\n%s", fake.Writes(), want)
+	}
+	h.stdin = strings.NewReader("y\n")
+	out.Reset()
+	if code := run([]string{"review", "--date", "2026-10-16", "rv"}, &out, &errb, h); code != 0 {
+		t.Fatalf("review: code %d, stderr %q", code, errb.String())
+	}
+	b, _ := os.ReadFile(log)
+	want := "tuicr pr https://github.com/o/r/pull/7\ntuicr review comments --session gh:o/r/pr/7\n" +
+		"gh api repos/o/r\ngh api --paginate repos/o/r/pulls?state=open&per_page=100\ngh pr merge 7 -R o/r --merge\n"
+	if string(b) != want {
+		t.Errorf("calls:\n%s\nwant:\n%s", b, want)
+	}
+	if !strings.Contains(out.String(), "merge https://github.com/o/r/pull/7? [y/N]") || !strings.Contains(out.String(), "merged") {
+		t.Errorf("output %q", out.String())
+	}
+}
+
+// TestReviewNoCommand: tuicr is the developer's to name, so none is an error that runs nothing, and
+// a command that is not installed is named.
+func TestReviewNoCommand(t *testing.T) {
+	t.Parallel()
+	h, _, log, _ := reviewHost(t, `[]`, "")
+	var out, errb bytes.Buffer
+	if code := run([]string{"review", "rv"}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "review.command") {
+		t.Errorf("code %d, stderr %q", code, errb.String())
+	}
+	h, _, log2, _ := reviewHost(t, `[]`, "[review]\ncommand = [\"nope\"]\n")
+	errb.Reset()
+	if code := run([]string{"review", "rv"}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), "nope") || !strings.Contains(errb.String(), "not found") {
+		t.Errorf("code %d, stderr %q", code, errb.String())
+	}
+	for _, l := range []string{log, log2} {
+		if b, err := os.ReadFile(l); err == nil {
+			t.Errorf("something ran: %s", b)
+		}
+	}
+}
+
+func TestReviewUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"review"}, {"review", "a", "b"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "worklog review") {
+			t.Errorf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}

@@ -308,10 +308,18 @@ func (c Client) TabCreate(ctx context.Context, workspace, cwd, label string) (st
 // open after argv exits (--keep-open), so its last output can be read. It returns the tab's pane
 // when rex's answer names one, else "".
 func (c Client) TabRun(ctx context.Context, cwd, label string, argv []string) (string, error) {
+	return c.TabRunIn(ctx, "", cwd, label, argv)
+}
+
+// TabRunIn is TabRun in session workspace, which is the current session when "".
+func (c Client) TabRunIn(ctx context.Context, workspace, cwd, label string, argv []string) (string, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return "", errors.New("rex window new: no command to run")
 	}
 	args := []string{"window", "new", "--keep-open", "--json"}
+	if workspace != "" {
+		args = append(args, "-s", workspace)
+	}
 	if cwd != "" {
 		args = append(args, "-c", cwd)
 	}

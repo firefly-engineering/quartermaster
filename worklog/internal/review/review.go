@@ -1,0 +1,357 @@
+// Package review is the program of a review tab, `worklog review <id>` (spec §9.1, ADR 0022): it
+// runs tuicr on an IN_REVIEW record's PR in the terminal it was started in, then acts on what
+// the developer left. Comments go back to the worker, in its pane while its agent is alive, else
+// by a fresh dispatch on the record's checkout, and the record returns to IN_PROGRESS. With
+// none, the developer is asked `merge <pr>? [y/N]`, and only `y` merges: the PR, or with
+// merge-async the top PR of the native stack it is in. Anything else leaves the record as it is.
+//
+// Nothing here reads the environment or the cwd: main injects how tuicr runs, the answer's
+// reader and the streams.
+package review
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/internal/ghstack"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
+)
+
+// tool names the record's update in the commit message.
+const tool = "review"
+
+// Redispatcher starts a fresh agent on a record: dispatch.Dispatcher.
+type Redispatcher interface {
+	DispatchItem(ctx context.Context, date, id, mode, instruction string) (dispatch.Result, error)
+}
+
+// Reviewer runs one review. The caller resolves every field.
+type Reviewer struct {
+	Config config.Config
+	Engine *engine.Engine // the records' only writer
+	Rex    string         // rex's path; "" when not found
+	Env    []string       // rex's environment
+	// Attach runs argv in the terminal this process holds, with its standard streams: tuicr.
+	// Capture runs argv and returns its standard output: tuicr's comments.
+	Attach  func(ctx context.Context, argv []string) error
+	Capture func(ctx context.Context, argv []string) ([]byte, error)
+	GH      *ghstack.API // merges a PR; nil when gh was not found
+	Fresh   Redispatcher // re-dispatches a worker that is gone
+	In      io.Reader    // the developer's answer to the merge question
+	Out     io.Writer    // the question, and what was done
+}
+
+// Outcome is what a review did.
+type Outcome int
+
+// The outcomes: comments sent back, a PR merged, or nothing changed.
+const (
+	Sent Outcome = iota
+	Merged
+	Unchanged
+)
+
+// Result is a finished review.
+type Result struct {
+	Outcome  Outcome
+	Comments int    // the comments sent
+	Pane     string // Sent: the worker's pane, or its fresh agent's
+	PR       string // the PR's URL
+}
+
+func (r Result) String() string {
+	switch r.Outcome {
+	case Sent:
+		return fmt.Sprintf("review: %d comments sent to %s", r.Comments, r.Pane)
+	case Merged:
+		return "merged " + r.PR
+	}
+	return "left " + r.PR + " as it is"
+}
+
+// Comment is one comment of a tuicr session, as `tuicr review comments` prints it.
+type Comment struct {
+	Location  string `json:"location"`
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	Type      string `json:"comment_type"`
+	Content   string `json:"content"`
+}
+
+// praise is the comment type that asks for nothing.
+const praise = "praise"
+
+// PR is a record's pull request: its repo and number.
+type PR struct{ Ref tracker.Ref }
+
+// ParsePR reads a record's pr, a GitHub PR's URL or `owner/repo#N`.
+func ParsePR(s string) (PR, error) {
+	var ref tracker.Ref
+	var err error
+	if strings.Contains(s, "://") {
+		var ok bool
+		if ref, ok = tracker.RefFromURL(s); !ok {
+			err = fmt.Errorf("pr %q: not a GitHub pull request URL", s)
+		}
+	} else {
+		ref, err = tracker.ParseRef(s, "")
+	}
+	if err == nil && (ref.Linear() || ref.Beadwork() || ref.N <= 0 || !tracker.ValidRepo(ref.Repo)) {
+		err = fmt.Errorf("pr %q: want a GitHub pull request, as a URL or owner/repo#N", s)
+	}
+	return PR{Ref: ref}, err
+}
+
+// URL is the PR's page, which tuicr is given and a worker is pointed at.
+func (p PR) URL() string {
+	return "https://github.com/" + p.Ref.Repo + "/pull/" + strconv.Itoa(p.Ref.N)
+}
+
+// Session is the slug of the PR's tuicr session.
+func (p PR) Session() string { return "gh:" + p.Ref.Repo + "/pr/" + strconv.Itoa(p.Ref.N) }
+
+// Run reviews record id, which must be IN_REVIEW and carry a pr. date, YYYY-MM-DD, names the
+// commit of the record's update.
+func (v Reviewer) Run(ctx context.Context, date, id string) (Result, error) {
+	if !note.IsDate(date) {
+		return Result{}, fmt.Errorf("not a date: %q", date)
+	}
+	if err := record.CheckID(id); err != nil {
+		return Result{}, fmt.Errorf("not a record id: %q", id)
+	}
+	if len(v.Config.Review.Command) == 0 {
+		return Result{}, errors.New("review.command is not set: name tuicr in worklog.toml, [review] command = [\"tuicr\"]")
+	}
+	store := &record.Store{Engine: v.Engine}
+	r, err := store.Get(id)
+	if err != nil {
+		return Result{}, err
+	}
+	if r.State != note.InReview {
+		return Result{}, fmt.Errorf("%s is %s, not IN_REVIEW: nothing to review", id, r.State)
+	}
+	if r.PR == "" {
+		return Result{}, fmt.Errorf("%s has no pr to review", id)
+	}
+	pr, err := ParsePR(r.PR)
+	if err != nil {
+		return Result{}, fmt.Errorf("%s: %w", id, err)
+	}
+	if err := v.Attach(ctx, v.tuicr("pr", pr.URL())); err != nil {
+		return Result{}, fmt.Errorf("review.command %q on %s: %w", v.Config.Review.Command[0], pr.URL(), err)
+	}
+	comments, err := v.comments(ctx, pr)
+	if err != nil {
+		return Result{}, err
+	}
+	// The review took as long as the developer needed: the record may have moved meanwhile.
+	if r, err = store.Get(id); err != nil {
+		return Result{}, err
+	}
+	if r.State != note.InReview {
+		return Result{}, fmt.Errorf("%s is %s now, not IN_REVIEW: its review is left alone", id, r.State)
+	}
+	if len(comments) > 0 {
+		return v.sendBack(ctx, date, r, pr, comments)
+	}
+	return v.merge(ctx, pr)
+}
+
+// tuicr is review.command with args after it.
+func (v Reviewer) tuicr(args ...string) []string {
+	return append(slices.Clone(v.Config.Review.Command), args...)
+}
+
+// comments are the comments of pr's session that ask for something: every one but praise.
+func (v Reviewer) comments(ctx context.Context, pr PR) ([]Comment, error) {
+	out, err := v.Capture(ctx, v.tuicr("review", "comments", "--session", pr.Session()))
+	if err != nil {
+		return nil, fmt.Errorf("%s review comments --session %s: %w", v.Config.Review.Command[0], pr.Session(), err)
+	}
+	var all []Comment
+	if err := json.Unmarshal(out, &all); err != nil {
+		return nil, fmt.Errorf("%s review comments --session %s: %w", v.Config.Review.Command[0], pr.Session(), err)
+	}
+	return slices.DeleteFunc(all, func(c Comment) bool { return c.Type == praise || strings.TrimSpace(c.Content) == "" }), nil
+}
+
+// Instruction is what the worker is told: pr's link and the comments, each with where it is.
+func Instruction(pr PR, comments []Comment) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "I reviewed %s and left %d comments. Address them, push, and move the work item back to IN_REVIEW.\n", pr.URL(), len(comments))
+	for i, c := range comments {
+		fmt.Fprintf(&b, "\n%d. ", i+1)
+		if c.Type != "" && c.Type != "none" {
+			b.WriteString("[" + c.Type + "] ")
+		}
+		switch {
+		case c.Path != "" && c.StartLine > 0 && c.EndLine > c.StartLine:
+			fmt.Fprintf(&b, "%s:%d-%d: ", c.Path, c.StartLine, c.EndLine)
+		case c.Path != "" && c.StartLine > 0:
+			fmt.Fprintf(&b, "%s:%d: ", c.Path, c.StartLine)
+		case c.Path != "":
+			b.WriteString(c.Path + ": ")
+		}
+		b.WriteString(strings.TrimSpace(c.Content) + "\n")
+	}
+	return b.String()
+}
+
+// sendBack hands the comments to r's worker, and returns r to IN_PROGRESS. The worker is the
+// agent in r's pane while it is alive; else a fresh dispatch starts one on r's checkout, with
+// the comments as its instruction. Nothing is sent to an agent that is working or blocked: its
+// turn would swallow it, or answer an approval with it, and the comments stay in tuicr's
+// session for the next review.
+func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, pr PR, comments []Comment) (Result, error) {
+	text := Instruction(pr, comments)
+	res := Result{Outcome: Sent, Comments: len(comments), PR: pr.URL()}
+	summary := fmt.Sprintf("review: %d comments sent", len(comments))
+	c := rex.New(v.Rex, v.Env)
+	alive, status := false, ""
+	if r.Pane != "" {
+		p, err := c.PaneGet(ctx, r.Pane)
+		switch {
+		case err == nil:
+			alive, status = p.Kind != "", p.Status
+		case rex.Code(err) != rex.PaneNotFound:
+			return Result{}, err
+		}
+	}
+	store := &record.Store{Engine: v.Engine}
+	if alive {
+		if !slices.Contains([]string{rex.Idle, rex.Done}, status) {
+			return Result{}, fmt.Errorf("the worker in pane %s is %s: its comments are kept in tuicr's session, review again once it is idle", r.Pane, status)
+		}
+		_, h := v.Config.HarnessFor(r.Tier)
+		path := store.Path(r.ID)
+		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+send.Closing(send.Item(r.ID), path)); err != nil {
+			return Result{}, err
+		}
+		res.Pane = r.Pane
+		if _, err := store.Update(ctx, date, tool, r.ID, func(r *record.Record) error {
+			return r.Move(note.InProgress, summary, date)
+		}); err != nil {
+			return res, fmt.Errorf("sent the comments to pane %s, but %s is not moved to IN_PROGRESS: %w", r.Pane, r.ID, err)
+		}
+		return res, nil
+	}
+	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, text)
+	if err != nil {
+		return Result{}, fmt.Errorf("its worker is gone, and a fresh one did not start: %w", err)
+	}
+	res.Pane = d.Pane
+	if _, err := store.Update(ctx, date, tool, r.ID, func(r *record.Record) error {
+		r.Summary = summary
+		return nil
+	}); err != nil {
+		return res, fmt.Errorf("a fresh agent has the comments in pane %s, but the summary of %s is not updated: %w", d.Pane, r.ID, err)
+	}
+	return res, nil
+}
+
+// merge asks whether to merge pr, and does only on `y`. The PR is merged alone with
+// `gh pr merge --merge`, or, when it is in a chain of PRs, through merge-async on the top PR of
+// the native stack it is in, which merges every PR beneath it too: the question names them.
+func (v Reviewer) merge(ctx context.Context, pr PR) (Result, error) {
+	res := Result{Outcome: Unchanged, PR: pr.URL()}
+	if v.GH == nil {
+		return res, errors.New("gh not found on PATH: a merge needs it")
+	}
+	repo := pr.Ref.Repo
+	// Looked up before the question, so that it says what a yes merges, and a PR that cannot be
+	// merged is not offered.
+	stack, err := v.stackOf(ctx, repo, pr.Ref.N)
+	if err != nil {
+		return res, err
+	}
+	question := "merge " + pr.URL() + "?"
+	if len(stack) > 1 {
+		question = fmt.Sprintf("merge %s? it is in a stack: merging its top, #%d, merges %s", pr.URL(), stack.Top().Number, numbers(stack))
+	}
+	if _, err := fmt.Fprintf(v.Out, "%s [y/N] ", question); err != nil {
+		return res, err
+	}
+	var line string
+	if v.In != nil {
+		if line, err = bufio.NewReader(v.In).ReadString('\n'); err != nil && !errors.Is(err, io.EOF) {
+			return res, err
+		}
+	}
+	if strings.ToLower(strings.TrimSpace(line)) != "y" {
+		return res, nil
+	}
+	if len(stack) > 1 {
+		err = v.GH.Merge(ctx, repo, stack.Top().Number)
+	} else {
+		_, err = v.GH.Run(ctx, "pr", "merge", strconv.Itoa(pr.Ref.N), "-R", repo, "--merge")
+	}
+	if err != nil {
+		return res, fmt.Errorf("merge %s: %w", pr.URL(), err)
+	}
+	res.Outcome = Merged
+	return res, nil
+}
+
+// numbers lists the PRs of s, bottom first, as #1, #2.
+func numbers(s ghstack.Stack) string {
+	ns := make([]string, len(s))
+	for i, p := range s {
+		ns[i] = "#" + strconv.Itoa(p.Number)
+	}
+	return strings.Join(ns, ", ")
+}
+
+// stackOf is the stack of open PRs that holds PR n, bottom first. A stack of several must be one
+// native stack, which merge-async on its top merges onto the default branch; a PR that is in no
+// stack, or in a chain that is not a native one, is an error.
+func (v Reviewer) stackOf(ctx context.Context, repo string, n int) (ghstack.Stack, error) {
+	def, err := v.GH.DefaultBranch(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	opens, err := v.GH.OpenPRs(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	stacks, skipped := ghstack.Stacks(opens, def)
+	for _, s := range stacks {
+		if !slices.ContainsFunc(s, func(o ghstack.Open) bool { return o.Number == n }) {
+			continue
+		}
+		if len(s) == 1 {
+			return s, nil
+		}
+		nums := make([]int, len(s))
+		for i, o := range s {
+			nums[i] = o.Number
+		}
+		native, err := v.GH.NativeStack(ctx, repo, nums)
+		if err != nil {
+			return nil, err
+		}
+		if !native {
+			return nil, fmt.Errorf("#%d is in a chain of PRs (%s) that is not a GitHub native stack: merging any of them would not reach %s", n, numbers(s), def)
+		}
+		return s, nil
+	}
+	why := fmt.Sprintf("#%d is not an open PR on %s, or its base chain does not lead to it", n, def)
+	if len(skipped) > 0 {
+		why += " (" + strings.Join(skipped, "; ") + ")"
+	}
+	return nil, errors.New(why)
+}

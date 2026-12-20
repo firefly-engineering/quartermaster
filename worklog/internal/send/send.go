@@ -44,16 +44,23 @@ type Sender struct {
 	Engine *engine.Engine // the note's only writer, which records each send's pane
 	Rex    string         // the path of rex's executable; "" when it was not found
 	Env    []string       // its environment
+	Exe    string         // this worklog executable's path, which a review's tab runs; "" when unknown
 }
 
-// Sent is a prompt delivered to a pane.
+// Sent is a prompt delivered to a pane, or a review's tab opened.
 type Sent struct {
 	ID, To, Pane string
+	Review       bool               // Pane is the tab of `worklog review`, not an agent's
 	Path         string             // the record the closing line names
 	Note         engine.FilesResult // the recording of Pane on the record; zero for a ref with none
 }
 
-func (s Sent) String() string { return fmt.Sprintf("sent %s to %s (%s)", s.ID, s.To, s.Pane) }
+func (s Sent) String() string {
+	if s.Review {
+		return fmt.Sprintf("opened a review of %s in %s (%s)", s.ID, s.To, s.Pane)
+	}
+	return fmt.Sprintf("sent %s to %s (%s)", s.ID, s.To, s.Pane)
+}
 
 // Send sends record id's prompt block to an available agent in the workspace its block names,
 // spawned when there is none, and records the agent's pane on the record. A block's
@@ -104,6 +111,9 @@ func (s Sender) send(ctx context.Context, vault, date, id, extra, claim string) 
 	if err != nil {
 		return Sent{}, err
 	}
+	if act.review {
+		return s.openReview(ctx, date, r)
+	}
 	text := act.text
 	if extra = strings.TrimSpace(extra); extra != "" {
 		text += "\n\n" + extra
@@ -144,6 +154,7 @@ type action struct {
 	tier    string // picks the agent's harness
 	to      string // the prompt block's to=; "" for a discussion
 	discuss bool   // text is the discussion's, not a prompt block's
+	review  bool   // a tab of `worklog review` opens, which has no text
 }
 
 // action picks what a send does for record r, by its state: the one place a record's action is
@@ -151,17 +162,29 @@ type action struct {
 // default, which is the prompt the record carries, or, with none, a discussion.
 func (s Sender) action(r *record.Record) (action, error) {
 	switch r.State {
+	case note.InReview:
+		// A PR waiting on the developer is reviewed, not prompted again: even a record that has a
+		// prompt. One with no pr has nothing to review, and takes the default.
+		if r.PR != "" {
+			return action{review: true}, nil
+		}
+		return s.defaultAction(r)
 	case note.Done, note.Dropped:
 		// A finished record keeps a prompt it has, and a discussion would reopen nothing.
 		return s.promptAction(r)
 	default:
-		if p, err := r.Prompt(); err != nil {
-			return action{}, err
-		} else if p == nil {
-			return s.discussionAction(r)
-		}
-		return s.promptAction(r)
+		return s.defaultAction(r)
 	}
+}
+
+// defaultAction is the prompt r carries, or, with none, a discussion.
+func (s Sender) defaultAction(r *record.Record) (action, error) {
+	if p, err := r.Prompt(); err != nil {
+		return action{}, err
+	} else if p == nil {
+		return s.discussionAction(r)
+	}
+	return s.promptAction(r)
 }
 
 // promptAction is the send of r's prompt block, to its workspace, at r's tier.

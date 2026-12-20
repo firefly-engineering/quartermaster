@@ -38,6 +38,16 @@ type Config struct {
 	Projects Projects           `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
 	Linear   map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
 	Rituals  []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
+	Review   Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
+}
+
+// Review configures `worklog review`. There is no default command: a developer's reviewer is a
+// personal choice, so a worklog.toml names it.
+type Review struct {
+	// Command is the argv of tuicr, never a shell line: its first word is looked up on PATH,
+	// and the rest are arguments put before tuicr's own (`pr <url>`, `review comments ...`).
+	// Empty until set, which `worklog review` reports.
+	Command []string `toml:"command"`
 }
 
 // Vault locates the worklog vault.
@@ -307,6 +317,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateRituals(&cfg); err != nil {
 		return Config{}, err
 	}
+	if c := cfg.Review.Command; c != nil && (len(c) == 0 || c[0] == "") {
+		return Config{}, errors.New("review.command: the first word is the program, not empty: leave the key out to run no review")
+	}
 	if err := expandPaths(&cfg, opts.Home); err != nil {
 		return Config{}, err
 	}
@@ -332,7 +345,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Projects map[string]toml.Primitive `toml:"projects"`
 		Linear   map[string]Linear         `toml:"linear"`
 		Rituals  []Ritual                  `toml:"rituals"`
-	}{Vault: &cfg.Vault, Dispatch: &cfg.Dispatch}
+		Review   *Review                   `toml:"review"`
+	}{Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)

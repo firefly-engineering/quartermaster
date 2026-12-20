@@ -1,157 +1,47 @@
 package automerge
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strconv"
-	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/ghstack"
 )
 
 // GH runs gh with args and returns its standard output. A failing run returns an error that
 // names what gh wrote.
-type GH = func(ctx context.Context, args ...string) ([]byte, error)
+type GH = ghstack.GH
 
-// GitHub reads and merges PRs through gh api.
+// GitHub reads and merges PRs through gh api: the API it embeds (the open PRs, a merge and
+// whether a chain is a native stack, shared with the worklog's review), and what the gates read.
 type GitHub struct {
-	run GH
-	// Sleep waits d, or until ctx is done: the pacing of merge-async's polling, which tests
-	// replace so they run in milliseconds.
-	Sleep func(ctx context.Context, d time.Duration) error
-	// Poll is the wait between two polls of a merge, and MaxPolls the polls before giving up.
-	Poll     time.Duration
-	MaxPolls int
+	*ghstack.API
 }
 
 // NewGitHub is a GitHub over run, polling a merge every 5 seconds for up to 5 minutes.
-func NewGitHub(run GH) *GitHub {
-	return &GitHub{run: run, Sleep: Sleep, Poll: 5 * time.Second, MaxPolls: 60}
-}
+func NewGitHub(run GH) *GitHub { return &GitHub{API: ghstack.New(run)} }
 
-// Sleep waits d, or until ctx is done.
-func Sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
+// Open is an open PR as the pull list reports it, and Stack PRs in merge order.
+type (
+	Open  = ghstack.Open
+	Stack = ghstack.Stack
+)
 
-// get runs `gh api [--paginate] endpoint` and decodes every JSON value it prints: a
-// paginated call prints one per page.
-func (g *GitHub) get(ctx context.Context, endpoint string, paginate bool) ([]json.RawMessage, error) {
-	args := []string{"api"}
-	if paginate {
-		args = append(args, "--paginate")
-	}
-	out, err := g.run(ctx, append(args, endpoint)...)
-	if err != nil {
-		return nil, fmt.Errorf("gh api %s: %w", endpoint, err)
-	}
-	var pages []json.RawMessage
-	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); errors.Is(err, io.EOF) {
-			return pages, nil
-		} else if err != nil {
-			return nil, fmt.Errorf("gh api %s: %w", endpoint, err)
-		}
-		pages = append(pages, raw)
-	}
-}
+// Stacks chains the open PRs whose bases lead to the default branch (ghstack.Stacks).
+func Stacks(prs []Open, def string) ([]Stack, []string) { return ghstack.Stacks(prs, def) }
 
-// list decodes every page of an array-valued call into one slice.
 func list[T any](ctx context.Context, g *GitHub, endpoint string) ([]T, error) {
-	pages, err := g.get(ctx, endpoint, true)
-	if err != nil {
-		return nil, err
-	}
-	var all []T
-	for _, p := range pages {
-		var page []T
-		if err := json.Unmarshal(p, &page); err != nil {
-			return nil, fmt.Errorf("gh api %s: %w", endpoint, err)
-		}
-		all = append(all, page...)
-	}
-	return all, nil
+	return ghstack.List[T](ctx, g.API, endpoint)
 }
 
-// one decodes a call's single object.
-func one[T any](ctx context.Context, g *GitHub, endpoint string) (v T, err error) {
-	pages, err := g.get(ctx, endpoint, false)
-	if err != nil {
-		return v, err
-	}
-	if len(pages) != 1 {
-		return v, fmt.Errorf("gh api %s: want one JSON value, got %d", endpoint, len(pages))
-	}
-	if err := json.Unmarshal(pages[0], &v); err != nil {
-		return v, fmt.Errorf("gh api %s: %w", endpoint, err)
-	}
-	return v, nil
+func one[T any](ctx context.Context, g *GitHub, endpoint string) (T, error) {
+	return ghstack.One[T](ctx, g.API, endpoint)
 }
 
-type label struct {
-	Name string `json:"name"`
-}
+type label = ghstack.Label
 
-func names(ls []label) []string {
-	out := make([]string, len(ls))
-	for i, l := range ls {
-		out[i] = l.Name
-	}
-	return out
-}
-
-// DefaultBranch is the repo's default branch.
-func (g *GitHub) DefaultBranch(ctx context.Context, repo string) (string, error) {
-	r, err := one[struct {
-		DefaultBranch string `json:"default_branch"`
-	}](ctx, g, "repos/"+repo)
-	if err == nil && r.DefaultBranch == "" {
-		err = errors.New("no default branch")
-	}
-	return r.DefaultBranch, err
-}
-
-// OpenPRs lists the repo's open PRs.
-func (g *GitHub) OpenPRs(ctx context.Context, repo string) ([]Open, error) {
-	type pull struct {
-		Number int     `json:"number"`
-		URL    string  `json:"html_url"`
-		Draft  bool    `json:"draft"`
-		Labels []label `json:"labels"`
-		Head   struct {
-			Ref  string `json:"ref"`
-			SHA  string `json:"sha"`
-			Repo *struct {
-				FullName string `json:"full_name"`
-			} `json:"repo"`
-		} `json:"head"`
-		Base struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
-	}
-	pulls, err := list[pull](ctx, g, "repos/"+repo+"/pulls?state=open&per_page=100")
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Open, len(pulls))
-	for i, p := range pulls {
-		// A head repo that is gone (a deleted fork) is a fork all the same.
-		fork := p.Head.Repo == nil || p.Head.Repo.FullName != repo
-		out[i] = Open{Number: p.Number, URL: p.URL, Head: p.Head.Ref, Base: p.Base.Ref, HeadSHA: p.Head.SHA,
-			Fork: fork, Draft: p.Draft, Labels: names(p.Labels)}
-	}
-	return out, nil
-}
+func names(ls []label) []string { return ghstack.Names(ls) }
 
 // Load reads everything the gates need of o, and of its issue when its head names one.
 func (g *GitHub) Load(ctx context.Context, repo string, o Open) (PR, error) {
@@ -202,7 +92,7 @@ func (g *GitHub) Load(ctx context.Context, repo string, o Open) (PR, error) {
 // is success. The repo's branch protection is not read: every check counts, not only the
 // required ones, which is the stricter reading.
 func (g *GitHub) checks(ctx context.Context, repo, sha string) ([]Check, error) {
-	pages, err := g.get(ctx, "repos/"+repo+"/commits/"+sha+"/check-runs?per_page=100", true)
+	pages, err := g.Get(ctx, "repos/"+repo+"/commits/"+sha+"/check-runs?per_page=100", true)
 	if err != nil {
 		return nil, err
 	}
@@ -255,72 +145,4 @@ func (g *GitHub) MergeCommit(ctx context.Context, repo string, n int) (string, e
 		return "", fmt.Errorf("#%d is not merged", n)
 	}
 	return p.SHA, nil
-}
-
-// Merge merges top and everything beneath it: PUT merge-async on top, which returns
-// `{"status":"pending","details":{"uuid":…}}`, then a poll of GET merge-async/<uuid> until its
-// status is "merged" (it reads "pending" before). Both shapes were observed on GitHub. The
-// failure statuses are not: a status of failed, error, cancelled or conflict, or MaxPolls
-// polls with neither, is an error.
-func (g *GitHub) Merge(ctx context.Context, repo string, top int) error {
-	base := "repos/" + repo + "/pulls/" + strconv.Itoa(top) + "/merge-async"
-	out, err := g.run(ctx, "api", "--method", "PUT", base)
-	if err != nil {
-		return fmt.Errorf("gh api PUT %s: %w", base, err)
-	}
-	var started struct {
-		Details struct {
-			UUID string `json:"uuid"`
-		} `json:"details"`
-	}
-	if err := json.Unmarshal(out, &started); err != nil || started.Details.UUID == "" {
-		return fmt.Errorf("gh api PUT %s: no details.uuid in %q", base, bytes.TrimSpace(out))
-	}
-	poll := base + "/" + started.Details.UUID
-	for range g.MaxPolls {
-		if err := g.Sleep(ctx, g.Poll); err != nil {
-			return err
-		}
-		s, err := one[struct {
-			Status string `json:"status"`
-		}](ctx, g, poll)
-		if err != nil {
-			return err
-		}
-		switch s.Status {
-		case "merged":
-			return nil
-		case "failed", "error", "cancelled", "conflict":
-			return fmt.Errorf("merge of #%d: %s", top, s.Status)
-		}
-	}
-	return fmt.Errorf("merge of #%d: still running after %d polls", top, g.MaxPolls)
-}
-
-// NativeStack reports whether GET repos/{o}/{r}/stacks lists exactly the PRs numbers, bottom
-// to top, as one open native stack. merge-async on the top PR of a chain that is not one would
-// merge it into its parent branch, not the default branch.
-func (g *GitHub) NativeStack(ctx context.Context, repo string, numbers []int) (bool, error) {
-	stacks, err := list[struct {
-		Open bool `json:"open"`
-		PRs  []struct {
-			Number int `json:"number"`
-		} `json:"pull_requests"`
-	}](ctx, g, "repos/"+repo+"/stacks?per_page=100")
-	if err != nil {
-		return false, err
-	}
-	for _, s := range stacks {
-		if !s.Open || len(s.PRs) != len(numbers) {
-			continue
-		}
-		same := true
-		for i, p := range s.PRs {
-			same = same && p.Number == numbers[i]
-		}
-		if same {
-			return true, nil
-		}
-	}
-	return false, nil
 }

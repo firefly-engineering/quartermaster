@@ -59,9 +59,9 @@ One binary, several subcommands:
 | `worklog send <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base`, `Dashboard.md`, `Projects.md` and the dashboard's CSS snippet ([§4.6], [ADR 0021], [ADR 0022]) |
-| `worklog review <record-id>` | open a rex tab running a tuicr review of an `IN_REVIEW` record's PR, then send its comments back or merge; the action of an `IN_REVIEW` record ([§9.1], [ADR 0022]) |
 | `worklog migrate [--date <date>]` | one-off: turn the open work of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
+| `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -88,6 +88,9 @@ name = "worklog"                          # Obsidian vault name, for obsidian://
 
 [dispatch]
 workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<owner>/<repo>/issue-<n>, <team>-<n> for a Linear issue, or <item-id> for a batch
+
+[review]                        # optional: `worklog review`; no default, a reviewer is the developer's choice (§9.1)
+# command = ["tuicr"]           # tuicr's argv, never a shell line; its first word is looked up on PATH
 
 [harness.claude]                # a named harness: the program an agent runs and its arguments
 kind = "claude"

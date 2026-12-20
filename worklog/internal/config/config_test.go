@@ -244,6 +244,11 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"unknown key", "linear.acme.api_key"},
 		},
 		{
+			name: "review command with an empty program",
+			file: "[review]\ncommand = [\"\", \"x\"]\n",
+			want: []string{"review.command", "program"},
+		},
+		{
 			name: "unknown nested key",
 			file: "[vault]\nrepos = \"/v\"\n",
 			want: []string{"unknown key", "vault.repos"},
@@ -658,5 +663,29 @@ default = "fast"
 		if _, err := Load(Options{Home: home, DefaultPath: write(t, body)}); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
+	}
+}
+
+// TestLoadReview: [review] command is the developer's argv, and no default names one.
+func TestLoadReview(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "worklog.toml")
+	if err := os.WriteFile(path, []byte("[review]\ncommand = [\"tuicr\", \"--no-update-check\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(Options{Home: home, Config: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"tuicr", "--no-update-check"}; !reflect.DeepEqual(got.Review.Command, want) {
+		t.Fatalf("review.command = %q, want %q", got.Review.Command, want)
+	}
+	none, err := Load(Options{Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if none.Review.Command != nil {
+		t.Fatalf("a default review.command %q: a reviewer is a developer's choice", none.Review.Command)
 	}
 }
