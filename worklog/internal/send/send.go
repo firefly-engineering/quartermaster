@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -94,27 +96,136 @@ func (s Sender) send(ctx context.Context, vault, date, id, extra, claim string) 
 	if err != nil {
 		return Sent{}, err
 	}
-	text, err := PromptText(r)
+	// A claim makes the agent the record's worker, which a discussion is not: it needs a prompt.
+	act, err := s.action(r)
+	if claim != "" {
+		act, err = s.promptAction(r)
+	}
 	if err != nil {
 		return Sent{}, err
 	}
+	text := act.text
 	if extra = strings.TrimSpace(extra); extra != "" {
 		text += "\n\n" + extra
 	}
-	p := Prompt{Tier: r.Tier, Text: text, Date: date, Item: id, Claim: claim}
-	// to=owner/repo names the project, whose workspace deliver resolves, creating it if need
-	// be. A bare label names a workspace, only looked up.
-	pb, _ := r.Prompt() // PromptText found it
-	if p.Repo = pb.To; !note.ValidRepo(p.Repo) {
-		if p.To, err = s.workspace(ctx, pb.To); err != nil {
+	p := Prompt{Tier: act.tier, Text: text, Date: date, Item: id, Claim: claim}
+	if act.discuss {
+		// No prompt block names a workspace: the record's project holds the discussion, else
+		// the vault's own checkout does.
+		if p.Repo = DiscussionRepo(r); p.Repo == VaultRepo {
+			s = s.withVaultProject()
+		}
+	} else if p.Repo = act.to; !note.ValidRepo(p.Repo) {
+		// to=owner/repo names the project, whose workspace deliver resolves, creating it if
+		// need be. A bare label names a workspace, only looked up.
+		if p.To, err = s.workspace(ctx, act.to); err != nil {
 			return Sent{}, err
 		}
-		if p.Repo, err = s.project(r, pb.To); err != nil {
+		if p.Repo, err = s.project(r, act.to); err != nil {
 			return Sent{}, err
 		}
 	}
 	p.Checkout = s.Config.Projects.Project(p.Repo).Path
 	return s.deliver(ctx, p)
+}
+
+// DiscussionTier is the tier whose harness holds a discussion: the one for thinking a record
+// through, not for implementing it.
+const DiscussionTier = "design"
+
+// VaultRepo is the project a discussion of a record with no project of its own belongs to: a
+// stand-in, owner/repo, for the vault's checkout (withVaultProject), whose repo part names the
+// workspace and the agent.
+const VaultRepo = "worklog/vault"
+
+// action is what a send does for one record.
+type action struct {
+	text    string // what the agent is told
+	tier    string // picks the agent's harness
+	to      string // the prompt block's to=; "" for a discussion
+	discuss bool   // text is the discussion's, not a prompt block's
+}
+
+// action picks what a send does for record r, by its state: the one place a record's action is
+// decided at click time (ADR 0022). A state with a flow of its own takes a case before the
+// default, which is the prompt the record carries, or, with none, a discussion.
+func (s Sender) action(r *record.Record) (action, error) {
+	switch r.State {
+	case note.Done, note.Dropped:
+		// A finished record keeps a prompt it has, and a discussion would reopen nothing.
+		return s.promptAction(r)
+	default:
+		if p, err := r.Prompt(); err != nil {
+			return action{}, err
+		} else if p == nil {
+			return s.discussionAction(r)
+		}
+		return s.promptAction(r)
+	}
+}
+
+// promptAction is the send of r's prompt block, to its workspace, at r's tier.
+func (s Sender) promptAction(r *record.Record) (action, error) {
+	text, err := PromptText(r)
+	if err != nil {
+		return action{}, err
+	}
+	pb, _ := r.Prompt() // PromptText found it
+	return action{text: text, tier: r.Tier, to: pb.To}, nil
+}
+
+// discussionAction is the send of a discussion of r: its text, at the design tier.
+func (s Sender) discussionAction(r *record.Record) (action, error) {
+	return action{text: DiscussionText(r), tier: DiscussionTier, discuss: true}, nil
+}
+
+// DiscussionRepo is the project a discussion of r happens in: its repo, else its ref's, else
+// VaultRepo.
+func DiscussionRepo(r *record.Record) string {
+	switch {
+	case note.ValidRepo(r.Repo):
+		return r.Repo
+	case note.ValidRepo(r.Ref.Repo):
+		return r.Ref.Repo
+	}
+	return VaultRepo
+}
+
+// withVaultProject is s with VaultRepo's checkout set to the vault's, in a copy of the
+// projects: the config is a value the caller keeps.
+func (s Sender) withVaultProject() Sender {
+	repos := make(map[string]config.Project, len(s.Config.Projects.Repos)+1)
+	maps.Copy(repos, s.Config.Projects.Repos)
+	repos[VaultRepo] = config.Project{Path: s.Engine.Repo}
+	s.Config.Projects.Repos = repos
+	return s
+}
+
+// DiscussionText is the prompt that opens a discussion of record r, which has no prompt
+// block: the record's title, state, kind, summary, ref and body, and the ask to bring up the
+// context, propose the next action and record it.
+func DiscussionText(r *record.Record) string {
+	var b strings.Builder
+	b.WriteString("Let's discuss a worklog item that is waiting on me. Bring up its context, propose the next action, and talk it through with me before doing anything.\n\n")
+	b.WriteString("Title: " + r.Title + "\n")
+	b.WriteString("State: " + r.State.String() + "\n")
+	if r.Kind != "" {
+		b.WriteString("Kind: " + string(r.Kind) + "\n")
+	}
+	if r.Summary != "" {
+		b.WriteString("Summary: " + r.Summary + "\n")
+	}
+	if r.Ref != (tracker.Ref{}) {
+		b.WriteString("Ref: " + r.Ref.String() + " (" + r.Ref.URL() + ")\n")
+	}
+	if r.PR != "" {
+		b.WriteString("PR: " + r.PR + "\n")
+	}
+	if body := strings.TrimSpace(r.Body); body != "" {
+		b.WriteString("\nNotes:\n" + body + "\n")
+	}
+	b.WriteString("\nWhen we settle it, update the record through the worklog tools: its state, its summary, and a Part if it is worth one.")
+	return b.String()
 }
 
 func (s Sender) store() *record.Store { return &record.Store{Engine: s.Engine} }

@@ -223,7 +223,7 @@ func TestPromptSendRefuses(t *testing.T) {
 		{"a bad date", mixed(), "", PromptSendInput{Date: "today", Item: "session-store"}, "not a date"},
 		{"a bad id", mixed(), "", PromptSendInput{Item: "../x"}, "not a record id"},
 		{"no record", mixed(), "", PromptSendInput{Item: "nope"}, "no such record"},
-		{"no prompt", mixed(), "", PromptSendInput{Item: "bare"}, "no prompt block"},
+		{"no prompt, finished", mixed(), "", PromptSendInput{Item: "bare"}, "no prompt block"},
 		{"a spawn's tab not created", []rex.Agent{}, "window new", PromptSendInput{Item: "session-store"}, "window new failed"},
 		{"a spawn's agent not started", []rex.Agent{}, "start", PromptSendInput{Item: "session-store"},
 			"start failed; its tab, pane w1/p9, is left in place"},
@@ -232,7 +232,7 @@ func TestPromptSendRefuses(t *testing.T) {
 			t.Parallel()
 			h := newFakeRex(t, c.agents...)
 			src := sessionStore(t, "", "web")
-			d := sendDeps(t, map[string]string{"session-store": src, "bare": recordSrc(t, "bare", "state: TODO\nkind: send\ntitle: bare\n", "", "")}, h)
+			d := sendDeps(t, map[string]string{"session-store": src, "bare": recordSrc(t, "bare", "state: DONE\nkind: send\ntitle: bare\n", "", "")}, h)
 			if c.agents == nil {
 				d.Rex = ""
 			}

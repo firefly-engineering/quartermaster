@@ -26,6 +26,8 @@ var testRecords = []struct{ id, fm, to, prompt string }{
 	{"ask-iac", "state: TODO\nkind: send\ntitle: Deleter SA for IaC\nrepo: o/trunk\n", "IaC", "Please create the deleter SA.\n  Indented line.\nReply with links."},
 	{"send-bare", "state: TODO\nkind: send\ntitle: Bare canary\n", "IaC", "Please do it."},
 	{"bare", "state: TODO\nkind: send\ntitle: No prompt\n", "", ""},
+	{"decide", "state: WAITING\nkind: decision\ntitle: Pick the cache layout\nrepo: o/trunk\nsummary: two layouts, one disk\nref: o/trunk#12\n", "", ""},
+	{"finished", "state: DONE\nkind: issue\ntitle: Old\nrepo: o/trunk\n", "", ""},
 	{"claimed", "state: IN_PROGRESS\nkind: issue\ntitle: Taken\nrepo: o/trunk\n", "trunk", "Do the thing."},
 }
 
@@ -291,7 +293,7 @@ func TestSendRefuses(t *testing.T) {
 		{"a path for a date", "../etc", "batch-c", "not a date"},
 		{"an impossible date", "2026-02-30", "batch-c", "not a date"},
 		{"an id with no record", date, "missing", "no such record"},
-		{"a record with no prompt", date, "bare", "no prompt block"},
+		{"a finished record with no prompt", date, "finished", "no prompt block"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -523,5 +525,81 @@ func TestClaimPromptFails(t *testing.T) {
 	}
 	if r := getRecord(t, vault, "batch-c"); r.State != note.Todo || r.Pane != "" || r.Summary != "" {
 		t.Fatalf("record %+v", r)
+	}
+}
+
+// TestSendDiscussion: a record with no prompt opens a discussion agent of the design tier in
+// the record's project workspace, primed with the record, and records the pane.
+func TestSendDiscussion(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	// The record's project already has a claude agent in wZ; design routes to glm (omp), which
+	// has none, so the discussion is a spawn in that workspace.
+	s.Config.Tiers["design"] = "glm"
+	d := getRecord(t, vault, "decide")
+	d.Body = "Weigh A against B.\n"
+	b, err := d.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath(vault, "decide"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Send(context.Background(), vault, date, "decide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane != "wZ/p9" || got.To != "trunk" {
+		t.Fatalf("got %+v, want a spawn's pane in trunk", got)
+	}
+	out := sent(t, f)
+	for _, want := range []string{"wZ/p9\n", "Pick the cache layout", "two layouts, one disk", "WAITING", "decision", "o/trunk#12", "https://github.com/o/trunk/issues/12", "Weigh A against B.", "work item decide in " + recordPath(vault, "decide")} {
+		if !strings.Contains(out, want) {
+			t.Errorf("sent %q, want it to hold %q", out, want)
+		}
+	}
+	if r := getRecord(t, vault, "decide"); r.Pane != "wZ/p9" || r.State != note.Waiting {
+		t.Fatalf("the pane is not recorded, or the state moved: %+v", r)
+	}
+}
+
+// TestSendDiscussionNoRepo: a record with no project is discussed in the vault's own checkout,
+// in the workspace holding it.
+func TestSendDiscussionNoRepo(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	writeRecord(t, vault, "loose", "state: WAITING\nkind: action\ntitle: Renew the domain\n", "", "")
+	f.Edit(func(st *rextest.State) {
+		st.Workspace("wV", "vault")
+		st.Agent(rex.Agent{Kind: "claude", Workspace: "wV", Tab: "wV/t1", Pane: "wV/p1", Cwd: vault, Status: rex.Idle})
+	})
+	got, err := s.Send(context.Background(), vault, date, "loose")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane != "wV/p1" {
+		t.Fatalf("got %+v, want the vault's agent", got)
+	}
+	if out := sent(t, f); !strings.Contains(out, "Renew the domain") {
+		t.Fatalf("sent %q", out)
+	}
+}
+
+// TestSendStateSwitch: a record that has a prompt sends it whatever its state, and a prompt
+// wins over a discussion.
+func TestSendStateSwitch(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"TODO", "IN_PROGRESS", "IN_REVIEW", "WAITING", "DONE"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			vault, s, f := setup(t, "idle")
+			writeRecord(t, vault, "p", "state: "+state+"\nkind: issue\ntitle: T\nrepo: o/trunk\n", "trunk", "Do it.")
+			if _, err := s.Send(context.Background(), vault, date, "p"); err != nil {
+				t.Fatal(err)
+			}
+			if out := sent(t, f); !strings.HasPrefix(out, "wZ/p6\nDo it.\n\nWhen this is done") {
+				t.Fatalf("sent %q", out)
+			}
+		})
 	}
 }

@@ -126,7 +126,8 @@ func TestItemUpsertUpdates(t *testing.T) {
 	if out.Record.Route != "" || out.Record.Tier != "" || len(out.Record.Labels) != 0 || out.Record.Ref != "acme/web#9" {
 		t.Fatalf("out %+v", out)
 	}
-	// Free notes, then a prompt, then null drops the prompt and its link.
+	// Free notes, then a prompt, then null drops the prompt; the link stays, an open record's
+	// action being a discussion then.
 	if _, err := d.itemUpsert(ctx, upsertJSON(t, `{"id":"web-9","body":"Notes the agent keeps.","prompt":{"to":"acme/web","text":"do it"}}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestItemUpsertUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := d.recordFile(t, "web-9")
-	if out.Record.Prompt != nil || out.Record.Run != "" || strings.Contains(got, "do it") || strings.Contains(got, "run:") || !strings.Contains(got, "Better notes.") {
+	if out.Record.Prompt != nil || out.Record.Run == "" || strings.Contains(got, "do it") || !strings.Contains(got, "run:") || !strings.Contains(got, "Better notes.") {
 		t.Fatalf("record:\n%s\n%+v", got, out.Record)
 	}
 	// Nothing to change writes nothing.

@@ -95,6 +95,13 @@ func (d Deps) migrate(ctx context.Context, in MigrateInput) (MigrateOutput, erro
 				return "", err
 			}
 			if have != nil {
+				if had := have.Run != ""; !had {
+					if d.setRun(have, cmdID, today); have.Run != "" {
+						if err := tx.Update(have); err != nil {
+							return "", fmt.Errorf("%s: %w", c.describe(), err)
+						}
+					}
+				}
 				out.Existing = append(out.Existing, c.report(have))
 				c.note(out.IDs, have.ID)
 				continue
@@ -111,9 +118,7 @@ func (d Deps) migrate(ctx context.Context, in MigrateInput) (MigrateOutput, erro
 					return "", fmt.Errorf("%s: %w", c.describe(), err)
 				}
 			}
-			if err := d.setRun(r, cmdID, today); err != nil {
-				return "", err
-			}
+			d.setRun(r, cmdID, today)
 			if c.oldID != "" && c.oldID != r.ID {
 				if err := r.SetProperty(wasKey, c.oldID); err != nil {
 					return "", err

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -75,6 +76,10 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	if err != nil {
 		return RefreshOutput{}, err
 	}
+	cmdID, err := shellCommandID(vault)
+	if err != nil {
+		return RefreshOutput{}, err
+	}
 
 	var applied []refresh.Applied
 	var skipped []refresh.Skipped
@@ -85,6 +90,13 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 			return "", err
 		}
 		head := headline(applied)
+		// Records written before every open record had an action get its link now, after the
+		// plan: a record it just reopened has one too.
+		if n, err := d.backfillRun(tx, cmdID, date); err != nil {
+			return "", err
+		} else if n > 0 {
+			head += fmt.Sprintf("; %d run links", n)
+		}
 		if rituals == nil {
 			return head, nil
 		}
