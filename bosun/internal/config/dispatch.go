@@ -40,6 +40,8 @@ type Limits struct {
 	Max int `toml:"max"` // the most agents running at once in all, required once a project opts in
 	// MaxInReview holds the picks while this many human-gated IN_REVIEW items wait; nil is no limit.
 	MaxInReview *int `toml:"max_in_review"`
+	// BatchMax caps a batch's members (ADR 0023); nil is no cap, otherwise 2 or more.
+	BatchMax *int `toml:"batch_max"`
 }
 
 // LinearWorkspace is one Linear workspace bosun reaches, as the worklog's [linear.<workspace>]

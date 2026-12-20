@@ -327,6 +327,41 @@ func TestLoadDispatch(t *testing.T) {
 	}
 }
 
+func TestLoadDispatchBatchMax(t *testing.T) {
+	t.Parallel()
+	proj := "[projects.\"a/b\".dispatch]\nmax = 2\n"
+	two, five := 2, 5
+	for _, tt := range []struct {
+		name, toml string
+		want       *int
+		wantErr    string
+	}{
+		{"unset", "[dispatch]\nmax = 3\n" + proj, nil, ""},
+		{"minimum valid", "[dispatch]\nmax = 3\nbatch_max = 2\n" + proj, &two, ""},
+		{"valid", "[dispatch]\nmax = 3\nbatch_max = 5\n" + proj, &five, ""},
+		{"one", "[dispatch]\nmax = 3\nbatch_max = 1\n" + proj, nil, "dispatch.batch_max: want 2 or more"},
+		{"zero", "[dispatch]\nmax = 3\nbatch_max = 0\n" + proj, nil, "dispatch.batch_max: want 2 or more"},
+		{"negative", "[dispatch]\nmax = 3\nbatch_max = -1\n" + proj, nil, "dispatch.batch_max: want 2 or more"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Dispatch.BatchMax; (got == nil) != (tt.want == nil) || (got != nil && *got != *tt.want) {
+				t.Fatalf("BatchMax = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadPrivate(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ name, toml, wantErr string }{
