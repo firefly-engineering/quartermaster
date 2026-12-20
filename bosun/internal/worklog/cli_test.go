@@ -167,6 +167,31 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("dispatch of an IN_PROGRESS record: %v, want ErrClaimed", err)
 	}
 
+	// A batch: written with its members, which read back as its own. One that someone claims
+	// meanwhile refuses the batch's dispatch, and the client says so.
+	r20, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "In a batch", Ref: "o/r#20"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := worklog.NewBatch{ID: "wave-1", Repo: "o/r", Title: "Wave 1", Tier: "design", Prompt: "/mass-implement o/r #9 #20", Members: []string{"r-9", r20.ID}}
+	wave, err := c.UpsertBatch(t.Context(), batch)
+	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindBatch, ID: "wave-1", Title: "Wave 1", State: "TODO", Tier: "design"}); err != nil || wave != want {
+		t.Fatalf("upsert of a batch: %+v, %v", wave, err)
+	}
+	if it, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: r20.ID}); err != nil || !ok || it.Batch != "wave-1" {
+		t.Errorf("the batch's member: %+v %v %v", it, ok, err)
+	}
+	if err := c.Transition(t.Context(), r20.ID, "IN_PROGRESS", "by hand"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Dispatch(t.Context(), wave.ID, worklog.Fresh); !errors.Is(err, worklog.ErrClaimed) || !strings.Contains(err.Error(), "r-20") {
+		t.Errorf("dispatch of a batch with a claimed member: %v, want ErrClaimed naming it", err)
+	}
+	// The batch is dropped and r-9 is as it was, but for the mark.
+	if err := c.Transition(t.Context(), wave.ID, "DROPPED", "test"); err != nil {
+		t.Fatal(err)
+	}
+
 	// A budget event with no project: upserted with no repo, read back as an event record of no
 	// project, and closed by id: day_read lists open records only, so it then leaves Day.
 	const budgetTitle = "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes"

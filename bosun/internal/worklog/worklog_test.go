@@ -213,3 +213,29 @@ func TestDispatchRefused(t *testing.T) {
 		t.Errorf("failure: %v", err)
 	}
 }
+
+// TestUpsertBatch sends the batch whole and returns its record; a refusal for a claimed member
+// is ErrClaimed.
+func TestUpsertBatch(t *testing.T) {
+	t.Parallel()
+	var got []string
+	c := New(func(_ context.Context, args ...string) ([]byte, error) {
+		got = args
+		return []byte(`{"created":true,"record":{"id":"wave-1","state":"TODO","kind":"batch","repo":"o/r"}}`), nil
+	}, "")
+	b := NewBatch{ID: "wave-1", Repo: "o/r", Title: "T", Tier: "design", Prompt: "/mass-implement o/r #1 #2", Members: []string{"r-1", "r-2"}}
+	it, err := c.UpsertBatch(t.Context(), b)
+	if err != nil || it.ID != "wave-1" || it.Kind != KindBatch || it.Claimed() {
+		t.Fatalf("%+v, %v", it, err)
+	}
+	want := `{"id":"wave-1","repo":"o/r","title":"T","tier":"design","prompt":"/mass-implement o/r #1 #2","members":["r-1","r-2"]}`
+	if got[1] != "batch" || got[2] != want {
+		t.Errorf("args = %q, want batch %s", got, want)
+	}
+	c = New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: r-2, a member of wave-1, is IN_PROGRESS: " + claim.Refused)
+	}, "")
+	if _, err := c.UpsertBatch(t.Context(), b); !errors.Is(err, ErrClaimed) {
+		t.Errorf("refused: %v", err)
+	}
+}

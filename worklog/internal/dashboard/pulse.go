@@ -49,7 +49,7 @@ func Count(rs []*record.Record) Counts {
 		switch {
 		case r.State == note.InProgress && r.WS != "":
 			c.Running++
-		case r.Kind == record.KindIssue && r.State == note.Todo && r.Route != "":
+		case (r.Kind == record.KindIssue || r.Kind == record.KindBatch) && r.State == note.Todo && r.Route != "":
 			c.Queue++
 		case r.State == note.InReview:
 			c.InReview++

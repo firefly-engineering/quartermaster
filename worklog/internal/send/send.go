@@ -351,12 +351,12 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if p.Item != "" && p.Claim != "" {
 		// The claim and the pane are one mutation, written before anything is typed: a refusal
 		// leaves the prompt unsent, and a record claimed means a worker was about to be told.
-		var prev *record.Record
+		var prev []*record.Record
 		sent.Note, prev, err = s.record(ctx, p, a.Pane)
 		if err != nil {
 			return sent, fmt.Errorf("agent %s is ready in pane %s, but %s is not claimed: %w", a.Name, a.Pane, p.Item, err)
 		}
-		undo = func() error { return s.restore(ctx, p, prev) }
+		undo = func() error { return s.store().Unclaim(ctx, p.Date, tool, prev) }
 	}
 	if err := s.client().AgentPrompt(ctx, a.Pane, h.Prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
 		if undo != nil {
@@ -377,35 +377,30 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 }
 
 // record writes the pane of a send on p's record, and the claim when p has one, in one mutation.
-// It returns the record as it was.
-func (s Sender) record(ctx context.Context, p Prompt, pane string) (engine.FilesResult, *record.Record, error) {
-	var prev *record.Record
+// It returns the records a claim moved, a batch's members included, as they were.
+func (s Sender) record(ctx context.Context, p Prompt, pane string) (engine.FilesResult, []*record.Record, error) {
+	var prev []*record.Record
 	res, err := s.store().Mutate(ctx, p.Date, tool, func(tx *record.Tx) (string, error) {
 		r, err := tx.Get(p.Item)
 		if err != nil {
 			return "", err
 		}
-		prev = r.Clone()
-		verb := "send "
 		if p.Claim != "" {
 			if err := claimable(r); err != nil {
 				return "", err
 			}
-			if err := r.Claim(p.Claim, p.Date); err != nil {
-				return "", err
-			}
-			verb = "claim "
+			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) { r.Pane = pane })
+			return "claim " + p.Item + " to pane " + pane, err
 		}
 		// A fresh dispatch's worker stays the record's agent: replacing its marker would
-		// orphan its tab and checkout, which refresh closes and removes by the marker. A claim
-		// never gets here with a ws (send refuses it).
+		// orphan its tab and checkout, which refresh closes and removes by the marker.
 		if r.WS == "" {
 			r.Pane = pane
 		}
 		if err := tx.Update(r); err != nil {
 			return "", err
 		}
-		return verb + p.Item + " to pane " + pane, nil
+		return "send " + p.Item + " to pane " + pane, nil
 	})
 	return res, prev, err
 }
@@ -420,16 +415,6 @@ func claimable(r *record.Record) error {
 		return fmt.Errorf("%s has a fresh dispatch's checkout at %s: a session send would leave it orphaned, so dispatch it fresh", r.ID, r.WS)
 	}
 	return nil
-}
-
-// restore puts back the state, summary and marker of prev on the record, after a claim whose
-// prompt was not typed.
-func (s Sender) restore(ctx context.Context, p Prompt, prev *record.Record) error {
-	_, err := s.store().Update(ctx, p.Date, tool, p.Item, func(r *record.Record) error {
-		r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = prev.State, prev.Summary, prev.Closed, prev.Next, prev.Pane, prev.WS
-		return nil
-	})
-	return err
 }
 
 // Item names record id in the closing line, as Closing's what: `work item <id>`.

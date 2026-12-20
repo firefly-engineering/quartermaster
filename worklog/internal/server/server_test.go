@@ -106,7 +106,7 @@ func TestListTools(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	if !slices.Equal(names, []string{"action_upsert", "attention", "carryover_verdict", "dashboard", "day_open", "day_read", "item_transition",
+	if !slices.Equal(names, []string{"action_upsert", "attention", "batch_upsert", "carryover_verdict", "dashboard", "day_open", "day_read", "item_transition",
 		"item_upsert", "migrate", "next_set", "objective_set", "part_write", "private_task", "process_set", "projects_active", "projects_read", "prompt_send", "pulse", "record_read", "refresh", "rituals",
 		"status_set", "task_dispatch"}) {
 		t.Fatalf("tools %v", names)

@@ -69,6 +69,7 @@ worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in 
 | `attention` | `attention` | lists what waits on the user: blocked agent panes and open questions and decisions |
 | `objective` | `objective_set` | adds, refines, progresses or settles an objective |
 | `item` | `item_upsert` | creates or rewrites a work item, a record, with its kind and prompt |
+| `batch` | `batch_upsert` | creates or rewrites a batch: several issues run by one agent, each marked as its member |
 | `transition` | `item_transition` | moves a record to a new state, or ticks a manual action; with `part`, links it into a Part |
 | `part` | `part_write` | creates or rewrites one Part whole |
 | `action` | `action_upsert` | creates, rewords or moves a manual action |

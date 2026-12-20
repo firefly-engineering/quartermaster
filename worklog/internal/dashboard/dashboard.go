@@ -179,7 +179,7 @@ func rank() string {
 }
 
 func build() base {
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeySummary, record.KeyPR}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeySummary, record.KeyPR}
 	sizes := map[string]int{
 		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
 		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320,
@@ -202,7 +202,7 @@ func build() base {
 			table(ViewDesign, append(waiting(), deep())...),
 			table(ViewInProgress, is(record.KeyState, note.InProgress)),
 			table(ViewInReview, is(record.KeyState, note.InReview)),
-			table(ViewQueue, fmt.Sprintf("%s == %q", record.KeyKind, record.KindIssue), is(record.KeyState, note.Todo),
+			table(ViewQueue, fmt.Sprintf("(%[1]s == %[2]q || %[1]s == %[3]q)", record.KeyKind, record.KindIssue, record.KindBatch), is(record.KeyState, note.Todo),
 				record.KeyRoute+".isEmpty() == false"),
 			backlog,
 		},

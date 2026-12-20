@@ -3,6 +3,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1221,4 +1222,88 @@ func (f *fixture) antigravity(t *testing.T, body string) string {
 	write(t, file, body)
 	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "antigravity", Command: "agy", TrustFile: file}}
 	return file
+}
+
+// members makes o/r#1 and o/r#2 members of the record batch, now of kind batch.
+func (f *fixture) members(t *testing.T) {
+	t.Helper()
+	f.set(t, "batch", func(r *record.Record) { r.Kind = record.KindBatch })
+	for _, n := range []string{"1", "2"} {
+		write(t, f.path("r-"+n), "---\nstate: TODO\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#"+n+"\nbatch: batch\n---\n")
+	}
+	f.initial = f.records(t)
+}
+
+// TestBatchClaimsMembers moves a batch's members to IN_PROGRESS with it, with no marker of their
+// own, in either mode; dispatched again, the batch keeps them.
+func TestBatchClaimsMembers(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{Fresh, Session} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.members(t)
+			for range 2 {
+				if _, err := f.d.DispatchItem(context.Background(), date, "batch", mode, ""); err != nil {
+					t.Fatal(err)
+				}
+				if r := f.rec(t, "batch"); r.State != note.InProgress || r.Pane == "" {
+					t.Errorf("batch %+v", r)
+				}
+				for _, id := range []string{"r-1", "r-2"} {
+					if r := f.rec(t, id); r.State != note.InProgress || r.Pane != "" || r.WS != "" || r.Summary != "dispatched in batch batch" {
+						t.Errorf("member %+v", r)
+					}
+				}
+				if mode == Fresh {
+					f.agents() // its worker is gone
+				}
+				f.set(t, "batch", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" })
+			}
+		})
+	}
+}
+
+// TestBatchRefusesAClaimedMember starts nothing and writes nothing when someone else has a
+// member.
+func TestBatchRefusesAClaimedMember(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{Fresh, Session} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.members(t)
+			f.set(t, "r-2", func(r *record.Record) { r.State = note.InProgress })
+			before := f.records(t)
+			_, err := f.d.DispatchItem(context.Background(), date, "batch", mode, "")
+			if !errors.Is(err, record.ErrClaimed) || !strings.Contains(err.Error(), "r-2, a member of batch, is IN_PROGRESS") {
+				t.Errorf("err %v, want ErrClaimed naming r-2", err)
+			}
+			if f.started() || f.records(t) != before {
+				t.Errorf("rex writes %q, records:\n%s", f.rex.Writes(), f.records(t))
+			}
+			if _, err := os.Lstat(filepath.Join(f.root, "o", "r", "batch")); err == nil {
+				t.Error("a checkout was made")
+			}
+		})
+	}
+}
+
+// TestBatchPromptFails puts the batch and its members back when the prompt is not taken.
+func TestBatchPromptFails(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{Fresh, Session} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.members(t)
+			f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} })
+			if _, err := f.d.DispatchItem(context.Background(), date, "batch", mode, ""); err == nil {
+				t.Fatal("no error")
+			}
+			if got := f.records(t); got != f.initial {
+				t.Errorf("records:\n%s\nwant:\n%s", got, f.initial)
+			}
+		})
+	}
 }
