@@ -13,7 +13,8 @@ var ErrClaimed = errors.New(claim.Refused)
 
 // Move moves r, a work item (not a manual action), to state to with summary, as spec §4.3 says:
 // a move that closes it sets `closed` to date and takes it out of *Next*; a summary replaces the
-// record's, and an empty one keeps it.
+// record's, and an empty one keeps it. An `IN_REVIEW` record with no `pr` takes the first pull
+// request its summary links (PRIn), so the review action and the dashboard find it.
 func (r *Record) Move(to note.State, summary, date string) error {
 	from := r.State
 	if err := note.Transition(from, to, summary); err != nil {
@@ -22,6 +23,9 @@ func (r *Record) Move(to note.State, summary, date string) error {
 	r.State = to
 	if summary != "" {
 		r.Summary = summary
+	}
+	if to == note.InReview && r.PR == "" {
+		r.PR = PRIn(r.Summary)
 	}
 	if to == note.Done || to == note.Dropped {
 		if from != to || r.Closed == "" {

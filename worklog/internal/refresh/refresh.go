@@ -101,6 +101,7 @@ type Applied struct {
 	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch: the tab closed with it; absent when it was gone already"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
 	Workspace string `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
+	PR        string `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -206,6 +207,11 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
 	if rec.Ref != (note.Ref{}) {
 		m.Ref = rec.Ref.String()
 	}
+	if from == note.InReview && rec.PR == "" {
+		// The worker linked its PR in the summary only: any change refresh makes sets it as the
+		// record's pr, and a record it leaves gets a change of its own.
+		m.PR = record.PRIn(rec.Summary)
+	}
 	var reasons []string
 	checked := false
 	if rec.Ref != (note.Ref{}) {
@@ -277,6 +283,11 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
 		case statusToSend:
 			reasons = append(reasons, "not sent yet")
 		}
+	}
+	if m.PR != "" {
+		m.To, m.state = from.String(), from
+		p.moves = append(p.moves, m)
+		return
 	}
 	if checked {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: strings.Join(reasons, "; ")})
@@ -432,6 +443,9 @@ func (m move) apply(tx *record.Tx, date string) error {
 	}
 	if m.Pane != "" {
 		r.Pane = ""
+	}
+	if m.PR != "" && r.PR == "" {
+		r.PR = m.PR
 	}
 	return tx.Update(r)
 }

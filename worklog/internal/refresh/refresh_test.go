@@ -950,3 +950,22 @@ func TestRemovedCheckoutIsUntrusted(t *testing.T) {
 		})
 	}
 }
+
+// TestInReviewTakesItsPRFromTheSummary sets the pr of an IN_REVIEW record whose worker linked its
+// PR only in the summary, even when no other evidence changes it, and leaves a set pr alone.
+func TestInReviewTakesItsPRFromTheSummary(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("bare", "state: IN_REVIEW\nkind: batch\nsummary: '[r#5](https://github.com/o/r/pull/5): CI green'\n")
+	v.add("set", "state: IN_REVIEW\nkind: batch\nsummary: '[r#5](https://github.com/o/r/pull/5)'\npr: o/r#4\n")
+	applied, _ := v.run(Reconciler{Tracker: tracker.NewGitHub(Command("gh", "", nil)), Rex: rex.New("", nil)})
+	if len(applied) != 1 || applied[0].Item != "bare" || applied[0].PR != "https://github.com/o/r/pull/5" || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v", applied)
+	}
+	if r := v.get("bare"); r.PR != "https://github.com/o/r/pull/5" || r.State != note.InReview {
+		t.Errorf("bare %+v", r)
+	}
+	if r := v.get("set"); r.PR != "o/r#4" {
+		t.Errorf("set %+v", r)
+	}
+}

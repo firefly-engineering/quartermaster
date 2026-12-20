@@ -170,6 +170,9 @@ func headline(applied []refresh.Applied) string {
 		if a.Workspace != "" {
 			part += " checkout removed"
 		}
+		if a.PR != "" {
+			part += " pr set"
+		}
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ", ")
