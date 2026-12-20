@@ -26,6 +26,8 @@ daemon.
 
 Partly superseded by [ADR 0020](0020-harnesses-are-configured-agents-and-accounts-are-paced.md): several harnesses may share a kind, and agents are matched by harness.
 
+Partly superseded by [ADR 0024](0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md): a tier names its minimum model, not a harness, and `[tiers]` is gone.
+
 ## Why
 
 The developer wants design, decisions, research and complex work on claude, and

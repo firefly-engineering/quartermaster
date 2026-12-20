@@ -115,27 +115,50 @@ isolated checkout and a new agent (`fresh`). Its mode is independent of the **ti
 
 ## Harness
 
-A named agent configuration: its kind, the program it runs, and its arguments, model and
-effort among them, such as claude on Opus at high effort. Several may share a kind, and an
-agent started for one is never reused for another. It draws on an **account**. A prompt
-reaches a harness through its **tier**, never by naming it.
+A named agent program configuration: its kind, the program it runs, and the arguments every
+**model** it serves shares. Several may share a kind. An agent started for one harness and
+model is never reused for another. A prompt reaches a harness through a **channel**, never by
+naming it.
+
+## Model
+
+A model at an effort, by a name the developer chooses, such as `opus-high`. Models are listed
+weakest first, and that order is each model's **rank**. A model runs through one or more
+**channels**.
+
+## Channel
+
+One way to run a **model**: a **harness**, the arguments that select the model on it, and the
+**quota** it draws on. The same model may have channels on different harnesses and quotas.
+_Avoid_: route, lane.
 
 ## Tier
 
 The class of work a work item belongs to, such as design or well-specified implementation,
-from a closed list the worklog skill owns. Config maps each tier to one **harness**. A task's
-tier is set at triage, as a label on its issue; with none, the default tier applies.
+from a closed list the worklog skill owns. A tier names its minimum **model**: any model
+ranked at or above it may run the task. A task's tier is set at triage, as a label on its
+issue; with none, the default tier applies.
 _Avoid_: lane.
 
 ## Account
 
-The login a **harness**'s agents draw on, and whose quota they share, such as one Claude
-subscription. An account is **on pace** while no quota window is used faster than it renews.
+The login a **harness**'s agents draw on, such as one Claude subscription.
+
+## Perimeter
+
+The **accounts** a **project**'s work may run on. A reserved account runs only the work of
+projects whose perimeter names it.
+
+## Quota
+
+An **account**'s pool of usage windows, such as the Claude login or one of agy's model groups.
+**Channels** draw on it. A quota is **on pace** while no window is used faster than it
+renews; its **slack** is how far its worst window is behind pace.
 
 ## Escalation
 
-Raising a work item's **tier** after its worker reports it stuck, so its next dispatch goes
-to a stronger harness.
+Raising a work item's **tier** after its worker reports it stuck, so its next dispatch needs a
+stronger **model**.
 
 ## Ref
 
@@ -217,7 +240,7 @@ backlog, led by the **pulse**.
 ## Pulse
 
 The verdict at the top of the **dashboard**, kept current by **bosun**: how full the pipeline
-of agent work is, what waits on the developer, how much of each **account**'s quota is left,
+of agent work is, what waits on the developer, how much of each **quota** is left,
 and whether the developer can step out, owes quick feedback, or needs a design session
 ([ADR 0022](docs/adr/0022-the-dashboard-says-what-to-do-next.md)).
 
