@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -43,7 +44,7 @@ func TestDashboardWritesBothFilesThenChangesNothing(t *testing.T) {
 	vault := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir)
 
 	first := runDashboard(t, d, "")
-	if got := results(first); !slices.Equal(got, []string{DashboardWritten, DashboardWritten, DashboardWritten}) || !first.Committed {
+	if got := results(first); !slices.Equal(got, []string{DashboardWritten, DashboardWritten, DashboardWritten, DashboardWritten}) || !first.Committed {
 		t.Fatalf("first run: %+v", first)
 	}
 	for name, want := range map[string][]byte{
@@ -53,7 +54,7 @@ func TestDashboardWritesBothFilesThenChangesNothing(t *testing.T) {
 		}
 	}
 	second := runDashboard(t, d, "")
-	if got := results(second); !slices.Equal(got, []string{DashboardUnchanged, DashboardUnchanged, DashboardUnchanged}) || second.Committed {
+	if got := results(second); !slices.Equal(got, []string{DashboardUnchanged, DashboardUnchanged, DashboardUnchanged, DashboardUnchanged}) || second.Committed {
 		t.Errorf("second run: %+v", second)
 	}
 }
@@ -65,14 +66,14 @@ func TestDashboardKeepsAnEditedFileUnlessForced(t *testing.T) {
 	vault := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir)
 
 	out := runDashboard(t, d, "")
-	if got := results(out); !slices.Equal(got, []string{DashboardWritten, DashboardKept, DashboardWritten}) {
+	if got := results(out); !slices.Equal(got, []string{DashboardWritten, DashboardKept, DashboardWritten, DashboardWritten}) {
 		t.Fatalf("without force: %+v", out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(vault, dashboard.PageFile)); string(b) != "# my layout\n" {
 		t.Errorf("the edited page was rewritten: %q", b)
 	}
 	out = runDashboard(t, d, `{"force":true}`)
-	if got := results(out); !slices.Equal(got, []string{DashboardUnchanged, DashboardWritten, DashboardUnchanged}) {
+	if got := results(out); !slices.Equal(got, []string{DashboardUnchanged, DashboardWritten, DashboardUnchanged, DashboardUnchanged}) {
 		t.Fatalf("with force: %+v", out)
 	}
 	if b, _ := os.ReadFile(filepath.Join(vault, dashboard.PageFile)); !bytes.Equal(b, dashboard.Page()) {
@@ -103,7 +104,7 @@ func TestDashboardWritesBaseAndPageAndSnippetInOneCommit(t *testing.T) {
 	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), nil, true)
 	runDashboard(t, d, "")
 	files := d.jj(t, "-R", d.Config.Vault.Repo, "diff", "--summary", "-r", "@-")
-	for _, want := range []string{"Work items.base", "Dashboard.md", ".obsidian/snippets/quartermaster-dashboard.css"} {
+	for _, want := range []string{"Work items.base", "Dashboard.md", ".obsidian/snippets/quartermaster-dashboard.css", "Projects.md"} {
 		if !strings.Contains(files, want) {
 			t.Errorf("the commit lacks %s:\n%s", want, files)
 		}
@@ -229,5 +230,38 @@ func TestPulseCreatesThePageWhenThereIsNone(t *testing.T) {
 	}
 	if got := results(runDashboard(t, d, "")); got[1] != DashboardUnchanged {
 		t.Errorf("the dashboard after a pulse: %v", got)
+	}
+}
+
+// Projects.md lists the config's projects and every record's repo, ticked, and a regeneration,
+// forced or not, adds a new project without flipping the developer's choice.
+func TestDashboardProjectsFileKeepsChoicesEvenForced(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), map[string]string{
+		"items/a.md": "---\nstate: TODO\nkind: issue\ntitle: A\nrepo: rec/only\n---\n"}, true)
+	d.Config.Projects.Repos = map[string]config.Project{"cfg/one": {}, "cfg/two": {}}
+	vault := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir)
+
+	runDashboard(t, d, "")
+	b, _ := os.ReadFile(filepath.Join(vault, dashboard.ProjectsFile))
+	if !strings.HasPrefix(string(b), "---\ncfg/one: true\ncfg/two: true\nrec/only: true\n---\n") {
+		t.Fatalf("Projects.md:\n%s", b)
+	}
+	edited := strings.Replace(string(b), "cfg/two: true", "cfg/two: false", 1)
+	if err := os.WriteFile(filepath.Join(vault, dashboard.ProjectsFile), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d.Config.Projects.Repos["cfg/three"] = config.Project{}
+	out := runDashboard(t, d, `{"force":true}`)
+	if got := results(out)[3]; got != DashboardWritten {
+		t.Errorf("Projects.md is %s", got)
+	}
+	b, _ = os.ReadFile(filepath.Join(vault, dashboard.ProjectsFile))
+	want := strings.Replace(edited, "---\n# Projects", "cfg/three: true\n---\n# Projects", 1)
+	if string(b) != want {
+		t.Errorf("Projects.md:\n%s\nwant\n%s", b, want)
+	}
+	if again := runDashboard(t, d, ""); results(again)[3] != DashboardUnchanged {
+		t.Errorf("a third run: %v", results(again))
 	}
 }

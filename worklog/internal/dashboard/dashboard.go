@@ -193,7 +193,8 @@ func build() base {
 	backlog := table(ViewBacklog, open()...)
 	backlog.GroupBy = &groupBy{Property: record.KeyRepo, Direction: sortAsc}
 	return base{
-		Filters:  filter{And: []string{fmt.Sprintf("file.inFolder(%q)", record.Dir)}},
+		// The base's filters apply to every view: an inactive project's records are in none.
+		Filters:  filter{And: []string{fmt.Sprintf("file.inFolder(%q)", record.Dir), inactiveFilter()}},
 		Formulas: map[string]string{iconFormula: icon(), actionFormula: action(), rankFormula: rank()},
 		Views: []view{
 			next,

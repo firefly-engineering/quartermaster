@@ -167,6 +167,15 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	// it picks.
 	// What the passes met that needs the developer is written into the note once, after both: a
 	// failed write goes to the output and fails the tick no earlier than the passes would.
+	// A project the developer switched off in Projects.md is left out of every pass, the refresh
+	// excepted (it reconciles records, whatever their project).
+	all := cfg
+	if cfg, err = withoutInactive(ctx, cfg, stdout, h); err != nil {
+		err = fmt.Errorf("projects: %w", err)
+		failAll(rec, "auto-merge", projectsWith(all, func(p config.Project) bool { return p.AutoMerge != nil }), err)
+		failAll(rec, "dispatch", projectsWith(all, func(p config.Project) bool { return p.Dispatch != nil }), err)
+		return errors.Join(expErr, err, flushEvents(ctx, all, h, rec))
+	}
 	// The worklog's config declares each project's Linear team (spec §3); the passes need it. It is
 	// read after the wildcards are expanded, so an expanded project gets its team too.
 	if err := resolveLinear(ctx, &cfg, h); err != nil {

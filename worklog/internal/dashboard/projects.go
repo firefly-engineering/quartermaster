@@ -1,0 +1,134 @@
+package dashboard
+
+import (
+	"bytes"
+	"fmt"
+	"slices"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+// ProjectsFile is the note that switches projects on and off (ADR 0022), at the vault's root.
+// Its frontmatter holds one checkbox property per project, named by its `owner/repo`: ticked
+// (`true`) is active, unticked (`false`) is inactive. Obsidian's properties editor toggles a
+// checkbox property with a click; a list of text has no toggle, and a nested map is not
+// editable there.
+const ProjectsFile = "Projects.md"
+
+// projectsHint is the body of a Projects.md the worklog creates.
+const projectsHint = "# Projects\n\nUntick a project above to switch it off: bosun skips it (no dispatch, no unblock, no merge)\n" +
+	"and the dashboard hides its records. `bosun.toml` stays the allow-list: ticking a project bosun\n" +
+	"does not declare changes nothing. A project new to the worklog is added ticked.\n"
+
+// inactiveFilter is the filter of the base: a record whose `repo` is an unticked project of
+// ProjectsFile is out of every view. A repo the file does not name, and a record with no repo,
+// stay in.
+func inactiveFilter() string {
+	return fmt.Sprintf("file(%q).properties[%s] != false", ProjectsFile, record.KeyRepo)
+}
+
+// splitFront cuts cur into its frontmatter (between the `---` fences) and the rest. ok is false
+// when cur does not start with a fence line or has no closing one.
+func splitFront(cur []byte) (front, rest []byte, ok bool) {
+	after, found := bytes.CutPrefix(cur, []byte("---\n"))
+	if !found {
+		return nil, nil, false
+	}
+	if r, ok := bytes.CutPrefix(after, []byte("---\n")); ok { // empty frontmatter
+		return nil, r, true
+	}
+	i := bytes.Index(after, []byte("\n---\n"))
+	if i < 0 {
+		if bytes.HasSuffix(after, []byte("\n---")) {
+			return after[:len(after)-4], nil, true
+		}
+		return nil, nil, false
+	}
+	return after[:i+1], after[i+5:], true
+}
+
+// mapping parses front as a YAML mapping node; empty front is an empty mapping.
+func mapping(front []byte) (*yaml.Node, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(front, &doc); err != nil {
+		return nil, fmt.Errorf("%s: frontmatter: %w", ProjectsFile, err)
+	}
+	if doc.Kind == 0 {
+		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}, nil
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: the frontmatter is not a mapping of properties", ProjectsFile)
+	}
+	return doc.Content[0], nil
+}
+
+// InactiveProjects is the projects cur switches off, sorted: the properties whose value is the
+// boolean false. A missing property, a ticked one and any other value leave a project active.
+// A missing file (cur empty) switches nothing off.
+func InactiveProjects(cur []byte) ([]string, error) {
+	front, _, ok := splitFront(cur)
+	if !ok {
+		return nil, nil
+	}
+	m, err := mapping(front)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		if v.Tag == "!!bool" && v.Value == "false" {
+			out = append(out, k.Value)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// MergeProjects is cur with a ticked property added for each of repos it lacks, and what it
+// added, sorted. It never changes an existing property, whatever its value, nor the rest of
+// the file. A file with no frontmatter gets one; an empty cur gets the whole generated file.
+func MergeProjects(cur []byte, repos []string) (out []byte, added []string, err error) {
+	front, rest, ok := splitFront(cur)
+	if !ok {
+		rest = cur
+		if len(cur) == 0 {
+			rest = []byte(projectsHint)
+		}
+	}
+	m, err := mapping(front)
+	if err != nil {
+		return nil, nil, err
+	}
+	have := map[string]bool{}
+	for i := 0; i < len(m.Content); i += 2 {
+		have[m.Content[i].Value] = true
+	}
+	for _, r := range slices.Compact(slices.Sorted(slices.Values(repos))) {
+		if r == "" || have[r] {
+			continue
+		}
+		added = append(added, r)
+		m.Content = append(m.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: r},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+	}
+	if len(added) == 0 && ok {
+		return cur, nil, nil
+	}
+	var buf bytes.Buffer
+	buf.WriteString("---\n")
+	if len(m.Content) > 0 {
+		enc := yaml.NewEncoder(&buf)
+		enc.SetIndent(2)
+		if err := enc.Encode(m); err != nil {
+			return nil, nil, fmt.Errorf("encode %s: %w", ProjectsFile, err)
+		}
+		_ = enc.Close()
+	}
+	buf.WriteString("---\n")
+	buf.Write(rest)
+	return buf.Bytes(), added, nil
+}

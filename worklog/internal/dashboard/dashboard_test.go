@@ -96,7 +96,7 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 	check := func(where, expr string) {
 		t.Helper()
 		for _, name := range properties(expr) {
-			if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" {
+			if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" {
 				t.Errorf("%s: %q names %q, which is not a record property", where, expr, name)
 			}
 		}

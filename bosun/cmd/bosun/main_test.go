@@ -182,6 +182,18 @@ func TestDefaultConfigPath(t *testing.T) {
 	}
 }
 
+// withoutActiveCall drops the lines of calls that are the tick's `worklog note active`, which
+// names every declared project, opted in or not, so Projects.md lists them all.
+func withoutActiveCall(calls string) string {
+	var keep []string
+	for _, l := range strings.Split(calls, "\n") {
+		if !strings.Contains(l, " note --config /w/worklog.toml active ") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n")
+}
+
 // ghPreamble makes a fake gh answer the conditional reads the ETag cache sends: `api -i ...`
 // runs as `api ...`, behind the status line and blank line `-i` prints, with no ETag. The
 // script's own case patterns and its log therefore see the plain call.
@@ -243,7 +255,7 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
 			t.Errorf("calls lack %q:\n%s", want, calls)
 		}
 	}
-	if strings.Contains(string(calls), "skipped") {
+	if strings.Contains(withoutActiveCall(string(calls)), "skipped") {
 		t.Errorf("a project with no policy was touched:\n%s", calls)
 	}
 
@@ -425,7 +437,7 @@ esac
 	if !slices.Equal(auth, []string{"lin_key_for_test"}) {
 		t.Errorf("Linear saw Authorization %q, want the key the command printed, once", auth)
 	}
-	if strings.Contains(string(calls), "off") || strings.Contains(out.String()+errb.String(), "lin_key_for_test") {
+	if strings.Contains(withoutActiveCall(string(calls)), "off") || strings.Contains(out.String()+errb.String(), "lin_key_for_test") {
 		t.Errorf("an unopted project was touched, or the key was printed:\n%s\n%s%s", calls, &out, &errb)
 	}
 	if !strings.Contains(out.String(), "o/web#5: dispatched ^web-5 in o/web") {

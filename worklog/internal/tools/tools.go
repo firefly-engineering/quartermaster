@@ -223,8 +223,10 @@ func All(d Deps) []Tool {
 			Name: "dashboard", Verb: "dashboard",
 			Description: "Write Work items.base (the Bases views over the records: Next, Quick feedback, Design session, " +
 				"In progress, In review, Agent queue, Backlog) and Dashboard.md (which embeds them) at the vault's root, " +
-				"beside the dated notes, and the CSS snippet .obsidian/snippets/quartermaster-dashboard.css, which the " +
-				"developer enables once in Obsidian. A file the developer edited is kept unless force; one already as generated is left alone.",
+				"beside the dated notes, Projects.md (one checkbox property per project, which switches it on or off), and the CSS " +
+				"snippet .obsidian/snippets/quartermaster-dashboard.css, which the developer enables once in Obsidian. A file the " +
+				"developer edited is kept unless force; one already as generated is left alone. Projects.md is only completed: " +
+				"a project it lacks is added ticked and a value is never flipped, force or not.",
 			Run: d.dashboard,
 		},
 		Def[PulseInput, PulseOutput]{
@@ -270,6 +272,14 @@ func All(d Deps) []Tool {
 			Description: "List the projects the config declares, sorted, each with its Linear team and optional Linear " +
 				"project when it has one (`projects.\"o/r\".linear`), read-only. bosun takes the mapping from here.",
 			Run: d.projectsRead,
+		},
+		Def[ProjectsActiveInput, ProjectsActiveOutput]{
+			Name: "projects_active", Verb: "active",
+			Description: "Read which projects Projects.md switches off (a property of the project's owner/repo ticked off) " +
+				"and add the projects it lacks, ticked: the config's, the `known` ones the caller names and every repo " +
+				"a record names. It never flips an existing value, and writes nothing when none is missing. bosun " +
+				"skips an inactive project and takes the list from here.",
+			Run: d.projectsActive,
 		},
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",
