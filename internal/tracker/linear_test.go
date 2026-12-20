@@ -489,3 +489,33 @@ func TestLinearReadyBlockedBy(t *testing.T) {
 		t.Errorf("query %q does not ask for inverseRelations", q)
 	}
 }
+
+// TestLinearReadyParent: Ready reads each issue's direct parent issue (same-team or cross-team)
+// from the existing GraphQL query; an issue with no parent leaves Parent zero.
+func TestLinearReadyParent(t *testing.T) {
+	t.Parallel()
+	l, f := newLinear(t, map[string]string{"Ready": `{"data":{"issues":{"nodes":[` +
+		`{"number":3,"title":"A","url":"https://linear.app/acme/issue/ENG-3/a","labels":{"nodes":[]},"parent":{"number":100,"team":{"key":"ENG"}}},` +
+		`{"number":4,"title":"B","url":"https://linear.app/acme/issue/ENG-4/b","labels":{"nodes":[]},"parent":{"number":7,"team":{"key":"OPS"}}},` +
+		`{"number":5,"title":"C","url":"https://linear.app/acme/issue/ENG-5/c","labels":{"nodes":[]},"parent":null}]}}}`})
+	got, err := l.Ready(t.Context(), "acme/ENG", Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Ref{
+		{Workspace: "acme", Team: "ENG", N: 100},
+		{Workspace: "acme", Team: "OPS", N: 7},
+		{},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d issues, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].Parent != w {
+			t.Errorf("issue %s: parent = %v, want %v", got[i].Ref, got[i].Parent, w)
+		}
+	}
+	if reqs := f.requests(); len(reqs) != 1 || !strings.Contains(reqs[0].Query, "parent { number team { key } }") {
+		t.Errorf("requests %+v, want one Ready query asking for parent", reqs)
+	}
+}

@@ -103,20 +103,21 @@ max = 1                  # per repo, as an explicit table's; the global [dispatc
   bosun lists the owner's repos with `gh repo list <owner> --no-archived`. The list is never
   cached or written to the config. A tick with no wildcard lists nothing.
 - **Ready issues.** The dispatch pass lists a wildcard's ready issues with one search per owner,
-  not one list per repo: `gh search issues --owner <owner> --label ready-for-agent --state open
-  --archived=false`, paged to `gh`'s 1000-result limit, each result carrying its repo. The first
-  repo of the owner the pass lists asks, and the others are answered from that search; a pass
-  that is at its caps for every repo of the owner makes none. The results are split per repo, and
-  those of a repo the wildcard left out (no checkout, archived) are dropped; the rest are ranked and
-  capped as an explicit project's. The [filter](#filter) goes to the search: a `github` query as
-  its search terms, a single `assignee` as `--assignee`; several assignees are applied to the
-  results, since a search ANDs them, and `me` is then read with `gh api user`. A search that fills
-  the limit fails the owner's projects for the tick, as it may be cut short. An explicit
-  `owner/repo` table keeps its own per-repo list (`gh issue list`), and so does a project with a
-  `linear` source. One search per owner per tick keeps bosun well within GitHub's search limit
-  (30 a minute). After the first pass the search too asks only for the changes
+  not one list per repo: `gh api --paginate search/issues?advanced_search=true&per_page=100&q=...`
+  for `user:<owner> type:issue archived:false label:ready-for-agent state:open`, paged to GitHub's
+  1000-result limit, each result carrying its repo, its direct sub-issue parent and its open-blocker
+  count. The first repo of the owner the pass lists asks, and the others are answered from that
+  search; a pass that is at its caps for every repo of the owner makes none. The results are split
+  per repo, and those of a repo the wildcard left out (no checkout, archived) are dropped; the rest
+  are ranked and capped as an explicit project's. The [filter](#filter) goes to the search: a
+  `github` query as its search terms, a single `assignee` as `assignee:`; several assignees are
+  applied to the results, since a search ANDs them, and `me` is then read with `gh api user`. A
+  search that fills the limit fails the owner's projects for the tick, as it may be cut short. An
+  explicit `owner/repo` table keeps its own per-repo list (`gh issue list`), and so does a project
+  with a `linear` source. One search per owner per tick keeps bosun well within GitHub's search
+  limit (30 a minute). After the first pass the search too asks only for the changes
   ([below](#ready-issues-since-the-last-pass)): `updated:>=<watermark minus 5 min>` in place of
-  `--label` and `--state open`, so it sees what closed or lost its label.
+  `label:ready-for-agent` and `state:open`, so it sees what closed or lost its label.
 - **Checkout.** A listed repo with no checkout at `<projects.root>/<owner>/<repo>` is left out,
   with one line on the output: `bosun: o/r: no checkout at <dir>, so projects."o/*" leaves it out`.
   Dispatch runs in the checkout.
@@ -349,11 +350,10 @@ since a blocker is not the developer's to act on. The pass does not say it again
 has been released and held anew.
 
 - **GitHub** (a native dependency): `gh issue list` asks for `blockedBy` along with the issue.
-  The owner search cannot (`gh search issues` has no such field), and `-is:blocked` would drop a
-  blocked issue from the kept set, so that it could not be picked when its blocker closes. The
-  search lists the owner's issues as it did, a second search with `is:blocked` says which of
-  them have an open blocker (so the second search costs one more of the 30 a minute per owner per
-  tick), and the blockers of those are read with `gh api repos/<repo>/issues/<n>/dependencies/blocked_by`.
+  The owner search (`gh api --paginate search/issues?...`) carries each issue's
+  `issue_dependencies_summary.blocked_by` count without dropping blocked issues from the kept set,
+  so that they can be picked when their blockers close; the blockers of those with an open blocker
+  are read with `gh api repos/<repo>/issues/<n>/dependencies/blocked_by`.
 - **Linear**: an inverse `blocks` relation from an issue whose workflow state type is not
   `completed` or `canceled`.
 - **Becoming unblocked.** Closing a blocker may not bump the blocked issue's `updated_at`, so

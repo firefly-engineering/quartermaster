@@ -128,6 +128,7 @@ type Issue struct {
 	Project     string    // Linear: the name of the Linear project it is in, "" for none; Ready and Issue fill it
 	StateType   string    // Linear: the type of its workflow state, such as "started" or TriageType; Issue and Triage fill it
 	BlockedBy   []Blocker // the issues that block it, open or closed as the listing saw them: GitHub's and Linear's Ready fill it, ReadyInOwner for the blocked ones. See Blocked
+	Parent      Ref       // the issue's direct parent epic, zero when none: GitHub's Ready and ReadyInOwner and Linear's Ready fill it
 	Author      string    // GitHub's login or Linear's display name of its reporter; Triage fills it for a LabelNeedsInfo issue only, "" for beadwork, which records none
 }
 

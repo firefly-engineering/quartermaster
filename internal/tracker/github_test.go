@@ -176,7 +176,7 @@ func TestReady(t *testing.T) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 	wantArgs := []string{"issue", "list", "-R", "o/r", "--label", "ready-for-agent", "--state", "open", "--limit", "200",
-		"--json", "number,title,body,url,labels,assignees,blockedBy"}
+		"--json", "number,title,body,url,labels,assignees,blockedBy,parent"}
 	if len(rec.calls) != 1 || !slices.Equal(rec.calls[0], wantArgs) {
 		t.Errorf("calls %q", rec.calls)
 	}
@@ -242,7 +242,7 @@ func TestReadyAssignee(t *testing.T) {
 			var assignees []string
 			for _, args := range calls {
 				want := []string{"issue", "list", "-R", "o/r", "--label", "ready-for-agent", "--state", "open", "--limit", "200",
-					"--json", "number,title,body,url,labels,assignees,blockedBy", "--assignee"}
+					"--json", "number,title,body,url,labels,assignees,blockedBy,parent", "--assignee"}
 				if len(args) != len(want)+1 || !slices.Equal(args[:len(want)], want) {
 					t.Errorf("call %q", args)
 					continue
@@ -338,7 +338,7 @@ func equal(a, b Issue) bool {
 	return a.Ref == b.Ref && a.Title == b.Title && a.Body == b.Body && a.URL == b.URL && a.State == b.State &&
 		a.Reason == b.Reason && a.ClosedBy == b.ClosedBy && a.PullRequest == b.PullRequest && slices.Equal(a.Labels, b.Labels) &&
 		slices.Equal(a.Assignees, b.Assignees) && a.Priority == b.Priority && a.Project == b.Project &&
-		slices.Equal(a.BlockedBy, b.BlockedBy)
+		slices.Equal(a.BlockedBy, b.BlockedBy) && a.Parent == b.Parent
 }
 
 func TestGitHubRefusesLinearRef(t *testing.T) {
@@ -365,7 +365,7 @@ func TestGitHubRefusesLinearRef(t *testing.T) {
 func TestReadySearch(t *testing.T) {
 	t.Parallel()
 	base := []string{"issue", "list", "-R", "o/r", "--label", "ready-for-agent", "--state", "open", "--limit", "200",
-		"--json", "number,title,body,url,labels,assignees,blockedBy"}
+		"--json", "number,title,body,url,labels,assignees,blockedBy,parent"}
 	for _, c := range []struct {
 		name   string
 		filter Filter
@@ -421,7 +421,7 @@ func TestReadySince(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	want := []string{"issue", "list", "-R", "o/r", "--state", "all", "--limit", "200",
-		"--json", "number,title,body,url,labels,assignees,state,blockedBy",
+		"--json", "number,title,body,url,labels,assignees,blockedBy,parent,state",
 		"--search", "(label:backend) updated:>=2026-12-19T06:55:00Z"}
 	if len(rec.calls) != 1 || !slices.Equal(rec.calls[0], want) {
 		t.Errorf("calls %q\nwant  %q", rec.calls, want)
@@ -449,7 +449,34 @@ func TestReadyBlockedBy(t *testing.T) {
 	if !slices.Equal(got[1].BlockedBy, want) {
 		t.Errorf("blockers %+v, want %+v", got[1].BlockedBy, want)
 	}
-	if !slices.Contains(r.calls[0], "number,title,body,url,labels,assignees,blockedBy") {
-		t.Errorf("gh ran %q, want blockedBy among the --json fields", r.calls[0])
+	if !slices.Contains(r.calls[0], "number,title,body,url,labels,assignees,blockedBy,parent") {
+		t.Errorf("gh ran %q, want blockedBy and parent among the --json fields", r.calls[0])
+	}
+}
+
+// TestReadyParent: `gh issue list` reports each issue's direct sub-issue parent (recorded from gh
+// against #369 under epic #368); an issue with no parent leaves Parent zero, and no extra call runs.
+func TestReadyParent(t *testing.T) {
+	t.Parallel()
+	r := &recorder{out: `[
+ {"number":369,"title":"a","url":"https://github.com/o/r/issues/369","labels":[{"name":"ready-for-agent"}],"assignees":[],"parent":{"id":"I_x","number":368,"state":"OPEN","title":"Epic","url":"https://github.com/o/r/issues/368"}},
+ {"number":370,"title":"b","url":"https://github.com/o/r/issues/370","labels":[{"name":"ready-for-agent"}],"assignees":[],"parent":{"number":12,"url":"https://github.com/o/other/issues/12"}},
+ {"number":371,"title":"c","url":"https://github.com/o/r/issues/371","labels":[{"name":"ready-for-agent"}],"assignees":[],"parent":null}
+]`}
+	got, err := NewGitHub(r.run).Ready(t.Context(), "o/r", Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Ref{{Repo: "o/r", N: 368}, {Repo: "o/other", N: 12}, {}}
+	if len(got) != len(want) {
+		t.Fatalf("got %d issues, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].Parent != w {
+			t.Errorf("issue #%d: parent = %v, want %v", got[i].Ref.N, got[i].Parent, w)
+		}
+	}
+	if len(r.calls) != 1 {
+		t.Errorf("gh ran %d times, want 1: %q", len(r.calls), r.calls)
 	}
 }

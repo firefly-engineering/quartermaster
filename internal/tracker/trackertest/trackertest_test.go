@@ -200,3 +200,34 @@ func TestFakeTriage(t *testing.T) {
 		t.Errorf("triages %v", f.Triages())
 	}
 }
+
+func TestFakeParent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := New(t)
+	epic := tracker.Ref{Repo: "o/r", N: 10}
+	child := tracker.Ref{Repo: "o/r", N: 11}
+	solo := tracker.Ref{Repo: "o/r", N: 12}
+	linEpic := tracker.Ref{Workspace: "acme", Team: "ENG", N: 1}
+	linChild := tracker.Ref{Workspace: "acme", Team: "ENG", N: 2}
+	f.Add(tracker.Issue{Ref: child, Labels: []string{tracker.Label}, Parent: epic})
+	f.Add(tracker.Issue{Ref: solo, Labels: []string{tracker.Label}})
+	f.Add(tracker.Issue{Ref: linChild, Labels: []string{tracker.Label}, Parent: linEpic})
+
+	got, err := f.Issue(ctx, child)
+	if err != nil || got.Parent != epic {
+		t.Fatalf("Issue(child) = %+v, %v; want parent %v", got, err, epic)
+	}
+	ready, err := f.Ready(ctx, "o/r", tracker.Filter{})
+	if err != nil || len(ready) != 2 || ready[0].Parent != epic || ready[1].Parent != (tracker.Ref{}) {
+		t.Fatalf("Ready(o/r) = %+v, %v; want parent %v then zero", ready, err, epic)
+	}
+	owner, err := f.ReadyInOwner(ctx, tracker.OwnerReadyQuery{Owner: "o"})
+	if err != nil || len(owner) != 2 || owner[0].Parent != epic || owner[1].Parent != (tracker.Ref{}) {
+		t.Fatalf("ReadyInOwner(o) = %+v, %v; want parent %v then zero", owner, err, epic)
+	}
+	lin, err := f.Ready(ctx, "acme/ENG", tracker.Filter{})
+	if err != nil || len(lin) != 1 || lin[0].Parent != linEpic {
+		t.Fatalf("Ready(acme/ENG) = %+v, %v; want parent %v", lin, err, linEpic)
+	}
+}
