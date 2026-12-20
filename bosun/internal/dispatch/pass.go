@@ -9,6 +9,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ const Question = "question: which repo?"
 type Notes interface {
 	Day(ctx context.Context) (worklog.Day, error)
 	UpsertItem(ctx context.Context, it worklog.NewItem) (worklog.Item, error)
+	UpsertBatch(ctx context.Context, b worklog.NewBatch) (worklog.Item, error)
 	Record(ctx context.Context, by worklog.RecordBy) (worklog.Item, bool, error)
 	Dispatch(ctx context.Context, id, mode string) error
 	DispatchWith(ctx context.Context, id, mode, instruction string) error
@@ -143,29 +145,21 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	return errors.Join(r.errs...)
 }
 
-// humanGated counts the `IN_REVIEW` items waiting on the developer: those of the projects with a
-// dispatch table and no `auto_merge` policy (a policy covers the others), with or without a
-// `ws=` marker, in whatever section.
+// humanGated counts the reviews waiting on the developer: the `IN_REVIEW` items of the projects
+// with a dispatch table and no `auto_merge` policy (a policy covers the others), with or without
+// a `ws=` marker, in whatever section. A batch and its members are one review (ADR 0023).
 func (r *run) humanGated(repos []string) int {
-	n := 0
+	seen := map[string]bool{}
 	for _, it := range r.day.Items {
 		if it.State == "IN_REVIEW" && slices.Contains(repos, it.Repo) && r.cfg.Projects[it.Repo].AutoMerge == nil {
-			n++
+			seen[cmp.Or(it.Batch, it.ID)] = true
 		}
 	}
-	return n
+	return len(seen)
 }
 
 // humanGatedIn is the part of humanGated that sits in project repo's section.
-func (r *run) humanGatedIn(repo string) int {
-	n := 0
-	for _, it := range r.day.Items {
-		if it.State == "IN_REVIEW" && it.Repo == repo && r.cfg.Projects[repo].AutoMerge == nil {
-			n++
-		}
-	}
-	return n
-}
+func (r *run) humanGatedIn(repo string) int { return r.humanGated([]string{repo}) }
 
 // clearHold reports that no project's picks are held back.
 func (r *run) clearHold(repos []string) {
@@ -424,11 +418,12 @@ func (r *run) userName(ctx context.Context, dir string) (string, error) {
 	return name, nil
 }
 
-// candidates are the issues of project repo the pass may dispatch: its shared tracker's, and its
-// private tracker's tasks when it has one, in one list. A Linear issue belongs to repo when the
-// resolver says so, and when it resolves to none, to a triage when repo is the first of the
-// candidates that opted in, so one project's pass handles it. A failure of one tracker is
-// reported and leaves the other's work in.
+// candidates are what project repo gives the pass to dispatch: its shared tracker's issues, and its
+// private tracker's tasks when it has one, in one list. Related issues are grouped, each group of
+// two or more one candidate (ADR 0023); a private task, whose listing gives no links, is not. A
+// Linear issue belongs to repo when the resolver says so, and when it resolves to none, to a triage
+// when repo is the first of the candidates that opted in, so one project's pass handles it. A
+// failure of one tracker is reported and leaves the other's work in.
 func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	var cs []candidate
 	issues, err := r.issues(ctx, repo)
@@ -436,23 +431,27 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
 		r.unlisted[repo] = true
 	}
+	var ms []member
 	for _, is := range issues {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue // the supervised mode: never picked
 		}
-		if r.waits(ctx, repo, is) {
-			continue
-		}
 		if is.Ref.Linear() {
-			if c, ok := r.linear(ctx, repo, is); ok {
-				cs = append(cs, c)
+			mine, enabled := r.place(ctx, repo, is)
+			if len(enabled) > 0 && !r.waits(ctx, repo, is) {
+				if c, ok := r.triage(ctx, enabled, is); ok {
+					cs = append(cs, c)
+				}
 			}
-			continue
+			if !mine {
+				continue
+			}
 		}
-		if c, ok := r.implement(ctx, repo, is); ok {
-			cs = append(cs, c)
+		if m, ok := r.member(ctx, repo, is); ok {
+			ms = append(ms, m)
 		}
 	}
+	cs = append(cs, r.grouped(ctx, repo, ms)...)
 	tasks, err := r.privateIssues(ctx, repo)
 	if err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
@@ -462,54 +461,78 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
 			continue
 		}
-		if c, ok := r.implement(ctx, repo, is); ok {
-			cs = append(cs, c)
+		if m, ok := r.member(ctx, repo, is); ok && !m.running {
+			if c, ok := r.implement(m); ok {
+				cs = append(cs, c)
+			}
 		}
 	}
 	return cs
 }
 
-// waits reports whether issue is has an open blocker, which holds it back: it is not picked, and
-// no item is made for it. A blocker the listing saw as open is read again (a GitHub one through
-// the ETag cache, which a 304 makes free), as it may have closed without the issue changing, so
-// that the issue is picked on the first pass after its last blocker closes. A blocker that cannot
-// be read holds the issue and fails the project's pass. The first pass to hold an issue says so.
+// waits reports whether issue is has an open blocker, which holds it back, and says so.
 func (r *run) waits(ctx context.Context, repo string, is tracker.Issue) bool {
-	ref := is.Ref.String()
-	var on tracker.Ref
+	on, err := r.openBlockers(ctx, is, nil)
+	if err != nil {
+		r.fail(repo, err)
+		return true
+	}
+	if len(on) == 0 {
+		r.release(is)
+		return false
+	}
+	r.sayWaits(is, on[0])
+	return true
+}
+
+// openBlockers are the open blockers of issue is: those in the set in (by refKey), which the
+// listing has just shown open, or the first one outside it alone, as one is enough to hold the
+// issue. A blocker outside that the listing saw as open is read again (a GitHub one through the
+// ETag cache, which a 304 makes free), as it may have closed without the issue changing, so that
+// the issue is picked on the first pass after its last blocker closes.
+func (r *run) openBlockers(ctx context.Context, is tracker.Issue, in map[string]bool) ([]tracker.Ref, error) {
+	var inside []tracker.Ref
 	for _, b := range is.BlockedBy {
 		if b.State != tracker.Open {
+			continue
+		}
+		if in[refKey(b.Ref)] {
+			inside = append(inside, b.Ref)
 			continue
 		}
 		if !b.Ref.Linear() && r.GitHub != nil {
 			cur, err := r.GitHub.Issue(ctx, b.Ref)
 			if err != nil {
-				r.fail(repo, fmt.Errorf("dispatch: %s: blocker %s: %w", ref, b.Ref, err))
-				return true
+				return nil, fmt.Errorf("dispatch: %s: blocker %s: %w", is.Ref, b.Ref, err)
 			}
 			if cur.State != tracker.Open {
 				continue
 			}
 		}
-		on = b.Ref
-		break
+		return []tracker.Ref{b.Ref}, nil
 	}
-	if on == (tracker.Ref{}) {
-		if r.Ready != nil {
-			r.Ready.Release(ref)
-		}
-		return false
-	}
-	if r.Ready == nil || r.Ready.Announce(ref) {
-		if err := r.say(fmt.Sprintf("dispatch: %s waits on %s", ref, on)); err != nil {
+	return inside, nil
+}
+
+// sayWaits says that issue is waits on blocker on, on the first pass that holds it.
+func (r *run) sayWaits(is tracker.Issue, on tracker.Ref) {
+	if r.Ready == nil || r.Ready.Announce(is.Ref.String()) {
+		if err := r.say(fmt.Sprintf("dispatch: %s waits on %s", is.Ref, on)); err != nil {
 			r.report(err)
 		}
 	}
-	return true
 }
 
-// linear is the candidate for a Linear issue listed under project repo, if it is repo's.
-func (r *run) linear(ctx context.Context, repo string, is tracker.Issue) (candidate, bool) {
+// release forgets that issue is was said to wait.
+func (r *run) release(is tracker.Issue) {
+	if r.Ready != nil {
+		r.Ready.Release(is.Ref.String())
+	}
+}
+
+// place says whose a Linear issue listed under project repo is: repo's own (mine), or, when no repo
+// claims it and repo is the first of its candidates that opted in, repo's to triage among enabled.
+func (r *run) place(ctx context.Context, repo string, is tracker.Issue) (mine bool, enabled []string) {
 	// The note section holding the issue's work item is the resolver's first step.
 	var section string
 	if items := r.byRef[is.Ref.String()]; len(items) == 1 {
@@ -518,55 +541,41 @@ func (r *run) linear(ctx context.Context, repo string, is tracker.Issue) (candid
 	res := resolve.Resolve(resolve.Issue{Issue: is, LinearProject: is.Project}, section, r.cfg)
 	if res.Resolved() {
 		r.closeAnswered(ctx, is, res.Repo)
-		if res.Repo != repo {
-			return candidate{}, false
-		}
-		return r.implement(ctx, repo, is)
+		return res.Repo == repo, nil
 	}
-	var enabled []string
 	for _, c := range res.Candidates {
 		if r.cfg.Projects[c].Dispatch != nil {
 			enabled = append(enabled, c)
 		}
 	}
 	if len(enabled) == 0 || enabled[0] != repo {
-		return candidate{}, false
+		return false, nil
 	}
-	return r.triage(ctx, enabled, is)
+	return false, enabled
 }
 
-// implement is the candidate that starts the work of issue is, in project repo: a new work item
-// and its fresh dispatch, or the fresh dispatch of the `TODO` item an earlier pass left. Any
-// other work item for the issue, or a live dispatch, leaves it alone.
-func (r *run) implement(ctx context.Context, repo string, is tracker.Issue) (candidate, bool) {
+// member is an issue of a project that is free to start, or that an agent works alone.
+type member struct {
+	candidate        // with no run yet
+	id        string // its TODO record, "" for none
+	tier      string // its record's tier, else the one its label or project gives
+	batch     string // a batch of bosun's its record is in that was never started, "" for none
+	running   bool   // an agent works it alone: it is not to start, but holds its group (ADR 0023)
+}
+
+// member is the claim check (ADR 0021) of issue is, in project repo: the record of its ref,
+// whatever the day it was made. Only a TODO record, the backlog, or none at all is new work. Any
+// other leaves the issue alone, as does a batch that is not this pass's to remake.
+func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member, bool) {
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
-	// The project's own tier held the whole project back already (announceHeld); the tier the
-	// issue's label gives may route to a harness a due ritual holds back, which only this issue is.
-	tier, _, _, _ := tierOf(is, pr.Dispatch.Tier)
-	if why, held := r.quotaHolds(tier); held {
-		if err := r.say(fmt.Sprintf("dispatch: %s: held back: %s", ref, why)); err != nil {
-			r.report(err)
-		}
-		return candidate{}, false
-	}
-	if tier != pr.Dispatch.Tier {
-		if rit, held := r.gate.holds(repo, tier); held {
-			if err := r.say(fmt.Sprintf("dispatch: %s: held back: %s", ref, describe(rit))); err != nil {
-				r.report(err)
-			}
-			return candidate{}, false
-		}
-	}
-	c := candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}
+	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}}
+	m.tier, _, _, _ = tierOf(is, pr.Dispatch.Tier)
 	for _, o := range r.day.Objectives {
 		if !worklog.Terminal(o.State) && mentions(o.Text, is) {
-			c.objective = true
+			m.objective = true
 		}
 	}
-	// The claim check (ADR 0021): the record of the issue's ref, whatever the day it was made.
-	// Only a TODO record, the backlog, or none at all is new work.
-	var id string
 	switch items := r.byRef[ref]; {
 	case len(items) == 0:
 		// day_read lists the open records only: a closed one for the ref, DONE or DROPPED, is
@@ -575,37 +584,80 @@ func (r *run) implement(ctx context.Context, repo string, is tracker.Issue) (can
 		switch {
 		case err != nil:
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
-			return candidate{}, false
+			return member{}, false
 		case closed != nil:
 			r.skipClaimed(ref, *closed)
-			return candidate{}, false
+			return member{}, false
 		}
 	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Kind == worklog.KindIssue:
-		id = items[0].ID // the backlog's: a record made by a pick whose dispatch failed, or by hand
+		it := items[0] // the backlog's: a record made by a pick whose dispatch failed, or by hand
+		m.id, m.tier = it.ID, cmp.Or(it.Tier, m.tier)
+		if b, open := r.byID[it.Batch]; open {
+			if b.Claimed() || !strings.HasPrefix(b.ID, batchPrefix) {
+				// Someone else's plan, or a batch that has started: the issue is its to run.
+				if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is in the batch ^%s, which is %s", ref, it.ID, b.ID, b.State)); err != nil {
+					r.report(err)
+				}
+				return member{}, false
+			}
+			m.batch = b.ID
+		}
 	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked():
 		// A TODO record of another kind, a triage or a decision, is not work bosun starts.
 		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is a TODO %s record, not an issue, so it is not bosun's to start",
 			ref, items[0].ID, items[0].Kind)); err != nil {
 			r.report(err)
 		}
-		return candidate{}, false
+		return member{}, false
 	default:
 		r.skipClaimed(ref, items[0]) // a record past TODO, or a dispatch, is no new work
+		m.running = slices.ContainsFunc(items, r.runsAlone)
+		return m, m.running
+	}
+	return m, true
+}
+
+// runsAlone reports whether an agent works item it on its own, not as a member of a started batch.
+func (r *run) runsAlone(it worklog.Item) bool {
+	b, open := r.byID[it.Batch]
+	return it.State == "IN_PROGRESS" && (!open || !b.Claimed())
+}
+
+// holds reports whether a due ritual or an account's quota holds back work of tier in project
+// repo, and says so of what. The project's own tier held the whole project back already
+// (announceHeld); another may route to a harness a ritual holds back.
+func (r *run) holds(repo, tier, what string) bool {
+	why, held := r.quotaHolds(tier)
+	if !held && tier != r.cfg.Projects[repo].Dispatch.Tier {
+		var rit worklog.Ritual
+		if rit, held = r.gate.holds(repo, tier); held {
+			why = describe(rit)
+		}
+	}
+	if held {
+		if err := r.say(fmt.Sprintf("dispatch: %s: held back: %s", what, why)); err != nil {
+			r.report(err)
+		}
+	}
+	return held
+}
+
+// implement is the candidate that starts the work of m alone: a new work item and its fresh
+// dispatch, or the fresh dispatch of the `TODO` item an earlier pass left.
+func (r *run) implement(m member) (candidate, bool) {
+	ref := m.issue.Ref.String()
+	tier, _, _, _ := tierOf(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier)
+	if r.holds(m.repo, tier, ref) {
 		return candidate{}, false
 	}
+	c := m.candidate
 	c.run = func(ctx context.Context) error {
-		if id == "" {
-			it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-				Repo: repo, Kind: worklog.KindIssue, Title: title(is.Title, ref), Ref: ref, Tier: r.tier(is, pr.Dispatch.Tier),
-			})
-			if err != nil {
-				return fmt.Errorf("dispatch: %s: %w", ref, err)
-			}
-			if it.Claimed() { // claimed between the read and the write
-				r.skipClaimed(ref, it)
-				return nil
-			}
-			id = it.ID
+		id, err := r.ensureRecord(ctx, m)
+		if err != nil || id == "" {
+			return err
+		}
+		if err := r.dropBatch(ctx, m.batch); err != nil {
+			return fmt.Errorf("dispatch: %s: %w", ref, err)
 		}
 		if err := r.Notes.Dispatch(ctx, id, worklog.Fresh); err != nil {
 			if errors.Is(err, worklog.ErrClaimed) {
@@ -614,9 +666,30 @@ func (r *run) implement(ctx context.Context, repo string, is tracker.Issue) (can
 			}
 			return fmt.Errorf("dispatch: %s: ^%s stays TODO: %w", ref, id, err)
 		}
-		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, repo))
+		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, m.repo))
 	}
 	return c, true
+}
+
+// ensureRecord is the id of m's TODO record, made now when it has none; "" when it was claimed
+// between the read and the write, which it says.
+func (r *run) ensureRecord(ctx context.Context, m member) (string, error) {
+	if m.id != "" {
+		return m.id, nil
+	}
+	ref := m.issue.Ref.String()
+	it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
+		Repo: m.repo, Kind: worklog.KindIssue, Title: title(m.issue.Title, ref), Ref: ref,
+		Tier: r.tier(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier),
+	})
+	if err != nil {
+		return "", fmt.Errorf("dispatch: %s: %w", ref, err)
+	}
+	if it.Claimed() {
+		r.skipClaimed(ref, it)
+		return "", nil
+	}
+	return it.ID, nil
 }
 
 // recordOf reads the record by, whatever its state: nil when there is none, or when it is TODO

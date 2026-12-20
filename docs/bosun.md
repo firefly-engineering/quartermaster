@@ -345,7 +345,8 @@ tick; only the ready-issue listing is incremental.
 
 #### Blocked issues
 
-An issue with at least one open blocker waits: it is not picked, gets no item in the *Agent queue*
+An issue with at least one open blocker waits, unless every one of them is in its
+[group](#related-issues): it is not picked, gets no item in the *Agent queue*
 and is not dispatched. A closed blocker does not count. The first pass that holds an issue back
 prints `dispatch: o/r#307 waits on o/r#268` (naming an open blocker), and no event is raised,
 since a blocker is not the developer's to act on. The pass does not say it again until the issue
@@ -366,6 +367,28 @@ has been released and held anew.
   last blocker closes. A blocker that cannot be read holds the issue and fails the project's
   pass. `ready.json` also keeps the refs already announced, to say each wait once.
 - Private (beadwork) tasks skip open blockers as [below](#private-tasks).
+
+#### Related issues
+
+Related issues go to one agent, as a **batch**
+([ADR 0023](adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md)). Among the
+project's ready issues, GitHub's or Linear's, two are in one **group** when one blocks the other
+or both have the same direct parent epic. An epic that spans repos gives a group per repo, and a
+sub-epic's issues group under the sub-epic.
+
+- An issue with an open blocker that is not a free ready issue of the same project waits, as
+  [above](#blocked-issues), and so does everything that depends on it. The others group without it.
+- A group of one is [picked](#a-pick) alone. Two or more are [one batch](#a-batch).
+- `[dispatch] batch_max` caps a batch: a larger group sends its first `batch_max` in dependency
+  order, ties in [rank order](#order), and the rest are left for a later batch.
+- An issue that an agent works alone (its record is `IN_PROGRESS`, in no started batch) keeps its
+  group from forming a batch. The issues of the group with no open blocker are picked alone, and
+  the dependents wait. Once it is in review the others group again, but an issue it
+  blocks still waits until it closes, since a batch's stack stands on the default branch.
+- An issue whose `TODO` record is in an open batch that bosun did not make, or that has started, is
+  left alone, and the pass says so.
+
+Private tasks are never grouped: their listing gives no blockers and no parent.
 
 #### Private tasks
 
@@ -426,6 +449,8 @@ Candidates are ranked, and the first take the free slots:
 4. a stable tiebreak: the project's repo, then the issue's ref (repo, workspace, team), then its
    number, lowest (oldest) first, then a private task's id.
 
+A batch ranks among the single issues as the best of its [group](#related-issues).
+
 ### Caps
 
 The global `max` and each project's count the agents running at once: the `fresh` dispatch
@@ -434,7 +459,8 @@ project that is not configured still takes global slots. An item in review is wa
 running an agent: `IN_REVIEW` items count toward `max_in_review` only ([below](#backpressure)),
 and `WAITING`, `TODO` and finished items count toward neither. A session marker (`pane=` only) is
 not counted. With the global cap reached, or the project's, nothing more is dispatched there; a project at its cap
-does not stop another with room. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
+does not stop another with room. A batch is one agent, so it takes one slot of each; its members carry no
+marker. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
 
 A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
 most `max` issues a pass, not every ready one.
@@ -448,7 +474,8 @@ developer at which bosun stops picking. Unset, there is no limit.
 The count is today's `IN_REVIEW` items in the projects that have a `dispatch` table and **no
 `auto_merge` policy**: those are reviews only the developer will clear. An item of a project with
 `auto_merge` does not count, since the merge pass covers it. An item counts with or without a
-`ws=` marker, in any section: any `IN_REVIEW` item is a review waiting on the developer.
+`ws=` marker, in any section: any `IN_REVIEW` item is a review waiting on the developer. A batch and
+its members count as one.
 
 At or above the threshold the pass picks nothing, [unblocks](#unblock) as usual, and prints one
 line: `dispatch: held back new picks: 4 IN_REVIEW item(s) wait on you, max_in_review is 3`. Below
@@ -570,6 +597,27 @@ creates the item, so the developer's edit wins.
 
 A failed dispatch leaves the record `TODO`, is reported with the issue's ref on stderr, and the
 pass goes on to the next pick. The next pass retries the item.
+
+### A batch
+
+A [group](#related-issues) of two or more issues takes one slot and is started with:
+
+1. `item` for each member with no record, as in [a pick](#a-pick), so each keeps its own;
+2. `batch` (batch_upsert), which writes the batch's record, of kind `batch` with no ref, and
+   `batch: <id>` on each member's. Its id is `bosun-batch-<the first member's id>`
+   (`bosun-batch-web-12`), with `-again-<n>` after it when a batch that started or finished has that id;
+3. `dispatch` with `"mode": "fresh"`, which claims the batch and every member at once (spec §9.2).
+
+The prompt is `/mass-implement acme/web #12 #14`, the members in dependency order (a Linear issue as
+`acme/ENG-12`), then a `Global context:` line with the URL of each distinct parent epic, if any.
+
+The batch's tier is its members' when they share one, else `complex-implementation`. A member's is
+its record's own, else the one its label or project gives. The rituals and the quota
+hold a batch by its own tier, not by its members'.
+
+A dispatch that fails leaves the batch and its members `TODO`, and the next pass groups them again:
+it rewrites the batch, or drops it (`DROPPED`) when its issues now go otherwise. A member claimed
+since the read is a skip, never an error.
 
 ### A Linear issue with no repo
 

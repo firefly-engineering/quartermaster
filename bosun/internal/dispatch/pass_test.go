@@ -68,6 +68,18 @@ func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item,
 	return worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO", Ref: it.Ref, Tier: it.Tier}, nil
 }
 
+func (n *notes) UpsertBatch(_ context.Context, b worklog.NewBatch) (worklog.Item, error) {
+	if err := n.failItem[b.ID]; err != nil {
+		return worklog.Item{}, err
+	}
+	n.log = append(n.log, fmt.Sprintf("batch %s repo=%s tier=%s members=%s", b.ID, b.Repo, b.Tier, strings.Join(b.Members, ",")))
+	if n.prompts == nil {
+		n.prompts = map[string]string{}
+	}
+	n.prompts[b.ID] = b.Prompt
+	return worklog.Item{Repo: b.Repo, Kind: worklog.KindBatch, ID: b.ID, Title: b.Title, State: "TODO", Tier: b.Tier}, nil
+}
+
 // Record reads a record in any state: an open one of the day, or one of closed.
 func (n *notes) Record(_ context.Context, by worklog.RecordBy) (worklog.Item, bool, error) {
 	for _, it := range slices.Concat(n.day.Items, slices.Collect(maps.Values(n.closed))) {

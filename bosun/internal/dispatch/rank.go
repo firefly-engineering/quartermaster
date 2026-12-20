@@ -15,7 +15,7 @@ import (
 type kind int
 
 const (
-	// implement starts a fresh dispatch of the issue's work.
+	// implement starts a fresh dispatch of the issue's work, or of a batch's.
 	implement kind = iota
 	// triage starts a session dispatch of a short agent that sets the issue's `repo:` label.
 	triage
@@ -24,10 +24,10 @@ const (
 // candidate is an issue the pass may dispatch.
 type candidate struct {
 	kind      kind
-	repo      string // the project it is dispatched in: its section, its cap, its weight
-	issue     tracker.Issue
-	objective bool // an unsettled objective of today's note names it
-	weight    int  // its project's weight
+	repo      string        // the project it is dispatched in: its section, its cap, its weight
+	issue     tracker.Issue // a batch's: the best ranked of its group
+	objective bool          // an unsettled objective of today's note names it
+	weight    int           // its project's weight
 	run       func(ctx context.Context) error
 }
 
@@ -54,26 +54,28 @@ func priority(is tracker.Issue) int {
 // A beadwork task's priority P0 to P4 has been mapped onto the same scale by its tracker
 // (P0 urgent, P1 high, P2 medium, P3 and P4 low), so a project's private and shared work rank
 // together.
-func rank(cs []candidate) {
-	slices.SortStableFunc(cs, func(a, b candidate) int {
-		switch {
-		case a.objective != b.objective:
-			if a.objective {
-				return -1
-			}
-			return 1
+//
+// A batch is ranked as the best of its group (ADR 0023).
+func rank(cs []candidate) { slices.SortStableFunc(cs, byRank) }
+
+// byRank compares two candidates in rank's order.
+func byRank(a, b candidate) int {
+	if a.objective != b.objective {
+		if a.objective {
+			return -1
 		}
-		return cmp.Or(
-			cmp.Compare(priority(a.issue), priority(b.issue)),
-			cmp.Compare(b.weight, a.weight),
-			strings.Compare(a.repo, b.repo),
-			strings.Compare(a.issue.Ref.Repo, b.issue.Ref.Repo),
-			strings.Compare(a.issue.Ref.Workspace, b.issue.Ref.Workspace),
-			strings.Compare(a.issue.Ref.Team, b.issue.Ref.Team),
-			cmp.Compare(a.issue.Ref.N, b.issue.Ref.N),
-			strings.Compare(a.issue.Ref.Task, b.issue.Ref.Task),
-		)
-	})
+		return 1
+	}
+	return cmp.Or(
+		cmp.Compare(priority(a.issue), priority(b.issue)),
+		cmp.Compare(b.weight, a.weight),
+		strings.Compare(a.repo, b.repo),
+		strings.Compare(a.issue.Ref.Repo, b.issue.Ref.Repo),
+		strings.Compare(a.issue.Ref.Workspace, b.issue.Ref.Workspace),
+		strings.Compare(a.issue.Ref.Team, b.issue.Ref.Team),
+		cmp.Compare(a.issue.Ref.N, b.issue.Ref.N),
+		strings.Compare(a.issue.Ref.Task, b.issue.Ref.Task),
+	)
 }
 
 // slots is how many more dispatches the caps allow.

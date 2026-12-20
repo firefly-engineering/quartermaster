@@ -1,0 +1,69 @@
+package dispatch
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestGroupNodes(t *testing.T) {
+	t.Parallel()
+	n := func(key, parent string, blockers ...string) node {
+		return node{key: key, parent: parent, blockers: blockers}
+	}
+	running := func(n node) node { n.running = true; return n }
+	tests := []struct {
+		name  string
+		nodes []node // in rank order
+		limit int
+		want  string // the groups, their members in order, then what waits
+	}{
+		{"nothing", nil, 0, "wait:"},
+		{"unrelated", []node{n("1", ""), n("2", "")}, 0, "[1] [2] wait:"},
+		{"chain, ranked backwards", []node{n("3", "", "2"), n("2", "", "1"), n("1", "")}, 0, "[1 2 3] wait:"},
+		{"diamond", []node{n("1", ""), n("4", "", "2", "3"), n("3", "", "1"), n("2", "", "1")}, 0, "[1 3 2 4] wait:"},
+		{"two roots joined late", []node{n("1", ""), n("2", ""), n("3", "", "1", "2")}, 0, "[1 2 3] wait:"},
+		{"epic siblings with no links", []node{n("1", "e"), n("2", "f"), n("3", "e")}, 0, "[1 3] [2] wait:"},
+		{"sub-epic split", []node{n("1", "e"), n("2", "e"), n("3", "sub"), n("4", "sub")}, 0, "[1 2] [3 4] wait:"},
+		{"blocker joins sub-epics", []node{n("1", "e"), n("2", "e"), n("3", "sub", "2"), n("4", "sub")}, 0, "[1 2 3 4] wait:"},
+		{"outside blocker, and its dependents", []node{n("1", "e"), n("2", "e", "out"), n("3", "e", "2"), n("4", "e")}, 0, "[1 4] wait: 2 3"},
+		{"outside blocker leaves one", []node{n("1", "e"), n("2", "e", "out")}, 0, "[1] wait: 2"},
+		{"cut", []node{n("3", "", "2"), n("2", "", "1"), n("1", "")}, 2, "[1 2] wait:"},
+		{"cut at its size", []node{n("1", "e"), n("2", "e")}, 2, "[1 2] wait:"},
+		{"running member", []node{n("1", "e"), running(n("2", "e")), n("3", "e", "2"), n("4", "", "3")}, 0, "[1] wait: 3 4"},
+		{"running elsewhere", []node{running(n("1", "e")), n("2", "f"), n("3", "f")}, 0, "[2 3] wait:"},
+		{"cycle", []node{n("1", "", "2"), n("2", "", "1"), n("3", "", "1"), n("4", "")}, 0, "[4] wait: 1 2 3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			keys := func(is []int) string {
+				var out []string
+				for _, i := range is {
+					out = append(out, tt.nodes[i].key)
+				}
+				return strings.Join(out, " ")
+			}
+			groups, waiting := groupNodes(tt.nodes, tt.limit)
+			var got []string
+			for _, g := range groups {
+				got = append(got, fmt.Sprintf("[%s]", keys(g.members)))
+			}
+			got = append(got, strings.TrimSpace("wait: "+keys(waiting)))
+			if s := strings.Join(got, " "); s != tt.want {
+				t.Errorf("got  %s\nwant %s", s, tt.want)
+			}
+		})
+	}
+}
+
+// A group's rank is its best member's, even one the cap leaves for a later batch.
+func TestGroupBestBeforeCut(t *testing.T) {
+	t.Parallel()
+	nodes := []node{{key: "3", blockers: []string{"2"}}, {key: "9"}, {key: "2", blockers: []string{"1"}}, {key: "1"}}
+	groups, _ := groupNodes(nodes, 2)
+	if len(groups) != 2 || groups[0].best != 0 || !slices.Equal(groups[0].members, []int{3, 2}) {
+		t.Errorf("groups %+v", groups)
+	}
+}
