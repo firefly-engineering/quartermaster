@@ -32,12 +32,19 @@ A goal for the day, naming its project and a checkable **done-condition**.
 
 ## Next
 
-The ordered list of the user's next actions, at most five, each a **work item** with a rank,
-shown by the **dashboard**.
+The ordered list of the user's next actions, shown by the **dashboard**: PRs waiting on review
+first, then questions and stuck work, then decisions and triage, then the **work items** the user
+pinned by hand ([ADR 0022](docs/adr/0022-the-dashboard-says-what-to-do-next.md)).
 
 ## Project
 
 A GitHub repo, `owner/repo`. A day's **journal** has a section for each project it has a Part for.
+
+## Active project
+
+A **project** the developer leaves on from the **dashboard**, in `Projects.md` (`owner/repo: true`, or
+no key): bosun works only on active projects among those it is configured for, and the views show only theirs. _Avoid_:
+enabled project, which is bosun's config.
 
 ## Part
 
@@ -72,8 +79,10 @@ The self-contained text a work item sends to a session, kept in its **record**'s
 
 ## Button
 
-A ▶ link, a **record**'s `run` property, that makes Obsidian run `worklog send` for one work
-item's prompt.
+A **record**'s action link, which makes Obsidian run `worklog send` for it. Every open record
+has one, and what it does depends on the record when clicked: review its PR, send its
+**prompt**, or start a discussion about it with an agent
+([ADR 0022](docs/adr/0022-the-dashboard-says-what-to-do-next.md)).
 
 ## Session
 
@@ -199,8 +208,16 @@ See **Note**: the day's note, which says what the day was and holds no work item
 
 ## Dashboard
 
-The static note whose views, over the **records**, show *Next*, what waits on the user, what
-runs, what is in review, the agent queue and the backlog.
+The static note whose views, over the **records**, show *Next*, what waits on the user (quick
+feedback and design sessions apart), what runs, what is in review, the agent queue and the
+backlog, led by the **pulse**.
+
+## Pulse
+
+The verdict at the top of the **dashboard**, kept current by **bosun**: how full the pipeline
+of agent work is, what waits on the developer, how much of each **account**'s quota is left,
+and whether the developer can step out, owes quick feedback, or needs a design session
+([ADR 0022](docs/adr/0022-the-dashboard-says-what-to-do-next.md)).
 
 ## Carry-over
 
