@@ -25,7 +25,7 @@ type RefreshOutput struct {
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in record-id order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the records refresh checked and left as they were, and why"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
-	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close; none when all is well"`
+	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed; none when all is well"`
 }
 
 // refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11). It asks
@@ -49,8 +49,8 @@ func (d Deps) reconciler() refresh.Reconciler {
 		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		GH:       ghBudget(d),
-		Projects: d.Config.Projects,
-		Sources:  trk,
+		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(),
+		Sources: trk,
 	}
 }
 

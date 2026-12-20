@@ -67,6 +67,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
 // Reconciler gathers the evidence for a refresh.
@@ -76,6 +77,9 @@ type Reconciler struct {
 	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
 	GH       Runner          // runs gh, to read the rate-limit budget; nil reads none
 	Projects config.Projects // where that checkout's project is, and which tracker each lists its triage from
+	// TrustFiles are the settings files a fresh dispatch may have trusted its checkout in (package
+	// trust): removing the checkout drops it from them.
+	TrustFiles []string
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -116,7 +120,8 @@ type Plan struct {
 }
 
 // Warnings returns the findings Gather made that are not about one record's move, one line each:
-// a private task (ADR 0017) of a DONE record that bw would not read or close. It forgets them.
+// a private task (ADR 0017) of a DONE record that bw would not read or close, or a trust file that
+// still names a checkout it removed. It forgets them.
 func (p *Plan) Warnings() []string {
 	w := p.warnings
 	p.warnings = nil
@@ -215,7 +220,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record) {
 				// A fresh dispatch's worker is done with it: close its tab and remove its
 				// checkout in this refresh, where its guards allow.
 				var reason string
-				if m, reason = g.release(ctx, m, rec); reason != "" {
+				if m, reason = g.release(ctx, p, m, rec); reason != "" {
 					p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
 				}
 			}
@@ -291,7 +296,7 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 	if rec.Ref != (note.Ref{}) {
 		m.Ref = rec.Ref.String()
 	}
-	m, reason := g.release(ctx, m, rec)
+	m, reason := g.release(ctx, p, m, rec)
 	if reason != "" {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
 	}
@@ -304,8 +309,9 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 // release closes the tab of rec's fresh dispatch and, once the tab is closed or gone, removes its
 // checkout, and plans dropping what it released from the record: m's Pane, then its Workspace. A
 // guard or a failure that stops it is returned as the reason, and what comes after it is left for
-// a later refresh. rec has a ws.
-func (g *gatherer) release(ctx context.Context, m move, rec *record.Record) (move, string) {
+// a later refresh. A trust file that could not be edited is a warning: the checkout is gone all the
+// same. rec has a ws.
+func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Record) (move, string) {
 	if rec.Pane != "" {
 		tab, reason := g.closeTab(ctx, rec.Pane, rec.WS)
 		if reason != "" {
@@ -317,6 +323,11 @@ func (g *gatherer) release(ctx context.Context, m move, rec *record.Record) (mov
 		return m, reason
 	}
 	m.Workspace = rec.WS
+	for _, f := range g.TrustFiles {
+		if err := trust.Remove(f, rec.WS); err != nil {
+			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted: %v; remove it there by hand", rec.ID, rec.WS, err))
+		}
+	}
 	return m, ""
 }
 

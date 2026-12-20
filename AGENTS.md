@@ -44,6 +44,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `worklog/internal/review/` | `worklog review <id>` (spec §9.1): tuicr on an `IN_REVIEW` record's PR in the tab's terminal, then its comments to the worker (its pane, else a `fresh` dispatch) and the record back to `IN_PROGRESS`, or `merge <pr>? [y/N]` and a merge on `y` |
 | `worklog/internal/send/` | the one send path for ▶, `prompt_send` and `task_dispatch` session: pick or spawn an agent of the tier's harness, open the project's workspace on demand, record the pane, with the claim of a dispatch, on the record (spec §9.1, §9.2); the agent naming dispatch shares |
 | `worklog/internal/server/` | the MCP server (`worklog serve`): the prompts, cut from the embedded skill |
+| `worklog/internal/trust/` | the folders agy trusts: adds a fresh checkout to, and removes it from, `trustedWorkspaces` of a harness's `trust_file` (spec §3, §9.2) |
 | `worklog/internal/tools/` | every MCP tool and `note` verb, one `Def` each (spec §6) |
 | `skills/worklog/` | the worklog skill: one source for the installed skill and the `workflow_rules` prompt (ADR 0005) |
 | `skills/worktree-build-cache/` | the worktree-build-cache skill: do fresh workspaces reuse the shared caches; skill-only (ADR 0010) |

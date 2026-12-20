@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -642,6 +643,10 @@ account = "work"
 [harness.agy]
 kind = "antigravity"
 pool = "Gemini Models"
+trust_file = "~/agy/settings.json"
+[harness.agy-pro]
+kind = "antigravity"
+trust_file = "~/agy/settings.json"
 [tiers]
 default = "fast"
 `)})
@@ -656,9 +661,14 @@ default = "fast"
 	if cfg.Harness["agy"].Pool != "Gemini Models" {
 		t.Errorf("pool = %q", cfg.Harness["agy"].Pool)
 	}
+	if got, want := cfg.TrustFiles(), []string{filepath.Join(home, "agy/settings.json")}; !slices.Equal(got, want) {
+		t.Errorf("trust files = %q, want %q", got, want)
+	}
 	for name, body := range map[string]string{
-		"pool of a claude harness": "[harness.c]\nkind = \"claude\"\npool = \"x\"\n[tiers]\ndefault = \"c\"\n",
-		"one account of two kinds": "[harness.c]\nkind = \"claude\"\naccount = \"a\"\n[harness.o]\nkind = \"omp\"\naccount = \"a\"\n[tiers]\ndefault = \"c\"\n",
+		"pool of a claude harness":       "[harness.c]\nkind = \"claude\"\npool = \"x\"\n[tiers]\ndefault = \"c\"\n",
+		"trust_file of a claude harness": "[harness.c]\nkind = \"claude\"\ntrust_file = \"/x\"\n[tiers]\ndefault = \"c\"\n",
+		"relative trust_file":            "[harness.c]\nkind = \"antigravity\"\ntrust_file = \"x.json\"\n[tiers]\ndefault = \"c\"\n",
+		"one account of two kinds":       "[harness.c]\nkind = \"claude\"\naccount = \"a\"\n[harness.o]\nkind = \"omp\"\naccount = \"a\"\n[tiers]\ndefault = \"c\"\n",
 	} {
 		if _, err := Load(Options{Home: home, DefaultPath: write(t, body)}); err == nil {
 			t.Errorf("%s: loaded", name)
