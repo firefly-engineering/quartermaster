@@ -36,7 +36,7 @@ type DashboardOutput struct {
 }
 
 // dashboard writes Work items.base and Dashboard.md at the vault's root (ADR 0021), the folder
-// beside the dated notes and `items/`. A file that exists and differs from what is generated
+// beside the dated notes and `items/`, and the CSS snippet under `.obsidian/snippets/`. A file that exists and differs from what is generated
 // is the developer's, who owns the layout once it is written: it is kept unless force. A file
 // already as generated is left alone, so a second run changes nothing.
 func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput, error) {
@@ -45,8 +45,13 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 	}
 	gen := []struct {
 		rel string
-		src []byte
-	}{{dashboard.BaseFile, dashboard.Base()}, {dashboard.PageFile, dashboard.Page()}}
+		src func(cur []byte) []byte
+	}{
+		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base() }},
+		// The page keeps the pulse block bosun wrote, so a regeneration is not a change.
+		{dashboard.PageFile, dashboard.PageKeeping},
+		{dashboard.SnippetFile, func([]byte) []byte { return dashboard.Snippet() }},
+	}
 	results := make([]string, len(gen))
 	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "dashboard",
 		func(r engine.Reader) (engine.Plan, error) {
@@ -56,14 +61,15 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 				if err != nil {
 					return engine.Plan{}, err
 				}
+				src := g.src(cur)
 				switch {
-				case existed && bytes.Equal(cur, g.src):
+				case existed && bytes.Equal(cur, src):
 					results[i] = DashboardUnchanged
 				case existed && !in.Force:
 					results[i] = DashboardKept
 				default:
 					results[i] = DashboardWritten
-					plan.Writes = append(plan.Writes, engine.Write{Rel: g.rel, Src: g.src})
+					plan.Writes = append(plan.Writes, engine.Write{Rel: g.rel, Src: src})
 				}
 			}
 			return plan, nil

@@ -101,10 +101,13 @@ but `TODO` is claimed, whatever the day, and bosun never picks its issue; a clos
 filtered out of the views. The kinds are `issue`, `decision`, `triage`, `action`, `ritual`, `event`
 and `send` ([spec §4.5](docs/spec.md#45-records)).
 
-`worklog dashboard` writes `Dashboard.md` and `Work items.base` at the vault's root. The page embeds the
-views of the base, each a filter over the records: *Next* (by rank), *Waiting on you*, *In progress*, *In review*,
-*Agent queue* and *Backlog*. A record's ▶ is its `run` property, a link a click opens. Open `Dashboard` in
-Obsidian once and the views refresh as the records change. The files are yours once you edit them: a later
+`worklog dashboard` writes `Dashboard.md`, `Work items.base` and a CSS snippet
+(`.obsidian/snippets/quartermaster-dashboard.css`, which you enable once in Obsidian under Appearance, CSS snippets)
+at the vault's root. The page embeds the views of the base, each a filter over the records: *Next* (derived: PRs in
+review, then `question:`/`stuck:`, then decisions and triage, then `next` pins), *Quick feedback* and *Design
+session* (what waits on you, split by tier `design`/`architecture` or a `stuck:` summary), *In progress*, *In review*,
+*Agent queue* and *Backlog*. A record's action column is a link built from its `run` property (`🔍 review`,
+`▶ <route>` or `💬 discuss`). Open `Dashboard` in Obsidian once and the views refresh as the records change. The files are yours once you edit them: a later
 run keeps an edited file unless `--force` is given ([spec §4.6](docs/spec.md#46-the-dashboard)).
 
 A vault of the old layout, where every open item lived in the day's note, moves over once: `worklog migrate`

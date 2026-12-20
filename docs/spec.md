@@ -461,7 +461,8 @@ against):
   - *Next*, **derived**: a formula ranks the open records, 1 for `IN_REVIEW` (a PR waiting on
     review), 2 for a `question:`, `stuck:` or `stalled:` summary, 3 for kind `decision` or
     `triage`, 4 for a record pinned with a `next` rank; any other is not in *Next*. Sorted by that
-    rank, then by `next`.
+    rank, then by `next`, limited to 20 rows. The rank is a `formula.rank` the view filters on
+    (`formula.rank > 0`).
   - *Quick feedback* and *Design session*, which split what waits on the developer (`WAITING`
     with a `question:`, `stuck:` or `stalled:` summary, plus open records whose `kind` is
     `decision`, `triage`, `action`, `ritual` or `event`). A record is **deep**, in *Design
@@ -472,9 +473,10 @@ against):
 
   Every view leaves out the records of an inactive project (below). A view tells kinds apart by
   the `kind` property ([§4.5]), never by a file name.
-- `Dashboard.md`: the **pulse** block at its top, then a heading and an embed
-  (`![[Work items.base#Next]]`) for each view. Its frontmatter's `cssclasses` scopes the snippet
-  to it.
+- `Dashboard.md`: `cssclasses: [quartermaster-dashboard]` in its front matter, which scopes the
+  snippet to it, the **pulse** block at its top (an empty `<!-- pulse --><!-- /pulse -->` pair
+  until bosun writes between the markers; a regeneration keeps what is there), then a heading and
+  an embed (`![[Work items.base#Next]]`) for each view.
 - The **pulse** is a callout bosun rewrites each tick ([bosun](bosun.md)), through a worklog verb
   that writes only that block through the engine, with no commit when it is unchanged. It says:
   the **pipeline** (agents running against the cap, the agent queue's depth, PRs in review); what
@@ -490,8 +492,9 @@ against):
   lacks, as `true`, and never flips the developer's choice. An
   **inactive** project is skipped by bosun (no dispatch, no unblock, no merge) and filtered out of
   the views. bosun's config stays the allow-list: the checkbox only narrows it.
-- A CSS snippet under `.obsidian/snippets/` that styles the state badges and the tables of the
-  dashboard note. The developer enables it once in Obsidian.
+- `.obsidian/snippets/quartermaster-dashboard.css`: state colour accents and compact tables,
+  scoped to the page's class. The developer enables it once in Obsidian (Settings, Appearance,
+  CSS snippets).
 
 They are written through the engine in one commit. A file that exists and differs from what is
 generated is the developer's, who owns the layout once it is written: it is kept unless

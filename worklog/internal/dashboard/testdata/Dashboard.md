@@ -1,12 +1,22 @@
+---
+cssclasses:
+  - quartermaster-dashboard
+---
 # Dashboard
+
+<!-- pulse --><!-- /pulse -->
 
 ## Next
 
 ![[Work items.base#Next]]
 
-## Waiting on you
+## Quick feedback
 
-![[Work items.base#Waiting on you]]
+![[Work items.base#Quick feedback]]
+
+## Design session
+
+![[Work items.base#Design session]]
 
 ## In progress
 

@@ -139,11 +139,11 @@ Linear fails or its workspace has no key.
 | Kind | What it is | Where it shows |
 |---|---|---|
 | `issue` | a ticket to work: one with a ref, or a batch of tickets with none | *Agent queue* while `TODO` with a route, then *In progress*, *In review* |
-| `decision` | a question for the user, or a process change to make or keep | *Waiting on you* |
-| `triage` | an issue that needs triage; `refresh` writes these | *Waiting on you* |
-| `action` | a manual action only the user can do: a checkbox they tick; written with `action_upsert` | *Waiting on you* |
-| `ritual` | a due ritual; `rituals` writes these | *Waiting on you* |
-| `event` | one of bosun's events, such as a project's failure; bosun writes these | *Waiting on you* |
+| `decision` | a question for the user, or a process change to make or keep | *Quick feedback* or *Design session* |
+| `triage` | an issue that needs triage; `refresh` writes these | *Quick feedback* or *Design session* |
+| `action` | a manual action only the user can do: a checkbox they tick; written with `action_upsert` | *Quick feedback* or *Design session* |
+| `ritual` | a due ritual; `rituals` writes these | *Quick feedback* or *Design session* |
+| `event` | one of bosun's events, such as a project's failure; bosun writes these | *Quick feedback* or *Design session* |
 | `send` | work for another repo's session, sent with a prompt ([Other repos](#other-repos)) | *In progress* |
 
 A record's state is the same six, whatever its kind. Pick the state; the server writes it:
@@ -187,11 +187,13 @@ ambiguous. Link every PR, run and commit.
 `Dashboard.md` embeds the views of `Work items.base`, each a filter over `items/`, never a
 second copy:
 
-- ***Next***: the records with a `next` rank, by rank. It is the only curated view, and
-  `next_set` curates it.
-- ***Waiting on you***: what only the user can settle: `WAITING` records asking a
-  `question:`, `stuck:` or `stalled:`, and every open record of kind `decision`, `triage`,
-  `action`, `ritual` or `event`.
+- ***Next***: derived, by rank: `IN_REVIEW` records, then a summary that asks (`question:`,
+  `stuck:`, `stalled:`), then `decision` and `triage` records, then those pinned with a `next`
+  rank (`next_set` pins).
+- ***Quick feedback*** and ***Design session***: what only the user can settle: `WAITING`
+  records asking a `question:`, `stuck:` or `stalled:`, and every open record of kind `decision`,
+  `triage`, `action`, `ritual` or `event`. Design session holds the ones of tier `design` or
+  `architecture`, or `stuck:`; the rest is quick feedback.
 - ***In progress***, ***In review***, ***Agent queue*** (`issue` records that are `TODO`
   with a route) and ***Backlog***, grouped by project.
 

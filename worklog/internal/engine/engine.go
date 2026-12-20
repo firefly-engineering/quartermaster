@@ -139,7 +139,7 @@ type Plan struct {
 // Write is a file's new content. The Tx must have read Rel first (a file to create is read as
 // missing), so the hash check has a base. Src equal to what was read writes nothing.
 type Write struct {
-	Rel     string // vault-relative, slash-separated, ending in `.md`
+	Rel     string // vault-relative, slash-separated, ending in `.md`, `.base` or `.css`
 	Src     []byte
 	Journal bool // Rel is a day's note: its source must parse, and is settled as Mutate settles it
 }
@@ -407,11 +407,12 @@ func (r *reader) stale() (string, error) {
 	return "", nil
 }
 
-// writableExts are the extensions of the files the engine reads and writes: notes, and the
-// Bases files (`Work items.base`) that views of the notes are defined in (ADR 0021).
-var writableExts = []string{".md", ".base"}
+// writableExts are the extensions of the files the engine reads and writes: notes, the
+// Bases files (`Work items.base`) that views of the notes are defined in (ADR 0021), and the
+// dashboard's CSS snippet.
+var writableExts = []string{".md", ".base", ".css"}
 
-// checkRel refuses a path that is not a vault-relative, slash-separated `.md` or `.base` file
+// checkRel refuses a path that is not a vault-relative, slash-separated `.md`, `.base` or `.css` file
 // outside the suite's own directory.
 func checkRel(rel string) error {
 	base := path.Base(rel)
