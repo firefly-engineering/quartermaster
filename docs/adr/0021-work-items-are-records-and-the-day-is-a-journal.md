@@ -35,6 +35,9 @@ So:
   *Agent queue*, and *Backlog* grouped by project. *Next* is curated, as `next_set` curates
   it today, by writing ranks; every other view is a filter. A record's ▶ is its `run`
   property: a URL in a property renders as a link a click opens, so the button works in a view.
+  Amended by [ADR 0022](0022-the-dashboard-says-what-to-do-next.md): *Next* is derived from the
+  records' states and `next` is an optional pin; every open record has a `run`; *Waiting on you*
+  splits into *Quick feedback* and *Design session*.
 - **The day's note is a journal.** It keeps the status line, the day's objectives and the
   day's Parts, which link the records they concern. It holds no buckets, no *Next* and no
   carry-over: an open record is open on the dashboard until it closes. Tomorrow's note starts
