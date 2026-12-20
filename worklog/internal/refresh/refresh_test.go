@@ -1147,3 +1147,125 @@ func TestBatchRefresh(t *testing.T) {
 		}
 	})
 }
+
+// TestTodoDeadSendPane is #383: a TODO record with a pane and no ws (from a send) drops its pane
+// once rex no longer lists it, keeps it while rex still lists it in any status, and keeps it with
+// a skipped reason when rex fails.
+func TestTodoDeadSendPane(t *testing.T) {
+	t.Parallel()
+	openRef := func(t *testing.T) tracker.Tracker {
+		t.Helper()
+		tr := trackertest.New(t)
+		tr.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 1}, State: tracker.Open})
+		return tr
+	}
+	t.Run("pane gone: dropped, record stays TODO", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			edit func(*rextest.State)
+		}{
+			{"workspace gone", func(*rextest.State) {}},
+			{"pane gone in live workspace", func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Workspace: "w1", Tab: "w1/t2", Pane: "w1/p2", Status: rex.Idle})
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				rx := rextest.New(t)
+				rx.Edit(tc.edit)
+				v := newVault(t)
+				v.add("r-1", "state: TODO\nkind: issue\nref: o/r#1\npane: w1/p1\n")
+				applied, skipped := v.run(Reconciler{Tracker: openRef(t), Rex: rx.Client()})
+				want := []Applied{{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO", Pane: "w1/p1"}}
+				if !slices.EqualFunc(applied, want, func(a, b Applied) bool {
+					return equalApplied(a, b) && a.Pane == b.Pane && a.Tab == b.Tab && a.Workspace == b.Workspace
+				}) {
+					t.Errorf("applied %+v, want %+v", applied, want)
+				}
+				if len(skipped) != 0 {
+					t.Errorf("skipped %+v, want none", skipped)
+				}
+				if w := rx.Writes(); w != "" {
+					t.Errorf("rex writes %q, want none", w)
+				}
+				if r := v.get("r-1"); r.State != note.Todo || r.Pane != "" {
+					t.Errorf("r-1 %+v, want TODO with empty pane", r)
+				}
+			})
+		}
+	})
+	t.Run("pane alive: kept for every status", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			kind   string
+			status string
+		}{
+			{"working", "claude", rex.Working},
+			{"idle", "claude", rex.Idle},
+			{"done", "claude", rex.Done},
+			{"blocked", "claude", rex.Blocked},
+			{"no status", "claude", ""},
+			{"shell only", "", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				rx := rextest.New(t)
+				rx.Edit(func(s *rextest.State) {
+					s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Kind: tc.kind, Status: tc.status})
+				})
+				v := newVault(t)
+				v.add("r-1", "state: TODO\nkind: issue\nref: o/r#1\npane: w1/p1\n")
+				before := v.all()
+				applied, skipped := v.run(Reconciler{Tracker: openRef(t), Rex: rx.Client()})
+				if len(applied) != 0 || v.all() != before {
+					t.Errorf("applied %+v, record changed", applied)
+				}
+				if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "w1/p1") {
+					t.Errorf("skipped %+v, want reason naming w1/p1", skipped)
+				}
+				if w := rx.Writes(); w != "" {
+					t.Errorf("rex writes %q, want none", w)
+				}
+				if r := v.get("r-1"); r.State != note.Todo || r.Pane != "w1/p1" {
+					t.Errorf("r-1 %+v", r)
+				}
+			})
+		}
+	})
+	t.Run("rex error: kept and skipped", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Fail = map[string]string{"session.list_blocks": "rex daemon unreachable"}
+		})
+		v := newVault(t)
+		v.add("r-1", "state: TODO\nkind: issue\nref: o/r#1\npane: w1/p1\n")
+		before := v.all()
+		applied, skipped := v.run(Reconciler{Tracker: openRef(t), Rex: rx.Client()})
+		if len(applied) != 0 || v.all() != before {
+			t.Errorf("applied %+v, record changed", applied)
+		}
+		if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "rex:") {
+			t.Errorf("skipped %+v, want rex error reason", skipped)
+		}
+		if r := v.get("r-1"); r.State != note.Todo || r.Pane != "w1/p1" {
+			t.Errorf("r-1 %+v", r)
+		}
+	})
+	t.Run("TODO with ws is not a send pane and is left alone", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		v := newVault(t)
+		v.add("r-1", "state: TODO\nkind: issue\nref: o/r#1\npane: w1/p1\nws: /ws/o/r/issue-1\n")
+		before := v.all()
+		applied, _ := v.run(Reconciler{Tracker: openRef(t), Rex: rx.Client()})
+		if len(applied) != 0 || v.all() != before {
+			t.Errorf("applied %+v, record changed", applied)
+		}
+		if calls := rx.Calls(); len(calls) != 0 {
+			t.Errorf("rex calls %q, want none", calls)
+		}
+	})
+}
