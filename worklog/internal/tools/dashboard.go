@@ -35,7 +35,7 @@ type DashboardOutput struct {
 	Skipped   string          `json:"skipped,omitempty" jsonschema:"why they were not committed"`
 }
 
-// dashboard writes Work items.base and Dashboard.md at the vault's root (ADR 0021), the folder
+// dashboard writes Work items.base, Dashboard.md and Projects.md at the vault's root (ADR 0021), the folder
 // beside the dated notes and `items/`, and the CSS snippet under `.obsidian/snippets/`. A file that exists and differs from what is generated
 // is the developer's, who owns the layout once it is written: it is kept unless force. A file
 // already as generated is left alone, so a second run changes nothing.
@@ -43,14 +43,27 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 	if _, err := d.vault(); err != nil {
 		return DashboardOutput{}, err
 	}
+	known := d.knownProjects(nil)
 	gen := []struct {
 		rel string
 		src func(cur []byte) []byte
+		// merge marks a file the developer edits by design: it is never kept nor replaced, only
+		// completed. src is then the file with what it lacks added.
+		merge bool
 	}{
-		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base() }},
+		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base() }, false},
 		// The page keeps the pulse block bosun wrote, so a regeneration is not a change.
-		{dashboard.PageFile, dashboard.PageKeeping},
-		{dashboard.SnippetFile, func([]byte) []byte { return dashboard.Snippet() }},
+		{dashboard.PageFile, dashboard.PageKeeping, false},
+		{dashboard.SnippetFile, func([]byte) []byte { return dashboard.Snippet() }, false},
+		// Projects.md holds the developer's choices: a regeneration, forced or not, only adds
+		// the projects it lacks, ticked.
+		{dashboard.ProjectsFile, func(cur []byte) []byte {
+			src, _, err := dashboard.MergeProjects(cur, known)
+			if err != nil {
+				return cur // not properties: the developer's file, kept
+			}
+			return src
+		}, true},
 	}
 	results := make([]string, len(gen))
 	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "dashboard",
@@ -65,7 +78,7 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 				switch {
 				case existed && bytes.Equal(cur, src):
 					results[i] = DashboardUnchanged
-				case existed && !in.Force:
+				case existed && !in.Force && !g.merge:
 					results[i] = DashboardKept
 				default:
 					results[i] = DashboardWritten

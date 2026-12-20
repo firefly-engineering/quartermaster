@@ -1,6 +1,7 @@
 filters:
   and:
     - file.inFolder("items")
+    - file("Projects.md").properties[repo] != false
 formulas:
   action: "if(run.isEmpty() || state == \"DONE\" || state == \"DROPPED\", \"\", link(run, if(state == \"IN_REVIEW\", \"\U0001F50D review\", if(route.isEmpty() == false, \"▶ \" + route, \"\U0001F4AC discuss\"))))"
   icon: "if(state == \"TODO\", \"⬜\", if(state == \"IN_PROGRESS\", \"\U0001F504\", if(state == \"IN_REVIEW\", \"\U0001F50D\", if(state == \"WAITING\", \"⏳\", if(state == \"DONE\", \"✅\", \"❌\")))))"
