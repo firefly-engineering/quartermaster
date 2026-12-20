@@ -326,15 +326,25 @@ type triageListed struct {
 	} `json:"comments"`
 }
 
-// Triage runs two `gh issue list` of project's open issues, up to 200 each: those labelled
-// neither Label, LabelHuman, LabelNeedsInfo nor LabelWontfix, which are the unlabelled ones
-// and the LabelTriage ones, then those labelled LabelNeedsInfo, kept when their reporter
-// replied (ReporterReplied). The first is a search of negated labels, which GitHub ANDs with
-// gh's own `state:open` and `repo:`; the second filters server-side with --label. Like Ready, it
-// drops any issue of another repo, and it never lists a PR.
+// Triage first checks `gh api repos/<project>` for `has_issues` (a 304 through ghcache when
+// unchanged, costing no rate limit); when issues are disabled, it returns none and no error
+// without running `gh issue list`. Otherwise it runs two `gh issue list` of project's open
+// issues, up to 200 each: those labelled neither Label, LabelHuman, LabelNeedsInfo nor
+// LabelWontfix, which are the unlabelled ones and the LabelTriage ones, then those labelled
+// LabelNeedsInfo, kept when their reporter replied (ReporterReplied). The first is a search of
+// negated labels, which GitHub ANDs with gh's own `state:open` and `repo:`; the second filters
+// server-side with --label. Like Ready, it drops any issue of another repo, and it never lists
+// a PR.
 // shortcut: issues past the first 200 of either list are not seen, and a needs-info issue's
 // comments are gh's first page; page with `gh api` once a project outgrows that.
 func (g *GitHub) Triage(ctx context.Context, project string) ([]Issue, error) {
+	enabled, err := g.hasIssues(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, nil
+	}
 	search := "-label:" + Label + " -label:" + LabelHuman + " -label:" + LabelNeedsInfo + " -label:" + LabelWontfix
 	issues, err := g.triageList(ctx, project, "--search", search)
 	if err != nil {
@@ -345,6 +355,25 @@ func (g *GitHub) Triage(ctx context.Context, project string) ([]Issue, error) {
 		return nil, err
 	}
 	return append(issues, info...), nil
+}
+
+// hasIssues reports whether project's GitHub repo has issues enabled, read with one REST read
+// (`gh api repos/<project>`), which a ghcache turns into a 304 when unchanged.
+func (g *GitHub) hasIssues(ctx context.Context, project string) (bool, error) {
+	out, err := g.gh(ctx, "api", "repos/"+project)
+	if err != nil {
+		return false, err
+	}
+	var repo struct {
+		HasIssues *bool `json:"has_issues"`
+	}
+	if err := json.Unmarshal(out, &repo); err != nil {
+		return false, fmt.Errorf("gh: %s: %w", project, err)
+	}
+	if repo.HasIssues == nil {
+		return false, fmt.Errorf("gh: %s: no has_issues field", project)
+	}
+	return *repo.HasIssues, nil
 }
 
 // triageList runs one `gh issue list` of open issues with extra args and keeps those NeedsTriage.

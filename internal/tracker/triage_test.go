@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache/ghcachetest"
 )
 
 func TestNeedsTriage(t *testing.T) {
@@ -54,10 +57,14 @@ func TestNeedsTriage(t *testing.T) {
 	}
 }
 
-// ghTriage answers each `gh issue list` of Triage: the search's by unlabelled, the --label one's by info.
+// ghTriage answers Triage's `gh api repos/<project>` with has_issues: true, and each `gh issue
+// list` of Triage: the search's by unlabelled, the --label one's by info.
 func ghTriage(unlabelled, info string, calls *[][]string) Runner {
 	return func(_ context.Context, args ...string) ([]byte, error) {
 		*calls = append(*calls, args)
+		if len(args) >= 1 && args[0] == "api" {
+			return []byte(`{"has_issues":true}`), nil
+		}
 		if slices.Contains(args, "--label") {
 			return []byte(info), nil
 		}
@@ -103,6 +110,7 @@ func TestGitHubTriage(t *testing.T) {
 	}
 	json := "number,title,body,url,labels,author,comments"
 	want := [][]string{
+		{"api", "repos/o/r"},
 		{"issue", "list", "-R", "o/r", "--state", "open", "--limit", "200", "--json", json, "--search",
 			"-label:ready-for-agent -label:ready-for-human -label:needs-info -label:wontfix"},
 		{"issue", "list", "-R", "o/r", "--state", "open", "--limit", "200", "--json", json, "--label", "needs-info"},
@@ -111,10 +119,54 @@ func TestGitHubTriage(t *testing.T) {
 		t.Errorf("calls %q\nwant %q", calls, want)
 	}
 	if _, err := NewGitHub((&recorder{out: "{"}).run).Triage(t.Context(), "o/r"); err == nil {
-		t.Error("garbled list accepted")
+		t.Error("garbled repo accepted")
+	}
+	if _, err := NewGitHub((&recorder{out: "{}"}).run).Triage(t.Context(), "o/r"); err == nil {
+		t.Error("repo with no has_issues accepted")
 	}
 	if _, err := NewGitHub((&recorder{err: errors.New("boom")}).run).Triage(t.Context(), "o/r"); err == nil || err.Error() != "gh: boom" {
+		t.Errorf("failing repo check: %v", err)
+	}
+	enabledRepo := func(listOut string, listErr error) Runner {
+		return func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) >= 1 && args[0] == "api" {
+				return []byte(`{"has_issues":true}`), nil
+			}
+			return []byte(listOut), listErr
+		}
+	}
+	if _, err := NewGitHub(enabledRepo("{", nil)).Triage(t.Context(), "o/r"); err == nil {
+		t.Error("garbled list accepted")
+	}
+	if _, err := NewGitHub(enabledRepo("", errors.New("boom"))).Triage(t.Context(), "o/r"); err == nil || err.Error() != "gh: boom" {
 		t.Errorf("failing list: %v", err)
+	}
+}
+
+// TestGitHubTriageIssuesDisabled: a repo with has_issues: false has no triage candidates and
+// never runs `gh issue list`; behind a ghcache, a second Triage is a 304.
+func TestGitHubTriageIssuesDisabled(t *testing.T) {
+	t.Parallel()
+	fake := ghcachetest.New()
+	fake.Set("repos/o/r", `W/"r1"`, `{"has_issues":false}`)
+	g := NewGitHub(ghcache.Open(t.TempDir(), ghcache.DefaultMaxAge, nil).Wrap(fake.Run))
+
+	for range 2 {
+		got, err := g.Triage(t.Context(), "o/r")
+		if err != nil {
+			t.Fatalf("Triage: %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("got %+v, want none", got)
+		}
+	}
+	if full, nm := fake.Answers(); full != 1 || nm != 1 {
+		t.Errorf("full %d, not modified %d; want 1 and 1", full, nm)
+	}
+	for _, call := range fake.Calls() {
+		if len(call) == 0 || call[0] != "api" {
+			t.Errorf("unexpected non-api call %q", call)
+		}
 	}
 }
 
