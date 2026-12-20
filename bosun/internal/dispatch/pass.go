@@ -702,9 +702,18 @@ func (r *run) recordOf(ctx context.Context, by worklog.RecordBy) (*worklog.Item,
 	return &it, nil
 }
 
-// skipClaimed says that the issue ref is left alone because its record is claimed or finished.
+// skipClaimed says that the issue ref is left alone because its record is claimed, marked or finished.
 func (r *run) skipClaimed(ref string, it worklog.Item) {
-	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, it.State)); err != nil {
+	why := it.State
+	if it.State == "TODO" {
+		switch {
+		case it.Ws != "":
+			why += " with ws " + it.Ws
+		case it.Pane != "":
+			why += " with pane " + it.Pane + " from a send"
+		}
+	}
+	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, why)); err != nil {
 		r.report(err)
 	}
 }

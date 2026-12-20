@@ -648,6 +648,15 @@ func TestClaimedRecordIsNotPicked(t *testing.T) {
 		{"dropped, closed",
 			&notes{closed: map[string]worklog.Item{"r-1": {Repo: "o/r", Kind: "issue", ID: "r-1", State: "DROPPED", Ref: "o/r#1"}}},
 			"o/r#1: skipped: ^r-1 is DROPPED"},
+		{"TODO with pane from a send",
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Pane: "w1/p2"}}}},
+			"o/r#1: skipped: ^r-1 is TODO with pane w1/p2 from a send"},
+		{"TODO with ws",
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Ws: "/w/r/issue-1"}}}},
+			"o/r#1: skipped: ^r-1 is TODO with ws /w/r/issue-1"},
+		{"TODO with ws and pane",
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Pane: "w1/p2", Ws: "/w/r/issue-1"}}}},
+			"o/r#1: skipped: ^r-1 is TODO with ws /w/r/issue-1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

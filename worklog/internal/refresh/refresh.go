@@ -33,6 +33,9 @@
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
 //     the name the dispatch gave it stopped without moving its item: it goes to WAITING with
 //     [StalledPrefix], for attention to list. A working or renamed agent, and a session's, move nothing.
+//   - rex, for a TODO record with a pane and no ws (from a send): its pane gone from rex drops
+//     `pane` while keeping the record TODO, so bosun can pick it. A pane rex still lists is kept
+//     whatever its agent's status; a rex read failure leaves it too, with a skipped reason.
 //   - rex, for a record of kind `send` with a pane, whose summary does not say it is acked: the
 //     agent it was sent to, once settled, has replied when its output after the record's
 //     prompt holds GitHub links; the summary becomes `acked: <links>`, and later links are
@@ -101,7 +104,7 @@ type Applied struct {
 	Status  string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
 	Links   []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
 	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
-	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch: the pane dropped from its marker"`
+	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch, or a TODO record whose send pane is gone: the pane dropped from its marker"`
 	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch: the tab closed with it; absent when it was gone already"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
 	Workspace string `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
@@ -340,6 +343,20 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		}
 		reasons = append(reasons, reason)
 	}
+	// A TODO record with a pane and no ws was prompted by a send (spec §9.1). Once rex no longer
+	// lists the pane, drop it so bosun can pick the record; a live pane is kept, whatever its
+	// agent's status.
+	if rec.Pane != "" && rec.WS == "" && from == note.Todo {
+		checked = true
+		gone, reason := g.paneGone(ctx, rec.Pane)
+		if gone {
+			c := m
+			c.To, c.state, c.Pane = from.String(), from, rec.Pane
+			p.moves = append(p.moves, c)
+			return
+		}
+		reasons = append(reasons, reason)
+	}
 	if rec.Kind == record.KindSend {
 		checked = true
 		switch status {
@@ -508,7 +525,7 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.Pane != "" && r.Pane != m.Pane {
 		return fmt.Errorf("it no longer records pane %s", m.Pane)
 	}
-	if m.Workspace == "" && m.Pane == "" && (r.Pane != m.pane || r.WS != m.ws) {
+	if m.Workspace == "" && r.WS != m.ws || m.Pane == "" && r.Pane != m.pane {
 		return fmt.Errorf("its marker changed since refresh read it")
 	}
 	if m.kind == record.KindBatch && m.state != m.from && (m.state == note.Done || m.state == note.Dropped) {

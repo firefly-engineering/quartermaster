@@ -42,6 +42,24 @@ func (g *gatherer) worker(ctx context.Context, pane, ws string) (waiting, reason
 	return "", fmt.Sprintf("its worker %s in pane %s is %s", p.Kind, pane, p.Status)
 }
 
+// paneGone reports whether pane, recorded on a TODO record by a send (no ws), is gone from rex.
+// A pane rex still lists is kept whatever its agent's status; a rex read failure leaves it too.
+func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason string) {
+	p, err := g.Rex.PaneGet(ctx, pane)
+	switch {
+	case rex.Code(err) == rex.PaneNotFound:
+		return true, ""
+	case err != nil:
+		return false, "rex: " + err.Error()
+	case p.Kind != "" && p.Status != "":
+		return false, fmt.Sprintf("pane %s is still in rex (%s %s)", pane, p.Kind, p.Status)
+	case p.Kind != "":
+		return false, fmt.Sprintf("pane %s is still in rex (%s)", pane, p.Kind)
+	default:
+		return false, fmt.Sprintf("pane %s is still in rex", pane)
+	}
+}
+
 // closeTab closes the tab of pane, where a fresh dispatch in workspace ws started its
 // agent, under dispatch.CloseTab's guards. It returns the tab it closed, "" when the pane or its
 // tab was gone already; or why the pane stays, for this refresh, or for good when its agent was
