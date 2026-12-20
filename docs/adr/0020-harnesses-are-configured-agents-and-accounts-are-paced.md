@@ -35,6 +35,8 @@ anything stop unattended dispatch from spending a plan's quota faster than it re
   directory; the developer's status line pipes into it. A usage that cannot be read, or a
   reading older than a window's reset, is unknown: bosun dispatches, and says so once per tick.
 
+Partly superseded by [ADR 0024](0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md): a tier names its minimum model, dispatch picks a channel by quota slack, and a channel, not a harness, names its pool.
+
 ## Why
 
 Effort and model are start flags of one program, so a harness with its own arguments expresses a
