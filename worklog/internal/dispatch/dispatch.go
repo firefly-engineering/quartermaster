@@ -44,6 +44,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
 // The modes.
@@ -363,6 +364,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	res.Workspace = ws
+
+	// agy asks about a folder it does not know, and the agent would wait on the answer.
+	if harness.TrustFile != "" {
+		if err := trust.Add(harness.TrustFile, ws); err != nil {
+			return Result{}, fmt.Errorf("trusting the checkout in trust_file: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
+		}
+	}
 
 	// The agent starts idle, with nothing to work on: the claim goes to disk before it is told.
 	c := d.client()

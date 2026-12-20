@@ -1,6 +1,7 @@
 package refresh
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -898,4 +899,54 @@ func TestFinishingRefreshClosesTabAndCheckout(t *testing.T) {
 			t.Errorf("i4 %+v", r)
 		}
 	})
+}
+
+// TestRemovedCheckoutIsUntrusted: the refresh that removes a checkout drops its entry, and no
+// other, from the trust files; a file it cannot edit is a warning, and the checkout still goes.
+func TestRemovedCheckoutIsUntrusted(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/o/r/issue-1"
+	trusted := `{"trustedWorkspaces": ["/ws/o/r", "` + ws + `", "/ws/o/r/issue-10"]}`
+	for _, c := range []struct {
+		name, body, want string
+		git              error
+		warnings         int
+	}{
+		{"removed", trusted, `{"trustedWorkspaces":["/ws/o/r","/ws/o/r/issue-10"]}`, nil, 0},
+		{"checkout kept", trusted, `{"trustedWorkspaces":["/ws/o/r","` + ws + `","/ws/o/r/issue-10"]}`, errors.New("dirty"), 0},
+		{"unparsable", "{", "{", nil, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(file, []byte(c.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			v := newVault(t)
+			v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
+			git := &gitCalls{err: c.git}
+			plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(),
+				Git: git.run, Projects: config.Projects{Root: "/src"}, TrustFiles: []string{file}})
+			if w := plan.Warnings(); len(w) != c.warnings {
+				t.Errorf("warnings %q, want %d", w, c.warnings)
+			}
+			if _, _, err := v.apply(plan); err != nil {
+				t.Fatal(err)
+			}
+			if got := v.get("i1").WS; (got == "") != (c.git == nil) {
+				t.Errorf("ws %q", got)
+			}
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got bytes.Buffer
+			if json.Compact(&got, b) != nil {
+				got.Write(b)
+			}
+			if got.String() != c.want {
+				t.Errorf("trust file %s, want %s", got.String(), c.want)
+			}
+		})
+	}
 }

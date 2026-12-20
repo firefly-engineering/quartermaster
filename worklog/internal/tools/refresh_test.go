@@ -663,3 +663,14 @@ func TestRefreshBackfillsRun(t *testing.T) {
 		t.Errorf("second refresh: %v %+v", err, out)
 	}
 }
+
+// TestRefreshUntrustsCheckout: the refresh tool hands the config's trust files to the reconciler,
+// so a removed checkout is dropped from them.
+func TestRefreshUntrustsCheckout(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, nil)
+	d.Config.Harness = map[string]config.Harness{"agy": {Kind: "antigravity", TrustFile: "/agy/settings.json"}}
+	if got := d.reconciler().TrustFiles; !slices.Equal(got, []string{"/agy/settings.json"}) {
+		t.Errorf("trust files %q", got)
+	}
+}

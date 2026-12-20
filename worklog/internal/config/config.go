@@ -153,6 +153,22 @@ type Harness struct {
 	// Pool narrows an antigravity account to one of its pools, an `agy usage` group's name such
 	// as "Gemini Models"; empty counts every pool.
 	Pool string `toml:"pool"`
+	// TrustFile is the settings file an antigravity harness keeps its trusted folders in: a fresh
+	// dispatch adds its checkout there, so agy does not ask about it (package trust). Empty leaves
+	// agy to ask.
+	TrustFile string `toml:"trust_file"`
+}
+
+// TrustFiles is every harness's TrustFile, sorted, each once.
+func (c Config) TrustFiles() []string {
+	var files []string
+	for _, h := range c.Harness {
+		if h.TrustFile != "" {
+			files = append(files, h.TrustFile)
+		}
+	}
+	slices.Sort(files)
+	return slices.Compact(files)
 }
 
 // AccountName is the account h draws on: Account, or Kind when it names none.
@@ -409,6 +425,9 @@ func validateHarnesses(cfg Config) error {
 		if p := cfg.Harness[name].Pool; p != "" && kind != quota.KindAntigravity {
 			return fmt.Errorf("harness.%s.pool is for an antigravity harness: kind %q has no pools", name, kind)
 		}
+		if f := cfg.Harness[name].TrustFile; f != "" && kind != quota.KindAntigravity {
+			return fmt.Errorf("harness.%s.trust_file is for an antigravity harness: kind %q has none", name, kind)
+		}
 		if base, k, ok := counterOf(name); ok && k > 1 {
 			if _, other := cfg.Harness[base]; other {
 				return fmt.Errorf("harness %q reads as agent %q's %d-th: rename one, as an agent's name carries its harness's", name, base, k)
@@ -576,6 +595,14 @@ func expandPaths(cfg *Config, home string) error {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
 		*f.p = v
+	}
+	for name, h := range cfg.Harness {
+		v, err := expand(h.TrustFile, home)
+		if err != nil {
+			return fmt.Errorf("harness.%s.trust_file: %w", name, err)
+		}
+		h.TrustFile = v
+		cfg.Harness[name] = h
 	}
 	for key, p := range cfg.Projects.Repos {
 		v, err := expand(p.Path, home)

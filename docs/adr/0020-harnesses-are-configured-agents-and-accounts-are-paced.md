@@ -12,7 +12,10 @@ anything stop unattended dispatch from spending a plan's quota faster than it re
   an agent started for one harness is never reused for another.
 - **Antigravity is a harness kind** (`kind = "antigravity"`, `command = "agy"`): it reports
   OSC 7501 ([#193](https://github.com/firefly-engineering/quartermaster/issues/193)), its
-  foreground process is `antigravity`, and it expands `/<skill>` itself.
+  foreground process is `antigravity`, and it expands `/<skill>` itself. It asks whether to trust
+  each new folder, so a harness may name agy's settings file as `trust_file`: a `fresh` dispatch
+  trusts its checkout there before the agent starts, and `refresh` drops it with the checkout
+  ([#365](https://github.com/firefly-engineering/quartermaster/issues/365)).
 - **A task's tier comes from its issue.** Triage writes a `tier:<name>` label when it makes an
   issue `ready-for-agent`; bosun copies it onto the work item. No label, or one naming an
   unknown tier, gives no tier: the item goes to `[tiers] default`.

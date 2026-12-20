@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1148,4 +1149,76 @@ func TestFreshBatch(t *testing.T) {
 	if r := f.rec(t, "batch"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws {
 		t.Errorf("record %+v", r)
 	}
+}
+
+// TestFreshTrusts adds the checkout to an antigravity harness's trust_file, once however often
+// it is dispatched, and keeps the rest of the file.
+func TestFreshTrusts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	file := f.antigravity(t, `{"model": "m", "trustedWorkspaces": ["/other"]}`)
+	for range 2 {
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Model             string
+			TrustedWorkspaces []string
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		ws := filepath.Join(f.root, "o", "r", "issue-11")
+		if got.Model != "m" || !slices.Equal(got.TrustedWorkspaces, []string{"/other", ws}) {
+			t.Errorf("trust file %s", b)
+		}
+		f.agents() // its worker is gone, and the record waits
+		f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" })
+	}
+}
+
+// TestFreshTrustsBeforeStart: what rex writes over the trust file as the agent starts is what
+// stays, so the checkout was added before.
+func TestFreshTrustsBeforeStart(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	file := f.antigravity(t, "{}")
+	f.rex.Edit(func(s *rextest.State) { s.OnStart = &rextest.File{Path: file, Text: "started"} })
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "started" {
+		t.Errorf("trust file %q, %v: written after the agent started", b, err)
+	}
+}
+
+// TestFreshTrustFails starts no agent and leaves the record when the trust file does not parse.
+func TestFreshTrustFails(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	file := f.antigravity(t, "{not json")
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), filepath.Base(file)) || !strings.Contains(err.Error(), "is not moved") {
+		t.Fatalf("err %v, want one naming the file", err)
+	}
+	if f.started() {
+		t.Errorf("rex was written to: %s", f.rex.Writes())
+	}
+	if f.records(t) != f.initial {
+		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}
+
+// antigravity makes the default harness an antigravity one whose trust file holds body, and
+// returns the file.
+func (f *fixture) antigravity(t *testing.T, body string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	write(t, file, body)
+	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "antigravity", Command: "agy", TrustFile: file}}
+	return file
 }
