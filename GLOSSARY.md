@@ -65,7 +65,8 @@ and belongs to them.
 ## Batch
 
 A work item covering several tickets, run by one `/mass-implement` on one **harness**. It
-has no ref, and its tier is any one of its tickets' tiers.
+has no ref, and its tier is any one of its tickets' tiers. Each ticket it covers is a **member**: it
+keeps its own **record**, which names the batch, and is claimed with it.
 
 ## Route
 

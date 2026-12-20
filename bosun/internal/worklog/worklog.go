@@ -64,6 +64,7 @@ type recordView struct {
 	Title    string `json:"title"`
 	Repo     string `json:"repo"`
 	Ref      string `json:"ref"`
+	Batch    string `json:"batch"`
 	Tier     string `json:"tier"`
 	Kind     string `json:"kind"`
 	PR       string `json:"pr"`
@@ -199,20 +200,22 @@ type Objective struct {
 	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
 }
 
-// Kinds of record, as the worklog names them (spec §4.5). bosun writes these two.
+// Kinds of record, as the worklog names them (spec §4.5). bosun writes these three.
 const (
 	KindIssue = "issue" // work on an issue, dispatched to an agent
+	KindBatch = "batch" // several issues dispatched to one agent (ADR 0023), written by UpsertBatch
 	KindEvent = "event" // something only the developer can settle (ADR 0018)
 )
 
 // Item is a work item: a record (spec §4.5), as day_read and record_read give it.
 type Item struct {
 	Repo  string // the project it is in, owner/repo; "" for none, as a bosun event of no project
-	Kind  string // issue, decision, triage, action, ritual, event or send
+	Kind  string // issue, batch, decision, triage, action, ritual, event or send
 	ID    string // the record's id
 	Title string
 	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
 	Ref   string // the issue or PR it is about, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
+	Batch string // the id of the batch it is a member of, "" for none
 	Tier  string
 	Pane  string // its dispatch marker's pane, "" for none
 	Ws    string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
@@ -264,7 +267,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 
 // item is r as bosun's Item.
 func (r recordView) item() Item {
-	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Tier: r.Tier}
+	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier}
 	if r.Dispatch != nil {
 		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}
@@ -350,19 +353,48 @@ func (c *Client) UpsertItem(ctx context.Context, it NewItem) (Item, error) {
 	return v.Record.item(), nil
 }
 
+// NewBatch is a batch to write whole (`batch`, batch_upsert): a record of kind KindBatch with no
+// ref, and its members, the records that get `batch` set to its ID (ADR 0023).
+type NewBatch struct {
+	ID      string   `json:"id"`
+	Repo    string   `json:"repo"`
+	Title   string   `json:"title"`
+	Tier    string   `json:"tier,omitempty"`
+	Prompt  string   `json:"prompt"`
+	Members []string `json:"members"` // record ids, as UpsertItem returns them
+}
+
+// UpsertBatch writes the batch b and its members in one write, and returns the batch's record;
+// Dispatch with its id then claims it and every member. It is ErrClaimed when a member, or the
+// batch, is claimed or finished; nothing is written then.
+func (c *Client) UpsertBatch(ctx context.Context, b NewBatch) (Item, error) {
+	out, err := c.call(ctx, "batch", b)
+	if err != nil {
+		return Item{}, asClaimed(err)
+	}
+	var v struct {
+		Record recordView `json:"record"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return Item{}, fmt.Errorf("worklog note batch: %w", err)
+	}
+	return v.Record.item(), nil
+}
+
 // Dispatch modes, as task_dispatch names them (spec §9.2).
 const (
 	Session = "session" // sends the item's prompt to the project's session
 	Fresh   = "fresh"   // starts a new agent in the ref's own workspace
 )
 
-// ErrClaimed is the error of a dispatch the worklog refused because its record is claimed or
+// ErrClaimed is the error of a dispatch, or a batch, the worklog refused because a record is claimed or
 // finished (IN_PROGRESS, DONE or DROPPED): someone else has the work, which is no failure of
 // bosun's (ADR 0021).
 var ErrClaimed = errors.New(claim.Refused)
 
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
-// leaves the item as it was.
+// leaves the item as it was. A batch's members are claimed with it, and one that someone else
+// has refuses the dispatch, as ErrClaimed.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
 }
@@ -376,13 +408,18 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 		in["instruction"] = instruction
 	}
 	_, err := c.call(ctx, "dispatch", in)
+	return asClaimed(err)
+}
+
+// asClaimed is err as ErrClaimed when it is the worklog's refusal of a claimed record, else err.
+func asClaimed(err error) error {
 	if err != nil && strings.Contains(err.Error(), claim.Refused) {
 		return claimed{err}
 	}
 	return err
 }
 
-// claimed is a refused dispatch's error, as the worklog says it, which is ErrClaimed.
+// claimed is a refusal's error, as the worklog says it, which is ErrClaimed.
 type claimed struct{ error }
 
 func (e claimed) Is(target error) bool { return target == ErrClaimed }

@@ -166,6 +166,15 @@ func All(d Deps) []Tool {
 				"so no ▶ link",
 			Run: d.itemUpsert,
 		},
+		Def[BatchUpsertInput, BatchUpsertOutput]{
+			Name: "batch_upsert", Verb: "batch",
+			Description: "Create or rewrite a batch (ADR 0023), a record of kind batch with no ref: several issues of one project " +
+				"run by one agent. It writes the batch's title, repo, tier and prompt, and batch: <id> on each member, in one " +
+				"commit. Members are issue records that exist; one that is claimed, or in another open batch, refuses the " +
+				"whole write. A batch that is IN_PROGRESS, DONE or DROPPED is refused. It moves no state: task_dispatch " +
+				"with the batch's id claims it and its members",
+			Run: d.batchUpsert,
+		},
 		Def[ItemTransitionInput, ItemTransitionOutput]{
 			Name: "item_transition", Verb: "transition",
 			Description: "Move a record through the state model (spec §4.3) with a summary: the PR, commit, evidence or " +
@@ -299,7 +308,7 @@ func All(d Deps) []Tool {
 				"creates or reuses the ref's workspace, named issue-<N>, a Linear issue's lowercased identifier or a private task's lowercased id, or the batch's, named after its item id (jj workspace, else git " +
 				"worktree, under dispatch.workspace_root), starts the harness [tiers] maps the item's tier to (default " +
 				"when it has none) in a new tab there and prompts it, with /implement <url>, a private task's title, description and comments, or the batch's prompt, " +
-				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane and ws). Dispatched fresh " +
+				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane and ws). A batch's members, the records whose batch names it, move to IN_PROGRESS with it, and one that someone else claimed refuses the dispatch. Dispatched fresh " +
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
 			Run: d.taskDispatch,
 		},

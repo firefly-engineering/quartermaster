@@ -28,6 +28,7 @@ type RecordView struct {
 	Title    string        `json:"title,omitempty"`
 	Repo     string        `json:"repo,omitempty" jsonschema:"its project, owner/repo"`
 	Ref      string        `json:"ref,omitempty" jsonschema:"the issue it is about, owner/repo#N, <workspace>/<TEAM>-<N> or beadwork:owner/repo/<task>"`
+	Batch    string        `json:"batch,omitempty" jsonschema:"the id of the batch it is a member of, whose agent works it"`
 	Tier     string        `json:"tier,omitempty"`
 	Route    string        `json:"route,omitempty"`
 	Labels   []string      `json:"labels,omitempty"`
@@ -35,7 +36,7 @@ type RecordView struct {
 	PR       string        `json:"pr,omitempty"`
 	Next     int           `json:"next,omitempty" jsonschema:"its rank in Next, 1 first; absent when it is not in Next"`
 	Run      string        `json:"run,omitempty" jsonschema:"its ▶ URL; absent without a prompt, or on a vault with no Shell commands id"`
-	Kind     string        `json:"kind,omitempty" jsonschema:"what the record is: issue, decision, triage, action, ritual, event or send"`
+	Kind     string        `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, action, ritual, event or send"`
 	Action   bool          `json:"action,omitempty" jsonschema:"a manual action: it has a done checkbox, and only the user ticks it"`
 	Done     bool          `json:"done,omitempty" jsonschema:"a manual action's checkbox is ticked"`
 	Created  string        `json:"created,omitempty"`
@@ -60,7 +61,7 @@ func recordWritten(path string, res engine.FilesResult) RecordWritten {
 func recordView(r *record.Record) (RecordView, error) {
 	v := RecordView{
 		ID: r.ID, Path: record.Dir + "/" + r.ID + ".md", Link: recordLink(r), State: r.State.String(), Title: r.Title,
-		Repo: r.Repo, Ref: refString(r), Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
+		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
 		PR: r.PR, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed,
 	}
 	if r.Pane != "" || r.WS != "" {

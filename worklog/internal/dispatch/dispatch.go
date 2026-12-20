@@ -17,7 +17,8 @@
 // dispatched again on purpose, the ones a stopped worker leaves a record in: WAITING, as after
 // an escalation (spec §9.2 step 9), and IN_REVIEW, as bosun's unblock pass does; the state is how
 // they are told apart from a claim, since a worker that is running leaves its record
-// IN_PROGRESS (record.Record.CheckClaim).
+// IN_PROGRESS (record.Record.CheckClaim). A batch is claimed with its members, the records whose
+// `batch` names it: one that someone else has refuses the whole dispatch (record.Tx.Claim).
 //
 // The order is the failure contract: workspace, then agent, then claim, then prompt. A
 // workspace that fails partway is removed, never one that was there before. A rex failure
@@ -163,7 +164,7 @@ func (d Dispatcher) dispatch(ctx context.Context, date, mode, instruction string
 		res.Ref = j.ref.String()
 	}
 	if j.rec != nil {
-		if err := j.rec.CheckClaim(); err != nil {
+		if err := d.store().CheckClaim(j.rec); err != nil {
 			return Result{}, fmt.Errorf("not dispatched: %w", err)
 		}
 		res.Item, res.Path = j.rec.ID, d.store().Path(j.rec.ID)
@@ -384,21 +385,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	res.To, res.Pane = project.Label, pane
 
-	var prev *record.Record
-	res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (string, error) {
-		r, err := tx.Get(rec.ID)
-		if err != nil {
-			return "", err
-		}
-		prev = r.Clone()
-		if err := r.Claim(freshSummary, date); err != nil {
-			return "", err
-		}
-		r.Pane, r.WS = pane, ws
-		if err := tx.Update(r); err != nil {
-			return "", err
-		}
-		return "claim " + rec.ID + " for pane " + pane, nil
+	var prev []*record.Record
+	res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
+		prev, err = tx.Claim(rec.ID, freshSummary, date, func(r *record.Record) { r.Pane, r.WS = pane, ws })
+		return "claim " + rec.ID + " for pane " + pane, err
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("the agent started in pane %s, workspace %s, but %s is not claimed: %w; it was not prompted",
@@ -408,10 +398,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	prompt := text + "\n\n" + send.Closing(send.Item(rec.ID), res.Path)
 	if err := c.AgentPrompt(ctx, pane, harness.Prompt(prompt)); err != nil {
 		left := "workspace " + ws + " is left in place, with its tab, pane " + pane
-		if _, uerr := d.store().Update(ctx, date, tool, rec.ID, func(r *record.Record) error {
-			r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = prev.State, prev.Summary, prev.Closed, prev.Next, prev.Pane, prev.WS
-			return nil
-		}); uerr != nil {
+		if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
 			return Result{}, fmt.Errorf("%w; %s, and %s is still claimed: %v", err, left, rec.ID, uerr)
 		}
 		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", err, left, rec.ID)

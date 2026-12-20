@@ -35,7 +35,7 @@ type ItemUpsertInput struct {
 	Title  string       `json:"title,omitempty" jsonschema:"one line; needed to create"`
 	Tier   *string      `json:"tier,omitempty" jsonschema:"the class of its work, from the worklog skill's tier table, as: design; picks the harness its prompts go to. null clears it"`
 	Route  *string      `json:"route,omitempty" jsonschema:"the next skill that moves it, as: /implement. null clears it"`
-	Kind   string       `json:"kind,omitempty" jsonschema:"what the record is: issue, decision, triage, ritual, event or send (a manual action is action_upsert's). A new record with a ref is an issue when absent; one with no ref needs it. Unchanged when absent on update"`
+	Kind   string       `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, ritual, event or send (a manual action is action_upsert's). A new record with a ref is an issue when absent; one with no ref needs it. Unchanged when absent on update"`
 	Labels []string     `json:"labels,omitempty" jsonschema:"the issue's own labels, replacing them; [] clears them"`
 	Prompt *PromptInput `json:"prompt,omitempty" jsonschema:"the prompt its ▶ link sends, written as its qm-prompt block; sets run when the vault has a Shell commands id. null drops the prompt and run"`
 	Body   string       `json:"body,omitempty" jsonschema:"its free notes: the body outside the prompt block, replacing what it held; unchanged when absent"`

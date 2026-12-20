@@ -20,7 +20,7 @@ views:
       - property: next
         direction: ASC
     limit: 20
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40
@@ -35,7 +35,7 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - '!(tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))'
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40
@@ -50,7 +50,7 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - (tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40
@@ -62,7 +62,7 @@ views:
     filters:
       and:
         - state == "IN_PROGRESS"
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40
@@ -74,7 +74,7 @@ views:
     filters:
       and:
         - state == "IN_REVIEW"
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40
@@ -85,10 +85,10 @@ views:
     name: Agent queue
     filters:
       and:
-        - kind == "issue"
+        - (kind == "issue" || kind == "batch")
         - state == "TODO"
         - route.isEmpty() == false
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40
@@ -104,7 +104,7 @@ views:
     groupBy:
       property: repo
       direction: ASC
-    order: [formula.icon, formula.action, title, repo, summary, pr]
+    order: [formula.icon, formula.action, title, repo, batch, summary, pr]
     columnSize:
       formula.action: 130
       formula.icon: 40

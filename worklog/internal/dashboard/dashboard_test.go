@@ -52,7 +52,7 @@ func TestSnippetGolden(t *testing.T) {
 // schema is every name a view's filter may use: the record's frontmatter keys, and the file
 // property Bases gives every note. Keep it in step with the record package's keys.
 var schema = []string{
-	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyTier, record.KeyRoute,
+	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyNext, record.KeyRun, record.KeyPane,
 	record.KeyWS, record.KeyCreated, record.KeyClosed, record.KeyDone,
 }
@@ -66,7 +66,7 @@ func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 	}
 	for _, want := range []string{
 		`kind == "decision"`, `kind == "triage"`, `kind == "action"`, `kind == "ritual"`, `kind == "event"`,
-		`- kind == "issue"` + "\n        - state == \"TODO\"\n        - route.isEmpty() == false",
+		`- (kind == "issue" || kind == "batch")` + "\n        - state == \"TODO\"\n        - route.isEmpty() == false",
 	} {
 		if !strings.Contains(base, want) {
 			t.Errorf("no %s in:\n%s", want, base)

@@ -40,6 +40,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
 | `item_upsert` | create or rewrite a record: title, repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt |
+| `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
 | `item_transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
 | `part_write` | create or rewrite one Part whole: project, number, kind, title, icon and body |
 | `action_upsert` | create, reword or move a manual action: a record with a checkbox the user ticks |
@@ -138,7 +139,8 @@ Linear fails or its workspace has no key.
 
 | Kind | What it is | Where it shows |
 |---|---|---|
-| `issue` | a ticket to work: one with a ref, or a batch of tickets with none | *Agent queue* while `TODO` with a route, then *In progress*, *In review* |
+| `issue` | a ticket to work | *Agent queue* while `TODO` with a route, then *In progress*, *In review* |
+| `batch` | several tickets run by one agent, with no ref; written with `batch_upsert`, which sets `batch` on each ticket's record | as `issue` |
 | `decision` | a question for the user, or a process change to make or keep | *Quick feedback* or *Design session* |
 | `triage` | an issue that needs triage; `refresh` writes these | *Quick feedback* or *Design session* |
 | `action` | a manual action only the user can do: a checkbox they tick; written with `action_upsert` | *Quick feedback* or *Design session* |
@@ -294,7 +296,8 @@ A human session that turns open questions into agent-ready work.
    records included (`day_read` returns its `body`). Rebuild the **Agent queue** with
    `item_upsert`: the `ready-for-agent` tickets as `issue` records, each with its tier and
    route, in dependency order, and for several tickets the **batch** as one record
-   (`kind: "issue"`, an `id`, no ref) whose prompt carries its global context.
+   with `batch_upsert` (an `id`, the tickets' record ids as `members`), whose prompt carries its
+   global context; then `item_upsert` gives it its route, `/mass-implement`.
 
 Done when every decision taken is recorded outside the vault, and *Next* leads with the
 agent work's ▶.
@@ -309,7 +312,8 @@ user asks you to start it, send it yourself (see [Buttons](#buttons)). For one t
 `task_dispatch` also works, and for a batch, given its record id as `item`: pass it the
 record's tier's default mode from [Tiers](#tiers). Mode `session` sends its prompt to the
 project's session, and mode `fresh` gives it its own workspace and agent. Either way the
-dispatch **claims** the record first: it is `IN_PROGRESS` before the agent reads its prompt.
+dispatch **claims** the record first: it is `IN_PROGRESS` before the agent reads its prompt, and
+so is every member of a batch. A member that someone else has claimed refuses the batch.
 A record whose tier defaults to `fresh` keeps its ▶: the button runs it in the session, which
 the user may choose.
 

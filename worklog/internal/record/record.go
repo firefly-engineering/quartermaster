@@ -25,6 +25,7 @@ const (
 	KeyTitle   = "title"
 	KeyRepo    = "repo"
 	KeyRef     = "ref"
+	KeyBatch   = "batch"
 	KeyTier    = "tier"
 	KeyRoute   = "route"
 	KeyLabels  = "labels"
@@ -46,6 +47,7 @@ type Kind string
 // The kinds a record has.
 const (
 	KindIssue    Kind = "issue"    // a tracker issue's work: it has a ref
+	KindBatch    Kind = "batch"    // several issues run by one agent: no ref, its members name it in `batch`
 	KindDecision Kind = "decision" // an entry of *Decisions for you*
 	KindTriage   Kind = "triage"   // an issue bosun could not place
 	KindAction   Kind = "action"   // a manual action, with a checkbox
@@ -56,7 +58,7 @@ const (
 
 // Kinds lists every kind, in the order above.
 func Kinds() []Kind {
-	return []Kind{KindIssue, KindDecision, KindTriage, KindAction, KindRitual, KindEvent, KindSend}
+	return []Kind{KindIssue, KindBatch, KindDecision, KindTriage, KindAction, KindRitual, KindEvent, KindSend}
 }
 
 // Valid reports whether k is one of Kinds.
@@ -73,6 +75,7 @@ type Record struct {
 	Title   string      //
 	Repo    string      // owner/repo the work is in
 	Ref     tracker.Ref // the issue, zero for a record with none
+	Batch   string      // the id of the batch the issue is a member of, "" for none (ADR 0023)
 	Tier    string
 	Route   string
 	Labels  []string
@@ -162,7 +165,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	}
 	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
 	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
-	r.Created, r.Closed = str(KeyCreated), str(KeyClosed)
+	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	if s := str(KeyRef); s != "" {
 		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
 			return fmt.Errorf("%s: %w", KeyRef, err)
@@ -231,6 +234,7 @@ func (r *Record) Bytes() ([]byte, error) {
 		ref = r.Ref.String()
 	}
 	set(setStr(m, KeyRef, ref, false))
+	set(setStr(m, KeyBatch, r.Batch, false))
 	set(setStr(m, KeyTier, r.Tier, false))
 	set(setStr(m, KeyRoute, r.Route, false))
 	set(setLabels(m, r.Labels))
@@ -288,7 +292,7 @@ type property struct{ key, val string }
 // way, the id a record had in the old note. A known key is refused: its field sets it.
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
-	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
+	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
 		KeyNext, KeyRun, KeyPane, KeyWS, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":

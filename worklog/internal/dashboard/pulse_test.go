@@ -50,6 +50,7 @@ func TestCount(t *testing.T) {
 		rec(note.InProgress, record.KindIssue, func(r *record.Record) { r.WS = "/ws/b" }),
 		rec(note.InProgress, record.KindIssue, nil), // a session dispatch: no fresh workspace
 		rec(note.Todo, record.KindIssue, func(r *record.Record) { r.Route = "claude" }),
+		rec(note.Todo, record.KindBatch, func(r *record.Record) { r.Route = "/mass-implement" }),
 		rec(note.Todo, record.KindIssue, nil), // the backlog
 		rec(note.InReview, record.KindIssue, nil),
 		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Summary = "question: which?" }),
@@ -60,7 +61,7 @@ func TestCount(t *testing.T) {
 		rec(note.Todo, record.KindEvent, nil),
 		rec(note.Done, record.KindDecision, nil), // finished
 	}
-	want := Counts{Running: 2, Queue: 1, InReview: 1, Quick: 4, Deep: 2}
+	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 4, Deep: 2}
 	if got := Count(rs); got != want {
 		t.Errorf("counts = %+v, want %+v", got, want)
 	}
