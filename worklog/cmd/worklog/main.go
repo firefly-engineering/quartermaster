@@ -34,6 +34,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
@@ -77,6 +78,7 @@ func usage(stderr io.Writer) int {
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <record-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
+		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
@@ -108,6 +110,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return migrateVerb(args[1:], stdout, stderr, h)
 	case "ritual":
 		return ritualVerb(args[1:], stdout, stderr, h)
+	case "review":
+		return reviewVerb(args[1:], stdout, stderr, h)
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
@@ -182,7 +186,7 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		d := deps(cfg, h)
 		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env}
 		var sent qmsend.Sent
-		sent, err = qmsend.Sender{Config: cfg, Engine: e, Rex: d.Rex, Env: d.Env}.
+		sent, err = qmsend.Sender{Config: cfg, Engine: e, Rex: d.Rex, Env: d.Env, Exe: d.Exe}.
 			Send(context.Background(), args[0], args[1], args[2])
 		if err == nil {
 			_, err = fmt.Fprintln(stdout, sent)
@@ -261,6 +265,30 @@ func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog ritual:", err)
+		return 1
+	}
+	return 0
+}
+
+// reviewVerb is `worklog review <id>`, the program of the tab a send on an IN_REVIEW record
+// opens (spec §9.1): tuicr on the record's PR in this terminal, then the comments sent to the
+// worker, or a merge asked for on the terminal. Not a tool: it waits on the developer.
+func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
+	var date string
+	cfg, rest, err := configFlagsWith("review", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
+	})
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
+		return usage(stderr)
+	}
+	if err == nil {
+		var res review.Result
+		if res, err = deps(cfg, h).Review(context.Background(), date, rest[0], h.stdin, stdout); err == nil {
+			_, err = fmt.Fprintln(stdout, res)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog review:", err)
 		return 1
 	}
 	return 0
@@ -426,7 +454,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 	rex, _ := h.lookPath("rex")
 	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
 		GHCache: ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
-		Ritual:  ritualRunner(h), Act: ritualAction(h), Exe: h.exe, Home: h.home,
+		Ritual:  ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h)}
 }
@@ -458,6 +486,22 @@ func ritualAction(h host) func(context.Context, []string) error {
 		cmd.Env = h.environ
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		return cmd.Run()
+	}
+}
+
+// capture runs argv, looked up on PATH, in this process's environment, and returns its standard
+// output: tuicr's comments. A program not found names itself, as review.command does.
+func capture(h host) func(context.Context, []string) ([]byte, error) {
+	return func(ctx context.Context, argv []string) ([]byte, error) {
+		path, err := h.lookPath(argv[0])
+		if err != nil {
+			return nil, err
+		}
+		out, err := command.Run(ctx, path, "", h.environ, argv[1:])
+		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+			return nil, fmt.Errorf("%s exited non-zero: %s", argv[0], exit.Message())
+		}
+		return out, err
 	}
 }
 

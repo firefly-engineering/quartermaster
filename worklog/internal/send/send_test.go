@@ -603,3 +603,71 @@ func TestSendStateSwitch(t *testing.T) {
 		})
 	}
 }
+
+// TestSendReview: send on an IN_REVIEW record with a pr opens a tab running `worklog review`,
+// in the workspace of the worker's pane while it is alive, else in the project's, and prompts
+// no agent, whatever prompt the record carries.
+func TestSendReview(t *testing.T) {
+	t.Parallel()
+	const fm = "state: IN_REVIEW\nkind: issue\ntitle: T\nrepo: o/trunk\npr: https://github.com/o/trunk/pull/7\n"
+	tests := []struct {
+		name, pane, wantTab string
+	}{
+		{"worker alive", "wX/p9", "window run wX review rv /src/iac/sub /bin/worklog review --date " + date + " rv"},
+		{"worker gone", "wZ/p77", "window run wZ review rv /src/trunk /bin/worklog review --date " + date + " rv"},
+		{"no worker", "", "window run wZ review rv /src/trunk /bin/worklog review --date " + date + " rv"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			vault, s, f := setup(t, "idle")
+			s.Exe = "/bin/worklog"
+			frontmatter := fm
+			if tt.pane != "" {
+				frontmatter += "pane: " + tt.pane + "\n"
+			}
+			writeRecord(t, vault, "rv", frontmatter, "trunk", "Do it.")
+			before := getRecord(t, vault, "rv")
+			got, err := s.Send(context.Background(), vault, date, "rv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Review || got.ID != "rv" {
+				t.Fatalf("got %+v, want a review tab", got)
+			}
+			if w := strings.TrimSpace(f.Writes()); w != tt.wantTab {
+				t.Fatalf("rex writes %q, want %q", w, tt.wantTab)
+			}
+			if after := getRecord(t, vault, "rv"); after.State != before.State || after.Pane != before.Pane || after.Summary != before.Summary {
+				t.Fatalf("the record changed: %+v", after)
+			}
+		})
+	}
+}
+
+// TestSendReviewNeedsPR: an IN_REVIEW record with no pr has nothing to review, and takes the
+// default action: its prompt.
+func TestSendReviewNeedsPR(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	s.Exe = "/bin/worklog"
+	writeRecord(t, vault, "rv", "state: IN_REVIEW\nkind: issue\ntitle: T\nrepo: o/trunk\n", "trunk", "Do it.")
+	if _, err := s.Send(context.Background(), vault, date, "rv"); err != nil {
+		t.Fatal(err)
+	}
+	if out := sent(t, f); !strings.HasPrefix(out, "wZ/p6\nDo it.") {
+		t.Fatalf("sent %q", out)
+	}
+}
+
+// TestSendReviewNoExe: without this executable's path the tab has no program, which is an error
+// and opens nothing.
+func TestSendReviewNoExe(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	writeRecord(t, vault, "rv", "state: IN_REVIEW\nkind: issue\ntitle: T\nrepo: o/trunk\npr: o/trunk#7\n", "", "")
+	if _, err := s.Send(context.Background(), vault, date, "rv"); err == nil || !strings.Contains(err.Error(), "executable") {
+		t.Fatalf("got %v, want an error about the executable", err)
+	}
+	assertNothingSent(t, f)
+}
