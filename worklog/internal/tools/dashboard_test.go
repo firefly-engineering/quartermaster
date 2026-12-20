@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -127,5 +128,106 @@ func TestDashboardKeepsThePulseBlock(t *testing.T) {
 	vault := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir)
 	if b, _ := os.ReadFile(filepath.Join(vault, dashboard.PageFile)); string(b) != page {
 		t.Errorf("force dropped the pulse:\n%s", b)
+	}
+}
+
+func runPulse(t *testing.T, d Deps, in string) PulseOutput {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := RunVerb(context.Background(), All(d), "pulse", []byte(in), &buf); err != nil {
+		t.Fatal(err)
+	}
+	var out PulseOutput
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func pulseOf(t *testing.T, d Deps) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, dashboard.PageFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	i := strings.Index(s, dashboard.PulseStart)
+	j := strings.Index(s, dashboard.PulseEnd)
+	if i < 0 || j < i {
+		t.Fatalf("no pulse in:\n%s", s)
+	}
+	return s[i+len(dashboard.PulseStart) : j]
+}
+
+// The pulse is the one block of the page that changes, once, and a later pulse that says the
+// same commits nothing; a regeneration of the dashboard keeps it.
+func TestPulseWritesTheBlockOnceAndCommitsNothingUnchanged(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	d := newDeps(t, now, nil, true)
+	runDashboard(t, d, "")
+	st := record.Store{Engine: d.engine()}
+	mk := func(id string, r *record.Record) {
+		t.Helper()
+		if _, err := st.Create(context.Background(), "2026-12-20", "test", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("decide", &record.Record{ID: "decide", State: note.Todo, Kind: record.KindDecision, Title: "pick one", Tier: "design"})
+	mk("triage", &record.Record{ID: "triage", State: note.Todo, Kind: record.KindTriage, Title: "place it"})
+	const in = `{"cap":3,"budgets":[{"account":"work","windows":[{"name":"5h","used":0.4,"elapsed":0.5,"reset":"2026-12-20T12:00:00Z"}]}]}`
+
+	first := runPulse(t, d, in)
+	if first.Result != PulseWritten || !first.Committed || first.Verdict != dashboard.VerdictDesign {
+		t.Fatalf("first pulse: %+v", first)
+	}
+	block := pulseOf(t, d)
+	for _, want := range []string{"[!danger] design session", "0/3 agents running", "1 quick · 1 deep", "work: 5h 40% used of 50% elapsed"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("the pulse lacks %q:\n%s", want, block)
+		}
+	}
+	changes := func() int {
+		return strings.Count(d.jj(t, "-R", d.Config.Vault.Repo, "log", "--no-graph", "-T", `description.first_line() ++ "\n"`), "pulse:")
+	}
+	if n := changes(); n != 1 {
+		t.Fatalf("%d pulse changes, want 1", n)
+	}
+
+	d.Now = func() time.Time { return now.Add(7 * time.Minute) }
+	second := runPulse(t, d, in)
+	if second.Result != PulseUnchanged || second.Committed {
+		t.Errorf("second pulse: %+v", second)
+	}
+	if n := changes(); n != 1 || pulseOf(t, d) != block {
+		t.Errorf("an unchanged pulse moved the vault: %d changes", n)
+	}
+	if got := results(runDashboard(t, d, "")); got[1] != DashboardUnchanged || pulseOf(t, d) != block {
+		t.Errorf("the dashboard after a pulse: %v\n%s", got, pulseOf(t, d))
+	}
+}
+
+// A page the developer laid out with no markers is not the pulse's to write.
+func TestPulseKeepsAPageWithNoMarkers(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), map[string]string{dashboard.PageFile: "# my layout\n"}, true)
+	out := runPulse(t, d, `{}`)
+	if out.Result != PulseKept || out.Committed {
+		t.Errorf("pulse = %+v", out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir, dashboard.PageFile)); string(b) != "# my layout\n" {
+		t.Errorf("the page was rewritten: %q", b)
+	}
+}
+
+// With no dashboard yet, the pulse makes the page, which the dashboard then leaves alone.
+func TestPulseCreatesThePageWhenThereIsNone(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), nil, true)
+	if out := runPulse(t, d, `{}`); out.Result != PulseWritten || out.Verdict != dashboard.VerdictAFK {
+		t.Fatalf("pulse = %+v", out)
+	}
+	if got := results(runDashboard(t, d, "")); got[1] != DashboardUnchanged {
+		t.Errorf("the dashboard after a pulse: %v", got)
 	}
 }

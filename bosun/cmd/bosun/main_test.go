@@ -1238,3 +1238,63 @@ esac
 		})
 	}
 }
+
+// The last step of a tick tells the worklog the cap and each configured account's budget, once,
+// after the passes; a config with no pass does not look the worklog up.
+func TestTickWritesThePulse(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh", `echo '[]'
+`)
+	agy := script(t, bin, "agy", `echo '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.75,"reset_time":"`+
+		now.Add(150*time.Minute).Format(time.RFC3339)+`"}]}]}}}'
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"tiers":{"default":"agy"},"harnesses":{"agy":{"kind":"antigravity","account":"gem","pool":"Gemini Models"},"claude":{"kind":"claude","account":"work"}}}' ;;
+  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\nconfig = \"/w/worklog.toml\"\n[dispatch]\nmax = 4\n" +
+		"[projects.\"o/web\".dispatch]\ntier = \"" + firstTier(t) + "\"\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.now = func() time.Time { return now }
+	h.lookPath = func(name string) (string, error) {
+		switch name {
+		case "gh":
+			return gh, nil
+		case "agy":
+			return agy, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+	last := lines[len(lines)-1]
+	const want = `worklog note --config /w/worklog.toml pulse {"cap":4,"budgets":[` +
+		`{"account":"gem","pool":"Gemini Models","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]},` +
+		`{"account":"work","unknown":"no reading kept: pipe the status line into ` + "`worklog quota record --account work`" + `"}]}`
+	if last != want {
+		t.Errorf("the tick's last worklog call:\n%s\nwant:\n%s", last, want)
+	}
+	if n := strings.Count(string(calls), " pulse "); n != 1 {
+		t.Errorf("%d pulse calls, want 1:\n%s", n, calls)
+	}
+}

@@ -467,7 +467,8 @@ against):
     with a `question:`, `stuck:` or `stalled:` summary, plus open records whose `kind` is
     `decision`, `triage`, `action`, `ritual` or `event`). A record is **deep**, in *Design
     session*, when its tier is `design` or `architecture` or its summary starts `stuck:`; any
-    other is in *Quick feedback*. The pulse counts by the same rule.
+    other is in *Quick feedback*. The pulse counts by the same rule, and counts a record `IN_REVIEW`
+    as quick too: its PR waits on the developer's review.
   - *In progress*, *In review*, *Agent queue* (`kind == "issue" && state == "TODO" && route` not
     empty) and *Backlog* (open, grouped by `repo`).
 

@@ -1,0 +1,204 @@
+package dashboard
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+// The verdicts of the pulse: what the developer should do now (ADR 0022).
+const (
+	VerdictAFK    = "AFK ok"
+	VerdictQuick  = "quick unblock"
+	VerdictDesign = "design session"
+)
+
+// callouts maps a verdict to its Obsidian callout type, so each is coloured differently.
+var callouts = map[string]string{VerdictAFK: "success", VerdictQuick: "warning", VerdictDesign: "danger"}
+
+// Counts is what the records say of the pipeline and of what waits on the developer.
+type Counts struct {
+	Running  int // agents running: IN_PROGRESS records with a fresh dispatch's workspace
+	Queue    int // the agent queue's depth: TODO issues with a route
+	InReview int // records IN_REVIEW
+	Quick    int // records waiting on the developer that are not Deep, a PR in review included
+	Deep     int // records waiting on the developer that are Deep
+}
+
+// Waiting is the Go twin of the filter *Quick feedback* and *Design session* share: an open
+// record that asks something of the developer, by its summary while WAITING or by its kind.
+func Waiting(r *record.Record) bool {
+	if r.State == note.Done || r.State == note.Dropped {
+		return false
+	}
+	if r.State == note.Waiting && asked(r.Summary) {
+		return true
+	}
+	return slices.Contains(waitingKinds, r.Kind)
+}
+
+// Count reads rs once.
+func Count(rs []*record.Record) Counts {
+	var c Counts
+	for _, r := range rs {
+		switch {
+		case r.State == note.InProgress && r.WS != "":
+			c.Running++
+		case r.Kind == record.KindIssue && r.State == note.Todo && r.Route != "":
+			c.Queue++
+		case r.State == note.InReview:
+			c.InReview++
+		}
+		if r.State == note.InReview {
+			c.Quick++ // a PR waiting on review is the developer's to look at
+		} else if Waiting(r) {
+			if Deep(r.Tier, r.Summary) {
+				c.Deep++
+			} else {
+				c.Quick++
+			}
+		}
+	}
+	return c
+}
+
+// Verdict is `design session` when anything is deep, else `quick unblock` when anything is quick
+// or the pipeline is empty with its queue blocked (nothing runs though work is queued: the
+// pulse is written after the passes, so a queue they could start is not left), else `AFK ok`.
+func (c Counts) Verdict() string {
+	switch {
+	case c.Deep > 0:
+		return VerdictDesign
+	case c.Quick > 0, c.Running == 0 && c.Queue > 0:
+		return VerdictQuick
+	}
+	return VerdictAFK
+}
+
+// Use is one window of an account's budget.
+type Use struct {
+	Name    string
+	Used    float64   // 0 to 1
+	Elapsed float64   // 0 to 1
+	Reset   time.Time // zero when unknown
+}
+
+// Budget is one account's budget.
+type Budget struct {
+	Account string
+	Pool    string
+	Unknown string // why its usage is unreadable; "" when read
+	Over    bool   // ahead of pace
+	Windows []Use
+}
+
+// Pulse is everything the block says.
+type Pulse struct {
+	Counts
+	Cap     int // [dispatch] max; 0 when none is set
+	Budgets []Budget
+	At      time.Time
+}
+
+// updatedPrefix starts the block's last line, the one a rewrite leaves alone when nothing else
+// changed.
+const updatedPrefix = "> Updated "
+
+// percentStep rounds the percentages shown, so a window's elapsed time does not change the
+// block, and commit the vault, on every tick.
+const percentStep = 5
+
+func pct(f float64) int {
+	return int(math.Round(f*100/percentStep)) * percentStep
+}
+
+// Render is the pulse block's text, a callout of the verdict's type, between newlines.
+func (p Pulse) Render() string {
+	v := p.Verdict()
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n> [!%s] %s\n", callouts[v], v)
+	cap := "-"
+	if p.Cap > 0 {
+		cap = fmt.Sprint(p.Cap)
+	}
+	fmt.Fprintf(&b, "> **Pipeline** %d/%s agents running · %d queued · %d in review\n", p.Running, cap, p.Queue, p.InReview)
+	fmt.Fprintf(&b, "> **On you** %d quick · %d deep\n", p.Quick, p.Deep)
+	b.WriteString("> **Budgets**")
+	if len(p.Budgets) == 0 {
+		b.WriteString(" none configured\n")
+	} else {
+		b.WriteString("\n")
+	}
+	for _, a := range p.Budgets {
+		name := a.Account
+		if a.Pool != "" {
+			name += " (" + a.Pool + ")"
+		}
+		if a.Unknown != "" {
+			fmt.Fprintf(&b, "> - %s: unknown (%s)\n", name, strings.Join(strings.Fields(a.Unknown), " "))
+			continue
+		}
+		var ws []string
+		for _, w := range a.Windows {
+			s := fmt.Sprintf("%s %d%% used", w.Name, pct(w.Used))
+			if !w.Reset.IsZero() {
+				s += fmt.Sprintf(" of %d%% elapsed, resets %s", pct(w.Elapsed), w.Reset.UTC().Format("2006-01-02 15:04 UTC"))
+			}
+			ws = append(ws, s)
+		}
+		if len(ws) == 0 {
+			ws = []string{"no window used"}
+		}
+		flag := ""
+		if a.Over {
+			flag = " ⚠ ahead of pace"
+		}
+		fmt.Fprintf(&b, "> - %s: %s%s\n", name, strings.Join(ws, "; "), flag)
+	}
+	fmt.Fprintf(&b, "%s%s\n", updatedPrefix, p.At.UTC().Format("2006-01-02 15:04 UTC"))
+	return b.String()
+}
+
+// HasPulse reports whether page has the pulse's markers, in order.
+func HasPulse(page []byte) bool {
+	s := string(page)
+	i := strings.Index(s, PulseStart)
+	return i >= 0 && strings.Contains(s[i+len(PulseStart):], PulseEnd)
+}
+
+// WithPulse is the page cur with the text between its markers replaced by block, and whether
+// that changed it. A block that differs from the one there only in its updated time is no
+// change, so the page, and the vault's history, move only when the pulse does. A page with no
+// markers is the developer's: it is returned as it is, unchanged.
+func WithPulse(cur []byte, block string) ([]byte, bool) {
+	s := string(cur)
+	i := strings.Index(s, PulseStart)
+	if i < 0 {
+		return cur, false
+	}
+	i += len(PulseStart)
+	j := strings.Index(s[i:], PulseEnd)
+	if j < 0 {
+		return cur, false
+	}
+	j += i
+	if stripUpdated(s[i:j]) == stripUpdated(block) {
+		return cur, false
+	}
+	return []byte(s[:i] + block + s[j:]), true
+}
+
+// stripUpdated is block without its last line when that says when it was updated.
+func stripUpdated(block string) string {
+	trimmed := strings.TrimRight(block, "\n")
+	k := strings.LastIndex(trimmed, "\n")
+	if k >= 0 && strings.HasPrefix(trimmed[k+1:], updatedPrefix) {
+		return trimmed[:k]
+	}
+	return trimmed
+}

@@ -25,37 +25,45 @@ type Meter struct {
 }
 
 // Pace is the pace of a. Usage that cannot be read is Unknown, with the reason.
-func (m Meter) Pace(ctx context.Context, a Account) Verdict {
+func (m Meter) Pace(ctx context.Context, a Account) Verdict { return m.Budget(ctx, a).Verdict }
+
+// Budget is the usage of a with its pace: Pace and the windows it was judged from. Usage that
+// cannot be read is Unknown, with the reason, and has no windows.
+func (m Meter) Budget(ctx context.Context, a Account) Budget {
 	now := time.Now
 	if m.Now != nil {
 		now = m.Now
 	}
+	unknown := func(why string) Budget { return Budget{Verdict: Verdict{Unknown, why}} }
+	judge := func(ws []Window, taken, at time.Time) Budget {
+		return Budget{Verdict: Evaluate(ws, taken, at, m.Margin), Windows: Uses(ws, taken, at)}
+	}
 	switch a.Kind {
 	case KindAntigravity:
 		if m.Agy == nil {
-			return Verdict{Unknown, "agy is not on PATH"}
+			return unknown("agy is not on PATH")
 		}
 		out, err := m.Agy(ctx)
 		if err != nil {
-			return Verdict{Unknown, fmt.Sprintf("agy usage failed: %v", err)}
+			return unknown(fmt.Sprintf("agy usage failed: %v", err))
 		}
 		ws, err := ParseAgy(out, a.Pool)
 		if err != nil {
-			return Verdict{Unknown, err.Error()}
+			return unknown(err.Error())
 		}
 		t := now()
-		return Evaluate(ws, t, t, m.Margin)
+		return judge(ws, t, t)
 	case KindClaude:
 		r, err := Load(m.Dir, a.Name)
 		if errors.Is(err, ErrNoReading) {
-			return Verdict{Unknown, "no reading kept: pipe the status line into `worklog quota record --account " + a.Name + "`"}
+			return unknown("no reading kept: pipe the status line into `worklog quota record --account " + a.Name + "`")
 		}
 		if err != nil {
-			return Verdict{Unknown, err.Error()}
+			return unknown(err.Error())
 		}
-		return Evaluate(r.Windows, r.Taken, now(), m.Margin)
+		return judge(r.Windows, r.Taken, now())
 	}
-	return Verdict{Unknown, fmt.Sprintf("no usage reading for kind %q", a.Kind)}
+	return unknown(fmt.Sprintf("no usage reading for kind %q", a.Kind))
 }
 
 // CacheDir is the worklog's cache directory: $XDG_CACHE_HOME, else ~/.cache, joined with

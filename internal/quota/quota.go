@@ -68,6 +68,47 @@ type Verdict struct {
 	Why   string
 }
 
+// Elapsed is the fraction of w's length gone at now, 0 to 1: 1 for a window with no length.
+func Elapsed(w Window, now time.Time) float64 {
+	elapsed := 1.0
+	if w.Len > 0 {
+		elapsed = float64(w.Len-w.Reset.Sub(now)) / float64(w.Len)
+	}
+	return min(max(elapsed, 0), 1)
+}
+
+// Budget is an account's usage as read, with its pace: what a glance at the dashboard shows
+// (Windows) and what holds dispatch back (Verdict).
+type Budget struct {
+	Verdict
+	Windows []Use // empty when the usage could not be read
+}
+
+// Use is one window's use against its elapsed time at the moment the budget was judged.
+type Use struct {
+	Name    string
+	Used    float64   // the fraction of the allowance spent, 0 to 1
+	Elapsed float64   // the fraction of the window gone, 0 to 1
+	Reset   time.Time // zero when the reading has none
+}
+
+// Uses is windows as Use at now. A window whose reset has passed since taken is of the window
+// before: it is left out, as Evaluate does not trust it.
+func Uses(windows []Window, taken, now time.Time) []Use {
+	var out []Use
+	for _, w := range windows {
+		if !w.Reset.IsZero() && !now.Before(w.Reset) && taken.Before(w.Reset) {
+			continue
+		}
+		u := Use{Name: w.Name, Used: w.Used, Reset: w.Reset}
+		if !w.Reset.IsZero() {
+			u.Elapsed = Elapsed(w, now)
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
 // Evaluate is the pace of windows, read at taken and judged at now: a window is on pace when
 // `used <= (length - (reset - now)) / length + margin`, with no reset time on pace, and a window
 // whose reset has passed since taken unknown, as its reading is of the window before. Any window
@@ -82,11 +123,7 @@ func Evaluate(windows []Window, taken, now time.Time, margin float64) Verdict {
 			unknown = append(unknown, fmt.Sprintf("%s window reset at %s, after the reading", w.Name, w.Reset.UTC().Format(time.RFC3339)))
 			continue
 		}
-		elapsed := 1.0
-		if w.Len > 0 {
-			elapsed = float64(w.Len-w.Reset.Sub(now)) / float64(w.Len)
-		}
-		elapsed = min(max(elapsed, 0), 1)
+		elapsed := Elapsed(w, now)
 		if w.Used > elapsed+margin {
 			over = append(over, fmt.Sprintf("%s window %.0f%% used, %.0f%% elapsed, resets %s",
 				w.Name, w.Used*100, elapsed*100, w.Reset.UTC().Format(time.RFC3339)))

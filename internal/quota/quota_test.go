@@ -207,3 +207,30 @@ func TestCacheDir(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A budget keeps the windows its verdict was judged from, each use against its elapsed time.
+func TestMeterBudget(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	in := `{"rate_limits":{"five_hour":{"used_percentage":40,"resets_at":` + itoa(now.Add(150*time.Minute).Unix()) + `}}}`
+	if err := Record(dir, "claude", []byte(in), now); err != nil {
+		t.Fatal(err)
+	}
+	m := Meter{Dir: dir, Now: func() time.Time { return now }}
+	b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+	if b.State != OnPace || len(b.Windows) != 1 {
+		t.Fatalf("budget = %+v", b)
+	}
+	u := b.Windows[0]
+	if u.Name != Window5h || u.Used != 0.4 || u.Elapsed != 0.5 || !u.Reset.Equal(now.Add(150*time.Minute)) {
+		t.Errorf("use = %+v", u)
+	}
+	if b := (Meter{Dir: t.TempDir(), Now: m.Now}).Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 {
+		t.Errorf("unreadable budget = %+v", b)
+	}
+	// A reading of the window before its reset is no use of this one.
+	later := Meter{Dir: dir, Now: func() time.Time { return now.Add(3 * time.Hour) }}
+	if b := later.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 {
+		t.Errorf("stale budget = %+v", b)
+	}
+}

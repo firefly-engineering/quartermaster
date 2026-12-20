@@ -1,0 +1,53 @@
+package worklog
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// Pulse is what bosun tells the worklog for the dashboard's pulse block (ADR 0022): what only
+// bosun knows. The worklog counts the rest from its records.
+type Pulse struct {
+	Cap     int      `json:"cap,omitempty"` // [dispatch] max, 0 when none is set
+	Budgets []Budget `json:"budgets,omitempty"`
+}
+
+// Budget is one account's budget, as `worklog note pulse` takes it.
+type Budget struct {
+	Account string   `json:"account"`
+	Pool    string   `json:"pool,omitempty"`
+	Unknown string   `json:"unknown,omitempty"` // why its usage could not be read
+	Over    bool     `json:"over,omitempty"`    // ahead of pace
+	Windows []Window `json:"windows,omitempty"`
+}
+
+// Window is one window of a budget: its use against its elapsed time.
+type Window struct {
+	Name    string    `json:"name"`
+	Used    float64   `json:"used"`
+	Elapsed float64   `json:"elapsed"`
+	Reset   time.Time `json:"reset,omitzero"`
+}
+
+// PulseResult is what the worklog did with the block.
+type PulseResult struct {
+	Verdict   string `json:"verdict"`
+	Result    string `json:"result"` // written, unchanged or kept
+	Committed bool   `json:"committed"`
+}
+
+// Pulse rewrites the pulse block of the dashboard (`pulse`): written, unchanged (nothing
+// committed) or kept (the page has no markers).
+func (c *Client) Pulse(ctx context.Context, p Pulse) (PulseResult, error) {
+	out, err := c.call(ctx, "pulse", p)
+	if err != nil {
+		return PulseResult{}, err
+	}
+	var r PulseResult
+	if err := json.Unmarshal(out, &r); err != nil {
+		return PulseResult{}, fmt.Errorf("worklog note pulse: %w", err)
+	}
+	return r, nil
+}
