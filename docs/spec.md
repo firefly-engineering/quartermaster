@@ -487,8 +487,12 @@ against):
 - The **pulse** is a callout bosun rewrites each tick ([bosun](bosun.md)), through a worklog verb
   that writes only that block through the engine, with no commit when it is unchanged. It says:
   the **pipeline** (agents running against the cap, the agent queue's depth, PRs in review); what
-  is **on you** (the quick and the deep counts); the **budgets**, per configured account, each
-  window's use against its elapsed time and its reset ([ADR 0020]), `unknown` when unreadable;
+  is **on you** (the quick and the deep counts); the **budgets**, one row of inline SVG donuts on a
+  single callout line, one per window per configured account ([ADR 0020]): a grey track ring, a
+  used arc coloured green when on pace, amber up to 20 points ahead and red beyond, an elapsed-time
+  tick across the ring, the used percentage in the centre, `<account> <window>` below, and a
+  `<title>` carrying the full text with its reset time (an unreadable account renders a grey `?`
+  ring with its reason in `<title>`, and no configured accounts prints `none configured`);
   and a **verdict**, `design session` when anything is deep, else `quick unblock` when anything is
   quick or the pipeline is empty with its queue blocked, else `AFK ok`, with the time in UTC. Each
   verdict has its own callout type, so it is coloured. `worklog dashboard` keeps the block as

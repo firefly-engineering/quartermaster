@@ -183,7 +183,7 @@ func TestPulseWritesTheBlockOnceAndCommitsNothingUnchanged(t *testing.T) {
 		t.Fatalf("first pulse: %+v", first)
 	}
 	block := pulseOf(t, d)
-	for _, want := range []string{"[!danger] design session", "0/3 agents running", "1 quick · 1 deep", "work: 5h 40% used of 50% elapsed"} {
+	for _, want := range []string{"[!danger] design session", "0/3 agents running", "1 quick · 1 deep", "<svg ", "work 5h: 40% used of 50% elapsed"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("the pulse lacks %q:\n%s", want, block)
 		}

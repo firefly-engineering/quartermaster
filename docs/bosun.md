@@ -895,7 +895,9 @@ After its passes, each tick rewrites the pulse at the top of the dashboard (spec
 [ADR 0022](adr/0022-the-dashboard-says-what-to-do-next.md)) through a worklog verb that writes
 only that block, with no commit when it is unchanged: the pipeline (agents running against
 [`[dispatch] max`](#caps), the agent queue's depth, PRs in review), what is on the developer
-(quick and deep), each configured account's budget as [Quota](#quota) reads it, and the verdict
+(quick and deep), each configured account's budget as [Quota](#quota) reads it (one inline SVG
+donut per window on a single callout line, showing used percentage against an elapsed tick and
+full details including reset time on hover, or a grey `?` ring when unknown), and the verdict
 (`AFK ok`, `quick unblock` or `design session`).
 
 ## Events
