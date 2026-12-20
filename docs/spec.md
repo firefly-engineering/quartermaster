@@ -388,7 +388,7 @@ no view shows. Code: `worklog/internal/record`.
 | `tier`, `route` | string | the class of the work, one of the closed list in the worklog skill's tier table ([ADR 0011]), and the next skill that moves it, as `/implement` |
 | `labels` | list of strings | the issue's own labels; no kind is a label |
 | `summary` | string | |
-| `pr` | string | the PR's URL or `owner/repo#N` |
+| `pr` | string | the PR's URL or `owner/repo#N`; a move to `IN_REVIEW`, and `refresh` on an `IN_REVIEW` record, set it when empty from the first pull request the summary links |
 | `next` | positive integer | a pin: the rank among the hand-ranked records of *Next* ([§4.6]); absent when not pinned |
 | `run` | URL | the record's action link, which runs `worklog send` for it ([§9.1]); every open record has one on a vault with Shell commands ([ADR 0022]) |
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
@@ -459,7 +459,8 @@ against):
 
 - `Work items.base`: Bases views over `file.inFolder("items")`, in Obsidian's syntax
   (<https://obsidian.md/help/bases/syntax>). Every view shows the same columns: the state's icon
-  (a formula), the action, the title, the `repo`, the `batch` it is in, the summary, and the `pr` where it is relevant.
+  (a formula), the action, the title, the `repo`, the `batch` it is in, and the `pr` as a `🔗 PR` link (a formula; `owner/repo#N` as written). No view shows
+  the summary: Bases renders a text property with a link inside it as raw Markdown, so it stays on the record's page.
   The **action** is a formula, never the raw `run` URL: empty for a finished record or one with no
   `run`, else `link(run, label)`, the label `🔍 review` for an `IN_REVIEW` record, `▶ <route>` for
   one with a route, else `💬 discuss` ([§9.1]). The views:

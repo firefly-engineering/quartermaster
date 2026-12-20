@@ -55,10 +55,12 @@ const (
 	iconFormula   = "icon"
 	actionFormula = "action"
 	rankFormula   = "rank"
+	prFormula     = "pr"
 	formulaPrefix = "formula."
 	formulaIcon   = formulaPrefix + iconFormula
 	formulaAction = formulaPrefix + actionFormula
 	formulaRank   = formulaPrefix + rankFormula
+	formulaPR     = formulaPrefix + prFormula
 	notePrefix    = "note."
 	sortAsc       = "ASC"
 )
@@ -68,6 +70,7 @@ const (
 	labelReview  = "🔍 review"
 	labelRoute   = "▶ "
 	labelDiscuss = "💬 discuss"
+	labelPR      = "🔗 PR"
 )
 
 type base struct {
@@ -164,6 +167,13 @@ func action() string {
 		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), record.KeyRun, label)
 }
 
+// prLink is the formula showing a record's `pr` as a link: Bases renders a text property as a link
+// only when it is one whole URL, so a URL gets link(), and `owner/repo#N` is shown as written.
+func prLink() string {
+	return fmt.Sprintf("if(%[1]s.isEmpty(), \"\", if(%[1]s.startsWith(\"https://\"), link(%[1]s, %[2]q), %[1]s))",
+		record.KeyPR, labelPR)
+}
+
 // rank is the formula of *Next*'s rank, the twin of Rank.
 func rank() string {
 	var decisions []string
@@ -179,10 +189,12 @@ func rank() string {
 }
 
 func build() base {
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeySummary, record.KeyPR}
+	// No summary column: Bases shows a text property with a link inside it as raw Markdown. The
+	// summary is on the record's page; its PR is the pr column.
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, formulaPR}
 	sizes := map[string]int{
-		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
-		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320,
+		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 520,
+		notePrefix + record.KeyRepo: 200, formulaPR: 90,
 	}
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}
@@ -195,7 +207,7 @@ func build() base {
 	return base{
 		// The base's filters apply to every view: an inactive project's records are in none.
 		Filters:  filter{And: []string{fmt.Sprintf("file.inFolder(%q)", record.Dir), inactiveFilter()}},
-		Formulas: map[string]string{iconFormula: icon(), actionFormula: action(), rankFormula: rank()},
+		Formulas: map[string]string{iconFormula: icon(), actionFormula: action(), rankFormula: rank(), prFormula: prLink()},
 		Views: []view{
 			next,
 			table(ViewQuick, append(waiting(), "!"+deep())...),
