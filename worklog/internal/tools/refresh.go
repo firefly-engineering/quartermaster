@@ -146,15 +146,17 @@ func headline(applied []refresh.Applied) string {
 		if a.Status != "" {
 			part += " " + a.Status
 		}
-		switch {
-		case a.Task != "":
+		if a.Task != "" {
 			part += " private task closed"
-		case a.Workspace != "":
-			part += " checkout removed"
+		}
+		switch {
 		case a.Tab != "":
 			part += " tab " + a.Tab + " closed"
 		case a.Pane != "":
 			part += " pane " + a.Pane + " dropped"
+		}
+		if a.Workspace != "" {
+			part += " checkout removed"
 		}
 		parts = append(parts, part)
 	}

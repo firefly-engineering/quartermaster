@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -245,7 +247,7 @@ var refreshRecords = []struct{ id, fm string }{
 	{"waits-closed", "state: WAITING\nkind: issue\nref: o/r#11\nsummary: on a person\n"},
 	{"no-reason", "state: TODO\nkind: issue\nref: o/r#12\n"},
 	{"gh-fails", "state: TODO\nkind: issue\nref: o/r#13\n"},
-	{"closed-gone", "state: IN_PROGRESS\nkind: issue\nref: o/r#14\npane: w14/p1\nws: /ws/14\n"},
+	{"closed-gone", "state: IN_PROGRESS\nkind: issue\nref: o/r#14\n"},
 	{"done", "state: DONE\nkind: issue\nref: o/r#15\npane: w15/p1\nclosed: 2026-10-01\n"},
 	{"session", "state: IN_PROGRESS\nkind: issue\nref: o/r#17\npane: w17/p1\n"},
 	{"plain", "state: IN_PROGRESS\nkind: issue\ntitle: no ref, nothing to check\n"},
@@ -437,7 +439,8 @@ func TestApplyMarkerChanged(t *testing.T) {
 	v.add("fix", "state: DONE\nkind: issue\nref: o/r#1\npane: w1/p1\nws: /ws/o/r/issue-1\nclosed: 2026-10-01\n")
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) { s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"}) })
-	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()})
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client(),
+		Git: noGit, Projects: config.Projects{Root: "/src"}})
 	if w := rx.Writes(); w != "close w1/t1\n" {
 		t.Errorf("rex writes %q, want the tab closed", w)
 	}
@@ -778,4 +781,121 @@ func TestInProgressStalledWorker(t *testing.T) {
 	if r := v.get("i1"); r.State != note.Waiting || !strings.HasPrefix(r.Summary, StalledPrefix) {
 		t.Errorf("i1 %+v", r)
 	}
+}
+
+// gitCalls is a Runner for git that records its calls and succeeds, as `git worktree prune` does
+// for a checkout already gone: the checkouts of these tests are not on disk.
+type gitCalls struct {
+	mu    sync.Mutex
+	calls []string
+	err   error
+}
+
+func (g *gitCalls) run(_ context.Context, args ...string) ([]byte, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, strings.Join(args, " "))
+	return nil, g.err
+}
+
+func noGit(context.Context, ...string) ([]byte, error) { return nil, nil }
+
+// TestFinishingRefreshClosesTabAndCheckout is #347: the refresh that moves a fresh dispatch's
+// record to DONE closes its tab and removes its checkout, in its one mutation.
+func TestFinishingRefreshClosesTabAndCheckout(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/o/r/issue-"
+	projects := config.Projects{Root: "/src"}
+	merged := func(n string) map[string]reply {
+		return map[string]reply{"o/r#" + n: {out: pr("MERGED", "https://github.com/o/r/pull/"+n)}}
+	}
+	t.Run("idle agent: moved, tab closed, checkout removed", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+		})
+		v := newVault(t)
+		v.add("i1", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\npane: w1/p1\nws: "+ws+"1\n")
+		git := &gitCalls{}
+		gh := &fake{t: t, keyOf: ghKey(t), replies: merged("1")}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(applied) != 1 || applied[0].To != "DONE" || applied[0].Pane != "w1/p1" || applied[0].Tab != "w1/t1" || applied[0].Workspace != ws+"1" {
+			t.Errorf("applied %+v", applied)
+		}
+		if len(skipped) != 0 {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if w := rx.Writes(); w != "close w1/t1\n" {
+			t.Errorf("rex writes %q", w)
+		}
+		if r := v.get("i1"); r.State != note.Done || r.Pane != "" || r.WS != "" {
+			t.Errorf("i1 %+v", r)
+		}
+		if len(git.calls) != 1 {
+			t.Errorf("git calls %q, want the checkout removed", git.calls)
+		}
+	})
+	t.Run("working agent: moved, tab and checkout kept", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-2", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Status: rex.Working})
+		})
+		v := newVault(t)
+		v.add("i2", "state: IN_PROGRESS\nkind: issue\nref: o/r#2\npane: w2/p1\nws: "+ws+"2\n")
+		git := &gitCalls{}
+		gh := &fake{t: t, keyOf: ghKey(t), replies: merged("2")}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(applied) != 1 || applied[0].To != "DONE" || applied[0].Pane != "" || applied[0].Workspace != "" {
+			t.Errorf("applied %+v", applied)
+		}
+		if len(skipped) != 1 {
+			t.Errorf("skipped %+v, want why the tab stays", skipped)
+		}
+		if r := v.get("i2"); r.State != note.Done || r.Pane != "w2/p1" || r.WS != ws+"2" {
+			t.Errorf("i2 %+v", r)
+		}
+		if w := rx.Writes(); w != "" || len(git.calls) != 0 {
+			t.Errorf("rex writes %q, git calls %q", w, git.calls)
+		}
+	})
+	t.Run("checkout removal fails: tab closed, ws kept", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-3", Workspace: "w3", Tab: "w3/t1", Pane: "w3/p1", Status: rex.Idle})
+		})
+		v := newVault(t)
+		v.add("i3", "state: IN_PROGRESS\nkind: issue\nref: o/r#3\npane: w3/p1\nws: "+ws+"3\n")
+		git := &gitCalls{err: errors.New("boom")}
+		gh := &fake{t: t, keyOf: ghKey(t), replies: merged("3")}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(applied) != 1 || applied[0].Pane != "w3/p1" || applied[0].Workspace != "" {
+			t.Errorf("applied %+v", applied)
+		}
+		if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "retried next refresh") {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if r := v.get("i3"); r.State != note.Done || r.Pane != "" || r.WS != ws+"3" {
+			t.Errorf("i3 %+v", r)
+		}
+	})
+	t.Run("an old DONE record with pane and ws finishes in one pass", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-4", Workspace: "w4", Tab: "w4/t1", Pane: "w4/p1", Status: rex.Idle})
+		})
+		v := newVault(t)
+		v.add("i4", "state: DONE\nkind: issue\nref: o/r#4\npane: w4/p1\nws: "+ws+"4\nclosed: 2026-10-01\n")
+		git := &gitCalls{}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(applied) != 1 || applied[0].Tab != "w4/t1" || applied[0].Workspace != ws+"4" || len(skipped) != 0 {
+			t.Errorf("applied %+v, skipped %+v", applied, skipped)
+		}
+		if r := v.get("i4"); r.Pane != "" || r.WS != "" {
+			t.Errorf("i4 %+v", r)
+		}
+	})
 }
