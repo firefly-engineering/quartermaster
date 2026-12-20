@@ -285,6 +285,25 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
 	}
 
+	// The pulse: the first writes the block into a page the dashboard has not made yet, a second
+	// with nothing changed leaves the page's bytes as they were.
+	page := filepath.Join(vault, "Dashboard.md")
+	pulse := worklog.Pulse{Cap: 4, Budgets: []worklog.Budget{{Account: "work", Windows: []worklog.Window{
+		{Name: "5h", Used: 0.4, Elapsed: 0.5, Reset: time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)}}}}}
+	if r, err := c.Pulse(t.Context(), pulse); err != nil || r.Result != "written" || r.Verdict != "quick unblock" {
+		t.Fatalf("first pulse: %+v, %v", r, err)
+	}
+	first, err := os.ReadFile(page)
+	if err != nil || !strings.Contains(string(first), "[!warning] quick unblock") || !strings.Contains(string(first), "work: 5h 40% used of 50% elapsed") {
+		t.Fatalf("the page after the pulse (%v):\n%s", err, first)
+	}
+	if r, err := c.Pulse(t.Context(), pulse); err != nil || r.Result != "unchanged" {
+		t.Fatalf("second pulse: %+v, %v", r, err)
+	}
+	if again, err := os.ReadFile(page); err != nil || string(again) != string(first) {
+		t.Errorf("an unchanged pulse rewrote the page (%v):\n%s", err, again)
+	}
+
 	// bosun's events, records of kind event: one upsert and one close. An unchanged one rewrites
 	// nothing; a cleared one is DONE and no longer listed. The same event again finds the closed
 	// record, which the worklog never reopens: the recorder reads it by id (record_read) and

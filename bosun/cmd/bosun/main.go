@@ -191,7 +191,9 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	err = errors.Join(expErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo) }),
 		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo) }))
-	return errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
+	err = errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
+	// The pulse comes last, so it counts what this tick wrote.
+	return errors.Join(err, pulseStep(ctx, cfg, stdout, h))
 }
 
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that

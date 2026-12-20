@@ -227,6 +227,16 @@ func All(d Deps) []Tool {
 				"developer enables once in Obsidian. A file the developer edited is kept unless force; one already as generated is left alone.",
 			Run: d.dashboard,
 		},
+		Def[PulseInput, PulseOutput]{
+			Name: "pulse", Verb: "pulse",
+			Description: "Rewrite the pulse block at the top of Dashboard.md (ADR 0022), between its markers and nothing else on the page: " +
+				"the pipeline (agents running against the cap, the agent queue's depth, records in review) and what is on the developer " +
+				"(quick and deep counts) from the records, the cap and each account's budget from the input, and a verdict (AFK ok, " +
+				"quick unblock, design session) as a callout of its own type. A block that differs only in its updated time is not " +
+				"rewritten: nothing is written or committed. A page with no markers is the developer's and is kept. bosun calls it " +
+				"at the end of each tick.",
+			Run: d.pulse,
+		},
 		Def[RefreshInput, RefreshOutput]{
 			Name: "refresh", Verb: "refresh",
 			Description: "Reconcile the records with GitHub, Linear and rex, applying only what the evidence proves " +
