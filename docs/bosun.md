@@ -290,6 +290,7 @@ when no project has one.
 [dispatch]                       # required once any project has a dispatch table
 max = 4                          # the most agents running at once in all, 1 or more
 max_in_review = 3                # optional, no limit when unset: hold the picks at this many IN_REVIEW items waiting on you, 1 or more
+batch_max = 4                    # optional, no cap when unset: the most issues in one batch, 2 or more (ADR 0023)
 
 [projects."acme/web".dispatch]
 tier = "basic-implementation"    # optional: a fallback tier for the project's items, from the worklog skill's tier table
@@ -298,7 +299,8 @@ weight = 10                      # optional, 0 when unset: higher first, at a ti
 ```
 
 There is no default cap, so a missing or non-positive `max` fails the load, as does a project
-table with no `[dispatch] max`. A tier is a property of a task, not of a project: it comes from the
+table with no `[dispatch] max`. `batch_max` has no default either: unset means no cap, and a
+value below 2 fails the load ([ADR 0023](adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md)). A tier is a property of a task, not of a project: it comes from the
 issue's `tier:<name>` label (below), so `tier` is optional and only a fallback stamp for an issue
 with no usable label: without it bosun upserts its items with no tier and the worklog's default tier
 applies. When set it is checked against the table the worklog skill owns

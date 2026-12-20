@@ -100,6 +100,9 @@ func (c Config) validate() error {
 	if c.Dispatch != nil && c.Dispatch.MaxInReview != nil && *c.Dispatch.MaxInReview < 1 {
 		errs = append(errs, errors.New("dispatch.max_in_review: want 1 or more"))
 	}
+	if c.Dispatch != nil && c.Dispatch.BatchMax != nil && *c.Dispatch.BatchMax < 2 {
+		errs = append(errs, errors.New("dispatch.batch_max: want 2 or more"))
+	}
 	if c.Dispatch == nil && slices.ContainsFunc(slices.Concat(slices.Collect(maps.Values(c.Projects)), slices.Collect(maps.Values(c.Wildcards))),
 		func(p Project) bool { return p.Dispatch != nil }) {
 		errs = append(errs, errors.New("dispatch.max is required, the global cap, once a project has a dispatch table"))
