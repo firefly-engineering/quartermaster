@@ -26,6 +26,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -77,8 +78,8 @@ type Pass struct {
 	// it, which holds back everything.
 	Rituals    worklog.Rituals
 	RitualsErr error
-	// Quota paces each account's agent quota (ADR 0020): a pick or unblock whose tier routes to a
-	// harness of an account ahead of pace is held back. Nil paces none.
+	// Quota paces each quota (ADR 0020, ADR 0024): a pick, batch or unblock is held back when no
+	// channel that may run its tier has headroom. Nil paces none.
 	Quota Quota
 	// Ready keeps the ready issues of each GitHub project between passes, so a pass asks GitHub
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
@@ -283,10 +284,10 @@ type run struct {
 	unlisted map[string]bool
 	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
 	statuses map[string]string
-	// quotaHold is why each harness of an account ahead of pace is held, by harness's name, and
-	// quotaTold the harnesses whose hold the report has said (quota.go).
-	quotaHold map[string]string
-	quotaTold map[string]bool
+	// budgets is each quota's budget as read this tick, and tierHolds each tier's quota hold, once
+	// resolved (quota.go).
+	budgets   map[quota.Quota]quota.Budget
+	tierHolds map[string]*tierHold
 }
 
 func (r *run) report(err error) { r.errs = append(r.errs, err) }
@@ -625,7 +626,7 @@ func (r *run) runsAlone(it worklog.Item) bool {
 
 // holds reports whether a due ritual or an account's quota holds back work of tier in project
 // repo, and says so of what. The project's own tier held the whole project back already
-// (announceHeld); another may route to a harness a ritual holds back.
+// (announceHeld); another may have no channel off a harness a ritual holds back.
 func (r *run) holds(repo, tier, what string) bool {
 	why, held := r.quotaHolds(tier)
 	if !held && tier != r.cfg.Projects[repo].Dispatch.Tier {
@@ -805,7 +806,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		return candidate{}, false // its agent is working
 	}
 	if _, held := r.quotaHolds(pr.Dispatch.Tier); held {
-		return candidate{}, false // the triage agent draws on the account that is ahead of pace
+		return candidate{}, false // the triage agent has no channel with headroom
 	}
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
 	c.run = func(ctx context.Context) error {

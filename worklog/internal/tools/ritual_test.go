@@ -51,9 +51,6 @@ func TestRituals(t *testing.T) {
 		!out.Rituals[1].Due {
 		t.Fatalf("out %+v", out)
 	}
-	if len(out.Tiers) != 2 || out.Tiers["default"] != "claude" || out.Tiers["design"] != "omp" {
-		t.Errorf("tiers %v, want each tier's harness", out.Tiers)
-	}
 	if out.TierMinimum["design"] != "omp" || out.TierMinimum["default"] != "claude" {
 		t.Errorf("tier_minimum %v", out.TierMinimum)
 	}

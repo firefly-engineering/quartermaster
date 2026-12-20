@@ -535,12 +535,12 @@ func TestTickRituals(t *testing.T) {
 		stdout   string
 		stderr   string
 	}{
-		{"a ritual that is fine", `echo '{"rituals":[{"name":"vpn","scope":"global","due":false}],"tiers":{"default":"claude"}}'`, 0, true, "dispatched ^web-5", ""},
-		{"a global ritual is due", `echo '{"rituals":[{"name":"vpn","scope":"global","due":true,"why":"check failed: down"}],"tiers":{"default":"claude"}}'`,
+		{"a ritual that is fine", `echo '{"rituals":[{"name":"vpn","scope":"global","due":false}],"models":[{"name":"m","channels":[{"harness":"claude","quota":{"account":"claude"}}]}],"tier_minimum":{"default":"m"}}'`, 0, true, "dispatched ^web-5", ""},
+		{"a global ritual is due", `echo '{"rituals":[{"name":"vpn","scope":"global","due":true,"why":"check failed: down"}],"models":[{"name":"m","channels":[{"harness":"claude","quota":{"account":"claude"}}]}],"tier_minimum":{"default":"m"}}'`,
 			0, false, "ritual vpn (global) is due: check failed: down", ""},
-		{"a project ritual is due", `echo '{"rituals":[{"name":"gcloud","scope":"project:o/web","due":true}],"tiers":{"default":"claude"}}'`,
+		{"a project ritual is due", `echo '{"rituals":[{"name":"gcloud","scope":"project:o/web","due":true}],"models":[{"name":"m","channels":[{"harness":"claude","quota":{"account":"claude"}}]}],"tier_minimum":{"default":"m"}}'`,
 			0, false, "o/web: held back: ritual gcloud (project:o/web) is due", ""},
-		{"a harness ritual is due", `echo '{"rituals":[{"name":"login","scope":"harness:claude","due":true}],"tiers":{"default":"claude"}}'`,
+		{"a harness ritual is due", `echo '{"rituals":[{"name":"login","scope":"harness:claude","due":true}],"models":[{"name":"m","channels":[{"harness":"claude","quota":{"account":"claude"}}]}],"tier_minimum":{"default":"m"}}'`,
 			0, false, "ritual login (harness:claude) is due", ""},
 		{"the check fails", `echo "no such ritual check" >&2; exit 1`, 1, false, "", "nothing is dispatched this tick"},
 	}
@@ -1174,8 +1174,8 @@ esac
 	}
 }
 
-// TestTickPacesQuota holds the picks of a tier that routes to an antigravity account ahead of
-// pace, read through a fake agy, and writes its event; an account on pace dispatches (ADR 0020).
+// TestTickPacesQuota holds the picks of a tier whose one channel draws on an antigravity pool ahead
+// of pace, read through a fake agy, and writes its event; a pool on pace dispatches (ADR 0024).
 func TestTickPacesQuota(t *testing.T) {
 	t.Parallel()
 	const issue = `echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]'`
@@ -1204,7 +1204,7 @@ echo '`+usage(tt.remaining)+`'
 `)
 			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"tiers":{"default":"agy"},"harnesses":{"agy":{"kind":"antigravity","account":"antigravity","pool":"Gemini Models"}}}' ;;
+  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"models":[{"name":"m","channels":[{"harness":"agy","quota":{"account":"antigravity","pool":"Gemini Models"}}]}],"tier_minimum":{"default":"m"},"harnesses":{"agy":{"kind":"antigravity","account":"antigravity"}}}' ;;
   "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
   "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
   "note --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
@@ -1242,7 +1242,7 @@ esac
 			if got := strings.Contains(string(calls), `"mode":"fresh"`); got != tt.dispatch {
 				t.Errorf("dispatched = %v, want %v:\n%s", got, tt.dispatch, calls)
 			}
-			// The project's tier routes through [tiers] default to agy; the event is written only
+			// The project's tier accepts the one model, whose one channel is on agy; the event is written only
 			// when the account is ahead of pace.
 			if got := strings.Contains(string(calls), "bosun-quota-antigravity"); got == tt.dispatch {
 				t.Errorf("event written = %v, dispatched %v:\n%s", got, tt.dispatch, calls)
@@ -1265,7 +1265,7 @@ func TestTickWritesThePulse(t *testing.T) {
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"tiers":{"default":"agy"},"harnesses":{"agy":{"kind":"antigravity","account":"gem","pool":"Gemini Models"},"claude":{"kind":"claude","account":"work"}}}' ;;
+  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"models":[{"name":"m","channels":[{"harness":"agy","quota":{"account":"gem","pool":"Gemini Models"}},{"harness":"claude","quota":{"account":"work"}}]}],"tier_minimum":{"default":"m"},"harnesses":{"agy":{"kind":"antigravity","account":"gem"},"claude":{"kind":"claude","account":"work"}}}' ;;
   "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
   *) echo '{}' ;;
 esac

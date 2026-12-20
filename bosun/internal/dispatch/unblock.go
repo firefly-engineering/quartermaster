@@ -238,7 +238,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 				}
 				if why, held := r.quotaHolds(it.Tier); held {
 					r.sayQuotaItem(repo, it, why)
-					continue // its agent's account is ahead of pace
+					continue // no channel that may run its tier has headroom
 				}
 				items = append(items, it)
 			}

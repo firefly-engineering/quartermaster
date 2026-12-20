@@ -7,7 +7,7 @@ import (
 )
 
 // gate is what the due rituals hold back (ADR 0019): a global one holds everything, a harness one
-// the work whose tier routes to that harness, a project one that project. The merge pass is not
+// the work whose tier has no channel off that harness, a project one that project. The merge pass is not
 // gated: it starts no agent on any login. The unblock step is, as it re-prompts an agent.
 type gate struct {
 	global  *worklog.Ritual
@@ -49,10 +49,29 @@ func (g gate) holds(repo, tier string) (worklog.Ritual, bool) {
 	if r, ok := g.project[repo]; ok {
 		return r, true
 	}
-	if r, ok := g.harness[g.rituals.Harness(tier)]; ok {
-		return r, true
+	return g.harnessHolds(tier)
+}
+
+// harnessHolds reports the due harness ritual that holds back work of tier: one holds every
+// channel on its harness, so a tier is held when each channel of each model that qualifies for it
+// is on a harness with a due ritual. With one channel off such a harness, the quota resolution
+// passes over the others (quotaHolds).
+func (g gate) harnessHolds(tier string) (worklog.Ritual, bool) {
+	var first worklog.Ritual
+	n := 0
+	for _, m := range g.rituals.Qualifying(tier) {
+		for _, ch := range m.Channels {
+			r, due := g.harness[ch.Harness]
+			if !due {
+				return worklog.Ritual{}, false
+			}
+			if n == 0 {
+				first = r
+			}
+			n++
+		}
 	}
-	return worklog.Ritual{}, false
+	return first, n > 0
 }
 
 func describe(r worklog.Ritual) string {

@@ -11,9 +11,29 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 )
 
-// tiers routes the tier ghCfg gives every project to omp, and every other tier, items with
-// none included, to claude.
-var tiers = map[string]string{"default": "claude", tier: "omp"}
+// oneChannel is a model, named name, with one channel: the harness and the account of the same name.
+func oneChannel(name string) worklog.Model {
+	return worklog.Model{Name: name, Channels: []worklog.Channel{{Harness: name, Quota: worklog.Quota{Account: name}}}}
+}
+
+// ompOnly names the tier ghCfg gives every project, and no other, after omp, the strongest model
+// of claude and omp: every other tier, items with none included, may run on either.
+var ompOnly = worklog.Rituals{
+	Models:      []worklog.Model{oneChannel("claude"), oneChannel("omp")},
+	TierMinimum: map[string]string{"default": "claude", tier: "omp"},
+}
+
+// claudeOnly names the default tier, items with none included, after claude, the strongest model
+// of omp and claude: the tier ghCfg gives every project may run on either.
+var claudeOnly = worklog.Rituals{
+	Models:      []worklog.Model{oneChannel("omp"), oneChannel("claude")},
+	TierMinimum: map[string]string{"default": "claude", tier: "omp"},
+}
+
+func withStates(rs worklog.Rituals, states ...worklog.Ritual) worklog.Rituals {
+	rs.States = states
+	return rs
+}
 
 func due(name, scope string) worklog.Ritual {
 	return worklog.Ritual{Name: name, Scope: scope, Due: true, Why: "check failed: expired"}
@@ -44,7 +64,7 @@ func TestRitualGatesPicks(t *testing.T) {
 			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil},
 		{"a global ritual holds everything", []worklog.Ritual{due("vpn", "global")}, nil,
 			[]string{"vpn", "global"}},
-		{"a harness ritual holds the projects whose tier routes there", []worklog.Ritual{due("login", "harness:omp")}, nil,
+		{"a harness ritual holds the projects whose tier has no other channel", []worklog.Ritual{due("login", "harness:omp")}, nil,
 			[]string{"o/a", "o/b", "login", "harness:omp"}},
 		{"a harness ritual of another harness holds nothing", []worklog.Ritual{due("login", "harness:claude")},
 			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil},
@@ -61,7 +81,7 @@ func TestRitualGatesPicks(t *testing.T) {
 			f.Add(ready("o/b", 1))
 			n := &notes{}
 			var out strings.Builder
-			p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: worklog.Rituals{States: tt.state, Tiers: tiers}}
+			p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: withStates(ompOnly, tt.state...)}
 			if err := p.Run(t.Context(), ghCfg(9, "o/a", "o/b")); err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +102,7 @@ func TestRitualGatesPicks(t *testing.T) {
 
 func TestRitualGatesUnblock(t *testing.T) {
 	t.Parallel()
-	// The item has no tier, so it routes to claude through [tiers] default.
+	// The item has no tier, so it routes to claude through default.
 	tests := []struct {
 		name  string
 		state []worklog.Ritual
@@ -100,7 +120,7 @@ func TestRitualGatesUnblock(t *testing.T) {
 			n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
 			rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
 			var out strings.Builder
-			p := Pass{Notes: n, Reviews: rv, GitHub: trackertest.New(t), Out: &out, Rituals: worklog.Rituals{States: tt.state, Tiers: tiers}}
+			p := Pass{Notes: n, Reviews: rv, GitHub: trackertest.New(t), Out: &out, Rituals: withStates(claudeOnly, tt.state...)}
 			if err := p.Run(t.Context(), ghCfg(4, "o/r")); err != nil {
 				t.Fatal(err)
 			}
@@ -132,16 +152,16 @@ func TestRitualsUnknownFailsClosed(t *testing.T) {
 	}
 }
 
-// A harness ritual holds back an issue whose tier label routes to that harness, though its
-// project's own tier routes elsewhere; an issue of another harness goes.
+// A harness ritual holds back an issue whose tier label has no channel off that harness, though
+// its project's own tier has; an issue with another channel goes.
 func TestRitualGatesLabelledTier(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
-	f.Add(ready("o/a", 1, "tier:refactoring")) // not in tiers: [tiers] default, claude
-	f.Add(ready("o/a", 2, "tier:"+tier))       // omp, as the project's own
+	f.Add(ready("o/a", 1, "tier:refactoring")) // not in tier_minimum: default, claude
+	f.Add(ready("o/a", 2, "tier:"+tier))       // omp or claude, as the project's own
 	n := &notes{}
 	var out strings.Builder
-	p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: worklog.Rituals{States: []worklog.Ritual{due("login", "harness:claude")}, Tiers: tiers}}
+	p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: withStates(claudeOnly, due("login", "harness:claude"))}
 	if err := p.Run(t.Context(), ghCfg(9, "o/a")); err != nil {
 		t.Fatal(err)
 	}

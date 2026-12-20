@@ -3,102 +3,157 @@ package dispatch
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 )
 
-// Quota reads an account's pace; *quota.Meter is one through [quota.Meter.Pace].
+// Quota reads a quota's budget; *quota.Meter is one through [quota.Meter.Budget].
 type Quota interface {
-	Pace(ctx context.Context, a quota.Account) quota.Verdict
+	Budget(ctx context.Context, a quota.Account) quota.Budget
 }
 
-// paceQuota is the quota hold (ADR 0020): it reads the pace of the account of every harness a
-// tier routes to, once per account and pool, and keeps the harnesses of an account ahead of
-// pace in r.quotaHold, which holds back the picks and unblocks of the tiers that route there.
-// Running agents are untouched. One event `bosun-quota-<account>` says it, cleared once every
-// pool of the account read is on pace. Usage that cannot be read holds nothing and changes no
-// event; the pass says so, a line per account and pool, once per tick.
+// tierHold is whether work of a tier is held for quota, and why; told is whether the report has
+// said it.
+type tierHold struct {
+	why  string
+	held bool
+	told bool
+}
+
+// paceQuota reads the budget of every quota some model's channel draws on (ADR 0024), once per
+// quota, for quotaHolds to resolve a tier's channel from. Running agents are untouched. One event
+// per quota, `bosun-quota-<account>[-<pool>]`, says it is ahead of pace, cleared once it is back
+// on pace. Usage that cannot be read is available, holds nothing and changes no event; the pass
+// says so, a line per quota, once per tick. The per-account event of ADR 0020 is cleared when the
+// account has no quota of its own without a pool.
 func (r *run) paceQuota(ctx context.Context) {
-	r.quotaHold = map[string]string{}
-	r.quotaTold = map[string]bool{}
+	r.budgets = map[quota.Quota]quota.Budget{}
+	r.tierHolds = map[string]*tierHold{}
 	if r.Quota == nil {
 		return
 	}
-	type pool struct{ account, pool string }
-	type acct struct {
-		over    []string
-		unknown bool
+	var qs []quota.Quota
+	kinds := map[quota.Quota]string{}
+	for _, m := range r.Rituals.Models {
+		for _, ch := range m.Channels {
+			kind := r.Rituals.Harnesses[ch.Harness].Kind
+			q := quotaOf(ch)
+			if _, seen := kinds[q]; !seen && quota.Paced(kind) {
+				kinds[q] = kind
+				qs = append(qs, q)
+			}
+		}
 	}
-	routed := map[string]bool{} // the harnesses some tier routes to
-	for _, h := range r.Rituals.Tiers {
-		routed[h] = true
+	slices.SortFunc(qs, func(a, b quota.Quota) int {
+		return strings.Compare(a.String(), b.String())
+	})
+	unpooled := map[string]bool{} // the accounts with a quota that has no pool
+	for _, q := range qs {
+		unpooled[q.Account] = unpooled[q.Account] || q.Pool == ""
 	}
-	verdicts := map[pool]quota.Verdict{}
-	accounts := map[string]*acct{}
-	for _, name := range slices.Sorted(maps.Keys(r.Rituals.Harnesses)) {
-		h := r.Rituals.Harnesses[name]
-		if !routed[name] || !quota.Paced(h.Kind) {
-			continue
-		}
-		k := pool{h.Account, h.Pool}
-		v, seen := verdicts[k]
-		if !seen {
-			v = r.Quota.Pace(ctx, quota.Account{Name: h.Account, Kind: h.Kind, Pool: h.Pool})
-			verdicts[k] = v
-		}
-		a := accounts[h.Account]
-		if a == nil {
-			a = &acct{}
-			accounts[h.Account] = a
-		}
-		what := h.Account
-		if h.Pool != "" {
-			what += " (" + h.Pool + ")"
-		}
-		switch v.State {
+	for _, q := range qs {
+		b := r.Quota.Budget(ctx, quota.Account{Name: q.Account, Kind: kinds[q], Pool: q.Pool})
+		r.budgets[q] = b
+		switch b.State {
 		case quota.Over:
-			r.quotaHold[name] = fmt.Sprintf("the %s account is ahead of pace: %s", what, v.Why)
-			if !seen {
-				w := v.Why
-				if h.Pool != "" {
-					w = h.Pool + ": " + w
-				}
-				a.over = append(a.over, w)
-			}
+			r.Events.Raise(events.QuotaOver(q.Account, q.Pool, b.Why))
+		case quota.OnPace:
+			r.Events.Clear(events.QuotaKind(q.Account, q.Pool), "")
 		case quota.Unknown:
-			a.unknown = true
-			if !seen {
-				if err := r.say(fmt.Sprintf("dispatch: quota of %s unknown, holding nothing: %s", what, v.Why)); err != nil {
-					r.report(err)
-				}
+			if err := r.say(fmt.Sprintf("dispatch: quota of %s unknown, holding nothing: %s", q, b.Why)); err != nil {
+				r.report(err)
 			}
 		}
-	}
-	for _, account := range slices.Sorted(maps.Keys(accounts)) {
-		a := accounts[account]
-		switch {
-		case len(a.over) > 0:
-			r.Events.Raise(events.QuotaOver(account, strings.Join(a.over, "; ")))
-		case !a.unknown:
-			r.Events.Clear(events.QuotaKind(account), "")
+		if q.Pool != "" && !unpooled[q.Account] {
+			r.Events.Clear(events.QuotaKind(q.Account, ""), "") // ADR 0020's event of the account
 		}
 	}
 }
 
-// quotaHolds reports why work of tier is held back for its account's quota, if it is. The first
-// hold of a harness in a tick is said.
+func quotaOf(ch worklog.Channel) quota.Quota {
+	return quota.Quota{Account: ch.Quota.Account, Pool: ch.Quota.Pool}
+}
+
+// headroom is the slack of q as read this tick: unknown for a quota not read, as one whose
+// harness kind is not paced.
+func (r *run) headroom(q quota.Quota) quota.Headroom {
+	b, ok := r.budgets[q]
+	if !ok {
+		return quota.Headroom{}
+	}
+	return b.Headroom()
+}
+
+// quotaHolds reports why work of tier is held back for quota, if it is: only when none of the
+// channels of the models that qualify for the tier has headroom (ADR 0024), which the shared
+// resolver decides. The channels of a harness whose ritual is due are not counted. The first hold
+// of a tier in a tick is said.
 func (r *run) quotaHolds(tier string) (why string, held bool) {
-	name := r.Rituals.Harness(tier)
-	why, held = r.quotaHold[name]
-	if held && !r.quotaTold[name] {
-		r.quotaTold[name] = true
-		if err := r.say(fmt.Sprintf("dispatch: held back for harness %s: %s", name, why)); err != nil {
+	h := r.tierHolds[tier]
+	if h == nil {
+		if r.tierHolds == nil {
+			r.tierHolds = map[string]*tierHold{} // a run that paceQuota did not start
+		}
+		h = &tierHold{}
+		r.tierHolds[tier] = h
+		h.why, h.held = r.resolveHold(tier)
+	}
+	if h.held && !h.told {
+		h.told = true
+		if err := r.say(fmt.Sprintf("dispatch: held back for tier %s: %s", tierName(tier), h.why)); err != nil {
 			r.report(err)
 		}
 	}
-	return why, held
+	return h.why, h.held
+}
+
+// tierName is how the report names a tier: "" is the default tier.
+func tierName(tier string) string {
+	if tier == "" {
+		return "default"
+	}
+	return tier
+}
+
+func (r *run) resolveHold(tier string) (string, bool) {
+	if len(r.budgets) == 0 {
+		return "", false
+	}
+	ms := r.Rituals.Qualifying(tier)
+	qm := make([]quota.Model, len(ms))
+	for i, m := range ms {
+		qm[i].Name = m.Name
+		for _, ch := range m.Channels {
+			if _, due := r.gate.harness[ch.Harness]; !due {
+				qm[i].Quotas = append(qm[i].Quotas, quotaOf(ch))
+			}
+		}
+	}
+	if len(qm) == 0 {
+		return "", false
+	}
+	c, err := quota.Resolve(qm, qm[0].Name, r.headroom)
+	if err != nil || !c.None {
+		return "", false // a minimum no model has, or every channel on a due ritual's harness, is not a quota hold
+	}
+	var why []string
+	for _, m := range ms {
+		for _, ch := range m.Channels {
+			q := quotaOf(ch)
+			what := q.Account
+			if q.Pool != "" {
+				what = q.Pool
+			}
+			reason := "ahead of pace: " + r.budgets[q].Why
+			if rit, due := r.gate.harness[ch.Harness]; due {
+				reason = describe(rit)
+			}
+			why = append(why, fmt.Sprintf("%s on %s (%s): %s", m.Name, ch.Harness, what, reason))
+		}
+	}
+	return strings.Join(why, "; "), true
 }

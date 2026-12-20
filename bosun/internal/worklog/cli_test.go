@@ -416,8 +416,8 @@ func TestRealWorklog(t *testing.T) {
 		{Name: "vpn", Scope: "global"},
 		{Name: "login", Scope: "harness:claude", Due: true, Why: "check failed"},
 	}
-	if !slices.Equal(rs.States, wantStates) || rs.Harness("") != "claude" || rs.Harness("design") != "claude" {
-		t.Errorf("rituals %+v, want %+v and every tier on claude", rs, wantStates)
+	if !slices.Equal(rs.States, wantStates) || len(rs.Models) != 1 || rs.Models[0].Channels[0].Harness != "claude" || len(rs.Qualifying("design")) != 1 {
+		t.Errorf("rituals %+v, want %+v and the one model on claude", rs, wantStates)
 	}
 	if _, err := os.Stat(filepath.Join(vault, "items", "ritual-gcloud.md")); err != nil {
 		t.Errorf("the due ritual's record: %v", err)
