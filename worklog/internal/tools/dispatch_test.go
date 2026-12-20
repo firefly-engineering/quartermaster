@@ -81,7 +81,7 @@ func TestTaskDispatchFreshRoutesByTier(t *testing.T) {
 				"claude": {Kind: "claude"},
 				"glm":    {Kind: "omp", Args: []string{"--model", "glm-5"}},
 			}
-			d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "refactoring": "glm"}
+			routeTiers(&d.Config, map[string]string{config.DefaultTier: "claude", "refactoring": "glm"})
 
 			var out bytes.Buffer
 			in := `{"ref":"` + c.ref + `","mode":"fresh","date":"` + fixtureDate + `"}`
@@ -171,7 +171,7 @@ func TestTaskDispatchAgain(t *testing.T) {
 			d.Rex = h.Bin
 			d.Config.Dispatch.WorkspaceRoot = root
 			d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}}
-			d.Config.Tiers = map[string]string{config.DefaultTier: "claude"}
+			routeTiers(&d.Config, map[string]string{config.DefaultTier: "claude"})
 			d.Config.Projects.Repos = map[string]config.Project{"acme/web": {Path: project}}
 			fm := "state: WAITING\nkind: issue\ntitle: cache headers\nrepo: acme/web\nref: acme/web#20\ntier: complex-implementation\n" +
 				"summary: \"stuck: the cache layer is beyond me\"\n"
@@ -311,7 +311,7 @@ func TestTaskDispatchBatchFresh(t *testing.T) {
 				"claude": {Kind: "claude"},
 				"glm":    {Kind: "omp", Args: []string{"--model", "glm-5"}},
 			}
-			d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "basic-implementation": "glm"}
+			routeTiers(&d.Config, map[string]string{config.DefaultTier: "claude", "basic-implementation": "glm"})
 
 			var out bytes.Buffer
 			in := `{"item":"wave-2","mode":"fresh","date":"` + fixtureDate + `","instruction":"Keep it small."}`

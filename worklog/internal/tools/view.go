@@ -102,6 +102,9 @@ type ItemView struct {
 type DispatchView struct {
 	Pane string `json:"pane,omitempty" jsonschema:"the pane its prompt was last sent to"`
 	Ws   string `json:"ws,omitempty" jsonschema:"a fresh dispatch's checkout path"`
+	// Model and Harness are the channel its worker last ran on (ADR 0024), by config name.
+	Model   string `json:"model,omitempty" jsonschema:"the model its worker runs, by its name in config"`
+	Harness string `json:"harness,omitempty" jsonschema:"the harness its worker runs through, by its name in config"`
 }
 
 // SentView is the sent status of an item in Sent to other repos.

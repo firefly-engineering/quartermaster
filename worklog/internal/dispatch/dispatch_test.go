@@ -103,9 +103,10 @@ func newFixture(t *testing.T) *fixture {
 		rex.Agent{Kind: "omp", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Cwd: "/src/iac", Status: rex.Idle})
 	f.d = Dispatcher{
 		Config: config.Config{
-			Dispatch: config.Dispatch{WorkspaceRoot: f.root},
-			Harness:  map[string]config.Harness{"glm": {Kind: "omp", Args: []string{"--model", "glm-5"}}},
-			Tiers:    map[string]string{config.DefaultTier: "glm"},
+			Dispatch:    config.Dispatch{WorkspaceRoot: f.root},
+			Harness:     map[string]config.Harness{"glm": {Kind: "omp", Args: []string{"--model", "glm-5"}}},
+			Models:      []config.Model{{Name: "glm-5", Channels: []config.Channel{{Harness: "glm"}}}},
+			TierMinimum: map[string]string{config.DefaultTier: "glm-5"},
 			// o/r's workspace is found by its label, r; o/g's and o/iac's are set.
 			Projects: config.Projects{Repos: map[string]config.Project{
 				"o/r":   {Path: f.jjRepo},
@@ -233,6 +234,24 @@ func freshCallsNamed(name, ws, prompt string) string {
 		"label w1/p9 " + name + "\n" +
 		"paste w1/p9 omp --model glm-5\nsend-key w1/p9 enter\n" +
 		"paste w1/p9 " + prompt + "\nsend-key w1/p9 enter\n"
+}
+
+// A fresh agent starts with the harness's arguments followed by its channel's, and the record
+// keeps the model and harness it ran on (ADR 0024).
+func TestFreshStartsOnItsChannel(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.d.Config.Models[0].Channels[0].Args = []string{"--effort", "high"}
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.rex.Writes(), "paste w1/p9 omp --model glm-5 --effort high\n") {
+		t.Errorf("rex writes:\n%s", f.rex.Writes())
+	}
+	if r := f.rec(t, "r-11"); r.Model != "glm-5" || r.Harness != "glm" || res.Model != "glm-5" || res.Harness != "glm" {
+		t.Errorf("record model %q harness %q, result %q %q", r.Model, r.Harness, res.Model, res.Harness)
+	}
 }
 
 func TestFreshJJ(t *testing.T) {
@@ -734,13 +753,13 @@ func TestSession(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		f.agents(rex.Agent{Kind: "claude", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: f.jjRepo, Status: rex.Idle},
-			rex.Agent{Kind: "omp", Name: "r-glm", Workspace: "w1", Tab: "w1/t2", Pane: "w1/p2", Cwd: f.jjRepo, Status: rex.Working},
+			rex.Agent{Kind: "omp", Name: "r-glm-glm-5", Workspace: "w1", Tab: "w1/t2", Pane: "w1/p2", Cwd: f.jjRepo, Status: rex.Working},
 			rex.Agent{Kind: "omp", Workspace: "w1", Tab: "w1/t3", Pane: "w1/p3", Cwd: f.root + "/o/r/issue-9", Status: rex.Idle})
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Session, "")
 		if err != nil || res.Pane != "w1/p9" {
 			t.Fatalf("%+v, %v", res, err)
 		}
-		if want := "window new w1 r-glm-2 " + f.jjRepo + "\nlabel w1/p9 r-glm-2\n" +
+		if want := "window new w1 r-glm-glm-5-2 " + f.jjRepo + "\nlabel w1/p9 r-glm-glm-5-2\n" +
 			"paste w1/p9 omp --model glm-5\nsend-key w1/p9 enter\npaste w1/p9 "; !strings.Contains(f.rex.Writes(), want) {
 			t.Errorf("rex writes:\n%s\nwant:\n%s", f.rex.Writes(), want)
 		}
@@ -775,8 +794,8 @@ func TestRefuses(t *testing.T) {
 		t.Errorf("no record: %v", err)
 	}
 	g := f.d
-	g.Config.Tiers = nil
-	if _, err := g.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "no harness") {
+	g.Config.TierMinimum = nil
+	if _, err := g.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "tier_minimum") {
 		t.Errorf("no harness: %v", err)
 	}
 	// A workspace the marker cannot record is refused before it is made.

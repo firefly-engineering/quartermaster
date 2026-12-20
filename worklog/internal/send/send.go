@@ -3,9 +3,10 @@
 //
 // Any web page can open the button's obsidian:// URI, so the only inputs are a date and a
 // record id, both validated. The prompt text comes from the user's own record (ADR 0021), and
-// reaches rex as an argument, never through a shell. The record's tier picks a harness through
-// config, and the harness's name picks the agent, or one is spawned when none is available
-// (ADR 0011). Each send records the agent's pane on the record, through the engine; a dispatch
+// reaches rex as an argument, never through a shell. The record's tier resolves to a channel
+// through config and the quotas' headroom (ADR 0024), and the channel's harness and model pick
+// the agent, or one is spawned when none is available (ADR 0011). Each send records the agent's
+// pane, model and harness on the record, through the engine; a dispatch
 // that claims the record (task_dispatch) moves it to IN_PROGRESS in that same mutation, before
 // the prompt is typed.
 package send
@@ -21,8 +22,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -40,7 +43,8 @@ const tool = "send"
 // Sender sends prompts to sessions. The caller resolves every field; nothing here reads the
 // environment.
 type Sender struct {
-	Config config.Config  // the harnesses, tiers and projects a prompt routes through
+	Config config.Config  // the harnesses, models and projects a prompt routes through
+	Meter  quota.Meter    // reads the quotas a tier's channels draw on; the zero Meter reads none
 	Engine *engine.Engine // the note's only writer, which records each send's pane
 	Rex    string         // the path of rex's executable; "" when it was not found
 	Env    []string       // its environment
@@ -51,6 +55,9 @@ type Sender struct {
 type Sent struct {
 	ID, To, Pane string
 	Review       bool               // Pane is the tab of `worklog review`, not an agent's
+	Model        string             // the model the agent runs, by its config name; "" for a review
+	Harness      string             // the harness it runs through
+	Warnings     []string           // one line each: a quota ahead of pace that the send used anyway
 	Path         string             // the record the closing line names
 	Note         engine.FilesResult // the recording of Pane on the record; zero for a ref with none
 }
@@ -59,7 +66,11 @@ func (s Sent) String() string {
 	if s.Review {
 		return fmt.Sprintf("opened a review of %s in %s (%s)", s.ID, s.To, s.Pane)
 	}
-	return fmt.Sprintf("sent %s to %s (%s)", s.ID, s.To, s.Pane)
+	out := fmt.Sprintf("sent %s to %s (%s)", s.ID, s.To, s.Pane)
+	for _, w := range s.Warnings {
+		out += "\nwarning: " + w
+	}
+	return out
 }
 
 // Send sends record id's prompt block to an available agent in the workspace its block names,
@@ -151,7 +162,7 @@ const VaultRepo = "worklog/vault"
 // action is what a send does for one record.
 type action struct {
 	text    string // what the agent is told
-	tier    string // picks the agent's harness
+	tier    string // picks the agent's channel
 	to      string // the prompt block's to=; "" for a discussion
 	discuss bool   // text is the discussion's, not a prompt block's
 	review  bool   // a tab of `worklog review` opens, which has no text
@@ -261,7 +272,7 @@ type Prompt struct {
 	To       Workspace // the project's workspace; resolved from Repo when zero (ProjectWorkspace)
 	Repo     string    // the project, owner/repo, which names an agent spawned for it
 	Checkout string    // the project's checkout, which the agent's cwd is in
-	Tier     string    // the work item's tier, which picks the harness; "" for [tiers] default
+	Tier     string    // the work item's tier, which picks the channel; "" for [tier_minimum] default
 	Text     string
 	Date     string // the journal's date, which names the commit of the recording
 	Item     string // the record the prompt is about, which records the pane; "" for none
@@ -318,24 +329,32 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if p.Checkout == "" {
 		return Sent{}, fmt.Errorf("no checkout for %s's session: set projects.root, or projects.%q.path", p.Repo, p.Repo)
 	}
-	name, h := s.Config.HarnessFor(p.Tier)
-	if h.Kind == "" {
-		return Sent{}, fmt.Errorf("[tiers] routes tier %q to no harness", p.Tier)
-	}
-	if p.Item != "" && p.Claim != "" {
-		if r, err := s.store().Get(p.Item); err != nil {
-			return Sent{}, err
-		} else if err := claimable(r); err != nil {
+	// A record that ran before keeps its channel while it has headroom. One that does not read
+	// is no bar to a send, except to a claim, which needs it.
+	var prev channel.Previous
+	if p.Item != "" {
+		switch r, err := s.store().Get(p.Item); {
+		case err == nil:
+			if p.Claim != "" {
+				if err := claimable(r); err != nil {
+					return Sent{}, err
+				}
+			}
+			prev = channel.Previous{Model: r.Model, Harness: r.Harness}
+		case p.Claim != "":
 			return Sent{}, err
 		}
 	}
+	res, err := s.channel().Tier(ctx, p.Tier, prev)
+	if err != nil {
+		return Sent{}, err
+	}
 	if p.To.ID == "" {
-		var err error
 		if p.To, p.root, err = ProjectWorkspace(ctx, s.client(), s.Config.Projects, p.Repo); err != nil {
 			return Sent{}, err
 		}
 	}
-	a, err := s.agent(ctx, p, name, h)
+	a, err := s.agent(ctx, p, res)
 	if err != nil {
 		return Sent{}, err
 	}
@@ -346,19 +365,22 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	} else {
 		path = filepath.Join(s.Engine.Repo, s.Engine.Dir, record.Dir)
 	}
-	sent := Sent{ID: p.Item, To: p.To.Label, Pane: a.Pane, Path: path}
+	sent := Sent{ID: p.Item, To: p.To.Label, Pane: a.Pane, Path: path, Model: res.Model, Harness: res.HarnessName}
+	if w := res.Warning(); w != "" {
+		sent.Warnings = []string{w}
+	}
 	var undo func() error
 	if p.Item != "" && p.Claim != "" {
 		// The claim and the pane are one mutation, written before anything is typed: a refusal
 		// leaves the prompt unsent, and a record claimed means a worker was about to be told.
 		var prev []*record.Record
-		sent.Note, prev, err = s.record(ctx, p, a.Pane)
+		sent.Note, prev, err = s.record(ctx, p, a.Pane, res)
 		if err != nil {
 			return sent, fmt.Errorf("agent %s is ready in pane %s, but %s is not claimed: %w", a.Name, a.Pane, p.Item, err)
 		}
 		undo = func() error { return s.store().Unclaim(ctx, p.Date, tool, prev) }
 	}
-	if err := s.client().AgentPrompt(ctx, a.Pane, h.Prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
+	if err := s.client().AgentPrompt(ctx, a.Pane, res.Harness.Prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
 		if undo != nil {
 			if uerr := undo(); uerr != nil {
 				err = fmt.Errorf("%w; %s is still claimed: %v", err, p.Item, uerr)
@@ -369,16 +391,17 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if p.Item == "" || p.Claim != "" {
 		return sent, nil
 	}
-	sent.Note, _, err = s.record(ctx, p, a.Pane)
+	sent.Note, _, err = s.record(ctx, p, a.Pane, res)
 	if err != nil {
 		return sent, fmt.Errorf("prompted pane %s, but it is not recorded on %s: %w", a.Pane, p.Item, err)
 	}
 	return sent, nil
 }
 
-// record writes the pane of a send on p's record, and the claim when p has one, in one mutation.
-// It returns the records a claim moved, a batch's members included, as they were.
-func (s Sender) record(ctx context.Context, p Prompt, pane string) (engine.FilesResult, []*record.Record, error) {
+// record writes the pane of a send on p's record, with the model and harness of the channel it
+// ran on, and the claim when p has one, in one mutation. It returns the records a claim
+// moved, a batch's members included, as they were.
+func (s Sender) record(ctx context.Context, p Prompt, pane string, on channel.Resolved) (engine.FilesResult, []*record.Record, error) {
 	var prev []*record.Record
 	res, err := s.store().Mutate(ctx, p.Date, tool, func(tx *record.Tx) (string, error) {
 		r, err := tx.Get(p.Item)
@@ -389,13 +412,14 @@ func (s Sender) record(ctx context.Context, p Prompt, pane string) (engine.Files
 			if err := claimable(r); err != nil {
 				return "", err
 			}
-			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) { r.Pane = pane })
+			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) { r.Pane, r.Model, r.Harness = pane, on.Model, on.HarnessName })
 			return "claim " + p.Item + " to pane " + pane, err
 		}
 		// A fresh dispatch's worker stays the record's agent: replacing its marker would
-		// orphan its tab and checkout, which refresh closes and removes by the marker.
+		// orphan its tab and checkout, which refresh closes and removes by the marker, and its
+		// model and harness are the worker's.
 		if r.WS == "" {
-			r.Pane = pane
+			r.Pane, r.Model, r.Harness = pane, on.Model, on.HarnessName
 		}
 		if err := tx.Update(r); err != nil {
 			return "", err
@@ -516,59 +540,65 @@ func (s Sender) project(r *record.Record, label string) (string, error) {
 	return "", fmt.Errorf("no project's session is in workspace %q: set projects.\"<owner>/<repo>\".workspace = %q", label, label)
 }
 
-// agent is the agent p goes to for harness name, h: the first in `agent list` order in p's
-// workspace, of harness name (Matches), idle or done, whose cwd is p's checkout or under it. A fresh
-// dispatch's agent works in a checkout of its own, so it is never picked. With none available,
-// busy ones of the harness included, it spawns one.
-func (s Sender) agent(ctx context.Context, p Prompt, name string, h config.Harness) (rex.Agent, error) {
+// channel is the resolver of a tier to a channel, over s's config and meter.
+func (s Sender) channel() channel.Resolver {
+	return channel.Resolver{Config: s.Config, Meter: s.Meter}
+}
+
+// agent is the agent p goes to on channel res: the first in `agent list` order in p's workspace,
+// of res's harness and model (Matches), idle or done, whose cwd is p's checkout or under it. A
+// fresh dispatch's agent works in a checkout of its own, so it is never picked. With none
+// available, busy ones of the channel included, it spawns one.
+func (s Sender) agent(ctx context.Context, p Prompt, res channel.Resolved) (rex.Agent, error) {
 	agents, err := s.client().AgentList(ctx)
 	if err != nil {
 		return rex.Agent{}, err
 	}
 	for _, a := range agents {
-		if a.Workspace == p.To.ID && Matches(s.Config, p.Repo, a, name) && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd) {
+		if a.Workspace == p.To.ID && Matches(s.Config, p.Repo, a, res) && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd) {
 			return a, nil
 		}
 	}
-	return s.spawn(ctx, p, name, h, agents)
+	return s.spawn(ctx, p, res, agents)
 }
 
-// spawn starts an agent of harness name, h, for p, and returns it: in the initial shell pane of
-// p's workspace when deliver just created it, else in a new tab of the workspace at its
-// checkout, without focus. It is named the first free `<repo>-<harness>`
-// among live, all of rex's agents (AgentName). The tool never closes it: a session keeps its
-// warm context.
-func (s Sender) spawn(ctx context.Context, p Prompt, name string, h config.Harness, live []rex.Agent) (rex.Agent, error) {
+// spawn starts an agent on channel res for p, and returns it: in the initial shell pane of p's
+// workspace when deliver just created it, else in a new tab of the workspace at its checkout,
+// without focus. It is named the first free `<repo>-<harness>-<model>` among live, all of rex's
+// agents (AgentName), which is how a later send knows its harness and model. The tool never
+// closes it: a session keeps its warm context.
+func (s Sender) spawn(ctx context.Context, p Prompt, res channel.Resolved, live []rex.Agent) (rex.Agent, error) {
 	taken := make([]string, len(live))
 	for i, a := range live {
 		taken[i] = a.Name
 	}
 	_, repo, _ := strings.Cut(p.Repo, "/")
-	agent := AgentName(repo, name, taken)
+	agent := AgentName(repo, res.Suffix(), taken)
 	if p.root != "" {
-		if err := s.client().AgentStart(ctx, agent, h.Program(), p.root, h.Args); err != nil {
+		if err := s.client().AgentStart(ctx, agent, res.Harness.Program(), p.root, res.Argv()); err != nil {
 			return rex.Agent{}, fmt.Errorf("%w; workspace %q, created for it, is left in place", err, p.To.Label)
 		}
-		return rex.Agent{Name: agent, Kind: h.Kind, Workspace: p.To.ID, Pane: p.root, Cwd: p.Checkout}, nil
+		return rex.Agent{Name: agent, Kind: res.Harness.Kind, Workspace: p.To.ID, Pane: p.root, Cwd: p.Checkout}, nil
 	}
-	pane, err := Start(ctx, s.client(), h, p.To.ID, p.Checkout, agent)
+	pane, err := Start(ctx, s.client(), res.Harness, res.Argv(), p.To.ID, p.Checkout, agent)
 	if err != nil {
 		if pane != "" {
 			err = fmt.Errorf("%w; its tab, pane %s, is left in place", err, pane)
 		}
 		return rex.Agent{}, err
 	}
-	return rex.Agent{Name: agent, Kind: h.Kind, Workspace: p.To.ID, Pane: pane, Cwd: p.Checkout}, nil
+	return rex.Agent{Name: agent, Kind: res.Harness.Kind, Workspace: p.To.ID, Pane: pane, Cwd: p.Checkout}, nil
 }
 
-// Start starts harness h's agent, named name, in a new tab of workspace ws at cwd,
-// labelled name, without taking focus. pane is the tab's pane once created, even when the
-// agent does not start. A session's spawn and a fresh dispatch both start their agents here.
-func Start(ctx context.Context, c rex.Client, h config.Harness, ws, cwd, name string) (pane string, err error) {
+// Start starts harness h's agent with args, named name, in a new tab of workspace ws at cwd,
+// labelled name, without taking focus. args are the harness's own followed by its channel's
+// (channel.Resolved.Argv). pane is the tab's pane once created, even when the agent does not
+// start. A session's spawn and a fresh dispatch both start their agents here.
+func Start(ctx context.Context, c rex.Client, h config.Harness, args []string, ws, cwd, name string) (pane string, err error) {
 	if pane, err = c.TabCreate(ctx, ws, cwd, name); err != nil {
 		return "", err
 	}
-	return pane, c.AgentStart(ctx, name, h.Program(), pane, h.Args)
+	return pane, c.AgentStart(ctx, name, h.Program(), pane, args)
 }
 
 // Within reports whether dir is root or under it, both absolute, by whole path components once

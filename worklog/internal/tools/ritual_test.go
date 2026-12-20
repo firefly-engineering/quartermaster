@@ -21,7 +21,7 @@ const secret = "ya29.A0-SECRET-TOKEN"
 func ritualDeps(t *testing.T, claudeFails *bool) Deps {
 	t.Helper()
 	d := vaultDeps(t, nil)
-	d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "design": "omp"}
+	routeTiers(&d.Config, map[string]string{config.DefaultTier: "claude", "design": "omp"})
 	d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}, "omp": {Kind: "omp", Account: "glm"}}
 	d.Config.Rituals = []config.Ritual{
 		{Name: "gcloud", Scope: "project:acme/infra", Check: []string{"gcloud", "token"},
@@ -52,7 +52,14 @@ func TestRituals(t *testing.T) {
 		t.Fatalf("out %+v", out)
 	}
 	if len(out.Tiers) != 2 || out.Tiers["default"] != "claude" || out.Tiers["design"] != "omp" {
-		t.Errorf("tiers %v, want the [tiers] table", out.Tiers)
+		t.Errorf("tiers %v, want each tier's harness", out.Tiers)
+	}
+	if out.TierMinimum["design"] != "omp" || out.TierMinimum["default"] != "claude" {
+		t.Errorf("tier_minimum %v", out.TierMinimum)
+	}
+	if len(out.Models) != 2 || out.Models[1].Name != "omp" ||
+		out.Models[1].Channels[0] != (ChannelView{Harness: "omp", Quota: QuotaView{Account: "glm"}}) {
+		t.Errorf("models %+v, want each with its channels' harness and quota", out.Models)
 	}
 	if h := out.Harnesses["claude"]; h.Kind != "claude" || h.Account != "claude" || out.Harnesses["omp"].Account != "glm" {
 		t.Errorf("harnesses %v, want each harness's account", out.Harnesses)

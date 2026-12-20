@@ -36,7 +36,8 @@ func (m Meter) Budget(ctx context.Context, a Account) Budget {
 	}
 	unknown := func(why string) Budget { return Budget{Verdict: Verdict{Unknown, why}} }
 	judge := func(ws []Window, taken, at time.Time) Budget {
-		return Budget{Verdict: Evaluate(ws, taken, at, m.Margin), Windows: Uses(ws, taken, at)}
+		slack, _ := Slack(ws, taken, at, m.Margin)
+		return Budget{Verdict: Evaluate(ws, taken, at, m.Margin), Windows: Uses(ws, taken, at), Slack: slack}
 	}
 	switch a.Kind {
 	case KindAntigravity:

@@ -26,6 +26,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -35,10 +36,13 @@ import (
 // Deps are what the tools need from outside, all resolved by main.
 type Deps struct {
 	Config config.Config
-	Now    func() time.Time // the clock; tools read it in UTC
-	JJ     string           // jj's path, "" when not found
-	Git    string           // git's path, "" when not found
-	GH     string           // gh's path, "" when not found
+	// Meter reads the quotas a send resolves a tier's channel by (ADR 0024); the zero Meter reads
+	// none, so every quota is unknown and the first channel of the tier's minimum model wins.
+	Meter quota.Meter
+	Now   func() time.Time // the clock; tools read it in UTC
+	JJ    string           // jj's path, "" when not found
+	Git   string           // git's path, "" when not found
+	GH    string           // gh's path, "" when not found
 	// GHCache is the ETag cache of gh's REST reads, in the worklog's cache directory; nil
 	// caches nothing.
 	GHCache *ghcache.Cache
@@ -293,10 +297,12 @@ func All(d Deps) []Tool {
 		Def[PromptSendInput, PromptSendOutput]{
 			Name: "prompt_send", Verb: "send",
 			Description: "Send a work item's prompt block to the workspace its to= names, as `worklog send` does, " +
-				"with the closing line asking it to update the item. The item's tier picks the harness through [tiers] " +
-				"(default when it has none); the prompt goes to the first idle or done agent of that harness (matched by name, not kind) there " +
-				"whose cwd is in the project's checkout. With none, it spawns one of the harness in a new tab there, which " +
-				"stays as the session. Records the pane in the record's pane, unless the record has a ws (a fresh " +
+				"with the closing line asking it to update the item. The item's tier picks a channel: the weakest model its [tier_minimum] " +
+				"allows (default when it has none) with a quota that has headroom, a channel being a harness, the arguments that select the model, and the quota it draws on. " +
+				"The prompt goes to the first idle or done agent of that harness and model (matched by name, not kind) there " +
+				"whose cwd is in the project's checkout. With none, it spawns one in a new tab there, which " +
+				"stays as the session. With no channel at headroom it still sends, and says in warnings which quota is ahead of pace. " +
+				"Records the pane, model and harness in the record, unless the record has a ws (a fresh " +
 				"dispatch), which it keeps, and leaves the record's state.",
 			Run: d.promptSend,
 		},
@@ -306,9 +312,8 @@ func All(d Deps) []Tool {
 				"item dispatched as its ref. Mode session (the default) sends the work item's prompt, or /implement <url>, " +
 				"to the project's session as prompt_send does, and records the pane on the work item. Mode fresh " +
 				"creates or reuses the ref's workspace, named issue-<N>, a Linear issue's lowercased identifier or a private task's lowercased id, or the batch's, named after its item id (jj workspace, else git " +
-				"worktree, under dispatch.workspace_root), starts the harness [tiers] maps the item's tier to (default " +
-				"when it has none) in a new tab there and prompts it, with /implement <url>, a private task's title, description and comments, or the batch's prompt, " +
-				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane and ws). A batch's members, the records whose batch names it, move to IN_PROGRESS with it, and one that someone else claimed refuses the dispatch. Dispatched fresh " +
+				"worktree, under dispatch.workspace_root), starts the agent of the channel the item's tier resolves to (as prompt_send picks it; a record that ran before keeps its channel while it has headroom) in a new tab there and prompts it, with /implement <url>, a private task's title, description and comments, or the batch's prompt, " +
+				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane, model, harness and ws). A batch's members, the records whose batch names it, move to IN_PROGRESS with it, and one that someone else claimed refuses the dispatch. Dispatched fresh " +
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
 			Run: d.taskDispatch,
 		},

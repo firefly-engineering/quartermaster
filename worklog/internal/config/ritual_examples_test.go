@@ -68,7 +68,7 @@ func tomlBlocks(src []byte) []string {
 	return blocks
 }
 
-// harnessesFor declares the default harness, which [tiers] default names, and every harness a
+// harnessesFor declares the default harness, which the built-in model's channel names, and every harness a
 // ritual's harness: scope in body names, each of the kind of its name: a file's [harness]
 // replaces the built-in table whole.
 func harnessesFor(t *testing.T, body string) string {
@@ -79,7 +79,7 @@ func harnessesFor(t *testing.T, body string) string {
 	if _, err := toml.Decode(body, &file); err != nil {
 		t.Fatal(err)
 	}
-	names := map[string]bool{Defaults().Tiers[DefaultTier]: true}
+	names := map[string]bool{Defaults().Models[0].Channels[0].Harness: true}
 	for _, r := range file.Rituals {
 		if kind, target := r.ScopeParts(); kind == ScopeHarness {
 			names[target] = true

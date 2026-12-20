@@ -19,6 +19,10 @@ type PromptSendOutput struct {
 	Item string `json:"item" jsonschema:"the record sent"`
 	To   string `json:"to" jsonschema:"the workspace label prompted"`
 	Pane string `json:"pane" jsonschema:"the pane prompted, recorded on the record"`
+	// Model and Harness are the channel the agent runs on, recorded on the record with the pane.
+	Model    string   `json:"model,omitempty" jsonschema:"the model the agent runs, by its name in config; recorded on the record with the pane"`
+	Harness  string   `json:"harness,omitempty" jsonschema:"the harness it runs through, by its name in config"`
+	Warnings []string `json:"warnings,omitempty" jsonschema:"one line each: the quota that is ahead of pace and why, when no channel that may run the work had headroom and the send went ahead anyway"`
 }
 
 // promptSend sends a record's prompt block to its session, as `worklog send` does
@@ -33,13 +37,13 @@ func (d Deps) promptSend(ctx context.Context, in PromptSendInput) (PromptSendOut
 	if date == "" {
 		date = d.today().Format(time.DateOnly)
 	}
-	sent, err := send.Sender{Config: d.Config, Engine: d.engine(), Rex: d.Rex, Env: d.Env}.Send(ctx, vault, date, in.Item)
+	sent, err := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Rex: d.Rex, Env: d.Env}.Send(ctx, vault, date, in.Item)
 	if err != nil {
 		return PromptSendOutput{}, err
 	}
 	n := sent.Note
 	return PromptSendOutput{
 		Written: Written{Path: sent.Path, Changed: n.Changed, Committed: n.Committed, Skipped: n.Skipped},
-		Item:    sent.ID, To: sent.To, Pane: sent.Pane,
+		Item:    sent.ID, To: sent.To, Pane: sent.Pane, Model: sent.Model, Harness: sent.Harness, Warnings: sent.Warnings,
 	}, nil
 }

@@ -48,9 +48,11 @@ worklog note [--config <file>] [--vault <repo>] <verb> [<json input>]
 
 The config file defaults to `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, else
 `~/.config/quartermaster/worklog.toml`; a missing default file is not an error. `--vault`
-overrides `vault.repo`, the repo that holds the vault. `[harness.<name>]` names the agents
-work runs on and `[tiers]` maps each work item's tier to one; by default every tier goes
-to the built-in `claude` harness ([spec §3](docs/spec.md#3-configuration)).
+overrides `vault.repo`, the repo that holds the vault. `[harness.<name>]` names the agent
+programs, `[[model]]` lists the models they serve, weakest first, each with its channels (a
+harness, the arguments that select the model on it, and the quota it draws on), and
+`[tier_minimum]` maps each work item's tier to the weakest model that may run it; by default
+every tier runs on the built-in `claude` harness ([spec §3](docs/spec.md#3-configuration)).
 
 Each `note` verb runs the MCP tool of the same operation. It takes the tool's input as one
 JSON object argument, `{}` when left out, and prints the tool's output as JSON:
@@ -133,10 +135,11 @@ changed, and every record it checked and left as it was, with why.
 
 `prompt_send` takes `{date, item}` and does what `worklog send` does
 ([spec §9.1](docs/spec.md#91-worklog-send--buttons)): it sends the record's prompt block,
-with its closing line, to the workspace the block names. The record's tier picks the
-harness through `[tiers]`, and the prompt goes to the first `idle` or `done` agent of that
-harness there whose cwd is in the project's checkout; with none, it spawns one of the
-harness in a new tab there, which stays as the session. It records the agent's pane in the record's `pane`, which `refresh`
+with its closing line, to the workspace the block names. The record's tier picks a
+channel: the weakest model its `[tier_minimum]` allows that has a quota ahead of nothing, by
+the quotas' slack ([ADR 0024](docs/adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)),
+and the prompt goes to the first `idle` or `done` agent of that harness and model there whose cwd is in the
+project's checkout; with none, it spawns one in a new tab there, which stays as the session. It records the agent's pane, model and harness in the record's `pane`, `model` and `harness`; `pane` is what `refresh`
 reads the reply from, unless the record has a `ws`: a `fresh` dispatch's pane stays, its
 worker still the record's agent. It leaves the record's state; recording the send is the skill's.
 
@@ -150,8 +153,8 @@ and records the pane. Mode `fresh` creates the ref's checkout at
 `<dispatch.workspace_root>/<owner>/<repo>/issue-<N>` (a Linear issue's lowercased identifier, `eng-412`, for `issue-<N>`) with `jj workspace add`, or with
 `git worktree add -b issue-<N>` when the project has no `.jj`
 ([ADR 0004](docs/adr/0004-dispatch-isolates-in-a-jj-workspace.md)), and reuses one that exists
-for the ref. It then starts the harness `[tiers]` maps the record's tier to (`default` when it
-has none) in a new tab of the project's workspace, prompts it, and records the `pane` and `ws`
+for the ref. It then starts the agent of the channel the record's tier resolves to (`default`'s minimum model when it
+has none) in a new tab of the project's workspace, prompts it, and records the `pane`, `ws`, `model` and `harness`
 on the record. If rex fails, the checkout stays and the record is put back; if the record
 cannot be written, the error names the agent's pane.
 

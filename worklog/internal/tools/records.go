@@ -64,8 +64,8 @@ func recordView(r *record.Record) (RecordView, error) {
 		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
 		PR: r.PR, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed,
 	}
-	if r.Pane != "" || r.WS != "" {
-		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS}
+	if r.Pane != "" || r.WS != "" || r.Model != "" || r.Harness != "" {
+		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS, Model: r.Model, Harness: r.Harness}
 	}
 	p, err := r.Prompt()
 	if err != nil {

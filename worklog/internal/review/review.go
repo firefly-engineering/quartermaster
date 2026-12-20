@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/ghstack"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -237,7 +238,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		if !slices.Contains([]string{rex.Idle, rex.Done}, status) {
 			return Result{}, fmt.Errorf("the worker in pane %s is %s: its comments are kept in tuicr's session, review again once it is idle", r.Pane, status)
 		}
-		_, h := v.Config.HarnessFor(r.Tier)
+		h := v.workerHarness(r)
 		path := store.Path(r.ID)
 		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+send.Closing(send.Item(r.ID), path)); err != nil {
 			return Result{}, err
@@ -262,6 +263,19 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		return res, fmt.Errorf("a fresh agent has the comments in pane %s, but the summary of %s is not updated: %w", d.Pane, r.ID, err)
 	}
 	return res, nil
+}
+
+// workerHarness is the harness of r's worker in its pane, which shapes how the comments are
+// typed: the one r records (ADR 0024), else the first channel of r's tier's minimum model, as a
+// record from before models had none. It reads no quota: the agent is running already.
+func (v Reviewer) workerHarness(r *record.Record) config.Harness {
+	if h, ok := v.Config.Harness[r.Harness]; ok {
+		return h
+	}
+	if c, ok := (channel.Resolver{Config: v.Config}).Nominal(r.Tier); ok {
+		return c.Harness
+	}
+	return config.Harness{}
 }
 
 // merge asks whether to merge pr, and does only on `y`. The PR is merged alone with

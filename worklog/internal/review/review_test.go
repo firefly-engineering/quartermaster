@@ -134,9 +134,10 @@ func setup(t *testing.T, comments, stacks, pulls, answer string) *fixture {
 	api.Sleep = func(context.Context, time.Duration) error { return nil }
 	f.v = Reviewer{
 		Config: config.Config{
-			Harness: map[string]config.Harness{"claude": {Kind: "claude"}},
-			Tiers:   map[string]string{config.DefaultTier: "claude"},
-			Review:  config.Review{Command: []string{"tuicr", "--theme", "x"}},
+			Harness:     map[string]config.Harness{"claude": {Kind: "claude"}},
+			Models:      []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}},
+			TierMinimum: map[string]string{config.DefaultTier: "default"},
+			Review:      config.Review{Command: []string{"tuicr", "--theme", "x"}},
 		},
 		Engine: e, Rex: f.rex.Bin,
 		Attach: func(_ context.Context, argv []string) error { f.attached = append(f.attached, argv); return nil },

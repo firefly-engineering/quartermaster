@@ -423,10 +423,13 @@ implemented one goes back to `/grilling` when its run finds a gap.
 ## Tiers
 
 Every open record with a route also carries a **tier**: the class of its work, which picks
-the harness that runs its prompts
-([ADR 0011](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0011-a-work-items-tier-routes-it-to-a-harness.md)).
-The developer's config maps each tier to a harness; a record never names one. Write it as
-the record's `tier`, from this table only.
+the weakest model that may run its prompts
+([ADR 0011](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0011-a-work-items-tier-routes-it-to-a-harness.md),
+[ADR 0024](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)).
+The developer's config maps each tier to a minimum model, `[tier_minimum]`, and any model
+ranked at or above it may run the work, through whichever harness has quota to spare; a record
+never names a harness or a model, and the send writes the `model` and `harness` that ran it.
+Write the tier as the record's `tier`, from this table only.
 
 | Tier | Means | Default mode | Default for |
 |---|---|---|---|
@@ -452,7 +455,7 @@ tickets' tiers. When the user overrides a tier, by asking or by editing the reco
 theirs.
 
 The default mode is what to pass `task_dispatch` as `mode`. The tier and the mode are
-independent: the tier picks who does the work, the mode where it happens.
+independent: the tier picks the weakest model for the work, the mode where it happens.
 
 ## Escalation
 
@@ -478,8 +481,8 @@ When you read a worker's report, act on it once:
 
 - `question:` becomes a `decision` record with `item_upsert`, the question as its title.
   Its tier stays: a missing decision is not a capability gap.
-- `stuck:` from a tier the developer's `[tiers]` in `worklog.toml` does not route to a
-  harness of kind `claude` is **escalated**:
+- `stuck:` from a tier whose minimum model, the `rituals` tool's `tier_minimum` read against
+  its `models` (weakest first), ranks below that of `complex-implementation` is **escalated**:
   1. `item_upsert` raises its tier to `complex-implementation`, and gives it a prompt to
      the session agent that dispatches it fresh again: call `task_dispatch` with its ref (a
      batch's record id as `item`), mode `fresh`, and as `instruction` the note on the reused

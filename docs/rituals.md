@@ -52,7 +52,7 @@ is cheap to run on every `refresh` and `bosun tick`.
 
 The harness scope needs a `[harness.agy]` table (`kind = "antigravity"`, `command = "agy"`) in
 your config. A harness scope names a harness, not a kind: with `[harness.fast]` and `[harness.deep]`
-both of kind `claude`, `harness:deep` gates only the tiers `[tiers]` routes to `deep`.
+both of kind `claude`, `harness:deep` gates only the tiers whose channels run on `deep`.
 
 ```toml
 [[rituals]]

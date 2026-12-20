@@ -31,6 +31,10 @@ type TaskDispatchOutput struct {
 	Workspace string `json:"workspace,omitempty" jsonschema:"fresh: the workspace, <workspace_root>/<owner>/<repo>/issue-<N>, <workspace_root>/<owner>/<repo>/<TEAM>-<N> (lowercase) for Linear, <workspace_root>/<owner>/<repo>/<task> (lowercase) for a private task, or <workspace_root>/<owner>/<repo>/<item-id> for a batch"`
 	Reused    bool   `json:"reused,omitempty" jsonschema:"fresh: the workspace existed and was reused"`
 	Closed    string `json:"closed,omitempty" jsonschema:"fresh: the tab of the record's previous worker, closed before this one started"`
+	Model     string `json:"model,omitempty" jsonschema:"the model the agent runs, by its name in config; recorded on the record when it has one"`
+	Harness   string `json:"harness,omitempty" jsonschema:"the harness it runs through, by its name in config"`
+	// Warnings are one line each: the quota that is ahead of pace, used anyway as no qualifying channel had headroom.
+	Warnings []string `json:"warnings,omitempty" jsonschema:"one line each: the quota that is ahead of pace and why, when no channel that may run the work had headroom and the dispatch went ahead anyway"`
 }
 
 // taskDispatch starts work on a ref or a work item (spec §9.2) through package dispatch.
@@ -57,7 +61,7 @@ func (d Deps) taskDispatch(ctx context.Context, in TaskDispatchInput) (TaskDispa
 		date = d.today().Format(time.DateOnly)
 	}
 	dd := dispatch.Dispatcher{
-		Config: d.Config, Engine: d.engine(), Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env,
+		Config: d.Config, Meter: d.Meter, Engine: d.engine(), Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env,
 	}
 	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
 		dd.Beadwork = d.Beadwork
@@ -77,5 +81,6 @@ func (d Deps) taskDispatch(ctx context.Context, in TaskDispatchInput) (TaskDispa
 		Written: Written{Path: res.Path, Changed: n.Changed, Committed: n.Committed, Skipped: n.Skipped},
 		Ref:     res.Ref, Mode: res.Mode, Item: res.Item, To: res.To, Pane: res.Pane,
 		Workspace: res.Workspace, Reused: res.Reused, Closed: res.Closed,
+		Model: res.Model, Harness: res.Harness, Warnings: res.Warnings,
 	}, nil
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
@@ -23,17 +24,39 @@ type RitualsInput struct {
 // RitualsOutput is rituals' result.
 type RitualsOutput struct {
 	Written
-	Rituals []ritual.State    `json:"rituals" jsonschema:"every configured ritual, in config order, with whether its check says it is due; empty when none is configured"`
-	Tiers   map[string]string `json:"tiers" jsonschema:"the [tiers] table: a tier, or default, to the harness it routes to; how a caller maps a harness: ritual's scope to the tiers it covers"`
-	// Harnesses is each harness's kind, account and pool, which bosun paces the quota of (ADR 0020).
-	Harnesses map[string]HarnessAccount `json:"harnesses" jsonschema:"each harness's kind, account (its kind when it names none) and antigravity pool, by the harness's name; how a caller maps a harness to the quota it draws on"`
+	Rituals []ritual.State `json:"rituals" jsonschema:"every configured ritual, in config order, with whether its check says it is due; empty when none is configured"`
+	// Tiers is kept until bosun reads Models and TierMinimum instead (ADR 0024).
+	Tiers map[string]string `json:"tiers" jsonschema:"deprecated, see models and tier_minimum: a tier, or default, to the harness of the first channel of its minimum model; how a caller maps a harness: ritual's scope to the tiers it covers"`
+	// Models are the models weakest first, with the quota each channel draws on, so a caller can
+	// tell which quotas a tier reaches (ADR 0024).
+	Models      []ModelView       `json:"models" jsonschema:"the models, weakest first: the order is each one's rank; each with its channels in config order, a channel being a harness and the quota it draws on"`
+	TierMinimum map[string]string `json:"tier_minimum" jsonschema:"the [tier_minimum] table: a tier, or default, to the weakest model that may run it; any model ranked at or above it qualifies, and a tier it does not list uses default"`
+	// Harnesses is each harness's kind and account, which bosun paces the quota of (ADR 0020).
+	Harnesses map[string]HarnessAccount `json:"harnesses" jsonschema:"each harness's kind and account (its kind when it names none), by the harness's name; how a caller maps a harness to the account it draws on"`
 }
 
 // HarnessAccount is the login a harness draws on.
 type HarnessAccount struct {
 	Kind    string `json:"kind"`
 	Account string `json:"account"`
-	Pool    string `json:"pool,omitempty"`
+}
+
+// ModelView is one model of the config with its channels.
+type ModelView struct {
+	Name     string        `json:"name"`
+	Channels []ChannelView `json:"channels"`
+}
+
+// ChannelView is one way to run a model.
+type ChannelView struct {
+	Harness string    `json:"harness" jsonschema:"the harness's name, a key of harnesses"`
+	Quota   QuotaView `json:"quota" jsonschema:"the quota the channel draws on"`
+}
+
+// QuotaView is an account's pool of usage windows.
+type QuotaView struct {
+	Account string `json:"account"`
+	Pool    string `json:"pool,omitempty" jsonschema:"an antigravity account's pool; absent for all of the account's usage"`
 }
 
 // rituals runs every ritual's check and keeps a record of kind ritual for each to match (ADR 0019, ADR 0021).
@@ -42,9 +65,24 @@ func (d Deps) rituals(ctx context.Context, in RitualsInput) (RitualsOutput, erro
 	states, w, err := d.checkRituals(ctx, in.Date, "rituals", d.Config.Rituals)
 	hs := make(map[string]HarnessAccount, len(d.Config.Harness))
 	for name, h := range d.Config.Harness {
-		hs[name] = HarnessAccount{Kind: h.Kind, Account: h.AccountName(), Pool: h.Pool}
+		hs[name] = HarnessAccount{Kind: h.Kind, Account: h.AccountName()}
 	}
-	return RitualsOutput{Written: w, Rituals: states, Tiers: maps.Clone(d.Config.Tiers), Harnesses: hs}, err
+	models := make([]ModelView, len(d.Config.Models))
+	for i, m := range d.Config.Models {
+		models[i] = ModelView{Name: m.Name, Channels: make([]ChannelView, len(m.Channels))}
+		for j, ch := range m.Channels {
+			q := ch.Quota(d.Config.Harness[ch.Harness])
+			models[i].Channels[j] = ChannelView{Harness: ch.Harness, Quota: QuotaView{Account: q.Account, Pool: q.Pool}}
+		}
+	}
+	tiers := make(map[string]string, len(d.Config.TierMinimum))
+	for tier := range d.Config.TierMinimum {
+		if c, ok := (channel.Resolver{Config: d.Config}).Nominal(tier); ok {
+			tiers[tier] = c.HarnessName
+		}
+	}
+	return RitualsOutput{Written: w, Rituals: states, Tiers: tiers, Models: models,
+		TierMinimum: maps.Clone(d.Config.TierMinimum), Harnesses: hs}, err
 }
 
 // RitualCheck runs the check of the one ritual called name and updates its item in the note of

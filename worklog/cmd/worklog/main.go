@@ -186,7 +186,7 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		d := deps(cfg, h)
 		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env}
 		var sent qmsend.Sent
-		sent, err = qmsend.Sender{Config: cfg, Engine: e, Rex: d.Rex, Env: d.Env, Exe: d.Exe}.
+		sent, err = qmsend.Sender{Config: cfg, Meter: d.Meter, Engine: e, Rex: d.Rex, Env: d.Env, Exe: d.Exe}.
 			Send(context.Background(), args[0], args[1], args[2])
 		if err == nil {
 			_, err = fmt.Fprintln(stdout, sent)
@@ -443,6 +443,28 @@ func cacheDir(getenv func(string) string, home string) string {
 	return quota.CacheDir(getenv("XDG_CACHE_HOME"), home)
 }
 
+// agyTimeout bounds `agy usage --json`, which makes no model call.
+const agyTimeout = 30 * time.Second
+
+// quotaMeter reads the quotas a send resolves a tier's channel by (ADR 0024): claude's from the
+// worklog's cache directory, where `worklog quota record` keeps it, antigravity's from `agy usage
+// --json` when agy is on PATH. [quota] pace_margin is the margin, as bosun's.
+func quotaMeter(cfg config.Config, h host) quota.Meter {
+	m := quota.Meter{Dir: cacheDir(h.getenv, h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
+	if agy := h.path("agy"); agy != "" {
+		m.Agy = func(ctx context.Context) ([]byte, error) {
+			ctx, cancel := context.WithTimeout(ctx, agyTimeout)
+			defer cancel()
+			out, err := command.Run(ctx, agy, "", h.environ, []string{"usage", "--json"})
+			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+				return nil, errors.New(exit.Message())
+			}
+			return out, err
+		}
+	}
+	return m
+}
+
 // deps are the tools' dependencies, from the configuration and the host.
 func deps(cfg config.Config, h host) tools.Deps {
 	// Each "" is fine until a tool needs it: jj for a jj vault or project, git for a git
@@ -452,7 +474,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 	git, _ := h.lookPath("git")
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
-	return tools.Deps{Config: cfg, Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
+	return tools.Deps{Config: cfg, Meter: quotaMeter(cfg, h), Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
 		GHCache: ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		Ritual:  ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
