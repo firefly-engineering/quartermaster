@@ -59,13 +59,18 @@ const (
 	openPR    = `{"state":"open","html_url":"https://github.com/acme/web/pull/12","pull_request":{"merged_at":null}}`
 )
 
+// runOf is the ▶ URL a record of the fixture vault has, as setRun makes it.
+func runOf(id string) string {
+	return note.RunURL("worklog", "abc", fixtureDate, id)
+}
+
 // refreshRecords are two records GitHub proves nothing about while their refs are open: web-14,
 // an issue being worked on, and login-stack, whose PR is in review.
 func refreshRecords(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
-		"web-14":      recordSrc(t, "web-14", "state: IN_PROGRESS\nkind: issue\ntitle: which session store?\nrepo: acme/web\nref: acme/web#14\n", "", ""),
-		"login-stack": recordSrc(t, "login-stack", "state: IN_REVIEW\nkind: issue\ntitle: login stack\nrepo: acme/web\nref: acme/web#12\nsummary: in review\n", "", ""),
+		"web-14":      recordSrc(t, "web-14", "state: IN_PROGRESS\nkind: issue\ntitle: which session store?\nrepo: acme/web\nref: acme/web#14\nrun: "+runOf("web-14")+"\n", "", ""),
+		"login-stack": recordSrc(t, "login-stack", "state: IN_REVIEW\nkind: issue\ntitle: login stack\nrepo: acme/web\nref: acme/web#12\nsummary: in review\nrun: "+runOf("login-stack")+"\n", "", ""),
 	}
 }
 
@@ -624,5 +629,37 @@ func TestRefreshWarnsBelowBudgetFloor(t *testing.T) {
 				t.Errorf("budget warning = %v, want %v: %q", got, tc.warns, out.Warnings)
 			}
 		})
+	}
+}
+
+// TestRefreshBackfillsRun: after a refresh every open record has its ▶ link, whatever its kind
+// and whether it has a prompt; a finished record is left as it is.
+func TestRefreshBackfillsRun(t *testing.T) {
+	t.Parallel()
+	recs := refreshRecords(t)
+	for id, src := range map[string]string{
+		"pick-store": "state: WAITING\nkind: decision\ntitle: pick the store\n",
+		"odd-pr":     "state: TODO\nkind: triage\ntitle: place this\nrepo: acme/web\n",
+		"old":        "state: DONE\nkind: issue\ntitle: old\nrepo: acme/web\n",
+	} {
+		recs[id] = recordSrc(t, id, src, "", "")
+	}
+	d := vaultDeps(t, recs)
+	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: rex.Client{Run: noRun(t)}}
+	if _, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"pick-store", "odd-pr", "web-14", "login-stack"} {
+		if r := d.rec(t, id); r.Run != runOf(id) {
+			t.Errorf("%s: run %q, want %q", id, r.Run, runOf(id))
+		}
+	}
+	if r := d.rec(t, "old"); r.Run != "" {
+		t.Errorf("a finished record got a run: %q", r.Run)
+	}
+	// The next refresh has nothing to write.
+	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	if err != nil || out.Changed {
+		t.Errorf("second refresh: %v %+v", err, out)
 	}
 }

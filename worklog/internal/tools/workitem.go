@@ -146,9 +146,7 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 		if err := applyPrompt(r, in); err != nil {
 			return "", err
 		}
-		if err := d.setRun(r, cmdID, date); err != nil {
-			return "", err
-		}
+		d.setRun(r, cmdID, date)
 		if err := tx.Update(r); err != nil {
 			return "", err
 		}
@@ -319,20 +317,31 @@ func setNotes(r *record.Record, notes string) error {
 	return nil
 }
 
-// setRun keeps the ▶ link of r: made from its prompt when it has one and no link yet, and
-// gone with the prompt. A vault with no Shell commands id, or no name, has no link.
-func (d Deps) setRun(r *record.Record, cmdID, date string) error {
-	p, err := r.Prompt()
-	if err != nil {
-		return err
-	}
-	switch {
-	case p == nil:
-		r.Run = ""
-	case r.Run == "" && cmdID != "" && d.Config.Vault.Name != "":
+// setRun gives r the ▶ link it needs when it has none and is open: every open record has an
+// action (ADR 0022), a prompt's or, with none, a discussion's. A link is kept once made, a
+// finished record's too (history), and a vault with no Shell commands id, or no name, has none.
+func (d Deps) setRun(r *record.Record, cmdID, date string) {
+	if r.Run == "" && r.Open() && cmdID != "" && d.Config.Vault.Name != "" {
 		r.Run = note.RunURL(d.Config.Vault.Name, cmdID, date, r.ID)
 	}
-	return nil
+}
+
+// backfillRun gives every open record of tx with no ▶ link one (setRun), and reports how many
+// it changed: the records written before every open record had an action.
+func (d Deps) backfillRun(tx *record.Tx, cmdID, date string) (int, error) {
+	// A record that does not read is skipped: refresh warns of it already.
+	recs, _ := tx.List(func(r *record.Record) bool { return r.Open() && r.Run == "" })
+	n := 0
+	for _, r := range recs {
+		if d.setRun(r, cmdID, date); r.Run == "" {
+			continue
+		}
+		if err := tx.Update(r); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 // noButton is the warning for a record that is TODO and routed to a slash command but has no
