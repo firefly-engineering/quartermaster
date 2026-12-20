@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/ghcache/ghcachetest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -361,5 +363,24 @@ func TestTriageRecordBecomesTheIssueRecord(t *testing.T) {
 	applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	if v.all() != before || len(applied) != 0 {
 		t.Errorf("applied %+v:\n%s", applied, v.all())
+	}
+}
+
+// A project whose GitHub repo has issues disabled has no triage candidates and adds no warning;
+// a repeat refresh hits the ETag cache (304) and still warns nothing.
+func TestTriageIssuesDisabledWarnsNothing(t *testing.T) {
+	t.Parallel()
+	fake := ghcachetest.New()
+	fake.Set("repos/o/r", `W/"r1"`, `{"has_issues":false}`)
+	gh := tracker.NewGitHub(ghcache.Open(t.TempDir(), ghcache.DefaultMaxAge, nil).Wrap(fake.Run))
+	v := newVault(t)
+	for range 2 {
+		applied, skipped, warns := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+		if len(applied) != 0 || len(skipped) != 0 || len(warns) != 0 {
+			t.Errorf("applied %+v, skipped %+v, warnings %q; want all empty", applied, skipped, warns)
+		}
+	}
+	if full, nm := fake.Answers(); full != 1 || nm != 1 {
+		t.Errorf("full %d, not modified %d; want 1 and 1", full, nm)
 	}
 }
