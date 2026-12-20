@@ -369,7 +369,7 @@ func TestTickRunsDispatchPass(t *testing.T) {
 	log := filepath.Join(bin, "calls")
 	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
 case "$*" in
-  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy")
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy,parent")
     echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[]}]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -471,7 +471,7 @@ func TestTickUnblocks(t *testing.T) {
 	log := filepath.Join(bin, "calls")
 	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
 case "$*" in
-  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy") echo '[]' ;;
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy,parent") echo '[]' ;;
   "api --paginate repos/o/web/pulls?state=open&per_page=100")
     echo '[{"number":9,"html_url":"https://github.com/o/web/pull/9","draft":false,"labels":[],"head":{"ref":"issue-5","sha":"s1","repo":{"full_name":"o/web"}},"base":{"ref":"main"}}]' ;;
   "api --paginate repos/o/web/commits/s1/check-runs?per_page=100") echo '{"check_runs":[{"name":"lint","status":"completed","conclusion":"failure"}]}' ;;
@@ -551,7 +551,7 @@ func TestTickRituals(t *testing.T) {
 			log := filepath.Join(bin, "calls")
 			gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
 case "$*" in
-  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy") `+issue+` ;;
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy,parent") `+issue+` ;;
   "api repos/o/m") echo '{"default_branch":"main"}' ;;
   "api --paginate repos/o/m/pulls?state=open&per_page=100") echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
@@ -855,8 +855,8 @@ case "$*" in
   "repo list o --no-archived --limit 1000 --json nameWithOwner")
     echo '[{"nameWithOwner":"o/web"},{"nameWithOwner":"o/api"},{"nameWithOwner":"o/nocheckout"},{"nameWithOwner":"o/off"}]' ;;
   "repo list bad "*) echo "HTTP 404" >&2; exit 1 ;;
-  "search issues --owner o "*"is:blocked") echo '[]' ;;
-  "search issues --owner o "*) echo '[{"number":5,"title":"Fix it","body":"","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}],"assignees":[],"repository":{"nameWithOwner":"o/web"}},{"number":9,"title":"No checkout","body":"","url":"https://github.com/o/nocheckout/issues/9","labels":[{"name":"ready-for-agent"}],"assignees":[],"repository":{"nameWithOwner":"o/nocheckout"}}]' ;;
+  "api --paginate search/issues?advanced_search=true&per_page=100&q=user%3Ao+"*)
+    echo '{"total_count":2,"items":[{"number":5,"title":"Fix it","body":"","html_url":"https://github.com/o/web/issues/5","state":"open","labels":[{"name":"ready-for-agent"}],"assignees":[],"repository_url":"https://api.github.com/repos/o/web"},{"number":9,"title":"No checkout","body":"","html_url":"https://github.com/o/nocheckout/issues/9","state":"open","labels":[{"name":"ready-for-agent"}],"assignees":[],"repository_url":"https://api.github.com/repos/o/nocheckout"}]}' ;;
   "issue list -R "*) echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
@@ -905,13 +905,13 @@ func TestTickWildcardProjects(t *testing.T) {
 	if code != 1 || !strings.Contains(errb.String(), `projects."bad/*"`) {
 		t.Errorf("tick = %d %q, want 1 naming bad/*", code, errb.String())
 	}
-	for _, want := range []string{"gh repo list o --no-archived", "search issues --owner o --label ready-for-agent", "issue list -R p/web", `"ref":"o/web#5"`} {
+	for _, want := range []string{"gh repo list o --no-archived", "api --paginate search/issues?advanced_search=true&per_page=100&q=user%3Ao+", "issue list -R p/web", `"ref":"o/web#5"`} {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("calls lack %q:\n%s", want, log)
 		}
 	}
-	if strings.Count(string(log), "search issues") != 2 || strings.Contains(string(log), "issue list -R o/") {
-		t.Errorf("want one search of o, one of its blocked issues, and no per-repo list of its repos:\n%s", log)
+	if strings.Count(string(log), "search/issues?") != 1 || strings.Contains(string(log), "issue list -R o/") {
+		t.Errorf("want one search of o and no per-repo list of its repos:\n%s", log)
 	}
 	if strings.Contains(string(log), "nocheckout#9") || strings.Contains(string(log), "nocheckout-9") {
 		t.Errorf("a repo with no checkout was dispatched in:\n%s", log)
@@ -1195,7 +1195,7 @@ func TestTickPacesQuota(t *testing.T) {
 			bin, home := t.TempDir(), t.TempDir()
 			log := filepath.Join(bin, "calls")
 			gh := script(t, bin, "gh", `case "$*" in
-  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy") `+issue+` ;;
+  "issue list -R o/web --label ready-for-agent --state open --limit 200 --json number,title,body,url,labels,assignees,blockedBy,parent") `+issue+` ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `)

@@ -1,9 +1,13 @@
 package tracker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,32 +44,72 @@ var _ OwnerReader = (*GitHub)(nil)
 // ownerSearchLimit is the most issues one search reads: GitHub's search returns at most 1000 results.
 const ownerSearchLimit = 1000
 
-// searched is one element of `gh search issues --json`.
-type searched struct {
-	listed
-	Repository struct {
-		NameWithOwner string `json:"nameWithOwner"`
-	} `json:"repository"`
+// restSearchPage is one page of `gh api --paginate search/issues?...`.
+type restSearchPage struct {
+	TotalCount int              `json:"total_count"`
+	Items      []restSearchItem `json:"items"`
 }
 
-// ReadyInOwner runs one `gh search issues --owner`, which pages as far as its limit. A single
-// assignee goes to the search (`--assignee`, `@me` for Me); several are applied to the results,
-// since the search ANDs its qualifiers, with Me resolved by `gh api user` (not a search, so the
-// owner still costs one). Filter.GitHub is the query, narrowed (see narrowed). Results of another
-// owner, or without Label, are dropped: a stray `)` in the query could add them.
+// restSearchItem is one issue in a REST search/issues page.
+type restSearchItem struct {
+	Number        int    `json:"number"`
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	URL           string `json:"html_url"`
+	RepositoryURL string `json:"repository_url"`
+	State         string `json:"state"`
+	Labels        []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	Assignees []struct {
+		Login string `json:"login"`
+	} `json:"assignees"`
+	PullRequest    *json.RawMessage `json:"pull_request"`
+	ParentIssueURL string           `json:"parent_issue_url"`
+	Dependencies   struct {
+		BlockedBy int `json:"blocked_by"`
+	} `json:"issue_dependencies_summary"`
+}
+
+// issue converts l into an Issue of repo; closed items get State Closed.
+func (l restSearchItem) issue(repo string) Issue {
+	is := Issue{Ref: Ref{Repo: repo, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
+	if strings.EqualFold(l.State, "closed") {
+		is.State = Closed
+	}
+	if p, ok := refFromAPIURL(l.ParentIssueURL); ok {
+		is.Parent = p
+	}
+	for _, lb := range l.Labels {
+		is.Labels = append(is.Labels, lb.Name)
+	}
+	for _, a := range l.Assignees {
+		is.Assignees = append(is.Assignees, a.Login)
+	}
+	return is
+}
+
+// ReadyInOwner runs one paginated REST search (`gh api --paginate search/issues?...`), which
+// stays on the ETag cache's path (`internal/ghcache`) and returns each issue's direct sub-issue
+// parent (`parent_issue_url`) and open-blocker count (`issue_dependencies_summary.blocked_by`)
+// without extra calls per listed issue. Only open ready issues with an open blocker cost one
+// cached REST read of their blockers (blockers).
+//
+// A single assignee goes to the search (`assignee:`, `@me` for Me); several are applied to the
+// results, since the search ANDs its qualifiers, with Me resolved by `gh api user` (not a search,
+// so the owner still costs one). Filter.GitHub is the query, narrowed (see narrowed). Results of
+// another owner, PRs, or (in a full listing) issues without Label are dropped: a stray `)` in the
+// query could add them.
 func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, error) {
 	if !ValidRepo(q.Owner + "/x") {
 		return nil, fmt.Errorf("ready issues: %q is not a GitHub owner", q.Owner)
 	}
 	changes := !q.Since.IsZero()
-	args := []string{"search", "issues", "--owner", q.Owner, "--label", Label, "--state", "open",
-		"--archived=false", "--limit", strconv.Itoa(ownerSearchLimit),
-		"--json", "number,title,body,url,labels,assignees,repository"}
-	if changes {
-		// Any state, labelled or not: what closed or lost its label is what the caller needs to see.
-		args = []string{"search", "issues", "--owner", q.Owner,
-			"--archived=false", "--limit", strconv.Itoa(ownerSearchLimit),
-			"--json", "number,title,body,url,labels,assignees,repository,state"}
+	terms := []string{"user:" + q.Owner, "type:issue", "archived:false"}
+	if !changes {
+		// Any state, labelled or not when changes is set: what closed or lost its label is what
+		// the caller needs to see.
+		terms = append(terms, "label:"+Label, "state:open")
 	}
 	var logins []string
 	switch f := q.Filter; len(f.Assignees) {
@@ -75,7 +119,7 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 		if login == Me {
 			login = "@me"
 		}
-		args = append(args, "--assignee", login)
+		terms = append(terms, "assignee:"+login)
 	default:
 		logins = slices.Clone(f.Assignees)
 		if i := slices.Index(logins, Me); i >= 0 {
@@ -88,46 +132,38 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	}
 	switch s := strings.TrimSpace(q.Filter.GitHub); {
 	case changes:
-		args = append(args, sinceQuery(s, q.Since))
+		terms = append(terms, sinceQuery(s, q.Since))
 	case s != "":
-		args = append(args, narrowed(s))
+		terms = append(terms, narrowed(s))
 	}
-	out, err := g.gh(ctx, args...)
+	endpoint := "search/issues?advanced_search=true&per_page=100&q=" + url.QueryEscape(strings.Join(terms, " "))
+	out, err := g.gh(ctx, "api", "--paginate", endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
 	}
-	var rows []searched
-	if err := json.Unmarshal(out, &rows); err != nil {
+	rows, total, err := decodeSearchPages(out)
+	if err != nil {
 		return nil, fmt.Errorf("ready issues of %s: parse gh's answer: %w", q.Owner, err)
 	}
-	if len(rows) >= ownerSearchLimit {
+	if len(rows) >= ownerSearchLimit || total >= ownerSearchLimit {
 		if changes {
 			return nil, fmt.Errorf("ready issues of %s since %s: %d or more, more than one search reads: %w",
 				q.Owner, q.Since.UTC().Format(time.RFC3339), ownerSearchLimit, ErrTruncated)
 		}
 		return nil, fmt.Errorf("ready issues of %s: %d or more, more than one search reads", q.Owner, ownerSearchLimit)
 	}
-	blocked, err := g.blockedInOwner(ctx, q.Owner)
-	if err != nil {
-		return nil, err
-	}
 	issues := make([]Issue, 0, len(rows))
 	for _, l := range rows {
-		repo := l.Repository.NameWithOwner
-		if o, _, _ := strings.Cut(repo, "/"); !ValidRepo(repo) || !strings.EqualFold(o, q.Owner) {
+		if l.PullRequest != nil {
 			continue
 		}
-		is := Issue{Ref: Ref{Repo: repo, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
-		if changes && strings.EqualFold(l.State, "CLOSED") {
-			is.State = Closed
+		repo, ok := repoFromAPIURL(l.RepositoryURL)
+		if o, _, _ := strings.Cut(repo, "/"); !ok || !strings.EqualFold(o, q.Owner) {
+			continue
 		}
-		for _, lb := range l.Labels {
-			is.Labels = append(is.Labels, lb.Name)
-		}
-		for _, a := range l.Assignees {
-			is.Assignees = append(is.Assignees, a.Login)
-		}
-		if !changes && !slices.ContainsFunc(is.Labels, func(s string) bool { return strings.EqualFold(s, Label) }) {
+		is := l.issue(repo)
+		hasReady := slices.ContainsFunc(is.Labels, func(s string) bool { return strings.EqualFold(s, Label) })
+		if !changes && (is.State != Open || !hasReady) {
 			continue
 		}
 		if logins != nil && !slices.ContainsFunc(is.Assignees, func(a string) bool {
@@ -135,7 +171,7 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 		}) {
 			continue
 		}
-		if blocked[strings.ToLower(repo)+"#"+strconv.Itoa(l.Number)] {
+		if is.State == Open && hasReady && l.Dependencies.BlockedBy > 0 {
 			bs, err := g.blockers(ctx, is.Ref)
 			if err != nil {
 				return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
@@ -147,27 +183,60 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	return issues, nil
 }
 
-// blockedInOwner is the owner's open ready issues that have an open blocker, as `repo#N`
-// lowercased: one more search, `is:blocked`. `gh search issues` has no blockedBy field to ask for
-// the blockers with the rows, and `-is:blocked` would drop a blocked issue from the listing, so
-// that the issue could not be picked when its blocker closes (that close may not bump the issue's
-// update time, which a changes listing reads); the search only says which issues to read the
-// blockers of (blockers).
-func (g *GitHub) blockedInOwner(ctx context.Context, owner string) (map[string]bool, error) {
-	out, err := g.gh(ctx, "search", "issues", "--owner", owner, "--label", Label, "--state", "open",
-		"--archived=false", "--limit", strconv.Itoa(ownerSearchLimit), "--json", "number,repository", "is:blocked")
-	if err != nil {
-		return nil, fmt.Errorf("ready issues of %s: blocked: %w", owner, err)
+// decodeSearchPages reads the concatenated JSON objects `gh api --paginate search/issues` prints.
+func decodeSearchPages(out []byte) (items []restSearchItem, total int, err error) {
+	pages := 0
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var page restSearchPage
+		if err := dec.Decode(&page); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, 0, err
+		}
+		pages++
+		total = max(total, page.TotalCount)
+		items = append(items, page.Items...)
 	}
-	var rows []searched
-	if err := json.Unmarshal(out, &rows); err != nil {
-		return nil, fmt.Errorf("ready issues of %s: parse gh's answer for blocked issues: %w", owner, err)
+	if pages == 0 {
+		return nil, 0, errors.New("empty reply")
 	}
-	blocked := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		blocked[strings.ToLower(r.Repository.NameWithOwner)+"#"+strconv.Itoa(r.Number)] = true
+	return items, total, nil
+}
+
+// apiRepoPath splits a GitHub REST URL `https://api.github.com/repos/<owner>/<repo>[/...]` into
+// its `owner/repo` and any remaining path segments.
+func apiRepoPath(raw string) (repo string, rest []string, ok bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host != "api.github.com" {
+		return "", nil, false
 	}
-	return blocked, nil
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 3 || parts[0] != "repos" {
+		return "", nil, false
+	}
+	repo = parts[1] + "/" + parts[2]
+	if !ValidRepo(repo) {
+		return "", nil, false
+	}
+	return repo, parts[3:], true
+}
+
+func repoFromAPIURL(raw string) (string, bool) {
+	repo, rest, ok := apiRepoPath(raw)
+	return repo, ok && len(rest) == 0
+}
+
+func refFromAPIURL(raw string) (Ref, bool) {
+	repo, rest, ok := apiRepoPath(raw)
+	if !ok || len(rest) != 2 || rest[0] != "issues" {
+		return Ref{}, false
+	}
+	n, ok := number(rest[1])
+	if !ok {
+		return Ref{}, false
+	}
+	return Ref{Repo: repo, N: n}, true
 }
 
 // blockers reads the issues that block ref with one REST read, `gh api

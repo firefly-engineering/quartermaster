@@ -165,6 +165,13 @@ type linearIssue struct {
 	Creator *struct {
 		DisplayName string `json:"displayName"`
 	} `json:"creator"` // asked for by Triage only
+	// Parent is the issue's direct parent issue. Asked for by Ready only.
+	Parent *struct {
+		Number float64 `json:"number"`
+		Team   struct {
+			Key string `json:"key"`
+		} `json:"team"`
+	} `json:"parent"`
 	// InverseRelations are the relations that name this issue as their related one: a `blocks`
 	// relation's issue is a blocker. Asked for by Ready only.
 	InverseRelations struct {
@@ -244,6 +251,7 @@ func (l *Linear) Issue(ctx context.Context, ref Ref) (Issue, error) {
 const readyQuery = `query Ready($filter: IssueFilter!) {
   issues(first: 250, filter: $filter) {
     nodes { number title description url priority project { name } assignee { displayName } labels(first: 100) { nodes { name } }
+      parent { number team { key } }
       inverseRelations(first: 50) { nodes { type issue { number team { key } state { type } } } } }
   }
 }`
@@ -319,6 +327,11 @@ func (l *Linear) Ready(ctx context.Context, project string, filter Filter) ([]Is
 	for _, x := range data.Issues.Nodes {
 		is := x.issue(Ref{Workspace: workspace, Team: team, N: int(x.Number)})
 		is.State = Open
+		if x.Parent != nil {
+			if p := (Ref{Workspace: workspace, Team: x.Parent.Team.Key, N: int(x.Parent.Number)}); p.Valid() {
+				is.Parent = p
+			}
+		}
 		for _, r := range x.InverseRelations.Nodes {
 			if r.Type != "blocks" {
 				continue

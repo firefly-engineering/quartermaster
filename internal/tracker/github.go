@@ -175,7 +175,7 @@ type listed struct {
 		Login string `json:"login"`
 	} `json:"assignees"`
 	State string `json:"state"` // only a changes listing asks for it: gh's "OPEN" or "CLOSED"
-	// BlockedBy is the issues that block this one, `gh issue list`'s only: gh search has no such field.
+	// BlockedBy is the issues that block this one, `gh issue list`'s only.
 	BlockedBy struct {
 		Nodes []struct {
 			Number int    `json:"number"`
@@ -183,6 +183,22 @@ type listed struct {
 			URL    string `json:"url"`
 		} `json:"nodes"`
 	} `json:"blockedBy"`
+	// Parent is this issue's direct sub-issue parent, `gh issue list`'s only.
+	Parent *struct {
+		URL string `json:"url"`
+	} `json:"parent"`
+}
+
+// parent is l's direct parent as a Ref, zero when none or when its URL names no issue.
+func (l listed) parent() Ref {
+	if l.Parent == nil {
+		return Ref{}
+	}
+	r, ok := RefFromURL(l.Parent.URL)
+	if !ok {
+		return Ref{}
+	}
+	return r
 }
 
 // blockers are l's blockers as Blockers, the ones whose URL names no issue dropped.
@@ -275,11 +291,12 @@ func narrowed(query string) string { return "(" + query + ") is:open" }
 // changes it lists the issues the extra search selects in any state, labelled or not, and fills
 // each one's State (see Filter.Since).
 func (g *GitHub) list(ctx context.Context, project string, changes bool, extra ...string) ([]Issue, error) {
+	const readyFields = "number,title,body,url,labels,assignees,blockedBy,parent"
 	args := []string{"issue", "list", "-R", project, "--label", Label, "--state", "open",
-		"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees,blockedBy"}
+		"--limit", strconv.Itoa(readyLimit), "--json", readyFields}
 	if changes {
 		args = []string{"issue", "list", "-R", project, "--state", "all",
-			"--limit", strconv.Itoa(readyLimit), "--json", "number,title,body,url,labels,assignees,state,blockedBy"}
+			"--limit", strconv.Itoa(readyLimit), "--json", readyFields + ",state"}
 	}
 	args = append(args, extra...)
 	out, err := g.gh(ctx, args...)
@@ -300,7 +317,7 @@ func (g *GitHub) list(ctx context.Context, project string, changes bool, extra .
 			continue
 		}
 		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open,
-			BlockedBy: l.blockers()}
+			BlockedBy: l.blockers(), Parent: l.parent()}
 		if changes && strings.EqualFold(l.State, "CLOSED") {
 			is.State = Closed
 		}
