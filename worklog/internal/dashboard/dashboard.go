@@ -1,5 +1,6 @@
 // Package dashboard generates the vault's dashboard (ADR 0021): `Work items.base`, the Bases
-// views over the records in `items/`, and `Dashboard.md`, the static note that embeds them.
+// views over the records in `items/`, `Dashboard.md`, the note that embeds them, and the CSS
+// snippet that styles it (SnippetFile).
 // Both are generated from the record package's own keys and the note package's own states and
 // icons, so a renamed key or icon cannot leave the views behind. The syntax is Obsidian's:
 // https://obsidian.md/help/bases/syntax.
@@ -20,12 +21,17 @@ import (
 const (
 	BaseFile = "Work items.base"
 	PageFile = "Dashboard.md"
+
+	// SnippetFile is the CSS snippet, the developer enables it once in Obsidian (Settings,
+	// Appearance, CSS snippets).
+	SnippetFile = ".obsidian/snippets/quartermaster-dashboard.css"
 )
 
 // The views, by name: the headings of the page and the `#` of each embed.
 const (
 	ViewNext       = "Next"
-	ViewWaiting    = "Waiting on you"
+	ViewQuick      = "Quick feedback"
+	ViewDesign     = "Design session"
 	ViewInProgress = "In progress"
 	ViewInReview   = "In review"
 	ViewQueue      = "Agent queue"
@@ -33,7 +39,10 @@ const (
 )
 
 // Views lists the views in the order the page shows them.
-var Views = []string{ViewNext, ViewWaiting, ViewInProgress, ViewInReview, ViewQueue, ViewBacklog}
+var Views = []string{ViewNext, ViewQuick, ViewDesign, ViewInProgress, ViewInReview, ViewQueue, ViewBacklog}
+
+// nextLimit caps *Next*: the page answers "what first", not "everything".
+const nextLimit = 20
 
 // The kinds of record that wait on the developer whatever their summary: a view filters on the
 // record's `kind` property, never on its file name.
@@ -43,9 +52,22 @@ var waitingKinds = []record.Kind{
 
 // Bases' own names: the file properties and the formula namespace.
 const (
-	iconFormula = "icon"
-	formulaIcon = "formula." + iconFormula
-	sortAsc     = "ASC"
+	iconFormula   = "icon"
+	actionFormula = "action"
+	rankFormula   = "rank"
+	formulaPrefix = "formula."
+	formulaIcon   = formulaPrefix + iconFormula
+	formulaAction = formulaPrefix + actionFormula
+	formulaRank   = formulaPrefix + rankFormula
+	notePrefix    = "note."
+	sortAsc       = "ASC"
+)
+
+// The action labels: the arrow-style text of the link a record's `run` URL is shown as.
+const (
+	labelReview  = "🔍 review"
+	labelRoute   = "▶ "
+	labelDiscuss = "💬 discuss"
 )
 
 type base struct {
@@ -64,7 +86,10 @@ type view struct {
 	Filters *filter  `yaml:"filters,omitempty"`
 	GroupBy *groupBy `yaml:"groupBy,omitempty"`
 	Sort    []sort   `yaml:"sort,omitempty"`
+	Limit   int      `yaml:"limit,omitempty"`
 	Order   []string `yaml:"order,flow"`
+	// ColumnSize is how Obsidian stores column widths, by `note.<key>` or `formula.<name>`.
+	ColumnSize map[string]int `yaml:"columnSize,omitempty"`
 }
 
 type groupBy struct {
@@ -99,36 +124,81 @@ func icon() string {
 	return b.String()
 }
 
-// waiting is the filter of *Waiting on you*: a record that asks something of the developer, by
-// its summary or by its kind, not finished.
-func waiting() []string {
-	var asked, kinds []string
-	for _, p := range []string{"question:", "stuck:", "stalled:"} {
-		asked = append(asked, fmt.Sprintf("%s.startsWith(%q)", record.KeySummary, p))
+// startsWithAny is the expression for a summary that starts with one of prefixes. A record
+// with no summary is guarded out first.
+func startsWithAny(prefixes []string) string {
+	var or []string
+	for _, p := range prefixes {
+		or = append(or, fmt.Sprintf("%s.startsWith(%q)", record.KeySummary, p))
 	}
+	return fmt.Sprintf("(%s.isEmpty() == false && (%s))", record.KeySummary, strings.Join(or, " || "))
+}
+
+// deep is the expression of Deep: a design tier, or a summary that says the work is stuck.
+func deep() string {
+	var or []string
+	for _, t := range DeepTiers {
+		or = append(or, fmt.Sprintf("%s == %q", record.KeyTier, t))
+	}
+	return "(" + strings.Join(append(or, startsWithAny([]string{DeepPrefix})), " || ") + ")"
+}
+
+// waiting is the filter of what waits on the developer: a record that asks something of them,
+// by its summary or by its kind, not finished. *Quick feedback* and *Design session* split it
+// by Deep.
+func waiting() []string {
+	var kinds []string
 	for _, k := range waitingKinds {
 		kinds = append(kinds, fmt.Sprintf("%s == %q", record.KeyKind, k))
 	}
-	return append(open(), fmt.Sprintf("((%s && (%s)) || %s)",
-		is(record.KeyState, note.Waiting), strings.Join(asked, " || "), strings.Join(kinds, " || ")))
+	return append(open(), fmt.Sprintf("((%s && %s) || %s)",
+		is(record.KeyState, note.Waiting), startsWithAny(AskedPrefixes), strings.Join(kinds, " || ")))
+}
+
+// action is the formula of the action column: nothing for a finished record or one with no
+// `run`, else the `run` URL as a link whose label says what clicking does.
+func action() string {
+	label := fmt.Sprintf("if(%s, %q, if(%s.isEmpty() == false, %q + %s, %q))",
+		is(record.KeyState, note.InReview), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
+	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", link(%s, %s))",
+		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), record.KeyRun, label)
+}
+
+// rank is the formula of *Next*'s rank, the twin of Rank.
+func rank() string {
+	var decisions []string
+	for _, k := range DecisionKinds {
+		decisions = append(decisions, fmt.Sprintf("%s == %q", record.KeyKind, k))
+	}
+	return fmt.Sprintf("if(%s || %s, %d, if(%s, %d, if(%s, %d, if(%s, %d, if(%s.isEmpty() == false, %d, %d)))))",
+		is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), NotRanked,
+		is(record.KeyState, note.InReview), RankReview,
+		startsWithAny(AskedPrefixes), RankAsked,
+		strings.Join(decisions, " || "), RankDecision,
+		record.KeyNext, RankPinned, NotRanked)
 }
 
 func build() base {
-	cols := []string{formulaIcon, record.KeyTitle, record.KeyRun, record.KeySummary, record.KeyPR}
-	table := func(name string, and ...string) view {
-		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeySummary, record.KeyPR}
+	sizes := map[string]int{
+		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
+		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320,
 	}
-	next := table(ViewNext, record.KeyNext+".isEmpty() == false", isNot(record.KeyState, note.Done), isNot(record.KeyState, note.Dropped))
-	next.Sort = []sort{{Property: record.KeyNext, Direction: sortAsc}}
-	next.Order = []string{formulaIcon, record.KeyTitle, record.KeyRun, record.KeySummary, record.KeyNext}
+	table := func(name string, and ...string) view {
+		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}
+	}
+	next := table(ViewNext, append(open(), fmt.Sprintf("%s > %d", formulaRank, NotRanked))...)
+	next.Sort = []sort{{Property: formulaRank, Direction: sortAsc}, {Property: record.KeyNext, Direction: sortAsc}}
+	next.Limit = nextLimit
 	backlog := table(ViewBacklog, open()...)
 	backlog.GroupBy = &groupBy{Property: record.KeyRepo, Direction: sortAsc}
 	return base{
 		Filters:  filter{And: []string{fmt.Sprintf("file.inFolder(%q)", record.Dir)}},
-		Formulas: map[string]string{iconFormula: icon()},
+		Formulas: map[string]string{iconFormula: icon(), actionFormula: action(), rankFormula: rank()},
 		Views: []view{
 			next,
-			table(ViewWaiting, waiting()...),
+			table(ViewQuick, append(waiting(), "!"+deep())...),
+			table(ViewDesign, append(waiting(), deep())...),
 			table(ViewInProgress, is(record.KeyState, note.InProgress)),
 			table(ViewInReview, is(record.KeyState, note.InReview)),
 			table(ViewQueue, fmt.Sprintf("%s == %q", record.KeyKind, record.KindIssue), is(record.KeyState, note.Todo),
@@ -150,12 +220,43 @@ func Base() []byte {
 	return buf.Bytes()
 }
 
-// Page is the content of Dashboard.md: a heading and an embed for each view.
-func Page() []byte {
+// PageClass is the `cssclasses` of Dashboard.md, the scope of the snippet's rules.
+const PageClass = "quartermaster-dashboard"
+
+// The markers of the pulse: the generated page leaves them, empty, at its top, and bosun
+// rewrites what is between them. Page keeps what is there when it regenerates the page.
+const (
+	PulseStart = "<!-- pulse -->"
+	PulseEnd   = "<!-- /pulse -->"
+)
+
+// Page is the content of Dashboard.md: the class that scopes the snippet, a heading, the empty
+// pulse block and an embed for each view.
+func Page() []byte { return PageKeeping(nil) }
+
+// PageKeeping is Page with the pulse block of cur, the page as it is on disk, kept: the text
+// between the markers is what bosun wrote there. A page with no markers, or none, gets an
+// empty block.
+func PageKeeping(cur []byte) []byte {
 	var b strings.Builder
-	b.WriteString("# Dashboard\n")
+	fmt.Fprintf(&b, "---\ncssclasses:\n  - %s\n---\n# Dashboard\n\n%s%s%s\n", PageClass, PulseStart, pulseBody(cur), PulseEnd)
 	for _, v := range Views {
 		fmt.Fprintf(&b, "\n## %s\n\n![[%s#%s]]\n", v, BaseFile, v)
 	}
 	return []byte(b.String())
+}
+
+// pulseBody is what lies between the markers of cur, or "" when it has none.
+func pulseBody(cur []byte) string {
+	s := string(cur)
+	i := strings.Index(s, PulseStart)
+	if i < 0 {
+		return ""
+	}
+	i += len(PulseStart)
+	j := strings.Index(s[i:], PulseEnd)
+	if j < 0 {
+		return ""
+	}
+	return s[i : i+j]
 }

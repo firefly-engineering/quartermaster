@@ -36,7 +36,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |
 | `worklog/internal/record/` | the record store (ADR 0021): `items/<id>.md`, frontmatter read and written with yaml.v3 Node edits (unknown keys kept), ids from refs, `Store` get/by-ref/list, `Tx` create/update/journal in one engine mutation (spec §4.5) |
-| `worklog/internal/dashboard/` | `Work items.base` and `Dashboard.md`, generated from the record keys and the note states (ADR 0021, spec §4.6); `worklog dashboard` and the `dashboard` tool write them through the engine |
+| `worklog/internal/dashboard/` | `Work items.base`, `Dashboard.md` and the CSS snippet, generated from the record keys and the note states (ADR 0021, spec §4.6); `worklog dashboard` and the `dashboard` tool write them through the engine |
 | `worklog/internal/note/` | the note parser: every unit of spec §4.1 by source range (ADR 0002) |
 | `worklog/internal/refresh/` | `refresh`: reconcile the records (ADR 0021) from GitHub, Linear, beadwork and rex, and keep the triage records; close finished `fresh` dispatch tabs and remove their checkouts (ADR 0003, ADR 0011) |
 | `worklog/internal/review/` | `worklog review <id>` (spec §9.1): tuicr on an `IN_REVIEW` record's PR in the tab's terminal, then its comments to the worker (its pane, else a `fresh` dispatch) and the record back to `IN_PROGRESS`, or `merge <pr>? [y/N]` and a merge on `y` |

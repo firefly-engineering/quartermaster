@@ -221,9 +221,10 @@ func All(d Deps) []Tool {
 		},
 		Def[DashboardInput, DashboardOutput]{
 			Name: "dashboard", Verb: "dashboard",
-			Description: "Write Work items.base (the Bases views over the records: Next, Waiting on you, In progress, " +
-				"In review, Agent queue, Backlog) and Dashboard.md (which embeds them) at the vault's root, beside the " +
-				"dated notes. A file the developer edited is kept unless force; one already as generated is left alone.",
+			Description: "Write Work items.base (the Bases views over the records: Next, Quick feedback, Design session, " +
+				"In progress, In review, Agent queue, Backlog) and Dashboard.md (which embeds them) at the vault's root, " +
+				"beside the dated notes, and the CSS snippet .obsidian/snippets/quartermaster-dashboard.css, which the " +
+				"developer enables once in Obsidian. A file the developer edited is kept unless force; one already as generated is left alone.",
 			Run: d.dashboard,
 		},
 		Def[RefreshInput, RefreshOutput]{

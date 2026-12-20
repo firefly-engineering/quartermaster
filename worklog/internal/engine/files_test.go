@@ -161,7 +161,7 @@ func TestMutateFilesWritesABaseFile(t *testing.T) {
 func TestMutateFilesRefusesBadPaths(t *testing.T) {
 	t.Parallel()
 	v := newVault(t, fixture, false)
-	for _, rel := range []string{"../x.md", "/x.md", "items/../../x.md", ".quartermaster/x.md", "items/a.txt", "x.base.tmp.1", ".base", "items//a.md", "a.md.tmp.1", ""} {
+	for _, rel := range []string{"../x.md", "/x.md", "items/../../x.md", ".quartermaster/x.md", "items/a.txt", "x.base.tmp.1", ".obsidian/../x.css", "x.css.tmp.1", ".base", "items//a.md", "a.md.tmp.1", ""} {
 		_, err := v.MutateFiles(t.Context(), date, "t", func(r Reader) (Plan, error) {
 			_, _, err := r.Read(rel)
 			return Plan{}, err
