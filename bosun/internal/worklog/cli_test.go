@@ -319,7 +319,7 @@ func TestRealWorklog(t *testing.T) {
 		t.Fatalf("first pulse: %+v, %v", r, err)
 	}
 	first, err := os.ReadFile(page)
-	if err != nil || !strings.Contains(string(first), "[!warning] quick unblock") || !strings.Contains(string(first), "work: 5h 40% used of 50% elapsed") {
+	if err != nil || !strings.Contains(string(first), "[!warning] quick unblock") || !strings.Contains(string(first), "<svg ") || !strings.Contains(string(first), "work 5h: 40% used of 50% elapsed") {
 		t.Fatalf("the page after the pulse (%v):\n%s", err, first)
 	}
 	if r, err := c.Pulse(t.Context(), pulse); err != nil || r.Result != "unchanged" {

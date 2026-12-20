@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"html"
 	"math"
 	"slices"
 	"strings"
@@ -114,7 +115,86 @@ const updatedPrefix = "> Updated "
 const percentStep = 5
 
 func pct(f float64) int {
-	return int(math.Round(f*100/percentStep)) * percentStep
+	return min(max(int(math.Round(f*100/percentStep))*percentStep, 0), 100)
+}
+
+// Donut geometry and colours: a 38x48 viewBox rendered at 2x (76x96) with r=15.915 so the ring's
+// circumference is 100 and stroke-dasharray values are percentages.
+const (
+	donutCX        = 19
+	donutCY        = 19
+	donutR         = 15.915
+	donutWidth     = 3.5
+	tickInnerR     = 13.0
+	tickOuterR     = 18.5
+	donutTrack     = "#8884"
+	donutGreen     = "#3fb950"
+	donutAmber     = "#d29922"
+	donutRed       = "#f85149"
+	donutAmberBand = 20 // percentage points ahead of elapsed before turning red
+)
+
+type donut struct {
+	title, center, caption string
+	arc                    bool
+	used                   int
+	colour                 string
+	tick                   bool
+	elapsed                int
+}
+
+func donutColour(used, elapsed int) string {
+	switch {
+	case used <= elapsed:
+		return donutGreen
+	case used-elapsed <= donutAmberBand:
+		return donutAmber
+	}
+	return donutRed
+}
+
+func escapeSVG(s string) string {
+	return html.EscapeString(strings.Join(strings.Fields(s), " "))
+}
+
+func writeDonut(b *strings.Builder, d donut) {
+	fmt.Fprintf(b, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 48" width="76" height="96">`+
+		`<title>%s</title>`+
+		`<circle cx="%d" cy="%d" r="%.3f" fill="none" stroke="%s" stroke-width="%.1f"/>`,
+		escapeSVG(d.title), donutCX, donutCY, donutR, donutTrack, donutWidth)
+	if d.arc {
+		fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="%.3f" fill="none" stroke="%s" stroke-width="%.1f" stroke-dasharray="%d %d" stroke-dashoffset="25"/>`,
+			donutCX, donutCY, donutR, d.colour, donutWidth, d.used, 100-d.used)
+	}
+	if d.tick {
+		angle := 2*math.Pi*float64(d.elapsed)/100 - math.Pi/2
+		cos, sin := math.Cos(angle), math.Sin(angle)
+		fmt.Fprintf(b, `<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="currentColor" stroke-width="1.2"/>`,
+			donutCX+tickInnerR*cos, donutCY+tickInnerR*sin,
+			donutCX+tickOuterR*cos, donutCY+tickOuterR*sin)
+	}
+	fmt.Fprintf(b, `<text x="%d" y="%d" text-anchor="middle" dominant-baseline="central" font-size="9" font-weight="600" fill="currentColor">%s</text>`+
+		`<text x="%d" y="44" text-anchor="middle" font-size="5" fill="currentColor">%s</text></svg>`,
+		donutCX, donutCY, escapeSVG(d.center), donutCX, escapeSVG(d.caption))
+}
+
+func windowDonut(account, label string, w Use) donut {
+	used, elapsed := pct(w.Used), pct(w.Elapsed)
+	d := donut{
+		title:   fmt.Sprintf("%s %s: %d%% used", label, w.Name, used),
+		center:  fmt.Sprintf("%d%%", used),
+		caption: account + " " + w.Name,
+		arc:     true,
+		used:    used,
+		colour:  donutGreen,
+	}
+	if !w.Reset.IsZero() {
+		d.title += fmt.Sprintf(" of %d%% elapsed, resets %s", elapsed, w.Reset.UTC().Format("2006-01-02 15:04 UTC"))
+		d.colour = donutColour(used, elapsed)
+		d.tick = true
+		d.elapsed = elapsed
+	}
+	return d
 }
 
 // Render is the pulse block's text, a callout of the verdict's type, between newlines.
@@ -132,33 +212,24 @@ func (p Pulse) Render() string {
 	if len(p.Budgets) == 0 {
 		b.WriteString(" none configured\n")
 	} else {
-		b.WriteString("\n")
-	}
-	for _, a := range p.Budgets {
-		name := a.Account
-		if a.Pool != "" {
-			name += " (" + a.Pool + ")"
-		}
-		if a.Unknown != "" {
-			fmt.Fprintf(&b, "> - %s: unknown (%s)\n", name, strings.Join(strings.Fields(a.Unknown), " "))
-			continue
-		}
-		var ws []string
-		for _, w := range a.Windows {
-			s := fmt.Sprintf("%s %d%% used", w.Name, pct(w.Used))
-			if !w.Reset.IsZero() {
-				s += fmt.Sprintf(" of %d%% elapsed, resets %s", pct(w.Elapsed), w.Reset.UTC().Format("2006-01-02 15:04 UTC"))
+		b.WriteString("\n> ")
+		for _, a := range p.Budgets {
+			label := a.Account
+			if a.Pool != "" {
+				label += " (" + a.Pool + ")"
 			}
-			ws = append(ws, s)
+			switch {
+			case a.Unknown != "":
+				writeDonut(&b, donut{title: fmt.Sprintf("%s: unknown (%s)", label, a.Unknown), center: "?", caption: a.Account})
+			case len(a.Windows) == 0:
+				writeDonut(&b, donut{title: label + ": no window used", center: "0%", caption: a.Account})
+			default:
+				for _, w := range a.Windows {
+					writeDonut(&b, windowDonut(a.Account, label, w))
+				}
+			}
 		}
-		if len(ws) == 0 {
-			ws = []string{"no window used"}
-		}
-		flag := ""
-		if a.Over {
-			flag = " ⚠ ahead of pace"
-		}
-		fmt.Fprintf(&b, "> - %s: %s%s\n", name, strings.Join(ws, "; "), flag)
+		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "%s%s\n", updatedPrefix, p.At.UTC().Format("2006-01-02 15:04 UTC"))
 	return b.String()
