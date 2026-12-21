@@ -37,10 +37,16 @@ const (
 	KeyWS      = "ws"
 	KeyModel   = "model"
 	KeyHarness = "harness"
+	KeyReport  = "report"
+	KeyPublish = "publish"
 	KeyCreated = "created"
 	KeyClosed  = "closed"
 	KeyDone    = "done"
 )
+
+// PublishAwaiting is the value of a record's `publish` key while its worker's reported changes
+// wait to be published (ADR 0025).
+const PublishAwaiting = "awaiting"
 
 // Kind is what a record is, the `kind` property a view filters on (ADR 0021): one of the
 // constants below.
@@ -89,6 +95,13 @@ type Record struct {
 	WS      string // the dispatch marker: a fresh dispatch's workspace
 	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
 	Harness string // the harness it runs through, by its config name
+	// Report is the hex SHA-256 of the last report file refresh applied from a sandboxed worker
+	// (ADR 0025), so the same file is not applied twice.
+	Report string
+	// Publish is PublishAwaiting once refresh has applied an IN_REVIEW report whose changes wait to
+	// be published from outside the sandbox; the publisher clears it when it moves the record with
+	// its PR. "" is not awaiting.
+	Publish string
 	Created string // YYYY-MM-DD
 	Closed  string // YYYY-MM-DD
 	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
@@ -170,6 +183,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
 	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
 	r.Model, r.Harness = str(KeyModel), str(KeyHarness)
+	r.Report, r.Publish = str(KeyReport), str(KeyPublish)
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	if s := str(KeyRef); s != "" {
 		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
@@ -251,6 +265,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyWS, r.WS, false))
 	set(setStr(m, KeyModel, r.Model, false))
 	set(setStr(m, KeyHarness, r.Harness, false))
+	set(setStr(m, KeyReport, r.Report, false))
+	set(setStr(m, KeyPublish, r.Publish, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setDone(m, r.Done, r.Checkbox))
@@ -300,7 +316,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyReport, KeyPublish, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

@@ -54,5 +54,6 @@ func (r *Record) Claim(summary, date string) error {
 	if err := r.CheckClaim(); err != nil {
 		return err
 	}
+	r.Publish = "" // a new run: what an earlier one left awaiting publication is its own
 	return r.Move(note.InProgress, summary, date)
 }

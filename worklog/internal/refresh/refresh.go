@@ -28,6 +28,11 @@
 //     or DROPPED (after this refresh's own moves), the batch moves to DONE (DROPPED when every
 //     member is DROPPED), closing its tab and removing its checkout in the same refresh. A batch
 //     with any open member, or with none, stays open.
+//   - the report, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025): the
+//     worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
+//     input (report.go). A WAITING report moves the record with its sanitised summary; an IN_REVIEW
+//     one marks it `publish: awaiting` for the publisher; one that fails a check, or was applied
+//     already (its hash is the record's `report`), is skipped with why. It outranks the rex check.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
@@ -92,6 +97,9 @@ type Reconciler struct {
 	// SandboxDir is the worklog's sandbox state (package sandbox): removing a checkout removes its
 	// run's policy and GC root there. "" has none.
 	SandboxDir string
+	// Harnesses are the configured harnesses, by name: a record whose harness sets a sandbox has
+	// its worker's report file read (report.go).
+	Harnesses map[string]config.Harness
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -114,6 +122,8 @@ type Applied struct {
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
 	Workspace string `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 	PR        string `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
+	Report    string `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
+	Publish   string `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report applied: awaiting, the record's changes wait to be published"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -149,10 +159,11 @@ type move struct {
 	from      note.State
 	state     note.State // the state it moves to
 	kind      record.Kind
-	summary   string // the record's summary when read, which an acked status builds on
-	ack       string // the summary an acked status writes
-	wasStatus string // the sent status when read, which Status replaces
-	pane, ws  string // the marker when read
+	summary   string       // the record's summary when read, which an acked status builds on
+	ack       string       // the summary an acked status writes
+	wasStatus string       // the sent status when read, which Status replaces
+	pane, ws  string       // the marker when read
+	rep       *reportApply // a sandboxed worker's report applied (report.go); nil for any other move
 }
 
 // gatherer is one Gather's state: what it asked once and reuses.
@@ -324,9 +335,23 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		}
 		reasons = append(reasons, e.reason)
 	}
+	awaiting := false
+	// A sandboxed worker has no worklog tool: it says it is done, or stuck, in its report file,
+	// which outranks its exiting.
+	if rec.WS != "" && from == note.InProgress && g.Harnesses[rec.Harness].Sandbox != "" {
+		checked = true
+		if r := g.readReport(ctx, rec.WS, rec.Report); r.reason != "" {
+			reasons = append(reasons, r.reason)
+			// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
+			awaiting = rec.Publish == record.PublishAwaiting
+		} else {
+			p.moves = append(p.moves, reportMove(m, rec, r.rep))
+			return
+		}
+	}
 	// Only a fresh dispatch's worker (ws) exiting moves its record: a session's pane, recorded by
 	// a send, is the user's agent, and its leaving says nothing of the record.
-	if rec.Pane != "" && rec.WS != "" && from == note.InProgress {
+	if rec.Pane != "" && rec.WS != "" && from == note.InProgress && !awaiting {
 		checked = true
 		waiting, reason := g.worker(ctx, rec.Pane, rec.WS)
 		if waiting != "" {
@@ -549,6 +574,9 @@ func (m move) apply(tx *record.Tx, date string) error {
 			return errors.New("its members changed since refresh read it")
 		}
 	}
+	if m.rep != nil && r.Report != m.rep.was {
+		return errors.New("its report changed since refresh read it")
+	}
 	if m.state != m.from {
 		if err := r.Move(m.state, m.Summary, date); err != nil {
 			return err
@@ -565,6 +593,16 @@ func (m move) apply(tx *record.Tx, date string) error {
 	}
 	if m.PR != "" && r.PR == "" {
 		r.PR = m.PR
+	}
+	if m.rep != nil {
+		r.Report = m.rep.hash
+		r.Publish = ""
+		if m.rep.awaiting {
+			r.Publish = record.PublishAwaiting
+			if m.Summary != "" {
+				r.Summary = m.Summary
+			}
+		}
 	}
 	return tx.Update(r)
 }

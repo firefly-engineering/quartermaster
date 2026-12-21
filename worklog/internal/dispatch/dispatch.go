@@ -438,7 +438,11 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			pane, ws, rec.ID, err)
 	}
 
-	prompt := text + "\n\n" + send.Closing(send.Item(rec.ID), res.Path)
+	closing := send.Closing(send.Item(rec.ID), res.Path)
+	if harness.Sandbox != "" {
+		closing = send.ClosingSandboxed // no worklog tool inside the boundary
+	}
+	prompt := text + "\n\n" + closing
 	if err := c.AgentPrompt(ctx, pane, harness.Prompt(prompt)); err != nil {
 		left := "workspace " + ws + " is left in place, with its tab, pane " + pane
 		if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {

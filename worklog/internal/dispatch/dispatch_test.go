@@ -1406,6 +1406,10 @@ func TestFreshSandboxed(t *testing.T) {
 	if !strings.Contains(f.rex.Writes(), want) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
 	}
+	// The prompt ends with the report closing line, which names no worklog tool.
+	if w := f.rex.Writes(); !strings.Contains(w, send.ClosingSandboxed) || strings.Contains(w, send.ClosingLead) || strings.Contains(send.ClosingSandboxed, "worklog") {
+		t.Errorf("rex writes:\n%s\nwant the sandboxed closing line %q, not the worklog's", w, send.ClosingSandboxed)
+	}
 	b, err := os.ReadFile(policy)
 	if err != nil {
 		t.Fatal(err)
