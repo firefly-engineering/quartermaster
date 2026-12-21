@@ -21,12 +21,19 @@ import (
 )
 
 // fakeGH is GitHub's API for o/r, as the publisher calls it through gh: the default branch, the
-// open PRs by head, opening and updating one, and making a stack.
+// open PRs by head, opening and updating one, and the native stacks: making one, which GitHub
+// refuses with a 422 when a PR is already in one, listing them, and adding PRs to one. Stack n
+// is stacks[n-1].
 type fakeGH struct {
 	t      *testing.T
 	mu     sync.Mutex
 	prs    []ghPR
 	stacks [][]int
+}
+
+// stacked reports whether PR n is in a stack.
+func (f *fakeGH) stacked(n int) bool {
+	return slices.ContainsFunc(f.stacks, func(s []int) bool { return slices.Contains(s, n) })
 }
 
 type ghPR struct {
@@ -50,6 +57,16 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 			}
 		}
 		return json.Marshal(out)
+	case slices.Equal(args, []string{"api", "--paginate", "repos/o/r/stacks?per_page=100"}):
+		out := []map[string]any{}
+		for i, s := range f.stacks {
+			var prs []map[string]any
+			for _, n := range s {
+				prs = append(prs, map[string]any{"number": n})
+			}
+			out = append(out, map[string]any{"number": i + 1, "open": true, "pull_requests": prs})
+		}
+		return json.Marshal(out)
 	case len(args) > 3 && args[1] == "--method":
 		fields := map[string]string{}
 		var nums []int
@@ -63,7 +80,17 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 		}
 		switch method, ep := args[2], args[3]; {
 		case method == "POST" && ep == "repos/o/r/stacks":
+			if slices.ContainsFunc(nums, f.stacked) {
+				return nil, fmt.Errorf("gh: Pull requests are already part of a stack (HTTP 422)")
+			}
 			f.stacks = append(f.stacks, nums)
+			return []byte(`{}`), nil
+		case method == "POST" && strings.HasPrefix(ep, "repos/o/r/stacks/") && strings.HasSuffix(ep, "/add"):
+			n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(ep, "repos/o/r/stacks/"), "/add"))
+			if err != nil || n < 1 || n > len(f.stacks) || slices.ContainsFunc(nums, f.stacked) {
+				return nil, fmt.Errorf("gh: cannot add %v to stack %q (HTTP 422)", nums, ep)
+			}
+			f.stacks[n-1] = append(f.stacks[n-1], nums...)
 			return []byte(`{}`), nil
 		case method == "POST" && ep == "repos/o/r/pulls":
 			p := ghPR{number: len(f.prs) + 1, head: fields["head"], base: fields["base"], title: fields["title"], body: fields["body"]}
@@ -268,30 +295,13 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	old := e.originHas("s2")
 
 	// Unblock: the record runs again, and its worker reworks s2 and reports again.
-	if _, err := e.v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) {
-		r, err := tx.Get("r-7")
-		if err != nil {
-			return "", err
-		}
-		if err := r.Claim("review comments", date); err != nil {
-			return "", err
-		}
-		return "t", tx.Update(r)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(e.ws, ReportFile)); err != nil {
-		t.Fatal(err)
-	}
+	e.rerun()
 	e.do(e.jj, "", "-R", e.ws, "edit", "s2")
 	e.write(filepath.Join(e.ws, "2.txt"), "2 reworked\n")
 	e.do(e.jj, "", "-R", e.ws, "status") // snapshot: s3 is rebased onto the new s2
 	e.do(e.jj, "", "-R", e.ws, "new", "s3")
 	e.report(Change{"s1", "one", "1"}, Change{"s2", "two, reworked", "2"}, Change{"s3", "three", "3"})
-	// jj stamps a rewrite with the current second, and an ed25519 signature is deterministic: s1,
-	// unchanged, signed again in the second it was first signed is that same commit, which jj
-	// refuses. A real rework takes longer than a second.
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	nextSecond()
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
@@ -302,6 +312,65 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	}
 	if now := e.originHas("s2"); now == old || !e.signed(now) {
 		t.Errorf("origin's s2 %s, was %s", now, old)
+	}
+	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2, 3}}, slices.Equal) {
+		t.Errorf("stacks after the update %v", e.gh.stacks)
+	}
+}
+
+// rerun claims the published record again, as an unblock does, and removes its worker's report,
+// so the worker can report again.
+func (e *pubEnv) rerun() {
+	e.t.Helper()
+	if _, err := e.v.store.Mutate(e.t.Context(), date, "t", func(tx *record.Tx) (string, error) {
+		r, err := tx.Get("r-7")
+		if err != nil {
+			return "", err
+		}
+		if err := r.Claim("review comments", date); err != nil {
+			return "", err
+		}
+		return "t", tx.Update(r)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.ws, ReportFile)); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// nextSecond waits for the next second. jj stamps a rewrite with the current second, and an
+// ed25519 signature is deterministic: a change, unchanged, signed again in the second it was
+// first signed is that same commit, which jj refuses. A real rework takes longer than a second.
+func nextSecond() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+
+// A later report that adds a change on top of a published stack opens its PR and adds it to the
+// run's native stack.
+func TestPublishStackGrows(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2}}, slices.Equal) {
+		t.Fatalf("stacks %v", e.gh.stacks)
+	}
+
+	e.rerun()
+	e.commit("s2", "s3", map[string]string{"3.txt": "3\n"})
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"}, Change{"s3", "three", "3"})
+	nextSecond()
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.prs) != 3 || e.gh.prs[2].base != "s2" {
+		t.Errorf("PRs %+v", e.gh.prs)
+	}
+	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2, 3}}, slices.Equal) {
+		t.Errorf("stacks %v", e.gh.stacks)
 	}
 }
 

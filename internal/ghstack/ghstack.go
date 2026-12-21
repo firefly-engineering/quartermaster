@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -203,40 +204,86 @@ func (g *API) Merge(ctx context.Context, repo string, top int) error {
 }
 
 // Stack makes numbers, bottom to top, one native GitHub stack. A 422 saying they "are already
-// part of a stack" is done already.
+// part of a stack" means a PR is in one already. When an open stack holds a prefix of numbers,
+// bottom first, the rest is added on top of it, so a change a later report adds joins it; with
+// none left, it is done. Any other stack is an error: adding on top would not follow the chain.
 func (g *API) Stack(ctx context.Context, repo string, numbers []int) error {
-	args := []string{"api", "--method", "POST", "repos/" + repo + "/stacks"}
+	_, err := g.run(ctx, appendPRs([]string{"api", "--method", "POST", "repos/" + repo + "/stacks"}, numbers)...)
+	if err == nil {
+		return nil
+	}
+	if len(numbers) == 0 || !strings.Contains(err.Error(), "already part of a stack") {
+		return fmt.Errorf("gh api POST repos/%s/stacks: %w", repo, err)
+	}
+	stacks, lerr := g.openStacks(ctx, repo)
+	if lerr != nil {
+		return lerr
+	}
+	for _, s := range stacks {
+		have := s.numbers()
+		if !slices.Contains(have, numbers[0]) {
+			continue
+		}
+		if len(have) > len(numbers) || !slices.Equal(have, numbers[:len(have)]) {
+			return fmt.Errorf("stack %d of %s holds %v, not a prefix of %v", s.Number, repo, have, numbers)
+		}
+		if len(have) == len(numbers) {
+			return nil
+		}
+		add := "repos/" + repo + "/stacks/" + strconv.Itoa(s.Number) + "/add"
+		if _, err := g.run(ctx, appendPRs([]string{"api", "--method", "POST", add}, numbers[len(have):])...); err != nil {
+			return fmt.Errorf("gh api POST %s: %w", add, err)
+		}
+		return nil
+	}
+	return fmt.Errorf("gh api POST repos/%s/stacks: %w, and no open stack holds #%d", repo, err, numbers[0])
+}
+
+// appendPRs appends a pull_requests[] field per number to args.
+func appendPRs(args []string, numbers []int) []string {
 	for _, n := range numbers {
 		args = append(args, "-F", "pull_requests[]="+strconv.Itoa(n))
 	}
-	if _, err := g.run(ctx, args...); err != nil && !strings.Contains(err.Error(), "already part of a stack") {
-		return fmt.Errorf("gh api POST repos/%s/stacks: %w", repo, err)
+	return args
+}
+
+// nativeStack is a native stack as GET repos/{o}/{r}/stacks lists it.
+type nativeStack struct {
+	Number int  `json:"number"`
+	Open   bool `json:"open"`
+	PRs    []struct {
+		Number int `json:"number"`
+	} `json:"pull_requests"`
+}
+
+// numbers are the stack's PRs, bottom to top.
+func (s nativeStack) numbers() []int {
+	out := make([]int, len(s.PRs))
+	for i, p := range s.PRs {
+		out[i] = p.Number
 	}
-	return nil
+	return out
+}
+
+// openStacks lists the repo's open native stacks.
+func (g *API) openStacks(ctx context.Context, repo string) ([]nativeStack, error) {
+	all, err := List[nativeStack](ctx, g, "repos/"+repo+"/stacks?per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(s nativeStack) bool { return !s.Open }), nil
 }
 
 // NativeStack reports whether GET repos/{o}/{r}/stacks lists exactly the PRs numbers, bottom
 // to top, as one open native stack. merge-async on the top PR of a chain that is not one would
 // merge it into its parent branch, not the default branch.
 func (g *API) NativeStack(ctx context.Context, repo string, numbers []int) (bool, error) {
-	stacks, err := List[struct {
-		Open bool `json:"open"`
-		PRs  []struct {
-			Number int `json:"number"`
-		} `json:"pull_requests"`
-	}](ctx, g, "repos/"+repo+"/stacks?per_page=100")
+	stacks, err := g.openStacks(ctx, repo)
 	if err != nil {
 		return false, err
 	}
 	for _, s := range stacks {
-		if !s.Open || len(s.PRs) != len(numbers) {
-			continue
-		}
-		same := true
-		for i, p := range s.PRs {
-			same = same && p.Number == numbers[i]
-		}
-		if same {
+		if slices.Equal(s.numbers(), numbers) {
 			return true, nil
 		}
 	}
