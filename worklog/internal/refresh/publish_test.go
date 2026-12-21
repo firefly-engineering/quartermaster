@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -283,6 +284,10 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	e.do(e.jj, "", "-R", e.ws, "status") // snapshot: s3 is rebased onto the new s2
 	e.do(e.jj, "", "-R", e.ws, "new", "s3")
 	e.report(Change{"s1", "one", "1"}, Change{"s2", "two, reworked", "2"}, Change{"s3", "three", "3"})
+	// jj stamps a rewrite with the current second, and an ed25519 signature is deterministic: s1,
+	// unchanged, signed again in the second it was first signed is that same commit, which jj
+	// refuses. A real rework takes longer than a second.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
