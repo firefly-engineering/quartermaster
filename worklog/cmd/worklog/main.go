@@ -448,8 +448,9 @@ func cacheDir(getenv func(string) string, home string) string {
 const agyTimeout = 30 * time.Second
 
 // quotaMeter reads the quotas a send resolves a tier's channel by (ADR 0024): claude's from the
-// worklog's cache directory, where `worklog quota record` keeps it, antigravity's from `agy usage
-// --json` when agy is on PATH. [quota] pace_margin is the margin, as bosun's.
+// worklog's cache directory, where `worklog quota record` keeps it (refreshed by an account's
+// usage_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
+// [quota] pace_margin is the margin, as bosun's.
 func quotaMeter(cfg config.Config, h host) quota.Meter {
 	m := quota.Meter{Dir: cacheDir(h.getenv, h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
 	if agy := h.path("agy"); agy != "" {
@@ -462,6 +463,15 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 			}
 			return out, err
 		}
+	}
+	for name, acct := range cfg.Account {
+		if len(acct.UsageCommand) == 0 {
+			continue
+		}
+		if m.Claude == nil {
+			m.Claude = map[string]func(context.Context) ([]byte, error){}
+		}
+		m.Claude[name] = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
 	}
 	return m
 }

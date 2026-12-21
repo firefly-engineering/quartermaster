@@ -644,6 +644,36 @@ func TestQuotaRecord(t *testing.T) {
 	}
 }
 
+func TestQuotaMeterUsageCommand(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	now := h.now()
+	reset := now.Add(150 * time.Minute)
+	bin := t.TempDir()
+	script := filepath.Join(bin, "claude-usage")
+	body := "#!/bin/sh\nprintf '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":20,\"resets_at\":" + strconv.FormatInt(reset.Unix(), 10) + "}}}'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.lookPath = func(name string) (string, error) {
+		if name == "claude-usage" {
+			return script, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	cfg := config.Defaults()
+	cfg.Account = map[string]config.Account{"claude": {UsageCommand: []string{"claude-usage"}}}
+	m := quotaMeter(cfg, h)
+	b := m.Budget(t.Context(), quota.Account{Name: "claude", Kind: quota.KindClaude})
+	if b.State != quota.OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.2 {
+		t.Fatalf("budget = %+v", b)
+	}
+	r, err := quota.Load(cacheDir(h.getenv, h.home), "claude")
+	if err != nil || len(r.Windows) != 1 || r.Windows[0].Used != 0.2 {
+		t.Errorf("kept reading = %+v, %v", r, err)
+	}
+}
+
 // TestDashboardCommand writes the dashboard under the vault's directory, keeps an edited file,
 // and replaces it with --force.
 func TestDashboardCommand(t *testing.T) {

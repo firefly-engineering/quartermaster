@@ -12,7 +12,7 @@ func TestProjects(t *testing.T) {
 	var got []string
 	run := func(_ context.Context, args ...string) ([]byte, error) {
 		got = args
-		return []byte(`{"default_accounts":["antigravity","claude"],"projects":[` +
+		return []byte(`{"default_accounts":["antigravity","claude"],"account_kinds":{"antigravity":"antigravity","claude":"claude","work":"claude"},"projects":[` +
 			`{"repo":"acme/*","linear":{"team":"acme/ENG"},"accounts":["work"]},` +
 			`{"repo":"acme/oss","linear":{"team":"acme/ENG"},"accounts":["claude"]},` +
 			`{"repo":"acme/web","linear":{"team":"acme/ENG","project":"Checkout"},"accounts":["work"]}]}`), nil
@@ -44,6 +44,9 @@ func TestProjects(t *testing.T) {
 	}
 	if l, ok := pcs.LinearFor("acme/web"); !ok || l.Project == nil || *l.Project != "Checkout" {
 		t.Errorf("LinearFor(acme/web) = %+v, %v", l, ok)
+	}
+	if pcs.AccountKinds["antigravity"] != "antigravity" || pcs.AccountKinds["work"] != "claude" {
+		t.Errorf("AccountKinds = %v", pcs.AccountKinds)
 	}
 }
 

@@ -654,9 +654,11 @@ type ProjectInfo struct {
 }
 
 // ProjectConfigs is what `worklog note projects` returns: each declared project and `<owner>/*`
-// owner table, plus the default non-reserved accounts for any project not listed.
+// owner table, plus the default non-reserved accounts for any project not listed and each
+// configured account's harness kind.
 type ProjectConfigs struct {
 	DefaultAccounts []string               // non-reserved accounts; nil when omitted (older worklog)
+	AccountKinds    map[string]string      // account name to harness kind; nil when omitted (older worklog)
 	Repos           map[string]ProjectInfo // by owner/repo
 	Wildcards       map[string]ProjectInfo // by owner, from `<owner>/*`
 }
@@ -709,7 +711,8 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		return ProjectConfigs{}, err
 	}
 	var v struct {
-		DefaultAccounts []string `json:"default_accounts"`
+		DefaultAccounts []string          `json:"default_accounts"`
+		AccountKinds    map[string]string `json:"account_kinds"`
 		Projects        []struct {
 			Repo     string   `json:"repo"`
 			Linear   *Linear  `json:"linear"`
@@ -721,6 +724,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 	}
 	pcs := ProjectConfigs{
 		DefaultAccounts: v.DefaultAccounts,
+		AccountKinds:    v.AccountKinds,
 		Repos:           map[string]ProjectInfo{},
 		Wildcards:       map[string]ProjectInfo{},
 	}

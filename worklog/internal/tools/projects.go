@@ -25,8 +25,9 @@ type ProjectConfig struct {
 
 // ProjectsReadOutput is projects_read's result.
 type ProjectsReadOutput struct {
-	DefaultAccounts []string        `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
-	Projects        []ProjectConfig `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
+	DefaultAccounts []string          `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
+	AccountKinds    map[string]string `json:"account_kinds,omitempty" jsonschema:"each configured account name to the harness kind that draws on it"`
+	Projects        []ProjectConfig   `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
 }
 
 // projectsRead returns the projects and `<owner>/*` tables the config declares, with their
@@ -34,7 +35,11 @@ type ProjectsReadOutput struct {
 // not listed. bosun takes each project's Linear team and perimeter from here instead of
 // declaring its own. It reads no note and writes nothing.
 func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsReadOutput, error) {
-	out := ProjectsReadOutput{DefaultAccounts: nonNil(d.Config.DefaultAccounts()), Projects: []ProjectConfig{}}
+	out := ProjectsReadOutput{
+		DefaultAccounts: nonNil(d.Config.DefaultAccounts()),
+		AccountKinds:    d.Config.AccountKinds(),
+		Projects:        []ProjectConfig{},
+	}
 	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
 		w := d.Config.Projects.Wildcards[owner]
 		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(d.Config.WildcardAccounts(owner))}

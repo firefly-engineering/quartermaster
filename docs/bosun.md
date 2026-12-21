@@ -540,27 +540,82 @@ pace_margin`, a fraction from 0 to 1, is neutral by default (0):
 ```toml
 [quota]
 pace_margin = 0.05   # let a quota run 5% of a window ahead of the line
+
+# Optional: read a claude account's usage without a live session (ADR 0020, ADR 0025).
+# Valid for accounts of kind `claude` only; checked against the worklog's harness kinds.
+# [account.claude]
+# usage_command = ["claude-usage"]
 ```
 
-The worklog resolves a channel by the same pace in its own `worklog.toml`, which has a `[quota]
-pace_margin` of its own: set the two alike, so a hold and a send judge a quota the same way.
+The worklog resolves a channel by the same pace in its own `worklog.toml`, which has `[quota]
+pace_margin` and `[account.<name>] usage_command` of its own: set the two alike, so a hold and a
+send judge a quota the same way.
 
 **Reading usage.** Before it picks, the dispatch pass reads every quota that some model's channel
 draws on, once per quota (an account and its pool):
 
 - *antigravity*: `agy usage --json`, which makes no model call (`command.data.groups[].buckets[]`:
   `window`, `remaining_fraction`, optional `reset_time`). `agy` is looked up on `PATH`.
-- *claude*: Claude Code gives `rate_limits` only to a session's status line, so
-  `worklog quota record --account <name>` keeps what its status line passes it, with the time, in
-  the worklog's cache directory (`$XDG_CACHE_HOME`, else `~/.cache`, `/quartermaster/worklog`), and
-  bosun reads that. The reading is as fresh as the last reply of a session on this machine. For
-  a status line that already runs a script:
+- *claude*:
+  - **Optional command (`[account.<name>] usage_command`).** When configured, bosun (and the
+    worklog) runs the command outside any sandbox, with a 30s timeout, whenever no kept reading
+    exists or the kept reading is at least one minute old. The command prints one JSON object on
+    stdout in the shape Claude Code's status line uses
+    (`{"rate_limits": {"five_hour": {"used_percentage": 11, "resets_at": 1797857400}, "seven_day": {…}}}`),
+    which `quota.ParseStatusline` reads. A parsed output is kept with `quota.Record` in the cache
+    directory and read back as usual, so a reading taken during dispatch is reused by the pulse
+    step within the minute. On a non-zero exit, timeout or unparsable output nothing is kept: the
+    last kept reading stands (from the command or from a status line), and if the account ends up
+    unknown the failure's reason is in the verdict's text. `usage_command` is valid for an account
+    of kind `claude` only (`bosun` checks its `[account.<name>]` entries against the worklog's
+    `account_kinds` from `worklog note projects`); quartermaster ships no command and no default.
+  - **Status line (`worklog quota record --account <name>`).** Claude Code gives `rate_limits` to
+    a session's status line, so `worklog quota record --account <name>` keeps what its status line
+    passes it, with the time, in the worklog's cache directory (`$XDG_CACHE_HOME`, else
+    `~/.cache`, `/quartermaster/worklog`), and bosun reads that. This path stays for accounts with
+    no `usage_command` and as the fallback when a command fails. For a status line that already
+    runs a script:
 
   ```sh
   #!/bin/sh
   input=$(cat)
   printf '%s' "$input" | worklog quota record --account claude   # prints nothing, exits 0
   printf '%s' "$input" | jq -r '"\(.model.display_name)"'       # your own status line
+  ```
+
+  - **Example `usage_command` script (example only — quartermaster ships no fetcher).** The
+    endpoint below (`GET https://api.anthropic.com/api/oauth/usage`) is **undocumented** and may
+    change without notice; it makes no model call and requires the host login's OAuth token (a
+    `claude setup-token` grant answers 403). An account with no live session may hold an **expired
+    token** until Claude Code refreshes it; on failure the script exits non-zero so quartermaster
+    falls back to the last kept reading or reports the account unknown. Adapt the keystore read
+    for your platform and account:
+
+  ```sh
+  #!/bin/sh
+  # Example only: read the host login's token from macOS Keychain, query Claude's usage endpoint,
+  # and emit the status-line JSON shape (`rate_limits`) expected by `usage_command`.
+  set -eu
+
+  token=$(security find-generic-password -s "Claude Code-credentials" -w \
+    | jq -er '.claudeAiOauth.accessToken')
+
+  curl -fsS \
+    -H "Authorization: Bearer $token" \
+    -H "anthropic-beta: oauth-2025-04-20" \
+    https://api.anthropic.com/api/oauth/usage \
+    | jq '{
+        rate_limits: {
+          five_hour: (.five_hour | if . then {
+            used_percentage: .utilization,
+            resets_at: (if .resets_at then (.resets_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) else null end)
+          } else null end),
+          seven_day: (.seven_day | if . then {
+            used_percentage: .utilization,
+            resets_at: (if .resets_at then (.resets_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) else null end)
+          } else null end)
+        }
+      }'
   ```
 
   Any other kind of harness is not paced.

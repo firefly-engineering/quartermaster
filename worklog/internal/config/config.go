@@ -51,6 +51,10 @@ type Config struct {
 type Account struct {
 	// Reserved means the account is used only by projects whose perimeter (`accounts`) names it.
 	Reserved bool `toml:"reserved"`
+	// UsageCommand is an optional argv, for a claude account only, that prints status-line JSON
+	// (rate_limits) on stdout so quota readings need no live session (ADR 0020, ADR 0025). Never
+	// a shell line; its first word is looked up on PATH.
+	UsageCommand []string `toml:"usage_command"`
 }
 
 // Quota is the [quota] table, as bosun's: how a send paces each account's agent quota (ADR 0020).
@@ -387,22 +391,23 @@ func (p Projects) Project(repo string) Project {
 	return pr
 }
 
-// knownAccounts is the set of account names at least one configured harness draws on.
-func (c Config) knownAccounts() map[string]bool {
-	accounts := make(map[string]bool, len(c.Harness))
+// AccountKinds maps each account name at least one configured harness draws on to its harness
+// kind. Harnesses of one account share a kind (validateHarnesses).
+func (c Config) AccountKinds() map[string]string {
+	kinds := make(map[string]string, len(c.Harness))
 	for _, h := range c.Harness {
 		if a := h.AccountName(); a != "" {
-			accounts[a] = true
+			kinds[a] = h.Kind
 		}
 	}
-	return accounts
+	return kinds
 }
 
 // DefaultAccounts is the sorted list of configured account names that are not marked reserved:
 // the perimeter of any project without an `accounts` entry.
 func (c Config) DefaultAccounts() []string {
 	var out []string
-	for a := range c.knownAccounts() {
+	for a := range c.AccountKinds() {
 		if !c.Account[a].Reserved {
 			out = append(out, a)
 		}
@@ -731,19 +736,29 @@ func eachProject(p Projects, fn func(key string, pr Project) error) error {
 }
 
 // validateAccounts checks [account.*] and every project's perimeter (ADR 0024): every account
-// named in [account.*] or a project's `accounts` must be drawn on by a configured harness, and
-// every perimeter (the default non-reserved set, every `<owner>/*` table and every configured
-// project) must leave no tier without a qualifying model's channel inside it.
+// named in [account.*] or a project's `accounts` must be drawn on by a configured harness,
+// usage_command is valid only for a claude account with a non-empty program, and every perimeter
+// (the default non-reserved set, every `<owner>/*` table and every configured project) must leave
+// no tier without a qualifying model's channel inside it.
 func validateAccounts(cfg Config) error {
-	known := cfg.knownAccounts()
+	kinds := cfg.AccountKinds()
 	for _, name := range slices.Sorted(maps.Keys(cfg.Account)) {
-		if !known[name] {
+		kind, ok := kinds[name]
+		if !ok {
 			return fmt.Errorf("account.%s: no harness draws on account %q", strconv.Quote(name), name)
+		}
+		if cmd := cfg.Account[name].UsageCommand; cmd != nil {
+			if kind != quota.KindClaude {
+				return fmt.Errorf("account.%s.usage_command is for a claude account: account %q is of kind %q", strconv.Quote(name), name, kind)
+			}
+			if len(cmd) == 0 || cmd[0] == "" {
+				return fmt.Errorf("account.%s.usage_command: the first word is the program, not empty: leave the key out to use none", strconv.Quote(name))
+			}
 		}
 	}
 	if err := eachProject(cfg.Projects, func(key string, p Project) error {
 		for _, a := range p.Accounts {
-			if !known[a] {
+			if _, ok := kinds[a]; !ok {
 				return fmt.Errorf("projects.%s.accounts: no harness draws on account %q", strconv.Quote(key), a)
 			}
 		}

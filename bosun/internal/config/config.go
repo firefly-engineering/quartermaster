@@ -19,6 +19,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/projects"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
@@ -46,9 +47,10 @@ type Config struct {
 	Backoff    Backoff           `toml:"backoff"`
 	Dispatch   *Limits           `toml:"dispatch"` // the global cap; required once a project has a dispatch table
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
-	Linear map[string]LinearWorkspace `toml:"linear"`
-	GitHub GitHub                     `toml:"github"`
-	Quota  Quota                      `toml:"quota"`
+	Linear  map[string]LinearWorkspace `toml:"linear"`
+	GitHub  GitHub                     `toml:"github"`
+	Quota   Quota                      `toml:"quota"`
+	Account map[string]Account         `toml:"account"` // keyed by account name (ADR 0020, ADR 0025)
 }
 
 // Project is one project's entry in bosun.toml.
@@ -125,6 +127,11 @@ func (c Config) validate() error {
 	if err := c.Quota.validate(); err != nil {
 		errs = append(errs, fmt.Errorf("quota.%w", err))
 	}
+	for _, name := range slices.Sorted(maps.Keys(c.Account)) {
+		if err := c.Account[name].validate(); err != nil {
+			errs = append(errs, fmt.Errorf("account.%q.%w", name, err))
+		}
+	}
 	if c.Worklog.Config != "" && !filepath.IsAbs(c.Worklog.Config) {
 		errs = append(errs, fmt.Errorf("worklog.config %q is not an absolute path", c.Worklog.Config))
 	}
@@ -170,6 +177,28 @@ func (c *Config) ResolveAccounts(accountsFor func(repo string) []string) {
 		pr.Accounts = slices.Clone(accountsFor(repo))
 		c.Projects[repo] = pr
 	}
+}
+
+// ResolveAccountKinds checks every [account.<name>] against kinds, the worklog's map of account
+// name to harness kind: every account must be drawn on by a configured harness, and usage_command
+// is valid only for kind claude. When kinds is empty (as with an older worklog that did not
+// report it) nothing is checked.
+func (c Config) ResolveAccountKinds(kinds map[string]string) error {
+	if len(kinds) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(c.Account)) {
+		kind, ok := kinds[name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("account.%q: no harness draws on account %q", name, name))
+			continue
+		}
+		if c.Account[name].UsageCommand != nil && kind != quota.KindClaude {
+			errs = append(errs, fmt.Errorf("account.%q.usage_command is for a claude account: account %q is of kind %q", name, name, kind))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // wantKey is what a key of the projects table may be.
@@ -258,7 +287,8 @@ func load(opts Options) (Config, error) {
 		Linear   *map[string]LinearWorkspace `toml:"linear"`
 		GitHub   *GitHub                     `toml:"github"`
 		Quota    *Quota                      `toml:"quota"`
-	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota}
+		Account  *map[string]Account         `toml:"account"`
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)

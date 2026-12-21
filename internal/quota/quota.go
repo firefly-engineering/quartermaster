@@ -1,11 +1,12 @@
 // Package quota reads an account's usage of its agent plan and says whether it is on pace (ADR
 // 0020): used no faster than the plan renews, pro-rated to the time left before each window's
 // reset. The pace is a pure function ([Evaluate]); the readings come from `agy usage --json`
-// ([ParseAgy]) and from Claude Code's status line, which `worklog quota record` keeps in the
-// worklog's cache directory ([Record], [Load]). A [Meter] ties them together for bosun.
+// ([ParseAgy]), from an optional per-account `usage_command` ([CommandRunner]), and from Claude
+// Code's status line, which `worklog quota record` keeps in the worklog's cache directory
+// ([Record], [Load]). A [Meter] ties them together for bosun and the worklog.
 //
 // The package reads neither the environment nor the cwd: the caller passes the cache directory,
-// the clock and the way to run agy.
+// the clock and the way to run agy or any configured usage_command.
 package quota
 
 import (

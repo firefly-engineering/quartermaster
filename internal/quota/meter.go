@@ -5,8 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
 )
+
+// UsageCommandTimeout bounds an account's usage_command when Meter.CommandTimeout is unset.
+const UsageCommandTimeout = 30 * time.Second
+
+// UsageMinAge is how old a claude account's kept reading must be before its usage_command runs
+// again.
+const UsageMinAge = time.Minute
 
 // Account is a login a harness draws on: its name, the kind of its harnesses, and for
 // antigravity the optional pool.
@@ -18,10 +28,48 @@ type Account struct {
 
 // Meter reads an account's usage and judges its pace.
 type Meter struct {
-	Dir    string                                    // the worklog's cache directory, where claude's readings are; "" has none
-	Agy    func(ctx context.Context) ([]byte, error) // runs `agy usage --json`; nil when agy is not available
-	Margin float64                                   // [quota] pace_margin
-	Now    func() time.Time                          // the clock; nil is time.Now
+	Dir            string                                               // the worklog's cache directory, where claude's readings are; "" has none
+	Agy            func(ctx context.Context) ([]byte, error)            // runs `agy usage --json`; nil when agy is not available
+	Claude         map[string]func(ctx context.Context) ([]byte, error) // per claude account, runs its usage_command; nil or absent when none
+	CommandTimeout time.Duration                                        // bounds a Claude usage_command; <= 0 uses UsageCommandTimeout
+	Margin         float64                                              // [quota] pace_margin
+	Now            func() time.Time                                     // the clock; nil is time.Now
+}
+
+// CommandRunner builds a usage_command runner for [Meter.Claude]: it looks up argv[0] through
+// lookPath (or uses argv[0] directly when it is already absolute and lookPath is nil), runs it
+// directly with no shell through internal/command, and returns its standard output.
+func CommandRunner(argv []string, lookPath func(string) (string, error), env []string) func(context.Context) ([]byte, error) {
+	argv = slices.Clone(argv)
+	return func(ctx context.Context) ([]byte, error) {
+		if len(argv) == 0 || argv[0] == "" {
+			return nil, errors.New("usage_command is empty")
+		}
+		path := argv[0]
+		if lookPath != nil {
+			var err error
+			path, err = lookPath(argv[0])
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", argv[0], err)
+			}
+		} else if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("%s: cannot look up on PATH", argv[0])
+		}
+		out, err := command.Run(ctx, path, "", env, argv[1:])
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("%s: %w", argv[0], ctx.Err())
+			}
+			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+				if msg := exit.Message(); msg != "" {
+					return nil, fmt.Errorf("%s exited non-zero: %s", argv[0], msg)
+				}
+				return nil, fmt.Errorf("%s exited non-zero", argv[0])
+			}
+			return nil, fmt.Errorf("%s: %w", argv[0], err)
+		}
+		return out, nil
+	}
 }
 
 // Pace is the pace of a. Usage that cannot be read is Unknown, with the reason.
@@ -55,16 +103,63 @@ func (m Meter) Budget(ctx context.Context, a Account) Budget {
 		t := now()
 		return judge(ws, t, t)
 	case KindClaude:
-		r, err := Load(m.Dir, a.Name)
-		if errors.Is(err, ErrNoReading) {
-			return unknown("no reading kept: pipe the status line into `worklog quota record --account " + a.Name + "`")
+		return m.claudeBudget(ctx, a.Name, now, judge, unknown)
+	}
+	return unknown(fmt.Sprintf("no usage reading for kind %q", a.Kind))
+}
+
+func (m Meter) claudeBudget(ctx context.Context, name string, now func() time.Time, judge func([]Window, time.Time, time.Time) Budget, unknown func(string) Budget) Budget {
+	r, loadErr := Load(m.Dir, name)
+	cmd := m.Claude[name]
+	if cmd == nil {
+		if errors.Is(loadErr, ErrNoReading) {
+			return unknown("no reading kept: pipe the status line into `worklog quota record --account " + name + "`")
 		}
-		if err != nil {
-			return unknown(err.Error())
+		if loadErr != nil {
+			return unknown(loadErr.Error())
 		}
 		return judge(r.Windows, r.Taken, now())
 	}
-	return unknown(fmt.Sprintf("no usage reading for kind %q", a.Kind))
+	at := now()
+	if loadErr == nil && at.Sub(r.Taken) < UsageMinAge {
+		return judge(r.Windows, r.Taken, at)
+	}
+	timeout := m.CommandTimeout
+	if timeout <= 0 {
+		timeout = UsageCommandTimeout
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	out, cmdErr := cmd(cctx)
+	cancel()
+
+	var failReason string
+	if cmdErr != nil {
+		failReason = fmt.Sprintf("usage_command failed: %v", cmdErr)
+	} else if ws, ok := ParseStatusline(out); !ok {
+		failReason = "usage_command failed: output has no rate_limits windows"
+	} else {
+		taken := now()
+		if m.Dir != "" {
+			if err := Record(m.Dir, name, out, taken); err == nil {
+				if r, err := Load(m.Dir, name); err == nil {
+					return judge(r.Windows, r.Taken, taken)
+				}
+			}
+		}
+		return judge(ws, taken, taken)
+	}
+
+	if loadErr == nil {
+		b := judge(r.Windows, r.Taken, now())
+		if b.State == Unknown {
+			b.Why = b.Why + "; " + failReason
+		}
+		return b
+	}
+	if errors.Is(loadErr, ErrNoReading) {
+		return unknown(failReason + "; no reading kept")
+	}
+	return unknown(fmt.Sprintf("%v; %s", loadErr, failReason))
 }
 
 // CacheDir is the worklog's cache directory: $XDG_CACHE_HOME, else ~/.cache, joined with
