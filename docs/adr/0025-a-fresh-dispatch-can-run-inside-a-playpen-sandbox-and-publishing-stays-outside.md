@@ -173,3 +173,33 @@ Settled with the developer for [#403](https://github.com/firefly-engineering/qua
   only for a login of `[publish] mentions`, the developer's own (`me`) by default. Its author becomes
   the developer's jj identity, the date kept, and a `Co-authored-by:` line is dropped unless
   `[publish] coauthors` lists its address. No new gate, and no reliance on squash merges.
+
+## Amendment: antigravity (2026-12-21)
+
+Settled with the developer for [#412](https://github.com/firefly-engineering/quartermaster/issues/412),
+after one real confined run of agy 1.6.0
+([findings](https://github.com/firefly-engineering/quartermaster/issues/412#issuecomment-7926860484)).
+It replaces "only kind `claude` may opt in":
+
+- **Kind `antigravity` may opt in too.** playpen has an agy kind
+  ([playpen ADR 0031](https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0031-a-kind-with-no-private-redirect-moves-home.md)).
+  agy has no private state directory, so that kind moves `HOME` itself, to the agent state
+  directory. The policy of an agy run sets no `HOME`, and so a project has one profile per kind:
+  claude's keeps `HOME` on the project's area, agy's does not share it.
+- **A real credential enters the boundary, for agy only.** A sandboxed agy is better than an
+  unsandboxed one, even if its credential can leak. agy always renews its login by sending its
+  refresh token in a request body, and playpen's broker swaps a header, so no phantom can stand
+  in for it. The login is two files under the moved `HOME`. Claude's credential stays a phantom,
+  and still no write credential for the forge enters any boundary. If playpen learns to answer
+  the token endpoint, agy moves to a phantom and this point goes.
+- **One login, copied.** The developer signs in once per agy account, inside a boundary.
+  quartermaster keeps those files outside every run and copies them into the project's agy
+  profile when it seeds it. A login per project was the alternative: more sign-ins, for a leak
+  that could be revoked alone.
+- **Seeded state for agy** is the login, the onboarding record marked complete, the run's
+  checkout among the trusted folders, and the developer's `GEMINI.md` and skills copied with
+  symlinks dereferenced. The folder trust quartermaster writes for an unsandboxed agy goes to
+  the file under the moved `HOME`.
+- **Not yet buildable.** agy runs each command in a PTY, and playpen's boundary denies
+  allocating one. The build waits for that grant
+  ([playpen#187](https://github.com/firefly-engineering/playpen/issues/187)).
