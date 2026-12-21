@@ -333,9 +333,6 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	harness := on.Harness
 	res.Model, res.Harness = on.Model, on.HarnessName
-	if harness.Sandbox != "" && harness.Kind != quota.KindClaude {
-		return Result{}, fmt.Errorf("%s: harness %s: a sandboxed fresh dispatch runs kind claude only, for now (#449)", rec.ID, on.HarnessName)
-	}
 	if w := on.Warning(); w != "" {
 		res.Warnings = []string{w}
 	}
@@ -400,8 +397,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 	}
 
-	// agy asks about a folder it does not know, and the agent would wait on the answer.
-	if harness.TrustFile != "" {
+	// agy asks about a folder it does not know, and the agent would wait on the answer. A
+	// sandboxed agy trusts it in its profile's own file (sandbox.Prepare), never the host's.
+	if harness.TrustFile != "" && harness.Sandbox == "" {
 		if err := trust.Add(harness.TrustFile, ws); err != nil {
 			return Result{}, fmt.Errorf("trusting the checkout in trust_file: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
 		}
@@ -413,6 +411,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
 			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName, Shared: sandboxCheckout == config.CheckoutWorkspace,
 			Program: harness.Program(), Args: args, Account: d.Config.Account[harness.AccountName()],
+			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 		})
 		if err != nil {
 			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)

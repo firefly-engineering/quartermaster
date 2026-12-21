@@ -115,7 +115,7 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # reserved = true               # used only by projects whose `accounts` lists it
 # usage_command = ["claude-usage", "--account", "work"]
 
-# Optional: a claude harness whose fresh dispatches run inside playpen (ADR 0025, §9.2).
+# Optional: a harness whose fresh dispatches run inside playpen (ADR 0025, §9.2).
 # [harness.claude-boxed]
 # kind = "claude"
 # sandbox = "playpen"           # the one value; kinds claude and antigravity; nothing is sandboxed by default
@@ -197,8 +197,9 @@ and unset, agy asks about each new checkout and its agent waits on the answer. `
 "playpen"` runs every `fresh` dispatch on the harness inside playpen ([ADR 0025], [§9.2]); only
 kinds `claude` and `antigravity` may set it, nothing is sandboxed by default, and a session's agents
 are never wrapped. A sandboxed antigravity harness signs its account in with `worklog sandbox
-login` ([§9.2]); its `fresh` dispatch is refused until its runs are built
-([#449](https://github.com/firefly-engineering/quartermaster/issues/449)).
+login` ([§9.2]); its account needs a `github_minter` only, and a `model_minter` on an
+antigravity account is refused. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
+the checkout is trusted in the profile's own settings file ([§9.2]).
 `sandbox_toolchain`, optional with `sandbox` only, is a list of absolute paths (`~` expanded)
 every policy generated for the harness grants read-only as toolchain roots, beside its program:
 for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has no default. `[playpen] command` is the playpen executable, a path or a name looked up on `PATH`,
@@ -258,6 +259,7 @@ After merging, each of these is a load error:
 - a harness has a `trust_file` and is not of kind `antigravity`;
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude` or `antigravity`;
 - a harness has `sandbox` and its account has no `github_minter`, or, for kind `claude`, no `model_minter`;
+- an antigravity account has a `model_minter`;
 - a harness has `sandbox_toolchain` and no `sandbox`, or a path in it is not absolute;
 - `playpen.command` is empty;
 - a project's `sandbox_checkout` is any value but `clone` or `workspace`, or is `workspace` on an
@@ -1098,7 +1100,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      while it is `working` or `blocked`. Nothing is created or written on a refusal.
   3. A new tab (`rex window new --focus=false`) in the project's workspace, cwd at the new
      checkout, labelled with the agent's name (step 4). Before it, when the harness has a
-     `trust_file` (§3), the checkout's path is added to the array `trustedWorkspaces` of that JSON
+     `trust_file` (§3) and no `sandbox`, the checkout's path is added to the array `trustedWorkspaces` of that JSON
      file, unless it is there: agy asks about every folder it does not know, and a trusted parent
      does not cover it. Every other key and entry is kept, the file is replaced atomically, and
      a missing one is created. A file that does not parse fails the dispatch, naming it: no tab or
@@ -1155,6 +1157,24 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      qm-<owner>-<repo> --agent claude -- <program> <args…>`, from the checkout. A launch playpen
      refuses (exit 125, one line `playpen: refusal.<kind>: <text> — run <id>`) fails the
      dispatch with that line, read from the pane, and the record stays as it was.
+     **An antigravity run.** A sandboxed antigravity harness's run differs from claude's thus.
+     Its profile and workspace are `qm-<owner>-<repo>-agy` (a reviewer's
+     `qm-<owner>-<repo>-review-agy`), since playpen's agy kind sets `HOME` to the profile's agent
+     state and claude's cannot share it. Its policy has no `HOME` and no `home` area, no
+     `api.anthropic.com` route and no model minter (agy's own login enters the boundary); the
+     GitHub route stays, absent for a reviewer. A harness's `sandbox_toolchain` is granted
+     read-only beside its program, on either kind. With no kept login for the account (below),
+     the dispatch fails before anything else, naming `worklog sandbox login <harness>`, and the
+     record stays `TODO`. At each dispatch the profile's
+     `<playpen state>/agents/<profile>/agy/.gemini` is seeded: the kept login's two files, copied
+     by bytes, each written atomically with mode 0600; `antigravity-cli/cache/onboarding.json`
+     with `consumerOnboardingComplete` and `onboardingComplete` true, every other key kept; the
+     real path (symlinks resolved) of the directory it starts in, the checkout or a reviewer's
+     directory, added to `trustedWorkspaces` of `antigravity-cli/settings.json`, every other key
+     kept; and the developer's `~/.gemini/GEMINI.md` and `~/.gemini/skills`, copied through their
+     symlinks, a source that is gone removing the copy. playpen writes `.gemini/AGENTS.md` itself.
+     The tab types `playpen run --policy <file> --profile <profile> --agent agy -- <program>
+     <args…>`; the harness's own arguments carry the permission mode, and quartermaster adds none.
      **The antigravity login.** A sandboxed antigravity harness's agy keeps its login as files
      under its `HOME`, which playpen's agy kind moves, so its account is signed in once, inside
      a boundary: `worklog sandbox login <harness>` runs, in the terminal it was started from,
@@ -1337,7 +1357,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      failed forget) keeps `ws=`, and the next `refresh` retries. Once the checkout is removed, its
      path, and no other, is dropped from `trustedWorkspaces` of every harness's `trust_file`; a
      file that cannot be edited is a `warnings` line, not a failure, and is not retried. A
-     sandboxed run's directory (step 4), its policy and GC root, goes with the checkout.
+     sandboxed run's directory (step 4), its policy and GC root, goes with the checkout, and the
+     checkout and its reviewer's directory are dropped likewise from the `trustedWorkspaces` of the
+     project's agy profiles (`qm-<owner>-<repo>-agy`, `qm-<owner>-<repo>-review-agy`).
      A sandboxed run's jj workspace (`sandbox_checkout = "workspace"`) is removed as any
      workspace is, with no fetch: its commits are in the project's store already.
      A **clone** ([ADR 0025]) is not forgotten, there is nothing to forget in the project: its

@@ -1014,10 +1014,22 @@ func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// A sandboxed agy trusted the checkout in its profile's settings file.
+			agents := t.TempDir()
+			trusted := filepath.Join(agents, "qm-o-r-agy", "agy", ".gemini", "antigravity-cli", "settings.json")
+			if err := os.MkdirAll(filepath.Dir(trusted), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(trusted, []byte(`{"trustedWorkspaces": ["`+ws+`", "/other"]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			v := newVault(t)
 			v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
 			plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(),
-				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, SandboxDir: dir})
+				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, SandboxDir: dir, SandboxAgents: agents})
+			if b, _ := os.ReadFile(trusted); strings.Contains(string(b), ws) != (c.git != nil) {
+				t.Errorf("the agy profile's trusted folders: %s", b)
+			}
 			if w := plan.Warnings(); len(w) != 0 {
 				t.Errorf("warnings %q", w)
 			}

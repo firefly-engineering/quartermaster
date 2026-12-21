@@ -588,6 +588,11 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"harness.agy.sandbox", `account."antigravity".github_minter`},
 		},
 		{
+			name: "a model minter on an antigravity account",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n[account.antigravity]\ngithub_minter = [\"mint\"]\nmodel_minter = [\"mint\"]\n",
+			want: []string{`account."antigravity".model_minter`, "claude account"},
+		},
+		{
 			name: "a sandbox other than playpen",
 			file: "[harness.claude]\nkind = \"claude\"\nsandbox = \"docker\"\n",
 			want: []string{"harness.claude.sandbox", `"docker"`},

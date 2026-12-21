@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
 // agyAgent is playpen's agent kind for antigravity, which moves HOME to the profile's agent
@@ -23,11 +25,7 @@ func LoginProfile(account string) string { return "qm-login-" + account }
 // first, under agents, playpen's directory of agent state directories. ok is false unless both
 // are there. Neither file is read.
 func Login(agents, account string) (files [2]string, ok bool) {
-	gemini := filepath.Join(agents, LoginProfile(account), agyAgent, ".gemini")
-	files = [2]string{
-		filepath.Join(gemini, "antigravity-cli", "antigravity-oauth-token-unified"),
-		filepath.Join(gemini, "antigravity-unified-session"),
-	}
+	files = loginFiles(geminiDir(agents, LoginProfile(account)))
 	for _, f := range files {
 		if fi, err := os.Stat(f); err != nil || !fi.Mode().IsRegular() {
 			return files, false
@@ -97,4 +95,82 @@ func loginPolicy(name, dir string, toolchain []string) ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), enc.Close()
+}
+
+// geminiDir is agy's .gemini under profile's moved HOME, under agents.
+func geminiDir(agents, profile string) string {
+	return filepath.Join(agents, profile, agyAgent, ".gemini")
+}
+
+// loginFiles are the two files of agy's login under gemini, its .gemini: the token first.
+func loginFiles(gemini string) [2]string {
+	return [2]string{
+		filepath.Join(gemini, "antigravity-cli", "antigravity-oauth-token-unified"),
+		filepath.Join(gemini, "antigravity-unified-session"),
+	}
+}
+
+// settingsFile is agy's settings file under gemini, which holds its trusted folders.
+func settingsFile(gemini string) string {
+	return filepath.Join(gemini, "antigravity-cli", "settings.json")
+}
+
+// seedAgy readies gemini, the .gemini of a run's agy profile, for an unattended start: the kept
+// login's files copied in, onboarding marked done, work's real path trusted, and the developer's
+// GEMINI.md and skills copied through their symlinks. playpen writes .gemini/AGENTS.md itself.
+// The login is copied by bytes, and an error names paths only: the token never leaves the files.
+func (p Playpen) seedAgy(gemini string, login [2]string, work string) error {
+	cli := filepath.Join(gemini, "antigravity-cli")
+	if err := os.MkdirAll(filepath.Join(cli, "cache"), 0o700); err != nil {
+		return err
+	}
+	for i, dst := range loginFiles(gemini) {
+		b, err := os.ReadFile(login[i])
+		if err != nil {
+			return err
+		}
+		if err := writeFile(dst, b, 0o600); err != nil {
+			return err
+		}
+	}
+	if err := setTrue(filepath.Join(cli, "cache", "onboarding.json"), 0o600, "consumerOnboardingComplete", "onboardingComplete"); err != nil {
+		return err
+	}
+	// agy matches the folder it starts in by its real path, symlinks resolved.
+	real, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		return err
+	}
+	if err := trust.Add(settingsFile(gemini), real); err != nil {
+		return err
+	}
+	if p.Home == "" {
+		return nil
+	}
+	if err := refresh(filepath.Join(p.Home, ".gemini", "GEMINI.md"), filepath.Join(gemini, "GEMINI.md")); err != nil {
+		return err
+	}
+	return refresh(filepath.Join(p.Home, ".gemini", "skills"), filepath.Join(gemini, "skills"))
+}
+
+// Untrust drops a finished run of repo, whose checkout ws is called name, from the trusted
+// folders of repo's agy profiles under agents: ws from the worker's, its reviewer's directory
+// under dir from the reviewer's. A profile that has no settings file is left alone. Call it
+// before Remove: a path is matched by its real path, resolved through its parent once it is gone.
+func Untrust(agents, dir, repo, name, ws string) error {
+	return errors.Join(
+		trust.Remove(settingsFile(geminiDir(agents, AgyProfile(Profile(repo)))), realPath(ws)),
+		trust.Remove(settingsFile(geminiDir(agents, AgyProfile(ReviewProfile(repo)))), realPath(ReviewDir(dir, repo, name))),
+	)
+}
+
+// realPath is path with its symlinks resolved, through its parent when path is gone, else path.
+func realPath(path string) string {
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	if r, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(r, filepath.Base(path))
+	}
+	return path
 }
