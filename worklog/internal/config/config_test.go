@@ -1149,3 +1149,41 @@ func TestSandbox(t *testing.T) {
 		t.Errorf("playpen.command %q, want %q", cfg.Playpen.Command, want)
 	}
 }
+
+// A project's sandbox_checkout defaults to clone, is set owner-wide and overridden per repo, and
+// refuses an unknown value and workspace on a git checkout (ADR 0025).
+func TestSandboxCheckout(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, "[projects.\"o/*\"]\nsandbox_checkout = \"workspace\"\n"+
+		"[projects.\"o/r\"]\nsandbox_checkout = \"clone\"\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]string{"o/r": CheckoutClone, "o/other": CheckoutWorkspace, "x/y": CheckoutClone} {
+		if got := cfg.Projects.Project(repo).Checkout(); got != want {
+			t.Errorf("%s: %q, want %q", repo, got, want)
+		}
+	}
+
+	gitRepo, jjRepo := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(jjRepo, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, file, want string }{
+		{"unknown", "[projects.\"o/r\"]\nsandbox_checkout = \"worktree\"\n", `projects."o/r".sandbox_checkout "worktree": want "clone" or "workspace"`},
+		{"unknown owner-wide", "[projects.\"o/*\"]\nsandbox_checkout = \"x\"\n", `projects."o/*".sandbox_checkout "x"`},
+		{"workspace on git", "[projects.\"o/r\"]\npath = \"" + gitRepo + "\"\nsandbox_checkout = \"workspace\"\n", "is a git checkout"},
+		{"owner-wide workspace on git", "[projects.\"o/*\"]\nsandbox_checkout = \"workspace\"\n[projects.\"o/r\"]\npath = \"" + gitRepo + "\"\n", "is a git checkout"},
+		{"workspace on jj", "[projects.\"o/r\"]\npath = \"" + jjRepo + "\"\nsandbox_checkout = \"workspace\"\n", ""},
+		{"workspace, no checkout yet", "[projects.\"o/r\"]\npath = \"/nowhere\"\nsandbox_checkout = \"workspace\"\n", ""},
+		{"clone on git", "[projects.\"o/r\"]\npath = \"" + gitRepo + "\"\n", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{Home: home, Config: write(t, tt.file)})
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("Load error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

@@ -15,7 +15,7 @@ Putting the workspace inside the project tree would let the parent workspace sna
 - Mode `session` stays the default. It reuses the project's existing herdr session, which
   isolates itself the way `/implement` does today.
 - A harness with `sandbox` set ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)) does
-  not get a workspace: its checkout is a colocated clone of the project's origin over HTTPS
-  (`jj git clone --colocate`, or `git clone`), so the main repository's store stays out of its
-  reach. `refresh` tells a clone from a workspace by the checkout itself (a `.jj/repo` directory, not
+  get a workspace by default: its checkout is a clone made from the main checkout's store, its
+  objects hardlinked, with its origin over HTTPS, so the main repository's store stays out of its
+  reach. A project's `sandbox_checkout = "workspace"` opts into a jj workspace instead (#422). `refresh` tells a clone from a workspace by the checkout itself (a `.jj/repo` directory, not
   a pointer file), fetches its commits into the project before deleting it, and forgets nothing.

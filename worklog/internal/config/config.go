@@ -6,6 +6,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -339,6 +340,35 @@ type Project struct {
 	// inherits the owner's `<owner>/*` table, else every non-reserved account. An explicit empty
 	// slice (`accounts = []`) overrides the owner table to admit no account.
 	Accounts []string `toml:"accounts"`
+	// SandboxCheckout is how a sandboxed run's checkout is made (ADR 0025): CheckoutClone, the
+	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed harness.
+	SandboxCheckout string `toml:"sandbox_checkout"`
+}
+
+// The values of a project's sandbox_checkout (ADR 0025).
+const (
+	CheckoutClone     = "clone"     // a local clone of the main checkout, hardlinked; the default
+	CheckoutWorkspace = "workspace" // a jj workspace of the main checkout, sharing its store
+)
+
+// Checkout is p's sandbox_checkout, CheckoutClone when unset.
+func (p Project) Checkout() string { return cmp.Or(p.SandboxCheckout, CheckoutClone) }
+
+// CheckCheckout refuses CheckoutWorkspace for a project whose checkout at path is not jj's: the
+// mode is a jj workspace. key names the project in the error. A path with nothing there yet is
+// not refused here.
+func CheckCheckout(key, mode, path string) error {
+	if mode != CheckoutWorkspace {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	if fi, err := os.Stat(filepath.Join(path, ".jj")); err == nil && fi.IsDir() {
+		return nil
+	}
+	return fmt.Errorf("projects.%s.sandbox_checkout %q: %s is a git checkout, and the mode is a jj workspace: use %q",
+		strconv.Quote(key), CheckoutWorkspace, path, CheckoutClone)
 }
 
 // LinearTeam names the Linear team a project's issues live in.
@@ -398,6 +428,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.Accounts != nil {
 			pr.Accounts = r.Accounts
+		}
+		if r.SandboxCheckout != "" {
+			pr.SandboxCheckout = r.SandboxCheckout
 		}
 	}
 	if _, off := lookupFold(p.PrivateOff, repo); off {
@@ -543,6 +576,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, errors.New("review.command: the first word is the program, not empty: leave the key out to run no review")
 	}
 	if err := expandPaths(&cfg, opts.Home); err != nil {
+		return Config{}, err
+	}
+	if err := validateCheckout(cfg); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -742,6 +778,28 @@ func validateModels(cfg Config) error {
 	}
 	if m := cfg.Quota.PaceMargin; math.IsNaN(m) || m < 0 || m > 1 {
 		return fmt.Errorf("quota.pace_margin: %v is not a fraction, want 0 to 1", m)
+	}
+	return nil
+}
+
+// validateCheckout checks every project's sandbox_checkout: a known value, and CheckoutWorkspace
+// only on a jj checkout, for each owner/repo entry whose checkout is there to look at. A repo
+// that only an `<owner>/*` table covers is checked by its dispatch.
+func validateCheckout(cfg Config) error {
+	if err := eachProject(cfg.Projects, func(key string, p Project) error {
+		switch p.SandboxCheckout {
+		case "", CheckoutClone, CheckoutWorkspace:
+			return nil
+		}
+		return fmt.Errorf("projects.%s.sandbox_checkout %q: want %q or %q", strconv.Quote(key), p.SandboxCheckout, CheckoutClone, CheckoutWorkspace)
+	}); err != nil {
+		return err
+	}
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
+		p := cfg.Projects.Project(repo)
+		if err := CheckCheckout(repo, p.Checkout(), p.Path); err != nil {
+			return err
+		}
 	}
 	return nil
 }

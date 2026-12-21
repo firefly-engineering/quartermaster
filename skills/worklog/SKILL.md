@@ -517,7 +517,7 @@ boundary:
   the rest of this skill is the session's.
 - It commits its work and stops there: the publisher, outside the boundary, pushes and opens
   the PRs. Its bookmarks stay local.
-- Only bookmarked work leaves the clone; the rest is lost when the clone is removed. It puts a
+- Only bookmarked work is kept; the rest is lost when its checkout is removed. It puts a
   bookmark on every commit it wants kept and lists each bookmark in the report's `changes`.
 - GitHub is read-only to it.
 - It writes the report at the checkout's root, in the shape of

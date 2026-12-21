@@ -55,6 +55,7 @@ type fixture struct {
 	jjBin     string
 	gitBin    string
 	toolchain []string // the env jj and git run with
+	bare      string   // o/r's origin, once sandboxed gives it one
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -1365,7 +1366,7 @@ func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 	write(t, filepath.Join(f.jjRepo, "flake.lock"), "{}\n")
 	f.run(t, f.jjBin, "-R", f.jjRepo, "commit", "-m", "flake")
 	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "main", "-r", "@-")
-	f.withOrigin(t, f.jjRepo, "o/r")
+	f.bare = f.withOrigin(t, f.jjRepo, "o/r")
 	jjCfg := filepath.Join(t.TempDir(), "jj.toml")
 	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n")
 	bin := t.TempDir()

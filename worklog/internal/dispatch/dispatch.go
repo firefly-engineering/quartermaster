@@ -381,7 +381,11 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	agentName := send.AgentName(repo, j.suffix(), taken)
-	if res.Reused, err = d.workspace(ctx, checkout, ws, wsName, harness.Sandbox != ""); err != nil {
+	sandboxCheckout := ""
+	if harness.Sandbox != "" {
+		sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
+	}
+	if res.Reused, err = d.workspace(ctx, j.repo, checkout, ws, wsName, sandboxCheckout); err != nil {
 		return Result{}, err
 	}
 	res.Workspace = ws
@@ -397,7 +401,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	args := on.Argv()
 	if harness.Sandbox != "" {
 		argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
-			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName,
+			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName, Shared: sandboxCheckout == config.CheckoutWorkspace,
 			Program: harness.Program(), Args: args, Account: d.Config.Account[harness.AccountName()],
 		})
 		if err != nil {
