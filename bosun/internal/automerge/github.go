@@ -85,6 +85,15 @@ func (g *GitHub) Load(ctx context.Context, repo string, o Open) (PR, error) {
 	return pr, nil
 }
 
+// Mergeable reads whether PR n of repo merges into its base: false when it conflicts, nil while
+// GitHub has not computed it.
+func (g *GitHub) Mergeable(ctx context.Context, repo string, n int) (*bool, error) {
+	d, err := one[struct {
+		Mergeable *bool `json:"mergeable"`
+	}](ctx, g, "repos/"+repo+"/pulls/"+strconv.Itoa(n))
+	return d.Mergeable, err
+}
+
 // IssueLabels reads the labels of GitHub issue n of repo.
 func (g *GitHub) IssueLabels(ctx context.Context, repo string, n int) ([]string, error) {
 	i, err := one[struct {

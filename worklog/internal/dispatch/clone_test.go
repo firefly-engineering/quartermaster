@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -42,7 +43,8 @@ func TestFreshSandboxedClonesJJ(t *testing.T) {
 	f := newFixture(t)
 	f.sandboxed(t)
 	// With the origin gone, a clone that reached the network would fail.
-	if err := os.RemoveAll(f.bare); err != nil {
+	gone := f.bare + ".gone"
+	if err := os.Rename(f.bare, gone); err != nil {
 		t.Fatal(err)
 	}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
@@ -84,8 +86,10 @@ func TestFreshSandboxedClonesJJ(t *testing.T) {
 		t.Errorf("working-copy diff:\n%s", got)
 	}
 
-	// Reused as it is: with the origin remote gone, a second clone would fail, and the work stays.
-	f.run(t, f.jjBin, "-R", f.jjRepo, "git", "remote", "remove", "origin")
+	// Reused as it is: the work stays. A dispatch again fetches origin for its bundle, so it is back.
+	if err := os.Rename(gone, f.bare); err != nil {
+		t.Fatal(err)
+	}
 	f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" })
 	res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil || !res.Reused {
@@ -268,4 +272,48 @@ func TestFreshReusesEitherKind(t *testing.T) {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
+}
+
+// A dispatch again of a sandboxed run brings origin's branches as they are now into its clone,
+// as a bundle file, and tells the worker how to take them, ahead of the report closing line. No
+// git of the clone's runs: its fsmonitor would leave a mark.
+func TestFreshSandboxedAgainBundlesOrigin(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := res.Workspace
+	if _, err := os.Stat(filepath.Join(ws, OriginBundle)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a new clone got a bundle: %v", err)
+	}
+	mark := filepath.Join(t.TempDir(), "ran")
+	f.run(t, f.gitBin, "-C", ws, "config", "core.fsmonitor", "touch "+mark)
+
+	// origin's main moves on.
+	other := filepath.Join(t.TempDir(), "other")
+	f.run(t, f.gitBin, "clone", "-q", "https://github.com/o/r.git", other)
+	f.run(t, f.gitBin, "-C", other, "commit", "-q", "--allow-empty", "-m", "moved")
+	f.run(t, f.gitBin, "-C", other, "push", "-q", "origin", "HEAD:main")
+	head := strings.TrimSpace(f.run(t, f.gitBin, "-C", other, "rev-parse", "HEAD"))
+
+	f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.InReview, "https://github.com/o/r/pull/11" })
+	res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "rebase it")
+	if err != nil || !res.Reused {
+		t.Fatalf("%+v %v", res, err)
+	}
+	heads := f.run(t, f.gitBin, "bundle", "list-heads", filepath.Join(ws, OriginBundle))
+	if !strings.Contains(heads, head+" refs/remotes/origin/main") {
+		t.Errorf("bundle heads:\n%s\nwant %s on refs/remotes/origin/main", heads, head)
+	}
+	w := f.rex.Writes()
+	i, j, k := strings.LastIndex(w, "rebase it"), strings.LastIndex(w, "origin.bundle"), strings.LastIndex(w, "Then stop.")
+	if i < 0 || j < i || k < j {
+		t.Errorf("want the instruction, the bundle note, then the report closing line:\n%s", w)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("git ran in the clone")
+	}
 }

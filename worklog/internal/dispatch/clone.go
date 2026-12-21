@@ -192,3 +192,56 @@ func HTTPSURL(raw string) string {
 	}
 	return "https://" + host + "/" + strings.TrimPrefix(path, "/")
 }
+
+// OriginBundle is where a reused clone finds origin's branches (originBundle), relative to it.
+const OriginBundle = ".quartermaster/origin.bundle"
+
+// BundleNote tells a sandboxed worker, which cannot fetch, how to take origin's branches from
+// OriginBundle.
+const BundleNote = "Your checkout cannot fetch: origin's branches as of this dispatch are in `" + OriginBundle + "`. " +
+	"Bring them in with `git fetch " + OriginBundle + " '+refs/remotes/origin/*:refs/remotes/origin/*'`, " +
+	"after which jj sees each as `<branch>@origin`."
+
+// originBundle writes origin's branches, as `refs/remotes/origin/*`, to OriginBundle in ws, a
+// sandboxed run's clone of project reused by a dispatch again, so its worker can rebase onto a base
+// that moved (ADR 0025): the sandbox cannot fetch. As cloneRemove in refresh, it runs no git or jj
+// in the clone, whose config and hooks are the worker's: a throwaway bare repository fetches origin
+// over HTTPS and writes the bundle, and only the file lands in ws.
+//
+// shortcut: the fetch and the bundle are of origin's whole history each time; borrow the
+// project's objects (alternates) and bundle only what the clone lacks if repositories grow large.
+func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err error) {
+	dir := filepath.Join(ws, filepath.Dir(OriginBundle))
+	// The worker could have made the directory a link out of its checkout.
+	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	path := filepath.Join(ws, OriginBundle)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	remote, err := d.origin(ctx, project, IsJJ(project))
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp("", "qm-origin-*")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+	if _, err := d.run(ctx, "git", d.Git, tmp, "init", "--bare", "-q", tmp); err != nil {
+		return err
+	}
+	if _, err := d.run(ctx, "git", d.Git, tmp, "-C", tmp, "fetch", "--no-tags", "-q", HTTPSURL(remote), "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+		return err
+	}
+	// git writes path.lock and renames it: an existing lock, a link the worker planted, fails it.
+	_, err = d.run(ctx, "git", d.Git, tmp, "-C", tmp, "bundle", "create", "-q", path, "--remotes=origin")
+	return err
+}
