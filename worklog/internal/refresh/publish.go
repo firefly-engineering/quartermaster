@@ -46,27 +46,38 @@ type published struct {
 // record's publish value after it ("" published, awaiting or refused).
 type publishApply struct {
 	was      string // the record's publish value when read
+	report   string // the record's report hash when read
 	branches []string
 	pr       string
 	publish  string
+	stale    bool // the record changed before its branch names were recorded; skip Apply
 }
+
+// recordChangedError is returned when the record changed before the publisher could record its
+// branch names: nothing was pushed, and the run is skipped for the next refresh to retry.
+type recordChangedError struct{ reason string }
+
+func (e *recordChangedError) Error() string { return e.reason }
 
 // publishMove publishes changes, a report's, for rec and plans the record's change: IN_REVIEW
 // with the bottom PR once published, WAITING with the refusal when a gate refuses. A failure
-// that is no refusal (a fetch, a push, GitHub) leaves the record awaiting, with what it pushed
-// recorded, for the next refresh; reason says why. m is the move so far: the report's, or none.
-func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, changes []Change, force bool) (move, string) {
-	res, err := g.publishRun(ctx, rec, changes, force)
-	m.pub = &publishApply{was: rec.Publish, branches: rec.Branches}
-	if len(res.branches) > 0 {
-		m.pub.branches = mergeBranches(rec.Branches, res.branches)
-	}
+// that is no refusal (a fetch, a record that changed before its branches were recorded, a push,
+// GitHub) leaves the record awaiting for the next refresh; reason says why, and m.pub.stale is
+// true when the record changed before recording so Apply skips it without touching the record.
+// m is the move so far: the report's, or none.
+func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, changes []Change, tool string, force bool) (move, string) {
+	res, err := g.publishRun(ctx, rec, changes, tool, force)
+	m.pub = &publishApply{was: rec.Publish, report: rec.Report, branches: res.branches}
 	var refusal *publish.Refusal
+	var changed *recordChangedError
 	switch {
 	case errors.As(err, &refusal):
 		m = m.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
 		m.pub.publish, m.Publish = record.PublishRefused, record.PublishRefused
 		return m, ""
+	case errors.As(err, &changed):
+		m.pub.stale = true
+		return m, "publish: " + changed.Error() + "; retried next refresh"
 	case err != nil:
 		m.pub.publish, m.Publish = record.PublishAwaiting, record.PublishAwaiting
 		return m, "publish: " + err.Error() + "; retried next refresh"
@@ -90,7 +101,7 @@ func mergeBranches(had, pushed []string) []string {
 }
 
 // publishRun publishes changes of rec's run. A gate's no is a *publish.Refusal.
-func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes []Change, force bool) (published, error) {
+func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes []Change, tool string, force bool) (published, error) {
 	var out published
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	repo := owner + "/" + name
@@ -100,6 +111,8 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 		return out, errors.New("the project's checkout is not known")
 	case g.GH == nil || g.JJ == nil || g.Git == nil:
 		return out, errors.New("jj, git and gh are needed to publish")
+	case g.Store == nil || g.Date == "":
+		return out, errors.New("a record store and date are needed to publish")
 	case !dispatch.IsJJ(project):
 		return out, &publish.Refusal{Gate: gateProject, Reason: "the publisher needs a jj checkout of the project"}
 	}
@@ -193,6 +206,14 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 		return out, err
 	}
 
+	names := make([]string, len(changes))
+	for i, c := range changes {
+		names[i] = c.Bookmark
+	}
+	if err := g.recordBranches(ctx, rec, tool, names); err != nil {
+		return out, err
+	}
+
 	for _, c := range changes {
 		args := []string{"--git-dir", gitDir, "push", "--porcelain", "origin"}
 		if old, ok := remote[c.Bookmark]; ok {
@@ -221,6 +242,46 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 		}
 	}
 	return out, nil
+}
+
+// recordBranches adds names to rec's `branches` (merged with those it has) in one engine
+// mutation before the first push, only while the record still matches what was read: same state,
+// ref, marker, report hash and publish state. If the record changed meanwhile, nothing is written
+// and a *recordChangedError says why.
+func (g *gatherer) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
+	_, err := g.Store.Mutate(ctx, g.Date, tool, func(tx *record.Tx) (string, error) {
+		r, err := tx.Get(rec.ID)
+		if errors.Is(err, record.ErrNotFound) {
+			return "", &recordChangedError{"it is gone since refresh read it"}
+		}
+		if err != nil {
+			return "", err
+		}
+		if r.State != rec.State {
+			return "", &recordChangedError{fmt.Sprintf("it moved from %s to %s since refresh read it", rec.State, r.State)}
+		}
+		if rec.Ref != (note.Ref{}) && r.Ref.String() != rec.Ref.String() {
+			return "", &recordChangedError{fmt.Sprintf("its ref changed from %s since refresh read it", rec.Ref)}
+		}
+		if r.WS != rec.WS || r.Pane != rec.Pane {
+			return "", &recordChangedError{"its marker changed since refresh read it"}
+		}
+		if r.Report != rec.Report {
+			return "", &recordChangedError{"its report changed since refresh read it"}
+		}
+		if r.Publish != rec.Publish {
+			return "", &recordChangedError{"its publish state changed since refresh read it"}
+		}
+		merged := mergeBranches(r.Branches, names)
+		if !slices.Equal(merged, r.Branches) {
+			r.Branches = merged
+			if err := tx.Update(r); err != nil {
+				return "", err
+			}
+		}
+		return rec.ID + " branches recorded", nil
+	})
+	return err
 }
 
 // headsOf maps each bookmark to its commit id: the local ones, or origin's. A conflicted one
@@ -422,10 +483,9 @@ func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, force bo
 	if rec.Ref != (note.Ref{}) {
 		m.Ref = rec.Ref.String()
 	}
-	m, reason := g.publishMove(ctx, m, rec, read.rep.Changes, force)
-	p := Plan{moves: []move{m}}
+	m, reason := g.publishMove(ctx, m, rec, read.rep.Changes, "publish", force)
 	if reason != "" {
-		return p, errors.New(reason)
+		return Plan{skipped: []Skipped{{Item: rec.ID, Ref: m.Ref, Reason: reason}}}, errors.New(reason)
 	}
-	return p, nil
+	return Plan{moves: []move{m}}, nil
 }

@@ -1169,7 +1169,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `format` then runs on each change, bottom first, in a scratch jj workspace beside the run's
      checkout, and its edits are squashed into the change; a formatter that fails is a refusal
      (gate `format`). The changes origin does not have yet are signed with `jj sign` and the
-     developer's jj config (one origin has was signed when it was published), and a signing failure is a refusal (gate `sign`), never an unsigned push. Each is pushed with git,
+     developer's jj config (one origin has was signed when it was published), and a signing failure is a refusal (gate `sign`), never an unsigned push. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still matches what was read (state, ref, marker, report hash and publish state); if the record changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
      from the project's store, under the name the worker reported (`--force-with-lease` on a branch
      the run published before), and gets one PR through `gh api`: opened, or updated (title, body,
      base) when the branch has an open one, each on the one below and the bottom on trunk; several

@@ -1,0 +1,66 @@
+package tools
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
+)
+
+// TestPublishWithCommitsRefusal exercises Deps.publishWith end-to-end against the engine (commit
+// tool name, Store/Date wiring) when a gate refuses the run (project is not a jj checkout).
+func TestPublishWithCommitsRefusal(t *testing.T) {
+	t.Parallel()
+	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
+	reportBytes := []byte(`{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`)
+	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, refresh.ReportFile), reportBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(reportBytes)
+	hash := hex.EncodeToString(sum[:])
+
+	d := vaultDeps(t, map[string]string{
+		"r-7": recordSrc(t, "r-7",
+			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\n"+
+				"ws: "+ws+"\nreport: "+hash+"\npublish: awaiting\n", "", ""),
+	})
+	project := t.TempDir() // not a jj checkout: gateProject refuses without touching git/jj/gh
+	rc := refresh.Reconciler{
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
+		Publish:  func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
+		GH:       noRun(t),
+		JJ:       noRun(t),
+		Git: func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) >= 4 && args[2] == "ls-remote" {
+				return []byte("abc\trefs/heads/feat\n"), nil
+			}
+			return noRun(t)(context.Background(), args...)
+		},
+	}
+	got, err := d.publishWith(t.Context(), fixtureDate, "r-7", false, rc)
+	if err != nil {
+		t.Fatalf("publishWith: %v", err)
+	}
+	if got.To != "WAITING" || got.Publish != record.PublishRefused || !strings.Contains(got.Summary, "project:") {
+		t.Errorf("got %+v", got)
+	}
+	r := d.rec(t, "r-7")
+	if r.State != note.Waiting || r.Publish != record.PublishRefused {
+		t.Errorf("record %+v", r)
+	}
+	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+		"worklog(2026-10-16): publish: r-7 IN_PROGRESS to WAITING refused\n") {
+		t.Errorf("commit %q", log)
+	}
+}

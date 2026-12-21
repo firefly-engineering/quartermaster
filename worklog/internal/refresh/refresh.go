@@ -3,10 +3,11 @@
 // says why it left every other record it checked as it was.
 //
 // Refresh runs in two steps, so nothing outside the vault runs under its lock:
-// [Reconciler.Gather] reads the records and asks gh and rex about them, and [Plan.Apply], inside
-// a record mutation, applies what the evidence proved to the records as they then are, skipping
-// one that changed meanwhile. It reads no bucket and no day's note: a record is one work item,
-// whatever the day (ADR 0021).
+// [Reconciler.Gather] reads the records and asks gh and rex about them (the publisher takes the
+// lock once per run, before its first push, to record the run's branch names on the record), and
+// [Plan.Apply], inside a record mutation, applies what the evidence proved to the records as they
+// then are, skipping one that changed meanwhile. It reads no bucket and no day's note: a record
+// is one work item, whatever the day (ADR 0021).
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
@@ -72,7 +73,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -107,6 +107,11 @@ type Reconciler struct {
 	// Format runs a project's formatter, argv, in dir, for the publisher; nil runs none, and a
 	// project that names one has its changes refused.
 	Format func(ctx context.Context, dir string, argv []string) error
+	// Store and Date are used by the publisher to record a run's branch names on its record in
+	// one engine mutation before the first push (publish.go). Both are required when Publish is
+	// set.
+	Store *record.Store
+	Date  string
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -354,8 +359,11 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 			m = reportMove(m, rec, r.rep)
 			if r.rep.State == ReportInReview && g.Publish != nil {
 				var reason string
-				if m, reason = g.publishMove(ctx, m, rec, r.rep.Changes, false); reason != "" {
+				if m, reason = g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false); reason != "" {
 					p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
+					if m.pub.stale {
+						return
+					}
 				}
 			}
 			p.moves = append(p.moves, m)
@@ -371,8 +379,8 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 			} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
 				reasons = append(reasons, "not published: the report changed since it was applied")
 			} else {
-				pm, reason := g.publishMove(ctx, m, rec, r.rep.Changes, false)
-				if pm.pub.publish != rec.Publish || !slices.Equal(pm.pub.branches, rec.Branches) {
+				pm, reason := g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false)
+				if !pm.pub.stale && pm.pub.publish != rec.Publish {
 					p.moves = append(p.moves, pm)
 				}
 				if reason == "" {
@@ -610,8 +618,13 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.rep != nil && r.Report != m.rep.was {
 		return errors.New("its report changed since refresh read it")
 	}
-	if m.pub != nil && m.rep == nil && r.Publish != m.pub.was {
-		return errors.New("its publish state changed since refresh read it")
+	if m.pub != nil && m.rep == nil {
+		if r.Report != m.pub.report {
+			return errors.New("its report changed since refresh read it")
+		}
+		if r.Publish != m.pub.was {
+			return errors.New("its publish state changed since refresh read it")
+		}
 	}
 	if m.pub != nil && m.from == note.Waiting && m.state == note.InReview {
 		// A refused run the developer published: unblocked, then in review.
@@ -647,7 +660,10 @@ func (m move) apply(tx *record.Tx, date string) error {
 		}
 	}
 	if m.pub != nil {
-		r.Publish, r.Branches = m.pub.publish, m.pub.branches
+		r.Publish = m.pub.publish
+		if len(m.pub.branches) > 0 {
+			r.Branches = mergeBranches(r.Branches, m.pub.branches)
+		}
 		if m.pub.pr != "" {
 			r.PR = m.pub.pr
 		}

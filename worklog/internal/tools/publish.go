@@ -25,6 +25,12 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 		return refresh.Applied{}, err
 	}
 	s := d.records()
+	if rc.Store == nil {
+		rc.Store = s
+	}
+	if rc.Date == "" {
+		rc.Date = date
+	}
 	rec, err := s.Get(id)
 	if err != nil {
 		return refresh.Applied{}, err
@@ -32,7 +38,7 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 	plan, pubErr := rc.PublishOne(ctx, rec, force)
 	var applied []refresh.Applied
 	var skipped []refresh.Skipped
-	if _, err := s.Mutate(ctx, date, "publish "+id, func(tx *record.Tx) (string, error) {
+	if _, err := s.Mutate(ctx, date, "publish", func(tx *record.Tx) (string, error) {
 		var err error
 		applied, skipped, err = plan.Apply(tx, date)
 		return headline(applied), err

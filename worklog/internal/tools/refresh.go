@@ -50,7 +50,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, Harnesses: d.Config.Harness,
-		Sources: trk, Publish: d.Config.PublishFor, Format: d.Format,
+		Sources: trk, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
 	}
 }
 
@@ -65,6 +65,12 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 		return RefreshOutput{}, err
 	}
 	s := d.records()
+	if rec.Store == nil {
+		rec.Store = s
+	}
+	if rec.Date == "" {
+		rec.Date = date
+	}
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)
 	plan := rec.Gather(ctx, recs)
