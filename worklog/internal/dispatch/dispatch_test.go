@@ -1555,3 +1555,21 @@ func TestReviewNeedsASandbox(t *testing.T) {
 		t.Errorf("started:\n%s", f.rex.Writes())
 	}
 }
+
+// A sandboxed antigravity harness is refused before anything is made, until its runs are built
+// (#449), and the record stays TODO.
+func TestFreshSandboxedAgyRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	h := f.d.Config.Harness["glm"]
+	h.Kind = "antigravity"
+	f.d.Config.Harness["glm"] = h
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "kind claude only") {
+		t.Fatalf("err %v, want the refusal", err)
+	}
+	if f.records(t) != f.initial {
+		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}

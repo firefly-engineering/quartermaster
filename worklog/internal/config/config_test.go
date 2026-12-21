@@ -573,6 +573,21 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"harness.glm.sandbox", `"omp"`},
 		},
 		{
+			name: "sandbox_toolchain on an unsandboxed harness",
+			file: "[harness.agy]\nkind = \"antigravity\"\nsandbox_toolchain = [\"/opt/agy\"]\n",
+			want: []string{"harness.agy.sandbox_toolchain", "set sandbox"},
+		},
+		{
+			name: "a relative sandbox_toolchain",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\nsandbox_toolchain = [\"opt/agy\"]\n[account.antigravity]\ngithub_minter = [\"mint\"]\n",
+			want: []string{"harness.agy.sandbox_toolchain", `"opt/agy" is not an absolute path`},
+		},
+		{
+			name: "a sandboxed antigravity harness whose account has no GitHub minter",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n",
+			want: []string{"harness.agy.sandbox", `account."antigravity".github_minter`},
+		},
+		{
 			name: "a sandbox other than playpen",
 			file: "[harness.claude]\nkind = \"claude\"\nsandbox = \"docker\"\n",
 			want: []string{"harness.claude.sandbox", `"docker"`},
@@ -1211,6 +1226,15 @@ func TestSandbox(t *testing.T) {
 	}
 	if a := cfg.Account["claude"]; !slices.Equal(a.ModelMinter, []string{"mint", "model"}) || !slices.Equal(a.GitHubMinter, []string{"mint", "gh"}) {
 		t.Errorf("account %+v", a)
+	}
+	// An antigravity harness opts in with a GitHub minter alone, and extra toolchain roots.
+	cfg, err = Load(Options{Home: home, DefaultPath: write(t, "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n"+
+		"sandbox_toolchain = [\"~/agy/bin\", \"/opt/agy\"]\n[account.antigravity]\ngithub_minter = [\"mint\", \"gh\"]\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.Harness["agy"].SandboxToolchain, []string{filepath.Join(home, "agy", "bin"), "/opt/agy"}; !slices.Equal(got, want) {
+		t.Errorf("sandbox_toolchain %q, want %q", got, want)
 	}
 	cfg, err = Load(Options{Home: home, DefaultPath: write(t, "[playpen]\ncommand = \"~/bin/playpen\"\n")})
 	if err != nil {

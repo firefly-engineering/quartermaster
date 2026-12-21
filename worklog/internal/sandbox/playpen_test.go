@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -504,5 +505,76 @@ func TestPrepareJJProjectUnchanged(t *testing.T) {
 	}
 	if !strings.Contains(string(jjCfg), `name = "Repo Dev"`) || !strings.Contains(string(jjCfg), `email = "user@example.com"`) {
 		t.Errorf("jj.toml did not read repo-scoped identity:\n%s", jjCfg)
+	}
+}
+
+// A login's policy grants one directory, the program and the extra toolchain, and nothing else:
+// no credential, no area, no HOME.
+func TestLoginRun(t *testing.T) {
+	t.Parallel()
+	p := Playpen{Exe: "/bin/playpen", Dir: t.TempDir(), Agents: t.TempDir()}
+	argv, dir, err := p.LoginRun("pro", "/opt/agy", []string{"/opt/agy-real"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(p.Dir, "login", "pro", "policy.yaml")
+	if want := []string{"/bin/playpen", "run", "--policy", file, "--profile", "qm-login-pro", "--agent", "agy", "--", "/opt/agy", "login", "--no-browser"}; !slices.Equal(argv, want) {
+		t.Errorf("argv %q, want %q", argv, want)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || dir != filepath.Join(p.Dir, "login", "pro", "work") {
+		t.Errorf("dir %s: %v", dir, err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `version: 1
+workspaces:
+  qm-login-pro:
+    roots:
+      - path: ` + dir + `
+        mode: readwrite
+profiles:
+  qm-login-pro:
+    workspaces: [qm-login-pro]
+    toolchain:
+      - path: /opt/agy
+      - path: /opt/agy-real
+    env:
+      set:
+        PATH: /usr/bin:/bin:/usr/sbin:/sbin
+`
+	if string(got) != want {
+		t.Errorf("policy:\n%s\nwant:\n%s", got, want)
+	}
+	if argv, _, _ = p.LoginRun("pro", "/opt/agy", nil, true); argv[len(argv)-1] != "--status" {
+		t.Errorf("status argv %q", argv)
+	}
+	for _, bad := range []string{"", "..", "a/b"} {
+		if _, _, err := p.LoginRun(bad, "/opt/agy", nil, false); err == nil {
+			t.Errorf("account %q: no error", bad)
+		}
+	}
+}
+
+// Login names the two files of an account's kept login and finds it only when both are there.
+func TestLogin(t *testing.T) {
+	t.Parallel()
+	agents := t.TempDir()
+	files, ok := Login(agents, "pro")
+	gemini := filepath.Join(agents, "qm-login-pro", "agy", ".gemini")
+	if want := [2]string{filepath.Join(gemini, "antigravity-cli", "antigravity-oauth-token-unified"), filepath.Join(gemini, "antigravity-unified-session")}; files != want || ok {
+		t.Fatalf("Login = %q, %v; want %q, false", files, ok, want)
+	}
+	for i, f := range files {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := Login(agents, "pro"); ok != (i == 1) {
+			t.Errorf("with %d of 2 files: ok = %v", i+1, ok)
+		}
 	}
 }

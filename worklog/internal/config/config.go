@@ -267,8 +267,13 @@ type Harness struct {
 	// agy to ask.
 	TrustFile string `toml:"trust_file"`
 	// Sandbox is "playpen" to run every fresh dispatch on the harness inside playpen (ADR 0025);
-	// empty runs it unconfined. Only kind claude may set it. Session agents are never wrapped.
+	// empty runs it unconfined. Only kinds claude and antigravity may set it. Session agents are
+	// never wrapped.
 	Sandbox string `toml:"sandbox"`
+	// SandboxToolchain is absolute paths every policy generated for the harness grants read-only
+	// as toolchain roots, beside its program: for a launcher, as Homebrew's agy, whose real binary
+	// lives elsewhere. Only with Sandbox.
+	SandboxToolchain []string `toml:"sandbox_toolchain"`
 }
 
 // TrustFiles is every harness's TrustFile, sorted, each once.
@@ -765,8 +770,11 @@ func validateHarnesses(cfg Config) error {
 		case sb == "":
 		case sb != SandboxPlaypen:
 			return fmt.Errorf("harness.%s.sandbox %q: the one sandbox is %q", name, sb, SandboxPlaypen)
-		case kind != quota.KindClaude:
-			return fmt.Errorf("harness.%s.sandbox is for a claude harness: playpen cannot run kind %q (ADR 0025)", name, kind)
+		case kind != quota.KindClaude && kind != quota.KindAntigravity:
+			return fmt.Errorf("harness.%s.sandbox is for a claude or antigravity harness: playpen cannot run kind %q (ADR 0025)", name, kind)
+		}
+		if tc := cfg.Harness[name].SandboxToolchain; len(tc) != 0 && cfg.Harness[name].Sandbox == "" {
+			return fmt.Errorf("harness.%s.sandbox_toolchain is for a sandboxed harness: set sandbox", name)
 		}
 		if base, k, ok := counterOf(name); ok && k > 1 {
 			if _, other := cfg.Harness[base]; other {
@@ -899,10 +907,18 @@ func validateAccounts(cfg Config) error {
 			continue
 		}
 		a := cfg.Account[h.AccountName()]
-		for _, m := range []struct {
+		minters := []struct {
 			key  string
 			argv []string
-		}{{"model_minter", a.ModelMinter}, {"github_minter", a.GitHubMinter}} {
+		}{{"github_minter", a.GitHubMinter}}
+		// agy's own login enters its boundary: no model route, so no model minter (ADR 0025).
+		if h.Kind == quota.KindClaude {
+			minters = append([]struct {
+				key  string
+				argv []string
+			}{{"model_minter", a.ModelMinter}}, minters...)
+		}
+		for _, m := range minters {
 			if key, argv := m.key, m.argv; len(argv) == 0 || argv[0] == "" {
 				return fmt.Errorf("harness.%s.sandbox: account.%s.%s is not set: a sandboxed run mints its tokens through it (ADR 0025)",
 					name, strconv.Quote(h.AccountName()), key)
@@ -1208,6 +1224,12 @@ func expandPaths(cfg *Config, home string) error {
 			return fmt.Errorf("harness.%s.trust_file: %w", name, err)
 		}
 		h.TrustFile = v
+		for i, p := range h.SandboxToolchain {
+			if v, err = expand(p, home); err != nil || v == "" {
+				return fmt.Errorf("harness.%s.sandbox_toolchain: %q is not an absolute path", name, p)
+			}
+			h.SandboxToolchain[i] = v
+		}
 		cfg.Harness[name] = h
 	}
 	for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
