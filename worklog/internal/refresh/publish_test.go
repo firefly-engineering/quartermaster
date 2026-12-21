@@ -29,6 +29,7 @@ type fakeGH struct {
 	mu     sync.Mutex
 	prs    []ghPR
 	stacks [][]int
+	users  int // reads of the developer's login
 }
 
 // stacked reports whether PR n is in a stack.
@@ -45,6 +46,9 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case slices.Equal(args, []string{"api", "user", "--jq", ".login"}):
+		f.users++
+		return []byte("dev\n"), nil
 	case slices.Equal(args, []string{"api", "repos/o/r"}):
 		return []byte(`{"default_branch":"main"}`), nil
 	case len(args) == 3 && args[1] == "--paginate" && strings.HasPrefix(args[2], "repos/o/r/pulls?"):
@@ -402,7 +406,7 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	}
 	// Force never passes the branch gate.
 	e.do(e.git, "", "--git-dir", e.origin, "branch", "feat", "main")
-	plan, err := e.rec.PublishOne(t.Context(), r, true)
+	plan, err := e.rec.PublishOne(t.Context(), r, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +415,7 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	}
 	e.do(e.git, "", "--git-dir", e.origin, "branch", "-D", "feat")
 	r = e.v.get("r-7")
-	plan, err = e.rec.PublishOne(t.Context(), r, true)
+	plan, err = e.rec.PublishOne(t.Context(), r, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +644,7 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 
 			if tc.pubOne {
 				r := e.v.get("r-7")
-				plan, err := e.rec.PublishOne(t.Context(), r, false)
+				plan, err := e.rec.PublishOne(t.Context(), r, nil, false)
 				if err == nil || !strings.Contains(err.Error(), tc.wantWhy) {
 					t.Fatalf("PublishOne err = %v, want %q", err, tc.wantWhy)
 				}
@@ -748,7 +752,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		}
 
 		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
-		plan, err := e.rec.PublishOne(t.Context(), r, false)
+		plan, err := e.rec.PublishOne(t.Context(), r, nil, false)
 		if err != nil {
 			t.Fatalf("PublishOne: %v", err)
 		}
@@ -760,4 +764,89 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 			t.Errorf("origin/prs after retry: s1=%q s2=%q prs=%+v", e.originHas("s1"), e.originHas("s2"), e.gh.prs)
 		}
 	})
+}
+
+// originCommit returns origin's commit c's header lines and message, as git stores them.
+func (e *pubEnv) originCommit(c string) (header, msg string) {
+	header, msg, _ = strings.Cut(e.do(e.git, "", "--git-dir", e.origin, "cat-file", "commit", c), "\n\n")
+	return header, msg
+}
+
+// Each pushed commit is the developer's: its message neutralised (a mention, another issue's
+// closing keyword, a co-author not configured) and its author the developer, the date kept. One
+// that needs neither keeps both, and the stack keeps its shape.
+func TestPublishRewritesCommits(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.pol.Coauthors = []string{"pal@example.com"}
+	e.pol.Mentions = []string{"me"}
+	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+	e.do(e.jj, "", "-R", e.ws, "metaedit", "-r", "s1", "--author", "Mallory <m@evil.example>",
+		"--author-timestamp", "2020-01-02T03:04:05Z", "-m",
+		"fix #12: ping @alice\n\nThanks @dev. Fixes #7, closes #13.\n\nCo-authored-by: Mallory <m@evil.example>\nCo-authored-by: Pal <pal@example.com>\nSigned-off-by: Mallory <m@evil.example>\n")
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	s1, s2 := e.originHas("s1"), e.originHas("s2")
+	header, msg := e.originCommit(s1)
+	if want := "ping\n\nThanks @dev. Fixes #7.\n\nCo-authored-by: Pal <pal@example.com>\nSigned-off-by: Mallory <m@evil.example>\n"; msg != want {
+		t.Errorf("s1's message:\n%q\nwant\n%q", msg, want)
+	}
+	if !strings.Contains(header, "\nauthor Test <test@example.com> 1577934245 +0000\n") || !e.signed(s1) {
+		t.Errorf("s1's header:\n%s", header)
+	}
+	header, msg = e.originCommit(s2)
+	if msg != "s2\n" || !strings.Contains(header, "\nauthor Test <test@example.com> ") || !e.signed(s2) {
+		t.Errorf("s2:\n%s\n\n%s", header, msg)
+	}
+	if parent := strings.TrimSpace(e.do(e.git, "", "--git-dir", e.origin, "rev-parse", s2+"^")); parent != s1 {
+		t.Errorf("s2's parent is %s, not s1 %s", parent, s1)
+	}
+	if base := strings.TrimSpace(e.do(e.git, "", "--git-dir", e.origin, "rev-parse", s1+"^")); base != e.originHas("main") {
+		t.Errorf("s1's parent is %s, not main", base)
+	}
+	if e.gh.users != 1 {
+		t.Errorf("the developer's login read %d times, want once", e.gh.users)
+	}
+}
+
+// A batch's run may close its members' issues, in its commits and its PR text, and no other.
+func TestPublishBatchClosesItsMembers(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.ws = e.clone("batch-b", true)
+	e.v.add("b", "state: IN_PROGRESS\nkind: batch\ntitle: b\nrepo: o/r\nharness: box\nws: "+e.ws+"\n")
+	e.v.add("m-8", "state: IN_PROGRESS\nkind: issue\ntitle: m\nref: o/r#8\nrepo: o/r\nbatch: b\n")
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", "feat: a\n\nFixes #8, fixes #7.\n")
+	e.report(Change{Bookmark: "feat", Title: "a", Body: "Fixes #8, fixes #7."})
+	applied, skipped := e.v.run(e.rec)
+	if !slices.ContainsFunc(applied, func(a Applied) bool { return a.Item == "b" && a.To == "IN_REVIEW" }) {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if _, msg := e.originCommit(e.originHas("feat")); msg != "feat: a\n\nFixes #8.\n" {
+		t.Errorf("message %q", msg)
+	}
+	if b := e.gh.prs[0].body; !strings.Contains(b, "Fixes #8, fixes `#7`.") || strings.Contains(b, "Fixes o/r#") {
+		t.Errorf("body:\n%s", b)
+	}
+	if e.gh.users != 0 {
+		t.Errorf("the developer's login read with no mention to judge")
+	}
+}
+
+// Every `me`, in any case, is the developer's login, read once; a list without one reads none.
+func TestResolveMe(t *testing.T) {
+	t.Parallel()
+	gh := &fakeGH{t: t}
+	g := &gatherer{Reconciler: Reconciler{GH: gh.run}}
+	got, err := g.resolveMe(t.Context(), []string{"me", "pal", "Me"})
+	if err != nil || !slices.Equal(got, []string{"dev", "pal", "dev"}) || gh.users != 1 {
+		t.Errorf("resolveMe = %v, %v, %d reads", got, err, gh.users)
+	}
+	if got, err := g.resolveMe(t.Context(), got); err != nil || !slices.Equal(got, []string{"dev", "pal", "dev"}) || gh.users != 1 {
+		t.Errorf("resolved again = %v, %v, %d reads", got, err, gh.users)
+	}
 }

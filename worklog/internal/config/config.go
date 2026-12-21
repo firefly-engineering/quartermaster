@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,15 +66,26 @@ type Publish struct {
 	// it is signed; `{trunk}` in a word is a scratch checkout of the project's trunk, so what
 	// runs is configured from there, never from the change. Project only; nil runs none.
 	Format []string `toml:"format"`
+	// Coauthors are the addresses a published commit's `Co-authored-by:` trailer may name; the
+	// publisher drops any other (spec §9.2). A project's are added to `[publish]`'s; none by default.
+	Coauthors []string `toml:"coauthors"`
+	// Mentions are the GitHub logins a published commit's message may mention, `me` the
+	// developer's own (tracker.Me); the publisher removes any other `@name` (spec §9.2). A
+	// project's are added to `[publish]`'s; `["me"]` by default.
+	Mentions []string `toml:"mentions"`
 }
 
 // PublishFor is the gates of repo's publisher: the floor, `[publish] deny` and the project's
-// deny globs; the project's limits where set, else `[publish]`'s; the project's formatter.
+// deny globs; the project's limits where set, else `[publish]`'s; the project's formatter; and
+// `[publish]`'s co-authors and mentions with the project's.
 func (c Config) PublishFor(repo string) Publish {
-	out := Publish{MaxFiles: c.Publish.MaxFiles, MaxLines: c.Publish.MaxLines}
+	out := Publish{MaxFiles: c.Publish.MaxFiles, MaxLines: c.Publish.MaxLines, Coauthors: slices.Clone(c.Publish.Coauthors),
+		Mentions: slices.Clone(c.Publish.Mentions)}
 	out.Deny = append(slices.Clone(PublishDenyFloor), c.Publish.Deny...)
 	if p := c.Projects.Project(repo).Publish; p != nil {
 		out.Deny = append(out.Deny, p.Deny...)
+		out.Coauthors = append(out.Coauthors, p.Coauthors...)
+		out.Mentions = append(out.Mentions, p.Mentions...)
 		if p.MaxFiles > 0 {
 			out.MaxFiles = p.MaxFiles
 		}
@@ -565,6 +577,7 @@ func Defaults() Config {
 		TierMinimum: map[string]string{DefaultTier: DefaultModel},
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
+		Publish:     Publish{Mentions: []string{tracker.Me}},
 	}
 }
 
@@ -1006,7 +1019,8 @@ func validatePrivate(cfg Config) error {
 }
 
 // validatePublish checks `[publish]` and every project's `publish`: valid globs, limits of 0 or
-// more, and a formatter, a project's only, whose first word is a program.
+// more, co-authors that are bare addresses, mentions that are GitHub logins, and a formatter, a project's only, whose first word
+// is a program.
 func validatePublish(cfg Config) error {
 	check := func(where string, p Publish) error {
 		for _, g := range p.Deny {
@@ -1016,6 +1030,16 @@ func validatePublish(cfg Config) error {
 		}
 		if p.MaxFiles < 0 || p.MaxLines < 0 {
 			return fmt.Errorf("%s: max_files and max_lines are 0 (no limit) or more", where)
+		}
+		for _, a := range p.Coauthors {
+			if m, err := mail.ParseAddress(a); err != nil || m.Name != "" || m.Address != a {
+				return fmt.Errorf("%s.coauthors: %q is not an address, as name@example.com", where, a)
+			}
+		}
+		for _, m := range p.Mentions {
+			if !githubLogin(m) {
+				return fmt.Errorf("%s.mentions: %q is not a GitHub login, nor %q", where, m, tracker.Me)
+			}
 		}
 		if p.Format != nil && (len(p.Format) == 0 || p.Format[0] == "") {
 			return fmt.Errorf("%s.format: the first word is the program, not empty: leave the key out to format nothing", where)
@@ -1034,6 +1058,20 @@ func validatePublish(cfg Config) error {
 		}
 		return check("projects."+strconv.Quote(key)+".publish", *pr.Publish)
 	})
+}
+
+// githubLogin reports whether s is a GitHub login: 1 to 39 letters, digits and single hyphens,
+// neither first nor last. tracker.Me is one.
+func githubLogin(s string) bool {
+	if s == "" || len(s) > 39 || s[0] == '-' || s[len(s)-1] == '-' || strings.Contains(s, "--") {
+		return false
+	}
+	for _, c := range []byte(s) {
+		if alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'; !alnum && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // validateRituals checks every ritual (ADR 0019): a unique name that makes an item id, a scope

@@ -32,46 +32,71 @@ func Title(s string) string {
 	return string(splice(src, edits))
 }
 
+// Refs is the issues a run's text may close: Own, the record's ref, and Members, a batch's
+// members' refs (ADR 0023). A closing keyword naming any other issue is neutralised.
+type Refs struct {
+	Own     tracker.Ref
+	Members []tracker.Ref
+}
+
+// allows reports whether core, a closing keyword's issue, is one of refs.
+func (r Refs) allows(core string) bool {
+	return names(core, r.Own) || slices.ContainsFunc(r.Members, func(m tracker.Ref) bool { return names(core, m) })
+}
+
+// closer scans words for closing keywords and mentions: a keyword's issue refs does not allow,
+// and every `@name`, become edits putting them in code spans.
+type closer struct {
+	refs    Refs
+	pending bool // the last word was a closing keyword
+	own     bool // a closing keyword named refs.Own
+	edits   []edit
+}
+
+func (c *closer) scan(src []byte, start, stop int) {
+	for _, w := range words(src, start, stop) {
+		word := string(src[w.start:w.stop])
+		if c.pending {
+			c.pending = false
+			if core := refCore(word); core != "" {
+				switch {
+				case names(core, c.refs.Own):
+					c.own = true
+				case !c.refs.allows(core):
+					c.edits = append(c.edits, edit{w.start, w.start + len(core), "`" + core + "`"})
+				}
+				continue
+			}
+		}
+		if slices.Contains(closing, strings.ToLower(strings.TrimSuffix(word, ":"))) {
+			c.pending = true
+			continue
+		}
+		c.edits = append(c.edits, mentions(src, w)...)
+	}
+}
+
 // Body is a report's body, markdown, as a PR's: a first line saying a sandboxed agent wrote the
-// change (naming the record id, unless the ref is a private task's); every `@name` put in a code
-// span, so nobody is notified; a closing keyword's issue put in one too unless it is ref, the
-// record's own; raw HTML escaped, so it shows as text and hides nothing; and, when no closing
-// keyword names ref, a last line closing it. A private task's ref gets none: the PR is public.
-func Body(body, id string, ref tracker.Ref) string {
+// change (naming the record id, unless the own ref is a private task's); every `@name` put in a
+// code span, so nobody is notified; a closing keyword's issue put in one too unless refs allows
+// it; raw HTML escaped, so it shows as text and hides nothing; and, when no closing keyword names
+// refs.Own, a last line closing it. A private task's ref gets none: the PR is public.
+func Body(body, id string, refs Refs) string {
+	ref := refs.Own
 	src := []byte(body)
 	root := markdown.Parser().Parse(text.NewReader(src))
-	var edits []edit
-	own := false
-	pending := false // the last word was a closing keyword
+	c := &closer{refs: refs}
 	var block ast.Node
 	scan := func(n ast.Node, start, stop int) {
 		if b := blockOf(n); b != block {
-			block, pending = b, false
+			block, c.pending = b, false
 		}
-		for _, w := range words(src, start, stop) {
-			word := string(src[w.start:w.stop])
-			if pending {
-				pending = false
-				if core := refCore(word); core != "" {
-					if names(core, ref) {
-						own = true
-					} else {
-						edits = append(edits, edit{w.start, w.start + len(core), "`" + core + "`"})
-					}
-					continue
-				}
-			}
-			if slices.Contains(closing, strings.ToLower(strings.TrimSuffix(word, ":"))) {
-				pending = true
-				continue
-			}
-			edits = append(edits, mentions(src, w)...)
-		}
+		c.scan(src, start, stop)
 	}
 	escape := func(start, stop int) {
 		for i := start; i < stop; i++ {
 			if src[i] == '<' {
-				edits = append(edits, edit{i, i + 1, "&lt;"})
+				c.edits = append(c.edits, edit{i, i + 1, "&lt;"})
 			}
 		}
 	}
@@ -111,8 +136,8 @@ func Body(body, id string, ref tracker.Ref) string {
 		b.WriteString(" (worklog record " + id + ")")
 	}
 	b.WriteString("; quartermaster's publisher checked and published it.*\n\n")
-	b.WriteString(strings.TrimRight(string(splice(src, edits)), "\n"))
-	if line := closingLine(ref); line != "" && !own {
+	b.WriteString(strings.TrimRight(string(splice(src, c.edits)), "\n"))
+	if line := closingLine(ref); line != "" && !c.own {
 		b.WriteString("\n\n" + line)
 	}
 	b.WriteString("\n")
@@ -132,6 +157,9 @@ func closingLine(ref tracker.Ref) string {
 
 // names reports whether core, a closing keyword's issue, is ref.
 func names(core string, ref tracker.Ref) bool {
+	if ref == (tracker.Ref{}) {
+		return false
+	}
 	if ref.Linear() {
 		return core == ref.Team+"-"+strconv.Itoa(ref.N)
 	}
@@ -177,10 +205,19 @@ func refCore(w string) string {
 	return ""
 }
 
-// mentions puts each `@name` of w in a code span: an `@` that does not follow a letter or digit,
-// then a GitHub login's characters.
+// mentions puts each `@name` of w in a code span.
 func mentions(src []byte, w span) []edit {
 	var out []edit
+	for _, m := range mentionSpans(src, w) {
+		out = append(out, edit{m.start, m.stop, "`" + string(src[m.start:m.stop]) + "`"})
+	}
+	return out
+}
+
+// mentionSpans is each `@name` of w: an `@` that does not follow a letter or digit, then a
+// GitHub login's characters, or a team's (`@org/team`).
+func mentionSpans(src []byte, w span) []span {
+	var out []span
 	for i := w.start; i < w.stop; i++ {
 		if src[i] != '@' || i > w.start && login(src[i-1]) {
 			continue
@@ -190,7 +227,7 @@ func mentions(src []byte, w span) []edit {
 			j++
 		}
 		if j > i+1 {
-			out = append(out, edit{i, j, "`" + string(src[i:j]) + "`"})
+			out = append(out, span{i, j})
 			i = j - 1
 		}
 	}

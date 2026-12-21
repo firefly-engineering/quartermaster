@@ -151,3 +151,12 @@ Settled with the developer for [#403](https://github.com/firefly-engineering/qua
   another issue, raw HTML shows as text, and a first line names the author as a sandboxed agent.
 - **Signing** uses the developer's jj config; a signing failure is a refusal, never an unsigned
   push.
+- **The commits are the worker's, filtered** (amended 2026-12-21,
+  [#427](https://github.com/firefly-engineering/quartermaster/issues/427)): a merge commit keeps
+  them, so a `Fixes #N` in one would close issue N and an `@name` would notify. A commit message
+  is plain text, where nothing can be quoted away, so it is filtered, not neutralised: before
+  signing, what is legitimate stays verbatim and the rest is removed, never reflowed. A closing
+  keyword and its issue stay only for the record's own ref or a batch member's; an `@name` stays
+  only for a login of `[publish] mentions`, the developer's own (`me`) by default. Its author becomes
+  the developer's jj identity, the date kept, and a `Co-authored-by:` line is dropped unless
+  `[publish] coauthors` lists its address. No new gate, and no reliance on squash merges.

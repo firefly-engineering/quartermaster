@@ -36,6 +36,7 @@ func wantDefaults() Config {
 		TierMinimum: map[string]string{"default": "default"},
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
+		Publish:     Publish{Mentions: []string{"me"}},
 	}
 }
 
@@ -199,6 +200,11 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			want:       func(c *Config) { c.Vault.Repo = "/flag" },
 		},
 		{
+			name:        "an empty publish mentions allows none",
+			defaultFile: "[publish]\nmentions = []\n",
+			want:        func(c *Config) { c.Publish.Mentions = []string{} },
+		},
+		{
 			name:        "a bare ~ is the home directory",
 			defaultFile: "[dispatch]\nworkspace_root = \"~\"\n",
 			want:        func(c *Config) { c.Dispatch.WorkspaceRoot = home },
@@ -289,6 +295,16 @@ func TestLoadErrors(t *testing.T) {
 			name: "publish format on the config",
 			file: "[publish]\nformat = [\"nix\"]\n",
 			want: []string{"publish.format", "a project's"},
+		},
+		{
+			name: "publish coauthor not a bare address",
+			file: "[publish]\ncoauthors = [\"Pal <pal@example.com>\"]\n",
+			want: []string{"publish.coauthors", "Pal <pal@example.com>", "an address"},
+		},
+		{
+			name: "publish mention not a login",
+			file: "[publish]\nmentions = [\"@alice\"]\n",
+			want: []string{"publish.mentions", "@alice", "GitHub login"},
 		},
 		{
 			name: "project publish negative limit",
@@ -856,8 +872,8 @@ func TestLoadReview(t *testing.T) {
 func TestLoadPublish(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "worklog.toml")
-	file := "[publish]\ndeny = [\"**/*.pem\"]\nmax_files = 10\nmax_lines = 500\n\n" +
-		"[projects.\"o/r\"]\npublish = { deny = [\"nix/**\"], max_lines = 50, format = [\"nix\", \"run\", \"{trunk}#formatter\"] }\n"
+	file := "[publish]\ndeny = [\"**/*.pem\"]\nmax_files = 10\nmax_lines = 500\ncoauthors = [\"pal@example.com\"]\nmentions = [\"me\", \"pal\"]\n\n" +
+		"[projects.\"o/r\"]\npublish = { deny = [\"nix/**\"], max_lines = 50, format = [\"nix\", \"run\", \"{trunk}#formatter\"], coauthors = [\"bud@example.com\"], mentions = [\"bud\"] }\n"
 	if err := os.WriteFile(path, []byte(file), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -866,14 +882,16 @@ func TestLoadPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Publish{Deny: []string{".github/workflows/**", "**/*.pem", "nix/**"}, MaxFiles: 10, MaxLines: 50,
-		Format: []string{"nix", "run", "{trunk}#formatter"}}
+		Format: []string{"nix", "run", "{trunk}#formatter"}, Coauthors: []string{"pal@example.com", "bud@example.com"},
+		Mentions: []string{"me", "pal", "bud"}}
 	if got := cfg.PublishFor("o/r"); !reflect.DeepEqual(got, want) {
 		t.Errorf("o/r: %+v, want %+v", got, want)
 	}
-	if got := cfg.PublishFor("o/other"); !reflect.DeepEqual(got, Publish{Deny: []string{".github/workflows/**", "**/*.pem"}, MaxFiles: 10, MaxLines: 500}) {
+	if got := cfg.PublishFor("o/other"); !reflect.DeepEqual(got, Publish{Deny: []string{".github/workflows/**", "**/*.pem"}, MaxFiles: 10, MaxLines: 500,
+		Coauthors: []string{"pal@example.com"}, Mentions: []string{"me", "pal"}}) {
 		t.Errorf("o/other: %+v", got)
 	}
-	if got := Defaults().PublishFor("o/r"); !reflect.DeepEqual(got, Publish{Deny: PublishDenyFloor}) {
+	if got := Defaults().PublishFor("o/r"); !reflect.DeepEqual(got, Publish{Deny: PublishDenyFloor, Mentions: []string{"me"}}) {
 		t.Errorf("defaults: %+v", got)
 	}
 }

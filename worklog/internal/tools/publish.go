@@ -35,7 +35,13 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 	if err != nil {
 		return refresh.Applied{}, err
 	}
-	plan, pubErr := rc.PublishOne(ctx, rec, force)
+	var members []*record.Record
+	if rec.Kind == record.KindBatch {
+		if members, err = s.List(record.InBatch(rec.ID)); err != nil {
+			return refresh.Applied{}, err
+		}
+	}
+	plan, pubErr := rc.PublishOne(ctx, rec, members, force)
 	var applied []refresh.Applied
 	var skipped []refresh.Skipped
 	if _, err := s.Mutate(ctx, date, "publish", func(tx *record.Tx) (string, error) {

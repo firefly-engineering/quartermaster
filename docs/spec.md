@@ -132,6 +132,8 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # deny = ["**/*.pem"]           # path globs no published change may touch; .github/workflows/** always is
 # max_files = 50                # the most files a run's changes may touch; 0 or absent is no limit
 # max_lines = 2000              # the most lines they may add and remove
+# coauthors = ["pal@example.com"] # addresses a published commit's Co-authored-by: may name; none by default
+# mentions = ["me", "pal"]      # logins a published commit's message may @mention; ["me"] by default
 
 [[model]]                       # weakest first: the order is the rank (ADR 0024)
 name = "gemini-carbon"
@@ -192,9 +194,14 @@ wrapped. `[playpen] command` is the playpen executable, a path or a name looked 
 `[publish]` holds the **publisher**'s gates (§9.2) for every project: `deny`, path globs no
 published change may touch (`internal/glob`: `path.Match` per segment, `**` spans directories);
 `max_files` and `max_lines`, the most files the changes may touch and lines they may add and
-remove, 0 or absent for no limit. `.github/workflows/**` is denied whatever the config says: a
+remove, 0 or absent for no limit; `coauthors`, the addresses a published commit's
+`Co-authored-by:` trailer may name, none by default (the publisher drops any other, §9.2);
+`mentions`, the GitHub logins a published commit's message may `@mention`, `me` for the
+developer's own (read with `gh api user` when a message holds a mention), `["me"]` by default
+(the publisher removes any other `@name`, §9.2).
+`.github/workflows/**` is denied whatever the config says: a
 workflow runs with the repository's secrets. A project's own `publish` table adds its `deny`
-globs to these, overrides the limits it sets, and may name `format`, the project's formatter: an
+globs, `coauthors` and `mentions` to these, overrides the limits it sets, and may name `format`, the project's formatter: an
 argv, its first word looked up on `PATH`, run in a scratch checkout of each change before it is
 signed. `{trunk}` in a word is a scratch checkout of the project's trunk, so the formatter is
 built and configured from merged code, never from the change (for a flake's formatter, `nix run
@@ -1168,7 +1175,18 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      point with trunk to the top, so a path moved out of a denied directory counts. A project's
      `format` then runs on each change, bottom first, in a scratch jj workspace beside the run's
      checkout, and its edits are squashed into the change; a formatter that fails is a refusal
-     (gate `format`). The changes origin does not have yet are signed with `jj sign` and the
+     (gate `format`). Each commit origin does not have yet is then rewritten, children first, for
+     the commits are the worker's and hostile too, and a merge commit's history keeps them. Its
+     message is plain text, so it is filtered, not neutralised: what is legitimate stays verbatim
+     and the rest is removed, with nothing added and no line reflowed. A closing keyword and the issue
+     it names go together unless the issue is the record's own ref or, for a batch, a member's
+     ([ADR 0023]); an `@name` goes unless its login is in `mentions` (§3), compared without case;
+     the spacing a removal leaves is tidied, and a line it empties goes, with the blank line before
+     a paragraph it empties (the subject line stays); a `Co-authored-by:` line is dropped,
+     wherever it is but the subject line, unless its address is in `coauthors` (§3), other
+     trailers kept. Its author becomes the developer's
+     jj `user.name` and `user.email`, the author date kept (gate `sign` when the config has none). A commit that
+     needs none of this is left as it is. The changes origin does not have yet are signed with `jj sign` and the
      developer's jj config (one origin has was signed when it was published), and a signing failure is a refusal (gate `sign`), never an unsigned push. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still matches what was read (state, ref, marker, report hash and publish state); if the record changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
      from the project's store, under the name the worker reported (`--force-with-lease` on a branch
      the run published before), and gets one PR through `gh api`: opened, or updated (title, body,
@@ -1177,7 +1195,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      them, the rest are added on top of it; any other stack is an error). The title is the report's with every `@name` in a code span; the body is
      the report's, parsed with goldmark and spliced: a first line saying a sandboxed agent wrote
      it, with the record's id (none for a private task's), every `@name` outside code in a code
-     span, the issue a closing keyword names in a code span unless it is the record's own ref, raw
+     span, the issue a closing keyword names in a code span unless it is the record's own ref or a
+     batch member's, raw
      HTML escaped, and a last `Fixes <ref>` line when no keyword names the ref (none for a private
      task's). The record then moves to `IN_REVIEW` with the bottom PR as `pr` and summary, `publish`
      cleared and `branches` set. A refusal moves it to `WAITING` with `publish refused: <gate>:
