@@ -505,6 +505,33 @@ When you read a worker's report, act on it once:
 A record escalates once. Its next `stuck:` is at `complex-implementation`, a claude tier, so
 it goes to the user; escalation never loops.
 
+## Sandboxed workers
+
+A worker is **sandboxed** when its prompt's closing line asks it to write
+`.quartermaster/report.json` instead of updating the worklog: a `fresh` dispatch on a harness
+that sets `sandbox` ([ADR 0025](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
+The closing line is the one signal: key off it, never off the environment. Inside the
+boundary:
+
+- It has no worklog tool, no rex and no vault. The report is its one channel to the worklog;
+  the rest of this skill is the session's.
+- It commits its work and stops there: the publisher, outside the boundary, pushes and opens
+  the PRs. Its bookmarks stay local.
+- Only bookmarked work leaves the clone; the rest is lost when the clone is removed. It puts a
+  bookmark on every commit it wants kept and lists each bookmark in the report's `changes`.
+- GitHub is read-only to it.
+- It writes the report at the checkout's root, in the shape of
+  [spec §9.2](https://github.com/firefly-engineering/quartermaster/blob/main/docs/spec.md#92-task_dispatch)
+  step 5, then stops. `.quartermaster/` is excluded from tracking: it stays out of every
+  commit.
+- It escalates through the report: `state` `WAITING`, no changes, and the summary in an
+  [Escalation](#escalation) form, `question: …` or `stuck: …`.
+- The summary is one line of plain text, cut to 500 characters, its links removed.
+- Its scratch files go under `$TMPDIR`; `/tmp` is outside the boundary.
+- `nix` is unavailable, its formatter too (quartermaster's `just check` fails at `nix fmt`).
+  It runs every gate step that needs no `nix` (here `just lint`, `just test` and
+  `gofmt -s -l .`) and names each step it skipped, CI-only ones included, in the summary.
+
 ## Buttons
 
 A ▶ runs `worklog send`, which types a record's prompt into a session: the user's agent for
