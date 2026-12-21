@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -37,17 +38,7 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 	if e.git, err = exec.LookPath("git"); err != nil {
 		t.Skip("git not found")
 	}
-	home := t.TempDir()
-	jjCfg, gitCfg := filepath.Join(home, "jj.toml"), filepath.Join(home, "gitconfig")
-	for path, body := range map[string]string{
-		jjCfg:  "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n",
-		gitCfg: "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
-	} {
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	e.env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "JJ_CONFIG=" + jjCfg, "GIT_CONFIG_GLOBAL=" + gitCfg, "GIT_CONFIG_NOSYSTEM=1"}
+	e.env = append(exectest.VCSEnv(t), "PATH="+os.Getenv("PATH"))
 
 	// An origin with one commit on main, and the project cloned from it.
 	seed := filepath.Join(t.TempDir(), "seed")

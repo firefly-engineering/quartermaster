@@ -1,5 +1,5 @@
-// Package exectest writes the fake executables tests run: shell scripts standing in for gh, jj,
-// git, rex and the like.
+// Package exectest writes the fake executables tests run (shell scripts standing in for gh, jj,
+// git, rex and the like) and builds the scrubbed environment real git and jj children run with.
 //
 // Writing a file and then exec'ing it races with every other goroutine that forks: the child
 // inherits the write descriptor until its exec closes it, so the kernel refuses to exec the file
