@@ -78,6 +78,24 @@ func TestSendMatchesAgentsByModel(t *testing.T) {
 	}
 }
 
+// A sandboxed claude running under playpen matches a claude channel; a bare playpen with no
+// status record is not an agent and is never matched.
+func TestSendMatchesSupervisedClaude(t *testing.T) {
+	t.Parallel()
+	_, s, f := twoClaudes(t)
+	f.Edit(func(st *rextest.State) {
+		st.Agent(rex.Agent{Kind: "playpen", Name: "trunk-claude-haiku", Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle})
+		st.Block("wZ/p6").App = "claude-code"
+		st.Agent(rex.Agent{Kind: "playpen", Name: "trunk-claude-opus-high", Workspace: "wZ", Tab: "wZ/t7", Pane: "wZ/p7", Cwd: "/src/trunk"})
+	})
+	if got := deliver(t, s, ""); got.Pane != "wZ/p6" {
+		t.Fatalf("a haiku prompt went to pane %s, want the supervised claude in wZ/p6", got.Pane)
+	}
+	if got := deliver(t, s, "design"); got.Pane == "wZ/p7" {
+		t.Fatalf("an opus-high prompt went to bare playpen pane %s", got.Pane)
+	}
+}
+
 // An agent started by hand is not named for a model: only a channel that selects none may use it.
 func TestSendUnnamedAgentNeedsAChannelWithNoArgs(t *testing.T) {
 	t.Parallel()

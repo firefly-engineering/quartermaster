@@ -816,7 +816,9 @@ it does from the record as it is at click time, in one switch:
    and says which quota is ahead of pace and why in a `warnings` line (bosun, not a send the
    developer starts, holds instead, [`bosun.md`](bosun.md)).
 3. Pick the agent. An agent is a pane whose foreground program is not its shell: its kind
-   is that program's name, its name the pane's label (which says its harness, below), and its status what the program last
+   is that program's name (or, when the foreground is a sandbox supervisor such as `playpen`, the
+   kind from its status record's `app`, as `claude-code` to `claude`, with no agent when no such
+   record exists; [ADR 0025]), its name the pane's label (which says its harness, below), and its status what the program last
    reported to rex (`program_status`), none when it reported nothing. Rex lists them
    workspace by workspace (`session.list`), pane by pane (`session.list_blocks`). The agent
    is the first in that order that is in the workspace, of the channel's harness and model (below), `idle` or
@@ -1187,6 +1189,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0022]: adr/0022-the-dashboard-says-what-to-do-next.md
 [ADR 0023]: adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md
 [ADR 0024]: adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md
+[ADR 0025]: adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal
 [§4.1]: #41-the-journals-units

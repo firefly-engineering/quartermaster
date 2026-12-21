@@ -181,3 +181,71 @@ func TestTabRun(t *testing.T) {
 		})
 	}
 }
+
+// TestSupervised checks an agent running under a sandbox supervisor (playpen) through the fake,
+// in process and through its executable: a supervised agent is seen with its kind and status, a
+// supervisor with no agent is not an agent, an unsupervised agent is unchanged, and AgentStart
+// recognises a supervised agent started through the shell.
+func TestSupervised(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		client func(*Fake) rex.Client
+	}{
+		{"in process", (*Fake).Client},
+		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := New(t)
+			f.Edit(func(s *State) {
+				s.Workspace("w1", "web")
+				s.Agent(rex.Agent{Kind: "playpen", Name: "web-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/web", Status: rex.Working})
+				s.Block("w1/p1").App = "claude-code"
+				s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2", Cwd: "/src/web", Kind: "playpen"})
+				s.Pane(rex.Pane{ID: "w1/p3", Workspace: "w1", Tab: "w1/t3", Cwd: "/src/web", Kind: "playpen", Status: rex.Idle})
+				s.Agent(rex.Agent{Kind: "claude", Name: "web-claude", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: "/src/web", Status: rex.Idle})
+				s.Agent(rex.Agent{Kind: "omp", Name: "web-omp", Workspace: "w1", Tab: "w1/t5", Pane: "w1/p5", Cwd: "/src/web"})
+				s.Apps = map[string]string{"playpen": "claude-code"}
+			})
+			r := c.client(f)
+
+			wantAgents := []rex.Agent{
+				{Kind: "claude", Name: "web-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/web", Status: rex.Working},
+				{Kind: "claude", Name: "web-claude", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: "/src/web", Status: rex.Idle},
+				{Kind: "omp", Name: "web-omp", Workspace: "w1", Tab: "w1/t5", Pane: "w1/p5", Cwd: "/src/web"},
+			}
+			if got, err := r.AgentList(ctx); err != nil || !slices.Equal(got, wantAgents) {
+				t.Errorf("AgentList = %+v, %v; want %+v", got, err, wantAgents)
+			}
+			for _, tc := range []struct {
+				pane, kind, status string
+			}{
+				{"w1/p1", "claude", rex.Working},
+				{"w1/p2", "", ""},
+				{"w1/p3", "", ""},
+				{"w1/p4", "claude", rex.Idle},
+				{"w1/p5", "omp", ""},
+			} {
+				if got, err := r.PaneGet(ctx, tc.pane); err != nil || got.Kind != tc.kind || got.Status != tc.status {
+					t.Errorf("PaneGet(%s) = %+v, %v; want kind %q status %q", tc.pane, got, err, tc.kind, tc.status)
+				}
+			}
+
+			pane, err := r.TabCreate(ctx, "w1", "/src/web", "web-2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.AgentStart(ctx, "web-2", "playpen", pane, []string{"run", "--policy", "p"}); err != nil {
+				t.Fatalf("AgentStart supervised: %v", err)
+			}
+			if got, err := r.PaneGet(ctx, pane); err != nil || got.Kind != "claude" || got.Status != rex.Idle {
+				t.Errorf("PaneGet of started supervised agent = %+v, %v", got, err)
+			}
+			if err := r.AgentPrompt(ctx, pane, "implement it"); err != nil {
+				t.Errorf("AgentPrompt supervised: %v", err)
+			}
+		})
+	}
+}

@@ -58,6 +58,10 @@ type State struct {
 	// Execs maps a program word typed into a shell to the process that then holds its foreground,
 	// for a wrapper that execs another: `agy` to `antigravity`. A word it lacks runs as itself.
 	Execs map[string]string
+	// Apps maps a program word typed into a shell to the app its program_status record carries,
+	// for a sandbox supervisor whose foreground is not the agent it runs: `playpen` to
+	// `claude-code`. A word it lacks reports no app.
+	Apps map[string]string
 	// OnStart is written when a paste starts an agent: a change the test makes while it starts.
 	OnStart *File
 	// OnPrompt copies a file when a paste prompts an agent, as it is at that moment: how a test
@@ -90,6 +94,7 @@ type Block struct {
 	Label      string // the agent's name; "" for none
 	Cwd        string
 	Kind       string // the program in its foreground; "" for its shell
+	App        string // the app in program_status, as "claude-code"; "" omits it
 	Status     string // what Kind last reported; "" for nothing
 	Reports    int    // how many reports rex recorded: a paste into an agent is one more
 	Screen     string // its screen and scrollback, as `capture` prints them
@@ -415,8 +420,12 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		if b.Status == "" {
 			return []byte(`{"records":[]}`), nil
 		}
-		return json.Marshal(map[string]any{"records": []map[string]any{{"id": "", "state": b.Status,
-			"owner": proc{22, b.Kind, ""}, "updated_at": "report " + strconv.Itoa(b.Reports)}}})
+		rec := map[string]any{"id": "", "state": b.Status,
+			"owner": proc{22, b.Kind, ""}, "updated_at": "report " + strconv.Itoa(b.Reports)}
+		if b.App != "" {
+			rec["app"] = b.App
+		}
+		return json.Marshal(map[string]any{"records": []map[string]any{rec}})
 	case "label":
 		b.Label = c.text
 	case "focus":
@@ -431,7 +440,7 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 				return nil, err
 			}
 			if fields := strings.Fields(c.text); len(fields) > 0 {
-				b.Kind, b.Status, b.Reports = cmp.Or(s.Execs[fields[0]], fields[0]), rex.Idle, b.Reports+1
+				b.Kind, b.App, b.Status, b.Reports = cmp.Or(s.Execs[fields[0]], fields[0]), s.Apps[fields[0]], rex.Idle, b.Reports+1
 			}
 			if s.OnStart != nil {
 				if err := os.WriteFile(s.OnStart.Path, []byte(s.OnStart.Text), 0o644); err != nil {

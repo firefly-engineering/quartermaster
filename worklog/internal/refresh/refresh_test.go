@@ -784,6 +784,47 @@ func TestInProgressStalledWorker(t *testing.T) {
 	}
 }
 
+// TestInProgressSupervisedWorker checks refresh's worker checks against a claude running under
+// playpen (#400): working stays IN_PROGRESS as claude, idle stalls, and a bare supervisor with
+// no status record is an exited worker.
+func TestInProgressSupervisedWorker(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/o/r/issue-"
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "playpen", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Working})
+		s.Block("w1/p1").App = "claude-code"
+		s.Agent(rex.Agent{Kind: "playpen", Name: "r-2", Workspace: "w2", Tab: "w2/t1", Pane: "w2/p1", Status: rex.Idle})
+		s.Block("w2/p1").App = "claude-code"
+		s.Agent(rex.Agent{Kind: "playpen", Name: "r-3", Workspace: "w3", Tab: "w3/t1", Pane: "w3/p1"})
+	})
+	v := newVault(t)
+	v.add("i1", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\npane: w1/p1\nws: "+ws+"1\n")
+	v.add("i2", "state: IN_PROGRESS\nkind: issue\nref: o/r#2\npane: w2/p1\nws: "+ws+"2\n")
+	v.add("i3", "state: IN_PROGRESS\nkind: issue\nref: o/r#3\npane: w3/p1\nws: "+ws+"3\n")
+	replies := map[string]reply{
+		"o/r#1": {out: issue("OPEN", "", "")},
+		"o/r#2": {out: issue("OPEN", "", "")},
+		"o/r#3": {out: issue("OPEN", "", "")},
+	}
+	gh := &fake{t: t, keyOf: ghKey(t), replies: replies}
+	plan := v.gather(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client()})
+	applied, skipped, err := v.apply(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Applied{
+		{Item: "i2", Ref: "o/r#2", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w2/p1"},
+		{Item: "i3", Ref: "o/r#3", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w3/p1"},
+	}
+	if !slices.EqualFunc(applied, want, equalApplied) {
+		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, want)
+	}
+	if len(skipped) != 1 || skipped[0].Item != "i1" || !strings.Contains(skipped[0].Reason, "its worker claude in pane w1/p1 is working") {
+		t.Errorf("skipped = %+v, want i1 working as claude", skipped)
+	}
+}
+
 // gitCalls is a Runner for git that records its calls and succeeds, as `git worktree prune` does
 // for a checkout already gone: the checkouts of these tests are not on disk.
 type gitCalls struct {
