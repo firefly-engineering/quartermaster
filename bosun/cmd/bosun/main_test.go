@@ -1374,3 +1374,97 @@ esac
 		t.Fatalf("stdout:\n%s", out.String())
 	}
 }
+
+// TestTickUsageCommand verifies end-to-end that bosun runs [account.<name>] usage_command for a
+// claude account with no kept reading, uses its output to judge pace and write the pulse, and
+// skips re-running it within one minute (e.g. between dispatch and pulse in the same tick).
+func TestTickUsageCommand(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	runs := filepath.Join(bin, "usage-runs")
+	usage := script(t, bin, "claude-usage", `echo "run $*" >> `+runs+`
+printf '{"rate_limits":{"five_hour":{"used_percentage":25,"resets_at":`+fmt.Sprintf("%d", now.Add(150*time.Minute).Unix())+`}}}'
+`)
+	gh := script(t, bin, "gh", `echo '[]'
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  *" projects "*) echo '{"default_accounts":["claude"],"account_kinds":{"claude":"claude"},"projects":[]}' ;;
+  *" rituals "*) echo '{"rituals":[],"models":[{"name":"opus","channels":[{"harness":"claude","quota":{"account":"claude"}}]}],"tier_minimum":{"default":"opus"},"harnesses":{"claude":{"kind":"claude","account":"claude"}}}' ;;
+  *" read "*) echo '{"note":{"objectives":[],"projects":[]},"records":[]}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[github]\nbudget_floor = 0\n[dispatch]\nmax = 4\n" +
+		"[account.claude]\nusage_command = [\"claude-usage\", \"--acct\", \"claude\"]\n" +
+		"[projects.\"me/app\".dispatch]\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.now = func() time.Time { return now }
+	h.lookPath = func(name string) (string, error) {
+		switch name {
+		case "gh":
+			return gh, nil
+		case "claude-usage":
+			return usage, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	runLog, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(runLog)), "\n"); len(lines) != 1 || lines[0] != "run --acct claude" {
+		t.Errorf("usage_command runs = %q, want 1 run with args", runLog)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), `{"account":"claude","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]}`) {
+		t.Errorf("pulse did not carry usage_command reading:\n%s", calls)
+	}
+}
+
+func TestTickUsageCommandNonClaudeRefused(t *testing.T) {
+	t.Parallel()
+	bin, home := t.TempDir(), t.TempDir()
+	wl := script(t, bin, "worklog", `case "$*" in
+  *" projects "*) echo '{"default_accounts":["gem"],"account_kinds":{"gem":"antigravity"},"projects":[]}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[github]\nbudget_floor = 0\n[dispatch]\nmax = 4\n" +
+		"[account.gem]\nusage_command = [\"fetch\"]\n" +
+		"[projects.\"me/app\".dispatch]\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code == 0 {
+		t.Fatalf("tick succeeded for non-claude usage_command; stdout:\n%s", out.String())
+	}
+	if !strings.Contains(errb.String(), "usage_command") || !strings.Contains(errb.String(), "antigravity") {
+		t.Errorf("stderr = %q, want usage_command and antigravity", errb.String())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -232,5 +233,221 @@ func TestMeterBudget(t *testing.T) {
 	later := Meter{Dir: dir, Now: func() time.Time { return now.Add(3 * time.Hour) }}
 	if b := later.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 {
 		t.Errorf("stale budget = %+v", b)
+	}
+}
+
+func TestMeterUsageCommand(t *testing.T) {
+	t.Parallel()
+	statusJSON := func(pct float64, reset time.Time) []byte {
+		return []byte(`{"rate_limits":{"five_hour":{"used_percentage":` +
+			strconv.FormatFloat(pct, 'f', -1, 64) + `,"resets_at":` + itoa(reset.Unix()) + `}}}`)
+	}
+	reset := now.Add(150 * time.Minute) // 50% elapsed
+
+	t.Run("good output becomes the reading", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		calls := 0
+		m := Meter{
+			Dir: dir,
+			Now: func() time.Time { return now },
+			Claude: map[string]func(context.Context) ([]byte, error){
+				"claude": func(context.Context) ([]byte, error) {
+					calls++
+					return statusJSON(25, reset), nil
+				},
+			},
+		}
+		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+		if calls != 1 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.25 {
+			t.Fatalf("calls=%d budget=%+v", calls, b)
+		}
+		r, err := Load(dir, "claude")
+		if err != nil || !r.Taken.Equal(now) || len(r.Windows) != 1 || r.Windows[0].Used != 0.25 {
+			t.Errorf("kept reading = %+v, %v", r, err)
+		}
+	})
+
+	t.Run("failing command falls back to kept reading", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			run  func(context.Context) ([]byte, error)
+		}{
+			{"error", func(context.Context) ([]byte, error) { return nil, errors.New("token expired") }},
+			{"unparsable", func(context.Context) ([]byte, error) { return []byte("not json"), nil }},
+			{"no windows", func(context.Context) ([]byte, error) { return []byte(`{"rate_limits":{}}`), nil }},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				taken := now.Add(-5 * time.Minute)
+				if err := Record(dir, "claude", statusJSON(80, reset), taken); err != nil {
+					t.Fatal(err)
+				}
+				m := Meter{
+					Dir:    dir,
+					Now:    func() time.Time { return now },
+					Claude: map[string]func(context.Context) ([]byte, error){"claude": tc.run},
+				}
+				b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+				if b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.8 {
+					t.Fatalf("budget = %+v, want Over from kept reading", b)
+				}
+				if r, err := Load(dir, "claude"); err != nil || !r.Taken.Equal(taken) {
+					t.Errorf("kept reading changed: %+v, %v", r, err)
+				}
+			})
+		}
+	})
+
+	t.Run("failing command with nothing kept is unknown with the reason", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			timeout time.Duration
+			run     func(context.Context) ([]byte, error)
+			wantWhy string
+		}{
+			{
+				name:    "command error",
+				run:     func(context.Context) ([]byte, error) { return nil, errors.New("keychain locked") },
+				wantWhy: "keychain locked",
+			},
+			{
+				name:    "unparsable output",
+				run:     func(context.Context) ([]byte, error) { return []byte("garbage"), nil },
+				wantWhy: "rate_limits",
+			},
+			{
+				name:    "timeout",
+				timeout: 20 * time.Millisecond,
+				run: func(ctx context.Context) ([]byte, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+				wantWhy: context.DeadlineExceeded.Error(),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := Meter{
+					Dir:            t.TempDir(),
+					Now:            func() time.Time { return now },
+					CommandTimeout: tc.timeout,
+					Claude:         map[string]func(context.Context) ([]byte, error){"claude": tc.run},
+				}
+				b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+				if b.State != Unknown || len(b.Windows) != 0 || !strings.Contains(b.Why, tc.wantWhy) {
+					t.Errorf("budget = %+v, want Unknown containing %q", b, tc.wantWhy)
+				}
+			})
+		}
+	})
+
+	t.Run("failing command with stale kept reading includes failure reason", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := Record(dir, "claude", statusJSON(20, now.Add(-time.Minute)), now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		m := Meter{
+			Dir: dir,
+			Now: func() time.Time { return now },
+			Claude: map[string]func(context.Context) ([]byte, error){
+				"claude": func(context.Context) ([]byte, error) { return nil, errors.New("token expired") },
+			},
+		}
+		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+		if b.State != Unknown || !strings.Contains(b.Why, "token expired") {
+			t.Errorf("budget = %+v, want Unknown mentioning token expired", b)
+		}
+	})
+
+	t.Run("reading younger than a minute skips the command", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := Record(dir, "claude", statusJSON(30, reset), now.Add(-30*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		m := Meter{
+			Dir: dir,
+			Now: func() time.Time { return now },
+			Claude: map[string]func(context.Context) ([]byte, error){
+				"claude": func(context.Context) ([]byte, error) {
+					calls++
+					return statusJSON(90, reset), nil
+				},
+			},
+		}
+		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+		if calls != 0 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.3 {
+			t.Fatalf("calls=%d budget=%+v, want command skipped and 30%% kept", calls, b)
+		}
+
+		// At one minute old, the command runs and replaces the kept reading.
+		m.Now = func() time.Time { return now.Add(30 * time.Second) }
+		b = m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+		if calls != 1 || b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.9 {
+			t.Fatalf("at 1m: calls=%d budget=%+v, want command run and 90%%", calls, b)
+		}
+	})
+
+	t.Run("account with no usage_command behaves as before", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		calls := 0
+		m := Meter{
+			Dir: dir,
+			Now: func() time.Time { return now },
+			Claude: map[string]func(context.Context) ([]byte, error){
+				"other": func(context.Context) ([]byte, error) {
+					calls++
+					return statusJSON(10, reset), nil
+				},
+			},
+		}
+		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+		if calls != 0 || b.State != Unknown || !strings.Contains(b.Why, "worklog quota record --account claude") {
+			t.Errorf("calls=%d budget=%+v", calls, b)
+		}
+	})
+}
+
+func TestCommandRunner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeScript := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	okScript := writeScript("ok", `printf '{"rate_limits":{"five_hour":{"used_percentage":11,"resets_at":1797857400}}}'`+"\n")
+	failScript := writeScript("fail", "echo 'token expired' >&2\nexit 1\n")
+	slowScript := writeScript("slow", "exec sleep 5\n")
+	look := func(name string) (string, error) {
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+
+	out, err := CommandRunner([]string{okScript}, look, nil)(t.Context())
+	if err != nil || !strings.Contains(string(out), `"used_percentage":11`) {
+		t.Fatalf("ok: out=%q err=%v", out, err)
+	}
+	if _, err := CommandRunner([]string{failScript}, look, nil)(t.Context()); err == nil || !strings.Contains(err.Error(), "token expired") {
+		t.Errorf("fail: err=%v, want token expired", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := CommandRunner([]string{slowScript}, look, nil)(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("slow: err=%v, want DeadlineExceeded", err)
+	}
+	if _, err := CommandRunner([]string{"missing"}, look, nil)(t.Context()); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("missing: err=%v", err)
 	}
 }

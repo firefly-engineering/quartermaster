@@ -56,7 +56,10 @@ developer's config (the nix module's settings), never in quartermaster's default
   project's optional).
 - **Reading Claude's usage from `/api/oauth/usage` with the Keychain token.** Rejected: an
   undocumented endpoint, and quartermaster never holds a credential
-  ([ADR 0019](0019-rituals-keep-agents-unblocked.md)).
+  ([ADR 0019](0019-rituals-keep-agents-unblocked.md)). That rejection stands for quartermaster
+  itself; an optional `[account.<name>] usage_command` the developer names is the way in when no
+  live session supplies a status line
+  ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
 - **Falling back to another account's harness when one is ahead of pace.** Deferred: it changes
   who does the work, a quality call; it can come later as an explicit per-tier fallback.
 - **Holding when usage is unknown.** Rejected: one CLI that reports nothing would stop all

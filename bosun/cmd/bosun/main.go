@@ -254,7 +254,7 @@ func resolveProjects(ctx context.Context, cfg *config.Config, h host) error {
 			byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
 		}
 	}
-	return cfg.ResolveLinear(byRepo)
+	return errors.Join(cfg.ResolveLinear(byRepo), cfg.ResolveAccountKinds(pcs.AccountKinds))
 }
 
 // expandProjects is cfg with its <owner>/* tables turned into projects, listed live through gh
@@ -520,8 +520,9 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 const agyTimeout = 30 * time.Second
 
 // quotaMeter reads each quota's usage for the quota hold (ADR 0020, ADR 0024): claude's from the
-// worklog's cache directory, where `worklog quota record` keeps it, antigravity's from `agy usage
-// --json` when agy is on PATH. [quota] pace_margin is the margin.
+// worklog's cache directory, where `worklog quota record` keeps it (refreshed by an account's
+// usage_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
+// [quota] pace_margin is the margin.
 func quotaMeter(cfg config.Config, h host) quota.Meter {
 	m := quota.Meter{Dir: quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
 	if agy, err := h.lookPath("agy"); err == nil {
@@ -531,6 +532,15 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 			defer cancel()
 			return run(ctx, "usage", "--json")
 		}
+	}
+	for name, acct := range cfg.Account {
+		if len(acct.UsageCommand) == 0 {
+			continue
+		}
+		if m.Claude == nil {
+			m.Claude = map[string]func(context.Context) ([]byte, error){}
+		}
+		m.Claude[name] = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
 	}
 	return m
 }

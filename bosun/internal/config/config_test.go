@@ -543,3 +543,104 @@ func TestLoadQuotaPaceMargin(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadAccountUsageCommand(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: "/home/u", Config: write(t, `
+[account.claude]
+usage_command = ["claude-usage"]
+
+[account.work]
+usage_command = ["claude-usage", "--account", "work"]
+`)})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, want := cfg.Account["claude"].UsageCommand, []string{"claude-usage"}; !slices.Equal(got, want) {
+		t.Errorf("claude usage_command = %q, want %q", got, want)
+	}
+	if got, want := cfg.Account["work"].UsageCommand, []string{"claude-usage", "--account", "work"}; !slices.Equal(got, want) {
+		t.Errorf("work usage_command = %q, want %q", got, want)
+	}
+	for _, tt := range []struct {
+		name, toml, want string
+	}{
+		{"empty usage_command", "[account.claude]\nusage_command = []\n", "usage_command"},
+		{"empty program", "[account.claude]\nusage_command = [\"\", \"--flag\"]\n", "usage_command"},
+		{"unknown key", "[account.claude]\nextra = 1\n", "unknown key account.claude.extra"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)}); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Load error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveAccountKinds(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		toml    string
+		kinds   map[string]string
+		wantErr []string
+	}{
+		{
+			name:  "claude account accepted",
+			toml:  "[account.work]\nusage_command = [\"claude-usage\"]\n",
+			kinds: map[string]string{"work": "claude", "gem": "antigravity"},
+		},
+		{
+			name:    "antigravity account refused",
+			toml:    "[account.gem]\nusage_command = [\"fetch\"]\n",
+			kinds:   map[string]string{"work": "claude", "gem": "antigravity"},
+			wantErr: []string{"usage_command", "gem", "antigravity"},
+		},
+		{
+			name:    "omp account refused",
+			toml:    "[account.glm]\nusage_command = [\"fetch\"]\n",
+			kinds:   map[string]string{"glm": "omp"},
+			wantErr: []string{"usage_command", "glm", "omp"},
+		},
+		{
+			name:    "unknown account refused when kinds are reported",
+			toml:    "[account.ghost]\nusage_command = [\"fetch\"]\n",
+			kinds:   map[string]string{"claude": "claude"},
+			wantErr: []string{`account."ghost"`, "no harness draws on account", `"ghost"`},
+		},
+		{
+			name:  "older worklog with no kinds tolerated",
+			toml:  "[account.claude]\nusage_command = [\"claude-usage\"]\n",
+			kinds: nil,
+		},
+		{
+			name:  "empty account table without usage_command tolerated on non-claude",
+			toml:  "[account.gem]\n",
+			kinds: map[string]string{"gem": "antigravity"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			err = cfg.ResolveAccountKinds(tt.kinds)
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Fatalf("ResolveAccountKinds: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("ResolveAccountKinds succeeded, want error")
+			}
+			for _, w := range tt.wantErr {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}

@@ -1012,3 +1012,94 @@ design = "opus-high"
 		})
 	}
 }
+
+func TestLoadAccountUsageCommand(t *testing.T) {
+	t.Parallel()
+	const base = `
+[harness.claude]
+kind = "claude"
+
+[harness.claude-work]
+kind = "claude"
+account = "work"
+
+[harness.agy]
+kind = "antigravity"
+command = "agy"
+
+[harness.omp]
+kind = "omp"
+
+[[model]]
+name = "default"
+channels = [
+  { harness = "claude" },
+  { harness = "claude-work" },
+  { harness = "agy", pool = "Gemini Models" },
+  { harness = "omp" },
+]
+
+[tier_minimum]
+default = "default"
+`
+	cfg, err := Load(Options{Home: home, Config: write(t, base+`
+[account.claude]
+usage_command = ["claude-usage"]
+
+[account.work]
+reserved = true
+usage_command = ["claude-usage", "--account", "work"]
+`)})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, want := cfg.Account["claude"].UsageCommand, []string{"claude-usage"}; !slices.Equal(got, want) {
+		t.Errorf("claude usage_command = %q, want %q", got, want)
+	}
+	if got, want := cfg.Account["work"].UsageCommand, []string{"claude-usage", "--account", "work"}; !slices.Equal(got, want) {
+		t.Errorf("work usage_command = %q, want %q", got, want)
+	}
+	if cfg.Account["antigravity"].UsageCommand != nil {
+		t.Errorf("antigravity usage_command = %q, want nil", cfg.Account["antigravity"].UsageCommand)
+	}
+
+	for _, tt := range []struct {
+		name string
+		more string
+		want []string
+	}{
+		{
+			name: "antigravity account refused",
+			more: "[account.antigravity]\nusage_command = [\"fetch\"]\n",
+			want: []string{"usage_command", "antigravity", "claude"},
+		},
+		{
+			name: "omp account refused",
+			more: "[account.omp]\nusage_command = [\"fetch\"]\n",
+			want: []string{"usage_command", "omp", "claude"},
+		},
+		{
+			name: "empty usage_command refused",
+			more: "[account.claude]\nusage_command = []\n",
+			want: []string{"usage_command"},
+		},
+		{
+			name: "empty program refused",
+			more: "[account.claude]\nusage_command = [\"\", \"--flag\"]\n",
+			want: []string{"usage_command"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{Home: home, Config: write(t, base+tt.more)})
+			if err == nil {
+				t.Fatal("loaded with no error")
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}

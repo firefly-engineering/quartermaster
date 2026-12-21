@@ -34,6 +34,10 @@ func TestProjectsRead(t *testing.T) {
   "default_accounts": [
     "claude"
   ],
+  "account_kinds": {
+    "claude": "claude",
+    "work": "claude"
+  },
   "projects": [
     {
       "repo": "acme/api",
@@ -94,7 +98,7 @@ func TestProjectsReadNone(t *testing.T) {
 	if err := RunVerb(t.Context(), All(d), "projects", nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	want := "{\n  \"default_accounts\": [\n    \"claude\"\n  ],\n  \"projects\": []\n}\n"
+	want := "{\n  \"default_accounts\": [\n    \"claude\"\n  ],\n  \"account_kinds\": {\n    \"claude\": \"claude\"\n  },\n  \"projects\": []\n}\n"
 	if out.String() != want {
 		t.Errorf("projects = %q, want %q", out.String(), want)
 	}

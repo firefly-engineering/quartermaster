@@ -107,8 +107,12 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # command = "claude-work"
 # account = "work"
 #
+# [account.claude]
+# usage_command = ["claude-usage"]  # optional, claude only: prints status-line JSON (rate_limits) on stdout
+#
 # [account.work]
 # reserved = true               # used only by projects whose `accounts` lists it
+# usage_command = ["claude-usage", "--account", "work"]
 
 [[model]]                       # weakest first: the order is the rank (ADR 0024)
 name = "gemini-carbon"
@@ -201,6 +205,7 @@ After merging, each of these is a load error:
 - `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses, list your models in
   `[[model]]` ...". `worker` is a reserved name;
 - an `[account.<name>]` table or a project's `accounts` entry names an account no harness draws on;
+- an `[account.<name>]` has a `usage_command` and the account is not of kind `claude`, or `usage_command` is empty or has an empty first word;
 - a perimeter (the default non-reserved set, an `<owner>/*` table or a configured project) leaves
   any tier (`default` or any tier in the worklog skill's `## Tiers` table) with no model at or above
   its minimum that has a channel inside it; the error names the project (or default perimeter) and
@@ -209,8 +214,21 @@ After merging, each of these is a load error:
 
 An `[account.<name>]` table sets properties of an account a harness draws on ([ADR 0024]):
 `reserved = true` restricts the account to projects whose `accounts` lists it, so a held personal
-tier never falls back onto a reserved work subscription. A reserved Claude account's usage is read
-the same way as any other: its status line pipes into `worklog quota record --account <name>`.
+tier never falls back onto a reserved work subscription. An optional
+`usage_command = ["<program>", "<arg>", …]`, valid for an account of kind `claude` only (`agy`
+already has `agy usage --json`), reads the account's usage without a live session
+([ADR 0020], [ADR 0025]): never a shell line, its first word is looked up on `PATH`, and
+quartermaster ships no such command and no default (the program and whatever credential it reads
+are the developer's). **Contract:** the command runs outside any sandbox, bounded by a 30s timeout,
+and prints one JSON object on stdout in the shape Claude Code's status line uses
+(`{"rate_limits": {"five_hour": {"used_percentage": 11, "resets_at": 1797857400}, "seven_day": {…}}}`),
+which `quota.ParseStatusline` already reads. A valid output is kept in the cache directory with
+`quota.Record` and read back as usual; the command is skipped when the kept reading is younger than
+one minute. A non-zero exit, timeout or unparsable output keeps nothing, so the last kept reading
+stands (from the command or from a status line), and when the account ends up unknown the failure's
+reason is in the verdict. The status-line path stays: `worklog quota record --account <name>` works
+for accounts with no command and as the fallback. See [`docs/bosun.md`](bosun.md#quota) for an
+example script.
 
 A harness or a model no tier names is allowed. Several harnesses may share a kind ([ADR 0020]):
 claude and its `--model` arguments are one harness serving several models, told apart by their
@@ -679,7 +697,7 @@ tool's fields.
 | `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], models, tier_minimum, harnesses}`, the rituals in config order, `why` the reason when due, with `models` the models weakest first, each `{name, channels: [{harness, quota: {account, pool?}}]}`, and `tier_minimum` the `[tier_minimum]` table (tier, or `default`, to the weakest model that may run it), so a caller can tell which quotas a tier draws on ([ADR 0024]); `harnesses` each harness's `{kind, account}` by name ([ADR 0020]); the models and the minimum let a caller tell which tiers a `harness:<name>` scope covers; the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
 | `dashboard` | Write `Work items.base`, `Dashboard.md`, `Projects.md` and the CSS snippet ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Returns `{files: [{path, result}], committed, skipped?}`, each `result` `written` (new, or overwritten by `force`), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for every file. | — |
-| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts` and `linear`, plus `default_accounts` (every non-reserved account): `{default_accounts, projects: [{repo, linear?: {team, project?}, accounts}]}`, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team and perimeter from it ([bosun](bosun.md)). | — |
+| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts` and `linear`, plus `default_accounts` (every non-reserved account) and `account_kinds` (each configured account name to its harness kind): `{default_accounts, account_kinds?, projects: [{repo, linear?: {team, project?}, accounts}]}`, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team and perimeter from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`). | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt. Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. | `task_dispatch` |
