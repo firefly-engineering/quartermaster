@@ -35,6 +35,7 @@ func wantDefaults() Config {
 		Models:      []Model{{Name: "default", Channels: []Channel{{Harness: "claude"}}}},
 		TierMinimum: map[string]string{"default": "default"},
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
+		Playpen:     Playpen{Command: "playpen"},
 	}
 }
 
@@ -523,6 +524,26 @@ func TestLoadErrors(t *testing.T) {
 			name: "unknown key in a harness",
 			file: "[harness.claude]\nkind = \"claude\"\nmodel = \"opus\"\n",
 			want: []string{"unknown key", "harness.claude.model"},
+		},
+		{
+			name: "a sandbox on a harness not of kind claude",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.glm]\nkind = \"omp\"\nsandbox = \"playpen\"\n",
+			want: []string{"harness.glm.sandbox", `"omp"`},
+		},
+		{
+			name: "a sandbox other than playpen",
+			file: "[harness.claude]\nkind = \"claude\"\nsandbox = \"docker\"\n",
+			want: []string{"harness.claude.sandbox", `"docker"`},
+		},
+		{
+			name: "a sandboxed harness whose account has no minters",
+			file: "[harness.claude]\nkind = \"claude\"\nsandbox = \"playpen\"\n",
+			want: []string{"harness.claude.sandbox", `account."claude".model_minter`},
+		},
+		{
+			name: "a sandboxed harness whose account has no GitHub minter",
+			file: "[harness.claude]\nkind = \"claude\"\nsandbox = \"playpen\"\n[account.claude]\nmodel_minter = [\"mint\"]\n",
+			want: []string{"harness.claude.sandbox", `account."claude".github_minter`},
 		},
 		{
 			name:   "--vault ~ with no home directory",
@@ -1101,5 +1122,30 @@ usage_command = ["claude-usage", "--account", "work"]
 				}
 			}
 		})
+	}
+}
+
+// A claude harness opts into playpen with its account's two minters, and playpen.command
+// defaults to the name looked up on PATH (ADR 0025).
+func TestSandbox(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	cfg, err := Load(Options{Home: home, DefaultPath: write(t, "[harness.claude]\nkind = \"claude\"\nsandbox = \"playpen\"\n"+
+		"[account.claude]\nmodel_minter = [\"mint\", \"model\"]\ngithub_minter = [\"mint\", \"gh\"]\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := cfg.Harness["claude"]; h.Sandbox != SandboxPlaypen || cfg.Playpen.Command != "playpen" {
+		t.Errorf("harness %+v, playpen %+v", h, cfg.Playpen)
+	}
+	if a := cfg.Account["claude"]; !slices.Equal(a.ModelMinter, []string{"mint", "model"}) || !slices.Equal(a.GitHubMinter, []string{"mint", "gh"}) {
+		t.Errorf("account %+v", a)
+	}
+	cfg, err = Load(Options{Home: home, DefaultPath: write(t, "[playpen]\ncommand = \"~/bin/playpen\"\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, "bin", "playpen"); cfg.Playpen.Command != want {
+		t.Errorf("playpen.command %q, want %q", cfg.Playpen.Command, want)
 	}
 }

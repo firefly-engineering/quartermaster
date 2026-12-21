@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -1352,5 +1353,108 @@ func TestFreshPerimeter(t *testing.T) {
 	}
 	if w := f.rex.Writes(); !strings.Contains(w, "claude-work") {
 		t.Errorf("rex writes did not start claude-work:\n%s", w)
+	}
+}
+
+// sandboxed makes the fixture's harness a claude one that runs in playpen (ADR 0025): o/r's
+// trunk, its main bookmark, holds a flake, nix and playpen are fakes, and claude is found on
+// the sandbox's PATH. It returns playpen's path, claude's and the sandbox's state directory.
+func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
+	t.Helper()
+	write(t, filepath.Join(f.jjRepo, "flake.nix"), "{ outputs = _: {}; }\n")
+	write(t, filepath.Join(f.jjRepo, "flake.lock"), "{}\n")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "commit", "-m", "flake")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "main", "-r", "@-")
+	jjCfg := filepath.Join(t.TempDir(), "jj.toml")
+	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n")
+	bin := t.TempDir()
+	playpen, claude, nix := filepath.Join(bin, "playpen"), filepath.Join(bin, "claude"), filepath.Join(bin, "nix")
+	for path, body := range map[string]string{
+		playpen: "exit 0\n",
+		claude:  "exit 0\n",
+		nix: `case "$1" in
+build) case "$*" in *--print-out-paths*) echo /nix/store/aaa-shell-env ;; esac ;;
+path-info) echo /nix/store/aaa-shell-env ;;
+print-dev-env) echo '{"variables":{"PATH":{"value":"/nix/store/aaa-shell-env/bin"}}}' ;;
+esac
+`,
+	} {
+		if err := exectest.WriteScript(path, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg, "PATH="+bin)
+	dir = t.TempDir()
+	f.d.Sandbox = sandbox.Playpen{Exe: playpen, Nix: nix, JJ: f.jjBin, Git: f.gitBin, Env: env, Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}
+	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--model", "opus"}}}
+	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint", "model"}, GitHubMinter: []string{"mint", "gh"}}}
+	return playpen, claude, dir
+}
+
+// A sandboxed harness's fresh agent is typed as playpen's run of the harness's program, by its
+// absolute path, with the generated policy and the project's profile.
+func TestFreshSandboxed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, claude, dir := f.sandboxed(t)
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
+	want := "paste w1/p9 " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " + claude + " --model opus\n"
+	if !strings.Contains(f.rex.Writes(), want) {
+		t.Errorf("rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
+	}
+	b, err := os.ReadFile(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	for _, w := range []string{"path: " + ws + "\n        mode: readwrite", "path: /nix/store/aaa-shell-env\n", "PATH: /nix/store/aaa-shell-env/bin:/usr/bin"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("policy lacks %q:\n%s", w, b)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "runs", "o", "r", "issue-11", "jj.toml")); err != nil || !strings.Contains(string(b), `name = "Dev"`) || !strings.Contains(string(b), `behavior = "drop"`) {
+		t.Errorf("jj config %s, %v", b, err)
+	}
+	if r := f.rec(t, "r-11"); r.State != note.InProgress {
+		t.Errorf("record %+v", r)
+	}
+}
+
+// A launch playpen refuses fails the dispatch with playpen's line, read from the pane, and the
+// record stays TODO.
+func TestFreshSandboxRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, _, _ := f.sandboxed(t)
+	line := "playpen: refusal.cwd.ungranted: cwd /x is outside every granted root — run 01J9"
+	f.rex.Edit(func(s *rextest.State) {
+		s.Exits = map[string]string{playpen: line + "\n"}
+		s.Fail = map[string]string{"start": "did not start"}
+	})
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "playpen refused the run: "+line) || strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("err %v, want playpen's line", err)
+	}
+	if f.records(t) != f.initial {
+		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}
+
+// A project with no flake at trunk is a sandboxed dispatch's failure that says so, before any
+// agent starts.
+func TestFreshSandboxNoFlake(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "set", "main", "-r", "root()", "--allow-backwards")
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "no flake.nix at trunk") {
+		t.Fatalf("err %v, want no flake", err)
+	}
+	if strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
+		t.Errorf("started:\n%s", f.rex.Writes())
 	}
 }

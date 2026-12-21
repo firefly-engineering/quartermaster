@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -987,6 +988,44 @@ func TestRemovedCheckoutIsUntrusted(t *testing.T) {
 			}
 			if got.String() != c.want {
 				t.Errorf("trust file %s, want %s", got.String(), c.want)
+			}
+		})
+	}
+}
+
+// TestRemovedCheckoutDropsItsSandbox: the refresh that removes a checkout removes its run's
+// sandbox directory, its policy and GC root, and leaves another run's; a kept checkout keeps it.
+func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/o/r/issue-1"
+	for _, c := range []struct {
+		name string
+		git  error
+	}{{"removed", nil}, {"checkout kept", errors.New("dirty")}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for _, name := range []string{"issue-1", "issue-10"} {
+				run := sandbox.RunDir(dir, "o/r", name)
+				if err := os.MkdirAll(run, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(run, "policy.yaml"), []byte("version: 1\n"), 0o444); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v := newVault(t)
+			v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
+			plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(),
+				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, SandboxDir: dir})
+			if w := plan.Warnings(); len(w) != 0 {
+				t.Errorf("warnings %q", w)
+			}
+			if _, err := os.Stat(sandbox.RunDir(dir, "o/r", "issue-1")); (err == nil) != (c.git != nil) {
+				t.Errorf("issue-1's run directory: %v", err)
+			}
+			if _, err := os.Stat(sandbox.RunDir(dir, "o/r", "issue-10")); err != nil {
+				t.Errorf("issue-10's run directory: %v", err)
 			}
 		})
 	}

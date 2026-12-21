@@ -72,8 +72,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
@@ -87,6 +89,9 @@ type Reconciler struct {
 	// TrustFiles are the settings files a fresh dispatch may have trusted its checkout in (package
 	// trust): removing the checkout drops it from them.
 	TrustFiles []string
+	// SandboxDir is the worklog's sandbox state (package sandbox): removing a checkout removes its
+	// run's policy and GC root there. "" has none.
+	SandboxDir string
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -432,6 +437,12 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 		return m, reason
 	}
 	m.Workspace = rec.WS
+	if g.SandboxDir != "" {
+		owner, repo, name := dispatch.SplitCheckout(rec.WS)
+		if err := sandbox.Remove(g.SandboxDir, owner+"/"+repo, name); err != nil {
+			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but not its sandbox's policy: %v; remove it by hand", rec.ID, rec.WS, err))
+		}
+	}
 	for _, f := range g.TrustFiles {
 		if err := trust.Remove(f, rec.WS); err != nil {
 			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted: %v; remove it there by hand", rec.ID, rec.WS, err))
