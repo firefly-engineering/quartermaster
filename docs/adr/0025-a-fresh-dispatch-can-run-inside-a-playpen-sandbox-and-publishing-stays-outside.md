@@ -27,8 +27,9 @@ So (settled with the developer on 2026-12-21, epic
   repository. It is passed as `playpen run --policy <file>`, and holds:
   - the project's devshell closure as the toolchain, cached by `flake.lock` hash;
   - an explicit `PATH` of the closure's `bin` directories;
-  - tool configs that never touch the host's: `GIT_CONFIG_NOSYSTEM=1`, an `XDG_CONFIG_HOME`
-    in a provisioned area, and a generated read-only jj config with the identity and
+  - `HOME` set to a per-project area, so every tool's default cache and config directory
+    lands inside, with no variable per language and nothing read from the host's;
+  - `GIT_CONFIG_NOSYSTEM=1`, and a generated read-only jj config with the identity and
     `signing.behavior = "drop"`;
   - the model-API route, with the minter of the **account** the dispatch resolved
     ([ADR 0024](0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md));
@@ -94,8 +95,9 @@ On this repo, playpen `64077b9`, macOS 27:
 - The publishing gate is where the project's full gate runs, on the fetched commits, before
   anything is signed.
 - A harness gains `sandbox`. Config refuses it on any kind but `claude`.
-- The skills a sandboxed worker needs are copied into the project's claude state: the
-  developer's are symlinks into store paths outside the closure.
+- The developer's `CLAUDE.md` and skills are copied into the project's claude state: on the
+  host they are symlinks into store paths outside the closure. The developer's `settings.json`
+  is not: its hooks, plugins and MCP servers point outside the boundary.
 - The launch names the model: under a setup-token, claude's default is not the developer's.
 - `internal/rex` takes a pane's kind from the status record when the foreground is the
   supervisor.
