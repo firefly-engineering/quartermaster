@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
 
 // removeCheckout removes ws, `<workspace_root>/<owner>/<repo>/<name>`, a finished fresh
 // dispatch's checkout, from the project of owner/repo, as dispatch made it there (ADR 0004):
-// with jj when the project has .jj, else with git. It returns "" once ws is removed, or found
+// with jj when the project has .jj, else with git. A sandboxed run's clone, told by the checkout
+// itself (dispatch.IsClone), has its commits fetched into the project first (ADR 0025). It returns "" once ws is removed, or found
 // gone, else why it stays, to be retried by the next refresh.
 func (g *gatherer) removeCheckout(ctx context.Context, ws string) (reason string) {
 	owner, name, _ := dispatch.SplitCheckout(ws)
@@ -23,9 +23,12 @@ func (g *gatherer) removeCheckout(ctx context.Context, ws string) (reason string
 		return fmt.Sprintf("removing checkout %s: neither projects.root nor projects.%q.path is set; retried next refresh", ws, repo)
 	}
 	var err error
-	if fi, statErr := os.Stat(filepath.Join(project, ".jj")); statErr == nil && fi.IsDir() {
+	switch {
+	case dispatch.IsClone(ws):
+		err = g.cloneRemove(ctx, project, ws)
+	case dispatch.IsJJ(project):
 		err = g.jjRemove(ctx, project, ws)
-	} else {
+	default:
 		err = g.gitRemove(ctx, project, ws)
 	}
 	if err != nil {

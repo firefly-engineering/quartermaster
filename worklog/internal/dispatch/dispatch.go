@@ -381,7 +381,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	agentName := send.AgentName(repo, j.suffix(), taken)
-	if res.Reused, err = d.workspace(ctx, checkout, ws, wsName); err != nil {
+	if res.Reused, err = d.workspace(ctx, checkout, ws, wsName, harness.Sandbox != ""); err != nil {
 		return Result{}, err
 	}
 	res.Workspace = ws

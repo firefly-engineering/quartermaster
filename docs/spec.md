@@ -982,6 +982,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      integration links the PR ([ADR 0013]); `<owner>/<repo>` is its item's project. A beadwork ref's is
      named after its task id, lowercased, with any character but a letter, digit or `-` made a
      `-` (`bw-a1b2`, a child's `bw-a1b2-1`). An existing checkout for the ref is reused, never clobbered.
+     A harness with `sandbox` set ([ADR 0025]) gets a **clone** at that path instead, made
+     unconfined: `jj git clone --colocate` of the project's origin when it has `.jj`, else `git
+     clone` and `git switch -c <name>`. The URL is the project's origin, an SSH GitHub URL
+     (`git@github.com:o/r.git`, `ssh://git@github.com/o/r.git`) rewritten to HTTPS, since a sandboxed
+     run holds no SSH key; any other URL is used as it is. `.quartermaster/` is added to the
+     clone's `.git/info/exclude`, so the worker's report is never tracked. A clone is told from a
+     workspace by the checkout (`dispatch.IsClone`: its `.jj/repo` is a directory, or with no `.jj`
+     its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
+     found at the path is reused as it is, and so is a workspace or worktree there, whatever the
+     harness's `sandbox` is by then.
      A creation that fails partway leaves no checkout: the directory it made is removed, a jj
      workspace it registered is forgotten, and the git worktree record is pruned; the error is
      reported with the cleanup's own, if that failed too. A directory that was there before is
@@ -1120,6 +1130,19 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      path, and no other, is dropped from `trustedWorkspaces` of every harness's `trust_file`; a
      file that cannot be edited is a `warnings` line, not a failure, and is not retried. A
      sandboxed run's directory (step 4), its policy and GC root, goes with the checkout.
+     A **clone** ([ADR 0025]) is not forgotten, there is nothing to forget in the project: its
+     commits are fetched into the project's checkout first. The clone is the worker's, so
+     `refresh` never runs git or jj in it, nor with it as the working directory (its config could
+     name an fsmonitor command or a signing program): it only fetches, from the project, with
+     the clone as the path. jj: `jj git remote add qm-<name> <ws>`, `jj git fetch --remote
+     qm-<name>`, a local bookmark `qm/<name>/<bookmark>` for each fetched bookmark, then `jj git
+     remote remove`. git: `git fetch <ws> '+refs/heads/*:refs/heads/qm/<name>/*'`. So only work the
+     worker committed and bookmarked (git: put on a branch) is carried; uncommitted edits and
+     unbookmarked commits go with the directory. The `qm/<name>/` namespace, `<name>` being the
+     checkout's directory name, holds every bookmark of the run whatever the worker called it, and
+     never touches a bookmark of the project's own; publishing from outside (ADR 0025) reads it
+     there. Then the directory is deleted. A fetch that fails keeps the clone and `ws=`, a skipped
+     item the next `refresh` retries.
      The branch (`issue-<N>`, `<team>-<n>`, the task id or the item id) is never deleted, merged or not: committed work stays
      recoverable.
   9. A worker that can't finish moves its item to `WAITING` with its summary

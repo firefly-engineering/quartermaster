@@ -1365,6 +1365,7 @@ func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 	write(t, filepath.Join(f.jjRepo, "flake.lock"), "{}\n")
 	f.run(t, f.jjBin, "-R", f.jjRepo, "commit", "-m", "flake")
 	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "main", "-r", "@-")
+	f.withOrigin(t, f.jjRepo, "o/r")
 	jjCfg := filepath.Join(t.TempDir(), "jj.toml")
 	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n")
 	bin := t.TempDir()
@@ -1457,4 +1458,31 @@ func TestFreshSandboxNoFlake(t *testing.T) {
 	if strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
 		t.Errorf("started:\n%s", f.rex.Writes())
 	}
+}
+
+// withOrigin gives project, whose main bookmark is its trunk, an origin: a bare repository it
+// pushes main to. The origin is named by the SSH URL of repo, as a developer's checkout has, and
+// git's insteadOf sends the HTTPS URL a sandboxed run clones from to the bare repository, so the
+// tests stay offline. It returns the bare repository's path.
+func (f *fixture) withOrigin(t *testing.T, project, repo string) string {
+	t.Helper()
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	f.run(t, f.gitBin, "init", "--bare", "-b", "main", bare)
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	write(t, cfg, "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n"+
+		"[url \""+bare+"\"]\n\tinsteadOf = https://github.com/"+repo+".git\n")
+	f.toolchain = slices.DeleteFunc(f.toolchain, func(e string) bool { return strings.HasPrefix(e, "GIT_CONFIG_GLOBAL=") })
+	f.toolchain = append(f.toolchain, "GIT_CONFIG_GLOBAL="+cfg)
+	f.d.Env = f.toolchain
+	ssh := "git@github.com:" + repo + ".git"
+	if _, err := os.Stat(filepath.Join(project, ".jj")); err == nil {
+		f.run(t, f.jjBin, "-R", project, "git", "remote", "add", "origin", bare)
+		f.run(t, f.jjBin, "-R", project, "git", "push", "--remote", "origin", "-b", "main")
+		f.run(t, f.jjBin, "-R", project, "git", "remote", "set-url", "origin", ssh)
+	} else {
+		f.run(t, f.gitBin, "-C", project, "remote", "add", "origin", bare)
+		f.run(t, f.gitBin, "-C", project, "push", "origin", "HEAD:refs/heads/main")
+		f.run(t, f.gitBin, "-C", project, "remote", "set-url", "origin", ssh)
+	}
+	return bare
 }
