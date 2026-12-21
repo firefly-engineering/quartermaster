@@ -333,6 +333,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	harness := on.Harness
 	res.Model, res.Harness = on.Model, on.HarnessName
+	if harness.Sandbox != "" && harness.Kind != quota.KindClaude {
+		return Result{}, fmt.Errorf("%s: harness %s: a sandboxed fresh dispatch runs kind claude only, for now (#449)", rec.ID, on.HarnessName)
+	}
 	if w := on.Warning(); w != "" {
 		res.Warnings = []string{w}
 	}

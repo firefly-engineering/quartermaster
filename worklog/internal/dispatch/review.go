@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -54,8 +55,11 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 		return "", fmt.Errorf("the reviewer runs sandboxed: %w", err)
 	}
 	harness := on.Harness
-	if harness.Sandbox == "" {
+	switch {
+	case harness.Sandbox == "":
 		return "", fmt.Errorf("the reviewer's channel %s is not sandboxed", on)
+	case harness.Kind != quota.KindClaude:
+		return "", fmt.Errorf("the reviewer's channel %s: a sandboxed run is kind claude only, for now (#449)", on)
 	}
 	c := d.client()
 	if r.Pane != "" {

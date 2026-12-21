@@ -329,7 +329,7 @@ func writeGitConfig(path, name, email string) (string, error) {
 type (
 	document struct {
 		Version    int                  `yaml:"version"`
-		Minters    map[string]minter    `yaml:"minters"`
+		Minters    map[string]minter    `yaml:"minters,omitempty"`
 		Workspaces map[string]workspace `yaml:"workspaces"`
 		Profiles   map[string]profile   `yaml:"profiles"`
 	}
@@ -338,7 +338,7 @@ type (
 	}
 	workspace struct {
 		Roots []root          `yaml:"roots"`
-		Areas map[string]area `yaml:"areas"`
+		Areas map[string]area `yaml:"areas,omitempty"`
 	}
 	root struct {
 		Path string `yaml:"path"`
@@ -352,7 +352,7 @@ type (
 		Workspaces  []string `yaml:"workspaces,flow"`
 		Toolchain   []root   `yaml:"toolchain"`
 		Env         env      `yaml:"env"`
-		Credentials []route  `yaml:"credentials"`
+		Credentials []route  `yaml:"credentials,omitempty"`
 	}
 	env struct {
 		Set map[string]any `yaml:"set"`
