@@ -1049,6 +1049,12 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
      found at the path is reused as it is, and so is a workspace or worktree there, whatever the
      harness's `sandbox` is by then.
+     A clone reused by a sandboxed harness cannot fetch, so before the agent starts the worklog
+     writes origin's branches into it as `.quartermaster/origin.bundle` (`refs/remotes/origin/*`),
+     and the prompt says how to take them (`dispatch.BundleNote`). It runs no git or jj in the
+     clone, whose config is the worker's: a throwaway bare repository fetches the HTTPS origin and
+     creates the bundle, and a `.quartermaster` that is not a directory (a link out) is refused. A
+     fetch that fails is an error: the checkout stays, and the record is not moved.
      A creation that fails partway leaves no checkout: the directory it made is removed, a jj
      workspace it registered is forgotten, and the git worktree record is pruned; the error is
      reported with the cleanup's own, if that failed too. A directory that was there before is

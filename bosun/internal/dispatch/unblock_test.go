@@ -55,7 +55,7 @@ func TestNewEvidence(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			e := newEvidence("web-1", sha, tt.checks, tt.comments, tt.handled)
+			e := newEvidence("web-1", sha, tt.checks, tt.comments, "", tt.handled)
 			var com []string
 			for _, c := range e.comments {
 				com = append(com, c.URL)
@@ -74,7 +74,7 @@ func TestNewEvidence(t *testing.T) {
 // the right kind and title in the right project, and no other.
 func TestRecordRoundTrip(t *testing.T) {
 	t.Parallel()
-	e := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, nil)
+	e := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, "", nil)
 	body := partHeader + "\n\n" + strings.Join(e.lines("web-1"), "\n")
 	parts := []worklog.Part{
 		{Repo: "o/a", N: 1, Kind: PartKind, Title: PartTitle, Body: body},
@@ -88,7 +88,7 @@ func TestRecordRoundTrip(t *testing.T) {
 	if len(handledLines(parts, "o/c")) != 0 || len(handledLines(parts, "o/z")) != 0 {
 		t.Error("a Part of another kind or project was read")
 	}
-	if again := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, h); !again.none() {
+	if again := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, "", h); !again.none() {
 		t.Errorf("the recorded evidence is new again: %+v", again)
 	}
 }
@@ -112,6 +112,7 @@ type reviews struct {
 	prs      map[string][]automerge.Open
 	checks   map[string][]automerge.Check // by head sha
 	comments map[int][]automerge.Comment  // by PR number
+	merge    map[int]*bool                // by PR number; absent is mergeable
 	err      error
 	calls    []string
 }
@@ -130,6 +131,16 @@ func (f *reviews) Comments(_ context.Context, _ string, n int) ([]automerge.Comm
 	f.calls = append(f.calls, "comments")
 	return f.comments[n], f.err
 }
+
+func (f *reviews) Mergeable(_ context.Context, _ string, n int) (*bool, error) {
+	f.calls = append(f.calls, "mergeable "+itoa(n))
+	if m, ok := f.merge[n]; ok {
+		return m, f.err
+	}
+	return &yes, f.err
+}
+
+var yes, no = true, false
 
 type agents struct {
 	status map[string]string
@@ -537,5 +548,128 @@ func TestUnblockPrivateTaskByBranch(t *testing.T) {
 	wantLog := []string{"dispatch bw-a1b2 fresh instruction", "part o/r n=1 Agent batch: Unblocked"}
 	if !slices.Equal(n.log, wantLog) {
 		t.Errorf("log %q, want %q", n.log, wantLog)
+	}
+}
+
+func TestConflictEvidence(t *testing.T) {
+	t.Parallel()
+	const sha = "abc123"
+	handled := map[string]bool{recordLine("web-1", conflictKey("old")): true}
+	if e := newEvidence("web-1", sha, nil, nil, "main", nil); e.none() || e.conflict != "main" {
+		t.Errorf("a conflict is no evidence: %+v", e)
+	}
+	if e := newEvidence("web-1", "old", nil, nil, "main", handled); !e.none() {
+		t.Errorf("the same head still conflicting is new again: %+v", e)
+	}
+	if e := newEvidence("web-1", sha, nil, nil, "main", handled); e.none() {
+		t.Error("a new head conflicting is not new")
+	}
+	if got := newEvidence("web-1", sha, nil, nil, "main", nil).lines("web-1"); !slices.Equal(got, []string{"- web-1 conflict @ abc123"}) {
+		t.Errorf("lines %q", got)
+	}
+
+	p := pr(5, sha)
+	draft := p
+	draft.Draft = true
+	tests := []struct {
+		name      string
+		pr        automerge.Open
+		under     []automerge.Open
+		merge     map[int]*bool
+		yes, wait bool
+	}{
+		{"conflicting", p, nil, map[int]*bool{5: &no}, true, false},
+		{"mergeable", p, nil, map[int]*bool{5: &yes}, false, false},
+		{"not computed yet", p, nil, map[int]*bool{5: nil}, false, true},
+		{"a draft", draft, nil, map[int]*bool{5: &no}, false, false},
+		{"over a mergeable PR", p, []automerge.Open{pr(4, "s4")}, map[int]*bool{5: &no, 4: &yes}, true, false},
+		{"over a conflicting PR", p, []automerge.Open{pr(4, "s4"), pr(3, "s3")}, map[int]*bool{5: &no, 4: &yes, 3: &no}, false, false},
+		{"over a PR not computed yet", p, []automerge.Open{pr(4, "s4")}, map[int]*bool{5: &no, 4: nil}, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if yes, wait := conflicts(tt.pr, tt.under, tt.merge); yes != tt.yes || wait != tt.wait {
+				t.Errorf("conflicts = %v, %v; want %v, %v", yes, wait, tt.yes, tt.wait)
+			}
+		})
+	}
+}
+
+func TestConflictInstruction(t *testing.T) {
+	t.Parallel()
+	got := evidence{sha: "abc", conflict: "issue-4"}.instruction("https://github.com/o/r/pull/5")
+	for _, want := range []string{"https://github.com/o/r/pull/5", "`issue-4`", "`issue-4@origin`", "never a merge", "both sides' intent", "gates", "push"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("instruction lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "checks are failing") || strings.Contains(got, "review comments") {
+		t.Errorf("instruction names evidence there is none of:\n%s", got)
+	}
+}
+
+// stackPR is PR n of a stack: its head issue-n on base.
+func stackPR(n int, base string) automerge.Open {
+	o := pr(n, "sha"+itoa(n))
+	o.Base = base
+	return o
+}
+
+// TestUnblockConflictStack has a stack main <- #4 <- #5, both conflicting: only #4, the lowest,
+// is unblocked. Once #4 merges cleanly, #5's conflict counts, once for its head.
+func TestUnblockConflictStack(t *testing.T) {
+	t.Parallel()
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {stackPR(4, "main"), stackPR(5, "issue-4")}},
+		merge: map[int]*bool{4: &no, 5: &no}}
+	day := worklog.Day{Items: []worklog.Item{inReview("o/r", "r-4", 4), inReview("o/r", "r-5", 5)}}
+	n := &notes{day: day}
+	out, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(n.log, []string{"dispatch r-4 fresh instruction", "part o/r n=1 Agent batch: Unblocked"}) {
+		t.Fatalf("log %q", n.log)
+	}
+	if !strings.Contains(n.instructions[0], "conflicts with its base `main`") || !strings.Contains(n.instructions[0], "pull/4") {
+		t.Errorf("instruction %q", n.instructions[0])
+	}
+	if !strings.Contains(n.parts[0].Body, "- r-4 conflict @ sha4") || strings.Contains(n.parts[0].Body, "r-5") {
+		t.Errorf("part %q", n.parts[0].Body)
+	}
+	if !strings.Contains(out, "conflicts with main") {
+		t.Errorf("out %q", out)
+	}
+
+	rv.merge[4] = &yes
+	day.Parts = n.parts
+	day.Items[0].State = "IN_PROGRESS"
+	n = &notes{day: day}
+	if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.instructions) != 1 || !strings.Contains(n.instructions[0], "`issue-4`") {
+		t.Fatalf("log %q", n.log)
+	}
+	day.Parts = n.parts
+	n = &notes{day: day}
+	if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 0 {
+		t.Errorf("the same conflicting head was unblocked again: %q", n.log)
+	}
+}
+
+// TestUnblockConflictNotYet leaves an item whose PR's mergeability GitHub has not computed.
+func TestUnblockConflictNotYet(t *testing.T) {
+	t.Parallel()
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, merge: map[int]*bool{5: nil}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+	if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 0 {
+		t.Errorf("log %q", n.log)
 	}
 }

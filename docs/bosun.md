@@ -741,7 +741,17 @@ An item is unblocked when all of these hold:
 The item is then dispatched `fresh` (`dispatch` with `"mode": "fresh"` and an `instruction`).
 The worklog reuses the checkout, closes the previous agent's tab under its guards, and moves the
 item to `IN_PROGRESS`. The instruction names the PR, then what to fix: the failing checks, and
-how to read them, and the links of the new review comments.
+how to read them, the links of the new review comments, and a conflict with its base.
+
+For a conflict the worker is told to rebase the branch onto the base's current head (jj:
+`jj rebase` onto `<base>@origin`, never a merge of the base into the branch), resolve each
+conflict keeping both sides' intent and say in the PR when two intents contradict, then run the
+project's gates and push the rewritten branch. That instruction is the developer's standing
+approval for a worker to rewrite the PR branch of its own item, for that rebase only. A sandboxed
+run ([ADR 0025](adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md))
+cannot fetch or push: the worklog writes origin's branches into its clone as
+`.quartermaster/origin.bundle` before the dispatch (spec §9.2), and its prompt ends with the
+report closing line, so it commits and the publisher pushes.
 
 ### Evidence
 
@@ -752,6 +762,11 @@ how to read them, and the links of the new review comments.
 - A **review comment**: an inline comment that starts a thread (a reply answers one), a submitted
   review with a body or one that requests changes, or a comment in the PR's conversation. A
   bot's is left out: its checks speak for it.
+- A **conflict**: GitHub reports the PR not `mergeable` (`mergeable: false`), so it conflicts
+  with its base. A mergeability GitHub has not computed yet (null) is none, and the item is read
+  again next tick; a draft is none; a PR blocked only by a missing review is mergeable, so none.
+  In a stack each PR conflicts against its own base branch: the lowest conflicting PR of the
+  stack is the evidence, and a conflicting PR above it is not, until that one merges cleanly.
 
 ### Once per evidence
 
@@ -764,13 +779,15 @@ highest when the note has none) with one line more per piece of evidence:
 ```
 - web-12 check `lint` @ 3f2a9c1d...
 - web-12 comment https://github.com/acme/web/pull/9#discussion_r1
+- web-12 conflict @ 3f2a9c1d...
 ```
 
 Each dispatch also writes a line ahead of its evidence, `- web-12 unblock 2`, numbered by the
 item's dispatches so far in the note. A Part from before this line has none and counts none.
 
 A red check is the check's name on one head SHA: the same check red again on the same head is
-the same evidence, a push makes it new. A comment is its permalink. The pass reads the Parts
+the same evidence, a push makes it new. A conflict is likewise the conflict on one head: a worker
+that could not fix it is not sent back for it again until it pushes. A comment is its permalink. The pass reads the Parts
 back with `read` and acts only on evidence with no line. Deleting a line has bosun act on it
 again. The dispatch goes first and the record after, so a refused dispatch (its worker is
 running, rex is down) leaves the evidence unhandled and the next pass retries; a record that
@@ -803,12 +820,12 @@ dispatch that fails still takes its slot. The step hands the free slots to the p
 `IN_REVIEW` items is a check in front of the picks alone, and leaves unblocking to run.
 
 A failure on one item (GitHub, a refused dispatch) is reported with the item and the pass goes
-on. The pass prints one line per unblock: `unblocked ^web-12: <PR>: failing lint; 2 new review comment(s)`.
+on. The pass prints one line per unblock: `unblocked ^web-12: <PR>: failing lint; 2 new review comment(s); conflicts with main`.
 
 ## Backoff
 
 Most watched PRs sit unchanged for hours. bosun re-checks one less often while it stays so, in
-the unblock step (each `IN_REVIEW` item's PR, its head, checks and comments) and the merge pass
+the unblock step (each `IN_REVIEW` item's PR, its head, checks, comments and mergeability) and the merge pass
 (each stack's PRs and the gates' reads of them).
 
 Per watched ref bosun keeps, in `backoff.json` in its state directory, what the last check read,

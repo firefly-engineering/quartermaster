@@ -481,6 +481,7 @@ case "$*" in
   "api --paginate repos/o/web/pulls/9/comments?per_page=100") echo '[]' ;;
   "api --paginate repos/o/web/pulls/9/reviews?per_page=100") echo '[]' ;;
   "api --paginate repos/o/web/issues/9/comments?per_page=100") echo '[]' ;;
+  "api repos/o/web/pulls/9") echo '{"mergeable":true}' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac
 `)

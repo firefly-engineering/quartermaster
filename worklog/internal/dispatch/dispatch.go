@@ -389,6 +389,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	res.Workspace = ws
+	// A clone reused for a sandboxed run cannot fetch: origin's branches go in as a file.
+	bundled := res.Reused && harness.Sandbox != "" && IsClone(ws)
+	if bundled {
+		if err := d.originBundle(ctx, checkout, ws); err != nil {
+			return Result{}, fmt.Errorf("bringing origin's branches into the clone: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
+		}
+	}
 
 	// agy asks about a folder it does not know, and the agent would wait on the answer.
 	if harness.TrustFile != "" {
@@ -445,6 +452,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	closing := send.Closing(send.Item(rec.ID), res.Path)
 	if harness.Sandbox != "" {
 		closing = send.ClosingSandboxed // no worklog tool inside the boundary
+	}
+	if bundled {
+		text += "\n\n" + BundleNote
 	}
 	prompt := text + "\n\n" + closing
 	if err := c.AgentPrompt(ctx, pane, harness.Prompt(prompt)); err != nil {

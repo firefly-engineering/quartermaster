@@ -20,6 +20,8 @@ type Reviews interface {
 	OpenPRs(ctx context.Context, repo string) ([]automerge.Open, error)
 	Checks(ctx context.Context, repo, sha string) ([]automerge.Check, error)
 	Comments(ctx context.Context, repo string, n int) ([]automerge.Comment, error)
+	// Mergeable is false when PR n conflicts with its base, nil while GitHub has not computed it.
+	Mergeable(ctx context.Context, repo string, n int) (*bool, error)
 }
 
 // Agents is what the unblock step reads of rex.
@@ -52,15 +54,62 @@ type evidence struct {
 	sha      string // the head the checks ran on
 	checks   []string
 	comments []automerge.Comment
+	conflict string // the base the PR conflicts with, "" for none
 }
 
-func (e evidence) none() bool { return len(e.checks) == 0 && len(e.comments) == 0 }
+func (e evidence) none() bool { return len(e.checks) == 0 && len(e.comments) == 0 && e.conflict == "" }
 
 // checkKey and commentKey name a piece of evidence, as the Part records it. A red check is the
 // check's name on one head: the same check red again on the same head is the same evidence, and
 // a new head (a push) makes it new. A comment is its permalink.
 func checkKey(name, sha string) string { return "check `" + name + "` @ " + sha }
 func commentKey(url string) string     { return "comment " + url }
+
+// conflictKey names a PR's conflict with its base on one head: the same head still conflicting is
+// the same evidence, and a push makes it new.
+func conflictKey(sha string) string { return "conflict @ " + sha }
+
+// below is the chain of open PRs under pr in its stack, nearest first: the PR whose head is pr's
+// base, then the one under it, and so on. A fork's PR is no one's base.
+func below(opens []automerge.Open, pr automerge.Open) []automerge.Open {
+	var out []automerge.Open
+	for cur, seen := pr, map[int]bool{pr.Number: true}; ; {
+		i := slices.IndexFunc(opens, func(o automerge.Open) bool { return o.Head == cur.Base && !o.Fork })
+		if i < 0 || seen[opens[i].Number] {
+			return out
+		}
+		cur = opens[i]
+		seen[cur.Number] = true
+		out = append(out, cur)
+	}
+}
+
+// conflicts reports whether pr's conflict with its base is evidence, from the mergeability of pr
+// and of the PRs under it (under, from below): GitHub's mergeable, nil while not computed. A draft
+// is none; nor is a PR with a conflicting one under it, since the lowest conflicting PR of a stack
+// is the one to fix. wait reports a mergeability not yet computed that would decide it: the next
+// tick reads it again.
+func conflicts(pr automerge.Open, under []automerge.Open, mergeable map[int]*bool) (yes, wait bool) {
+	if pr.Draft {
+		return false, false
+	}
+	m := mergeable[pr.Number]
+	if m == nil {
+		return false, true
+	}
+	if *m {
+		return false, false
+	}
+	for _, o := range under {
+		switch m := mergeable[o.Number]; {
+		case m == nil:
+			return false, true
+		case !*m:
+			return false, false
+		}
+	}
+	return true, false
+}
 
 // recordLine is the line of the Part that records key as handled for item id.
 func recordLine(id, key string) string { return "- " + id + " " + key }
@@ -105,8 +154,13 @@ func handledLines(parts []worklog.Part, repo string) map[string]bool {
 // newEvidence is what is red on a PR's head sha, or said on it, that the record of item id
 // (handled, from handledLines) does not hold. A red check run twice, or both a run and a status,
 // of one name is one piece.
-func newEvidence(id, sha string, checks []automerge.Check, comments []automerge.Comment, handled map[string]bool) evidence {
+//
+// conflict is the base the PR conflicts with, "" for none: evidence once per head.
+func newEvidence(id, sha string, checks []automerge.Check, comments []automerge.Comment, conflict string, handled map[string]bool) evidence {
 	e := evidence{sha: sha}
+	if conflict != "" && !handled[recordLine(id, conflictKey(sha))] {
+		e.conflict = conflict
+	}
 	for _, c := range checks {
 		if c.Red() && !slices.Contains(e.checks, c.Name) && !handled[recordLine(id, checkKey(c.Name, sha))] {
 			e.checks = append(e.checks, c.Name)
@@ -128,6 +182,9 @@ func (e evidence) lines(id string) []string {
 	}
 	for _, c := range e.comments {
 		out = append(out, recordLine(id, commentKey(c.URL)))
+	}
+	if e.conflict != "" {
+		out = append(out, recordLine(id, conflictKey(e.sha)))
 	}
 	return out
 }
@@ -154,7 +211,14 @@ func (e evidence) instruction(prURL string) string {
 		}
 		b.WriteString("\n\nAddress each one and push. Answer in its thread: do not leave a new comment of your own on the PR's conversation.")
 	}
-	b.WriteString("\n\nWhen the PR is green and the comments are answered, move the item back to IN_REVIEW.")
+	if e.conflict != "" {
+		fmt.Fprintf(&b, "\n\nIt conflicts with its base `%s`. Rebase its branch onto the base's current head "+
+			"(jj: `jj rebase` onto `%s@origin`), never a merge of the base into the branch. "+
+			"Resolve each conflict keeping both sides' intent, and say in the PR when two intents contradict. "+
+			"Then run the project's gates and push the rewritten branch, or, in a run told below to write a report, commit it: the publisher pushes. "+
+			"This is the developer's approval to rewrite this PR's branch, for this rebase only.", e.conflict, e.conflict)
+	}
+	b.WriteString("\n\nWhen the PR is green, merges cleanly and the comments are answered, move the item back to IN_REVIEW.")
 	return b.String()
 }
 
@@ -271,8 +335,12 @@ func (r *run) pruneWatched(repos []string) {
 
 // readFingerprint is what a check of a PR read: its head, labels, check states, and its comments'
 // count and latest one. Any difference is a change.
-func readFingerprint(pr automerge.Open, checks []automerge.Check, comments []automerge.Comment) string {
-	parts := []string{pr.HeadSHA, strings.Join(pr.Labels, "\n")}
+func readFingerprint(pr automerge.Open, checks []automerge.Check, comments []automerge.Comment, mergeable *bool) string {
+	m := "unknown"
+	if mergeable != nil {
+		m = strconv.FormatBool(*mergeable)
+	}
+	parts := []string{pr.HeadSHA, strings.Join(pr.Labels, "\n"), m}
 	for _, c := range checks {
 		parts = append(parts, c.Name+"="+c.Why+"/"+strconv.FormatBool(c.Green))
 	}
@@ -289,6 +357,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 	}
 	var opens []automerge.Open
 	var loaded bool
+	merge := map[int]*bool{} // by PR number, as read this pass
 	handled := handledLines(r.day.Parts, repo)
 	rec := recorderFor(r.day.Parts, repo)
 	for _, it := range items {
@@ -330,9 +399,21 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
 			continue
 		}
-		ev := newEvidence(it.ID, pr.HeadSHA, checks, comments, handled)
+		under, err := r.mergeability(ctx, repo, opens, pr, merge)
+		if err != nil {
+			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
+			continue
+		}
+		conflict, wait := conflicts(pr, under, merge)
+		base := ""
+		if conflict {
+			base = pr.Base
+		}
+		ev := newEvidence(it.ID, pr.HeadSHA, checks, comments, base, handled)
 		if ev.none() {
-			r.Backoff.Observe(key, readFingerprint(pr, checks, comments))
+			if !wait { // a mergeability not computed yet is read again next tick
+				r.Backoff.Observe(key, readFingerprint(pr, checks, comments, merge[pr.Number]))
+			}
 			continue
 		}
 		// What follows acts on the evidence, or fails and leaves the item due next tick.
@@ -382,6 +463,40 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 	}
 }
 
+// mergeability reads into merge the mergeability of pr and, when pr conflicts, of the PRs under
+// it in its stack, which it returns. A PR read already this pass is not read again.
+func (r *run) mergeability(ctx context.Context, repo string, opens []automerge.Open, pr automerge.Open, merge map[int]*bool) ([]automerge.Open, error) {
+	read := func(o automerge.Open) error {
+		if _, ok := merge[o.Number]; ok {
+			return nil
+		}
+		m, err := r.Reviews.Mergeable(ctx, repo, o.Number)
+		if err == nil {
+			merge[o.Number] = m
+		}
+		return err
+	}
+	if pr.Draft {
+		return nil, nil
+	}
+	if err := read(pr); err != nil {
+		return nil, err
+	}
+	if m := merge[pr.Number]; m == nil || *m {
+		return nil, nil
+	}
+	under := below(opens, pr)
+	for _, o := range under {
+		if err := read(o); err != nil {
+			return nil, err
+		}
+		if m := merge[o.Number]; m == nil || !*m {
+			break // the rest cannot change the verdict
+		}
+	}
+	return under, nil
+}
+
 // describe is the pass's line about what e is: "<pr>: failing lint, test; 2 new comments".
 func (e evidence) describe(prURL string) string {
 	var parts []string
@@ -390,6 +505,9 @@ func (e evidence) describe(prURL string) string {
 	}
 	if n := len(e.comments); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d new review comment(s)", n))
+	}
+	if e.conflict != "" {
+		parts = append(parts, "conflicts with "+e.conflict)
 	}
 	return prURL + ": " + strings.Join(parts, "; ")
 }
