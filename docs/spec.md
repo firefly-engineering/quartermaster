@@ -114,6 +114,19 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # reserved = true               # used only by projects whose `accounts` lists it
 # usage_command = ["claude-usage", "--account", "work"]
 
+# Optional: a claude harness whose fresh dispatches run inside playpen (ADR 0025, §9.2).
+# [harness.claude-boxed]
+# kind = "claude"
+# sandbox = "playpen"           # the one value; only kind claude; nothing is sandboxed by default
+# args = ["--dangerously-skip-permissions"]
+#
+# [account.claude]              # the account it draws on names its two minters
+# model_minter = ["playpen-minter-anthropic"]   # argv: the model-API token, as playpen's minter contract has it
+# github_minter = ["mint-gh-read-only"]         # argv: a read-only GitHub token
+#
+# [playpen]
+# command = "playpen"           # the executable, a path or a name on PATH; "playpen" when absent
+
 [[model]]                       # weakest first: the order is the rank (ADR 0024)
 name = "gemini-carbon"
 channels = [{ harness = "agy", args = ["--model", "gemini-4-carbon-medium"], pool = "Gemini Models" }]
@@ -162,7 +175,11 @@ start it, `kind` when absent or empty (a wrapper such as `agy`, which execs the 
 it draws on, `kind` when absent, so the quota of every harness of an account is paced together
 ([ADR 0020]); and, for kind `antigravity`, an optional `trust_file`, the settings file agy keeps
 its trusted folders in, to which a `fresh` dispatch adds its checkout ([§9.2]); it has no default,
-and unset, agy asks about each new checkout and its agent waits on the answer.
+and unset, agy asks about each new checkout and its agent waits on the answer. `sandbox =
+"playpen"` runs every `fresh` dispatch on the harness inside playpen ([ADR 0025], [§9.2]); only
+kind `claude` may set it, nothing is sandboxed by default, and a session's agents are never
+wrapped. `[playpen] command` is the playpen executable, a path or a name looked up on `PATH`,
+`playpen` when absent.
 
 A **model** is a `[[model]]` entry ([ADR 0024]): a `name` for a model at an effort, such as
 `opus-high`, and its `channels`. The entries are in rank order, weakest first. A **channel** is
@@ -197,6 +214,9 @@ After merging, each of these is a load error:
 - `quota.pace_margin` is not a fraction, 0 to 1;
 - a harness has no `kind`;
 - a harness has a `trust_file` and is not of kind `antigravity`;
+- a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude`;
+- a harness has `sandbox` and its account has no `model_minter` or no `github_minter`;
+- `playpen.command` is empty;
 - one `account` is named by harnesses of two kinds;
 - a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
   carries its harness's, so the two could not be told apart);
@@ -229,6 +249,9 @@ stands (from the command or from a status line), and when the account ends up un
 reason is in the verdict. The status-line path stays: `worklog quota record --account <name>` works
 for accounts with no command and as the fallback. See [`docs/bosun.md`](bosun.md#quota) for an
 example script.
+`model_minter` and `github_minter` are argvs playpen runs outside the sandbox, on every launch, to
+mint the account's model-API token and a read-only GitHub token ([ADR 0025]); a sandboxed harness's
+account needs both.
 
 A harness or a model no tier names is allowed. Several harnesses may share a kind ([ADR 0020]):
 claude and its `--model` arguments are one harness serving several models, told apart by their
@@ -1007,6 +1030,35 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      two agents then share it. The checkout's directory, jj workspace name and git branch
      stay `issue-<N>`, or a Linear ref's lowercased identifier, or a private task's lowercased id. A batch's are its item id:
      `<workspace_root>/<owner>/<repo>/<item-id>`, `git worktree add -b <item-id>`.
+     A harness with `sandbox = "playpen"` ([ADR 0025]) starts its agent through playpen instead.
+     Before the start, outside the boundary, the dispatch reads the trunk of the project's main
+     checkout (jj's `trunk()`, or git's `origin/HEAD`), never the run's branch: a trunk with no
+     `flake.nix` fails the dispatch, saying so. It builds the devshell's
+     `devShells.<system>.default.inputDerivation` from `git+file://<checkout>?rev=<trunk>` with
+     nix, lists its closure with `nix path-info -r`, and reads its `PATH` with `nix
+     print-dev-env`; closure and `PATH` are cached per hash of the trunk's `flake.lock`. Under
+     the worklog's sandbox state (`$XDG_STATE_HOME`, else `~/.local/state`, then
+     `quartermaster/worklog/sandbox`), the run's directory `runs/<owner>/<repo>/<name>` holds a
+     GC root for the closure, a read-only jj config (the developer's `user.name` and
+     `user.email`, read with `jj config get`, and `signing.behavior = "drop"`) and the policy,
+     which `playpen check` must accept. The policy's profile and workspace are
+     `qm-<owner>-<repo>`, with the run's checkout as its one `readwrite` root, the closure, the
+     harness's program (by absolute path) and the jj config as its toolchain, a persistent shared
+     area `home`, and the environment `PATH` (the devshell's, then
+     `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1` and
+     `JJ_CONFIG`; its routes are `api.anthropic.com` `/`, delivered as
+     `CLAUDE_CODE_OAUTH_TOKEN` with the account's `model_minter`, and `api.github.com` `/`,
+     delivered as `GH_TOKEN` with its `github_minter`. The profile's claude state
+     (`<playpen state>/agents/qm-<owner>-<repo>/claude`) is seeded: `"hasCompletedOnboarding":
+     true` in its `.claude.json`, every other key kept; quartermaster's own `settings.json`,
+     holding `"skipDangerousModePermissionPrompt": true` only when the args carry
+     `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`; the developer's
+     `~/.claude/CLAUDE.md` as `rules/developer.md` (playpen writes the directory's `CLAUDE.md`)
+     and `~/.claude/skills`, copied through their symlinks at each dispatch. The developer's
+     `settings.json` is never copied. The tab then types `playpen run --policy <file> --profile
+     qm-<owner>-<repo> --agent claude -- <program> <args…>`, from the checkout. A launch playpen
+     refuses (exit 125, one line `playpen: refusal.<kind>: <text> — run <id>`) fails the
+     dispatch with that line, read from the pane, and the record stays as it was.
   5. Prompt it as §9.1 step 5 does, with `/implement <url>`, or a batch's prompt, and the
      instruction. A private task's prompt is not `/implement`: it holds the task's title,
      description and comments, names the branch (the task id, not to be renamed), and tells the
@@ -1066,7 +1118,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      jj has forgotten the workspace. A removal that fails (a dirty tree, a permission error, a
      failed forget) keeps `ws=`, and the next `refresh` retries. Once the checkout is removed, its
      path, and no other, is dropped from `trustedWorkspaces` of every harness's `trust_file`; a
-     file that cannot be edited is a `warnings` line, not a failure, and is not retried.
+     file that cannot be edited is a `warnings` line, not a failure, and is not retried. A
+     sandboxed run's directory (step 4), its policy and GC root, goes with the checkout.
      The branch (`issue-<N>`, `<team>-<n>`, the task id or the item id) is never deleted, merged or not: committed work stays
      recoverable.
   9. A worker that can't finish moves its item to `WAITING` with its summary

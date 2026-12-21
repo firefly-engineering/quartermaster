@@ -62,6 +62,7 @@ func (d Deps) taskDispatch(ctx context.Context, in TaskDispatchInput) (TaskDispa
 	}
 	dd := dispatch.Dispatcher{
 		Config: d.Config, Meter: d.Meter, Engine: d.engine(), Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env,
+		Sandbox: d.Sandbox,
 	}
 	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
 		dd.Beadwork = d.Beadwork

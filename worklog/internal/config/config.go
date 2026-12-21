@@ -45,6 +45,16 @@ type Config struct {
 	Linear      map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
 	Rituals     []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
 	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
+	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
+}
+
+// SandboxPlaypen is the one value of a harness's sandbox (ADR 0025).
+const SandboxPlaypen = "playpen"
+
+// Playpen is the [playpen] table: how a sandboxed fresh dispatch reaches playpen (ADR 0025).
+type Playpen struct {
+	// Command is the playpen executable, a path or a name looked up on PATH; "playpen" by default.
+	Command string `toml:"command"`
 }
 
 // Account is an [account.<name>] table (ADR 0024): properties of a login a harness draws on.
@@ -55,6 +65,11 @@ type Account struct {
 	// (rate_limits) on stdout so quota readings need no live session (ADR 0020, ADR 0025). Never
 	// a shell line; its first word is looked up on PATH.
 	UsageCommand []string `toml:"usage_command"`
+	// ModelMinter and GitHubMinter are argvs playpen runs outside the sandbox (ADR 0025): the
+	// first prints the account's model-API token, the second a read-only GitHub token, each as
+	// playpen's minter contract has it. A sandboxed harness's account needs both.
+	ModelMinter  []string `toml:"model_minter"`
+	GitHubMinter []string `toml:"github_minter"`
 }
 
 // Quota is the [quota] table, as bosun's: how a send paces each account's agent quota (ADR 0020).
@@ -195,6 +210,9 @@ type Harness struct {
 	// dispatch adds its checkout there, so agy does not ask about it (package trust). Empty leaves
 	// agy to ask.
 	TrustFile string `toml:"trust_file"`
+	// Sandbox is "playpen" to run every fresh dispatch on the harness inside playpen (ADR 0025);
+	// empty runs it unconfined. Only kind claude may set it. Session agents are never wrapped.
+	Sandbox string `toml:"sandbox"`
 }
 
 // TrustFiles is every harness's TrustFile, sorted, each once.
@@ -471,6 +489,7 @@ func Defaults() Config {
 		Models:      []Model{{Name: DefaultModel, Channels: []Channel{{Harness: "claude"}}}},
 		TierMinimum: map[string]string{DefaultTier: DefaultModel},
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
+		Playpen:     Playpen{Command: "playpen"},
 	}
 }
 
@@ -552,7 +571,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Linear   map[string]Linear         `toml:"linear"`
 		Rituals  []Ritual                  `toml:"rituals"`
 		Review   *Review                   `toml:"review"`
-	}{Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+		Playpen  *Playpen                  `toml:"playpen"`
+	}{Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -638,6 +658,13 @@ func validateHarnesses(cfg Config) error {
 		}
 		if f := cfg.Harness[name].TrustFile; f != "" && kind != quota.KindAntigravity {
 			return fmt.Errorf("harness.%s.trust_file is for an antigravity harness: kind %q has none", name, kind)
+		}
+		switch sb := cfg.Harness[name].Sandbox; {
+		case sb == "":
+		case sb != SandboxPlaypen:
+			return fmt.Errorf("harness.%s.sandbox %q: the one sandbox is %q", name, sb, SandboxPlaypen)
+		case kind != quota.KindClaude:
+			return fmt.Errorf("harness.%s.sandbox is for a claude harness: playpen cannot run kind %q (ADR 0025)", name, kind)
 		}
 		if base, k, ok := counterOf(name); ok && k > 1 {
 			if _, other := cfg.Harness[base]; other {
@@ -742,6 +769,25 @@ func eachProject(p Projects, fn func(key string, pr Project) error) error {
 // no tier without a qualifying model's channel inside it.
 func validateAccounts(cfg Config) error {
 	kinds := cfg.AccountKinds()
+	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
+		h := cfg.Harness[name]
+		if h.Sandbox == "" {
+			continue
+		}
+		a := cfg.Account[h.AccountName()]
+		for _, m := range []struct {
+			key  string
+			argv []string
+		}{{"model_minter", a.ModelMinter}, {"github_minter", a.GitHubMinter}} {
+			if key, argv := m.key, m.argv; len(argv) == 0 || argv[0] == "" {
+				return fmt.Errorf("harness.%s.sandbox: account.%s.%s is not set: a sandboxed run mints its tokens through it (ADR 0025)",
+					name, strconv.Quote(h.AccountName()), key)
+			}
+		}
+	}
+	if cfg.Playpen.Command == "" {
+		return errors.New("playpen.command is empty: leave it out for playpen on PATH")
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Account)) {
 		kind, ok := kinds[name]
 		if !ok {
@@ -936,6 +982,13 @@ func expandPaths(cfg *Config, home string) error {
 		{"vault.repo", &cfg.Vault.Repo},
 		{"dispatch.workspace_root", &cfg.Dispatch.WorkspaceRoot},
 		{"projects.root", &cfg.Projects.Root},
+	}
+	// A bare name is looked up on PATH, so only a path is expanded.
+	if c := cfg.Playpen.Command; strings.ContainsRune(c, '/') || c == "~" {
+		fields = append(fields, struct {
+			name string
+			p    *string
+		}{"playpen.command", &cfg.Playpen.Command})
 	}
 	for _, f := range fields {
 		v, err := expand(*f.p, home)

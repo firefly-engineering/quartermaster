@@ -31,6 +31,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // Deps are what the tools need from outside, all resolved by main.
@@ -62,6 +63,9 @@ type Deps struct {
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
 	// around its reads and writes; nil when no project has one.
 	Beadwork *tracker.SyncedBeadwork
+	// Sandbox prepares a sandboxed fresh dispatch (ADR 0025); its Dir is where refresh removes a
+	// finished run's policy from.
+	Sandbox sandbox.Playpen
 }
 
 // Tool is one operation, servable over MCP and runnable from the CLI.

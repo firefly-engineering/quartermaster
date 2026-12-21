@@ -1,0 +1,532 @@
+// Package sandbox prepares a fresh dispatch that runs inside playpen (ADR 0025): the policy,
+// generated outside the boundary from the project's trunk, the claude state seeded in the
+// profile's agent state directory, and the command line the run's tab types.
+//
+// The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
+// with the devshell's PATH, per hash of the trunk's flake.lock. Each run has a directory of its
+// own under Dir, holding its policy, its jj config and a GC root for the closure, which refresh
+// removes with the run's checkout (Remove).
+//
+// Like every package but main, this one reads neither the environment nor the cwd: Playpen
+// carries the executables' paths, their environment and the directories.
+package sandbox
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+)
+
+// Playpen prepares sandboxed runs. The caller resolves every field.
+type Playpen struct {
+	Exe          string   // playpen's path; "" when not found
+	Nix, JJ, Git string   // the executables' paths; "" when not found
+	Env          []string // their environment, whose PATH the harness's program is looked up on
+	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
+	// outside every root a policy grants.
+	Dir string
+	// Agents is playpen's directory of agent state directories, <playpen state>/agents: the
+	// profile's claude state is seeded under it.
+	Agents string
+	// Home is the developer's home directory, whose .claude/CLAUDE.md and .claude/skills are
+	// copied into the profile's state.
+	Home string
+	// System is the nix system the devshell is built for; "" is this host's.
+	System string
+}
+
+// Run is one sandboxed run.
+type Run struct {
+	Repo     string   // the project, owner/repo
+	Project  string   // the project's main checkout, whose trunk the policy is generated from
+	Checkout string   // the run's checkout, the one granted root, where the tab starts
+	Name     string   // the checkout's name, which keys the run's directory
+	Program  string   // the harness's program, a path or a name looked up on PATH
+	Args     []string // the harness's arguments, then the channel's
+	Account  config.Account
+}
+
+// Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
+func Profile(repo string) string { return "qm-" + strings.Replace(repo, "/", "-", 1) }
+
+// RunDir is the directory of the run of repo whose checkout is called name, under dir.
+func RunDir(dir, repo, name string) string {
+	owner, r, _ := strings.Cut(repo, "/")
+	return filepath.Join(dir, "runs", owner, r, name)
+}
+
+// Remove deletes the directory of a finished run, its policy and its GC root with it. A run
+// that has none is not an error.
+func Remove(dir, repo, name string) error { return os.RemoveAll(RunDir(dir, repo, name)) }
+
+// Prepare generates r's policy, checks it with playpen, seeds the profile's claude state and
+// returns the command line that launches the agent: playpen, then its arguments.
+func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
+	if p.Exe == "" {
+		return nil, errors.New("playpen not found: install it, or set playpen.command")
+	}
+	if p.Dir == "" || p.Agents == "" {
+		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+	}
+	exe, err := lookPath(r.Program, p.Env)
+	if err != nil {
+		return nil, err
+	}
+	rev, lock, err := p.trunk(ctx, r.Project)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", r.Repo, err)
+	}
+	run := RunDir(p.Dir, r.Repo, r.Name)
+	if err := os.MkdirAll(run, 0o755); err != nil {
+		return nil, err
+	}
+	cl, err := p.closure(ctx, r, rev, lock, filepath.Join(run, "gcroot"))
+	if err != nil {
+		return nil, fmt.Errorf("%s: the devshell's closure: %w", r.Repo, err)
+	}
+	jjConfig, err := p.jjConfig(ctx, r.Project, filepath.Join(run, "jj.toml"))
+	if err != nil {
+		return nil, err
+	}
+	doc, err := policy(Profile(r.Repo), r, cl, exe, jjConfig)
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(run, "policy.yaml")
+	if err := writeFile(file, doc, 0o444); err != nil {
+		return nil, err
+	}
+	if _, err := p.run(ctx, "playpen", p.Exe, "", "check", "--policy", file); err != nil {
+		return nil, fmt.Errorf("the generated policy %s: %w", file, err)
+	}
+	if err := p.seed(filepath.Join(p.Agents, Profile(r.Repo), "claude"), r.Args); err != nil {
+		return nil, fmt.Errorf("seeding the claude state of %s: %w", Profile(r.Repo), err)
+	}
+	return append([]string{p.Exe, "run", "--policy", file, "--profile", Profile(r.Repo), "--agent", "claude", "--", exe}, r.Args...), nil
+}
+
+// trunk is the project's trunk commit and its flake.lock. A trunk with no flake.nix is an
+// error that says so.
+func (p Playpen) trunk(ctx context.Context, project string) (rev string, lock []byte, err error) {
+	show := func(file string) (string, error) {
+		return p.run(ctx, "git", p.Git, project, "-C", project, "show", rev+":"+file)
+	}
+	if fi, statErr := os.Stat(filepath.Join(project, ".jj")); statErr == nil && fi.IsDir() {
+		jj := func(args ...string) (string, error) {
+			return p.run(ctx, "jj", p.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		}
+		rev, err = jj("log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
+		show = func(file string) (string, error) { return jj("file", "show", "-r", rev, file) }
+	} else {
+		rev, err = p.run(ctx, "git", p.Git, project, "-C", project, "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}")
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("finding trunk: %w", err)
+	}
+	rev = strings.TrimSpace(rev)
+	if _, err := show("flake.nix"); err != nil {
+		return "", nil, fmt.Errorf("no flake.nix at trunk %.12s, so no devshell to sandbox with: %w", rev, err)
+	}
+	l, err := show("flake.lock")
+	if err != nil {
+		return "", nil, fmt.Errorf("no flake.lock at trunk %.12s: %w", rev, err)
+	}
+	return rev, []byte(l), nil
+}
+
+// closureOf is a devshell's realised inputs: its output, every store path of its closure, and
+// its PATH.
+type closureOf struct {
+	Out   string   `json:"out"`
+	Paths []string `json:"paths"`
+	PATH  string   `json:"path"`
+}
+
+// closure is the closure of the devshell at rev, from the cache kept by the hash of lock when it
+// has it, with a GC root at root either way.
+func (p Playpen) closure(ctx context.Context, r Run, rev string, lock []byte, root string) (closureOf, error) {
+	sum := sha256.Sum256(lock)
+	owner, repo, _ := strings.Cut(r.Repo, "/")
+	cache := filepath.Join(p.Dir, "closures", owner, repo, hex.EncodeToString(sum[:])+".json")
+	nix := func(args ...string) (string, error) { return p.run(ctx, "nix", p.Nix, r.Project, args...) }
+	var c closureOf
+	if b, err := os.ReadFile(cache); err == nil && json.Unmarshal(b, &c) == nil && c.Out != "" {
+		// A closure collected since it was cached is built again below.
+		if _, err := nix("build", "--quiet", "--out-link", root, c.Out); err == nil {
+			return c, nil
+		}
+	}
+	system := p.System
+	if system == "" {
+		system = hostSystem()
+	}
+	flake := (&url.URL{Scheme: "git+file", Path: r.Project, RawQuery: "rev=" + rev}).String() + "#devShells." + system + ".default"
+	out, err := nix("build", "--quiet", "--out-link", root, "--print-out-paths", flake+".inputDerivation")
+	if err != nil {
+		return closureOf{}, err
+	}
+	c = closureOf{Out: strings.TrimSpace(out)}
+	paths, err := nix("path-info", "--quiet", "-r", c.Out)
+	if err != nil {
+		return closureOf{}, err
+	}
+	c.Paths = strings.Fields(paths)
+	env, err := nix("print-dev-env", "--quiet", "--json", flake)
+	if err != nil {
+		return closureOf{}, err
+	}
+	var dev struct {
+		Variables map[string]struct {
+			Value json.RawMessage `json:"value"`
+		} `json:"variables"`
+	}
+	if err := json.Unmarshal([]byte(env), &dev); err != nil {
+		return closureOf{}, fmt.Errorf("nix print-dev-env: %w", err)
+	}
+	if err := json.Unmarshal(dev.Variables["PATH"].Value, &c.PATH); err != nil {
+		return closureOf{}, fmt.Errorf("nix print-dev-env: the devshell has no PATH: %w", err)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return closureOf{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
+		return closureOf{}, err
+	}
+	return c, writeFile(cache, b, 0o644)
+}
+
+// hostSystem is this host's nix system, as aarch64-darwin.
+func hostSystem() string {
+	arch := map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[runtime.GOARCH]
+	return cmp.Or(arch, runtime.GOARCH) + "-" + runtime.GOOS
+}
+
+// jjConfig writes the run's read-only jj config at path: the developer's identity, read from jj
+// in project, and unsigned commits, since no key is reachable inside.
+func (p Playpen) jjConfig(ctx context.Context, project, path string) (string, error) {
+	get := func(key string) (string, error) {
+		v, err := p.run(ctx, "jj", p.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
+		if err != nil {
+			return "", fmt.Errorf("the jj identity of a sandboxed run: %w", err)
+		}
+		return strings.TrimSpace(v), nil
+	}
+	name, err := get("user.name")
+	if err != nil {
+		return "", err
+	}
+	email, err := get("user.email")
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(map[string]any{
+		"user":    map[string]string{"name": name, "email": email},
+		"signing": map[string]string{"behavior": "drop"},
+	}); err != nil {
+		return "", err
+	}
+	return path, writeFile(path, b.Bytes(), 0o444)
+}
+
+// The policy document's tables (playpen docs/spec.md §10.3), the ones quartermaster writes.
+type (
+	document struct {
+		Version    int                  `yaml:"version"`
+		Minters    map[string]minter    `yaml:"minters"`
+		Workspaces map[string]workspace `yaml:"workspaces"`
+		Profiles   map[string]profile   `yaml:"profiles"`
+	}
+	minter struct {
+		Command []string `yaml:"command,flow"`
+	}
+	workspace struct {
+		Roots []root          `yaml:"roots"`
+		Areas map[string]area `yaml:"areas"`
+	}
+	root struct {
+		Path string `yaml:"path"`
+		Mode string `yaml:"mode,omitempty"`
+	}
+	area struct {
+		Lifetime    string `yaml:"lifetime"`
+		Concurrency string `yaml:"concurrency"`
+	}
+	profile struct {
+		Workspaces  []string `yaml:"workspaces,flow"`
+		Toolchain   []root   `yaml:"toolchain"`
+		Env         env      `yaml:"env"`
+		Credentials []route  `yaml:"credentials"`
+	}
+	env struct {
+		Set map[string]any `yaml:"set"`
+	}
+	route struct {
+		Host       string   `yaml:"host"`
+		PathPrefix string   `yaml:"path_prefix"`
+		Minter     string   `yaml:"minter"`
+		Delivery   delivery `yaml:"delivery"`
+	}
+	delivery struct {
+		Env string `yaml:"env"`
+	}
+)
+
+// areaRef is playpen's `!area <workspace>/<area>`: the path of a provisioned area.
+type areaRef string
+
+func (a areaRef) MarshalYAML() (any, error) {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!area", Value: string(a)}, nil
+}
+
+// The minters' names in the policy.
+const (
+	modelMinter  = "model"
+	githubMinter = "github"
+)
+
+// hostPath is what follows the devshell's PATH: the OS's own directories, which the floor grants.
+const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// policy is the policy of run r under profile name: the run's checkout as the one root, the
+// closure and the harness's executable exe as the toolchain, a shared home area, the
+// environment, and the model-API and GitHub routes with the account's minters.
+func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, error) {
+	toolchain := make([]root, 0, len(c.Paths)+2)
+	for _, p := range c.Paths {
+		toolchain = append(toolchain, root{Path: p})
+	}
+	toolchain = append(toolchain, root{Path: exe}, root{Path: jjConfig})
+	path := hostPath
+	if c.PATH != "" {
+		path = c.PATH + ":" + hostPath
+	}
+	doc := document{
+		Version: 1,
+		Minters: map[string]minter{
+			modelMinter:  {Command: r.Account.ModelMinter},
+			githubMinter: {Command: r.Account.GitHubMinter},
+		},
+		Workspaces: map[string]workspace{name: {
+			Roots: []root{{Path: r.Checkout, Mode: "readwrite"}},
+			Areas: map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}},
+		}},
+		Profiles: map[string]profile{name: {
+			Workspaces: []string{name},
+			Toolchain:  toolchain,
+			Env: env{Set: map[string]any{
+				"PATH":                path,
+				"HOME":                areaRef(name + "/home"),
+				"GIT_CONFIG_NOSYSTEM": "1",
+				"JJ_CONFIG":           jjConfig,
+			}},
+			Credentials: []route{
+				{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}},
+				{Host: "api.github.com", PathPrefix: "/", Minter: githubMinter, Delivery: delivery{Env: "GH_TOKEN"}},
+			},
+		}},
+	}
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), enc.Close()
+}
+
+// bypassFlags are claude's arguments that start it with every permission bypassed, which asks
+// for a consent on first use.
+var bypassFlags = []string{"--dangerously-skip-permissions", "--permission-mode=bypassPermissions"}
+
+// bypasses reports whether args start claude with permissions bypassed.
+func bypasses(args []string) bool {
+	for i, a := range args {
+		if slices.Contains(bypassFlags, a) || a == "--permission-mode" && i+1 < len(args) && args[i+1] == "bypassPermissions" {
+			return true
+		}
+	}
+	return false
+}
+
+// seed readies the claude state directory dir for an unattended first run: onboarding marked
+// done in .claude.json, keeping what claude wrote there; quartermaster's own settings.json, with
+// the bypass consent only when args ask for that mode; and the developer's CLAUDE.md, as a rule,
+// since playpen writes the directory's CLAUDE.md, and skills, copied through their symlinks.
+func (p Playpen) seed(dir string, args []string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	state := map[string]json.RawMessage{}
+	file := filepath.Join(dir, ".claude.json")
+	switch b, err := os.ReadFile(file); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal(b, &state); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	}
+	state["hasCompletedOnboarding"] = json.RawMessage("true")
+	b, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeFile(file, b, 0o600); err != nil {
+		return err
+	}
+	settings := map[string]bool{}
+	if bypasses(args) {
+		settings["skipDangerousModePermissionPrompt"] = true
+	}
+	if b, err = json.MarshalIndent(settings, "", "  "); err != nil {
+		return err
+	}
+	if err := writeFile(filepath.Join(dir, "settings.json"), b, 0o644); err != nil {
+		return err
+	}
+	if p.Home == "" {
+		return nil
+	}
+	rule := filepath.Join(dir, "rules", "developer.md")
+	if err := refresh(filepath.Join(p.Home, ".claude", "CLAUDE.md"), rule); err != nil {
+		return err
+	}
+	return refresh(filepath.Join(p.Home, ".claude", "skills"), filepath.Join(dir, "skills"))
+}
+
+// refresh replaces dst with a copy of src, symlinks dereferenced; a src that is gone removes dst.
+func refresh(src, dst string) error {
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return copyTree(src, dst)
+}
+
+// copyTree copies src to dst through every symlink. Hidden entries, as a .trash, are left out.
+func copyTree(src, dst string) error {
+	fi, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, fi.Mode().Perm()|0o200)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if err := copyTree(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Refusal is playpen's refusal line on screen, the last one, "" when it shows none: playpen
+// exits 125 and writes one line, `playpen: refusal.<kind>: <text> — run <id>`.
+func Refusal(screen []byte) string {
+	var line string
+	for _, l := range strings.Split(string(screen), "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "playpen: refusal.") {
+			line = l
+		}
+	}
+	return line
+}
+
+// lookPath is name's absolute path: name itself when it holds a slash, else the first
+// executable of that name on env's PATH.
+func lookPath(name string, env []string) (string, error) {
+	if strings.ContainsRune(name, '/') {
+		return name, nil
+	}
+	var path string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("%s not found on PATH: a sandboxed run names its program by its absolute path", name)
+}
+
+// writeFile writes b to path through a temporary file renamed into place, with mode perm, so a
+// read-only file can be written again.
+func writeFile(path string, b []byte, perm fs.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // gone once renamed
+	if _, err := tmp.Write(b); err != nil {
+		return errors.Join(err, tmp.Close())
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// run runs bin, named what in errors, with args in dir, directly, and returns its stdout.
+func (p Playpen) run(ctx context.Context, what, bin, dir string, args ...string) (string, error) {
+	if bin == "" {
+		return "", fmt.Errorf("%s not found on PATH", what)
+	}
+	out, err := command.Run(ctx, bin, dir, p.Env, args)
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+		return "", fmt.Errorf("%s %s: %s", what, strings.Join(args[:min(len(args), 3)], " "), exit.Message())
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", what, err)
+	}
+	return string(out), nil
+}

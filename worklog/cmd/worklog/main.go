@@ -36,6 +36,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
@@ -489,7 +490,23 @@ func deps(cfg config.Config, h host) tools.Deps {
 		GHCache: ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		Ritual:  ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h)}
+		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, jj, git)}
+}
+
+// playpen prepares sandboxed fresh dispatches (ADR 0025): playpen.command found on PATH, nix,
+// the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's own
+// agent state directories under the same base, as playpen derives them.
+func playpen(cfg config.Config, h host, jj, git string) sandbox.Playpen {
+	p := sandbox.Playpen{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), JJ: jj, Git: git, Env: h.environ, Home: h.home}
+	base := h.getenv("XDG_STATE_HOME")
+	if !filepath.IsAbs(base) && h.home != "" {
+		base = filepath.Join(h.home, ".local", "state")
+	}
+	if filepath.IsAbs(base) {
+		p.Dir = filepath.Join(base, "quartermaster", "worklog", "sandbox")
+		p.Agents = filepath.Join(base, "playpen", "agents")
+	}
+	return p
 }
 
 // ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its

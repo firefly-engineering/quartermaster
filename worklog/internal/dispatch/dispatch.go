@@ -46,6 +46,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
@@ -75,6 +76,8 @@ type Dispatcher struct {
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.
 	Beadwork tracker.Tracker
+	// Sandbox prepares the fresh dispatch of a harness with sandbox = "playpen" (ADR 0025).
+	Sandbox sandbox.Playpen
 }
 
 // Result is a dispatch's outcome.
@@ -390,10 +393,33 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 	}
 
+	// A sandboxed harness starts through playpen, its program and arguments after playpen's.
+	args := on.Argv()
+	if harness.Sandbox != "" {
+		argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
+			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName,
+			Program: harness.Program(), Args: args, Account: d.Config.Account[harness.AccountName()],
+		})
+		if err != nil {
+			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
+		}
+		harness.Command, args = argv[0], argv[1:]
+	}
+
 	// The agent starts idle, with nothing to work on: the claim goes to disk before it is told.
 	c := d.client()
-	pane, err := send.Start(ctx, c, harness, on.Argv(), project.ID, ws, agentName)
+	pane, err := send.Start(ctx, c, harness, args, project.ID, ws, agentName)
 	if err != nil {
+		// playpen refuses with one line and exits, which rex sees as an agent that never started.
+		// shortcut: the refusal is read only once AgentStart's patience ran out; watch the pane's
+		// exit if a refused launch must fail fast.
+		if harness.Sandbox != "" && pane != "" {
+			if screen, rerr := c.AgentRead(ctx, pane, refusalLines); rerr == nil {
+				if line := sandbox.Refusal(screen); line != "" {
+					err = fmt.Errorf("playpen refused the run: %s", line)
+				}
+			}
+		}
 		left := "workspace " + ws + " is left in place"
 		if pane != "" {
 			left += ", with its tab, pane " + pane
@@ -422,6 +448,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	return res, nil
 }
+
+// refusalLines is how many of a sandboxed pane's last lines are searched for playpen's refusal.
+const refusalLines = 20
 
 // closePrevious closes the tab of the worker a fresh dispatch of it started before, under
 // CloseTab's guards, and returns the tab it closed. A marker with no ws= records a session
