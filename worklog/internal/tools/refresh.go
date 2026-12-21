@@ -8,6 +8,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
@@ -45,6 +46,8 @@ func (d Deps) reconciler() refresh.Reconciler {
 	if d.Beadwork != nil {
 		trk.Beadwork = d.Beadwork
 	}
+	// A publisher's reviewer (publish.review) writes no record: refresh records its pane.
+	reviewer := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env, Sandbox: d.Sandbox}
 	return refresh.Reconciler{
 		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
@@ -52,6 +55,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, Harnesses: d.Config.Harness,
 		Sources: trk, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
 		PublisherDir: d.PublisherDir,
+		Review:       reviewer.Review,
 	}
 }
 

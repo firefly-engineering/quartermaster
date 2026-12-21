@@ -32,8 +32,9 @@
 //   - the report, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025): the
 //     worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
 //     input (report.go). A WAITING report moves the record with its sanitised summary; an IN_REVIEW
-//     one marks it `publish: awaiting` for the publisher; one that fails a check, or was applied
-//     already (its hash is the record's `report`), is skipped with why. It outranks the rex check.
+//     one marks it `publish: awaiting` for the publisher, or `publish: review` while a project's
+//     reviewer judges it (review.go); one that fails a check, or was applied already (its hash is
+//     the record's `report`), is skipped with why. It outranks the rex check.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
@@ -116,6 +117,10 @@ type Reconciler struct {
 	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go). "" has none,
 	// and a git project's run waits, awaiting.
 	PublisherDir string
+	// Review dispatches the reviewer of a run whose project sets publish.review
+	// (dispatch.Dispatcher.Review) and returns its pane; nil dispatches none, and such a run
+	// waits, awaiting.
+	Review func(ctx context.Context, r dispatch.ReviewRun) (string, error)
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -139,7 +144,7 @@ type Applied struct {
 	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
 	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
+	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's verdict (publish.review); published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 }
 
@@ -376,7 +381,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		}
 		reasons = append(reasons, r.reason)
 		// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
-		awaiting = rec.Publish == record.PublishAwaiting
+		awaiting = rec.AwaitsPublisher()
 		if awaiting && g.Publish != nil {
 			// Applied by an earlier refresh, its report waits on the publisher: read it again.
 			if r = g.readReport(ctx, rec.WS, ""); r.reason != "" {
@@ -671,6 +676,9 @@ func (m move) apply(tx *record.Tx, date string) error {
 		}
 		if m.pub.pr != "" {
 			r.PR = m.pub.pr
+		}
+		if m.pub.pane != "" {
+			r.Pane = m.pub.pane
 		}
 	}
 	return tx.Update(r)

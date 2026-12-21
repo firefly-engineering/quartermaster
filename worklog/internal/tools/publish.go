@@ -9,8 +9,8 @@ import (
 )
 
 // Publish is `worklog publish <id>` (spec §9.2): the publisher on one record whose sandboxed run
-// awaits publication or was refused, past the deny and size gates when force is set. Not a tool:
-// forcing is the developer's call, never an agent's.
+// awaits publication or a review, or was refused, past the deny, size and verdict gates when
+// force is set. Not a tool: forcing is the developer's call, never an agent's.
 func (d Deps) Publish(ctx context.Context, date, id string, force bool) (refresh.Applied, error) {
 	return d.publishWith(ctx, date, id, force, d.reconciler())
 }

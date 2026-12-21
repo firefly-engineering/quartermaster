@@ -626,6 +626,8 @@ func TestAttentionReadsRecords(t *testing.T) {
 		`{"id":"ritual-login","title":"login","kind":"ritual"}`,
 		`{"id":"bosun-budget","title":"budget low","kind":"event"}`,
 		`{"repo":"acme/web","ref":"#40","title":"plain"}`,
+		`{"repo":"acme/web","ref":"#41","title":"under review"}`,
+		`{"repo":"acme/web","ref":"#42","title":"reviewer refused"}`,
 	} {
 		if _, err := d.itemUpsert(ctx, upsertJSON(t, in)); err != nil {
 			t.Fatal(err)
@@ -643,6 +645,12 @@ func TestAttentionReadsRecords(t *testing.T) {
 	move("web-24", "WAITING", "stalled: the worker went idle")
 	move("web-33", "DONE", "left triage: closed")
 	move("bosun-budget", "WAITING", "resets 15:00")
+	// A run waiting on the publisher's reviewer is not listed; one it refused is.
+	move("web-41", "IN_PROGRESS", "dispatched")
+	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-41", func(r *record.Record) error { r.Publish = record.PublishReview; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	move("web-42", "WAITING", "publish refused: verdict: the reviewer refused: a new network call")
 	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-20", func(r *record.Record) error { r.Pane = "w1/p1"; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -672,10 +680,9 @@ func TestAttentionReadsRecords(t *testing.T) {
 		{Project: "acme/web", Item: "web-22", Title: "port the cache", State: "WAITING", Why: "stuck", Text: "the agent cannot build it", Tier: "design", Ref: "acme/web#22"},
 		{Project: "acme/web", Item: "web-24", Title: "idle worker", State: "WAITING", Why: "stalled", Text: "the worker went idle"},
 		{Project: "acme/web", Item: "web-30", Title: "flaky test", State: "TODO", Why: "triage", Ref: "acme/web#30"},
+		{Project: "acme/web", Item: "web-42", Title: "reviewer refused", State: "WAITING", Why: "publish refused", Text: "verdict: the reviewer refused: a new network call"},
 		{Item: "ritual-login", Title: "login", State: "TODO", Why: "ritual"},
 	}
-	// ritual-login's name is the id after ritual-.
-	wantAsync[6].Title = "login"
 	slices.SortFunc(got.Async, func(a, b AsyncView) int { return strings.Compare(a.Item, b.Item) })
 	slices.SortFunc(wantAsync, func(a, b AsyncView) int { return strings.Compare(a.Item, b.Item) })
 	if !slices.Equal(got.Async, wantAsync) {

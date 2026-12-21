@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/skills"
 )
 
 const home = "/home/u"
@@ -305,6 +306,16 @@ func TestLoadErrors(t *testing.T) {
 			name: "publish mention not a login",
 			file: "[publish]\nmentions = [\"@alice\"]\n",
 			want: []string{"publish.mentions", "@alice", "GitHub login"},
+		},
+		{
+			name: "publish review on the config",
+			file: "[publish]\nreview = true\n",
+			want: []string{"publish.review", "a project's"},
+		},
+		{
+			name: "project publish review with no sandboxed harness",
+			file: "[projects.\"o/r\"]\npublish = { review = true }\n",
+			want: []string{`projects."o/r".publish.review`, "security-review", "sandbox"},
 		},
 		{
 			name: "project publish negative limit",
@@ -1245,5 +1256,39 @@ func TestSandboxCheckout(t *testing.T) {
 				t.Errorf("Load error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// publish.review is a project's or an owner's, carried by PublishFor, and needs a model that may
+// run tier security-review with a channel on a sandboxed harness.
+func TestPublishReview(t *testing.T) {
+	t.Parallel()
+	harnesses := "[harness.box]\nkind = \"claude\"\nsandbox = \"playpen\"\n[harness.claude]\nkind = \"claude\"\n" +
+		"[account.claude]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n" +
+		"[[model]]\nname = \"weak\"\nchannels = [{ harness = \"box\" }]\n" +
+		"[[model]]\nname = \"strong\"\nchannels = [{ harness = \"claude\" }]\n"
+	cfg, err := Load(Options{Home: home, Config: write(t, harnesses+"[tier_minimum]\ndefault = \"weak\"\n"+
+		"[projects.\"o/*\"]\npublish = { review = true }\n[projects.\"x/y\"]\npublish = { review = true, max_lines = 9 }\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]bool{"o/r": true, "x/y": true, "x/z": false} {
+		if got := cfg.PublishFor(repo).Review; got != want {
+			t.Errorf("%s: review %v, want %v", repo, got, want)
+		}
+	}
+	_, err = Load(Options{Home: home, Config: write(t, harnesses+"[tier_minimum]\ndefault = \"weak\"\n\"security-review\" = \"strong\"\n"+
+		"[projects.\"o/*\"]\npublish = { review = true }\n")})
+	if err == nil || !strings.Contains(err.Error(), `projects."o/*".publish.review`) {
+		t.Errorf("a review whose tier's models run unsandboxed: %v", err)
+	}
+}
+
+// ReviewTier is a tier of the worklog skill's table, which config's tiers are cut from.
+func TestReviewTierIsASkillTier(t *testing.T) {
+	t.Parallel()
+	tiers, err := skills.Tiers()
+	if err != nil || !slices.Contains(tiers, ReviewTier) {
+		t.Fatalf("tiers %v, %v: no %q", tiers, err, ReviewTier)
 	}
 }

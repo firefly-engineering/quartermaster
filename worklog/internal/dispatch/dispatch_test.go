@@ -1487,3 +1487,71 @@ func (f *fixture) withOrigin(t *testing.T, project, repo string) string {
 	}
 	return bare
 }
+
+// A reviewer (publish.review) starts through playpen under the review profile, in its own
+// directory holding the diff, with the run's checkout read-only and no GitHub route; a verdict
+// left from an earlier review is gone, and no record changes.
+func TestReviewSandboxed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, claude, dir := f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := sandbox.ReviewDir(dir, "o/r", "issue-11")
+	write(t, filepath.Join(review, sandbox.VerdictFile), `{"verdict":"approve"}`)
+	records := f.records(t)
+
+	pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pane == "" {
+		t.Error("no pane")
+	}
+	policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "review", "policy.yaml")
+	// The worker's tab closes first; the reviewer starts in its own directory.
+	want := "close w1/t9\nwindow new w1 r-11 " + review + "\nlabel " + pane + " r-11\npaste " + pane + " " + playpen + " run --policy " + policy +
+		" --profile qm-o-r-review --agent claude -- " + claude + " --model opus\n"
+	if w := f.rex.Writes(); !strings.Contains(w, want) || !strings.Contains(w, "Judge it.\n\n"+ClosingReviewer) {
+		t.Errorf("rex writes:\n%s\nwant the line:\n%s", w, want)
+	}
+	b, err := os.ReadFile(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"path: " + res.Workspace + "\n        mode: read\n", "path: " + review + "\n        mode: readwrite\n"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("policy lacks %q:\n%s", w, b)
+		}
+	}
+	for _, no := range []string{"api.github.com", "GH_TOKEN", "github:", "path: " + res.Workspace + "\n        mode: readwrite"} {
+		if strings.Contains(string(b), no) {
+			t.Errorf("policy holds %q:\n%s", no, b)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(review, sandbox.DiffFile)); err != nil || string(got) != "the diff\n" {
+		t.Errorf("diff %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(review, sandbox.VerdictFile)); err == nil {
+		t.Error("the earlier verdict is left")
+	}
+	if f.records(t) != records {
+		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}
+
+// A reviewer never runs unsandboxed: with no sandboxed channel for its tier, nothing starts.
+func TestReviewNeedsASandbox(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.d.Sandbox.Dir = t.TempDir()
+	_, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: filepath.Join(f.root, "o", "r", "issue-11"), Prompt: "Judge it."})
+	if err == nil || !strings.Contains(err.Error(), "sandboxed") {
+		t.Fatalf("err %v", err)
+	}
+	if f.started() {
+		t.Errorf("started:\n%s", f.rex.Writes())
+	}
+}

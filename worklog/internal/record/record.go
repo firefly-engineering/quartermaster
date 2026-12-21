@@ -53,6 +53,17 @@ const PublishAwaiting = "awaiting"
 // changes (spec §9.2): the record is WAITING, and `worklog publish` may try it again.
 const PublishRefused = "refused"
 
+// PublishReview is the value of a record's `publish` key while its run's changes, through the
+// publisher's own gates, wait on the reviewer's verdict (publish.review): a reviewer has been
+// dispatched for the report, and the record's pane is the reviewer's.
+const PublishReview = "review"
+
+// AwaitsPublisher reports whether r's reported changes wait on the publisher: awaiting
+// publication, or a reviewer's verdict.
+func (r *Record) AwaitsPublisher() bool {
+	return r.Publish == PublishAwaiting || r.Publish == PublishReview
+}
+
 // Kind is what a record is, the `kind` property a view filters on (ADR 0021): one of the
 // constants below.
 type Kind string
@@ -104,8 +115,8 @@ type Record struct {
 	// (ADR 0025), so the same file is not applied twice.
 	Report string
 	// Publish is PublishAwaiting once refresh has applied an IN_REVIEW report whose changes wait to
-	// be published from outside the sandbox; the publisher clears it when it moves the record with
-	// its PR. "" is not awaiting.
+	// be published from outside the sandbox, PublishReview while they wait on a reviewer's verdict;
+	// the publisher clears it when it moves the record with its PR. "" is not awaiting.
 	Publish string
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
 	// first: a later report of the run may update them, and no one else's (spec §9.2).

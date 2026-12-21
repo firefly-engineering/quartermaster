@@ -41,6 +41,7 @@ const (
 type published struct {
 	branches []string // pushed; set as each push succeeds, so a later failure still records them
 	prs      []string // the PRs' URLs
+	reviewer string   // the pane of the reviewer dispatched as the verdict gate waits (publish.review)
 }
 
 // publishApply is a publishing's part of a move: the branches it pushed, the bottom PR, and the
@@ -51,7 +52,8 @@ type publishApply struct {
 	branches []string
 	pr       string
 	publish  string
-	stale    bool // the record changed before its branch names were recorded; skip Apply
+	stale    bool   // the record changed before its branch names were recorded; skip Apply
+	pane     string // a reviewer dispatched: its pane, the record's from then
 }
 
 // recordChangedError is returned when the record changed before the publisher could record its
@@ -66,12 +68,22 @@ func (e *recordChangedError) Error() string { return e.reason }
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and m.pub.stale is
 // true when the record changed before recording so Apply skips it without touching the record.
 // m is the move so far: the report's, or none.
+// A report applied in this move (m.rep) has had no reviewer yet: publishRun judges its run as
+// awaiting whatever publish state an earlier report left.
 func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, changes []Change, tool string, force bool) (move, string) {
-	res, err := g.publishRun(ctx, rec, changes, tool, force)
+	res, err := g.publishRun(ctx, rec, m.rep != nil, changes, tool, force)
 	m.pub = &publishApply{was: rec.Publish, report: rec.Report, branches: res.branches}
 	var refusal *publish.Refusal
 	var changed *recordChangedError
 	switch {
+	case errors.As(err, &refusal) && refusal.Pending:
+		// The verdict gate waits: on the reviewer dispatched now, or on the one the report has.
+		m.pub.publish, m.Publish = record.PublishReview, record.PublishReview
+		if res.reviewer == "" {
+			return m, refusal.Reason
+		}
+		m.pub.pane = res.reviewer
+		return m, ""
 	case errors.As(err, &refusal):
 		m = m.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
 		m.pub.publish, m.Publish = record.PublishRefused, record.PublishRefused
@@ -101,8 +113,10 @@ func mergeBranches(had, pushed []string) []string {
 	return out
 }
 
-// publishRun publishes changes of rec's run. A gate's no is a *publish.Refusal.
-func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes []Change, tool string, force bool) (published, error) {
+// publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
+// fresh says the report was applied in this move: the verdict gate then judges the run as
+// awaiting, whatever publish state an earlier report left on rec.
+func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh bool, changes []Change, tool string, force bool) (published, error) {
 	var out published
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	repo := owner + "/" + name
@@ -189,7 +203,23 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 		}
 	}
 	pol := g.Publish(repo)
+	judged := rec // the record as the verdict gate sees it
+	if fresh {
+		r := *rec
+		r.Publish = record.PublishAwaiting
+		judged = &r
+	}
+	if pol.Review && complete && !force {
+		if err := g.verdictFacts(ctx, &facts, judged, repo, run); err != nil {
+			return out, err
+		}
+	}
 	if r := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force}); r != nil {
+		if r.Pending {
+			if out.reviewer, err = g.review(ctx, judged, repo, jj, gitDir, base, below, changes, facts.Commits); err != nil {
+				return out, err
+			}
+		}
 		return out, r
 	}
 
@@ -556,16 +586,16 @@ func upsertPR(ctx context.Context, api *ghstack.API, repo, owner, head, base, ti
 	return p, nil
 }
 
-// PublishOne publishes the run of rec, awaiting publication or refused, as refresh would, and
-// past the deny and size gates when force is set: `worklog publish` (spec §9.2). Its report is
-// read again from the checkout and must be the one applied. members are a batch's, whose refs its
-// text may close too. The plan holds the record's change; a failure that is no refusal is an
-// error, and changes nothing but what it pushed.
+// PublishOne publishes the run of rec, awaiting publication, a review or refused, as refresh
+// would, and past the deny, size and verdict gates when force is set: `worklog publish` (spec
+// §9.2). Its report is read again from the checkout and must be the one applied. members are a
+// batch's, whose refs its text may close too. The plan holds the record's change; a failure that
+// is no refusal is an error, and changes nothing but what it pushed.
 func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {
 	switch {
 	case r.Publish == nil:
 		return Plan{}, errors.New("publishing is not configured")
-	case rec.Publish != record.PublishAwaiting && rec.Publish != record.PublishRefused:
+	case !rec.AwaitsPublisher() && rec.Publish != record.PublishRefused:
 		return Plan{}, fmt.Errorf("%s is not awaiting publication", rec.ID)
 	case rec.WS == "":
 		return Plan{}, fmt.Errorf("%s has no checkout", rec.ID)
