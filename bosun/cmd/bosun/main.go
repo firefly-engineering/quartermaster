@@ -515,7 +515,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 // agyTimeout bounds `agy usage --json`, which makes no model call.
 const agyTimeout = 30 * time.Second
 
-// quotaMeter reads each account's usage for the quota hold (ADR 0020): claude's from the
+// quotaMeter reads each quota's usage for the quota hold (ADR 0020, ADR 0024): claude's from the
 // worklog's cache directory, where `worklog quota record` keeps it, antigravity's from `agy usage
 // --json` when agy is on PATH. [quota] pace_margin is the margin.
 func quotaMeter(cfg config.Config, h host) quota.Meter {

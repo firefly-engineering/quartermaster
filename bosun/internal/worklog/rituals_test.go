@@ -16,7 +16,10 @@ func TestRituals(t *testing.T) {
 			`{"name":"vpn","scope":"global","due":false},` +
 			`{"name":"login","scope":"harness:claude","due":true,"why":"check failed: expired"},` +
 			`{"name":"gcloud","scope":"project:acme/infra","due":true}],` +
-			`"tiers":{"default":"claude","design":"omp"}}`), nil
+			`"models":[{"name":"weak","channels":[{"harness":"agy","quota":{"account":"gem","pool":"Gemini Models"}}]},` +
+			`{"name":"strong","channels":[{"harness":"claude","quota":{"account":"claude"}},` +
+			`{"harness":"agy","quota":{"account":"gem","pool":"Claude and GPT models"}}]}],` +
+			`"tier_minimum":{"default":"strong","basic":"weak"},"harnesses":{"agy":{"kind":"antigravity","account":"gem"}}}`), nil
 	}
 	r, err := New(run, "/w/worklog.toml").Rituals(t.Context())
 	if err != nil {
@@ -34,10 +37,20 @@ func TestRituals(t *testing.T) {
 	if g := r.States[2]; g.Project() != "acme/infra" || g.Harness() != "" || g.Global() {
 		t.Errorf("gcloud %+v", g)
 	}
-	for tier, want := range map[string]string{"": "claude", "design": "omp", "other": "claude"} {
-		if h := r.Harness(tier); h != want {
-			t.Errorf("Harness(%q) = %q, want %q", tier, h, want)
+	if r.Harnesses["agy"] != (Harness{Kind: "antigravity", Account: "gem"}) {
+		t.Errorf("harnesses %+v", r.Harnesses)
+	}
+	for tier, want := range map[string][]string{"": {"strong"}, "other": {"strong"}, "basic": {"weak", "strong"}} {
+		var got []string
+		for _, m := range r.Qualifying(tier) {
+			got = append(got, m.Name)
 		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Qualifying(%q) = %q, want %q", tier, got, want)
+		}
+	}
+	if s := r.Qualifying("basic")[1].Channels[1]; s.Harness != "agy" || s.Quota != (Quota{Account: "gem", Pool: "Claude and GPT models"}) {
+		t.Errorf("channel %+v", s)
 	}
 }
 

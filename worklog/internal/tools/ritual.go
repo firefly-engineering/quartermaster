@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
@@ -25,8 +24,6 @@ type RitualsInput struct {
 type RitualsOutput struct {
 	Written
 	Rituals []ritual.State `json:"rituals" jsonschema:"every configured ritual, in config order, with whether its check says it is due; empty when none is configured"`
-	// Tiers is kept until bosun reads Models and TierMinimum instead (ADR 0024).
-	Tiers map[string]string `json:"tiers" jsonschema:"deprecated, see models and tier_minimum: a tier, or default, to the harness of the first channel of its minimum model; how a caller maps a harness: ritual's scope to the tiers it covers"`
 	// Models are the models weakest first, with the quota each channel draws on, so a caller can
 	// tell which quotas a tier reaches (ADR 0024).
 	Models      []ModelView       `json:"models" jsonschema:"the models, weakest first: the order is each one's rank; each with its channels in config order, a channel being a harness and the quota it draws on"`
@@ -75,13 +72,7 @@ func (d Deps) rituals(ctx context.Context, in RitualsInput) (RitualsOutput, erro
 			models[i].Channels[j] = ChannelView{Harness: ch.Harness, Quota: QuotaView{Account: q.Account, Pool: q.Pool}}
 		}
 	}
-	tiers := make(map[string]string, len(d.Config.TierMinimum))
-	for tier := range d.Config.TierMinimum {
-		if c, ok := (channel.Resolver{Config: d.Config}).Nominal(tier); ok {
-			tiers[tier] = c.HarnessName
-		}
-	}
-	return RitualsOutput{Written: w, Rituals: states, Tiers: tiers, Models: models,
+	return RitualsOutput{Written: w, Rituals: states, Models: models,
 		TierMinimum: maps.Clone(d.Config.TierMinimum), Harnesses: hs}, err
 }
 

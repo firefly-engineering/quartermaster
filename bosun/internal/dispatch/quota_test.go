@@ -17,24 +17,32 @@ import (
 
 var quotaNow = time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
-// quotaRituals routes the project tier (design) to the antigravity harness, and every other
-// tier to claude: two accounts, and agy's has two pools.
+// quotaRituals has two models, weakest first. gemini-carbon runs on agy's Gemini pool. opus-high
+// runs on claude's login or on agy's "Claude and GPT models" pool. The project tier (design)
+// accepts gemini-carbon and up; every other tier opus-high only.
 var quotaRituals = worklog.Rituals{
-	Tiers: map[string]string{"default": "claude", tier: "agy", "research": "agyother"},
+	Models: []worklog.Model{
+		{Name: "gemini-carbon", Channels: []worklog.Channel{{Harness: "agy", Quota: worklog.Quota{Account: "antigravity", Pool: "Gemini Models"}}}},
+		{Name: "opus-high", Channels: []worklog.Channel{
+			{Harness: "claude", Quota: worklog.Quota{Account: "claude"}},
+			{Harness: "agy", Quota: worklog.Quota{Account: "antigravity", Pool: "Claude and GPT models"}},
+		}},
+	},
+	TierMinimum: map[string]string{"default": "opus-high", tier: "gemini-carbon"},
 	Harnesses: map[string]worklog.Harness{
-		"claude":   {Kind: "claude", Account: "claude"},
-		"agy":      {Kind: "antigravity", Account: "antigravity", Pool: "Gemini Models"},
-		"agyother": {Kind: "antigravity", Account: "antigravity", Pool: "Claude and GPT models"},
+		"claude": {Kind: "claude", Account: "claude"},
+		"agy":    {Kind: "antigravity", Account: "antigravity"},
 	},
 }
 
-// agyUsage is `agy usage --json` with the Gemini pool's 5h window at used, resetting in 2.5h (half
-// elapsed), and the other pool untouched.
-func agyUsage(used float64) []byte {
+// agyUsage is `agy usage --json` with the Gemini pool's 5h window used by gemini and the Claude
+// and GPT pool's by claudeGPT, each resetting in 2.5h (half elapsed).
+func agyUsage(gemini, claudeGPT float64) []byte {
+	reset := quotaNow.Add(150 * time.Minute).Format(time.RFC3339)
 	return fmt.Appendf(nil, `{"command":{"name":"usage","data":{"groups":[
 {"name":"Gemini Models","buckets":[{"id":"g5","window":"5h","remaining_fraction":%g,"reset_time":%q}]},
-{"name":"Claude and GPT models","buckets":[{"id":"c5","window":"5h","remaining_fraction":1}]}]}}}`,
-		1-used, quotaNow.Add(150*time.Minute).Format(time.RFC3339))
+{"name":"Claude and GPT models","buckets":[{"id":"c5","window":"5h","remaining_fraction":%g,"reset_time":%q}]}]}}}`,
+		1-gemini, reset, 1-claudeGPT, reset)
 }
 
 // quotaMeter has agy report out (or fail) and, when claudeUsed is set, a claude reading of that
@@ -54,31 +62,45 @@ func quotaMeter(t *testing.T, agy []byte, agyErr error, claudeUsed *float64) quo
 
 func frac(f float64) *float64 { return &f }
 
-func TestQuotaHoldsAnAccountAheadOfPace(t *testing.T) {
+// A tier is held only when no channel of a model that qualifies for it has headroom.
+func TestQuotaHoldsATierWithNoChannelLeft(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		meter      quota.Meter
-		want       []string
-		raised     string // the quota event kind raised, "" for none
-		cleared    []string
-		reportHas  string
-		reportNone string
+		name    string
+		meter   quota.Meter
+		want    []string
+		raised  []string // the quota events raised
+		cleared []string
+		held    []string // what the report names of the hold of the project tier (a), then of the default tier (b)
 	}{
-		{"claude ahead of pace: its tier is held, agy's goes", quotaMeter(t, agyUsage(0.1), nil, frac(0.8)),
-			[]string{"dispatch a-1 fresh"}, "quota-claude", []string{"quota-antigravity"}, "held back", ""},
-		{"agy's pool ahead of pace: its tier is held, claude's goes", quotaMeter(t, agyUsage(0.9), nil, frac(0.1)),
-			[]string{"dispatch b-1 fresh"}, "quota-antigravity", []string{"quota-claude"}, "held back", ""},
-		{"both on pace: both go and the events clear", quotaMeter(t, agyUsage(0.5), nil, frac(0.5)),
-			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, "", []string{"quota-claude", "quota-antigravity"}, "", "held"},
-		{"both ahead: nothing goes", quotaMeter(t, agyUsage(0.9), nil, frac(0.9)), nil, "quota-claude", nil, "held back", ""},
+		{"weakest model's quota ahead, a stronger channel has headroom: dispatched, not held",
+			quotaMeter(t, agyUsage(0.9, 0.1), nil, frac(0.9)),
+			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, []string{"quota-antigravity-gemini-models", "quota-claude"},
+			[]string{"quota-antigravity-claude-and-gpt-models"}, nil},
+		{"claude ahead: the default tier goes through agy's other pool",
+			quotaMeter(t, agyUsage(0.1, 0.1), nil, frac(0.8)),
+			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, []string{"quota-claude"},
+			[]string{"quota-antigravity-gemini-models", "quota-antigravity-claude-and-gpt-models"}, nil},
+		{"every channel ahead: both tiers held, each channel named",
+			quotaMeter(t, agyUsage(0.9, 0.9), nil, frac(0.9)), nil,
+			[]string{"quota-antigravity-claude-and-gpt-models", "quota-antigravity-gemini-models", "quota-claude"}, nil,
+			[]string{
+				"dispatch: held back for tier design: gemini-carbon on agy (Gemini Models): ahead of pace: 5h window 90% used, 50% elapsed",
+				"opus-high on claude (claude): ahead of pace: 5h window 90% used",
+				"opus-high on agy (Claude and GPT models): ahead of pace: 5h window 90% used",
+				"dispatch: held back for tier default: opus-high on claude (claude)",
+			}},
+		{"all on pace: both go and the events clear",
+			quotaMeter(t, agyUsage(0.5, 0.5), nil, frac(0.5)),
+			[]string{"dispatch a-1 fresh", "dispatch b-1 fresh"}, nil,
+			[]string{"quota-antigravity-gemini-models", "quota-antigravity-claude-and-gpt-models", "quota-claude"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			f := trackertest.New(t)
-			f.Add(ready("o/a", 1)) // tier design: agy
-			f.Add(ready("o/b", 1)) // no tier: claude
+			f.Add(ready("o/a", 1)) // tier design: gemini-carbon and up
+			f.Add(ready("o/b", 1)) // no tier: opus-high
 			cfg := ghCfg(9, "o/a", "o/b")
 			b := cfg.Projects["o/b"]
 			b.Dispatch.Tier = ""
@@ -93,51 +115,61 @@ func TestQuotaHoldsAnAccountAheadOfPace(t *testing.T) {
 			if got := dispatched(n); !slices.Equal(got, tt.want) {
 				t.Errorf("dispatches %q, want %q", got, tt.want)
 			}
-			quotaEvents := 0
+			var raised []string
 			for k := range s.raised {
-				if strings.HasPrefix(k, "quota-") {
-					quotaEvents++
+				raised = append(raised, strings.TrimSuffix(k, " "))
+			}
+			slices.Sort(raised)
+			if !slices.Equal(raised, tt.raised) {
+				t.Errorf("raised %q, want %q", raised, tt.raised)
+			}
+			for _, k := range raised {
+				if !strings.Contains(s.raised[k+" "], "ahead of pace") {
+					t.Errorf("title %q", s.raised[k+" "])
 				}
-			}
-			if tt.raised == "" && quotaEvents != 0 || tt.raised != "" && s.raised[tt.raised+" "] == "" {
-				t.Errorf("raised %v, want %q", s.raised, tt.raised)
-			}
-			if tt.raised != "" && !strings.Contains(s.raised[tt.raised+" "], "ahead of pace") {
-				t.Errorf("title %q", s.raised[tt.raised+" "])
 			}
 			for _, c := range tt.cleared {
 				if !s.cleared[c+" "] {
 					t.Errorf("cleared %v, want %q", s.cleared, c)
 				}
 			}
-			if tt.reportHas != "" && !strings.Contains(out.String(), tt.reportHas) || tt.reportNone != "" && strings.Contains(out.String(), tt.reportNone) {
+			if !s.cleared["quota-antigravity "] {
+				t.Errorf("the account's event of ADR 0020 is not cleared: %v", s.cleared)
+			}
+			for _, h := range tt.held {
+				if !strings.Contains(out.String(), h) {
+					t.Errorf("report lacks %q:\n%s", h, &out)
+				}
+			}
+			if tt.held == nil && strings.Contains(out.String(), "held") {
 				t.Errorf("report:\n%s", &out)
+			}
+			if tt.held != nil && strings.Count(out.String(), "held back for tier") != 2 {
+				t.Errorf("each tier's hold is said once:\n%s", &out)
 			}
 		})
 	}
 }
 
-// A pool of an account ahead of pace holds only the harnesses that draw on that pool.
-func TestQuotaPoolsAreSeparate(t *testing.T) {
+// A tier whose weakest model's quota is ahead but whose stronger model has headroom is dispatched,
+// and the event of the quota ahead is raised.
+func TestQuotaStrongerModelRunsWhenWeakestIsAhead(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
 	f.Add(ready("o/a", 1))
-	f.Add(ready("o/b", 1))
-	cfg := ghCfg(9, "o/a", "o/b")
-	b := cfg.Projects["o/b"]
-	b.Dispatch.Tier = "research" // the other pool, which is untouched
-	cfg.Projects["o/b"] = b
 	n := &notes{}
-	p := Pass{Notes: n, GitHub: f, Out: &strings.Builder{}, Quota: quotaMeter(t, agyUsage(0.9), nil, frac(0.1)), Rituals: quotaRituals}
-	if err := p.Run(t.Context(), cfg); err != nil {
+	s := newSink()
+	p := Pass{Notes: n, GitHub: f, Out: &strings.Builder{}, Events: s, Rituals: quotaRituals,
+		Quota: quotaMeter(t, agyUsage(0.9, 0), nil, frac(0.9))}
+	if err := p.Run(t.Context(), ghCfg(9, "o/a")); err != nil {
 		t.Fatal(err)
 	}
-	if got := dispatched(n); !slices.Equal(got, []string{"dispatch b-1 fresh"}) {
-		t.Errorf("dispatches %q", got)
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch a-1 fresh"}) || s.raised["quota-antigravity-gemini-models "] == "" {
+		t.Errorf("dispatches %q, raised %v", got, s.raised)
 	}
 }
 
-// Usage that cannot be read holds nothing, says so once per account, and leaves the event as it is.
+// Usage that cannot be read holds nothing, says so once per quota, and leaves the events as they are.
 func TestQuotaUnknownDispatches(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
@@ -160,11 +192,10 @@ func TestQuotaUnknownDispatches(t *testing.T) {
 	if got := dispatched(n); len(got) != 3 {
 		t.Errorf("dispatches %q, want all three", got)
 	}
-	if got := strings.Count(out.String(), "quota of claude unknown"); got != 1 {
-		t.Errorf("claude's unknown said %d times:\n%s", got, &out)
-	}
-	if got := strings.Count(out.String(), "quota of antigravity"); got != 2 { // one line per pool read
-		t.Errorf("agy's unknown said %d times:\n%s", got, &out)
+	for _, q := range []string{"quota of claude unknown", "quota of antigravity (Gemini Models) unknown", "quota of antigravity (Claude and GPT models) unknown"} {
+		if got := strings.Count(out.String(), q); got != 1 {
+			t.Errorf("%q said %d times:\n%s", q, got, &out)
+		}
 	}
 	for k := range s.raised {
 		if strings.HasPrefix(k, "quota-") {
@@ -172,7 +203,7 @@ func TestQuotaUnknownDispatches(t *testing.T) {
 		}
 	}
 	for k := range s.cleared {
-		if strings.HasPrefix(k, "quota-") {
+		if strings.HasPrefix(k, "quota-") && k != "quota-antigravity " { // the account's event of ADR 0020 clears whatever the readings
 			t.Errorf("cleared %v: usage unknown changes no event", s.cleared)
 		}
 	}
@@ -182,20 +213,20 @@ func TestQuotaUnknownDispatches(t *testing.T) {
 func TestQuotaHoldsUnblock(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		used float64
-		want []string
-	}{{0.9, nil}, {0.1, []string{"dispatch r-5 fresh instruction"}}} {
+		claude, cg float64
+		want       []string
+	}{{0.9, 0.9, nil}, {0.9, 0.1, []string{"dispatch r-5 fresh instruction"}}, {0.1, 0.9, []string{"dispatch r-5 fresh instruction"}}} {
 		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
 		rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
 		var out strings.Builder
 		p := Pass{Notes: n, Reviews: rv, GitHub: trackertest.New(t), Out: &out, Rituals: quotaRituals,
-			Quota: quotaMeter(t, agyUsage(0), nil, frac(tt.used))}
-		cfg := ghCfg(4, "o/r") // the item has no tier: claude
+			Quota: quotaMeter(t, agyUsage(0, tt.cg), nil, frac(tt.claude))}
+		cfg := ghCfg(4, "o/r") // the item has no tier: opus-high
 		if err := p.Run(t.Context(), cfg); err != nil {
 			t.Fatal(err)
 		}
 		if got := dispatched(n); !slices.Equal(got, tt.want) {
-			t.Errorf("used %v: dispatches %q, want %q", tt.used, got, tt.want)
+			t.Errorf("claude %v, pool %v: dispatches %q, want %q", tt.claude, tt.cg, got, tt.want)
 		}
 		if tt.want == nil && !strings.Contains(out.String(), "not unblocked") {
 			t.Errorf("report:\n%s", &out)
@@ -203,7 +234,30 @@ func TestQuotaHoldsUnblock(t *testing.T) {
 	}
 }
 
-// No quota, or a harness of a kind that reports none, paces nothing.
+// A due ritual of a harness takes its channels out of the choice: the tier still goes through the
+// other channel, and is held when none is left.
+func TestQuotaPassesOverADueHarness(t *testing.T) {
+	t.Parallel()
+	rs := quotaRituals
+	rs.States = []worklog.Ritual{due("login", "harness:agy")}
+	f := trackertest.New(t)
+	f.Add(ready("o/b", 1))
+	n := &notes{}
+	cfg := ghCfg(9, "o/b")
+	b := cfg.Projects["o/b"]
+	b.Dispatch.Tier = ""
+	cfg.Projects["o/b"] = b
+	// claude is ahead and agy's pool is not: its one other channel is on the harness whose ritual is due.
+	p := Pass{Notes: n, GitHub: f, Out: &strings.Builder{}, Rituals: rs, Quota: quotaMeter(t, agyUsage(0, 0), nil, frac(0.9))}
+	if err := p.Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := dispatched(n); got != nil {
+		t.Errorf("dispatches %q, want none", got)
+	}
+}
+
+// No quota paces nothing.
 func TestQuotaNeutralByDefault(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)

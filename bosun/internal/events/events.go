@@ -39,10 +39,18 @@ const (
 	Refresh Kind = "refresh"
 )
 
-// QuotaKind is the kind of the event of account being ahead of pace (ADR 0020): `quota-<account>`,
-// the account sanitised as [Project] does, so its record is `bosun-quota-<account>`, with no repo.
-// Each account has its own event.
-func QuotaKind(account string) Kind { return Kind("quota-" + Project(account)) }
+// QuotaKind is the kind of the event of a quota being ahead of pace (ADR 0024):
+// `quota-<account>` or, for a pool, `quota-<account>-<pool>`, each part sanitised as [Project]
+// does, so its record is `bosun-quota-<account>-<pool>`, with no repo. Each quota has its own
+// event. The account's own kind, with an empty pool, is also the event ADR 0020 raised per
+// account.
+func QuotaKind(account, pool string) Kind {
+	k := "quota-" + Project(account)
+	if pool != "" {
+		k += "-" + Project(pool)
+	}
+	return Kind(k)
+}
 
 // Event is a condition that holds: for the project named by Repo, or for no project at all when
 // Repo is empty, one event for the whole tick whose record has no repo.
@@ -275,7 +283,7 @@ var summaries = map[Kind]string{
 // summary is the summary of the item of kind that a tick closes.
 func summary(kind Kind) string {
 	if strings.HasPrefix(string(kind), "quota-") {
-		return "cleared: the account is back on pace"
+		return "cleared: the quota is back on pace"
 	}
 	return summaries[kind]
 }
@@ -337,11 +345,16 @@ func RefreshFailed(err error) Event {
 		line(first, 160))}
 }
 
-// QuotaOver is the event of account being ahead of its quota's pace: why says which windows,
-// with what is used and when each resets. It belongs to no project: its record has no repo,
-// `bosun-quota-<account>`. Picks and unblocks of tiers that route to
-// the account are held; running agents and what the developer starts by hand are not.
-func QuotaOver(account, why string) Event {
-	return Event{Kind: QuotaKind(account), Title: fmt.Sprintf("bosun holds picks for the %s account, its quota is ahead of pace (%s); running agents go on, picks resume once it is back on pace",
-		line(account, 40), line(why, 160))}
+// QuotaOver is the event of a quota, an account and its pool ("" for none), being ahead of pace:
+// why says which windows, with what is used and when each resets. It belongs to no project: its
+// record has no repo, `bosun-quota-<account>` or `bosun-quota-<account>-<pool>`. Channels on the
+// quota are passed over, and a tier is held only while none of its channels has headroom;
+// running agents and what the developer starts by hand are not held.
+func QuotaOver(account, pool, why string) Event {
+	name := account
+	if pool != "" {
+		name += " (" + pool + ")"
+	}
+	return Event{Kind: QuotaKind(account, pool), Title: fmt.Sprintf("bosun passes over the %s quota, it is ahead of pace (%s); a tier is held only while none of its channels has headroom, running agents go on",
+		line(name, 60), line(why, 160))}
 }

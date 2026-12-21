@@ -486,7 +486,7 @@ it, picks go on as before. The pass does not list issues while holding.
 Per [ADR 0019](adr/0019-rituals-keep-agents-unblocked.md), an expired login must not receive new
 agents. When any project has a `dispatch` table, the dispatch pass starts by calling
 `worklog note rituals`, which runs every `[[rituals]]` check, updates the note's *Rituals* section
-and returns each ritual's `{name, scope, due, why?}` and the worklog's models and tier minimums ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)): `models` (weakest first, each with its channels' harness and quota), `tier_minimum`, and `tiers`, the harness of the first channel of each tier's minimum model, which the holds below still read. A tick
+and returns each ritual's `{name, scope, due, why?}` and the worklog's models and tier minimums ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)): `models` (weakest first, each with its channels' harness and quota) and `tier_minimum`, which the holds below read. A tick
 that dispatches for no project checks nothing, and the rituals need no journal.
 
 While a ritual is due, the pass holds back what its `scope` covers:
@@ -494,12 +494,12 @@ While a ritual is due, the pass holds back what its `scope` covers:
 | Scope | Holds back |
 |---|---|
 | `global` | everything: no unblock, no pick |
-| `harness:<name>` | an unblock of an item, and a pick whose tier routes to that harness: the tier of the issue's label, else its project's |
+| `harness:<name>` | an unblock of an item, and a pick, whose tier has no channel off that harness: the tier of the issue's label, else its project's. A tier with a channel on another harness is not held: the quota resolution below passes over the due harness's channels |
 | `project:<owner/repo>` | that project's unblocks and picks |
 
-bosun does not know the harness a tier routes to: the worklog does, through `[tier_minimum]`
+bosun does not know which channels a tier may run on: the worklog does, through `[tier_minimum]`
 and its models' channels. The verb therefore returns them, and bosun resolves a tier as the worklog
-does, its own entry, else `default`. An item's tier is its own, `""` for none. A pick's is its issue's `tier:` label, else its project's `dispatch.tier`, `""` when unset, which routes to `default`. A project whose own tier routes to a held harness is held whole: its picks are not looked at one by one.
+does: its own entry, else `default`, and every model ranked at or above it qualifies. An item's tier is its own, `""` for none. A pick's is its issue's `tier:` label, else its project's `dispatch.tier`, `""` when unset, which routes to `default`. A project whose own tier is held is held whole: its picks are not looked at one by one.
 
 The pass names each hold on its output, with the ritual and the reason its check gave:
 `dispatch: o/web: held back: ritual login (harness:claude) is due: check failed: expired`, or
@@ -515,13 +515,14 @@ which fails the tick. The merge pass still runs.
 
 ### Quota
 
-Per [ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md), bosun paces each
-**account**'s agent quota: it picks nothing, and unblocks nothing, whose tier routes to a harness of
-an account that has used its plan faster than the plan renews. An account is the login a harness
-draws on: `account` on a `[harness.<name>]`, its `kind` when absent, so every claude harness shares
-one quota. A channel of an antigravity harness may name `pool`, an `agy usage` group such as
-`"Gemini Models"`, to count only that group's windows; that is set in the worklog's `[[model]]`
-channels, not on the harness (ADR 0024). Harnesses of one account are of one kind.
+Per [ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md) and
+[ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md),
+bosun paces each **quota**, an account's pool of usage windows, and holds a tier only when no
+channel that may run it has headroom. An account is the login a harness draws on: `account` on a
+`[harness.<name>]`, its `kind` when absent, so every claude harness shares one quota. A channel of
+an antigravity harness may name `pool`, an `agy usage` group such as `"Gemini Models"`, to count
+only that group's windows; that is set in the worklog's `[[model]]` channels, not on the harness.
+Harnesses of one account are of one kind.
 
 The pace, per window the CLI reports (`5h`, `weekly`), is a line from 0 at the window's start to 1
 at its reset:
@@ -530,19 +531,21 @@ at its reset:
 used <= (length - (reset - now)) / length + pace_margin
 ```
 
-An account is **on pace** when every window is. A window with no reset time (unused, or just
-reset) is on pace. `[quota] pace_margin`, a fraction from 0 to 1, is neutral by default (0):
+A quota is **on pace** when every window is. A window with no reset time (unused, or just
+reset) is on pace. Its **slack** is how far its worst window is behind the line,
+`elapsed / length + pace_margin - used`: 0 or more on pace, negative ahead of it. `[quota]
+pace_margin`, a fraction from 0 to 1, is neutral by default (0):
 
 ```toml
 [quota]
-pace_margin = 0.05   # let an account run 5% of a window ahead of the line
+pace_margin = 0.05   # let a quota run 5% of a window ahead of the line
 ```
 
 The worklog resolves a channel by the same pace in its own `worklog.toml`, which has a `[quota]
 pace_margin` of its own: set the two alike, so a hold and a send judge a quota the same way.
 
-**Reading usage.** Before it picks, the dispatch pass reads the account of every harness that a
-tier routes to, once per account and pool:
+**Reading usage.** Before it picks, the dispatch pass reads every quota that some model's channel
+draws on, once per quota (an account and its pool):
 
 - *antigravity*: `agy usage --json`, which makes no model call (`command.data.groups[].buckets[]`:
   `window`, `remaining_fraction`, optional `reset_time`). `agy` is looked up on `PATH`.
@@ -563,18 +566,25 @@ tier routes to, once per account and pool:
 
 A reading that cannot be had is **unknown**, and holds nothing: agy failing or missing, no reading
 kept, or a reading taken before a window's reset (it describes the window before). The pass says so,
-one line per account and pool per tick: `dispatch: quota of claude unknown, holding nothing: no
+one line per quota per tick: `dispatch: quota of claude unknown, holding nothing: no
 reading kept: pipe the status line into ...`.
 
-**The hold.** While an account is ahead of pace, the pass skips each issue whose tier (its
-`tier:` label, else its project's) routes to one of its harnesses, a triage dispatch of such a
-project, and the unblock of an `IN_REVIEW` item of such a tier. The first hold of a harness is
-named on the output: `dispatch: held back for harness claude: the claude account is ahead of pace:
-5h window 80% used, 50% elapsed, resets ...`. Running agents are never stopped, and `task_dispatch`,
-`prompt_send` and ▶, which the developer starts, are never held. The hold is the
-[`quota-<account>` event](#events), which `attention` lists, so you see it before starting work by
-hand; a later tick that reads the account on pace closes it. Work whose tier routes to another
-account goes on.
+**The hold.** For a pick, a batch (by the batch's tier) or an unblock, the pass takes the models
+that qualify for its tier, weakest first, and resolves them with the worklog's resolver
+(`internal/quota`): the weakest model with an available channel wins, a channel being available
+while its quota's slack is 0 or more or unknown. The work is held only when no qualifying channel
+is available. A tier whose weakest model's quota is ahead of pace therefore still goes through a
+stronger model, or the same model on another quota, that has headroom. The same holds for a triage
+dispatch of a project and the unblock of an `IN_REVIEW` item. The channels of a harness with a due
+[ritual](#rituals) are not counted. The first hold of a tier in a tick is named on the output, with
+why each qualifying channel was out: `dispatch: held back for tier basic-implementation:
+gemini-carbon on agy (Gemini Models): ahead of pace: 5h window 80% used, 50% elapsed, resets ...;
+opus-high on claude (claude): ahead of pace: ...`. Running agents are never stopped, and
+`task_dispatch`, `prompt_send` and ▶, which the developer starts, are never held. A quota ahead of
+pace is the [`quota-<account>` or `quota-<account>-<pool>` event](#events), one per quota, which
+`attention` lists, so you see it before starting work by hand; a later tick that reads the quota on
+pace closes it. The per-account event of ADR 0020 (`bosun-quota-<account>`) is closed as cleared
+when the account has pools.
 
 The merge pass starts no agent and is never held.
 
@@ -947,7 +957,7 @@ After its passes, each tick rewrites the pulse at the top of the dashboard (spec
 [ADR 0022](adr/0022-the-dashboard-says-what-to-do-next.md)) through a worklog verb that writes
 only that block, with no commit when it is unchanged: the pipeline (agents running against
 [`[dispatch] max`](#caps), the agent queue's depth, PRs in review), what is on the developer
-(quick and deep), each configured account's budget as [Quota](#quota) reads it (one inline SVG
+(quick and deep), each configured quota's budget as [Quota](#quota) reads it (one inline SVG
 donut per window on a single callout line, showing used percentage against an elapsed tick and
 full details including reset time on hover, or a grey `?` ring when unknown), and the verdict
 (`AFK ok`, `quick unblock` or `design session`).
@@ -963,20 +973,20 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `error` | `bosun-error-<project>` | a pass failed for the project: the merge pass, or the dispatch pass's unblock or picks (a tracker that cannot be listed, a dispatch that failed), or either pass failing to start | `bosun's dispatch pass failed for o/r: <first line of the error>; fix the cause, the next tick retries` |
 | `hold` | `bosun-hold-<project>` | `max_in_review` [holds the picks](#backpressure), for each project that has an `IN_REVIEW` item waiting on you | `bosun holds new picks: 4 IN_REVIEW item(s) wait on you (2 in o/r), max_in_review is 3; review or merge the open PRs` |
 | `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its record is of kind `event` with no repo, not a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
-| `quota-<account>` | `bosun-quota-<account>` | an account's [quota](#quota) is ahead of pace and the picks and unblocks of its tiers are held; one per account, which belongs to no project: its record is of kind `event` with no repo. `<account>` is sanitised as `<project>` is | `bosun holds picks for the claude account, its quota is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); running agents go on, picks resume once it is back on pace` |
+| `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
 into `-`: `Acme/web_app` is `acme-web-app`, a valid item id. Two configured projects that
 differ only in where a `-`, `.`, `_` or `/` falls would share their events, and are not supported.
-The `budget`, `refresh` and `quota-<account>` events have no `<project>` part: it names no project, so its id cannot move with the
+The `budget`, `refresh` and `quota-<account>[-<pool>]` events have no `<project>` part: it names no project, so its id cannot move with the
 configured projects.
 
 Each is a record of kind `event` with the project as its `repo`, upserted with `item`
 (item_upsert) from the tick's end, once per kind and project, whichever pass reported it. The
-`budget`, `refresh` and `quota-<account>` events have no `repo`: they belong to no project, so
-their records, `bosun-budget`, `bosun-refresh` and `bosun-quota-<account>`, are found by id and
+`budget`, `refresh` and `quota-…` events have no `repo`: they belong to no project, so
+their records, `bosun-budget`, `bosun-refresh` and `bosun-quota-<account>[-<pool>]`, are found by id and
 closed by id, and a change in the configured projects cannot orphan them. `attention` lists
 each as it lists the others, `why` `event`. A record an older bosun filed under a project
 (`bosun-budget-<project>`) is left as it is: close it by hand.

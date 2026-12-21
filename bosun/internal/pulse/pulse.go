@@ -1,5 +1,5 @@
 // Package pulse is bosun's last step of a tick (docs/bosun.md, The pulse, ADR 0022): it reads
-// each configured account's budget and tells the worklog to rewrite the dashboard's pulse block.
+// each configured quota's budget and tells the worklog to rewrite the dashboard's pulse block.
 // The worklog counts the records and decides the verdict; bosun brings the cap and the budgets.
 package pulse
 
@@ -33,20 +33,20 @@ type Pass struct {
 	Out     io.Writer
 }
 
-// Run tells the worklog the cap and every configured account's budget. The accounts are those of
-// the harnesses the worklog configures, whether or not a tier routes to one. When the worklog
+// Run tells the worklog the cap and every configured quota's budget. The quotas are those the
+// worklog's channels draw on (ADR 0024), whether or not a tier reaches one. When the worklog
 // cannot say which, the pulse is written with no budgets and Out says why: the pipeline is still
 // worth showing. The worklog's own failure is returned.
 func (p Pass) Run(ctx context.Context) error {
 	in := worklog.Pulse{Cap: p.Cap}
 	rs, err := p.Notes.Rituals(ctx)
 	if err != nil {
-		if _, werr := fmt.Fprintf(p.Out, "pulse: no budgets, the harnesses are unknown: %v\n", err); werr != nil {
+		if _, werr := fmt.Fprintf(p.Out, "pulse: no budgets, the quotas are unknown: %v\n", err); werr != nil {
 			return werr
 		}
 	}
 	if p.Budgets != nil {
-		for _, a := range accounts(rs) {
+		for _, a := range quotas(rs) {
 			in.Budgets = append(in.Budgets, budget(a, p.Budgets.Budget(ctx, a)))
 		}
 	}
@@ -56,16 +56,20 @@ func (p Pass) Run(ctx context.Context) error {
 	return nil
 }
 
-// accounts lists the paced accounts of rs's harnesses, once per account and pool, in order.
-func accounts(rs worklog.Rituals) []quota.Account {
+// quotas lists the paced quotas the channels of rs's models draw on, once each, as the account
+// the meter reads, in order. The harness of a channel gives the kind.
+func quotas(rs worklog.Rituals) []quota.Account {
 	var out []quota.Account
-	for _, h := range rs.Harnesses {
-		if !quota.Paced(h.Kind) {
-			continue
-		}
-		a := quota.Account{Name: h.Account, Kind: h.Kind, Pool: h.Pool}
-		if !slices.Contains(out, a) {
-			out = append(out, a)
+	for _, m := range rs.Models {
+		for _, ch := range m.Channels {
+			kind := rs.Harnesses[ch.Harness].Kind
+			if !quota.Paced(kind) {
+				continue
+			}
+			a := quota.Account{Name: ch.Quota.Account, Kind: kind, Pool: ch.Quota.Pool}
+			if !slices.Contains(out, a) {
+				out = append(out, a)
+			}
 		}
 	}
 	slices.SortFunc(out, func(a, b quota.Account) int {

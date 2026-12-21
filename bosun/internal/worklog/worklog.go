@@ -539,19 +539,40 @@ type Ritual struct {
 }
 
 // Rituals is what bosun reads of `worklog note rituals`: every ritual's state, and the worklog's
-// [tiers] table, since only the worklog knows which harness a tier routes to.
+// models, channels and tier minimums (ADR 0024), since only the worklog knows which models a tier
+// accepts and which quotas their channels draw on.
 type Rituals struct {
 	States []Ritual
-	Tiers  map[string]string // a tier, or "default", to a harness's name
+	// Models are the models weakest first: the order is each one's rank.
+	Models []Model
+	// TierMinimum is a tier, or "default", to the weakest model that may run it.
+	TierMinimum map[string]string
 	// Harnesses is each harness's kind and account, by its name, which the quota pace is judged by.
 	Harnesses map[string]Harness
+}
+
+// Model is a model with its channels, in config order (ADR 0024).
+type Model struct {
+	Name     string    `json:"name"`
+	Channels []Channel `json:"channels"`
+}
+
+// Channel is one way to run a model: a harness and the quota it draws on.
+type Channel struct {
+	Harness string `json:"harness"`
+	Quota   Quota  `json:"quota"`
+}
+
+// Quota is an account's pool of usage windows, as a channel names it.
+type Quota struct {
+	Account string `json:"account"`
+	Pool    string `json:"pool,omitempty"` // an antigravity account's pool; "" for all
 }
 
 // Harness is a harness's kind and the login it draws on (ADR 0020).
 type Harness struct {
 	Kind    string `json:"kind"`
 	Account string `json:"account"`
-	Pool    string `json:"pool,omitempty"` // an antigravity account's pool; "" for all
 }
 
 // Scope prefixes of a ritual, the worklog's `harness:<name>` and `project:<owner/repo>`.
@@ -561,13 +582,20 @@ const (
 	scopeProject = "project:"
 )
 
-// Harness resolves a work item's tier, "" for none, to a harness's name as the worklog does:
-// the tier's own entry in [tiers], else its default. "" when [tiers] routes it nowhere.
-func (r Rituals) Harness(tier string) string {
-	if h, ok := r.Tiers[tier]; ok {
-		return h
+// Qualifying is the models that may run work of tier, "" for none, weakest first, as the worklog
+// resolves them: the tier's own minimum in [tier_minimum], else the default, and every model
+// ranked at or above it. Nil when the minimum names no model.
+func (r Rituals) Qualifying(tier string) []Model {
+	min, ok := r.TierMinimum[tier]
+	if !ok {
+		min = r.TierMinimum["default"]
 	}
-	return r.Tiers["default"]
+	for i, m := range r.Models {
+		if m.Name == min {
+			return r.Models[i:]
+		}
+	}
+	return nil
 }
 
 // Global reports whether the ritual's scope is everything.
@@ -599,14 +627,15 @@ func (c *Client) Rituals(ctx context.Context) (Rituals, error) {
 		return Rituals{}, err
 	}
 	var v struct {
-		Rituals   []Ritual           `json:"rituals"`
-		Tiers     map[string]string  `json:"tiers"`
-		Harnesses map[string]Harness `json:"harnesses"`
+		Rituals     []Ritual           `json:"rituals"`
+		Models      []Model            `json:"models"`
+		TierMinimum map[string]string  `json:"tier_minimum"`
+		Harnesses   map[string]Harness `json:"harnesses"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Rituals{}, fmt.Errorf("worklog note rituals: %w", err)
 	}
-	return Rituals{States: v.Rituals, Tiers: v.Tiers, Harnesses: v.Harnesses}, nil
+	return Rituals{States: v.Rituals, Models: v.Models, TierMinimum: v.TierMinimum, Harnesses: v.Harnesses}, nil
 }
 
 // Linear is the Linear source of a project, as the worklog's config declares it

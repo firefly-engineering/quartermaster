@@ -305,31 +305,39 @@ func TestTitlesAreOneLine(t *testing.T) {
 	}
 }
 
-// A quota event is one item per account in the note's Bosun section, `bosun-quota-<account>`,
-// closed once the account is back on pace.
-func TestQuotaEventPerAccount(t *testing.T) {
+// A quota event is one item per quota in the note's Bosun section, `bosun-quota-<account>` or
+// `bosun-quota-<account>-<pool>`, closed once the quota is back on pace.
+func TestQuotaEventPerQuota(t *testing.T) {
 	t.Parallel()
-	if got := events.ID(events.QuotaKind("Work Claude"), "", 1); got != "bosun-quota-work-claude" {
-		t.Errorf("ID = %q", got)
+	for _, tt := range []struct{ account, pool, id string }{
+		{"Work Claude", "", "bosun-quota-work-claude"},
+		{"antigravity", "Gemini Models", "bosun-quota-antigravity-gemini-models"},
+	} {
+		if got := events.ID(events.QuotaKind(tt.account, tt.pool), "", 1); got != tt.id {
+			t.Errorf("ID = %q, want %q", got, tt.id)
+		}
 	}
 	n := &note{}
 	over := func(s events.Sink) {
-		s.Raise(events.QuotaOver("claude", "5h window 80% used, 50% elapsed"))
-		s.Clear(events.QuotaKind("antigravity"), "")
+		s.Raise(events.QuotaOver("antigravity", "Gemini Models", "5h window 80% used, 50% elapsed"))
+		s.Raise(events.QuotaOver("antigravity", "Claude and GPT models", "5h window 90% used, 50% elapsed"))
+		s.Clear(events.QuotaKind("antigravity", ""), "") // ADR 0020's per-account event
 	}
 	if _, err := tick(t, n, over); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.log) != 1 || !strings.HasPrefix(n.log[0], `item bosun-quota-claude repo= kind="event" title="bosun holds picks for the claude account`) {
+	if len(n.log) != 2 ||
+		!strings.HasPrefix(n.log[0], `item bosun-quota-antigravity-claude-and-gpt-models repo= kind="event" title="bosun passes over the antigravity (Claude and GPT models) quota`) ||
+		!strings.HasPrefix(n.log[1], `item bosun-quota-antigravity-gemini-models repo= kind="event"`) {
 		t.Fatalf("log %q", n.log)
 	}
-	if _, err := tick(t, n, over); err != nil || len(n.log) != 1 {
+	if _, err := tick(t, n, over); err != nil || len(n.log) != 2 {
 		t.Fatalf("a repeat wrote: %q, %v", n.log, err)
 	}
-	if _, err := tick(t, n, func(s events.Sink) { s.Clear(events.QuotaKind("claude"), "") }); err != nil {
+	if _, err := tick(t, n, func(s events.Sink) { s.Clear(events.QuotaKind("antigravity", "Gemini Models"), "") }); err != nil {
 		t.Fatal(err)
 	}
-	if last := n.log[len(n.log)-1]; last != `transition bosun-quota-claude DONE "cleared: the account is back on pace"` {
+	if last := n.log[len(n.log)-1]; last != `transition bosun-quota-antigravity-gemini-models DONE "cleared: the quota is back on pace"` {
 		t.Errorf("log %q", n.log)
 	}
 }

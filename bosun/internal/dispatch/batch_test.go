@@ -228,8 +228,8 @@ func TestBatchFailures(t *testing.T) {
 	}
 }
 
-// TestBatchHeldByItsTier: a batch of mixed tiers is held by the harness of its own tier, not of
-// its members'.
+// TestBatchHeldByItsTier: a batch of mixed tiers is held by the harness of its own tier's
+// channels, not of its members'.
 func TestBatchHeldByItsTier(t *testing.T) {
 	t.Parallel()
 	for harness, held := range map[string]bool{"big": true, "small": false} {
@@ -237,8 +237,9 @@ func TestBatchHeldByItsTier(t *testing.T) {
 		f.Add(under(ready("o/r", 1, "tier:basic-implementation"), "o/r", 90))
 		f.Add(under(ready("o/r", 2), "o/r", 90))
 		n := &notes{}
-		rs := worklog.Rituals{Tiers: map[string]string{mixedTier: "big", "basic-implementation": "small", "default": "other"},
-			States: []worklog.Ritual{{Name: "login", Scope: "harness:" + harness, Due: true}}}
+		rs := worklog.Rituals{Models: []worklog.Model{oneChannel("small"), oneChannel("big")},
+			TierMinimum: map[string]string{mixedTier: "big", "basic-implementation": "small", "default": "small"},
+			States:      []worklog.Ritual{{Name: "login", Scope: "harness:" + harness, Due: true}}}
 		var out strings.Builder
 		if err := (Pass{Notes: n, GitHub: f, Out: &out, Rituals: rs}).Run(t.Context(), ghCfg(9, "o/r")); err != nil {
 			t.Fatal(err)
