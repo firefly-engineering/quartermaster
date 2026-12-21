@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -42,7 +44,7 @@ func golden(t *testing.T, name string, got []byte) {
 	}
 }
 
-func TestBaseGolden(t *testing.T) { t.Parallel(); golden(t, BaseFile, Base()) }
+func TestBaseGolden(t *testing.T) { t.Parallel(); golden(t, BaseFile, Base(config.Defaults())) }
 func TestPageGolden(t *testing.T) { t.Parallel(); golden(t, PageFile, Page()) }
 func TestSnippetGolden(t *testing.T) {
 	t.Parallel()
@@ -60,7 +62,7 @@ var schema = []string{
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).
 func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 	t.Parallel()
-	base := string(Base())
+	base := string(Base(config.Defaults()))
 	if strings.Contains(base, "file.name") {
 		t.Errorf("a view reads the file name:\n%s", base)
 	}
@@ -76,56 +78,72 @@ func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 
 func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 	t.Parallel()
-	var b struct {
-		Filters  struct{ And []string }
-		Formulas map[string]string
-		Views    []struct {
-			Name    string
-			Filters struct{ And []string }
-			Order   []string
-			Sort    []struct{ Property string }
-			GroupBy struct{ Property string }
-		}
+	configs := map[string]config.Config{
+		"defaults": config.Defaults(),
+		"ranked": {
+			Models: []config.Model{{Name: "haiku"}, {Name: "sonnet"}, {Name: "opus"}},
+			TierMinimum: map[string]string{
+				config.DefaultTier:     "sonnet",
+				"basic-implementation": "haiku",
+				"architecture":         "opus",
+			},
+		},
 	}
-	if err := yaml.Unmarshal(Base(), &b); err != nil {
-		t.Fatal(err)
-	}
-	if len(b.Views) != len(Views) {
-		t.Fatalf("%d views, want %d", len(b.Views), len(Views))
-	}
-	check := func(where, expr string) {
-		t.Helper()
-		for _, name := range properties(expr) {
-			if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" {
-				t.Errorf("%s: %q names %q, which is not a record property", where, expr, name)
+	for cfgName, cfg := range configs {
+		var b struct {
+			Filters  struct{ And []string }
+			Formulas map[string]string
+			Views    []struct {
+				Name    string
+				Filters struct{ And []string }
+				Order   []string
+				Sort    []struct{ Property string }
+				GroupBy struct{ Property string }
 			}
 		}
-	}
-	for _, e := range b.Filters.And {
-		check("base", e)
-	}
-	for i, v := range b.Views {
-		if v.Name != Views[i] {
-			t.Errorf("view %d is %q, want %q", i, v.Name, Views[i])
+		if err := yaml.Unmarshal(Base(cfg), &b); err != nil {
+			t.Fatalf("%s: %v", cfgName, err)
 		}
-		for _, e := range v.Filters.And {
-			check(v.Name, e)
+		if len(b.Views) != len(Views) {
+			t.Fatalf("%s: %d views, want %d", cfgName, len(b.Views), len(Views))
 		}
-		for _, c := range v.Order {
-			if !strings.HasPrefix(c, formulaPrefix) {
-				check(v.Name+" order", c)
-			} else if _, ok := b.Formulas[strings.TrimPrefix(c, formulaPrefix)]; !ok {
-				t.Errorf("%s: column %s is no formula of the base", v.Name, c)
+		check := func(where, expr string) {
+			t.Helper()
+			for _, name := range properties(expr) {
+				if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" {
+					t.Errorf("%s %s: %q names %q, which is not a record property", cfgName, where, expr, name)
+				}
 			}
 		}
-		for _, s := range v.Sort {
-			check(v.Name+" sort", s.Property)
+		for _, e := range b.Filters.And {
+			check("base", e)
 		}
-		if v.Name != Views[0] && len(v.Sort) != 0 {
-			t.Errorf("%s is sorted: only Next is", v.Name)
+		for name, expr := range b.Formulas {
+			check("formula "+name, expr)
 		}
-		if v.GroupBy.Property != "" {
-			check(v.Name+" groupBy", v.GroupBy.Property)
+		for i, v := range b.Views {
+			if v.Name != Views[i] {
+				t.Errorf("%s: view %d is %q, want %q", cfgName, i, v.Name, Views[i])
+			}
+			for _, e := range v.Filters.And {
+				check(v.Name, e)
+			}
+			for _, c := range v.Order {
+				if !strings.HasPrefix(c, formulaPrefix) {
+					check(v.Name+" order", c)
+				} else if _, ok := b.Formulas[strings.TrimPrefix(c, formulaPrefix)]; !ok {
+					t.Errorf("%s %s: column %s is no formula of the base", cfgName, v.Name, c)
+				}
+			}
+			for _, s := range v.Sort {
+				check(v.Name+" sort", s.Property)
+			}
+			if v.Name != Views[0] && len(v.Sort) != 0 {
+				t.Errorf("%s %s is sorted: only Next is", cfgName, v.Name)
+			}
+			if v.GroupBy.Property != "" {
+				check(v.Name+" groupBy", v.GroupBy.Property)
+			}
 		}
 	}
 }
@@ -140,7 +158,7 @@ func TestNextIsDerivedAndSortedByRankThenNext(t *testing.T) {
 			Sort    []struct{ Property, Direction string }
 		}
 	}
-	if err := yaml.Unmarshal(Base(), &b); err != nil {
+	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
 	v := b.Views[0]
@@ -250,7 +268,7 @@ func TestQuickAndDesignSplitTheWaitingFilter(t *testing.T) {
 			Filters struct{ And []string }
 		}
 	}
-	if err := yaml.Unmarshal(Base(), &b); err != nil {
+	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
 	by := map[string][]string{}
@@ -293,11 +311,11 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 			Order []string
 		}
 	}
-	if err := yaml.Unmarshal(Base(), &b); err != nil {
+	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range b.Views {
-		for _, col := range []string{record.KeyRepo, formulaAction} {
+		for _, col := range []string{record.KeyRepo, formulaAction, formulaModel} {
 			if !slices.Contains(v.Order, col) {
 				t.Errorf("%s lacks %s: %v", v.Name, col, v.Order)
 			}
@@ -305,7 +323,362 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 		if slices.Contains(v.Order, record.KeyRun) {
 			t.Errorf("%s shows the raw run URL", v.Name)
 		}
+		if slices.Contains(v.Order, record.KeyModel) {
+			t.Errorf("%s shows the raw model property", v.Name)
+		}
 	}
+}
+
+func TestAboveMinimum(t *testing.T) {
+	t.Parallel()
+	ladder := config.Config{
+		Models: []config.Model{{Name: "haiku"}, {Name: "sonnet"}, {Name: "opus"}},
+		TierMinimum: map[string]string{
+			config.DefaultTier:     "sonnet",
+			"basic-implementation": "haiku",
+			"architecture":         "opus",
+		},
+	}
+	for name, tc := range map[string]struct {
+		cfg         config.Config
+		tier, model string
+		want        bool
+	}{
+		"at minimum":           {ladder, "basic-implementation", "haiku", false},
+		"above minimum":        {ladder, "basic-implementation", "sonnet", true},
+		"well above minimum":   {ladder, "basic-implementation", "opus", true},
+		"below minimum":        {ladder, "architecture", "sonnet", false},
+		"at top minimum":       {ladder, "architecture", "opus", false},
+		"no model":             {ladder, "basic-implementation", "", false},
+		"unknown model":        {ladder, "basic-implementation", "retired-model", false},
+		"empty tier at min":    {ladder, "", "sonnet", false},
+		"empty tier above min": {ladder, "", "opus", true},
+		"empty tier below min": {ladder, "", "haiku", false},
+		"unlisted tier at min": {ladder, "quick-fix", "sonnet", false},
+		"unlisted tier above":  {ladder, "quick-fix", "opus", true},
+		"default config":       {config.Defaults(), "basic-implementation", config.DefaultModel, false},
+		"empty config":         {config.Config{}, "basic-implementation", "opus", false},
+		"unknown tier minimum": {
+			config.Config{
+				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
+				TierMinimum: map[string]string{config.DefaultTier: "gone"},
+			},
+			"basic-implementation", "opus", false,
+		},
+		"missing default key, explicit tier": {
+			config.Config{
+				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
+				TierMinimum: map[string]string{"basic-implementation": "haiku"},
+			},
+			"basic-implementation", "opus", true,
+		},
+		"missing default key, unlisted tier": {
+			config.Config{
+				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
+				TierMinimum: map[string]string{"basic-implementation": "haiku"},
+			},
+			"quick-fix", "opus", false,
+		},
+	} {
+		if got := AboveMinimum(tc.cfg, tc.tier, tc.model); got != tc.want {
+			t.Errorf("%s: AboveMinimum(%q, %q) = %v, want %v", name, tc.tier, tc.model, got, tc.want)
+		}
+	}
+}
+
+// TestModelFormulaMatchesAboveMinimum evaluates the generated Bases `model` formula across
+// configs and (tier, model) pairs and verifies it agrees with AboveMinimum, leaves empty
+// models blank, leaves unknown models unmarked, and emits clean syntax when no model can
+// rank above any tier's minimum.
+func TestModelFormulaMatchesAboveMinimum(t *testing.T) {
+	t.Parallel()
+	configs := map[string]struct {
+		cfg    config.Config
+		tiers  []string
+		models []string
+		exact  string // when non-empty, exact expected formula string
+	}{
+		"defaults": {
+			cfg:    config.Defaults(),
+			tiers:  []string{"", "basic-implementation"},
+			models: []string{"", config.DefaultModel, "unknown"},
+			exact:  `if(model.isEmpty(), "", model)`,
+		},
+		"empty": {
+			cfg:    config.Config{},
+			tiers:  []string{"", "basic-implementation"},
+			models: []string{"", "opus"},
+			exact:  `if(model.isEmpty(), "", model)`,
+		},
+		"adr 0024": {
+			cfg: config.Config{
+				Models: []config.Model{{Name: "gemini-carbon"}, {Name: "opus-high"}},
+				TierMinimum: map[string]string{
+					config.DefaultTier:     "opus-high",
+					"basic-implementation": "gemini-carbon",
+					"refactoring":          "gemini-carbon",
+				},
+			},
+			tiers:  []string{"", "basic-implementation", "refactoring", "complex-implementation", "default"},
+			models: []string{"", "gemini-carbon", "opus-high", "old-model"},
+		},
+		"three-tier ladder": {
+			cfg: config.Config{
+				Models: []config.Model{{Name: "haiku"}, {Name: "sonnet"}, {Name: "opus"}},
+				TierMinimum: map[string]string{
+					config.DefaultTier:     "sonnet",
+					"basic-implementation": "haiku",
+					"architecture":         "opus",
+					"design":               "opus",
+					"troubleshooting":      "sonnet",
+				},
+			},
+			tiers:  []string{"", "basic-implementation", "architecture", "design", "troubleshooting", "quick-fix", "default"},
+			models: []string{"", "haiku", "sonnet", "opus", "retired"},
+		},
+		"default below top, no overrides": {
+			cfg: config.Config{
+				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
+				TierMinimum: map[string]string{config.DefaultTier: "haiku"},
+			},
+			tiers:  []string{"", "basic-implementation"},
+			models: []string{"", "haiku", "opus", "retired"},
+		},
+		"missing default key": {
+			cfg: config.Config{
+				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
+				TierMinimum: map[string]string{"basic-implementation": "haiku"},
+			},
+			tiers:  []string{"", "basic-implementation", "quick-fix"},
+			models: []string{"", "haiku", "opus", "retired"},
+		},
+	}
+
+	for name, tc := range configs {
+		raw := Base(tc.cfg)
+		// Base is deterministic even when TierMinimum has multiple keys.
+		for range 5 {
+			if again := Base(tc.cfg); !bytes.Equal(raw, again) {
+				t.Fatalf("%s: Base output is not deterministic", name)
+			}
+		}
+		var b struct {
+			Formulas map[string]string
+		}
+		if err := yaml.Unmarshal(raw, &b); err != nil {
+			t.Fatalf("%s: unmarshal base: %v", name, err)
+		}
+		expr := b.Formulas[modelFormula]
+		if expr == "" {
+			t.Fatalf("%s: missing %q formula", name, modelFormula)
+		}
+		if tc.exact != "" && expr != tc.exact {
+			t.Errorf("%s: formula = %q, want %q", name, expr, tc.exact)
+		}
+		for _, tier := range tc.tiers {
+			for _, model := range tc.models {
+				got, err := evalBasesExpr(expr, map[string]string{record.KeyTier: tier, record.KeyModel: model})
+				if err != nil {
+					t.Fatalf("%s (%q, %q): eval %q: %v", name, tier, model, expr, err)
+				}
+				want := model
+				if AboveMinimum(tc.cfg, tier, model) {
+					want = AboveMark + model
+				}
+				if got != want {
+					t.Errorf("%s (tier=%q, model=%q): formula gave %q, want %q (expr: %s)", name, tier, model, got, want, expr)
+				}
+			}
+		}
+	}
+}
+
+// evalBasesExpr evaluates the Obsidian Bases formula subset used by the model formula
+// (if, ==, ||, +, .isEmpty(), string literals, and property identifiers) so tests prove the
+// generated formula agrees with AboveMinimum.
+func evalBasesExpr(src string, props map[string]string) (string, error) {
+	p := &exprParser{src: src, props: props}
+	v, err := p.parseOr()
+	if err != nil {
+		return "", err
+	}
+	p.skipWS()
+	if p.pos != len(p.src) {
+		return "", &exprErr{p.pos, "trailing input: " + p.src[p.pos:]}
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", &exprErr{0, "result is not a string"}
+	}
+	return s, nil
+}
+
+type exprErr struct {
+	pos int
+	msg string
+}
+
+func (e *exprErr) Error() string { return e.msg }
+
+type exprParser struct {
+	src   string
+	pos   int
+	props map[string]string
+}
+
+func (p *exprParser) skipWS() {
+	for p.pos < len(p.src) && (p.src[p.pos] == ' ' || p.src[p.pos] == '\t' || p.src[p.pos] == '\n') {
+		p.pos++
+	}
+}
+
+func (p *exprParser) peek(s string) bool {
+	p.skipWS()
+	return strings.HasPrefix(p.src[p.pos:], s)
+}
+
+func (p *exprParser) eat(s string) bool {
+	if p.peek(s) {
+		p.pos += len(s)
+		return true
+	}
+	return false
+}
+
+func (p *exprParser) parseOr() (any, error) {
+	left, err := p.parseEq()
+	if err != nil {
+		return nil, err
+	}
+	for p.eat("||") {
+		right, err := p.parseEq()
+		if err != nil {
+			return nil, err
+		}
+		lb, lok := left.(bool)
+		rb, rok := right.(bool)
+		if !lok || !rok {
+			return nil, &exprErr{p.pos, "|| expects booleans"}
+		}
+		left = lb || rb
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseEq() (any, error) {
+	left, err := p.parseAdd()
+	if err != nil {
+		return nil, err
+	}
+	if p.eat("==") {
+		right, err := p.parseAdd()
+		if err != nil {
+			return nil, err
+		}
+		return left == right, nil
+	}
+	return left, nil
+}
+
+func (p *exprParser) parseAdd() (any, error) {
+	left, err := p.parsePrimary()
+	if err != nil {
+		return nil, err
+	}
+	for p.eat("+") {
+		right, err := p.parsePrimary()
+		if err != nil {
+			return nil, err
+		}
+		ls, lok := left.(string)
+		rs, rok := right.(string)
+		if !lok || !rok {
+			return nil, &exprErr{p.pos, "+ expects strings"}
+		}
+		left = ls + rs
+	}
+	return left, nil
+}
+
+func (p *exprParser) parsePrimary() (any, error) {
+	p.skipWS()
+	if p.pos >= len(p.src) {
+		return nil, &exprErr{p.pos, "unexpected end of expression"}
+	}
+	if p.src[p.pos] == '"' {
+		return p.parseString()
+	}
+	if p.eat("(") {
+		v, err := p.parseOr()
+		if err != nil {
+			return nil, err
+		}
+		if !p.eat(")") {
+			return nil, &exprErr{p.pos, "missing )"}
+		}
+		return v, nil
+	}
+	start := p.pos
+	for p.pos < len(p.src) && (p.src[p.pos] == '_' || p.src[p.pos] >= 'a' && p.src[p.pos] <= 'z' ||
+		p.src[p.pos] >= 'A' && p.src[p.pos] <= 'Z' || p.src[p.pos] >= '0' && p.src[p.pos] <= '9') {
+		p.pos++
+	}
+	ident := p.src[start:p.pos]
+	if ident == "" {
+		return nil, &exprErr{p.pos, "unexpected char: " + p.src[p.pos:p.pos+1]}
+	}
+	if ident == "if" && p.eat("(") {
+		cond, err := p.parseOr()
+		if err != nil {
+			return nil, err
+		}
+		if !p.eat(",") {
+			return nil, &exprErr{p.pos, "if: missing first comma"}
+		}
+		thenVal, err := p.parseOr()
+		if err != nil {
+			return nil, err
+		}
+		if !p.eat(",") {
+			return nil, &exprErr{p.pos, "if: missing second comma"}
+		}
+		elseVal, err := p.parseOr()
+		if err != nil {
+			return nil, err
+		}
+		if !p.eat(")") {
+			return nil, &exprErr{p.pos, "if: missing )"}
+		}
+		b, ok := cond.(bool)
+		if !ok {
+			return nil, &exprErr{p.pos, "if: condition is not bool"}
+		}
+		if b {
+			return thenVal, nil
+		}
+		return elseVal, nil
+	}
+	val := p.props[ident]
+	if p.eat(".isEmpty()") {
+		return val == "", nil
+	}
+	return val, nil
+}
+
+func (p *exprParser) parseString() (string, error) {
+	start := p.pos
+	p.pos++ // opening quote
+	for p.pos < len(p.src) {
+		c := p.src[p.pos]
+		p.pos++
+		if c == '"' {
+			return strconv.Unquote(p.src[start:p.pos])
+		}
+		if c == '\\' && p.pos < len(p.src) {
+			p.pos++
+		}
+	}
+	return "", &exprErr{p.pos, "unterminated string"}
 }
 
 func TestPageIsScopedAndLeavesThePulseSpot(t *testing.T) {

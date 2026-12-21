@@ -521,11 +521,16 @@ against):
 
 - `Work items.base`: Bases views over `file.inFolder("items")`, in Obsidian's syntax
   (<https://obsidian.md/help/bases/syntax>). Every view shows the same columns: the state's icon
-  (a formula), the action, the title, the `repo`, the `batch` it is in, and the `pr` as a `🔗 PR` link (a formula; `owner/repo#N` as written). No view shows
+  (a formula), the action, the title, the `repo`, the `batch` it is in, the `pr` as a `🔗 PR` link
+  (a formula; `owner/repo#N` as written), and the `model` that ran it (a formula). No view shows
   the summary: Bases renders a text property with a link inside it as raw Markdown, so it stays on the record's page.
   The **action** is a formula, never the raw `run` URL: empty for a finished record or one with no
   `run`, else `link(run, label)`, the label `🔍 review` for an `IN_REVIEW` record, `▶ <route>` for
-  one with a route, else `💬 discuss` ([§9.1]). The views:
+  one with a route, else `💬 discuss` ([§9.1]). The **model** formula is generated from the
+  config's ranked `[[model]]` list and `[tier_minimum]` ([ADR 0024]): empty when the record has no
+  `model`, prefixed with `↑ ` when `model` ranks strictly above the record's tier's minimum (an
+  empty or unlisted tier uses `default`), and `model` as written otherwise (at or below its
+  minimum, or a model no longer in config). The views:
   - *Next*, **derived**: a formula ranks the open records, 1 for `IN_REVIEW` (a PR waiting on
     review), 2 for a `question:`, `stuck:` or `stalled:` summary, 3 for kind `decision` or
     `triage`, 4 for a record pinned with a `next` rank; any other is not in *Next*. Sorted by that

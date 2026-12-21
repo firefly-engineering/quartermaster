@@ -5,6 +5,7 @@ filters:
 formulas:
   action: "if(run.isEmpty() || state == \"DONE\" || state == \"DROPPED\", \"\", link(run, if(state == \"IN_REVIEW\", \"\U0001F50D review\", if(route.isEmpty() == false, \"▶ \" + route, \"\U0001F4AC discuss\"))))"
   icon: "if(state == \"TODO\", \"⬜\", if(state == \"IN_PROGRESS\", \"\U0001F504\", if(state == \"IN_REVIEW\", \"\U0001F50D\", if(state == \"WAITING\", \"⏳\", if(state == \"DONE\", \"✅\", \"❌\")))))"
+  model: if(model.isEmpty(), "", model)
   pr: "if(pr.isEmpty(), \"\", if(pr.startsWith(\"https://\"), link(pr, \"\U0001F517 PR\"), pr))"
   rank: if(state == "DONE" || state == "DROPPED", 0, if(state == "IN_REVIEW", 1, if((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))), 2, if(kind == "decision" || kind == "triage", 3, if(next.isEmpty() == false, 4, 0)))))
 views:
@@ -21,10 +22,11 @@ views:
       - property: next
         direction: ASC
     limit: 20
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520
@@ -36,10 +38,11 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - '!(tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))'
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520
@@ -51,10 +54,11 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - (tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520
@@ -63,10 +67,11 @@ views:
     filters:
       and:
         - state == "IN_PROGRESS"
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520
@@ -75,10 +80,11 @@ views:
     filters:
       and:
         - state == "IN_REVIEW"
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520
@@ -89,10 +95,11 @@ views:
         - (kind == "issue" || kind == "batch")
         - state == "TODO"
         - route.isEmpty() == false
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520
@@ -105,10 +112,11 @@ views:
     groupBy:
       property: repo
       direction: ASC
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr]
+    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
+      formula.model: 140
       formula.pr: 90
       note.repo: 200
       note.title: 520

@@ -48,7 +48,7 @@ func TestDashboardWritesBothFilesThenChangesNothing(t *testing.T) {
 		t.Fatalf("first run: %+v", first)
 	}
 	for name, want := range map[string][]byte{
-		dashboard.BaseFile: dashboard.Base(), dashboard.PageFile: dashboard.Page(), dashboard.SnippetFile: dashboard.Snippet()} {
+		dashboard.BaseFile: dashboard.Base(d.Config), dashboard.PageFile: dashboard.Page(), dashboard.SnippetFile: dashboard.Snippet()} {
 		if got, err := os.ReadFile(filepath.Join(vault, name)); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s: %q %v", name, got, err)
 		}
@@ -263,5 +263,39 @@ func TestDashboardProjectsFileKeepsChoicesEvenForced(t *testing.T) {
 	}
 	if again := runDashboard(t, d, ""); results(again)[3] != DashboardUnchanged {
 		t.Errorf("a third run: %v", results(again))
+	}
+}
+
+// Work items.base carries the config's model ranking so a record that ran on a model above its
+// tier's minimum is marked in the model column.
+func TestDashboardMarksModelAboveTierMinimum(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), nil, true)
+	d.Config.Models = []config.Model{
+		{Name: "gemini-carbon", Channels: []config.Channel{{Harness: "claude"}}},
+		{Name: "opus-high", Channels: []config.Channel{{Harness: "claude"}}},
+	}
+	d.Config.TierMinimum = map[string]string{
+		config.DefaultTier:     "opus-high",
+		"basic-implementation": "gemini-carbon",
+	}
+	vault := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir)
+
+	out := runDashboard(t, d, "")
+	if got := results(out)[0]; got != DashboardWritten {
+		t.Fatalf("first run: %+v", out)
+	}
+	got, err := os.ReadFile(filepath.Join(vault, dashboard.BaseFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, dashboard.Base(d.Config)) {
+		t.Errorf("Work items.base does not match dashboard.Base(d.Config):\n%s", got)
+	}
+	if !strings.Contains(string(got), dashboard.AboveMark) || !strings.Contains(string(got), `"opus-high"`) {
+		t.Errorf("Work items.base does not mark opus-high above basic-implementation:\n%s", got)
+	}
+	if second := runDashboard(t, d, ""); results(second)[0] != DashboardUnchanged {
+		t.Errorf("second run: %+v", second)
 	}
 }
