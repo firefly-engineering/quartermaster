@@ -9,10 +9,13 @@ package dashboard
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -56,11 +59,13 @@ const (
 	actionFormula = "action"
 	rankFormula   = "rank"
 	prFormula     = "pr"
+	modelFormula  = "model"
 	formulaPrefix = "formula."
 	formulaIcon   = formulaPrefix + iconFormula
 	formulaAction = formulaPrefix + actionFormula
 	formulaRank   = formulaPrefix + rankFormula
 	formulaPR     = formulaPrefix + prFormula
+	formulaModel  = formulaPrefix + modelFormula
 	notePrefix    = "note."
 	sortAsc       = "ASC"
 )
@@ -188,13 +193,66 @@ func rank() string {
 		record.KeyNext, RankPinned, NotRanked)
 }
 
-func build() base {
+// modelDisplay is the formula of the model column, the Bases twin of AboveMinimum: empty when
+// the record has no `model`, prefixed with AboveMark when `model` ranks strictly above the
+// record's tier's minimum (ADR 0024), and `model` as written otherwise (at or below minimum,
+// or a model no longer in config).
+func modelDisplay(cfg config.Config) string {
+	names, rank := modelRanks(cfg.Models)
+	// cutoff is the first index in names strictly above a tier's minimum, or len(names) when
+	// no configured model ranks above it (minimum at top, absent, or unknown).
+	cutoff := func(minModel string) int {
+		if r, ok := rank[minModel]; ok && r+1 < len(names) {
+			return r + 1
+		}
+		return len(names)
+	}
+	branch := func(c int) string {
+		if c >= len(names) {
+			return record.KeyModel
+		}
+		var or []string
+		for _, name := range names[c:] {
+			or = append(or, fmt.Sprintf("%s == %q", record.KeyModel, name))
+		}
+		return fmt.Sprintf("if(%s, %q + %s, %s)", strings.Join(or, " || "), AboveMark, record.KeyModel, record.KeyModel)
+	}
+
+	defCut := cutoff(cfg.TierMinimum[config.DefaultTier])
+	byCut := map[int][]string{}
+	for tier, minModel := range cfg.TierMinimum {
+		if tier == "" || tier == config.DefaultTier {
+			continue
+		}
+		c := cutoff(minModel)
+		if c == defCut {
+			continue
+		}
+		byCut[c] = append(byCut[c], tier)
+	}
+	cuts := slices.Sorted(maps.Keys(byCut))
+
+	expr := branch(defCut)
+	for i := len(cuts) - 1; i >= 0; i-- {
+		c := cuts[i]
+		tiers := byCut[c]
+		slices.Sort(tiers)
+		var cond []string
+		for _, t := range tiers {
+			cond = append(cond, fmt.Sprintf("%s == %q", record.KeyTier, t))
+		}
+		expr = fmt.Sprintf("if(%s, %s, %s)", strings.Join(cond, " || "), branch(c), expr)
+	}
+	return fmt.Sprintf("if(%s.isEmpty(), \"\", %s)", record.KeyModel, expr)
+}
+
+func build(cfg config.Config) base {
 	// No summary column: Bases shows a text property with a link inside it as raw Markdown. The
 	// summary is on the record's page; its PR is the pr column.
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, formulaPR}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, formulaPR, formulaModel}
 	sizes := map[string]int{
 		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 520,
-		notePrefix + record.KeyRepo: 200, formulaPR: 90,
+		notePrefix + record.KeyRepo: 200, formulaPR: 90, formulaModel: 140,
 	}
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}
@@ -206,8 +264,14 @@ func build() base {
 	backlog.GroupBy = &groupBy{Property: record.KeyRepo, Direction: sortAsc}
 	return base{
 		// The base's filters apply to every view: an inactive project's records are in none.
-		Filters:  filter{And: []string{fmt.Sprintf("file.inFolder(%q)", record.Dir), inactiveFilter()}},
-		Formulas: map[string]string{iconFormula: icon(), actionFormula: action(), rankFormula: rank(), prFormula: prLink()},
+		Filters: filter{And: []string{fmt.Sprintf("file.inFolder(%q)", record.Dir), inactiveFilter()}},
+		Formulas: map[string]string{
+			iconFormula:   icon(),
+			actionFormula: action(),
+			rankFormula:   rank(),
+			prFormula:     prLink(),
+			modelFormula:  modelDisplay(cfg),
+		},
 		Views: []view{
 			next,
 			table(ViewQuick, append(waiting(), "!"+deep())...),
@@ -221,12 +285,13 @@ func build() base {
 	}
 }
 
-// Base is the content of Work items.base.
-func Base() []byte {
+// Base is the content of Work items.base, with the model column's mark derived from cfg's
+// ranked `[[model]]` list and `[tier_minimum]` (ADR 0024).
+func Base(cfg config.Config) []byte {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(build()); err != nil {
+	if err := enc.Encode(build(cfg)); err != nil {
 		panic("dashboard: " + err.Error()) // the types above always encode
 	}
 	_ = enc.Close()

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
 
 func TestMergeProjectsCreatesTheFileWithEveryProjectActive(t *testing.T) {
@@ -105,7 +107,7 @@ func TestBaseFiltersEveryViewOnProjectsFile(t *testing.T) {
 	}
 	// In the base's own filters, which every view inherits: no view can show an inactive project.
 	var b struct{ Filters struct{ And []string } }
-	if err := yaml.Unmarshal(Base(), &b); err != nil {
+	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(b.Filters.And, want) {

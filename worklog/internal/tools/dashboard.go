@@ -51,7 +51,7 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 		// completed. src is then the file with what it lacks added.
 		merge bool
 	}{
-		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base() }, false},
+		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base(d.Config) }, false},
 		// The page keeps the pulse block bosun wrote, so a regeneration is not a change.
 		{dashboard.PageFile, dashboard.PageKeeping, false},
 		{dashboard.SnippetFile, func([]byte) []byte { return dashboard.Snippet() }, false},

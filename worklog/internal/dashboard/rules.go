@@ -3,6 +3,7 @@ package dashboard
 import (
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -19,6 +20,10 @@ var (
 	// DecisionKinds are the kinds that rank as decisions in *Next*.
 	DecisionKinds = []record.Kind{record.KindDecision, record.KindTriage}
 )
+
+// AboveMark prefixes a record's model in the dashboard's `model` column when the model ranks
+// strictly above the record's tier's minimum (ADR 0024).
+const AboveMark = "↑ "
 
 // The ranks of *Next*, best first. NotRanked is a record *Next* leaves out.
 const (
@@ -76,4 +81,40 @@ func isDecision(k record.Kind) bool {
 		}
 	}
 	return false
+}
+
+// AboveMinimum reports whether model ranks strictly above tier's minimum model in cfg (ADR 0024),
+// the Go twin of the base's `model` formula mark. An empty model, a model not in cfg.Models, or
+// a tier whose minimum is absent or unknown is false. An empty or unlisted tier uses default.
+func AboveMinimum(cfg config.Config, tier, model string) bool {
+	if model == "" {
+		return false
+	}
+	_, rank := modelRanks(cfg.Models)
+	mRank, ok := rank[model]
+	if !ok {
+		return false
+	}
+	minRank, ok := rank[cfg.MinimumFor(tier)]
+	if !ok {
+		return false
+	}
+	return mRank > minRank
+}
+
+// modelRanks returns the ordered model names (weakest first, non-empty, first occurrence kept)
+// and each name's rank index.
+func modelRanks(models []config.Model) (names []string, rank map[string]int) {
+	rank = make(map[string]int, len(models))
+	for _, m := range models {
+		if m.Name == "" {
+			continue
+		}
+		if _, dup := rank[m.Name]; dup {
+			continue
+		}
+		rank[m.Name] = len(names)
+		names = append(names, m.Name)
+	}
+	return names, rank
 }
