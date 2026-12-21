@@ -606,8 +606,18 @@ func TestRunVerb(t *testing.T) {
 		t.Fatal(err)
 	}
 	var status StatusSetOutput
-	if err := json.Unmarshal(out.Bytes(), &status); err != nil || status.Status.Text != "**08:00 UTC:** Opened by hand." {
+	if err := json.Unmarshal(out.Bytes(), &status); err != nil || status.Status.Text != "**08:00 UTC:** Opened by hand." || status.Opened {
 		t.Fatalf("status: %v %s", err, out.String())
+	}
+	// A verb writing to today's journal before day_open opens it lazily and reports opened: true.
+	lazy := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t))}, false)
+	out.Reset()
+	if err := RunVerb(ctx, All(lazy), "status", []byte(`{"text": "First write.", "at": "08:00"}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	var lazyStatus StatusSetOutput
+	if err := json.Unmarshal(out.Bytes(), &lazyStatus); err != nil || !lazyStatus.Opened || !strings.Contains(out.String(), `"opened": true`) {
+		t.Fatalf("lazy status: %v %s", err, out.String())
 	}
 	for input, want := range map[string]string{
 		`{"day": "x"}`: "unknown field",

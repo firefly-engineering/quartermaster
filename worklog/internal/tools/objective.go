@@ -26,7 +26,7 @@ type ObjectiveSetInput struct {
 
 // ObjectiveSetOutput is objective_set's result.
 type ObjectiveSetOutput struct {
-	Written
+	JournalWritten
 	Row       int           `json:"row" jsonschema:"the objective's row, 1-based"`
 	Objective ObjectiveView `json:"objective" jsonschema:"the row as written"`
 }
@@ -59,7 +59,7 @@ func (d Deps) objectiveSet(ctx context.Context, in ObjectiveSetInput) (Objective
 		return ObjectiveSetOutput{}, err
 	}
 	o := res.Note.Objectives.Rows[row-1]
-	return ObjectiveSetOutput{Written: w, Row: row, Objective: ObjectiveView{
+	return ObjectiveSetOutput{JournalWritten: w, Row: row, Objective: ObjectiveView{
 		Line: o.Line, Objective: o.Objective, DoneWhen: o.DoneWhen, Progress: o.Progress, State: stateName(o.Icon),
 	}}, nil
 }

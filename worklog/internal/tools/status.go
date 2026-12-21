@@ -16,7 +16,7 @@ type StatusSetInput struct {
 
 // StatusSetOutput is status_set's result.
 type StatusSetOutput struct {
-	Written
+	JournalWritten
 	Status StatusView `json:"status"`
 }
 
@@ -41,7 +41,7 @@ func (d Deps) statusSet(ctx context.Context, in StatusSetInput) (StatusSetOutput
 		return StatusSetOutput{}, err
 	}
 	s := res.Note.Status
-	return StatusSetOutput{Written: w, Status: StatusView{
+	return StatusSetOutput{JournalWritten: w, Status: StatusView{
 		Line: s.Line, Time: s.Time, Label: s.Label, Text: note.Unescape(source(res.Src, s.Span)),
 	}}, nil
 }

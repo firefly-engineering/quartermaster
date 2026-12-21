@@ -19,7 +19,7 @@ type ProcessSetInput struct {
 
 // ProcessSetOutput is process_set's result.
 type ProcessSetOutput struct {
-	Written
+	JournalWritten
 	Process []EntryView `json:"process" jsonschema:"the Process list as written, without its - — placeholder"`
 }
 
@@ -68,7 +68,7 @@ func (d Deps) processSet(ctx context.Context, in ProcessSetInput) (ProcessSetOut
 	if err != nil {
 		return ProcessSetOutput{}, err
 	}
-	o := ProcessSetOutput{Written: w, Process: []EntryView{}}
+	o := ProcessSetOutput{JournalWritten: w, Process: []EntryView{}}
 	if res.Note.Process != nil {
 		for _, e := range res.Note.Process.Entries {
 			o.Process = append(o.Process, EntryView{Line: e.Line, Text: e.Text})

@@ -369,9 +369,21 @@ func TestItemTransitionIntoPartRefuses(t *testing.T) {
 	if err := os.Remove(filepath.Join(d.Config.Vault.Repo, "worklog", fixtureDate+".md")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.itemTransition(ctx, ItemTransitionInput{Item: "web-9", To: "DONE", Summary: "x", Part: 1}); err == nil ||
+	// Past date with no journal refuses without creating one.
+	if _, err := d.itemTransition(ctx, ItemTransitionInput{Date: "2026-10-15", Item: "web-9", To: "DONE", Summary: "x", Part: 1}); err == nil ||
 		!strings.Contains(err.Error(), "no journal") || !strings.Contains(d.recordFile(t, "web-9"), "state: TODO") {
-		t.Errorf("no journal: %v", err)
+		t.Errorf("past date with no journal: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(d.Config.Vault.Repo, "worklog", "2026-10-15.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("past date created a journal: %v", err)
+	}
+	// Today with no journal opens in memory, finds no project section for the Part, and writes neither file.
+	if _, err := d.itemTransition(ctx, ItemTransitionInput{Item: "web-9", To: "DONE", Summary: "x", Part: 1}); err == nil ||
+		!strings.Contains(err.Error(), "no section for acme/web") || !strings.Contains(d.recordFile(t, "web-9"), "state: TODO") {
+		t.Errorf("today with no journal: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(d.Config.Vault.Repo, "worklog", fixtureDate+".md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("refused transition created a journal: %v", err)
 	}
 }
 

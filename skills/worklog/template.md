@@ -2,7 +2,7 @@
 
 The skeleton of a day's journal ([ADR 0021](../../docs/adr/0021-work-items-are-records-and-the-day-is-a-journal.md)). Fill in the `<angle brackets>`. `<icon>` is one of the status icons in SKILL.md.
 The journal says what the day was: its status line, its objectives and its Parts, which link the records they concern. It holds no *Next*, no buckets and no
-carry-over: a work item is a record, `items/<id>.md`, and what is open is on the dashboard (`worklog dashboard`). `day_open` starts each day's journal with the
+carry-over: a work item is a record, `items/<id>.md`, and what is open is on the dashboard (`worklog dashboard`). `day_open` (or today's first journal write) starts each day's journal with the
 previous one's unmet objectives only. The status line may name the phase after the time: `**<HH:MM> UTC, <phase>:**`.
 
 ````markdown

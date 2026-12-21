@@ -120,9 +120,11 @@ run keeps an edited file unless `--force` is given ([spec §4.6](docs/spec.md#46
 A vault of the old layout, where every open item lived in the day's note, moves over once: `worklog migrate`
 writes the records, and leaves every note as history.
 
-`day_open` writes today's journal (UTC) from the template: the status line and the previous note's
-unmet objectives, copied as written. Nothing else is carried over; the open work is on the dashboard.
-It refuses when today's note exists and is not empty. A journal has no buckets, no *Next* and no carry-over:
+`day_open` — or today's first journal write (`objective_set`, `part_write`, `status_set`) — writes
+today's journal (UTC) from the template: the status line and the previous note's unmet objectives,
+copied as written. Nothing else is carried over; the open work is on the dashboard. A journal that
+already exists (prepared ahead or opened lazily) is kept by `day_open`, which adds only the unmet
+objectives it lacks. A journal has no buckets, no *Next* and no carry-over:
 its Parts link the records they concern, which `item_transition` with `part` files.
 
 `refresh` reconciles the records on demand ([ADR 0003](docs/adr/0003-no-daemon-reconcile-on-read.md),

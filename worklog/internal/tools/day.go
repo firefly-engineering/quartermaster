@@ -48,29 +48,12 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 	now := d.today()
 	today := now.Format(time.DateOnly)
 
-	prevDate, prevSrc, err := previousNote(vault, today)
+	fresh, prevDate, rows, err := d.freshJournal(vault, now)
 	if err != nil {
 		return DayOpenOutput{}, err
 	}
 	r := note.Renderer{Vault: d.Config.Vault.Name, Date: today}
-
-	var rows [][]byte
-	if prevDate != "" {
-		prev, err := note.Parse(prevSrc)
-		if err != nil {
-			return DayOpenOutput{}, fmt.Errorf("the previous note %s.md does not parse, so its unmet objectives "+
-				"cannot all be collected; fix it first: %w", prevDate, err)
-		}
-		rows = unmetObjectives(prev, prevSrc)
-	}
 	at := now.Format(note.ClockLayout)
-	fresh, err := r.Journal(note.Journal{
-		Date: today, Previous: prevDate, Rows: rows,
-		Status: note.StatusUnit{Time: at, Label: "open", Text: openStatus(prevDate, len(rows))},
-	})
-	if err != nil {
-		return DayOpenOutput{}, err
-	}
 
 	var prepared bool
 	var added int
@@ -98,6 +81,62 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 		o.Status = StatusView{Line: s.Line, Time: s.Time, Label: s.Label, Text: note.Unescape(source(res.Src, s.Span))}
 	}
 	return o, nil
+}
+
+// freshJournal renders a new journal for now's date (UTC), carrying the previous note's unmet
+// objectives and setting its status line to open. Both day_open and a lazy open on today's first
+// journal write use it, so both produce the same initial journal.
+func (d Deps) freshJournal(vault string, now time.Time) (fresh []byte, prevDate string, rows [][]byte, err error) {
+	today := now.Format(time.DateOnly)
+	prevDate, prevSrc, err := previousNote(vault, today)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if prevDate != "" {
+		prev, err := note.Parse(prevSrc)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("the previous note %s.md does not parse, so its unmet objectives "+
+				"cannot all be collected; fix it first: %w", prevDate, err)
+		}
+		rows = unmetObjectives(prev, prevSrc)
+	}
+	r := note.Renderer{Vault: d.Config.Vault.Name, Date: today}
+	fresh, err = r.Journal(note.Journal{
+		Date: today, Previous: prevDate, Rows: rows,
+		Status: note.StatusUnit{Time: now.Format(note.ClockLayout), Label: "open", Text: openStatus(prevDate, len(rows))},
+	})
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return fresh, prevDate, rows, nil
+}
+
+// noJournalErr is the refusal for writing to a missing journal of a date other than today.
+func noJournalErr(date, today string) error {
+	return fmt.Errorf("no journal for %s: only today (%s) is opened automatically", date, today)
+}
+
+// lazyOpen renders and parses a fresh journal for date when date is today (UTC), as day_open
+// does. Any other date is refused: a past or future day is never created as a side effect.
+func (d Deps) lazyOpen(date string) (*note.Note, []byte, error) {
+	now := d.today()
+	today := now.Format(time.DateOnly)
+	if date != today {
+		return nil, nil, noJournalErr(date, today)
+	}
+	vault, err := d.vault()
+	if err != nil {
+		return nil, nil, err
+	}
+	fresh, _, _, err := d.freshJournal(vault, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	n, err := reparse(fresh)
+	if err != nil {
+		return nil, nil, err
+	}
+	return n, fresh, nil
 }
 
 // unmetObjectives are the objectives rows of prev, parsed from src, whose progress is not DONE
@@ -290,7 +329,7 @@ type DayReadInput struct {
 // DayReadOutput is day_read's result.
 type DayReadOutput struct {
 	Path     string           `json:"path" jsonschema:"the journal's path; empty when today has no journal"`
-	Note     *NoteView        `json:"note" jsonschema:"null when today has no journal (day_open has not run): the records are still listed. Otherwise every unit the parser could place. A journal holds the status, objectives and Parts; a note of the old layout, read for history with date, holds its buckets, Next and carry-over too"`
+	Note     *NoteView        `json:"note" jsonschema:"null when today has no journal yet: the records are still listed. Otherwise every unit the parser could place. A journal holds the status, objectives and Parts; a note of the old layout, read for history with date, holds its buckets, Next and carry-over too"`
 	Errors   []ParseErrorView `json:"errors" jsonschema:"the units it could not, by line; empty when the note parses"`
 	Records  []RecordView     `json:"records" jsonschema:"the open records, now, whatever the date: those in Next first, by rank, then by project and id; a ticked manual action is not open"`
 	Warnings []string         `json:"warnings,omitempty" jsonschema:"a file of items/ that is no record, and was skipped"`
@@ -342,7 +381,7 @@ func (d Deps) readDay(date string) (path string, src []byte, err error) {
 	path = filepath.Join(vault, date+".md")
 	src, err = os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && note.Empty(src) {
-		return "", nil, fmt.Errorf("%w for %s at %s: day_open creates today's", errNoNote, date, path)
+		return "", nil, fmt.Errorf("%w for %s at %s", errNoNote, date, path)
 	}
 	if err != nil {
 		return "", nil, err
