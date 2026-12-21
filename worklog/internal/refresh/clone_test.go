@@ -81,8 +81,8 @@ func (e *cloneEnv) do(bin, dir string, args ...string) string {
 	return string(out)
 }
 
-// clone makes the checkout o/r/<name> under the workspace root as dispatch does: a clone of the
-// origin, jj's colocated or git's.
+// clone makes the checkout o/r/<name> under the workspace root: a clone with its own store, as
+// dispatch's is, of the origin, jj's colocated or git's.
 func (e *cloneEnv) clone(name string, jjClone bool) string {
 	e.t.Helper()
 	ws := filepath.Join(e.root, "o", "r", name)
@@ -254,7 +254,8 @@ func TestRemoveCloneGit(t *testing.T) {
 	}
 }
 
-// A jj workspace of the project is no clone: it is forgotten and removed, as before.
+// A jj workspace of the project, a sandboxed run's with sandbox_checkout = "workspace" too, is no
+// clone: it is forgotten and removed with no fetch, as its commits are in the project's store.
 func TestRemoveWorkspaceIsNoClone(t *testing.T) {
 	t.Parallel()
 	e := newCloneEnv(t, true)
@@ -263,11 +264,18 @@ func TestRemoveWorkspaceIsNoClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.do(e.jj, "", "-R", e.project, "workspace", "add", "--name", "issue-2", ws)
+	e.write(filepath.Join(ws, "work.txt"), "w\n")
+	e.do(e.jj, "", "-R", ws, "commit", "-m", "work")
+	e.do(e.jj, "", "-R", ws, "bookmark", "create", "issue-2", "-r", "@-")
 	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
 		t.Fatalf("kept: %s", reason)
 	}
 	if got := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "workspace", "list"); strings.Contains(got, "issue-2") {
 		t.Errorf("the workspace is not forgotten:\n%s", got)
+	}
+	got := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "list", "--all-remotes")
+	if strings.Contains(got, "qm/") || strings.Contains(got, "qm-") || !strings.Contains(got, "issue-2:") {
+		t.Errorf("bookmarks after the removal, want issue-2 as it was and nothing fetched:\n%s", got)
 	}
 }
 

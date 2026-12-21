@@ -37,9 +37,16 @@ So (settled with the developer on 2026-12-21, epic
     and can write nothing.
 - **Names.** The profile and workspace are `qm-<owner>-<repo>`, so a project's runs share one
   claude state directory and its cache areas. The granted root is the run's own checkout.
-- **A clone per run**, not a jj workspace of the main checkout, so the main repository's store
-  stays out of reach. `refresh` fetches a clone's commits into the main checkout before it
-  removes the clone.
+- **A clone per run by default; a jj workspace by opt-in** (amended 2026-12-21,
+  [#422](https://github.com/firefly-engineering/quartermaster/issues/422)). A project's
+  `sandbox_checkout` chooses:
+  - `clone`, the default: a clone made from the main checkout's own store, its objects
+    hardlinked and no network touched, with its origin set to the project's HTTPS URL. The
+    main repository's store stays out of reach. `refresh` fetches a clone's commits into the
+    main checkout before it removes the clone.
+  - `workspace`: a jj workspace of the main checkout, as an unsandboxed dispatch makes. The
+    policy grants the workspace and the main checkout's store (`.jj/repo`, and `.git` when
+    colocated), never its working copy. `refresh` forgets it with no fetch. jj only.
 - **Seeded state.** quartermaster seeds the project's claude state so a first run reaches its
   prompt unattended: the onboarding flag, and the bypass-permissions consent when the
   harness's own arguments ask for that mode.
@@ -77,8 +84,21 @@ On this repo, playpen `64077b9`, macOS 27:
   own boundary. Generating from merged trunk keeps the policy under review.
 - **One profile per perimeter.** Rejected: a profile's state and areas would be shared across
   projects, so one project's run could read another's caches and session state.
-- **A jj workspace of the main checkout.** Rejected: a workspace needs the main repository's
-  store, which holds every other branch and the operation log.
+- **A jj workspace of the main checkout.** First rejected, then kept as an opt-in for a
+  repository the developer trusts (#422): a workspace needs the main repository's store, so the
+  sandboxed worker can move or delete any bookmark, abandon any commit, rewrite the operation
+  log every session shares, and read every unpushed branch of that repository. It can also
+  write that store's config and hooks (`.git/config`, `.git/hooks`, `.jj/repo/config.toml`),
+  which git and jj run commands from (an fsmonitor, a hook, a pager, a signing program) on the
+  developer's next command in the main checkout, outside the boundary. Other repositories and
+  the rest of the machine stay out of the worker's own reach, but that path leads out, so the
+  mode is for a repository whose agents are trusted as the developer's own shell is.
+- **A network clone per run.** Superseded by the local clone (#422): on this repo a network
+  clone took 1.9s and `git clone --local` 0.1s. A local clone holds every object of the main
+  store, unpushed ones too, where a network clone held only what was pushed; and its objects are
+  hardlinked, so a worker that rewrote one in place would corrupt it in the main store too (a
+  git object is named by its hash, so the damage is detected, not hidden). Since a fresh
+  dispatch needs the main checkout, there is no network clone left to fall back on.
 - **Worklog tools inside, through MCP.** Rejected: the vault and rex are exactly what the
   boundary keeps out. A file read as hostile input is the narrowest channel back.
 - **No GitHub access inside.** Rejected after the spike: the worker needs its ticket and its
@@ -103,6 +123,8 @@ On this repo, playpen `64077b9`, macOS 27:
   supervisor.
 - `refresh` gains the report reader, the fetch before a clone's removal, and the cleanup of a
   run's policy file.
+- A project gains `sandbox_checkout`. Config refuses an unknown value, and `workspace` on a git
+  checkout.
 - The worklog, implement and mass-implement skills gain a sandboxed worker's instructions:
   commit, write the report, do not push, do not record.
 - Two Keychain items per account are the developer's to create: the setup-token grant and

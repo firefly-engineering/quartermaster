@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -35,10 +36,14 @@ func IsJJ(dir string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// cloneWorkspace makes ws a clone of project's remote over HTTPS, for a sandboxed run: colocated
-// with `jj git clone` when the project has .jj, else with `git clone` on a new branch name (a jj
-// clone makes no bookmark: the worker does). ws must be free: a checkout already there is
-// workspace's to reuse.
+// cloneWorkspace makes ws a clone of project for a sandboxed run (ADR 0025), from project's own
+// store with its objects hardlinked and no network: its remote-tracking refs are project's, its
+// origin is project's origin over HTTPS, and it is checked out at project's trunk, colocated with
+// jj when the project has .jj, else on a new git branch name (a jj clone makes no bookmark: the
+// worker does). ws must be free: a checkout already there is workspace's to reuse.
+//
+// A fresh dispatch needs the main checkout (its origin and its trunk are read from it), so there
+// is no network clone to fall back on.
 func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string) (reused bool, err error) {
 	if err := free(ws); err != nil {
 		return false, err
@@ -48,22 +53,68 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 	if err != nil {
 		return false, err
 	}
-	remote = HTTPSURL(remote)
-	if isJJ {
-		_, err = d.run(ctx, "jj", d.JJ, project, "git", "clone", "--colocate", remote, ws)
-	} else {
-		_, err = d.run(ctx, "git", d.Git, project, "clone", remote, ws)
-	}
-	if err == nil {
-		err = exclude(ws)
-	}
-	if err == nil && !isJJ {
-		_, err = d.run(ctx, "git", d.Git, ws, "-C", ws, "switch", "-c", name)
-	}
+	store, err := d.gitDir(ctx, project, isJJ)
 	if err != nil {
-		return false, errors.Join(err, os.RemoveAll(ws))
+		return false, err
+	}
+	trunk, err := d.trunk(ctx, project, isJJ)
+	if err != nil {
+		return false, err
+	}
+	git := func(args ...string) error {
+		_, err := d.run(ctx, "git", d.Git, filepath.Dir(ws), args...)
+		return err
+	}
+	steps := []func() error{
+		func() error { return git("clone", "--local", "--no-checkout", store, ws) },
+		// The clone's origin/* are project's branches; project's own origin/* replace them, as a
+		// clone of the remote would have them. A jj store keeps no branches, only those.
+		func() error {
+			return git("-C", ws, "fetch", "--prune", "--no-tags", store, "+refs/remotes/origin/*:refs/remotes/origin/*")
+		},
+		func() error { return git("-C", ws, "remote", "set-url", "origin", HTTPSURL(remote)) },
+		func() error { return exclude(filepath.Join(ws, ".git")) },
+	}
+	if isJJ {
+		steps = append(steps,
+			func() error { return git("-C", ws, "checkout", "--quiet", "--detach", trunk) },
+			func() error {
+				_, err := d.run(ctx, "jj", d.JJ, ws, "git", "init", "--colocate", ws)
+				return err
+			})
+	} else {
+		steps = append(steps, func() error { return git("-C", ws, "switch", "--quiet", "-c", name, trunk) })
+	}
+	for _, step := range steps {
+		if err := step(); err != nil {
+			return false, errors.Join(err, os.RemoveAll(ws))
+		}
 	}
 	return false, nil
+}
+
+// gitDir is the git directory of project's store: its .git, or a jj project's backing store.
+func (d Dispatcher) gitDir(ctx context.Context, project string, isJJ bool) (string, error) {
+	var out string
+	var err error
+	if isJJ {
+		out, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "git", "root")
+	} else {
+		out, err = d.run(ctx, "git", d.Git, project, "-C", project, "rev-parse", "--absolute-git-dir")
+	}
+	return strings.TrimSpace(out), err
+}
+
+// trunk is project's trunk commit: jj's trunk(), or git's origin/HEAD, else its HEAD.
+func (d Dispatcher) trunk(ctx context.Context, project string, isJJ bool) (string, error) {
+	var out string
+	var err error
+	if isJJ {
+		out, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
+	} else if out, err = d.run(ctx, "git", d.Git, project, "-C", project, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err != nil {
+		out, err = d.run(ctx, "git", d.Git, project, "-C", project, "rev-parse", "--verify", "HEAD^{commit}")
+	}
+	return strings.TrimSpace(out), err
 }
 
 // origin is the URL of project's origin remote.
@@ -93,15 +144,19 @@ func RemoteURL(list, name string) (string, bool) {
 	return "", false
 }
 
-// exclude adds excluded to the clone's .git/info/exclude, which jj honours in a colocated clone.
-func exclude(ws string) error {
-	path := filepath.Join(ws, ".git", "info", "exclude")
+// exclude adds excluded to gitDir's info/exclude, once: jj honours it in a colocated clone and
+// in every workspace of the store.
+func exclude(gitDir string) error {
+	path := filepath.Join(gitDir, "info", "exclude")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if slices.Contains(strings.Split(string(old), "\n"), excluded) {
+		return nil
 	}
 	if len(old) > 0 && !strings.HasSuffix(string(old), "\n") {
 		old = append(old, '\n')

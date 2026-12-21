@@ -153,6 +153,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # Optional: an owner table applies to every repo of that owner; a repo's own entry overrides it key by key.
 # [projects."arbora-partners/*"]
 # accounts = ["work"]           # perimeter: only these accounts may run this owner's work (ADR 0024)
+# sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj only (ADR 0025)
 
 # Optional: an override, only for a project that breaks the convention.
 # [projects."arbora-partners/IaC"]
@@ -217,6 +218,9 @@ After merging, each of these is a load error:
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude`;
 - a harness has `sandbox` and its account has no `model_minter` or no `github_minter`;
 - `playpen.command` is empty;
+- a project's `sandbox_checkout` is any value but `clone` or `workspace`, or is `workspace` on an
+  `owner/repo` whose checkout is there and has no `.jj` (a repo only an `<owner>/*` table covers
+  is refused by its dispatch instead);
 - one `account` is named by harnesses of two kinds;
 - a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
   carries its harness's, so the two could not be told apart);
@@ -276,10 +280,14 @@ Any `owner/repo` is a project, with no entry: its checkout is `<root>/<owner>/<r
 workspace is found in rex's live state when it is needed (§9.2), and its **perimeter** is every
 configured account that is not `reserved` ([ADR 0024]). In the `projects` table, `root` is a string
 and every other key is either an `<owner>/*` table applying to every repo of that owner or an
-`owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`);
+`owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`,
+`sandbox_checkout`);
 `root` is never an `owner/repo`, so the two do not collide. `accounts` lists the account names the
 project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
-account. `root`, like every path here, expands a leading `~`.
+account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout ([ADR 0025],
+[§9.2]): `clone`, the default, a local clone of the main checkout with its objects hardlinked; or
+`workspace`, a jj workspace of the main checkout, whose store the run then shares. It has no
+effect on an unsandboxed harness. `root`, like every path here, expands a leading `~`.
 
 A project whose shared tracker is a Linear team ([ADR 0013]) names it here, once, so that `refresh` lists the team's issues awaiting triage instead of the repo's ([ADR 0018]):
 
@@ -983,12 +991,24 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      integration links the PR ([ADR 0013]); `<owner>/<repo>` is its item's project. A beadwork ref's is
      named after its task id, lowercased, with any character but a letter, digit or `-` made a
      `-` (`bw-a1b2`, a child's `bw-a1b2-1`). An existing checkout for the ref is reused, never clobbered.
-     A harness with `sandbox` set ([ADR 0025]) gets a **clone** at that path instead, made
-     unconfined: `jj git clone --colocate` of the project's origin when it has `.jj`, else `git
-     clone` and `git switch -c <name>`. The URL is the project's origin, an SSH GitHub URL
-     (`git@github.com:o/r.git`, `ssh://git@github.com/o/r.git`) rewritten to HTTPS, since a sandboxed
-     run holds no SSH key; any other URL is used as it is. `.quartermaster/` is added to the
-     clone's `.git/info/exclude`, so the worker's report is never tracked. A clone is told from a
+     A harness with `sandbox` set ([ADR 0025]) gets the checkout its project's `sandbox_checkout`
+     names ([§3]); the key has no effect on an unsandboxed harness.
+     `clone`, the default, is a **clone** at that path, made unconfined from the main checkout's
+     own store, with no network: `git clone --local --no-checkout` of its git directory (`jj git
+     root`, or git's), so the objects are hardlinked; then `git fetch --prune` of the main
+     checkout's `refs/remotes/origin/*` over the clone's, so its remote-tracking refs are the
+     ones a clone of the remote would have; then its `origin` set to the project's origin URL, an
+     SSH GitHub URL (`git@github.com:o/r.git`, `ssh://git@github.com/o/r.git`) rewritten to HTTPS,
+     since a sandboxed run holds no SSH key (any other URL is used as it is). With `.jj`, the
+     clone is checked out detached at the main checkout's `trunk()` and `jj git init --colocate`d;
+     without, `git switch -c <name>` at its `origin/HEAD`, else its `HEAD`. A fresh dispatch
+     needs the main checkout, so there is no network clone to fall back on. `.quartermaster/` is
+     added to the clone's `.git/info/exclude`, so the worker's report is never tracked.
+     `workspace` is a **jj workspace** of the main checkout, made with `jj workspace add` as an
+     unsandboxed one is, with `.quartermaster/` added once to the main checkout's store's
+     `info/exclude` (`<jj git root>/info/exclude`), which jj honours in every workspace. A git
+     project with `workspace` is refused: config refuses it for an `owner/repo` entry whose
+     checkout is there, and the dispatch for a repo an `<owner>/*` table covers. A clone is told from a
      workspace by the checkout (`dispatch.IsClone`: its `.jj/repo` is a directory, or with no `.jj`
      its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
      found at the path is reused as it is, and so is a workspace or worktree there, whatever the
@@ -1053,7 +1073,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      GC root for the closure, a read-only jj config (the developer's `user.name` and
      `user.email`, read with `jj config get`, and `signing.behavior = "drop"`) and the policy,
      which `playpen check` must accept. The policy's profile and workspace are
-     `qm-<owner>-<repo>`, with the run's checkout as its one `readwrite` root, the closure, the
+     `qm-<owner>-<repo>`, with the run's checkout as a `readwrite` root (with `sandbox_checkout
+     = "workspace"`, the main checkout's store too: `<main>/.jj/repo`, and `<main>/.git` when
+     colocated, never its working copy), the closure, the
      harness's program (by absolute path) and the jj config as its toolchain, a persistent shared
      area `home`, and the environment `PATH` (the devshell's, then
      `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1` and
@@ -1154,6 +1176,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      path, and no other, is dropped from `trustedWorkspaces` of every harness's `trust_file`; a
      file that cannot be edited is a `warnings` line, not a failure, and is not retried. A
      sandboxed run's directory (step 4), its policy and GC root, goes with the checkout.
+     A sandboxed run's jj workspace (`sandbox_checkout = "workspace"`) is removed as any
+     workspace is, with no fetch: its commits are in the project's store already.
      A **clone** ([ADR 0025]) is not forgotten, there is nothing to forget in the project: its
      commits are fetched into the project's checkout first. The clone is the worker's, so
      `refresh` never runs git or jj in it, nor with it as the working directory (its config could

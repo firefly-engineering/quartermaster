@@ -97,6 +97,47 @@ profiles:
 	}
 }
 
+// A clone's policy grants its checkout alone; a workspace's grants the main checkout's store too,
+// .jj/repo and a colocated .git, never its working copy (ADR 0025).
+func TestPolicyRoots(t *testing.T) {
+	t.Parallel()
+	colocated, jjOnly := t.TempDir(), t.TempDir()
+	for _, d := range []string{filepath.Join(colocated, ".jj", "repo"), filepath.Join(colocated, ".git"), filepath.Join(jjOnly, ".jj", "repo")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rw := func(paths ...string) string {
+		var b strings.Builder
+		for _, p := range paths {
+			b.WriteString("      - path: " + p + "\n        mode: readwrite\n")
+		}
+		return b.String()
+	}
+	for _, c := range []struct {
+		name string
+		r    Run
+		want string
+	}{
+		{"clone", Run{Project: colocated, Checkout: "/ws/o/r/issue-1"}, rw("/ws/o/r/issue-1")},
+		{"workspace, colocated", Run{Project: colocated, Checkout: "/ws/o/r/issue-1", Shared: true},
+			rw("/ws/o/r/issue-1", filepath.Join(colocated, ".jj", "repo"), filepath.Join(colocated, ".git"))},
+		{"workspace, jj only", Run{Project: jjOnly, Checkout: "/ws/o/r/issue-1", Shared: true},
+			rw("/ws/o/r/issue-1", filepath.Join(jjOnly, ".jj", "repo"))},
+	} {
+		c.r.Repo = "o/r"
+		got, err := policy(Profile(c.r.Repo), c.r, closureOf{}, "/bin/claude", "/jj.toml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, after, _ := strings.Cut(string(got), "    roots:\n")
+		roots, _, _ := strings.Cut(after, "    areas:\n")
+		if roots != c.want {
+			t.Errorf("%s: roots\n%s\nwant\n%s", c.name, roots, c.want)
+		}
+	}
+}
+
 // The closure is computed once per flake.lock: a second run with the same lock reads the cache
 // and only roots it again, and another lock computes its own.
 func TestClosureCached(t *testing.T) {

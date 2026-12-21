@@ -2,11 +2,14 @@ package dispatch
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -30,13 +33,18 @@ func TestHTTPSURL(t *testing.T) {
 	}
 }
 
-// A sandboxed jj project's fresh checkout is a colocated clone of its origin, whose SSH URL is
-// cloned over HTTPS, not a workspace of the project; .quartermaster/ is never tracked; a
-// dispatch again reuses the clone and does not clone again.
+// A sandboxed jj project's fresh checkout is a colocated clone of the main checkout, made with no
+// network and its objects hardlinked, at trunk, whose origin is the project's SSH URL over HTTPS,
+// not a workspace of the project; .quartermaster/ is never tracked; a dispatch again reuses the
+// clone and does not clone again.
 func TestFreshSandboxedClonesJJ(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.sandboxed(t)
+	// With the origin gone, a clone that reached the network would fail.
+	if err := os.RemoveAll(f.bare); err != nil {
+		t.Fatal(err)
+	}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
@@ -57,6 +65,16 @@ func TestFreshSandboxedClonesJJ(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(ws, "flake.nix")); err != nil {
 		t.Errorf("the clone holds no trunk: %v", err)
 	}
+	trunk := f.run(t, f.jjBin, "-R", f.jjRepo, "--ignore-working-copy", "log", "-r", "main", "--no-graph", "-T", "commit_id")
+	if got := f.run(t, f.jjBin, "-R", ws, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); got != trunk {
+		t.Errorf("the clone's @- is %s, want trunk %s", got, trunk)
+	}
+	if got := f.run(t, f.gitBin, "-C", ws, "config", "remote.origin.url"); strings.TrimSpace(got) != "https://github.com/o/r.git" {
+		t.Errorf("origin %q", got)
+	}
+	if !hardlinked(t, filepath.Join(ws, ".git", "objects")) {
+		t.Error("the clone shares no object with the project by hardlink")
+	}
 
 	// The report and anything else under .quartermaster/ stays out of the working-copy commit.
 	write(t, filepath.Join(ws, ".quartermaster", "report.json"), "{}\n")
@@ -66,7 +84,7 @@ func TestFreshSandboxedClonesJJ(t *testing.T) {
 		t.Errorf("working-copy diff:\n%s", got)
 	}
 
-	// Reused as it is: with the origin gone, a second clone would fail, and the work stays.
+	// Reused as it is: with the origin remote gone, a second clone would fail, and the work stays.
 	f.run(t, f.jjBin, "-R", f.jjRepo, "git", "remote", "remove", "origin")
 	f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" })
 	res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
@@ -87,7 +105,7 @@ func TestCloneGit(t *testing.T) {
 	ws := filepath.Join(f.root, "o", "g", "issue-5")
 	// The sandbox's own preparation does not yet take a git project, so the clone is made direct.
 	for _, want := range []bool{false, true} {
-		reused, err := f.d.workspace(context.Background(), f.gitRepo, ws, "issue-5", true)
+		reused, err := f.d.workspace(context.Background(), "o/g", f.gitRepo, ws, "issue-5", config.CheckoutClone)
 		if err != nil || reused != want {
 			t.Fatalf("reused %v, %v; want %v", reused, err, want)
 		}
@@ -107,10 +125,16 @@ func TestCloneGit(t *testing.T) {
 	}
 }
 
-// A workspace and an unsandboxed worktree are not clones.
+// A workspace and an unsandboxed worktree are not clones, and sandbox_checkout changes nothing
+// for an unsandboxed harness.
 func TestFreshUnsandboxedIsNoClone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	for _, repo := range []string{"o/r", "o/g"} {
+		p := f.d.Config.Projects.Repos[repo]
+		p.SandboxCheckout = config.CheckoutWorkspace
+		f.d.Config.Projects.Repos[repo] = p
+	}
 	for _, r := range []string{"o/r#11", "o/g#5"} {
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, r), Fresh, "")
 		if err != nil {
@@ -120,6 +144,79 @@ func TestFreshUnsandboxedIsNoClone(t *testing.T) {
 			t.Errorf("%s is told a clone", res.Workspace)
 		}
 	}
+	if b, _ := os.ReadFile(filepath.Join(f.gitDir(t, f.jjRepo), "info", "exclude")); strings.Contains(string(b), excluded) {
+		t.Errorf("an unsandboxed run excluded %s in the project", excluded)
+	}
+}
+
+// A sandboxed jj project with sandbox_checkout = "workspace" gets a jj workspace of the main
+// checkout, with .quartermaster/ excluded once in the project's store, and a policy that grants
+// the store beside the workspace; a git project with it is refused.
+func TestFreshSandboxedWorkspace(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, _, dir := f.sandboxed(t)
+	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	for range 2 {
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Workspace != ws || IsClone(ws) {
+			t.Fatalf("result %+v, clone %v", res, IsClone(ws))
+		}
+		f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" })
+	}
+	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "--ignore-working-copy", "workspace", "list"); !strings.Contains(got, "issue-11") {
+		t.Errorf("no workspace issue-11:\n%s", got)
+	}
+	b, err := os.ReadFile(filepath.Join(f.gitDir(t, f.jjRepo), "info", "exclude"))
+	if err != nil || strings.Count(string(b), excluded) != 1 {
+		t.Errorf("exclude %q, %v; want %s once", b, err, excluded)
+	}
+	write(t, filepath.Join(ws, ".quartermaster", "report.json"), "{}\n")
+	if got := f.run(t, f.jjBin, "-R", ws, "diff", "--summary"); strings.Contains(got, ".quartermaster") {
+		t.Errorf("working-copy diff:\n%s", got)
+	}
+	policy, err := os.ReadFile(filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml"))
+	if err != nil || !strings.Contains(string(policy), "path: "+filepath.Join(f.jjRepo, ".jj", "repo")+"\n        mode: readwrite") {
+		t.Errorf("policy %s, %v: want the project's store granted", policy, err)
+	}
+
+	_, err = f.d.workspace(context.Background(), "o/g", f.gitRepo, filepath.Join(f.root, "o", "g", "issue-5"), "issue-5", config.CheckoutWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "is a git checkout") {
+		t.Errorf("git project: %v", err)
+	}
+}
+
+// gitDir is the git directory of the project at path.
+func (f *fixture) gitDir(t *testing.T, path string) string {
+	t.Helper()
+	return strings.TrimSpace(f.run(t, f.jjBin, "-R", path, "--ignore-working-copy", "git", "root"))
+}
+
+// hardlinked reports whether a file under dir has another link.
+func hardlinked(t *testing.T, dir string) bool {
+	t.Helper()
+	found := false
+	err := filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || found {
+			return err
+		}
+		fi, err := e.Info()
+		if err != nil {
+			return err
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+			found = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
 }
 
 // A failed clone leaves nothing at the checkout; an origin-less project is named.

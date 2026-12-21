@@ -57,11 +57,15 @@ type Playpen struct {
 type Run struct {
 	Repo     string   // the project, owner/repo
 	Project  string   // the project's main checkout, whose trunk the policy is generated from
-	Checkout string   // the run's checkout, the one granted root, where the tab starts
+	Checkout string   // the run's checkout, granted read-write, where the tab starts
 	Name     string   // the checkout's name, which keys the run's directory
 	Program  string   // the harness's program, a path or a name looked up on PATH
 	Args     []string // the harness's arguments, then the channel's
 	Account  config.Account
+	// Shared is true when Checkout is a jj workspace of Project (sandbox_checkout = "workspace"):
+	// Project's store, .jj/repo and a colocated .git, is granted read-write too, never its
+	// working copy.
+	Shared bool
 }
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
@@ -307,7 +311,22 @@ const (
 // hostPath is what follows the devshell's PATH: the OS's own directories, which the floor grants.
 const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
-// policy is the policy of run r under profile name: the run's checkout as the one root, the
+// roots are the directories r's policy grants, read-write: its checkout, and for a workspace
+// the store it shares with the main checkout.
+func (r Run) roots() []root {
+	roots := []root{{Path: r.Checkout, Mode: "readwrite"}}
+	if !r.Shared {
+		return roots
+	}
+	roots = append(roots, root{Path: filepath.Join(r.Project, ".jj", "repo"), Mode: "readwrite"})
+	if fi, err := os.Stat(filepath.Join(r.Project, ".git")); err == nil && fi.IsDir() {
+		roots = append(roots, root{Path: filepath.Join(r.Project, ".git"), Mode: "readwrite"})
+	}
+	return roots
+}
+
+// policy is the policy of run r under profile name: the run's checkout as the root, with the
+// main checkout's store when the run is a workspace of it (Run.roots), the
 // closure and the harness's executable exe as the toolchain, a shared home area, the
 // environment, and the model-API and GitHub routes with the account's minters.
 func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, error) {
@@ -327,7 +346,7 @@ func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, erro
 			githubMinter: {Command: r.Account.GitHubMinter},
 		},
 		Workspaces: map[string]workspace{name: {
-			Roots: []root{{Path: r.Checkout, Mode: "readwrite"}},
+			Roots: r.roots(),
 			Areas: map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}},
 		}},
 		Profiles: map[string]profile{name: {
