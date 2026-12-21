@@ -312,6 +312,18 @@ func Closing(what, path string) string {
 	return ClosingLead + what + " in " + path + ". Record the outcome and refresh Next."
 }
 
+// ClosingSandboxed ends the prompt of a fresh dispatch on a sandboxed harness (ADR 0025), which has
+// no worklog tool: the worker commits, writes its report file and stops. The report is read by
+// refresh as hostile input (spec §9.2); the file is never committed. It names no tool of the
+// worklog.
+const ClosingSandboxed = "When this is done, commit your work, leaving `.quartermaster/` out of every commit. " +
+	"Then write your report to `.quartermaster/report.json` as one JSON object: " +
+	"{\"state\": \"IN_REVIEW\" or \"WAITING\", \"summary\": \"<plain text, no links>\", " +
+	"\"changes\": [{\"bookmark\": \"<name>\", \"title\": \"<one line>\", \"body\": \"<markdown>\"}]}. " +
+	"IN_REVIEW: the work is ready to be published, with one change per bookmark of your commits, bottom of the stack first. " +
+	"WAITING: you cannot go on, and the summary starts with `question:` or `stuck:`, with no changes. " +
+	"Then stop."
+
 // ClosingLead starts every closing line (Closing), whatever it names: refresh ends a reply at
 // the next one.
 const ClosingLead = "When this is done, update the worklog with the worklog skill: "

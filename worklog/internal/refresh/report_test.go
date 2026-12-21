@@ -1,0 +1,400 @@
+package refresh
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+func okBookmark(string) error { return nil }
+
+// TestParseReport is the validator's acceptance list: what it refuses, and the summary it keeps.
+func TestParseReport(t *testing.T) {
+	t.Parallel()
+	review := func(summary string) string {
+		b, _ := jsonString(summary)
+		return `{"state":"IN_REVIEW","summary":` + b + `,"changes":[{"bookmark":"feat","title":"T","body":"B"}]}`
+	}
+	refuse := []struct{ name, in, why string }{
+		{"unknown field", `{"state":"WAITING","summary":"stuck: x","extra":1}`, "unknown field"},
+		{"unknown nested field", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":"t","body":"b","x":1}]}`, "unknown field"},
+		{"oversized", `{"state":"WAITING","summary":"stuck: ` + strings.Repeat("a", MaxReportSize) + `"}`, "bytes"},
+		{"bad state", `{"state":"DONE","summary":"s"}`, "want IN_REVIEW or WAITING"},
+		{"no state", `{"summary":"s"}`, "state"},
+		{"cut short", `{`, "cut short"},
+		{"not json", `nope`, "JSON"},
+		{"trailing", `{"state":"WAITING","summary":"stuck: x"} {}`, "more after"},
+		{"waiting without prefix", `{"state":"WAITING","summary":"all fine"}`, "`question:` or `stuck:`"},
+		{"waiting with changes", `{"state":"WAITING","summary":"stuck: x","changes":[{"bookmark":"a","title":"t","body":"b"}]}`, "no changes"},
+		{"in review without changes", `{"state":"IN_REVIEW","summary":"done"}`, "at least one change"},
+		{"empty bookmark", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"","title":"t","body":""}]}`, "bookmark"},
+		{"newline in bookmark", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a\nb","title":"t","body":""}]}`, "bookmark"},
+		{"duplicate bookmark", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":"t","body":""},{"bookmark":"a","title":"t","body":""}]}`, "twice"},
+		{"multiline title", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":"t\nu","body":""}]}`, "title"},
+		{"no title", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":" ","body":""}]}`, "title"},
+	}
+	for _, c := range refuse {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ParseReport([]byte(c.in), okBookmark)
+			if err == nil || !strings.Contains(err.Error(), c.why) {
+				t.Errorf("err %v, want one with %q", err, c.why)
+			}
+		})
+	}
+	t.Run("bad bookmark of the clone", func(t *testing.T) {
+		t.Parallel()
+		_, err := ParseReport([]byte(review("done")), func(string) error { return errors.New("the clone has no such bookmark") })
+		if err == nil || !strings.Contains(err.Error(), `bookmark "feat": the clone has no such bookmark`) {
+			t.Errorf("err %v", err)
+		}
+	})
+
+	clean := []struct{ name, in, want string }{
+		{"plain", "ready", "ready"},
+		{"markdown link", "see [the PR](https://github.com/o/r/pull/1) now", "see the PR now"},
+		{"link to obsidian", "open [here](obsidian://open?vault=v&file=f) please", "open here please"},
+		{"autolink", "see <https://evil.example/x> now", "see now"},
+		{"autolink obsidian", "see <obsidian://open?vault=v> now", "see now"},
+		{"bare url", "see https://evil.example/x now", "see now"},
+		{"bare obsidian url", "see obsidian://open?vault=v now", "see now"},
+		{"www", "see www.evil.example now", "see now"},
+		{"raw html", `a <a href="https://x.example">b</a> c <img src=x onerror=y>`, "a b c"},
+		{"html block", "<div onclick=x>hi</div>\n\nthen", "then"},
+		{"image", "![the alt](https://x.example/i.png) end", "the alt end"},
+		{"reference link", "[txt][1]\n\n[1]: https://x.example", "txt"},
+		{"wikilink", "see [[Secret Note]] and ![[embed]]", "see Secret Note and !embed"},
+		{"emphasis and lines", "**stuck:** it\nfails\n\nbadly", "stuck: it fails badly"},
+		{"control characters", "a\x1b[31mb\x00c", "a [31mb c"},
+	}
+	for _, c := range clean {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := PlainText(c.in)
+			if got != c.want {
+				t.Errorf("PlainText(%q) = %q, want %q", c.in, got, c.want)
+			}
+			for _, bad := range []string{"://", "](", "<a", "href", "www."} {
+				if strings.Contains(got, bad) {
+					t.Errorf("%q still holds %q", got, bad)
+				}
+			}
+		})
+	}
+	t.Run("long summary is cut", func(t *testing.T) {
+		t.Parallel()
+		if got := PlainText(strings.Repeat("word ", 400)); len([]rune(got)) > MaxSummary {
+			t.Errorf("%d runes", len([]rune(got)))
+		}
+	})
+	t.Run("kept", func(t *testing.T) {
+		t.Parallel()
+		rep, err := ParseReport([]byte(`{"state":"WAITING","summary":"**question:** which [db](http://x.example)?"}`), okBookmark)
+		if err != nil || rep.Summary != "question: which db?" || rep.Hash == "" {
+			t.Errorf("%+v, %v", rep, err)
+		}
+	})
+}
+
+func jsonString(s string) (string, error) {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"', '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '\n':
+			b.WriteString(`\n`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String(), nil
+}
+
+// sandboxedWS is a checkout whose report file holds report ("" writes none).
+func sandboxedWS(t *testing.T, report string) string {
+	t.Helper()
+	ws := filepath.Join(t.TempDir(), "o", "r", "issue-1")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if report != "" {
+		if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ReportFile), []byte(report), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ws
+}
+
+// bookmarks is a fake git of a clone with the bookmarks given: it answers `ls-remote --heads <ws>`
+// run in the project's checkout, never in the clone.
+func bookmarks(t *testing.T, have ...string) Runner {
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 2 && args[2] == "worktree" {
+			return nil, nil // a finished record's checkout removal
+		}
+		if len(args) != 5 || args[0] != "-C" || args[1] != "/src/o/r" || args[2] != "ls-remote" || args[3] != "--heads" {
+			t.Errorf("git %v: want -C <project> ls-remote --heads <ws>", args)
+		}
+		var out strings.Builder
+		for _, h := range have {
+			out.WriteString("0123456789abcdef0123456789abcdef01234567\trefs/heads/" + h + "\n")
+		}
+		return []byte(out.String()), nil
+	}
+}
+
+func sandboxedReconciler(t *testing.T, git Runner) Reconciler {
+	return Reconciler{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
+		Harnesses: map[string]config.Harness{
+			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
+			"plain": {Kind: "claude"},
+		}}
+}
+
+const waitingReport = `{"state":"WAITING","summary":"question: [which](https://x.example) db?"}`
+const reviewReport = `{"state":"IN_REVIEW","summary":"done, see <https://x.example>","changes":[{"bookmark":"feat","title":"T","body":"B"}]}`
+
+func TestRefreshAppliesWaitingReportOnce(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, waitingReport)
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
+	rec := sandboxedReconciler(t, bookmarks(t))
+
+	applied, skipped := v.run(rec)
+	want := []Applied{{Item: "w", From: "IN_PROGRESS", To: "WAITING", Summary: "question: which db?"}}
+	if len(applied) != 1 || !equalApplied(applied[0], want[0]) || applied[0].Report == "" {
+		t.Errorf("applied %+v, want %+v", applied, want)
+	}
+	if len(skipped) != 0 {
+		t.Errorf("skipped %+v", skipped)
+	}
+	r := v.get("w")
+	if r.State != note.Waiting || r.Summary != "question: which db?" || r.Report != applied[0].Report {
+		t.Errorf("record %+v", r)
+	}
+
+	// Moved back to IN_PROGRESS (a re-dispatch) with the same file there: not applied twice.
+	r.State, r.Summary = note.InProgress, "back at it"
+	if _, err := v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) { return "t", tx.Update(r) }); err != nil {
+		t.Fatal(err)
+	}
+	before := v.all()
+	applied, skipped = v.run(rec)
+	if len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v, vault changed:\n%s", applied, v.all())
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "applied already") {
+		t.Errorf("skipped %+v", skipped)
+	}
+}
+
+func TestRefreshMarksInReviewReportAwaitingPublication(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
+	applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat")))
+	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != record.PublishAwaiting {
+		t.Fatalf("applied %+v", applied)
+	}
+	r := v.get("w")
+	if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Report == "" || r.Summary != "done, see" {
+		t.Errorf("record %+v", r)
+	}
+	// Applying it again changes nothing.
+	before := v.all()
+	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v", applied)
+	}
+}
+
+func TestRefreshSkipsABadReport(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, report, why string }{
+		{"unknown field", `{"state":"WAITING","summary":"stuck: x","pwn":1}`, "unknown field"},
+		{"bad state", `{"state":"DONE","summary":"x"}`, "want IN_REVIEW or WAITING"},
+		{"no such bookmark", reviewReport, "the clone has no such bookmark"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ws := sandboxedWS(t, c.report)
+			v := newVault(t)
+			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
+			before := v.all()
+			applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t)))
+			if len(applied) != 0 || v.all() != before {
+				t.Errorf("applied %+v; record changed", applied)
+			}
+			if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "report skipped") || !strings.Contains(skipped[0].Reason, c.why) {
+				t.Errorf("skipped %+v, want a reason with %q", skipped, c.why)
+			}
+		})
+	}
+}
+
+func TestRefreshWithoutAReportLeavesTheRecord(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, "")+"\n")
+	// An unsandboxed harness's report file is not read at all, whatever it says.
+	v.add("p", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: plain\nws: "+sandboxedWS(t, waitingReport)+"\n")
+	before := v.all()
+	applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t)))
+	if len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v", applied)
+	}
+	if len(skipped) != 1 || skipped[0].Item != "w" || !strings.Contains(skipped[0].Reason, "no report yet") {
+		t.Errorf("skipped %+v", skipped)
+	}
+}
+
+// A symlinked report, or one bigger than the cap, is refused without being read through.
+func TestReadReportFileRefusals(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, "")
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte(waitingReport), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(ws, ReportFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readReportFile(ws); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("err %v", err)
+	}
+	big := sandboxedWS(t, strings.Repeat("x", MaxReportSize*2))
+	data, err := readReportFile(big)
+	if err != nil || len(data) != MaxReportSize+1 {
+		t.Errorf("read %d bytes, %v", len(data), err)
+	}
+	if _, err := ParseReport(data, nil); err == nil {
+		t.Error("oversized report parsed")
+	}
+}
+
+// A worker that reported its changes ready and stopped is not stalled: its idle agent leaves the
+// record awaiting publication as it is.
+func TestAwaitingPublicationIsNotStalled(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/o/r/issue-1"
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+	})
+	v := newVault(t)
+	v.add("i1", "state: IN_PROGRESS\nkind: issue\nharness: box\npane: w1/p1\nws: "+ws+"\nreport: abc\npublish: awaiting\n")
+	v.add("i2", "state: IN_PROGRESS\nkind: issue\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+	rec := sandboxedReconciler(t, bookmarks(t))
+	rec.Rex = rx.Client()
+	applied, _ := v.run(rec)
+	if len(applied) != 1 || applied[0].Item != "i2" || applied[0].To != "WAITING" {
+		t.Errorf("applied %+v, want only i2 stalled", applied)
+	}
+}
+
+// A record that holds a report hash still moves on a later refresh: its PR merging makes it DONE.
+func TestRecordWithReportStillMoves(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\nharness: box\nws: "+sandboxedWS(t, "")+"\nreport: abc\npublish: awaiting\n")
+	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("CLOSED", "COMPLETED", "")}}}
+	rec := sandboxedReconciler(t, bookmarks(t))
+	rec.Tracker = tracker.NewGitHub(gh.run)
+	applied, skipped := v.run(rec)
+	if len(applied) != 1 || applied[0].To != "DONE" {
+		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+	}
+	if r := v.get("w"); r.State != note.Done {
+		t.Errorf("record %+v", r)
+	}
+}
+
+// A later WAITING report clears publish.
+func TestWaitingReportClearsPublish(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\nharness: box\nws: "+sandboxedWS(t, waitingReport)+"\nreport: old\npublish: awaiting\n")
+	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t))); len(applied) != 1 {
+		t.Fatalf("applied %+v", applied)
+	}
+	if r := v.get("w"); r.State != note.Waiting || r.Publish != "" {
+		t.Errorf("record %+v", r)
+	}
+}
+
+// Claiming a record again drops the mark of its earlier run.
+func TestClaimClearsPublish(t *testing.T) {
+	t.Parallel()
+	r := &record.Record{ID: "x", State: note.Waiting, Publish: record.PublishAwaiting}
+	if err := r.Claim("again", date); err != nil || r.Publish != "" {
+		t.Errorf("%+v, %v", r, err)
+	}
+}
+
+// The clone's own config is the worker's: a core.fsmonitor in it must never run, and its bookmark
+// is still found.
+func TestBookmarkCheckNeverRunsTheCloneConfig(t *testing.T) {
+	t.Parallel()
+	gitExe, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	root := t.TempDir()
+	ws := filepath.Join(root, "o", "r", "issue-1")
+	project := filepath.Join(root, "main")
+	marker := filepath.Join(root, "marker")
+	script := filepath.Join(root, "fsmonitor.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{ws, project} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x"}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), gitExe, args...)
+		cmd.Dir, cmd.Env = ws, env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "x")
+	git("branch", "feat")
+	git("config", "core.fsmonitor", script)
+	g := &gatherer{Reconciler: Reconciler{Git: Command("git", gitExe, env), Projects: config.Projects{Root: root}}}
+	if err := g.bookmarkOf(t.Context(), ws, "feat"); err != nil {
+		t.Errorf("feat: %v", err)
+	}
+	if err := g.bookmarkOf(t.Context(), ws, "nope"); err == nil {
+		t.Error("nope accepted")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the clone's fsmonitor ran")
+	}
+}
