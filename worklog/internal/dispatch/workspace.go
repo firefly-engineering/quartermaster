@@ -15,9 +15,18 @@ import (
 // workspace makes ws, named name, the ref's workspace of project: with `jj workspace add`
 // when the project has .jj, else with `git worktree add` (ADR 0004). An existing workspace
 // of that name at ws is reused, never clobbered; one elsewhere, or anything else at ws, is
-// refused with its path.
-func (d Dispatcher) workspace(ctx context.Context, project, ws, name string) (reused bool, err error) {
-	if fi, err := os.Stat(filepath.Join(project, ".jj")); err == nil && fi.IsDir() {
+// refused with its path. A sandboxed run gets a clone of the project's remote instead, made
+// unconfined (cloneWorkspace, ADR 0025).
+func (d Dispatcher) workspace(ctx context.Context, project, ws, name string, sandboxed bool) (reused bool, err error) {
+	// A checkout of this run already at ws is kept as it is, whatever the harness's sandbox is now:
+	// a clone, or a workspace or worktree that jjWorkspace and gitWorktree find.
+	if IsClone(ws) {
+		return true, nil
+	}
+	if _, err := os.Lstat(ws); sandboxed && err != nil {
+		return d.cloneWorkspace(ctx, project, ws, name)
+	}
+	if IsJJ(project) {
 		return d.jjWorkspace(ctx, project, ws, name)
 	}
 	return d.gitWorktree(ctx, project, ws, name)
