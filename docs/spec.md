@@ -1173,7 +1173,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      from the project's store, under the name the worker reported (`--force-with-lease` on a branch
      the run published before), and gets one PR through `gh api`: opened, or updated (title, body,
      base) when the branch has an open one, each on the one below and the bottom on trunk; several
-     make one native stack. The title is the report's with every `@name` in a code span; the body is
+     make one native stack (when the bottom one is in a stack already that holds a prefix of
+     them, the rest are added on top of it; any other stack is an error). The title is the report's with every `@name` in a code span; the body is
      the report's, parsed with goldmark and spliced: a first line saying a sandboxed agent wrote
      it, with the record's id (none for a private task's), every `@name` outside code in a code
      span, the issue a closing keyword names in a code span unless it is the record's own ref, raw
