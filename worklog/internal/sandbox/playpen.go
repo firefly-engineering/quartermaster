@@ -66,10 +66,31 @@ type Run struct {
 	// Project's store, .jj/repo and a colocated .git, is granted read-write too, never its
 	// working copy.
 	Shared bool
+	// Review is the directory of a reviewer's run (publish.review), ReviewDir, "" for a worker's.
+	// A reviewer's run is granted Checkout read-only and Review read-write, starts there, has no
+	// GitHub route, and runs under ReviewProfile, whose agent state and home no worker reaches.
+	Review string
 }
+
+// The files of a reviewer's directory (ReviewDir).
+const (
+	DiffFile    = "diff.patch"   // the changes under review, written before the reviewer starts
+	VerdictFile = "verdict.json" // the reviewer's verdict, which refresh reads as hostile input
+)
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
 func Profile(repo string) string { return "qm-" + strings.Replace(repo, "/", "-", 1) }
+
+// ReviewProfile is the playpen profile and workspace of repo's reviewers: Profile's, with
+// -review. A reviewer never shares a worker's agent state or home, which a worker writes.
+func ReviewProfile(repo string) string { return Profile(repo) + "-review" }
+
+// ReviewDir is the directory a reviewer of the run of repo called name reads its diff from and
+// writes its verdict in, under dir: inside the run's directory, beside, never above, the review's
+// own policy.
+func ReviewDir(dir, repo, name string) string {
+	return filepath.Join(RunDir(dir, repo, name), "review", "work")
+}
 
 // RunDir is the directory of the run of repo whose checkout is called name, under dir.
 func RunDir(dir, repo, name string) string {
@@ -98,7 +119,10 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", r.Repo, err)
 	}
-	run := RunDir(p.Dir, r.Repo, r.Name)
+	run, profile := RunDir(p.Dir, r.Repo, r.Name), Profile(r.Repo)
+	if r.Review != "" {
+		run, profile = filepath.Dir(r.Review), ReviewProfile(r.Repo)
+	}
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, err
 	}
@@ -110,7 +134,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	doc, err := policy(Profile(r.Repo), r, cl, exe, jjConfig)
+	doc, err := policy(profile, r, cl, exe, jjConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +145,10 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if _, err := p.run(ctx, "playpen", p.Exe, "", "check", "--policy", file); err != nil {
 		return nil, fmt.Errorf("the generated policy %s: %w", file, err)
 	}
-	if err := p.seed(filepath.Join(p.Agents, Profile(r.Repo), "claude"), r.Args); err != nil {
-		return nil, fmt.Errorf("seeding the claude state of %s: %w", Profile(r.Repo), err)
+	if err := p.seed(filepath.Join(p.Agents, profile, "claude"), r.Args); err != nil {
+		return nil, fmt.Errorf("seeding the claude state of %s: %w", profile, err)
 	}
-	return append([]string{p.Exe, "run", "--policy", file, "--profile", Profile(r.Repo), "--agent", "claude", "--", exe}, r.Args...), nil
+	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", "claude", "--", exe}, r.Args...), nil
 }
 
 // trunk is the project's trunk commit and its flake.lock. A trunk with no flake.nix is an
@@ -312,8 +336,12 @@ const (
 const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // roots are the directories r's policy grants, read-write: its checkout, and for a workspace
-// the store it shares with the main checkout.
+// the store it shares with the main checkout. A reviewer's are its checkout, read-only, and its
+// own directory.
 func (r Run) roots() []root {
+	if r.Review != "" {
+		return []root{{Path: r.Checkout, Mode: "read"}, {Path: r.Review, Mode: "readwrite"}}
+	}
 	roots := []root{{Path: r.Checkout, Mode: "readwrite"}}
 	if !r.Shared {
 		return roots
@@ -328,7 +356,8 @@ func (r Run) roots() []root {
 // policy is the policy of run r under profile name: the run's checkout as the root, with the
 // main checkout's store when the run is a workspace of it (Run.roots), the
 // closure and the harness's executable exe as the toolchain, a shared home area, the
-// environment, and the model-API and GitHub routes with the account's minters.
+// environment, and the model-API and GitHub routes with the account's minters. A reviewer's has
+// the model-API route alone: it reads the run as data and needs no GitHub.
 func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, error) {
 	toolchain := make([]root, 0, len(c.Paths)+2)
 	for _, p := range c.Paths {
@@ -339,12 +368,15 @@ func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, erro
 	if c.PATH != "" {
 		path = c.PATH + ":" + hostPath
 	}
+	minters := map[string]minter{modelMinter: {Command: r.Account.ModelMinter}}
+	routes := []route{{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}}}
+	if r.Review == "" {
+		minters[githubMinter] = minter{Command: r.Account.GitHubMinter}
+		routes = append(routes, route{Host: "api.github.com", PathPrefix: "/", Minter: githubMinter, Delivery: delivery{Env: "GH_TOKEN"}})
+	}
 	doc := document{
 		Version: 1,
-		Minters: map[string]minter{
-			modelMinter:  {Command: r.Account.ModelMinter},
-			githubMinter: {Command: r.Account.GitHubMinter},
-		},
+		Minters: minters,
 		Workspaces: map[string]workspace{name: {
 			Roots: r.roots(),
 			Areas: map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}},
@@ -358,10 +390,7 @@ func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, erro
 				"GIT_CONFIG_NOSYSTEM": "1",
 				"JJ_CONFIG":           jjConfig,
 			}},
-			Credentials: []route{
-				{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}},
-				{Host: "api.github.com", PathPrefix: "/", Minter: githubMinter, Delivery: delivery{Env: "GH_TOKEN"}},
-			},
+			Credentials: routes,
 		}},
 	}
 	var b bytes.Buffer

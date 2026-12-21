@@ -1,0 +1,125 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
+)
+
+// ClosingReviewer ends a publisher's reviewer's prompt (publish.review, spec §9.2): the verdict
+// file and its shape. The worklog skill keys the reviewer's instructions off it. It names no tool
+// of the worklog: the reviewer runs sandboxed.
+const ClosingReviewer = "When you have judged, write your verdict to `" + sandbox.VerdictFile + "` in your working directory, " +
+	"as one JSON object written to a temporary file there and renamed into place: " +
+	"{\"verdict\": \"approve\" or \"refuse\", \"reason\": \"<plain text, no links>\", \"commits\": [\"<each commit id above, in full>\"]}. " +
+	"Change nothing else, then stop."
+
+// ReviewRun is a reviewer's run on a sandboxed run's reported changes.
+type ReviewRun struct {
+	Repo   string // the project, owner/repo
+	WS     string // the run's checkout, which the reviewer reads and never writes
+	Pane   string // the run's worker's pane, whose tab closes first; "" for none
+	Prompt string // what to judge; ClosingReviewer follows it
+	Diff   []byte // the changes, written as sandbox.DiffFile in the reviewer's directory
+}
+
+// Review starts a reviewer on r (publish.review, spec §9.2): a fresh agent of tier
+// config.ReviewTier on a sandboxed channel only, in its own directory (sandbox.ReviewDir) holding
+// the diff, with the run's checkout granted read-only and no GitHub route. A verdict left by an
+// earlier review goes first. The worker's tab closes before, under CloseTab's guards, and the
+// reviewer bears the name a fresh dispatch of the checkout gives, so refresh closes its tab as it
+// would the worker's. It returns the reviewer's pane; it writes no record.
+func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
+	project := d.Config.Projects.Project(r.Repo).Path
+	switch {
+	case project == "":
+		return "", fmt.Errorf("the checkout of %s is not known", r.Repo)
+	case d.Rex == "":
+		return "", errors.New("rex not found on PATH")
+	case d.Sandbox.Dir == "":
+		return "", errors.New("no sandbox state directory for the reviewer")
+	}
+	cfg := d.Config
+	cfg.Models = sandboxedModels(cfg)
+	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, r.Repo, config.ReviewTier, channel.Previous{})
+	if err != nil {
+		return "", fmt.Errorf("the reviewer runs sandboxed: %w", err)
+	}
+	harness := on.Harness
+	if harness.Sandbox == "" {
+		return "", fmt.Errorf("the reviewer's channel %s is not sandboxed", on)
+	}
+	c := d.client()
+	if r.Pane != "" {
+		_, err := CloseTab(ctx, c, c.AgentList, r.Pane, r.WS)
+		var kept *Kept
+		switch {
+		case errors.As(err, &kept) && kept.Running():
+			return "", fmt.Errorf("its worker is still running: %s in pane %s is %s", kept.Name, kept.Pane, kept.Status)
+		case err != nil:
+			return "", err
+		}
+	}
+	owner, repo, name := SplitCheckout(r.WS)
+	dir := sandbox.ReviewDir(d.Sandbox.Dir, owner+"/"+repo, name)
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, sandbox.DiffFile), r.Diff, 0o444); err != nil {
+		return "", err
+	}
+	argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
+		Repo: r.Repo, Project: project, Checkout: r.WS, Name: name, Review: dir,
+		Program: harness.Program(), Args: on.Argv(), Account: d.Config.Account[harness.AccountName()],
+	})
+	if err != nil {
+		return "", fmt.Errorf("sandboxing the reviewer: %w", err)
+	}
+	harness.Command = argv[0]
+	ws, _, err := send.ProjectWorkspace(ctx, c, d.Config.Projects, r.Repo)
+	if err != nil {
+		return "", err
+	}
+	taken, err := d.agentNames(ctx)
+	if err != nil {
+		return "", err
+	}
+	agent := send.AgentName(repo, strings.TrimPrefix(name, wsPrefix), taken)
+	pane, err := send.Start(ctx, c, harness, argv[1:], ws.ID, dir, agent)
+	if err != nil {
+		if pane != "" {
+			return "", fmt.Errorf("%w; its tab, pane %s, is left in place", err, pane)
+		}
+		return "", err
+	}
+	if err := c.AgentPrompt(ctx, pane, harness.Prompt(r.Prompt+"\n\n"+ClosingReviewer)); err != nil {
+		return "", fmt.Errorf("%w; the reviewer's tab, pane %s, is left in place", err, pane)
+	}
+	return pane, nil
+}
+
+// sandboxedModels is cfg's models with only their channels on a sandboxed harness. Every model
+// stays, so the ranks hold; one left with none has nothing to resolve to.
+func sandboxedModels(cfg config.Config) []config.Model {
+	out := make([]config.Model, len(cfg.Models))
+	for i, m := range cfg.Models {
+		out[i] = config.Model{Name: m.Name}
+		for _, ch := range m.Channels {
+			if cfg.Sandboxed(ch) {
+				out[i].Channels = append(out[i].Channels, ch)
+			}
+		}
+	}
+	return out
+}

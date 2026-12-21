@@ -73,7 +73,13 @@ type Publish struct {
 	// developer's own (tracker.Me); the publisher removes any other `@name` (spec §9.2). A
 	// project's are added to `[publish]`'s; `["me"]` by default.
 	Mentions []string `toml:"mentions"`
+	// Review asks a reviewer agent's verdict before the run is published (spec §9.2): a sandboxed
+	// dispatch of tier ReviewTier, on a harness that sets sandbox. Project only; off by default.
+	Review bool `toml:"review"`
 }
+
+// ReviewTier is the tier a publisher's reviewer runs at (publish.review).
+const ReviewTier = "security-review"
 
 // PublishFor is the gates of repo's publisher: the floor, `[publish] deny` and the project's
 // deny globs; the project's limits where set, else `[publish]`'s; the project's formatter; and
@@ -93,6 +99,7 @@ func (c Config) PublishFor(repo string) Publish {
 			out.MaxLines = p.MaxLines
 		}
 		out.Format = p.Format
+		out.Review = p.Review
 	}
 	return out
 }
@@ -1049,6 +1056,9 @@ func validatePublish(cfg Config) error {
 	if cfg.Publish.Format != nil {
 		return errors.New("publish.format: a formatter is a project's, in projects.\"owner/repo\".publish")
 	}
+	if cfg.Publish.Review {
+		return errors.New("publish.review: a review is a project's, in projects.\"owner/repo\".publish or projects.\"owner/*\".publish")
+	}
 	if err := check("publish", cfg.Publish); err != nil {
 		return err
 	}
@@ -1056,7 +1066,11 @@ func validatePublish(cfg Config) error {
 		if pr.Publish == nil {
 			return nil
 		}
-		return check("projects."+strconv.Quote(key)+".publish", *pr.Publish)
+		where := "projects." + strconv.Quote(key) + ".publish"
+		if pr.Publish.Review && !cfg.sandboxedTier(ReviewTier) {
+			return fmt.Errorf("%s.review: no model that may run tier %s has a channel on a harness that sets sandbox: the reviewer runs sandboxed", where, ReviewTier)
+		}
+		return check(where, *pr.Publish)
 	})
 }
 
@@ -1073,6 +1087,24 @@ func githubLogin(s string) bool {
 	}
 	return true
 }
+
+// sandboxedTier reports whether a model that may run tier, its minimum or one ranked above it,
+// has a channel on a harness that sets sandbox.
+func (c Config) sandboxedTier(tier string) bool {
+	from := slices.IndexFunc(c.Models, func(m Model) bool { return m.Name == c.MinimumFor(tier) })
+	if from < 0 {
+		return false
+	}
+	for _, m := range c.Models[from:] {
+		if slices.ContainsFunc(m.Channels, c.Sandboxed) {
+			return true
+		}
+	}
+	return false
+}
+
+// Sandboxed reports whether ch runs on a harness that sets sandbox.
+func (c Config) Sandboxed(ch Channel) bool { return c.Harness[ch.Harness].Sandbox != "" }
 
 // validateRituals checks every ritual (ADR 0019): a unique name that makes an item id, a scope
 // that names a configured harness or a project, a check to run, an action to show, and a

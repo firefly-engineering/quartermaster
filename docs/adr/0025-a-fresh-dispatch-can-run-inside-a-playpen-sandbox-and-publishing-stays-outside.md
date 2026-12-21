@@ -152,7 +152,14 @@ Settled with the developer for [#403](https://github.com/firefly-engineering/qua
   to `WAITING` and keeps its checkout; the developer may force it past the deny list and the
   size limits, never past the first two.
 - **A reviewer agent's verdict is a per-project option**, off by default
-  ([#423](https://github.com/firefly-engineering/quartermaster/issues/423)).
+  ([#423](https://github.com/firefly-engineering/quartermaster/issues/423)): `publish.review`.
+  With it on, the publisher's last gate, *verdict*, needs the reviewer's approval of exactly the
+  reported commits. The reviewer is itself a sandboxed `fresh` run of tier `security-review`,
+  one per report: the run's checkout read-only, a directory of its own for the diff and its
+  verdict, no GitHub route, and a playpen profile of its own, so nothing a worker left in its
+  agent state or home loads into it. It decides; it holds no write credential and fixes
+  nothing. Its verdict file is hostile input like the report, and `--force` passes a refusal
+  or a missing verdict.
 - **The PR text is the worker's, neutralised**: no mention notifies, no closing keyword closes
   another issue, raw HTML shows as text, and a first line names the author as a sandboxed agent.
 - **Signing** uses the developer's jj config; a signing failure is a refusal, never an unsigned

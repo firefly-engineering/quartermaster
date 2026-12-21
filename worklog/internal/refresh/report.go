@@ -144,7 +144,7 @@ func decodeReason(err error) string {
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "empty or cut short"
 	}
-	return "not the report's shape"
+	return "not the expected shape"
 }
 
 func clip(s string, n int) string {

@@ -300,14 +300,14 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // publishVerb is `worklog publish [--force] <id>` (spec §9.2): the publisher on one sandboxed
-// run awaiting publication or refused; --force passes the deny and size gates. Not a tool: forcing
-// is the developer's call.
+// run awaiting publication, a review or refused; --force passes the deny, size and verdict
+// gates. Not a tool: forcing is the developer's call.
 func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
 	var force bool
 	cfg, rest, err := configFlagsWith("publish", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
-		fs.BoolVar(&force, "force", false, "publish past the deny and size gates")
+		fs.BoolVar(&force, "force", false, "publish past the deny, size and verdict gates")
 	})
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
 		return usage(stderr)

@@ -19,12 +19,18 @@ func TestCheck(t *testing.T) {
 		f(&c)
 		return c
 	}
+	// reviewed is good with its commits and the reviewer's verdict v.
+	reviewed := func(v *Verdict) Facts {
+		return with(func(f *Facts) { f.Commits, f.Verdict = []string{"1", "2"}, v })
+	}
+	review := Policy{Publish: config.Publish{Deny: deny.Deny, Review: true}}
 	for _, tc := range []struct {
-		name  string
-		facts Facts
-		pol   Policy
-		gate  string // "" passes
-		why   string
+		name    string
+		facts   Facts
+		pol     Policy
+		gate    string // "" passes
+		why     string
+		pending bool
 	}{
 		{name: "pass", facts: good, pol: Policy{Publish: deny}},
 		{name: "missing bookmark", facts: with(func(f *Facts) { f.Heads[1].Commit = "" }), gate: GateBookmarks, why: `no bookmark "b"`},
@@ -46,6 +52,20 @@ func TestCheck(t *testing.T) {
 		{name: "force passes size", facts: good, pol: Policy{Publish: config.Publish{MaxFiles: 1}, Force: true}},
 		{name: "force never passes bookmarks", facts: with(func(f *Facts) { f.Heads[0].Commit = "" }), pol: Policy{Force: true}, gate: GateBookmarks},
 		{name: "force never passes branch", facts: with(func(f *Facts) { f.Taken = []string{"a"} }), pol: Policy{Force: true}, gate: GateBranch},
+		{name: "review off reads no verdict", facts: good, pol: Policy{Publish: deny}},
+		{name: "no verdict waits", facts: reviewed(nil), pol: review, gate: GateVerdict, why: "awaiting the reviewer's verdict", pending: true},
+		{name: "approve", facts: reviewed(&Verdict{Verdict: Approve, Reason: "fine", Commits: []string{"2", "1"}}), pol: review},
+		{name: "refuse", facts: reviewed(&Verdict{Verdict: Refuse, Reason: "a new network call", Commits: []string{"1", "2"}}), pol: review,
+			gate: GateVerdict, why: "the reviewer refused: a new network call"},
+		{name: "a verdict for other commits waits", facts: reviewed(&Verdict{Verdict: Approve, Commits: []string{"1", "3"}}), pol: review,
+			gate: GateVerdict, why: "awaiting", pending: true},
+		{name: "a verdict for fewer commits waits", facts: reviewed(&Verdict{Verdict: Approve, Commits: []string{"1"}}), pol: review,
+			gate: GateVerdict, why: "awaiting", pending: true},
+		{name: "a malformed verdict refuses", facts: with(func(f *Facts) { f.Commits, f.VerdictFault = []string{"1", "2"}, "does not decode: not valid JSON" }),
+			pol: review, gate: GateVerdict, why: "the reviewer's verdict does not decode"},
+		{name: "deny before verdict", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "k.pem") }), pol: review, gate: GateDeny},
+		{name: "force passes a refuse", facts: reviewed(&Verdict{Verdict: Refuse, Commits: []string{"1", "2"}}), pol: Policy{Publish: config.Publish{Review: true}, Force: true}},
+		{name: "force passes no verdict", facts: reviewed(nil), pol: Policy{Publish: config.Publish{Review: true}, Force: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +78,8 @@ func TestCheck(t *testing.T) {
 				t.Fatalf("passed, want a refusal of %s", tc.gate)
 			case r.Gate != tc.gate || !strings.Contains(r.Reason, tc.why):
 				t.Fatalf("refused %v, want %s containing %q", r, tc.gate, tc.why)
+			case r.Pending != tc.pending:
+				t.Fatalf("refused %v pending=%v, want pending=%v", r, r.Pending, tc.pending)
 			}
 		})
 	}

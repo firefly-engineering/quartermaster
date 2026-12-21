@@ -97,6 +97,60 @@ profiles:
 	}
 }
 
+// A reviewer's policy (publish.review) grants the run's checkout read-only and its own directory
+// read-write, under its own profile, and routes the model API alone: no GitHub token, so no
+// GitHub write, reaches it.
+func TestPolicyReviewer(t *testing.T) {
+	t.Parallel()
+	review := ReviewDir("/state", "o/r", "issue-1")
+	r := Run{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Review: review, Shared: true, Account: config.Account{
+		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
+	}}
+	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env"}}
+	got, err := policy(ReviewProfile(r.Repo), r, c, "/opt/homebrew/bin/claude", "/state/runs/o/r/issue-1/review/jj.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `version: 1
+minters:
+  model:
+    command: [/bin/mint, model]
+workspaces:
+  qm-o-r-review:
+    roots:
+      - path: /ws/o/r/issue-1
+        mode: read
+      - path: /state/runs/o/r/issue-1/review/work
+        mode: readwrite
+    areas:
+      home:
+        lifetime: persistent
+        concurrency: shared
+profiles:
+  qm-o-r-review:
+    workspaces: [qm-o-r-review]
+    toolchain:
+      - path: /nix/store/aaa-shell-env
+      - path: /opt/homebrew/bin/claude
+      - path: /state/runs/o/r/issue-1/review/jj.toml
+    env:
+      set:
+        GIT_CONFIG_NOSYSTEM: "1"
+        HOME: !area qm-o-r-review/home
+        JJ_CONFIG: /state/runs/o/r/issue-1/review/jj.toml
+        PATH: /usr/bin:/bin:/usr/sbin:/sbin
+    credentials:
+      - host: api.anthropic.com
+        path_prefix: /
+        minter: model
+        delivery:
+          env: CLAUDE_CODE_OAUTH_TOKEN
+`
+	if string(got) != want {
+		t.Errorf("policy:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // A clone's policy grants its checkout alone; a workspace's grants the main checkout's store too,
 // .jj/repo and a colocated .git, never its working copy (ADR 0025).
 func TestPolicyRoots(t *testing.T) {
