@@ -17,6 +17,8 @@ You are the **orchestrator**. You do not write feature code yourself: you decomp
 work, drive sub-agents, verify their output, and assemble a mergeable stack. The whole
 run must complete **without live human interaction** (see *Human input* below), except
 Phase 3½.
+A **sandboxed** run makes none of the worklog or GitHub writes below: read
+[A sandboxed run](#a-sandboxed-run) first.
 
 ## Inputs (ask only if genuinely unknowable)
 - **Ticket source**: a **batch** work item listing its tickets, an explicit ticket list, or a
@@ -170,6 +172,23 @@ list the calls in the batch's worklog Part and on each PR.
    order so each PR auto-retargets to trunk and its diff collapses to its own delta. Squashing
    a stacked PR out of order is what corrupts the stack.
 6. Restate the final table (PR, ticket, base, CI status, ready) in your own text.
+
+## A sandboxed run
+The run is **sandboxed** when your prompt's closing line asks for `.quartermaster/report.json`
+(the worklog skill's [Sandboxed workers](../worklog/SKILL.md#sandboxed-workers), which binds
+you and every sub-agent). Phases 0 to 3½ run as above, with these replacing their worklog and
+GitHub writes:
+- **Publish** (Phase 4) is the report: `state` `IN_REVIEW`, and `changes` lists the linear
+  stack bottom first, one entry per ticket with its bookmark and its PR's title and body
+  (linking the global-context spec and the ticket, the Phase 3½ calls left open included).
+  The publisher pushes and opens the PRs.
+- **CI** is not waited on: its checks come back to the batch through unblock.
+- **Dropped tickets**, stuck or awaiting a needs-info ticket, are listed in the report's
+  summary, each with its `stuck: …` or `question: …`. Record nothing with `item_upsert` and
+  file no ticket.
+- **A batch-level failure** is a report with `state` `WAITING` and the summary
+  `stuck: <what you tried, and where it stopped>`.
+- Sub-agents write their PR title and body under `$TMPDIR`, not `/tmp`.
 
 ## Guardrails
 - One fresh agent per ticket, on the batch's harness; never reuse an agent's context across
