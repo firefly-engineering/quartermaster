@@ -17,6 +17,11 @@ const pollInterval = 20 * time.Millisecond
 // returns the function that releases it. It waits up to timeout, or until ctx ends. The lock
 // is the open descriptor's, so the OS frees it when its holder dies (spec §11).
 func lock(ctx context.Context, path string, timeout time.Duration) (func(), error) {
+	return lockWithWait(ctx, path, timeout, nil)
+}
+
+// lockWithWait is lock, calling onWait once if the lock is already held.
+func lockWithWait(ctx context.Context, path string, timeout time.Duration, onWait func()) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
@@ -24,7 +29,7 @@ func lock(ctx context.Context, path string, timeout time.Duration) (func(), erro
 	if err != nil {
 		return nil, err
 	}
-	if err := flock(ctx, f, timeout); err != nil {
+	if err := flock(ctx, f, timeout, onWait); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -32,11 +37,12 @@ func lock(ctx context.Context, path string, timeout time.Duration) (func(), erro
 }
 
 // flock takes an exclusive flock on f, polling until timeout or the end of ctx.
-func flock(ctx context.Context, f *os.File, timeout time.Duration) error {
+func flock(ctx context.Context, f *os.File, timeout time.Duration, onWait func()) error {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
+	notified := false
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -44,6 +50,10 @@ func flock(ctx context.Context, f *os.File, timeout time.Duration) error {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
 			return err
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) && !notified && onWait != nil {
+			notified = true
+			onWait()
 		}
 		select {
 		case <-ctx.Done():

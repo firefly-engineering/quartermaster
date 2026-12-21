@@ -561,15 +561,18 @@ func TestMutateGivesUpOnANoteThatKeepsChanging(t *testing.T) {
 func TestMutatorsSerialise(t *testing.T) {
 	t.Parallel()
 	v := newVault(t, fixture, true)
+	// First commits through jj while holding the lock, which can take many seconds under load;
+	// t.Context() bounds the wait.
+	v.LockTimeout = time.Hour
 	entered, release := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	var events []string
 	record := func(s string) { mu.Lock(); events = append(events, s); mu.Unlock() }
 
-	first := make(chan error)
+	first := make(chan error, 1)
 	go func() {
 		edit := tick("renew")
-		_, err := v.Mutate(context.Background(), date, "first", func(n *note.Note, src []byte) ([]byte, string, error) {
+		_, err := v.Mutate(t.Context(), date, "first", func(n *note.Note, src []byte) ([]byte, string, error) {
 			record("first in")
 			close(entered)
 			<-release
@@ -578,7 +581,11 @@ func TestMutatorsSerialise(t *testing.T) {
 		})
 		first <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-first:
+		t.Fatalf("first returned before entering edit: %v", err)
+	}
 
 	// While the first holds the lock, a mutator with a short timeout gives up.
 	impatient := *v.Engine
@@ -587,22 +594,47 @@ func TestMutatorsSerialise(t *testing.T) {
 		t.Errorf("got %v, want ErrLockTimeout", err)
 	}
 
-	second := make(chan error)
+	waiting, secondEntered := make(chan struct{}), make(chan struct{}, 1)
+	secondEng := *v.Engine
+	secondEng.onLockWait = func() { close(waiting) }
+	second := make(chan error, 1)
 	go func() {
 		edit := tick("rotate")
-		_, err := v.Mutate(context.Background(), date, "second", func(n *note.Note, src []byte) ([]byte, string, error) {
+		_, err := secondEng.Mutate(t.Context(), date, "second", func(n *note.Note, src []byte) ([]byte, string, error) {
 			record("second in")
+			select {
+			case secondEntered <- struct{}{}:
+			default:
+			}
 			return edit(n, src)
 		})
 		second <- err
 	}()
-	time.Sleep(100 * time.Millisecond) // give the second the chance to run, were it not locked out
-	close(release)
-	if err := <-first; err != nil {
-		t.Fatal(err)
+	select {
+	case <-waiting:
+	case <-secondEntered:
+		close(release)
+		if err := <-first; err != nil {
+			t.Errorf("first: %v", err)
+		}
+		if err := <-second; err != nil {
+			t.Errorf("second: %v", err)
+		}
+		t.Fatal("second entered while first still held the lock")
+	case err := <-second:
+		close(release)
+		if ferr := <-first; ferr != nil {
+			t.Errorf("first: %v", ferr)
+		}
+		t.Fatalf("second returned without waiting on the lock: %v", err)
 	}
-	if err := <-second; err != nil {
-		t.Fatal(err)
+	close(release)
+	firstErr, secondErr := <-first, <-second
+	if firstErr != nil {
+		t.Fatal(firstErr)
+	}
+	if secondErr != nil {
+		t.Fatal(secondErr)
 	}
 	if want := []string{"first in", "first out", "second in"}; !slices.Equal(events, want) {
 		t.Errorf("events %q, want %q", events, want)

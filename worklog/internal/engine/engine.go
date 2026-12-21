@@ -46,6 +46,10 @@ type Engine struct {
 	// beforeCheck, when set, runs after the temp file is written and before the note is
 	// re-hashed, with the 0-based attempt: the tests' stand-in for Obsidian writing.
 	beforeCheck func(attempt int)
+
+	// onLockWait, when set, runs once when MutateFiles finds the vault lock held: lets
+	// tests synchronise on lock contention without sleeping.
+	onLockWait func()
 }
 
 // Edit changes a note. n is the parsed note and src its source, both nil when the note does
@@ -193,7 +197,7 @@ func (e *Engine) MutateFiles(ctx context.Context, date, tool string, tx Tx) (Fil
 	if err != nil {
 		return FilesResult{}, err
 	}
-	unlock, err := lock(ctx, filepath.Join(vault, lockDir, lockFile), timeout)
+	unlock, err := lockWithWait(ctx, filepath.Join(vault, lockDir, lockFile), timeout, e.onLockWait)
 	if err != nil {
 		return FilesResult{}, err
 	}
@@ -499,7 +503,7 @@ func (e *Engine) ensureIgnored(ctx context.Context, timeout time.Duration) (adde
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	if err := flock(ctx, f, timeout); err != nil {
+	if err := flock(ctx, f, timeout, nil); err != nil {
 		return false, fmt.Errorf("%s: %w", gi, err)
 	}
 	b, err := io.ReadAll(f)
