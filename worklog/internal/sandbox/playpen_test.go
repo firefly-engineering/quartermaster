@@ -1,13 +1,18 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
@@ -47,7 +52,7 @@ func TestPolicyGolden(t *testing.T) {
 		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
 	}}
 	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env", "/nix/store/bbb-go"}, PATH: "/nix/store/bbb-go/bin"}
-	got, err := policy(Profile(r.Repo), r, c, "/opt/homebrew/bin/claude", "/state/runs/o/r/issue-1/jj.toml")
+	got, err := policy(Profile(r.Repo), r, c, "/opt/homebrew/bin/claude", "/state/runs/o/r/issue-1/jj.toml", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +112,7 @@ func TestPolicyReviewer(t *testing.T) {
 		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
 	}}
 	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env"}}
-	got, err := policy(ReviewProfile(r.Repo), r, c, "/opt/homebrew/bin/claude", "/state/runs/o/r/issue-1/review/jj.toml")
+	got, err := policy(ReviewProfile(r.Repo), r, c, "/opt/homebrew/bin/claude", "/state/runs/o/r/issue-1/review/jj.toml", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +185,7 @@ func TestPolicyRoots(t *testing.T) {
 			rw("/ws/o/r/issue-1", filepath.Join(jjOnly, ".jj", "repo"))},
 	} {
 		c.r.Repo = "o/r"
-		got, err := policy(Profile(c.r.Repo), c.r, closureOf{}, "/bin/claude", "/jj.toml")
+		got, err := policy(Profile(c.r.Repo), c.r, closureOf{}, "/bin/claude", "/jj.toml", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -302,5 +307,202 @@ func TestRefusal(t *testing.T) {
 	}
 	if got := Refusal([]byte("claude exited\n")); got != "" {
 		t.Errorf("Refusal = %q, want none", got)
+	}
+}
+
+// prepareFixture builds a Playpen with real jj and git, fake nix, playpen and claude, and an
+// isolated JJ_CONFIG carrying name and email.
+func prepareFixture(t *testing.T, name, email string) (Playpen, []string) {
+	t.Helper()
+	jjBin, err := exec.LookPath("jj")
+	if err != nil {
+		t.Fatal("jj not found: run the tests in the dev shell")
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal("git not found: run the tests in the dev shell")
+	}
+	nixBin, _ := fakeNix(t)
+	bin := t.TempDir()
+	playpenBin, claudeBin := filepath.Join(bin, "playpen"), filepath.Join(bin, "claude")
+	for _, script := range []string{playpenBin, claudeBin} {
+		if err := exectest.WriteScript(script, "exit 0\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	jjCfg, gitCfg := filepath.Join(home, "jj.toml"), filepath.Join(home, "gitconfig")
+	var jjBuf bytes.Buffer
+	if err := toml.NewEncoder(&jjBuf).Encode(map[string]any{"user": map[string]string{"name": name, "email": email}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jjCfg, jjBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gitCfg, []byte("[user]\n\tname = Other\n\temail = other@example.com\n[init]\n\tdefaultBranch = main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
+		"JJ_CONFIG=" + jjCfg,
+		"GIT_CONFIG_GLOBAL=" + gitCfg,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"PATH=" + bin,
+	}
+	p := Playpen{
+		Exe: playpenBin, Nix: nixBin, JJ: jjBin, Git: gitBin,
+		Env: env, Dir: t.TempDir(), Agents: t.TempDir(), System: "aarch64-darwin",
+	}
+	return p, env
+}
+
+func runTool(t *testing.T, bin, dir string, env []string, args ...string) string {
+	t.Helper()
+	out, err := command.Run(context.Background(), bin, dir, env, args)
+	if err != nil {
+		t.Fatalf("%s %v: %v", bin, args, err)
+	}
+	return string(out)
+}
+
+// Preparing a run of a git project (no .jj) reads jj's user identity without opening a jj repo
+// and grants a read-only git config carrying that identity and commit.gpgsign = false through
+// GIT_CONFIG_GLOBAL beside JJ_CONFIG.
+func TestPrepareGitProject(t *testing.T) {
+	t.Parallel()
+	const wantName = `Élodie "Dev" #1 ; \test`
+	const wantEmail = "dev@example.com"
+	p, env := prepareFixture(t, wantName, wantEmail)
+
+	// A git repository with a bare origin whose origin/HEAD holds flake.nix and flake.lock.
+	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
+	runTool(t, p.Git, "", env, "init", "--bare", bare)
+	runTool(t, p.Git, "", env, "init", proj)
+	for file, content := range map[string]string{"flake.nix": "{ outputs = _: {}; }\n", "flake.lock": "{}\n"} {
+		if err := os.WriteFile(filepath.Join(proj, file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runTool(t, p.Git, proj, env, "add", "flake.nix", "flake.lock")
+	runTool(t, p.Git, proj, env, "commit", "-m", "flake")
+	runTool(t, p.Git, proj, env, "remote", "add", "origin", bare)
+	runTool(t, p.Git, proj, env, "push", "-u", "origin", "HEAD:main")
+	runTool(t, p.Git, proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+	r := Run{
+		Repo: "o/g", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-5"), Name: "issue-5",
+		Program: "claude", Account: config.Account{ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"}},
+	}
+	if _, err := p.Prepare(context.Background(), r); err != nil {
+		t.Fatalf("Prepare on git project: %v", err)
+	}
+
+	runDir := RunDir(p.Dir, r.Repo, r.Name)
+	gitCfg := filepath.Join(runDir, "gitconfig")
+	jjCfg := filepath.Join(runDir, "jj.toml")
+
+	pol, err := os.ReadFile(filepath.Join(runDir, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"- path: " + jjCfg + "\n",
+		"- path: " + gitCfg + "\n",
+		"GIT_CONFIG_GLOBAL: " + gitCfg + "\n",
+		"GIT_CONFIG_NOSYSTEM: \"1\"\n",
+		"JJ_CONFIG: " + jjCfg + "\n",
+	} {
+		if !strings.Contains(string(pol), want) {
+			t.Errorf("policy lacks %q:\n%s", want, pol)
+		}
+	}
+
+	fi, err := os.Stat(gitCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o444 {
+		t.Errorf("gitconfig mode = %o, want 444", fi.Mode().Perm())
+	}
+	if jjBody, err := os.ReadFile(jjCfg); err != nil || !strings.Contains(string(jjBody), wantEmail) || !strings.Contains(string(jjBody), `behavior = "drop"`) {
+		t.Errorf("jj.toml = %s, %v", jjBody, err)
+	}
+
+	// Inside the sandbox's isolated env, git reads the generated identity and commits unsigned.
+	emptyHome := t.TempDir()
+	sandboxEnv := []string{
+		"HOME=" + emptyHome,
+		"XDG_CONFIG_HOME=" + filepath.Join(emptyHome, ".config"),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=" + gitCfg,
+	}
+	if got := strings.TrimSpace(runTool(t, p.Git, "", sandboxEnv, "config", "--get", "user.name")); got != wantName {
+		t.Errorf("git user.name = %q, want %q", got, wantName)
+	}
+	if got := strings.TrimSpace(runTool(t, p.Git, "", sandboxEnv, "config", "--get", "user.email")); got != wantEmail {
+		t.Errorf("git user.email = %q, want %q", got, wantEmail)
+	}
+	if got := strings.TrimSpace(runTool(t, p.Git, "", sandboxEnv, "config", "--get", "--bool", "commit.gpgsign")); got != "false" {
+		t.Errorf("git commit.gpgsign = %q, want false", got)
+	}
+	clone := t.TempDir()
+	runTool(t, p.Git, "", sandboxEnv, "init", clone)
+	if err := os.WriteFile(filepath.Join(clone, "a.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTool(t, p.Git, clone, sandboxEnv, "add", "a.txt")
+	runTool(t, p.Git, clone, sandboxEnv, "commit", "-m", "work")
+	if got := strings.TrimSpace(runTool(t, p.Git, clone, sandboxEnv, "log", "-1", "--format=%an <%ae>")); got != wantName+" <"+wantEmail+">" {
+		t.Errorf("commit author = %q, want %q", got, wantName+" <"+wantEmail+">")
+	}
+}
+
+// Preparing a run of a jj project keeps its policy unchanged (no gitconfig, no GIT_CONFIG_GLOBAL)
+// and still reads repo-scoped jj config.
+func TestPrepareJJProjectUnchanged(t *testing.T) {
+	t.Parallel()
+	p, env := prepareFixture(t, "User Dev", "user@example.com")
+
+	proj := filepath.Join(t.TempDir(), "proj")
+	runTool(t, p.JJ, "", env, "git", "init", proj)
+	// Override user.name and trunk() in the repo's own jj config to verify repo-scoped reads.
+	repoCfg := "[user]\nname = \"Repo Dev\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n"
+	if err := os.WriteFile(filepath.Join(proj, ".jj", "repo", "config.toml"), []byte(repoCfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string]string{"flake.nix": "{ outputs = _: {}; }\n", "flake.lock": "{}\n"} {
+		if err := os.WriteFile(filepath.Join(proj, file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runTool(t, p.JJ, proj, env, "-R", proj, "commit", "-m", "flake")
+	runTool(t, p.JJ, proj, env, "-R", proj, "bookmark", "create", "main", "-r", "@-")
+
+	r := Run{
+		Repo: "o/r", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-1"), Name: "issue-1",
+		Program: "claude", Account: config.Account{ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"}},
+	}
+	if _, err := p.Prepare(context.Background(), r); err != nil {
+		t.Fatalf("Prepare on jj project: %v", err)
+	}
+
+	runDir := RunDir(p.Dir, r.Repo, r.Name)
+	pol, err := os.ReadFile(filepath.Join(runDir, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(pol), "GIT_CONFIG_GLOBAL") || strings.Contains(string(pol), "gitconfig") {
+		t.Errorf("jj project policy changed:\n%s", pol)
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "gitconfig")); !os.IsNotExist(err) {
+		t.Errorf("jj project wrote gitconfig: %v", err)
+	}
+	jjCfg, err := os.ReadFile(filepath.Join(runDir, "jj.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(jjCfg), `name = "Repo Dev"`) || !strings.Contains(string(jjCfg), `email = "user@example.com"`) {
+		t.Errorf("jj.toml did not read repo-scoped identity:\n%s", jjCfg)
 	}
 }
