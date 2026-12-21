@@ -184,6 +184,7 @@ type move struct {
 type gatherer struct {
 	Reconciler
 	refs       map[note.Ref]evidence
+	members    map[string][]*record.Record // a batch's members, by the batch's id
 	agentList  []agent
 	agentsErr  error
 	agentsRead bool
@@ -195,10 +196,10 @@ type gatherer struct {
 // dispatch has its tab closed here, then its checkout removed, and its pane and ws dropped by
 // Apply; so does a record the plan moves to DONE or DROPPED.
 func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
-	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}}
+	members := map[string][]*record.Record{}
+	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
 	p := Plan{}
 	var batches []*record.Record
-	members := map[string][]*record.Record{}
 	for _, rec := range recs {
 		if rec.Batch != "" {
 			members[rec.Batch] = append(members[rec.Batch], rec)

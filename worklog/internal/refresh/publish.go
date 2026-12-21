@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/ghstack"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -196,10 +197,22 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 			return out, err
 		}
 	}
-	top := local[prefix+changes[len(changes)-1].Bookmark]
-	// What origin has is published, signed then: signing it again would remake the same commit
-	// (an ed25519 signature is deterministic), which jj refuses.
-	if _, err := jj("sign", "-r", base+".."+top+` ~ ::remote_bookmarks(remote=exact:"origin")`); err != nil {
+	// What origin has is published, signed then: rewriting or signing it again would remake it, and
+	// signing the same commit again (an ed25519 signature is deterministic) jj refuses.
+	unpublished := func() string {
+		return base + ".." + local[prefix+changes[len(changes)-1].Bookmark] + ` ~ ::remote_bookmarks(remote=exact:"origin")`
+	}
+	refs := g.allowedRefs(rec)
+	// A failure part way leaves some commits rewritten, unsigned and unpushed: the next try
+	// rewrites the rest, and a rewritten one needs nothing more.
+	keep := publish.Keep{Refs: refs, Mentions: pol.Mentions, Coauthors: pol.Coauthors}
+	if err := g.rewrite(ctx, jj, unpublished(), keep); err != nil {
+		return out, err
+	}
+	if local, err = headsOf(jj, false); err != nil {
+		return out, err
+	}
+	if _, err := jj("sign", "-r", unpublished()); err != nil {
 		return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
 	}
 	if local, err = headsOf(jj, false); err != nil {
@@ -228,7 +241,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 	var numbers []int
 	baseBranch := trunk
 	for _, c := range changes {
-		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), publish.Body(c.Body, rec.ID, rec.Ref))
+		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), publish.Body(c.Body, rec.ID, refs))
 		if err != nil {
 			return out, err
 		}
@@ -282,6 +295,88 @@ func (g *gatherer) recordBranches(ctx context.Context, rec *record.Record, tool 
 		return rec.ID + " branches recorded", nil
 	})
 	return err
+}
+
+// allowedRefs is the issues rec's run may close: its own ref and, for a batch, its members'.
+func (g *gatherer) allowedRefs(rec *record.Record) publish.Refs {
+	refs := publish.Refs{Own: rec.Ref}
+	for _, m := range g.members[rec.ID] {
+		refs.Members = append(refs.Members, m.Ref)
+	}
+	return refs
+}
+
+// rewrite makes each commit of revs, the run's unpublished ones, the developer's before it is
+// signed (spec §9.2): its message through publish.Message, and its author the jj config's user,
+// the author date kept. A commit that needs neither keeps both. Children come first, as jj log
+// lists them, so a rewrite only rebases commits already done and every id read stays valid.
+// keep's mentions may name tracker.Me: it is resolved to the developer's login through gh, once,
+// and only when a message holds a mention.
+func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep publish.Keep) error {
+	name, nerr := jj("config", "get", "user.name")
+	email, eerr := jj("config", "get", "user.email")
+	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
+	if nerr != nil || eerr != nil || name == "" || email == "" {
+		return &publish.Refusal{Gate: gateSign, Reason: "jj's config has no user.name and user.email to author the commits"}
+	}
+	ids, err := jj("log", "--no-graph", "-r", revs, "-T", `commit_id ++ "\n"`)
+	if err != nil {
+		return err
+	}
+	for _, id := range strings.Fields(ids) {
+		// A name or an address holds no newline: jj refuses one in its config, and so does the
+		// worker's, which wrote the commit.
+		meta, err := jj("log", "--no-graph", "-r", id, "-T", `author.name() ++ "\n" ++ author.email() ++ "\n" ++ description`)
+		if err != nil {
+			return err
+		}
+		parts := strings.SplitN(meta, "\n", 3)
+		if len(parts) < 3 {
+			return fmt.Errorf("reading commit %s: %q", id, meta)
+		}
+		args := []string{"metaedit", "-r", id}
+		if parts[0] != name || parts[1] != email {
+			args = append(args, "--update-author")
+		}
+		if publish.HasMention(parts[2]) {
+			if keep.Mentions, err = g.resolveMe(ctx, keep.Mentions); err != nil {
+				return err
+			}
+		}
+		if msg := publish.Message(parts[2], keep); msg != parts[2] {
+			args = append(args, "-m", msg)
+		}
+		if len(args) == 3 {
+			continue
+		}
+		if _, err := jj(args...); err != nil {
+			return fmt.Errorf("rewriting commit %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// resolveMe is logins with each tracker.Me, in any case, replaced by the developer's GitHub login.
+func (g *gatherer) resolveMe(ctx context.Context, logins []string) ([]string, error) {
+	me := func(l string) bool { return strings.EqualFold(l, tracker.Me) }
+	if !slices.ContainsFunc(logins, me) {
+		return logins, nil
+	}
+	b, err := g.GH(ctx, "api", "user", "--jq", ".login")
+	if err != nil {
+		return nil, fmt.Errorf("reading the developer's GitHub login: %w", err)
+	}
+	login := strings.TrimSpace(string(b))
+	if login == "" {
+		return nil, errors.New("reading the developer's GitHub login: gh returned none")
+	}
+	out := slices.Clone(logins)
+	for i, l := range out {
+		if me(l) {
+			out[i] = login
+		}
+	}
+	return out, nil
 }
 
 // headsOf maps each bookmark to its commit id: the local ones, or origin's. A conflicted one
@@ -459,9 +554,10 @@ func upsertPR(ctx context.Context, api *ghstack.API, repo, owner, head, base, ti
 
 // PublishOne publishes the run of rec, awaiting publication or refused, as refresh would, and
 // past the deny and size gates when force is set: `worklog publish` (spec §9.2). Its report is
-// read again from the checkout and must be the one applied. The plan holds the record's change;
-// a failure that is no refusal is an error, and changes nothing but what it pushed.
-func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, force bool) (Plan, error) {
+// read again from the checkout and must be the one applied. members are a batch's, whose refs its
+// text may close too. The plan holds the record's change; a failure that is no refusal is an
+// error, and changes nothing but what it pushed.
+func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {
 	switch {
 	case r.Publish == nil:
 		return Plan{}, errors.New("publishing is not configured")
@@ -470,7 +566,7 @@ func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, force bo
 	case rec.WS == "":
 		return Plan{}, fmt.Errorf("%s has no checkout", rec.ID)
 	}
-	g := &gatherer{Reconciler: r}
+	g := &gatherer{Reconciler: r, members: map[string][]*record.Record{rec.ID: members}}
 	read := g.readReport(ctx, rec.WS, "")
 	switch {
 	case read.reason != "":
