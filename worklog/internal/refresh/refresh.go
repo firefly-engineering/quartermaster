@@ -99,6 +99,9 @@ type Reconciler struct {
 	// SandboxDir is the worklog's sandbox state (package sandbox): removing a checkout removes its
 	// run's policy and GC root there. "" has none.
 	SandboxDir string
+	// SandboxAgents is playpen's agent state directories (sandbox.Playpen.Agents): removing a
+	// checkout drops it from its agy profiles' trusted folders there. "" has none.
+	SandboxAgents string
 	// Harnesses are the configured harnesses, by name: a record whose harness sets a sandbox has
 	// its worker's report file read (report.go).
 	Harnesses map[string]config.Harness
@@ -515,6 +518,11 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 	m.Workspace = rec.WS
 	if g.SandboxDir != "" {
 		owner, repo, name := dispatch.SplitCheckout(rec.WS)
+		if g.SandboxAgents != "" {
+			if err := sandbox.Untrust(g.SandboxAgents, g.SandboxDir, owner+"/"+repo, name, rec.WS); err != nil {
+				p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted by its agy profile: %v; remove it there by hand", rec.ID, rec.WS, err))
+			}
+		}
 		if err := sandbox.Remove(g.SandboxDir, owner+"/"+repo, name); err != nil {
 			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but not its sandbox's policy: %v; remove it by hand", rec.ID, rec.WS, err))
 		}

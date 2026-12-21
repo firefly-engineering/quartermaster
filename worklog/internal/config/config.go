@@ -933,6 +933,9 @@ func validateAccounts(cfg Config) error {
 		if !ok {
 			return fmt.Errorf("account.%s: no harness draws on account %q", strconv.Quote(name), name)
 		}
+		if kind == quota.KindAntigravity && cfg.Account[name].ModelMinter != nil {
+			return fmt.Errorf("account.%s.model_minter is for a claude account: agy's own login enters the sandbox, with no model route (ADR 0025)", strconv.Quote(name))
+		}
 		if cmd := cfg.Account[name].UsageCommand; cmd != nil {
 			if kind != quota.KindClaude {
 				return fmt.Errorf("account.%s.usage_command is for a claude account: account %q is of kind %q", strconv.Quote(name), name, kind)

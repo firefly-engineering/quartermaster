@@ -1556,20 +1556,25 @@ func TestReviewNeedsASandbox(t *testing.T) {
 	}
 }
 
-// A sandboxed antigravity harness is refused before anything is made, until its runs are built
-// (#449), and the record stays TODO.
-func TestFreshSandboxedAgyRefused(t *testing.T) {
+// A sandboxed antigravity harness whose account has no kept login is refused with the login
+// command to run, the record stays TODO, and the host's trust_file is never edited: a sandboxed
+// agy trusts its checkout in its profile's own file.
+func TestFreshSandboxedAgyNoLogin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.sandboxed(t)
+	host := filepath.Join(t.TempDir(), "settings.json")
 	h := f.d.Config.Harness["glm"]
-	h.Kind = "antigravity"
+	h.Kind, h.TrustFile = "antigravity", host
 	f.d.Config.Harness["glm"] = h
 	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-	if err == nil || !strings.Contains(err.Error(), "kind claude only") {
-		t.Fatalf("err %v, want the refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "worklog sandbox login glm") {
+		t.Fatalf("err %v, want the missing login", err)
 	}
 	if f.records(t) != f.initial {
 		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+	if _, err := os.Stat(host); !os.IsNotExist(err) {
+		t.Errorf("the host's trust_file was written: %v", err)
 	}
 }

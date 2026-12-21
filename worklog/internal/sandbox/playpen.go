@@ -32,6 +32,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
 
@@ -62,6 +63,14 @@ type Run struct {
 	Program  string   // the harness's program, a path or a name looked up on PATH
 	Args     []string // the harness's arguments, then the channel's
 	Account  config.Account
+	// Kind is the harness's kind: quota.KindAntigravity runs agy, under playpen's agy kind and a
+	// profile of its own (AgyProfile); any other runs claude.
+	Kind string
+	// Harness and AccountName name the harness and its account: an agy run copies the account's
+	// kept login (Login), and its absence names the harness's `worklog sandbox login`.
+	Harness, AccountName string
+	// Toolchain is the harness's sandbox_toolchain, granted read-only beside its program.
+	Toolchain []string
 	// Shared is true when Checkout is a jj workspace of Project (sandbox_checkout = "workspace"):
 	// Project's store, .jj/repo and a colocated .git, is granted read-write too, never its
 	// working copy.
@@ -85,6 +94,10 @@ func Profile(repo string) string { return "qm-" + strings.Replace(repo, "/", "-"
 // -review. A reviewer never shares a worker's agent state or home, which a worker writes.
 func ReviewProfile(repo string) string { return Profile(repo) + "-review" }
 
+// AgyProfile is profile's counterpart for an agy run: claude's and agy's agent state cannot
+// share a profile, since playpen's agy kind sets HOME (ADR 0025).
+func AgyProfile(profile string) string { return profile + "-" + agyAgent }
+
 // ReviewDir is the directory a reviewer of the run of repo called name reads its diff from and
 // writes its verdict in, under dir: inside the run's directory, beside, never above, the review's
 // own policy.
@@ -102,14 +115,23 @@ func RunDir(dir, repo, name string) string {
 // that has none is not an error.
 func Remove(dir, repo, name string) error { return os.RemoveAll(RunDir(dir, repo, name)) }
 
-// Prepare generates r's policy, checks it with playpen, seeds the profile's claude state and
-// returns the command line that launches the agent: playpen, then its arguments.
+// Prepare generates r's policy, checks it with playpen, seeds the profile's agent state (claude's,
+// or agy's with the account's kept login) and returns the command line that launches the agent:
+// playpen, then its arguments.
 func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if p.Exe == "" {
 		return nil, errors.New("playpen not found: install it, or set playpen.command")
 	}
 	if p.Dir == "" || p.Agents == "" {
 		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+	}
+	agy := r.Kind == quota.KindAntigravity
+	var login [2]string
+	if agy {
+		var ok bool
+		if login, ok = Login(p.Agents, r.AccountName); !ok {
+			return nil, fmt.Errorf("account %s has no kept agy login: run `worklog sandbox login %s`", r.AccountName, r.Harness)
+		}
 	}
 	exe, err := lookPath(r.Program, p.Env)
 	if err != nil {
@@ -123,6 +145,9 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	run, profile := RunDir(p.Dir, r.Repo, r.Name), Profile(r.Repo)
 	if r.Review != "" {
 		run, profile = filepath.Dir(r.Review), ReviewProfile(r.Repo)
+	}
+	if agy {
+		profile = AgyProfile(profile)
 	}
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, err
@@ -157,10 +182,16 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if _, err := p.run(ctx, "playpen", p.Exe, "", "check", "--policy", file); err != nil {
 		return nil, fmt.Errorf("the generated policy %s: %w", file, err)
 	}
-	if err := p.seed(filepath.Join(p.Agents, profile, "claude"), r.Args); err != nil {
+	agent := "claude"
+	if agy {
+		agent = agyAgent
+		if err := p.seedAgy(geminiDir(p.Agents, profile), login, cmp.Or(r.Review, r.Checkout)); err != nil {
+			return nil, fmt.Errorf("seeding the agy state of %s: %w", profile, err)
+		}
+	} else if err := p.seed(filepath.Join(p.Agents, profile, "claude"), r.Args); err != nil {
 		return nil, fmt.Errorf("seeding the claude state of %s: %w", profile, err)
 	}
-	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", "claude", "--", exe}, r.Args...), nil
+	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", agent, "--", exe}, r.Args...), nil
 }
 
 // isJJ reports whether project is a jj repository (it has a .jj directory).
@@ -404,31 +435,44 @@ func (r Run) roots() []root {
 
 // policy is the policy of run r under profile name: the run's checkout as the root, with the
 // main checkout's store when the run is a workspace of it (Run.roots), the closure, the harness's
-// executable exe and the generated identity configs as the toolchain, a shared home area, the
-// environment, and the model-API and GitHub routes with the account's minters. gitConfig is empty
-// for a jj project, leaving its policy unchanged. A reviewer's has the model-API route alone: it
-// reads the run as data and needs no GitHub.
+// executable exe, its extra toolchain and the generated identity configs as the toolchain, a
+// shared home area, the environment, and the model-API and GitHub routes with the account's
+// minters. gitConfig is empty for a jj project, leaving its policy unchanged. A reviewer's has no
+// GitHub route: it reads the run as data. An agy run has no home area, no HOME, which playpen's
+// agy kind sets, and no model-API route, since its own login enters the boundary.
 func policy(name string, r Run, c closureOf, exe, jjConfig, gitConfig string) ([]byte, error) {
-	toolchain := make([]root, 0, len(c.Paths)+3)
+	agy := r.Kind == quota.KindAntigravity
+	toolchain := make([]root, 0, len(c.Paths)+len(r.Toolchain)+3)
 	for _, p := range c.Paths {
 		toolchain = append(toolchain, root{Path: p})
 	}
-	toolchain = append(toolchain, root{Path: exe}, root{Path: jjConfig})
+	toolchain = append(toolchain, root{Path: exe})
+	for _, p := range r.Toolchain {
+		toolchain = append(toolchain, root{Path: p})
+	}
+	toolchain = append(toolchain, root{Path: jjConfig})
 	path := hostPath
 	if c.PATH != "" {
 		path = c.PATH + ":" + hostPath
 	}
-	minters := map[string]minter{modelMinter: {Command: r.Account.ModelMinter}}
-	routes := []route{{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}}}
+	minters, routes := map[string]minter{}, []route(nil)
+	if !agy {
+		minters[modelMinter] = minter{Command: r.Account.ModelMinter}
+		routes = append(routes, route{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}})
+	}
 	if r.Review == "" {
 		minters[githubMinter] = minter{Command: r.Account.GitHubMinter}
 		routes = append(routes, route{Host: "api.github.com", PathPrefix: "/", Minter: githubMinter, Delivery: delivery{Env: "GH_TOKEN"}})
 	}
 	envSet := map[string]any{
 		"PATH":                path,
-		"HOME":                areaRef(name + "/home"),
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"JJ_CONFIG":           jjConfig,
+	}
+	var areas map[string]area
+	if !agy {
+		envSet["HOME"] = areaRef(name + "/home")
+		areas = map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}}
 	}
 	if gitConfig != "" {
 		toolchain = append(toolchain, root{Path: gitConfig})
@@ -439,7 +483,7 @@ func policy(name string, r Run, c closureOf, exe, jjConfig, gitConfig string) ([
 		Minters: minters,
 		Workspaces: map[string]workspace{name: {
 			Roots: r.roots(),
-			Areas: map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}},
+			Areas: areas,
 		}},
 		Profiles: map[string]profile{name: {
 			Workspaces:  []string{name},
@@ -479,30 +523,15 @@ func (p Playpen) seed(dir string, args []string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	state := map[string]json.RawMessage{}
-	file := filepath.Join(dir, ".claude.json")
-	switch b, err := os.ReadFile(file); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return err
-	default:
-		if err := json.Unmarshal(b, &state); err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-	}
-	state["hasCompletedOnboarding"] = json.RawMessage("true")
-	b, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := writeFile(file, b, 0o600); err != nil {
+	if err := setTrue(filepath.Join(dir, ".claude.json"), 0o600, "hasCompletedOnboarding"); err != nil {
 		return err
 	}
 	settings := map[string]bool{}
 	if bypasses(args) {
 		settings["skipDangerousModePermissionPrompt"] = true
 	}
-	if b, err = json.MarshalIndent(settings, "", "  "); err != nil {
+	b, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
 		return err
 	}
 	if err := writeFile(filepath.Join(dir, "settings.json"), b, 0o644); err != nil {
@@ -516,6 +545,32 @@ func (p Playpen) seed(dir string, args []string) error {
 		return err
 	}
 	return refresh(filepath.Join(p.Home, ".claude", "skills"), filepath.Join(dir, "skills"))
+}
+
+// setTrue sets keys to true in the JSON object of file, created with mode perm when missing,
+// keeping every other key.
+func setTrue(file string, perm fs.FileMode, keys ...string) error {
+	state := map[string]json.RawMessage{}
+	switch b, err := os.ReadFile(file); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal(b, &state); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if state == nil {
+			return fmt.Errorf("%s: want a JSON object, not null", file)
+		}
+	}
+	for _, k := range keys {
+		state[k] = json.RawMessage("true")
+	}
+	b, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(file, b, perm)
 }
 
 // refresh replaces dst with a copy of src, symlinks dereferenced; a src that is gone removes dst.

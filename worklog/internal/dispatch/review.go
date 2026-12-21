@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -55,11 +54,8 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 		return "", fmt.Errorf("the reviewer runs sandboxed: %w", err)
 	}
 	harness := on.Harness
-	switch {
-	case harness.Sandbox == "":
+	if harness.Sandbox == "" {
 		return "", fmt.Errorf("the reviewer's channel %s is not sandboxed", on)
-	case harness.Kind != quota.KindClaude:
-		return "", fmt.Errorf("the reviewer's channel %s: a sandboxed run is kind claude only, for now (#449)", on)
 	}
 	c := d.client()
 	if r.Pane != "" {
@@ -86,6 +82,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
 		Repo: r.Repo, Project: project, Checkout: r.WS, Name: name, Review: dir,
 		Program: harness.Program(), Args: on.Argv(), Account: d.Config.Account[harness.AccountName()],
+		Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 	})
 	if err != nil {
 		return "", fmt.Errorf("sandboxing the reviewer: %w", err)
