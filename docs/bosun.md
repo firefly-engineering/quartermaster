@@ -486,7 +486,7 @@ it, picks go on as before. The pass does not list issues while holding.
 Per [ADR 0019](adr/0019-rituals-keep-agents-unblocked.md), an expired login must not receive new
 agents. When any project has a `dispatch` table, the dispatch pass starts by calling
 `worklog note rituals`, which runs every `[[rituals]]` check, updates the note's *Rituals* section
-and returns each ritual's `{name, scope, due, why?}` and the worklog's `[tiers]` table. A tick
+and returns each ritual's `{name, scope, due, why?}` and the worklog's models and tier minimums ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)): `models` (weakest first, each with its channels' harness and quota), `tier_minimum`, and `tiers`, the harness of the first channel of each tier's minimum model, which the holds below still read. A tick
 that dispatches for no project checks nothing, and the rituals need no journal.
 
 While a ritual is due, the pass holds back what its `scope` covers:
@@ -497,9 +497,9 @@ While a ritual is due, the pass holds back what its `scope` covers:
 | `harness:<name>` | an unblock of an item, and a pick whose tier routes to that harness: the tier of the issue's label, else its project's |
 | `project:<owner/repo>` | that project's unblocks and picks |
 
-bosun does not know the harness a tier routes to: the worklog does, through `[tiers]`. The verb
-therefore returns the table, and bosun resolves a tier as the worklog does, its own entry, else
-`default`. An item's tier is its own, `""` for none. A pick's is its issue's `tier:` label, else its project's `dispatch.tier`, `""` when unset, which routes to `default`. A project whose own tier routes to a held harness is held whole: its picks are not looked at one by one.
+bosun does not know the harness a tier routes to: the worklog does, through `[tier_minimum]`
+and its models' channels. The verb therefore returns them, and bosun resolves a tier as the worklog
+does, its own entry, else `default`. An item's tier is its own, `""` for none. A pick's is its issue's `tier:` label, else its project's `dispatch.tier`, `""` when unset, which routes to `default`. A project whose own tier routes to a held harness is held whole: its picks are not looked at one by one.
 
 The pass names each hold on its output, with the ritual and the reason its check gave:
 `dispatch: o/web: held back: ritual login (harness:claude) is due: check failed: expired`, or
@@ -519,8 +519,9 @@ Per [ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.m
 **account**'s agent quota: it picks nothing, and unblocks nothing, whose tier routes to a harness of
 an account that has used its plan faster than the plan renews. An account is the login a harness
 draws on: `account` on a `[harness.<name>]`, its `kind` when absent, so every claude harness shares
-one quota. An antigravity harness may name `pool`, an `agy usage` group such as `"Gemini Models"`,
-to count only that group's windows. Harnesses of one account are of one kind.
+one quota. A channel of an antigravity harness may name `pool`, an `agy usage` group such as
+`"Gemini Models"`, to count only that group's windows; that is set in the worklog's `[[model]]`
+channels, not on the harness (ADR 0024). Harnesses of one account are of one kind.
 
 The pace, per window the CLI reports (`5h`, `weekly`), is a line from 0 at the window's start to 1
 at its reset:
@@ -537,8 +538,11 @@ reset) is on pace. `[quota] pace_margin`, a fraction from 0 to 1, is neutral by 
 pace_margin = 0.05   # let an account run 5% of a window ahead of the line
 ```
 
+The worklog resolves a channel by the same pace in its own `worklog.toml`, which has a `[quota]
+pace_margin` of its own: set the two alike, so a hold and a send judge a quota the same way.
+
 **Reading usage.** Before it picks, the dispatch pass reads the account of every harness that a
-`[tiers]` entry routes to, once per account and pool:
+tier routes to, once per account and pool:
 
 - *antigravity*: `agy usage --json`, which makes no model call (`command.data.groups[].buckets[]`:
   `window`, `remaining_fraction`, optional `reset_time`). `agy` is looked up on `PATH`.
@@ -590,7 +594,7 @@ Each pick is two `worklog note` calls:
 ([ADR 0020](adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md)): triage writes it
 when it makes the issue `ready-for-agent`, and bosun copies it onto the item it creates. The name is
 checked against the table the worklog skill owns (`skills/tiers.go`). No label, or one naming no
-tier, leaves the project's `dispatch.tier` (none when unset, so `[tiers] default` applies); an
+tier, leaves the project's `dispatch.tier` (none when unset, so `[tier_minimum] default` applies); an
 unknown one is also said once, on the pick's output, as `dispatch: o/web#12: label tier:nonsense
 names no tier: no tier set`. A tier an item already has is never changed: bosun sets it only when it
 creates the item, so the developer's edit wins.

@@ -97,7 +97,11 @@ func setup(t *testing.T, status string) (vault string, s Sender, f *rextest.Fake
 	s = Sender{
 		Config: config.Config{
 			Harness: map[string]config.Harness{"claude": {Kind: "claude"}, "glm": {Kind: "omp"}},
-			Tiers:   map[string]string{config.DefaultTier: "claude", "basic-implementation": "glm"},
+			Models: []config.Model{
+				{Name: "glm", Channels: []config.Channel{{Harness: "glm"}}},
+				{Name: "default", Channels: []config.Channel{{Harness: "claude"}}},
+			},
+			TierMinimum: map[string]string{config.DefaultTier: "default", "basic-implementation": "glm"},
 			Projects: config.Projects{Repos: map[string]config.Project{
 				"o/trunk": {Path: "/src/trunk", Workspace: "trunk"},
 				"o/iac":   {Path: "/src/iac", Workspace: "IaC"},
@@ -459,7 +463,7 @@ func TestStartTypesCommand(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, s, f := setup(t, rex.Idle)
-			if _, err := Start(t.Context(), s.client(), tc.h, "wZ", "/src/trunk", "trunk-x"); err != nil {
+			if _, err := Start(t.Context(), s.client(), tc.h, tc.h.Args, "wZ", "/src/trunk", "trunk-x"); err != nil {
 				t.Fatal(err)
 			}
 			if got := sent(t, f); !strings.HasSuffix(got, "\n"+tc.want) {
@@ -535,7 +539,7 @@ func TestSendDiscussion(t *testing.T) {
 	vault, s, f := setup(t, "idle")
 	// The record's project already has a claude agent in wZ; design routes to glm (omp), which
 	// has none, so the discussion is a spawn in that workspace.
-	s.Config.Tiers["design"] = "glm"
+	s.Config.TierMinimum["design"] = "glm"
 	d := getRecord(t, vault, "decide")
 	d.Body = "Weigh A against B.\n"
 	b, err := d.Bytes()

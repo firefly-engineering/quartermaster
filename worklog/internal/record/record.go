@@ -35,6 +35,8 @@ const (
 	KeyRun     = "run"
 	KeyPane    = "pane"
 	KeyWS      = "ws"
+	KeyModel   = "model"
+	KeyHarness = "harness"
 	KeyCreated = "created"
 	KeyClosed  = "closed"
 	KeyDone    = "done"
@@ -85,6 +87,8 @@ type Record struct {
 	Run     string // the ▶ URL
 	Pane    string // the dispatch marker: the pane last sent to
 	WS      string // the dispatch marker: a fresh dispatch's workspace
+	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
+	Harness string // the harness it runs through, by its config name
 	Created string // YYYY-MM-DD
 	Closed  string // YYYY-MM-DD
 	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
@@ -165,6 +169,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	}
 	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
 	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
+	r.Model, r.Harness = str(KeyModel), str(KeyHarness)
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	if s := str(KeyRef); s != "" {
 		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
@@ -244,6 +249,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyRun, r.Run, false))
 	set(setStr(m, KeyPane, r.Pane, false))
 	set(setStr(m, KeyWS, r.WS, false))
+	set(setStr(m, KeyModel, r.Model, false))
+	set(setStr(m, KeyHarness, r.Harness, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setDone(m, r.Done, r.Checkbox))
@@ -293,7 +300,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

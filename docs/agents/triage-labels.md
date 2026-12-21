@@ -19,4 +19,4 @@ Edit the right-hand column to match whatever vocabulary you actually use.
 When triage makes an issue `ready-for-agent`, it also adds `tier:<name>`, `<name>` being a tier of
 the worklog skill's `## Tiers` table (`tier:basic-implementation`, `tier:complex-implementation`).
 bosun copies it onto the work item it creates ([ADR 0020](../adr/0020-harnesses-are-configured-agents-and-accounts-are-paced.md)).
-No label leaves the item with no tier, which the worklog routes through `[tiers] default`.
+No label leaves the item with no tier, which the worklog runs on `[tier_minimum] default`.

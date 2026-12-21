@@ -2,7 +2,9 @@ package tools
 
 import (
 	"bytes"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,7 +58,7 @@ func sendDeps(t *testing.T, recs map[string]string, h fakeRex) Deps {
 		"claude": {Kind: "claude"},
 		"glm":    {Kind: "omp", Args: []string{"--model", "glm-5"}},
 	}
-	d.Config.Tiers = map[string]string{config.DefaultTier: "claude", "basic-implementation": "glm"}
+	routeTiers(&d.Config, map[string]string{config.DefaultTier: "claude", "basic-implementation": "glm"})
 	return d
 }
 
@@ -75,7 +77,7 @@ func (d Deps) rec(t *testing.T, id string) *record.Record {
 func mixed() []rex.Agent {
 	return []rex.Agent{
 		rexAgent("claude", "", "working", "/src/web", 1),
-		rexAgent("omp", "web-glm", "idle", "/src/web", 2),
+		rexAgent("omp", "web-glm-glm", "idle", "/src/web", 2),
 		rexAgent("claude", "web-14", "idle", "/ws/acme/web/issue-14", 3),
 		rexAgent("claude", "", "idle", "/src/webapp", 4),
 		rexAgent("claude", "", "blocked", "/src/web", 5),
@@ -163,7 +165,7 @@ func TestPromptSendSpawns(t *testing.T) {
 		rexAgent("claude", "web-14", "idle", "/ws/acme/web/issue-14", 4),
 		rexAgent("omp", "", "idle", "/src/web", 5),
 	}
-	elsewhere := rexAgent("claude", "web-claude-2", "idle", "/src/other/web", 2)
+	elsewhere := rexAgent("claude", "web-claude-claude-2", "idle", "/src/other/web", 2)
 	elsewhere.Workspace, elsewhere.Tab, elsewhere.Pane = "w2", "w2/t2", "w2/p2"
 	for _, c := range []struct {
 		name, tier string
@@ -172,13 +174,13 @@ func TestPromptSendSpawns(t *testing.T) {
 		agent      string // the name it starts
 		command    string // the prompt's command, as the harness runs it
 	}{
-		{"no agent", "", nil, "claude", "web-claude", "/grill-with-docs"},
-		{"only busy agents", "", busy, "claude", "web-claude", "/grill-with-docs"},
+		{"no agent", "", nil, "claude", "web-claude-claude", "/grill-with-docs"},
+		{"only busy agents", "", busy, "claude", "web-claude-claude", "/grill-with-docs"},
 		{"only busy agents of a harness with args", "basic-implementation",
-			[]rex.Agent{rexAgent("omp", "web-glm", "working", "/src/web", 1), rexAgent("claude", "", "idle", "/src/web", 2)},
-			"omp --model glm-5", "web-glm-2", "/skill:grill-with-docs"},
-		{"a name collision", "", []rex.Agent{rexAgent("claude", "web-claude", "working", "/src/web", 1), elsewhere},
-			"claude", "web-claude-3", "/grill-with-docs"},
+			[]rex.Agent{rexAgent("omp", "web-glm-glm", "working", "/src/web", 1), rexAgent("claude", "", "idle", "/src/web", 2)},
+			"omp --model glm-5", "web-glm-glm-2", "/skill:grill-with-docs"},
+		{"a name collision", "", []rex.Agent{rexAgent("claude", "web-claude-claude", "working", "/src/web", 1), elsewhere},
+			"claude", "web-claude-claude-3", "/grill-with-docs"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -353,7 +355,7 @@ func TestPromptSendToRepo(t *testing.T) {
 			calls := h.Writes()
 			want := prompt(c.pane, "/grill-with-docs https://github.com/acme/web/issues/14\n\n"+send.Closing(send.Item("session-store"), path))
 			if c.create != "" {
-				want = "new " + c.create + " " + checkout + "\n" + start("w9/p1", "web-claude", "claude") + want
+				want = "new " + c.create + " " + checkout + "\n" + start("w9/p1", "web-claude-claude", "claude") + want
 			}
 			if calls != want {
 				t.Errorf("rex got\n%s\nwant\n%s", calls, want)
@@ -416,5 +418,16 @@ func TestPromptSendToRefuses(t *testing.T) {
 				t.Errorf("record changed:\n%s", got)
 			}
 		})
+	}
+}
+
+// routeTiers sets cfg's models and tier minimums so each tier in tiers, which maps it to a
+// harness, resolves to that harness: one model per harness, named for it, with one channel.
+func routeTiers(cfg *config.Config, tiers map[string]string) {
+	cfg.Models, cfg.TierMinimum = nil, tiers
+	for _, h := range slices.Sorted(maps.Values(tiers)) {
+		if !slices.ContainsFunc(cfg.Models, func(m config.Model) bool { return m.Name == h }) {
+			cfg.Models = append(cfg.Models, config.Model{Name: h, Channels: []config.Channel{{Harness: h}}})
+		}
 	}
 }

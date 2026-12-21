@@ -2,19 +2,24 @@ package send
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
-// twoClaudes is a Sender whose tiers route to two harnesses of one kind, and to antigravity.
-func twoClaudes(t *testing.T, agents ...rex.Agent) (Sender, *rextest.Fake) {
+// twoClaudes is a Sender whose models run on claude, at two models, and on antigravity: haiku and
+// opus-high on the claude harness, gem on agy, and opus-high again on agy as its second channel.
+// The default tier needs haiku, design opus-high and research gem.
+func twoClaudes(t *testing.T, agents ...rex.Agent) (vault string, s Sender, f *rextest.Fake) {
 	t.Helper()
-	vault, s, f := setup(t, "idle")
-	_ = vault
+	vault, s, f = setup(t, "idle")
 	f.Edit(func(st *rextest.State) {
 		st.Sessions = nil
 		st.Workspace("wZ", "trunk")
@@ -24,12 +29,19 @@ func twoClaudes(t *testing.T, agents ...rex.Agent) (Sender, *rextest.Fake) {
 		st.Execs = map[string]string{"agy": "antigravity"}
 	})
 	s.Config.Harness = map[string]config.Harness{
-		"fast": {Kind: "claude", Args: []string{"--model", "haiku"}},
-		"deep": {Kind: "claude", Args: []string{"--model", "opus", "--effort", "high"}},
-		"agy":  {Kind: "antigravity", Command: "agy", Args: []string{"--model", "m", "--effort", "low"}},
+		"claude": {Kind: "claude", Args: []string{"--verbose"}},
+		"agy":    {Kind: "antigravity", Command: "agy", Args: []string{"--yolo"}},
 	}
-	s.Config.Tiers = map[string]string{config.DefaultTier: "fast", "design": "deep", "research": "agy"}
-	return s, f
+	s.Config.Models = []config.Model{
+		{Name: "gem", Channels: []config.Channel{{Harness: "agy", Args: []string{"--model", "m", "--effort", "low"}, Pool: "Gemini Models"}}},
+		{Name: "haiku", Channels: []config.Channel{{Harness: "claude", Args: []string{"--model", "haiku"}}}},
+		{Name: "opus-high", Channels: []config.Channel{
+			{Harness: "claude", Args: []string{"--model", "opus", "--effort", "high"}},
+			{Harness: "agy", Args: []string{"--model", "opus-high"}, Pool: "Claude and GPT models"},
+		}},
+	}
+	s.Config.TierMinimum = map[string]string{config.DefaultTier: "haiku", "design": "opus-high", "research": "gem"}
+	return vault, s, f
 }
 
 func deliver(t *testing.T, s Sender, tier string) Sent {
@@ -44,43 +56,63 @@ func deliver(t *testing.T, s Sender, tier string) Sent {
 	return got
 }
 
-// An idle agent of harness fast is never reused for deep, whose kind is the same; fast reuses it.
-func TestSendMatchesAgentsByHarness(t *testing.T) {
+// An idle agent of haiku is never reused for opus-high, whose harness is the same: its model was
+// set when it started. A prompt for haiku reuses it, and the spawn starts with the harness's
+// arguments followed by the channel's.
+func TestSendMatchesAgentsByModel(t *testing.T) {
 	t.Parallel()
-	idle := rex.Agent{Kind: "claude", Name: "trunk-fast", Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle}
-	s, f := twoClaudes(t, idle)
+	idle := rex.Agent{Kind: "claude", Name: "trunk-claude-haiku", Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle}
+	_, s, f := twoClaudes(t, idle)
 	if got := deliver(t, s, "design"); got.Pane == "wZ/p6" {
-		t.Fatalf("a deep prompt went to the fast agent, pane %s", got.Pane)
+		t.Fatalf("an opus-high prompt went to the haiku agent, pane %s", got.Pane)
 	}
-	if !strings.Contains(strings.Join(f.Calls(), "\n"), "label wZ/p9 trunk-deep") {
-		t.Errorf("the spawned agent is not named for its harness:\n%s", strings.Join(f.Calls(), "\n"))
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "label wZ/p9 trunk-claude-opus-high") {
+		t.Errorf("the spawned agent is not named for its harness and model:\n%s", calls)
+	}
+	if !strings.Contains(calls, "paste wZ/p9 claude --verbose --model opus --effort high") {
+		t.Errorf("the agent did not start with the harness's arguments, then the channel's:\n%s", calls)
 	}
 	if got := deliver(t, s, ""); got.Pane != "wZ/p6" {
-		t.Fatalf("a fast prompt went to pane %s, want the fast agent's wZ/p6", got.Pane)
+		t.Fatalf("a haiku prompt went to pane %s, want the haiku agent's wZ/p6", got.Pane)
 	}
 }
 
-// The harness is read from the agent's name, so a later send, in a new process, finds the agent
-// it spawned for the harness and no other's.
+// An agent started by hand is not named for a model: only a channel that selects none may use it.
+func TestSendUnnamedAgentNeedsAChannelWithNoArgs(t *testing.T) {
+	t.Parallel()
+	byHand := rex.Agent{Kind: "claude", Name: "mine", Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle}
+	_, s, _ := twoClaudes(t, byHand)
+	if got := deliver(t, s, ""); got.Pane == "wZ/p6" {
+		t.Fatalf("a haiku prompt, whose channel selects a model, went to an agent of unknown model, pane %s", got.Pane)
+	}
+	s.Config.Models[1].Channels[0].Args = nil
+	if got := deliver(t, s, ""); got.Pane != "wZ/p6" {
+		t.Fatalf("a channel with no arguments did not reuse the agent by hand: pane %s", got.Pane)
+	}
+}
+
+// The harness and model are read from the agent's name, so a later send, in a new process, finds
+// the agent it spawned for them and no other's.
 func TestSendFindsItsSpawnedAgentAgain(t *testing.T) {
 	t.Parallel()
-	s, _ := twoClaudes(t)
+	_, s, _ := twoClaudes(t)
 	first := deliver(t, s, "design")
 	if second := deliver(t, s, "design"); second.Pane != first.Pane {
-		t.Fatalf("second deep send went to %s, first to %s", second.Pane, first.Pane)
+		t.Fatalf("second opus-high send went to %s, first to %s", second.Pane, first.Pane)
 	}
 	if other := deliver(t, s, ""); other.Pane == first.Pane {
-		t.Fatalf("a fast send reused the deep agent in %s", other.Pane)
+		t.Fatalf("a haiku send reused the opus-high agent in %s", other.Pane)
 	}
 }
 
 // An antigravity harness starts `agy <args>`, whose foreground process is antigravity.
 func TestSendAntigravity(t *testing.T) {
 	t.Parallel()
-	s, f := twoClaudes(t)
+	_, s, f := twoClaudes(t)
 	first := deliver(t, s, "research")
 	calls := strings.Join(f.Calls(), "\n")
-	if !strings.Contains(calls, "label "+first.Pane+" trunk-agy") || !strings.Contains(calls, "paste "+first.Pane+" agy --model m --effort low") {
+	if !strings.Contains(calls, "label "+first.Pane+" trunk-agy-gem") || !strings.Contains(calls, "paste "+first.Pane+" agy --yolo --model m --effort low") {
 		t.Fatalf("antigravity not started as agy with its args:\n%s", calls)
 	}
 	agents, err := rex.New(s.Rex, s.Env).AgentList(context.Background())
@@ -97,35 +129,126 @@ func TestSendAntigravity(t *testing.T) {
 	}
 }
 
-func TestHarnessOf(t *testing.T) {
+func TestChannelOf(t *testing.T) {
 	t.Parallel()
-	cfg := config.Config{Harness: map[string]config.Harness{
-		"fast": {Kind: "claude"}, "deep": {Kind: "claude"}, "agy": {Kind: "antigravity"}, "glm": {Kind: "omp"},
-	}}
+	cfg := config.Config{
+		Harness: map[string]config.Harness{"claude": {Kind: "claude"}, "agy": {Kind: "antigravity"}, "glm": {Kind: "omp"}, "other": {Kind: "claude"}},
+		Models: []config.Model{
+			{Name: "haiku", Channels: []config.Channel{{Harness: "claude"}}},
+			{Name: "opus", Channels: []config.Channel{{Harness: "claude"}, {Harness: "agy"}}},
+			{Name: "glm-5", Channels: []config.Channel{{Harness: "glm"}}},
+		},
+	}
 	tests := []struct {
-		name  string
-		agent rex.Agent
-		want  string
-		named bool
+		name         string
+		agent        rex.Agent
+		harness, mod string
+		named        bool
 	}{
-		{"named for a harness", rex.Agent{Kind: "claude", Name: "trunk-deep"}, "deep", true},
-		{"its second agent", rex.Agent{Kind: "claude", Name: "trunk-deep-2"}, "deep", true},
-		{"named for a harness of another kind", rex.Agent{Kind: "claude", Name: "trunk-glm"}, "", false},
-		{"by hand, its kind has several harnesses", rex.Agent{Kind: "claude", Name: "mine"}, "", false},
-		{"by hand, its kind has one", rex.Agent{Kind: "omp", Name: "mine"}, "glm", false},
-		{"unnamed antigravity", rex.Agent{Kind: "antigravity"}, "agy", false},
-		{"a kind with no harness", rex.Agent{Kind: "vim", Name: "trunk-fast"}, "", false},
+		{"named for a harness and model", rex.Agent{Kind: "claude", Name: "trunk-claude-opus"}, "claude", "opus", true},
+		{"its second agent", rex.Agent{Kind: "claude", Name: "trunk-claude-opus-2"}, "claude", "opus", true},
+		{"a model the harness does not serve", rex.Agent{Kind: "claude", Name: "trunk-claude-glm-5"}, "", "", false},
+		{"a harness of another kind", rex.Agent{Kind: "claude", Name: "trunk-glm-glm-5"}, "", "", false},
+		{"by hand, its kind has several harnesses", rex.Agent{Kind: "claude", Name: "mine"}, "", "", false},
+		{"by hand, its kind has one", rex.Agent{Kind: "omp", Name: "mine"}, "glm", "", false},
+		{"unnamed antigravity", rex.Agent{Kind: "antigravity"}, "agy", "", false},
+		{"a kind with no harness", rex.Agent{Kind: "vim", Name: "trunk-claude-haiku"}, "", "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, named := HarnessOf(cfg, "o/trunk", tt.agent)
-			if got != tt.want || named != tt.named {
-				t.Errorf("HarnessOf = %q, %v; want %q, %v", got, named, tt.want, tt.named)
-			}
-			if tt.want != "" && !Matches(cfg, "o/trunk", tt.agent, tt.want) {
-				t.Errorf("Matches(%q) is false", tt.want)
+			h, m, named := ChannelOf(cfg, "o/trunk", tt.agent)
+			if h != tt.harness || m != tt.mod || named != tt.named {
+				t.Errorf("ChannelOf = %q, %q, %v; want %q, %q, %v", h, m, named, tt.harness, tt.mod, tt.named)
 			}
 		})
+	}
+}
+
+// tiered writes a TODO record in o/trunk's workspace, with fm after its frontmatter.
+func tiered(t *testing.T, vault, id, fm string) {
+	t.Helper()
+	writeRecord(t, vault, id, "state: TODO\nkind: issue\ntitle: T\nrepo: o/trunk\n"+fm, "trunk", "Do it.")
+}
+
+// A send records the model and the harness it ran on with the pane, in one write.
+func TestSendRecordsModelAndHarness(t *testing.T) {
+	t.Parallel()
+	vault, s, _ := twoClaudes(t)
+	tiered(t, vault, "t1", "tier: design\n")
+	sent, err := s.Send(context.Background(), vault, date, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := getRecord(t, vault, "t1")
+	if r.Model != "opus-high" || r.Harness != "claude" || r.Pane != sent.Pane {
+		t.Errorf("record model %q harness %q pane %q, want opus-high, claude, %s", r.Model, r.Harness, r.Pane, sent.Pane)
+	}
+	if sent.Model != "opus-high" || sent.Harness != "claude" || len(sent.Warnings) != 0 {
+		t.Errorf("sent %+v", sent)
+	}
+}
+
+// A claim records them too, in the claiming write.
+func TestClaimRecordsModelAndHarness(t *testing.T) {
+	t.Parallel()
+	vault, s, _ := twoClaudes(t)
+	tiered(t, vault, "t1", "tier: research\n")
+	if _, err := s.Claim(context.Background(), vault, date, "t1", "", "dispatched"); err != nil {
+		t.Fatal(err)
+	}
+	if r := getRecord(t, vault, "t1"); r.State != note.InProgress || r.Model != "gem" || r.Harness != "agy" {
+		t.Errorf("record %s model %q harness %q", r.State, r.Model, r.Harness)
+	}
+}
+
+// A record that ran on a channel goes back to it while its quota has headroom (an unblock).
+func TestSendReusesTheRecordsChannel(t *testing.T) {
+	t.Parallel()
+	vault, s, _ := twoClaudes(t)
+	tiered(t, vault, "t1", "tier: design\nmodel: opus-high\nharness: agy\n")
+	sent, err := s.Send(context.Background(), vault, date, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.Model != "opus-high" || sent.Harness != "agy" {
+		t.Errorf("went to %s on %s, want opus-high on agy, the record's", sent.Model, sent.Harness)
+	}
+	if r := getRecord(t, vault, "t1"); r.Harness != "agy" {
+		t.Errorf("record harness %q", r.Harness)
+	}
+}
+
+// With every qualifying channel ahead of pace the send still goes, to the best channel, and says
+// which quota is over and why.
+func TestSendWithNothingAvailableWarns(t *testing.T) {
+	t.Parallel()
+	vault, s, f := twoClaudes(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	in := fmt.Sprintf(`{"rate_limits":{"five_hour":{"used_percentage":90,"resets_at":%d}}}`, now.Add(150*time.Minute).Unix())
+	if err := quota.Record(dir, "claude", []byte(in), now); err != nil {
+		t.Fatal(err)
+	}
+	s.Meter = quota.Meter{Dir: dir, Now: func() time.Time { return now }, Agy: func(context.Context) ([]byte, error) {
+		return []byte(fmt.Sprintf(`{"command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":0.2,"reset_time":%q}]}]}}}`,
+			now.Add(150*time.Minute).Format(time.RFC3339))), nil
+	}}
+	tiered(t, vault, "t1", "tier: design\n")
+	sent, err := s.Send(context.Background(), vault, date, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The claude login is 40 points over, the agy pool 30: the larger slack, agy, is the best.
+	if sent.Harness != "agy" || len(sent.Warnings) != 1 {
+		t.Fatalf("sent %+v, want a send on agy with one warning", sent)
+	}
+	for _, want := range []string{"antigravity (Claude and GPT models)", "ahead of pace", "80% used", "opus-high"} {
+		if !strings.Contains(sent.Warnings[0], want) {
+			t.Errorf("warning %q lacks %q", sent.Warnings[0], want)
+		}
+	}
+	if !strings.Contains(strings.Join(f.Calls(), "\n"), "agy --yolo --model opus-high") {
+		t.Errorf("agy was not started with the channel's arguments:\n%s", strings.Join(f.Calls(), "\n"))
 	}
 }

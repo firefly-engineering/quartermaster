@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 )
 
 const home = "/home/u"
@@ -30,8 +32,9 @@ func wantDefaults() Config {
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
 		},
-		Tiers:    map[string]string{"default": "claude"},
-		Projects: Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
+		Models:      []Model{{Name: "default", Channels: []Channel{{Harness: "claude"}}}},
+		TierMinimum: map[string]string{"default": "default"},
+		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 	}
 }
 
@@ -57,9 +60,23 @@ args = ["--model", "kimi"]
 [harness.spare]
 kind = "codex"
 
-[tiers]
-default = "opus"
-research = "kimi"
+[[model]]
+name = "kimi-k"
+channels = [{ harness = "kimi" }]
+
+[[model]]
+name = "opus-high"
+channels = [
+  { harness = "opus", args = ["--effort", "high"] },
+  { harness = "spare" },
+]
+
+[tier_minimum]
+default = "opus-high"
+research = "kimi-k"
+
+[quota]
+pace_margin = 0.05
 
 [projects]
 root = "~/code"
@@ -97,7 +114,12 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 					"kimi":  {Kind: "omp", Args: []string{"--model", "kimi"}},
 					"spare": {Kind: "codex"},
 				}
-				c.Tiers = map[string]string{"default": "opus", "research": "kimi"}
+				c.Models = []Model{
+					{Name: "kimi-k", Channels: []Channel{{Harness: "kimi"}}},
+					{Name: "opus-high", Channels: []Channel{{Harness: "opus", Args: []string{"--effort", "high"}}, {Harness: "spare"}}},
+				}
+				c.TierMinimum = map[string]string{"default": "opus-high", "research": "kimi-k"}
+				c.Quota.PaceMargin = 0.05
 				c.Projects = Projects{Root: "/home/u/code", Repos: map[string]Project{
 					"arbora-partners/trunk": {Path: "/home/u/src/github.com/arbora-partners/trunk", Workspace: "trunk"},
 					"arbora-partners/IaC":   {Path: "/abs/IaC", Workspace: "IaC"},
@@ -113,20 +135,27 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			},
 		},
 		{
-			name: "user harness and tiers tables replace the built-in ones whole",
+			name: "user harness, model and tier_minimum tables replace the built-in ones whole",
 			defaultFile: "[harness.claude]\nkind = \"claude\"\nargs = [\"--fast\"]\n[harness.glm_5-x]\nkind = \"omp\"\n" +
-				"[tiers]\ndefault = \"claude\"\nbasic-implementation = \"glm_5-x\"\n",
+				"[[model]]\nname = \"glm\"\nchannels = [{ harness = \"glm_5-x\" }]\n" +
+				"[[model]]\nname = \"opus\"\nchannels = [{ harness = \"claude\" }]\n" +
+				"[tier_minimum]\ndefault = \"opus\"\nbasic-implementation = \"glm\"\n",
 			want: func(c *Config) {
 				c.Harness = map[string]Harness{"claude": {Kind: "claude", Args: []string{"--fast"}}, "glm_5-x": {Kind: "omp"}}
-				c.Tiers = map[string]string{"default": "claude", "basic-implementation": "glm_5-x"}
+				c.Models = []Model{
+					{Name: "glm", Channels: []Channel{{Harness: "glm_5-x"}}},
+					{Name: "opus", Channels: []Channel{{Harness: "claude"}}},
+				}
+				c.TierMinimum = map[string]string{"default": "opus", "basic-implementation": "glm"}
 			},
 		},
 		{
 			name:        "a harness may start under a command other than its kind",
-			defaultFile: "[harness.agy]\nkind = \"antigravity\"\ncommand = \"agy\"\n[tiers]\ndefault = \"agy\"\n",
+			defaultFile: "[harness.agy]\nkind = \"antigravity\"\ncommand = \"agy\"\n[[model]]\nname = \"g\"\nchannels = [{ harness = \"agy\", pool = \"Gemini Models\" }]\n[tier_minimum]\ndefault = \"g\"\n",
 			want: func(c *Config) {
 				c.Harness = map[string]Harness{"agy": {Kind: "antigravity", Command: "agy"}}
-				c.Tiers = map[string]string{"default": "agy"}
+				c.Models = []Model{{Name: "g", Channels: []Channel{{Harness: "agy", Pool: "Gemini Models"}}}}
+				c.TierMinimum = map[string]string{"default": "g"}
 			},
 		},
 		{
@@ -137,11 +166,12 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			},
 		},
 		{
-			name:        "user tables replace the built-in harness set and default tier whole",
-			defaultFile: "[harness.glm]\nkind = \"omp\"\n[tiers]\ndefault = \"glm\"\n",
+			name:        "user tables replace the built-in harness set and default model whole",
+			defaultFile: "[harness.glm]\nkind = \"omp\"\n[[model]]\nname = \"glm\"\nchannels = [{ harness = \"glm\" }]\n[tier_minimum]\ndefault = \"glm\"\n",
 			want: func(c *Config) {
 				c.Harness = map[string]Harness{"glm": {Kind: "omp"}}
-				c.Tiers = map[string]string{"default": "glm"}
+				c.Models = []Model{{Name: "glm", Channels: []Channel{{Harness: "glm"}}}}
+				c.TierMinimum = map[string]string{"default": "glm"}
 			},
 		},
 		{
@@ -369,27 +399,85 @@ func TestLoadErrors(t *testing.T) {
 		{
 			name: "harness.worker is gone",
 			file: "[harness.worker]\nkind = \"omp\"\n",
-			want: []string{"[harness.worker] is gone: name your harnesses and map tiers to them in [tiers]"},
+			want: []string{"[harness.worker] is gone", "[[model]]", "[tier_minimum]"},
 		},
 		{
-			name: "tiers without default",
-			file: "[tiers]\ndesign = \"claude\"\n",
-			want: []string{"[tiers]", "default"},
+			name: "[tiers] is gone",
+			file: "[tiers]\ndefault = \"claude\"\n",
+			want: []string{"config.toml", "[tiers] is gone", "[[model]]", "[tier_minimum]"},
+		},
+		{
+			name: "a harness pool is gone",
+			file: "[harness.agy]\nkind = \"antigravity\"\npool = \"Gemini Models\"\n",
+			want: []string{"harness.agy.pool is gone", "channel", "pool"},
+		},
+		{
+			name: "tier_minimum without default",
+			file: "[tier_minimum]\ndesign = \"default\"\n",
+			want: []string{"[tier_minimum]", "default"},
 		},
 		{
 			name: "a tier not in the skill's list",
-			file: "[tiers]\ndefault = \"claude\"\nlane = \"glm\"\n",
+			file: "[tier_minimum]\ndefault = \"default\"\nlane = \"default\"\n",
 			want: []string{`"lane"`, "default", "research", "basic-implementation", "security-review"},
 		},
 		{
-			name: "a tier naming an undefined harness",
-			file: "[tiers]\ndefault = \"claude\"\ndesign = \"gpt\"\n",
-			want: []string{"tiers.design", `"gpt"`, "not defined"},
+			name: "a minimum naming an unknown model",
+			file: "[tier_minimum]\ndefault = \"default\"\ndesign = \"gpt\"\n",
+			want: []string{"tier_minimum.design", `"gpt"`, "not defined"},
 		},
 		{
-			name: "built-in tiers naming a harness the user's set dropped",
+			name: "models given but no tier_minimum: the built-in one names a model that is gone",
+			file: "[[model]]\nname = \"opus\"\nchannels = [{ harness = \"claude\" }]\n",
+			want: []string{"tier_minimum.default", `"default"`, "not defined"},
+		},
+		{
+			name: "a channel on an unknown harness",
+			file: "[[model]]\nname = \"default\"\nchannels = [{ harness = \"gpt\" }]\n",
+			want: []string{`model "default"`, "channels[0]", `"gpt"`, "not defined"},
+		},
+		{
+			name: "a pool on a claude channel",
+			file: "[[model]]\nname = \"default\"\nchannels = [{ harness = \"claude\", pool = \"x\" }]\n",
+			want: []string{"pool is for an antigravity harness", `"claude"`},
+		},
+		{
+			name: "a model with no channels",
+			file: "[[model]]\nname = \"default\"\n",
+			want: []string{`model "default"`, "no channels"},
+		},
+		{
+			name: "a model used twice",
+			file: "[[model]]\nname = \"default\"\nchannels = [{ harness = \"claude\" }]\n[[model]]\nname = \"default\"\nchannels = [{ harness = \"claude\" }]\n",
+			want: []string{`"default"`, "used twice"},
+		},
+		{
+			name: "a model name that is no slug",
+			file: "[[model]]\nname = \"Opus 5\"\nchannels = [{ harness = \"claude\" }]\n",
+			want: []string{`"Opus 5"`, "[a-z][a-z0-9_-]*"},
+		},
+		{
+			name: "a model name that reads as an agent's counter",
+			file: "[[model]]\nname = \"opus-2\"\nchannels = [{ harness = \"claude\" }]\n",
+			want: []string{`"opus-2"`, "counter"},
+		},
+		{
+			name: "a harness and a model that name one agent as another pair does",
+			file: "[harness.a]\nkind = \"claude\"\n[harness.a-b]\nkind = \"claude\"\n" +
+				"[[model]]\nname = \"b-c\"\nchannels = [{ harness = \"a\" }]\n" +
+				"[[model]]\nname = \"c\"\nchannels = [{ harness = \"a-b\" }]\n" +
+				"[tier_minimum]\ndefault = \"c\"\n",
+			want: []string{"name an agent", `"a-b-c"`},
+		},
+		{
+			name: "a pace margin outside 0 to 1",
+			file: "[quota]\npace_margin = 2\n",
+			want: []string{"quota.pace_margin", "fraction"},
+		},
+		{
+			name: "built-in model naming a harness the user's set dropped",
 			file: "[harness.glm]\nkind = \"omp\"\n",
-			want: []string{"tiers.default", `"claude"`, "not defined"},
+			want: []string{`model "default"`, `"claude"`, "not defined"},
 		},
 		{
 			name: "a harness named as another's second agent",
@@ -408,17 +496,17 @@ func TestLoadErrors(t *testing.T) {
 		},
 		{
 			name: "a harness name starting with a digit",
-			file: "[harness.1claude]\nkind = \"claude\"\n[tiers]\ndefault = \"1claude\"\n",
+			file: "[harness.1claude]\nkind = \"claude\"\n[[model]]\nname = \"x\"\nchannels = [{ harness = \"1claude\" }]\n[tier_minimum]\ndefault = \"x\"\n",
 			want: []string{`"1claude"`, "[a-z][a-z0-9_-]*"},
 		},
 		{
 			name: "a harness name with an upper-case letter",
-			file: "[harness.Claude]\nkind = \"claude\"\n[tiers]\ndefault = \"Claude\"\n",
+			file: "[harness.Claude]\nkind = \"claude\"\n[[model]]\nname = \"x\"\nchannels = [{ harness = \"Claude\" }]\n[tier_minimum]\ndefault = \"x\"\n",
 			want: []string{`"Claude"`, "[a-z][a-z0-9_-]*"},
 		},
 		{
 			name: "a harness name with a dot",
-			file: "[harness.\"c.l\"]\nkind = \"claude\"\n[tiers]\ndefault = \"c.l\"\n",
+			file: "[harness.\"c.l\"]\nkind = \"claude\"\n[[model]]\nname = \"x\"\nchannels = [{ harness = \"c.l\" }]\n[tier_minimum]\ndefault = \"x\"\n",
 			want: []string{`"c.l"`, "[a-z][a-z0-9_-]*"},
 		},
 		{
@@ -457,25 +545,40 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
-func TestHarnessFor(t *testing.T) {
+func TestMinimumFor(t *testing.T) {
 	t.Parallel()
-	c := Config{
-		Harness: map[string]Harness{"claude": {Kind: "claude"}, "glm": {Kind: "omp", Args: []string{"--model", "glm-5"}}},
-		Tiers:   map[string]string{"default": "claude", "refactoring": "glm"},
-	}
+	c := Config{TierMinimum: map[string]string{"default": "opus", "refactoring": "glm"}}
 	for _, tc := range []struct {
 		tier, want string
 	}{
 		{"refactoring", "glm"},
-		{"design", "claude"},
-		{"", "claude"},
+		{"design", "opus"},
+		{"", "opus"},
 	} {
-		if name, h := c.HarnessFor(tc.tier); name != tc.want || h.Kind != c.Harness[tc.want].Kind {
-			t.Errorf("%q: %q %+v, want %q", tc.tier, name, h, tc.want)
+		if got := c.MinimumFor(tc.tier); got != tc.want {
+			t.Errorf("%q: %q, want %q", tc.tier, got, tc.want)
 		}
 	}
-	if name, h := (Config{}).HarnessFor("design"); name != "" || h.Kind != "" {
-		t.Errorf("no tiers: %q %+v", name, h)
+	if got := (Config{}).MinimumFor("design"); got != "" {
+		t.Errorf("no tier_minimum: %q", got)
+	}
+}
+
+func TestChannel(t *testing.T) {
+	t.Parallel()
+	h := Harness{Kind: "antigravity", Account: "work", Args: []string{"--yolo"}}
+	ch := Channel{Harness: "agy", Args: []string{"--model", "m"}, Pool: "Gemini Models"}
+	if got, want := ch.Argv(h), []string{"--yolo", "--model", "m"}; !slices.Equal(got, want) {
+		t.Errorf("Argv = %q, want %q", got, want)
+	}
+	if h.Args[0] != "--yolo" || len(h.Args) != 1 {
+		t.Errorf("Argv changed the harness's args: %q", h.Args)
+	}
+	if got, want := ch.Quota(h), (quota.Quota{Account: "work", Pool: "Gemini Models"}); got != want {
+		t.Errorf("Quota = %+v, want %+v", got, want)
+	}
+	if got, want := ch.Account(h), (quota.Account{Name: "work", Kind: "antigravity", Pool: "Gemini Models"}); got != want {
+		t.Errorf("Account = %+v, want %+v", got, want)
 	}
 }
 
@@ -612,10 +715,15 @@ args = ["--model", "opus", "--effort", "high"]
 kind = "antigravity"
 command = "agy"
 args = ["--model", "m", "--effort", "low"]
-[tiers]
-default = "fast"
-design = "deep"
-research = "agy"
+[[model]]
+name = "haiku"
+channels = [{ harness = "fast" }]
+[[model]]
+name = "opus-high"
+channels = [{ harness = "deep" }, { harness = "agy", args = ["--model", "claude-opus-5-5-high"], pool = "Claude and GPT models" }]
+[tier_minimum]
+default = "haiku"
+design = "opus-high"
 `)})
 	if err != nil {
 		t.Fatal(err)
@@ -623,8 +731,9 @@ research = "agy"
 	if got := cfg.HarnessesOfKind("claude"); !reflect.DeepEqual(got, []string{"deep", "fast"}) {
 		t.Errorf("HarnessesOfKind(claude) = %v", got)
 	}
-	if name, h := cfg.HarnessFor("research"); name != "agy" || h.Program() != "agy" || h.Kind != "antigravity" {
-		t.Errorf("research -> %q %+v", name, h)
+	m, ok := cfg.Model(cfg.MinimumFor("design"))
+	if h := cfg.Harness[m.Channels[1].Harness]; !ok || h.Program() != "agy" || h.Kind != "antigravity" {
+		t.Errorf("design -> %+v %+v", m, h)
 	}
 	if h := cfg.Harness["agy"]; h.Prompt("/implement x") != "/implement x" {
 		t.Errorf("antigravity rewrites a slash command: %q", h.Prompt("/implement x"))
@@ -642,13 +751,13 @@ kind = "claude"
 account = "work"
 [harness.agy]
 kind = "antigravity"
-pool = "Gemini Models"
 trust_file = "~/agy/settings.json"
 [harness.agy-pro]
 kind = "antigravity"
 trust_file = "~/agy/settings.json"
-[tiers]
-default = "fast"
+[[model]]
+name = "default"
+channels = [{ harness = "fast" }]
 `)})
 	if err != nil {
 		t.Fatal(err)
@@ -658,17 +767,13 @@ default = "fast"
 			t.Errorf("%s account = %q, want %q", name, got, want)
 		}
 	}
-	if cfg.Harness["agy"].Pool != "Gemini Models" {
-		t.Errorf("pool = %q", cfg.Harness["agy"].Pool)
-	}
 	if got, want := cfg.TrustFiles(), []string{filepath.Join(home, "agy/settings.json")}; !slices.Equal(got, want) {
 		t.Errorf("trust files = %q, want %q", got, want)
 	}
 	for name, body := range map[string]string{
-		"pool of a claude harness":       "[harness.c]\nkind = \"claude\"\npool = \"x\"\n[tiers]\ndefault = \"c\"\n",
-		"trust_file of a claude harness": "[harness.c]\nkind = \"claude\"\ntrust_file = \"/x\"\n[tiers]\ndefault = \"c\"\n",
-		"relative trust_file":            "[harness.c]\nkind = \"antigravity\"\ntrust_file = \"x.json\"\n[tiers]\ndefault = \"c\"\n",
-		"one account of two kinds":       "[harness.c]\nkind = \"claude\"\naccount = \"a\"\n[harness.o]\nkind = \"omp\"\naccount = \"a\"\n[tiers]\ndefault = \"c\"\n",
+		"trust_file of a claude harness": "[harness.claude]\nkind = \"claude\"\ntrust_file = \"/x\"\n",
+		"relative trust_file":            "[harness.claude]\nkind = \"antigravity\"\ntrust_file = \"x.json\"\n",
+		"one account of two kinds":       "[harness.claude]\nkind = \"claude\"\naccount = \"a\"\n[harness.o]\nkind = \"omp\"\naccount = \"a\"\n",
 	} {
 		if _, err := Load(Options{Home: home, DefaultPath: write(t, body)}); err == nil {
 			t.Errorf("%s: loaded", name)

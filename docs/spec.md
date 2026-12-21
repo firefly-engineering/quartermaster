@@ -77,8 +77,8 @@ TOML, loaded in this order, later wins: built-in defaults, then the user file, t
 `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, resolved once in `main` and passed down: no
 package reads the environment or cwd.
 
-A user's file may name several harnesses and route tiers between them; this one sends
-well-specified implementation to a cheaper harness:
+A user's file may name several harnesses, rank models and give each tier its weakest model;
+this one runs well-specified implementation on a cheaper model, and serves opus on two quotas:
 
 ```toml
 [vault]
@@ -92,24 +92,33 @@ workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<ow
 [review]                        # optional: `worklog review`; no default, a reviewer is the developer's choice (§9.1)
 # command = ["tuicr"]           # tuicr's argv, never a shell line; its first word is looked up on PATH
 
-[harness.claude]                # a named harness: the program an agent runs and its arguments
+[harness.claude]                # a named harness: the program an agent runs and the arguments every model shares
 kind = "claude"
-
-[harness.glm]
-kind = "omp"
-args = ["--model", "glm-5"]
 
 [harness.agy]
 kind = "antigravity"            # the process name rex reports for it
 command = "agy"                 # optional: the word typed to start it, when not the kind
-pool = "Gemini Models"          # optional, antigravity: the `agy usage` group it draws on
 trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity: where agy keeps its trusted folders (§9.2)
 # account = "work"              # optional: the login it draws on, which bosun paces (ADR 0020); its kind when absent
 
-[tiers]                         # a work item's tier to a harness name
-default = "claude"              # every tier not listed, and every item with no tier
-basic-implementation = "glm"
-refactoring = "glm"
+[[model]]                       # weakest first: the order is the rank (ADR 0024)
+name = "gemini-carbon"
+channels = [{ harness = "agy", args = ["--model", "gemini-4-carbon-medium"], pool = "Gemini Models" }]
+
+[[model]]
+name = "opus-high"              # a channel is a harness, the arguments that select the model on it, and its quota's pool
+channels = [
+  { harness = "claude", args = ["--model", "claude-opus-5-5", "--effort", "high"] },
+  { harness = "agy", args = ["--model", "claude-opus-5-5-high"], pool = "Claude and GPT models" },
+]
+
+[tier_minimum]                  # a work item's tier to the weakest model that may run it
+default = "opus-high"           # every tier not listed, and every item with no tier
+basic-implementation = "gemini-carbon"
+refactoring = "gemini-carbon"
+
+[quota]
+pace_margin = 0.05              # optional: how far a quota may be ahead of pace and still have headroom; set as bosun's
 
 [projects]
 root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<repo>
@@ -130,37 +139,59 @@ Rex is the multiplexer agents run under ([ADR 0012]), and every section describe
 A **harness** is `[harness.<name>]`: a `kind`, the name rex reports for its agent's
 foreground process; an optional `command`, the one word typed to
 start it, `kind` when absent or empty (a wrapper such as `agy`, which execs the process
-`antigravity`); its `args`; an optional `account`, the login it draws on, `kind` when absent, so bosun
-paces the quota of every harness of an account together ([ADR 0020]); and, for kind `antigravity`,
-an optional `pool`, one of `agy usage`'s groups, to count only that group's windows, and
-an optional `trust_file`, the settings file agy keeps its trusted folders in, to which a `fresh` dispatch adds its checkout ([§9.2]); it has no default,
-and unset, agy asks about each new checkout and its agent waits on the answer. `[tiers]` maps a
-work item's tier to a harness name; a tier it does not list, and an item with no tier, go
-to `default` ([ADR 0011]). The built-in defaults are one harness, `claude` (kind
-`claude`, no args), and `[tiers]` naming only `default = "claude"`: with no user
-harness or tiers table, every tier routes to claude. A user file's `[harness.*]`
-replaces the whole built-in harness set, and its `[tiers]` the built-in tiers; fields
-never merge inside a table. After merging, each of these is a load error:
+`antigravity`); its `args`, which every model it serves shares; an optional `account`, the login
+it draws on, `kind` when absent, so the quota of every harness of an account is paced together
+([ADR 0020]); and, for kind `antigravity`, an optional `trust_file`, the settings file agy keeps
+its trusted folders in, to which a `fresh` dispatch adds its checkout ([§9.2]); it has no default,
+and unset, agy asks about each new checkout and its agent waits on the answer.
 
-- `[tiers]` has no `default`;
-- a `[tiers]` key is neither `default` nor a tier of the list cut from the worklog skill's
+A **model** is a `[[model]]` entry ([ADR 0024]): a `name` for a model at an effort, such as
+`opus-high`, and its `channels`. The entries are in rank order, weakest first. A **channel** is
+one way to run the model: a `harness` (a key of `[harness]`), the `args` that select the model on
+it, which follow the harness's own, and, for an antigravity harness, a `pool`, one of `agy
+usage`'s groups, to count only that group's windows (empty counts every group). A channel's
+**quota** is its account's pool: the claude login, or one `agy usage` group. A channel names its
+pool; no pool is derived from `agy usage`'s prose. `[tier_minimum]` maps a work item's tier to the
+name of the weakest model that may run it, and any model ranked at or above it qualifies; a tier
+it does not list, and an item with no tier, go to `default`. `[quota] pace_margin` is the
+fraction of a window's allowance a quota may be ahead of the pro-rated line and still have
+headroom; 0 is the line itself. The built-in defaults are one harness, `claude` (kind `claude`, no
+args), one model, `default`, with one channel on `claude` and no args, and `[tier_minimum]` naming
+only `default = "default"`: with no user harness, model or tier table, every tier runs on claude.
+A user file's `[harness.*]` replaces the whole built-in harness set, its `[[model]]` the built-in
+model list, and its `[tier_minimum]` the built-in minimums; fields never merge inside a table.
+After merging, each of these is a load error:
+
+- `[tiers]` is present: "`[tiers]` is gone: list your models in `[[model]]` ... and name each
+  tier's weakest model in `[tier_minimum]`";
+- a harness has a `pool`: it is gone, and the channel that draws on the pool names it;
+- `[tier_minimum]` has no `default`;
+- a `[tier_minimum]` key is neither `default` nor a tier of the list cut from the worklog skill's
   `## Tiers` table ([ADR 0005]); the error lists the valid ones;
-- a `[tiers]` value names a harness that is not defined;
+- a `[tier_minimum]` value names a model that is not defined;
+- a model has no channels, a name that does not match `[a-z][a-z0-9_-]*`, a name used twice, or a
+  name ending in `-<k>` for k of 2 or more (it would read as an agent's counter);
+- a channel names a harness that is not defined;
+- a channel has a `pool` and its harness is not of kind `antigravity`;
+- a harness and a model that, joined as `<harness>-<model>`, name an agent another channel's
+  harness and model name too;
+- `quota.pace_margin` is not a fraction, 0 to 1;
 - a harness has no `kind`;
-- a harness has a `pool` or a `trust_file` and is not of kind `antigravity`;
+- a harness has a `trust_file` and is not of kind `antigravity`;
 - one `account` is named by harnesses of two kinds;
 - a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
   carries its harness's, so the two could not be told apart);
 - a harness `command` has whitespace: it is one word, and its arguments go in `args`;
 - a harness name does not match `[a-z][a-z0-9_-]*`;
-- `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses and map tiers to
-  them in `[tiers]`". `worker` is a reserved name.
+- `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses, list your models in
+  `[[model]]` ...". `worker` is a reserved name.
 
-A harness no tier names is allowed. Several harnesses may share a kind ([ADR 0020]): claude at
-two models is two harnesses of kind `claude`, told apart by their names and `args` (`--model`,
-`--effort`). Kind `antigravity` runs `agy` (`command = "agy"`), a wrapper that execs the process
-`antigravity`, the name rex reports; it reports OSC 7501 like claude, takes `--model` and
-`--effort` in `args`, and expands `/<skill>` itself, so a prompt reaches it as written.
+A harness or a model no tier names is allowed. Several harnesses may share a kind ([ADR 0020]):
+claude and its `--model` arguments are one harness serving several models, told apart by their
+channels' `args` (`--model`, `--effort`). Kind `antigravity` runs `agy` (`command = "agy"`), a
+wrapper that execs the process `antigravity`, the name rex reports; it reports OSC 7501 like
+claude, takes `--model` and `--effort` in `args`, and expands `/<skill>` itself, so a prompt
+reaches it as written.
 
 A **project** is keyed by `owner/repo`. Every ref the server handles is `owner/repo#N`
 ([ADR 0007]), for a Linear issue `<workspace>/<TEAM>-<N>` ([ADR 0013]), such as `acme/ENG-412`, or
@@ -392,6 +423,7 @@ no view shows. Code: `worklog/internal/record`.
 | `next` | positive integer | a pin: the rank among the hand-ranked records of *Next* ([§4.6]); absent when not pinned |
 | `run` | URL | the record's action link, which runs `worklog send` for it ([§9.1]); every open record has one on a vault with Shell commands ([ADR 0022]) |
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
+| `model`, `harness` | string | what ran the record's last worker ([ADR 0024]): the model's name in `[[model]]` and the harness's in `[harness]`, written with `pane` in the same write; `tier` says what the task needs and is never rewritten for them. An unblock or a re-dispatch reuses them while the quota is available (§9.1) |
 | `created`, `closed` | `YYYY-MM-DD` | written as plain YAML dates |
 | `done` | boolean | a manual action's checkbox (its `kind` is `action`); written when true or already present |
 
@@ -415,8 +447,9 @@ string). The body is everything after the closing `---`, spliced by source range
 workspace, only looked up ([§9.1]). A ```` ```herdr-prompt ```` fence, the name older notes carry, is still
 read, and stays as written until a tool rewrites its record ([ADR 0012]).
 
-The tier routes the record's prompts to a harness through config; a record never names the harness
-([ADR 0011]). A prompt led by a route's command, `/<name>`, reaches a harness of kind `omp` as
+The tier routes the record's prompts to a channel through config, by its minimum model and the
+quotas' headroom ([ADR 0024], §9.1); a record's tier never names a harness or a model, and records
+which ran it as `model` and `harness`. A prompt led by a route's command, `/<name>`, reaches a harness of kind `omp` as
 `/skill:<name>`, the only form omp runs a skill in; any other kind gets it as written.
 
 **Ids.** The id is the file name and the lookup key, derived from the ref by one function
@@ -595,7 +628,7 @@ tool's fields.
 | Tool | Does | Draft equivalent |
 |---|---|---|
 | `day_open` | Create today's journal ([§4.7], [ADR 0021]): the front matter, the title, the status line (`open`) and an *Objectives* table holding the previous note's unmet objectives (progress not `DONE` or `DROPPED`) as written. No *Next*, no buckets and no *Carry-over*: the open work items are records, on the dashboard. The previous note is the latest dated note before today that is not empty, of the old layout or a journal; one that does not parse is refused, naming its errors. A note prepared ahead, one that exists and is not empty, is kept: it gains the unmet objectives it lacks (by their text without a refinement stamp), after its last row or in a table or section it is given, and its status line is rewritten as `open`; nothing else is written. A prepared note that does not parse is refused. Returns `{path, date, previous?, status, objectives, prepared, added, committed, skipped?}`, `objectives` every row of the journal's table. | `session_init_plan` |
-| `day_read` | Return the day's note and the open records, read-only: `{path, note, errors, records, warnings?}`. `note` is the journal as structured data (status, objectives, Parts by project, parse `errors`); a note of the old layout, read for history with `date`, also shows its buckets, *Next*, carry-over and *Bosun* (`note` keeps their fields). `records` is every open record (`state` not `DONE` or `DROPPED`, and not a ticked manual action) as it is **now**, whatever the `date`: those with a `next` rank first, by rank, then by `repo` and `id`. Each is a *record view*: `{id, path, link, state, title?, repo?, ref?, batch?, tier?, route?, labels?, summary?, pr?, next?, run?, kind?, action?, done?, created?, closed?, prompt?: {to, body}, dispatch?: {pane, ws}}`, where `path` is `items/<id>.md` and `link` its wikilink `[[items/<id>\|<title or id>]]`. A file of `items/` that is no record is skipped and named in `warnings`. A day with no journal is no error when no `date` is given: `note` is `null`, `path` is empty and `errors` is empty, and `records` is still the open records, as they need no journal (ADR 0021). A `date` named with no note is an error. | — |
+| `day_read` | Return the day's note and the open records, read-only: `{path, note, errors, records, warnings?}`. `note` is the journal as structured data (status, objectives, Parts by project, parse `errors`); a note of the old layout, read for history with `date`, also shows its buckets, *Next*, carry-over and *Bosun* (`note` keeps their fields). `records` is every open record (`state` not `DONE` or `DROPPED`, and not a ticked manual action) as it is **now**, whatever the `date`: those with a `next` rank first, by rank, then by `repo` and `id`. Each is a *record view*: `{id, path, link, state, title?, repo?, ref?, batch?, tier?, route?, labels?, summary?, pr?, next?, run?, kind?, action?, done?, created?, closed?, prompt?: {to, body}, dispatch?: {pane, ws, model, harness}}`, where `path` is `items/<id>.md` and `link` its wikilink `[[items/<id>\|<title or id>]]`. A file of `items/` that is no record is skipped and named in `warnings`. A day with no journal is no error when no `date` is given: `note` is `null`, `path` is empty and `errors` is empty, and `records` is still the open records, as they need no journal (ADR 0021). A `date` named with no note is an error. | — |
 | `attention` | List what waits on the user, read-only ([ADR 0014]). `in_session`: every agent pane whose program status is `blocked`, with the record whose `pane` marker records it, if any; a blocked pane no record names still appears, by its pane id. `async`: every open record (a manual action is not one), by id, with its `project` (`repo`, absent when it has none), `item` (the record id) and `pane` where known, whose `why` is the first that fits: `question` (`WAITING` with a summary starting `question:`; the question is `text`), `stuck` (`stuck:`; `text` after it, with the record's `tier` and `ref`), `stalled` (`stalled:`, which `refresh` writes (§9.2); `text` after it, `pane` for `worklog jump`), or by `kind`: `decision`, `triage` (with its `ref`; [ADR 0018]), `ritual` (`title` is the name, the id after `ritual-`; `scope` the scope of the configured ritual of that name, empty when none is configured any more; `text` the check's reason, the record's summary; [ADR 0019]) and `event` (an event of a tick; `text` its summary; [bosun](bosun.md)). The kinds are `record.KindDecision`, `KindTriage`, `KindRitual` and `KindEvent` (§4.5); a record of kind `issue` or `send` never appears, and labels are not read. `date` is accepted and ignored: records are not dated. Rex failing, or not found, leaves `in_session` empty and says so in `warnings`; the records' half is still returned. | — |
 | `objective_set` | Add, refine (stamping `(refined HH:MM UTC: <reason>)`) or settle an objective of the journal: `{date?, row?, objective?, done_when?, state?, progress?, reason?, at?}`. No `row` adds one (`objective` and `done_when` needed; `reason` and `at` refused); a `row` (1-based, table order) changes that one: a new `objective` or `done_when` is a refinement and needs `reason` (`at` the user's HH:MM, else the clock's), `state` and `progress` set its progress cell, and a `WAITING` or `DROPPED` objective needs its `progress` to say why. Returns `{path, changed, committed, skipped?, row, objective}`. | `session_init_plan` |
 | `item_upsert` | Create or update a work item, a record ([§4.5]): `{date?, id?, repo?, ref?, title?, tier?, route?, kind?, labels?, prompt?: {to, text}, body?, state?}`. There is no bucket. `ref` (`owner/repo#N`, `#N` in `repo`, `<workspace>/<TEAM>-<N>` or `beadwork:owner/repo/<task>`; a bare `ENG-412` is refused) names the record: its id is derived from it (`record.ID`), a record with no ref needs `id`, a slug, and `id` given with a ref must be the derived one. A record is found by its ref, else by `id`; one that is not found is created, and needs a `title` (`created` is `date`, today by default; `state` is `TODO` unless `state` says; a GitHub or beadwork ref's `repo` is the default `repo`). An update changes only the fields given and keeps `state`, `summary`, `next` and the dispatch marker; `state` on an existing record is refused (`item_transition` moves it). A ref cannot change; `"ref": null` clears it, keeping the id; `null` likewise clears `tier`, `route` and `prompt`, and `"labels": []` clears the labels. A tier outside the list the binary cuts from the embedded skill's tier table ([ADR 0005], [ADR 0011]) is refused, naming the valid ones. `prompt` writes the body's `qm-prompt` block and, on a vault with a Shell commands id, sets `run` (the ▶ URL, the one a note's button has) when it is empty; `body` replaces the free notes, the body outside the prompt block. `kind` is `issue`, `batch`, `decision`, `triage`, `ritual`, `event` or `send` (§4.5): a new record with a ref is an `issue` when it says none, one with no ref needs it, an update changes it when given, and `action` is refused (`action_upsert` writes it). `labels` are the issue's own labels and mean nothing to a view. A manual action is refused (`action_upsert`). When the record as written is `TODO`, its route starts with `/` and it has no prompt, the result's `warnings` names it: it has no ▶ to send that command. The write goes through all the same. Returns `{path, changed, committed, skipped?, created, record, warnings?}`; one commit, `item_upsert: create <id>` or `update <id>`. | — |
@@ -609,13 +642,13 @@ tool's fields.
 | `carryover_verdict` | Removed ([ADR 0021]): the journal has no carry-over. It takes any input and answers with an error naming the ADR, which says a record stays open until `item_transition` closes it. | — |
 | `migrate` | One-off: turn the open work items of the latest note of the old layout (or of `date`), and its carry-over rows not closed, into records, in one commit (§4.7): `{date?}`. Returns `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`. Idempotent: a record that exists is left alone and listed. The old note is never rewritten. The CLI form is `worklog migrate [--date <date>]`. | — |
 | `refresh` | Reconcile: the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each configured project, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, and adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself when its issue needs triage again, and moves a record of kind `triage` with a tracker ref to `DONE`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `TODO` record with a `pane` and no `ws` (from a send, [§9.1]), once rex no longer lists the pane it drops `pane` while keeping the record `TODO`; a pane rex still lists is kept whatever its agent's status, and a rex read failure leaves it as skipped with why. On a `DONE` or `DROPPED` record with a `fresh` dispatch, the same `refresh` that moves it there also closes the dispatch's tab, under the same guards, and, once the tab is closed or gone, removes the dispatch's checkout, in one write that leaves neither `pane` nor `ws` ([§9.2]); a guard that refuses, or a removal that fails, leaves the rest to a later `refresh`; a removed checkout is dropped from every harness's `trust_file` ([§3]), and a file it cannot edit is a `warnings` line; and a record already `DONE` or `DROPPED` that still holds `pane` or `ws` finishes the same way in one pass. A record of kind `batch` with members ([ADR 0023]) moves to `DONE` once every member is `DONE` or `DROPPED` (including moves this same `refresh` plans), or to `DROPPED` when every member is `DROPPED`, and closes its tab and removes its checkout as for any `fresh` dispatch; a batch with any open member, or with none, stays open. It reads every record in the vault, in id order, so `applied` is in id order (with batch records checked after their members); it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
-| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `tiers` the `[tiers]` table (tier, or `default`, to harness), so a caller can tell which tiers a `harness:<name>` scope covers, and `harnesses` each harness's `{kind, account, pool?}` by name, so a caller can tell which account a tier draws on ([ADR 0020]); the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
+| `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], tiers, harnesses}`, the rituals in config order, `why` the reason when due, `models` the models weakest first, each `{name, channels: [{harness, quota: {account, pool?}}]}`, and `tier_minimum` the `[tier_minimum]` table (tier, or `default`, to the weakest model that may run it), so a caller can tell which quotas a tier draws on ([ADR 0024]); `harnesses` each harness's `{kind, account}` by name ([ADR 0020]); and `tiers`, until bosun reads the others, a tier's, or `default`'s, harness: the first channel of its minimum model, so a caller can tell which tiers a `harness:<name>` scope covers; the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
 | `dashboard` | Write `Work items.base`, `Dashboard.md`, `Projects.md` and the CSS snippet ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Returns `{files: [{path, result}], committed, skipped?}`, each `result` `written` (new, or overwritten by `force`), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for every file. | — |
 | `projects_read` | The projects the config declares, sorted by repo: `{projects: [{repo, linear?: {team, project?}}]}`, `linear` when `projects."o/r".linear` names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team from it ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`). | — |
-| `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane` and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane}`, `to` the workspace label prompted. | — |
-| `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt. Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first. The record is claimed (`IN_PROGRESS`, with `pane` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. | `task_dispatch` |
+| `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
+| `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt. Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. | `task_dispatch` |
 | `private_task` | Write to a project's private tracker ([ADR 0017]); the CLI verb is `private_task`. `{action: "create", project, title, description?, type?, priority? (0 to 4), labels?}` runs `bw create --silent` in the project's main checkout, which prints the new task's id alone, then `bw sync`, and returns the task's `beadwork:owner/repo/<task>` link in `ref`. The task always carries `needs-triage`, whatever `labels` says, as beadwork records no author. `{action: "comment", ref, text}` runs `bw comment` on an existing task, then syncs; an unknown id is an error naming it. A project with no `private = { remote = … }` (§3) is refused, naming that setting, and one whose guards fail never loads (§3). A title or comment starting with `-` is refused, as `bw` would read it as a flag. A failed `bw sync` is a line in `warnings`, never an error: the write has landed locally. It reads, lists and closes nothing, and writes no note, so it commits nothing and takes no `date`. | — |
 
 `worklog jump <item-id | pane-id>` focuses the pane with rex's `session.focus_block`; given an item id, it
@@ -716,7 +749,7 @@ it does from the record as it is at click time, in one switch:
 - an `IN_REVIEW` record opens the **review** (below);
 - a record with a prompt block sends it, by the steps below;
 - any other opens a **discussion**: the same steps send a prompt built from the record (its title,
-  state, kind, summary, ref link and body) to an agent of the `design` tier's harness in the
+  state, kind, summary, ref link and body) to an agent of the `design` tier's channel (step 2) in the
   record's project workspace, asking it to bring up the context, propose the next action and
   update the record through the worklog tools.
 
@@ -730,37 +763,51 @@ it does from the record as it is at click time, in one switch:
    project whose `workspace` override is the label, else the project of the item's ref or
    of its section whose repo is named as the label and has no override. No such project is
    an error asking for the override. The worklog skill writes the `owner/repo` form.
-2. Resolve the harness from the item's tier through `[tiers]`, or `[tiers] default` when
-   the item has none (§3).
+2. Resolve the channel ([ADR 0024]) from the item's tier: the tier's minimum model through
+   `[tier_minimum]`, or its `default` when the item has none (§3). Models are taken weakest
+   first from the minimum up, and a model's channel is **available** when its quota's slack is
+   0 or more, where slack is `elapsed / length + pace_margin - used` over the quota's worst
+   window (a window with no reset time limits nothing; `internal/quota`'s `Slack`). The first
+   model with an available channel wins, and among its channels the largest slack: a channel
+   whose quota cannot be read is available but ranks after every channel with a reading, and a
+   tie goes to the channel listed first (`quota.Resolve`; `channel.Resolver`). A record that ran
+   before reuses its recorded `model` and `harness` while that channel is available and the
+   model is still ranked at the tier's minimum or above, so an unblock goes back to the model
+   that began the work; otherwise the tier resolves again. With no channel available, the send
+   still goes, to the best channel of the weakest qualifying model, and says which quota is
+   ahead of pace and why in a `warnings` line (bosun, not a send the developer starts, holds
+   instead, [`bosun.md`](bosun.md)).
 3. Pick the agent. An agent is a pane whose foreground program is not its shell: its kind
    is that program's name, its name the pane's label (which says its harness, below), and its status what the program last
    reported to rex (`program_status`), none when it reported nothing. Rex lists them
    workspace by workspace (`session.list`), pane by pane (`session.list_blocks`). The agent
-   is the first in that order that is in the workspace, of the harness (below), `idle` or
+   is the first in that order that is in the workspace, of the channel's harness and model (below), `idle` or
    `done`, and whose cwd is the checkout or under it, compared by whole path components
    (§9.2). A `working` agent would queue the prompt behind its turn, and a `blocked` one
    shows an approval prompt that typed text could answer, so neither is sent to, nor is one
    in any other status, or none. A `fresh` dispatch's agent works in its own checkout, so it
-   is never picked. **An agent is of a harness by its name** ([ADR 0020]): send names a spawn
-   `<repo>-<harness>[-<k>]` (step 4), so the name carries the harness and survives a refresh, a
-   new bosun tick or a restart, with no record kept elsewhere (`send.HarnessOf`, `send.Matches`).
-   An agent whose name carries a harness of its own kind is that harness's, and never another's
-   of the same kind. An agent with no such name, started by hand, counts for its kind's harness
-   when the kind has exactly one, and for none when it has several. A fresh dispatch's agent is
+   is never picked. **An agent is of a harness and model by its name** ([ADR 0020], [ADR 0024]): send names a
+   spawn `<repo>-<harness>-<model>[-<k>]` (step 4), so the name carries both and survives a
+   refresh, a new bosun tick or a restart, with no record kept elsewhere (`send.ChannelOf`,
+   `send.Matches`). An agent is reused only for its own harness and model, since its model was
+   set when it started. An agent whose name carries a harness of its own kind and a model that
+   harness serves is that channel's, and never another's. An agent with no such name, started
+   by hand, counts for its kind's harness when the kind has exactly one, and for none when it
+   has several; its model is unknown, so only a channel with no `args` uses it. A fresh dispatch's agent is
    named for its issue (§9.2), and is found by that name and its checkout, never by harness.
 4. With no available agent, none at all or only busy ones of the harness, spawn one of the
    harness. In a workspace step 1 just created, it takes the workspace's initial shell pane;
    in any other, a new tab (`rex window new --focus=false`) in the workspace, its cwd at the
    checkout, labelled with the agent's name. Then it starts the agent in the pane: it labels
-   the pane with the agent's name (`session.set_block_label`), pastes `<command> <args>` (`<kind>` when the harness sets no `command`) into
+   the pane with the agent's name (`session.set_block_label`), pastes `<command> <args>` (`<kind>` when the harness sets no `command`; `<args>` the harness's `args` followed by the channel's) into
    the pane's shell as one line, each word single-quoted unless plainly safe, and presses
    Enter, as step 5 sends a prompt. It waits up to 30 s for the program to be the pane's
    foreground process and to report a status other than `blocked`, as a program waiting
    on a question does. One that does not is a failed spawn, and
    nothing more is typed: a program showing a screen first, as claude's question whether to
    trust a new folder, would take a prompt's Enter as its answer. Only the harness the
-   prompt needs starts. The name is the first of `<repo>-<harness>`, `<repo>-<harness>-2`,
-   `<repo>-<harness>-3`, … that no live agent has, in any workspace, sanitised and fitted to
+   prompt needs starts. The name is the first of `<repo>-<harness>-<model>`,
+   `<repo>-<harness>-<model>-2`, `<repo>-<harness>-<model>-3`, … that no live agent has, in any workspace, sanitised and fitted to
    32 characters as a `fresh` agent's is (§9.2 step 4). The name is free when it is picked:
    two sends spawning at once can pick the same one. That only repeats a label, since
    nothing finds an agent by its name, only by its pane
@@ -774,8 +821,9 @@ it does from the record as it is at click time, in one switch:
    when the agent does not take its prompt: no `working` or `blocked`, nor a status newer
    than the send, within 15 s ([ADR 0012]).
 6. Record the pane on the record, through the engine ([§7]): its `pane` becomes the agent's,
-   replacing any it had. A record with `ws` is a `fresh` dispatch's (§9.2) and stays as it is:
-   its worker remains the record's agent, and `refresh` closes its tab and removes its checkout
+   replacing any it had, and its `model` and `harness` the channel's (step 2), in the same write. A
+   record with `ws` is a `fresh` dispatch's (§9.2) and stays as it is:
+   its worker remains the record's agent, with its model and harness, and `refresh` closes its tab and removes its checkout
    by `pane` and `ws`, so replacing them would orphan both and defeat a re-dispatch's guards ([#146](https://github.com/firefly-engineering/quartermaster/issues/146)).
    The result reports the record unchanged. The record's state is left alone, except by a
    `task_dispatch` `session`, which claims it: one write sets `IN_PROGRESS` and `pane` before step 5
@@ -836,8 +884,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 - **`session`** (default): build the prompt from the work item (or `/implement <url>`
   when a ref has none) and send it through §9.1's send path: to the block's `to=` for an
   item with a prompt, else to the project's workspace and checkout. The item's tier
-  picks the harness, and the item records the pane; a ref with no work item goes to
-  `[tiers] default` and records nothing.
+  picks the channel (§9.1 step 2), and the item records the pane, model and harness; a ref with
+  no work item goes to the `default` minimum and records nothing.
 - **`fresh`**: an isolated checkout and a new agent:
   1. No issue read: the agent fetches the issue itself from `/implement <url>`. A private task has
      no URL an agent can fetch, so it is read here, through the beadwork tracker, before anything
@@ -884,8 +932,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      a missing one is created. A file that does not parse fails the dispatch, naming it: no tab or
      agent is made, and the record stays as it was.
   4. Start the agent in the tab's pane as a session's spawn does (§9.1 step 4), with the
-     `command` (or `kind`) and `args` of the harness `[tiers]` maps the item's tier to, or of `default` when
-     the item has no tier (§3). The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
+     `command` (or `kind`) and `args` of the channel the item's tier resolves to (§9.1 step 2), the
+     harness's `args` first, then the channel's; a record that ran before keeps its channel while
+     it is available, as an unblock needs. The claim writes `pane`, `ws`, `model` and `harness`
+     together. The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
      `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch; `<repo>-<team>-<n>`, … for a Linear
      ref, its identifier lowercased; `<repo>-bw-a1b2`, … for a private task, its id lowercased) that no live agent has as its
      pane's label, read with step 2's read-only checks, fitted to `[a-z][a-z0-9_-]{0,31}`.
@@ -1097,6 +1147,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0021]: adr/0021-work-items-are-records-and-the-day-is-a-journal.md
 [ADR 0022]: adr/0022-the-dashboard-says-what-to-do-next.md
 [ADR 0023]: adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md
+[ADR 0024]: adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal
 [§4.1]: #41-the-journals-units

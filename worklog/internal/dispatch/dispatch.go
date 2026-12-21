@@ -39,7 +39,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -66,6 +68,7 @@ const (
 // Dispatcher dispatches refs and work items. The caller resolves every field.
 type Dispatcher struct {
 	Config       config.Config
+	Meter        quota.Meter    // reads the quotas a tier's channels draw on (ADR 0024); the zero Meter reads none
 	Engine       *engine.Engine // the records' only writer
 	Rex, JJ, Git string         // the executables' paths; "" when not found
 	Env          []string       // their environment
@@ -85,7 +88,12 @@ type Result struct {
 	Workspace string // fresh: the ref's or the batch's workspace
 	Reused    bool   // fresh: the workspace existed already
 	Closed    string // fresh: the tab of the record's previous worker, closed first; "" for none
-	Note      engine.FilesResult
+	Model     string // the model of the channel the agent runs on (ADR 0024), by its config name
+	Harness   string // the harness of that channel
+	// Warnings are one line each: a quota ahead of pace that the dispatch used anyway, as no
+	// qualifying channel had headroom.
+	Warnings []string
+	Note     engine.FilesResult
 }
 
 // Dispatch starts work on ref, whose record, if any, is found by it, in mode (Session when
@@ -269,7 +277,7 @@ func (d Dispatcher) prompt(ctx context.Context, j job, instruction string) (stri
 // the second.
 func (d Dispatcher) session(ctx context.Context, date string, j job, instruction string, res Result) (Result, error) {
 	ref, rec := j.ref, j.rec
-	s := send.Sender{Config: d.Config, Engine: d.Engine, Rex: d.Rex, Env: d.Env}
+	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Rex: d.Rex, Env: d.Env}
 	var sent send.Sent
 	var err error
 	p := (*note.Prompt)(nil)
@@ -294,27 +302,36 @@ func (d Dispatcher) session(ctx context.Context, date string, j job, instruction
 		return Result{}, err
 	}
 	res.To, res.Pane, res.Note = sent.To, sent.Pane, sent.Note
+	res.Model, res.Harness, res.Warnings = sent.Model, sent.Harness, sent.Warnings
 	return res, nil
 }
 
-// fresh creates or reuses the job's workspace, starts an agent of the harness the record's tier
-// routes to in it, claims the record with the agent's pane and workspace, then prompts the agent.
+// fresh creates or reuses the job's workspace, starts an agent on the channel the record's tier
+// resolves to in it, claims the record with the agent's pane and workspace, then prompts the agent.
 func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction string, res Result) (Result, error) {
 	rec := j.rec
 	if rec == nil {
 		return Result{}, fmt.Errorf("no record for %s: a fresh dispatch records its agent on one, so item_upsert it first", j.ref)
 	}
 	checkout := d.Config.Projects.Project(j.repo).Path
-	_, harness := d.Config.HarnessFor(rec.Tier)
 	switch {
 	case checkout == "":
 		return Result{}, fmt.Errorf("neither projects.root nor projects.%q.path is set: a fresh dispatch needs the checkout", j.repo)
-	case harness.Kind == "":
-		return Result{}, fmt.Errorf("[tiers] routes %s to no harness: a fresh dispatch needs the program to start", rec.ID)
 	case d.Config.Dispatch.WorkspaceRoot == "":
 		return Result{}, errors.New("dispatch.workspace_root is not set")
 	case d.Rex == "":
 		return Result{}, errors.New("rex not found on PATH")
+	}
+	// A record that ran before keeps its channel while it has headroom: an unblock goes back to
+	// the model that began the work.
+	on, err := channel.Resolver{Config: d.Config, Meter: d.Meter}.Tier(ctx, rec.Tier, channel.Previous{Model: rec.Model, Harness: rec.Harness})
+	if err != nil {
+		return Result{}, fmt.Errorf("%s: a fresh dispatch needs the program to start: %w", rec.ID, err)
+	}
+	harness := on.Harness
+	res.Model, res.Harness = on.Model, on.HarnessName
+	if w := on.Warning(); w != "" {
+		res.Warnings = []string{w}
 	}
 	wsName := j.name()
 	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName)
@@ -375,7 +392,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 	// The agent starts idle, with nothing to work on: the claim goes to disk before it is told.
 	c := d.client()
-	pane, err := send.Start(ctx, c, harness, project.ID, ws, agentName)
+	pane, err := send.Start(ctx, c, harness, on.Argv(), project.ID, ws, agentName)
 	if err != nil {
 		left := "workspace " + ws + " is left in place"
 		if pane != "" {
@@ -387,7 +404,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 	var prev []*record.Record
 	res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
-		prev, err = tx.Claim(rec.ID, freshSummary, date, func(r *record.Record) { r.Pane, r.WS = pane, ws })
+		prev, err = tx.Claim(rec.ID, freshSummary, date, func(r *record.Record) { r.Pane, r.WS, r.Model, r.Harness = pane, ws, on.Model, on.HarnessName })
 		return "claim " + rec.ID + " for pane " + pane, err
 	})
 	if err != nil {

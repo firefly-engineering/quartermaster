@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,11 +35,40 @@ type Config struct {
 	Vault    Vault              `toml:"vault"`
 	Dispatch Dispatch           `toml:"dispatch"`
 	Harness  map[string]Harness `toml:"harness"` // keyed by the harness's name
-	Tiers    map[string]string  `toml:"tiers"`   // tier, or default, to a harness's name
-	Projects Projects           `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
-	Linear   map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
-	Rituals  []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
-	Review   Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
+	// Models are the models a harness serves, weakest first: the order is each one's rank
+	// (ADR 0024). TierMinimum maps a tier, or default, to the weakest model that may run it.
+	Models      []Model           `toml:"model"`
+	TierMinimum map[string]string `toml:"tier_minimum"`
+	Quota       Quota             `toml:"quota"`   // how the accounts' quotas are paced
+	Projects    Projects          `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
+	Linear      map[string]Linear `toml:"linear"`  // keyed by the Linear workspace's URL key
+	Rituals     []Ritual          `toml:"rituals"` // in file order; none by default (ADR 0019)
+	Review      Review            `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
+}
+
+// Quota is the [quota] table, as bosun's: how a send paces each account's agent quota (ADR 0020).
+type Quota struct {
+	// PaceMargin is the fraction of a window's allowance a quota may be ahead of the pro-rated
+	// line and still be available: 0.05 lets it spend 5% of the window more than has elapsed. 0,
+	// the default, is the line itself. Set it as bosun's, so both judge a quota alike.
+	PaceMargin float64 `toml:"pace_margin"`
+}
+
+// Model is a model at an effort, by a name the developer chooses (ADR 0024), and the channels
+// that run it.
+type Model struct {
+	Name     string    `toml:"name"`     // a harness-name-like slug, unique
+	Channels []Channel `toml:"channels"` // in preference order: a tie in slack goes to the first
+}
+
+// Channel is one way to run a model: a harness, the arguments that select the model on it, which
+// follow the harness's own, and for antigravity the pool of the quota it draws on.
+type Channel struct {
+	Harness string   `toml:"harness"` // a key of [harness]
+	Args    []string `toml:"args"`
+	// Pool narrows an antigravity account to one of its pools, an `agy usage` group's name such
+	// as "Gemini Models"; empty counts every pool. Only an antigravity harness has pools.
+	Pool string `toml:"pool"`
 }
 
 // Review configures `worklog review`. There is no default command: a developer's reviewer is a
@@ -145,14 +175,11 @@ func (d *Duration) UnmarshalText(b []byte) error {
 type Harness struct {
 	Kind    string   `toml:"kind"`
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
-	Args    []string `toml:"args"`
+	Args    []string `toml:"args"`    // the arguments every model of the harness shares; a channel's follow
 	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
 	// empty means Kind, so every harness of a kind shares one quota. Harnesses of one account
 	// share a kind.
 	Account string `toml:"account"`
-	// Pool narrows an antigravity account to one of its pools, an `agy usage` group's name such
-	// as "Gemini Models"; empty counts every pool.
-	Pool string `toml:"pool"`
 	// TrustFile is the settings file an antigravity harness keeps its trusted folders in: a fresh
 	// dispatch adds its checkout there, so agy does not ask about it (package trust). Empty leaves
 	// agy to ask.
@@ -207,23 +234,51 @@ func (h Harness) Prompt(text string) string {
 	return "/skill:" + rest
 }
 
-// DefaultTier is the [tiers] key every tier it does not list, and every item with no tier,
-// goes to.
+// DefaultTier is the [tier_minimum] key every tier it does not list, and every item with no
+// tier, uses.
 const DefaultTier = "default"
 
-// HarnessFor resolves tier, "" for an item with none, to its harness through [tiers], falling
-// back to [tiers] default. name is "" when Tiers names no harness for it, as in a Config not
-// built by Load.
-func (c Config) HarnessFor(tier string) (name string, h Harness) {
-	name, ok := c.Tiers[tier]
-	if !ok {
-		name = c.Tiers[DefaultTier]
+// DefaultModel is the name of the one model the built-in configuration has.
+const DefaultModel = "default"
+
+// MinimumFor is the name of the weakest model that may run tier, "" for an item with none: its
+// [tier_minimum] entry, else the default one. It is "" when TierMinimum names none, as in a
+// Config not built by Load.
+func (c Config) MinimumFor(tier string) string {
+	if m, ok := c.TierMinimum[tier]; ok {
+		return m
 	}
-	h, ok = c.Harness[name]
-	if !ok {
-		return "", Harness{}
+	return c.TierMinimum[DefaultTier]
+}
+
+// Model is the model called name.
+func (c Config) Model(name string) (Model, bool) {
+	i := slices.IndexFunc(c.Models, func(m Model) bool { return m.Name == name })
+	if i < 0 {
+		return Model{}, false
 	}
-	return name, h
+	return c.Models[i], true
+}
+
+// AgentSuffix is the suffix of the name of an agent started for harness and model, as `<repo>-<suffix>`:
+// both, so an agent is reused only for the pair it started with (ADR 0024).
+func AgentSuffix(harness, model string) string { return harness + "-" + model }
+
+// Argv is the arguments an agent of channel ch starts with: its harness's own, then the
+// channel's.
+func (ch Channel) Argv(h Harness) []string {
+	return append(slices.Clone(h.Args), ch.Args...)
+}
+
+// Account is the account and pool channel ch draws on, with the kind of its harness, which is
+// what reads its usage (quota.Meter). h is the channel's harness.
+func (ch Channel) Account(h Harness) quota.Account {
+	return quota.Account{Name: h.AccountName(), Kind: h.Kind, Pool: ch.Pool}
+}
+
+// Quota is the quota channel ch draws on. h is the channel's harness.
+func (ch Channel) Quota(h Harness) quota.Quota {
+	return quota.Quota{Account: h.AccountName(), Pool: ch.Pool}
 }
 
 // Projects locates every GitHub repo's checkout by convention, at <Root>/<owner>/<repo>; an
@@ -288,8 +343,9 @@ func Defaults() Config {
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
 		},
-		Tiers:    map[string]string{DefaultTier: "claude"},
-		Projects: Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
+		Models:      []Model{{Name: DefaultModel, Channels: []Channel{{Harness: "claude"}}}},
+		TierMinimum: map[string]string{DefaultTier: DefaultModel},
+		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 	}
 }
 
@@ -319,6 +375,9 @@ func Load(opts Options) (Config, error) {
 	}
 
 	if err := validateHarnesses(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validateModels(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := validateLinear(cfg); err != nil {
@@ -352,17 +411,19 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	}
 	// The projects table holds the root string beside owner/repo tables, so it is decoded key
 	// by key. vault and dispatch decode into cfg in place, keeping the defaults the file omits;
-	// harness and tiers, when the file has them, replace the built-in tables whole.
+	// harness, model and tier_minimum, when the file has them, replace the built-in tables whole.
 	file := struct {
 		Vault    *Vault                    `toml:"vault"`
 		Dispatch *Dispatch                 `toml:"dispatch"`
 		Harness  map[string]Harness        `toml:"harness"`
-		Tiers    map[string]string         `toml:"tiers"`
+		Models   []Model                   `toml:"model"`
+		Minimum  map[string]string         `toml:"tier_minimum"`
+		Quota    *Quota                    `toml:"quota"`
 		Projects map[string]toml.Primitive `toml:"projects"`
 		Linear   map[string]Linear         `toml:"linear"`
 		Rituals  []Ritual                  `toml:"rituals"`
 		Review   *Review                   `toml:"review"`
-	}{Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch}
+	}{Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -370,8 +431,20 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	if md.IsDefined("harness") {
 		cfg.Harness = file.Harness
 	}
+	// The tables ADR 0024 removed are refused by name, before the generic unknown key.
 	if md.IsDefined("tiers") {
-		cfg.Tiers = file.Tiers
+		return fmt.Errorf("%s: [tiers] is gone: list your models in [[model]], weakest first, and name each tier's weakest model in [tier_minimum] (ADR 0024)", path)
+	}
+	for _, name := range slices.Sorted(maps.Keys(file.Harness)) {
+		if md.IsDefined("harness", name, "pool") {
+			return fmt.Errorf("%s: harness.%s.pool is gone: a quota's pool is named by the channel that draws on it, in [[model]] channels = [{ harness = %q, pool = ... }] (ADR 0024)", path, name, name)
+		}
+	}
+	if md.IsDefined("model") {
+		cfg.Models = file.Models
+	}
+	if md.IsDefined("tier_minimum") {
+		cfg.TierMinimum = file.Minimum
 	}
 	cfg.Linear = file.Linear
 	cfg.Rituals = file.Rituals
@@ -404,12 +477,11 @@ func decodeFile(path string, required bool, cfg *Config) error {
 // reservedHarness is the name of the one harness config had before tiers.
 const reservedHarness = "worker"
 
-// validateHarnesses checks the merged harness and tiers tables (ADR 0011): every harness well
-// named and of its own kind, and every tier, default included, routed to one of them. A
-// harness no tier names is allowed.
+// validateHarnesses checks the merged harness table (ADR 0011): every harness well named and of
+// its own kind, and no account shared by two kinds.
 func validateHarnesses(cfg Config) error {
 	if _, ok := cfg.Harness[reservedHarness]; ok {
-		return errors.New("[harness.worker] is gone: name your harnesses and map tiers to them in [tiers]")
+		return errors.New("[harness.worker] is gone: name your harnesses, list your models in [[model]] and name each tier's weakest model in [tier_minimum]")
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
 		if !validHarnessName(name) {
@@ -421,9 +493,6 @@ func validateHarnesses(cfg Config) error {
 		}
 		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
-		}
-		if p := cfg.Harness[name].Pool; p != "" && kind != quota.KindAntigravity {
-			return fmt.Errorf("harness.%s.pool is for an antigravity harness: kind %q has no pools", name, kind)
 		}
 		if f := cfg.Harness[name].TrustFile; f != "" && kind != quota.KindAntigravity {
 			return fmt.Errorf("harness.%s.trust_file is for an antigravity harness: kind %q has none", name, kind)
@@ -442,21 +511,68 @@ func validateHarnesses(cfg Config) error {
 		}
 		kinds[h.AccountName()] = h.Kind
 	}
-	if _, ok := cfg.Tiers[DefaultTier]; !ok {
-		return errors.New("[tiers] has no default: every tier it does not list goes there")
+	return nil
+}
+
+// validateModels checks the models and tier minimums (ADR 0024): every model well named, once,
+// with channels on harnesses that exist, a pool only on an antigravity channel, and every tier
+// minimum, default included, naming a model. A model no tier names is allowed.
+func validateModels(cfg Config) error {
+	seen := map[string]bool{}
+	agents := map[string]string{} // the agent name suffix of each channel, to the channel that has it
+	for i, m := range cfg.Models {
+		at := fmt.Sprintf("model[%d]", i)
+		if m.Name != "" {
+			at = "model " + strconv.Quote(m.Name)
+		}
+		if !validHarnessName(m.Name) {
+			return fmt.Errorf("%s: a model name must match [a-z][a-z0-9_-]*", at)
+		}
+		if _, k, ok := counterOf(m.Name); ok && k > 1 {
+			return fmt.Errorf("%s: a name ending in -%d reads as an agent's counter: rename it", at, k)
+		}
+		if seen[m.Name] {
+			return fmt.Errorf("%s: the name is used twice", at)
+		}
+		seen[m.Name] = true
+		if len(m.Channels) == 0 {
+			return fmt.Errorf("%s: has no channels: give it channels = [{ harness = ..., args = [...] }]", at)
+		}
+		for j, ch := range m.Channels {
+			cat := fmt.Sprintf("%s: channels[%d]", at, j)
+			h, ok := cfg.Harness[ch.Harness]
+			if !ok {
+				return fmt.Errorf("%s: harness %q is not defined", cat, ch.Harness)
+			}
+			if ch.Pool != "" && h.Kind != quota.KindAntigravity {
+				return fmt.Errorf("%s: pool is for an antigravity harness: harness %q is of kind %q, which has no pools", cat, ch.Harness, h.Kind)
+			}
+			// Two channels of one agent name would share agents that started with other models.
+			name := AgentSuffix(ch.Harness, m.Name)
+			if other, dup := agents[name]; dup && other != ch.Harness+"/"+m.Name {
+				return fmt.Errorf("%s: harness %q and model %q name an agent %q, as %s does: rename one", cat, ch.Harness, m.Name, name, other)
+			}
+			agents[name] = ch.Harness + "/" + m.Name
+		}
+	}
+	if _, ok := cfg.TierMinimum[DefaultTier]; !ok {
+		return errors.New("[tier_minimum] has no default: every tier it does not list uses it")
 	}
 	tiers, err := skills.Tiers()
 	if err != nil {
 		return err
 	}
-	for _, tier := range slices.Sorted(maps.Keys(cfg.Tiers)) {
+	for _, tier := range slices.Sorted(maps.Keys(cfg.TierMinimum)) {
 		if tier != DefaultTier && !slices.Contains(tiers, tier) {
-			return fmt.Errorf("tiers.%s: not a tier; want one of %s", strconv.Quote(tier),
+			return fmt.Errorf("tier_minimum.%s: not a tier; want one of %s", strconv.Quote(tier),
 				strings.Join(append([]string{DefaultTier}, tiers...), ", "))
 		}
-		if _, ok := cfg.Harness[cfg.Tiers[tier]]; !ok {
-			return fmt.Errorf("tiers.%s: harness %q is not defined", tier, cfg.Tiers[tier])
+		if _, ok := cfg.Model(cfg.TierMinimum[tier]); !ok {
+			return fmt.Errorf("tier_minimum.%s: model %q is not defined", tier, cfg.TierMinimum[tier])
 		}
+	}
+	if m := cfg.Quota.PaceMargin; math.IsNaN(m) || m < 0 || m > 1 {
+		return fmt.Errorf("quota.pace_margin: %v is not a fraction, want 0 to 1", m)
 	}
 	return nil
 }

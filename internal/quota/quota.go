@@ -81,7 +81,14 @@ func Elapsed(w Window, now time.Time) float64 {
 // (Windows) and what holds dispatch back (Verdict).
 type Budget struct {
 	Verdict
-	Windows []Use // empty when the usage could not be read
+	Windows []Use   // empty when the usage could not be read
+	Slack   float64 // how far behind pace the worst window is (Slack); meaningless when the Verdict is Unknown
+}
+
+// Headroom is b's slack for Resolve: unknown when the usage could not be read, or is older than a
+// reset.
+func (b Budget) Headroom() Headroom {
+	return Headroom{Slack: b.Slack, Known: b.State != Unknown}
 }
 
 // Use is one window's use against its elapsed time at the moment the budget was judged.
