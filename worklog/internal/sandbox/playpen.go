@@ -4,8 +4,8 @@
 //
 // The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
 // with the devshell's PATH, per hash of the trunk's flake.lock. Each run has a directory of its
-// own under Dir, holding its policy, its jj config and a GC root for the closure, which refresh
-// removes with the run's checkout (Remove).
+// own under Dir, holding its policy, its jj (and for a git project, git) config and a GC root for
+// the closure, which refresh removes with the run's checkout (Remove).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen
 // carries the executables' paths, their environment and the directories.
@@ -115,7 +115,8 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	rev, lock, err := p.trunk(ctx, r.Project)
+	jjRepo := isJJ(r.Project)
+	rev, lock, err := p.trunk(ctx, r.Project, jjRepo)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", r.Repo, err)
 	}
@@ -130,11 +131,22 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: the devshell's closure: %w", r.Repo, err)
 	}
-	jjConfig, err := p.jjConfig(ctx, r.Project, filepath.Join(run, "jj.toml"))
+	name, email, err := p.identity(ctx, r.Project, run, jjRepo)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := policy(profile, r, cl, exe, jjConfig)
+	jjConfig, err := writeJJConfig(filepath.Join(run, "jj.toml"), name, email)
+	if err != nil {
+		return nil, err
+	}
+	var gitConfig string
+	if !jjRepo {
+		gitConfig, err = writeGitConfig(filepath.Join(run, "gitconfig"), name, email)
+		if err != nil {
+			return nil, err
+		}
+	}
+	doc, err := policy(profile, r, cl, exe, jjConfig, gitConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -151,13 +163,19 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", "claude", "--", exe}, r.Args...), nil
 }
 
+// isJJ reports whether project is a jj repository (it has a .jj directory).
+func isJJ(project string) bool {
+	fi, err := os.Stat(filepath.Join(project, ".jj"))
+	return err == nil && fi.IsDir()
+}
+
 // trunk is the project's trunk commit and its flake.lock. A trunk with no flake.nix is an
 // error that says so.
-func (p Playpen) trunk(ctx context.Context, project string) (rev string, lock []byte, err error) {
+func (p Playpen) trunk(ctx context.Context, project string, jjRepo bool) (rev string, lock []byte, err error) {
 	show := func(file string) (string, error) {
 		return p.run(ctx, "git", p.Git, project, "-C", project, "show", rev+":"+file)
 	}
-	if fi, statErr := os.Stat(filepath.Join(project, ".jj")); statErr == nil && fi.IsDir() {
+	if jjRepo {
 		jj := func(args ...string) (string, error) {
 			return p.run(ctx, "jj", p.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		}
@@ -248,24 +266,37 @@ func hostSystem() string {
 	return cmp.Or(arch, runtime.GOARCH) + "-" + runtime.GOOS
 }
 
-// jjConfig writes the run's read-only jj config at path: the developer's identity, read from jj
-// in project, and unsigned commits, since no key is reachable inside.
-func (p Playpen) jjConfig(ctx context.Context, project, path string) (string, error) {
+// identity reads the developer's user.name and user.email from jj. A jj project queries the
+// repository so repo-scoped config applies. A git project (no .jj) queries jj's user config
+// outside any repository (in runDir), rather than git's config, because the publisher publishes
+// git projects through its own jj repository in the state directory and signs and sets authorship
+// with the developer's jj user identity (ADR 0025).
+func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bool) (name, email string, err error) {
 	get := func(key string) (string, error) {
-		v, err := p.run(ctx, "jj", p.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
+		var v string
+		var err error
+		if jjRepo {
+			v, err = p.run(ctx, "jj", p.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
+		} else {
+			v, err = p.run(ctx, "jj", p.JJ, runDir, "config", "get", key)
+		}
 		if err != nil {
 			return "", fmt.Errorf("the jj identity of a sandboxed run: %w", err)
 		}
 		return strings.TrimSpace(v), nil
 	}
-	name, err := get("user.name")
-	if err != nil {
-		return "", err
+	if name, err = get("user.name"); err != nil {
+		return "", "", err
 	}
-	email, err := get("user.email")
-	if err != nil {
-		return "", err
+	if email, err = get("user.email"); err != nil {
+		return "", "", err
 	}
+	return name, email, nil
+}
+
+// writeJJConfig writes the run's read-only jj config at path: the developer's identity and
+// unsigned commits, since no key is reachable inside.
+func writeJJConfig(path, name, email string) (string, error) {
 	var b bytes.Buffer
 	if err := toml.NewEncoder(&b).Encode(map[string]any{
 		"user":    map[string]string{"name": name, "email": email},
@@ -274,6 +305,24 @@ func (p Playpen) jjConfig(ctx context.Context, project, path string) (string, er
 		return "", err
 	}
 	return path, writeFile(path, b.Bytes(), 0o444)
+}
+
+// gitEscaper escapes the characters git-config(1) interprets inside a double-quoted value; UTF-8
+// passes through verbatim.
+var gitEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`"`, `\"`,
+	"\n", `\n`,
+	"\t", `\t`,
+	"\b", `\b`,
+)
+
+// writeGitConfig writes the run's read-only git config at path: the developer's identity and
+// unsigned commits, since no key is reachable inside.
+func writeGitConfig(path, name, email string) (string, error) {
+	body := fmt.Sprintf("[user]\n\tname = \"%s\"\n\temail = \"%s\"\n[commit]\n\tgpgsign = false\n",
+		gitEscaper.Replace(name), gitEscaper.Replace(email))
+	return path, writeFile(path, []byte(body), 0o444)
 }
 
 // The policy document's tables (playpen docs/spec.md §10.3), the ones quartermaster writes.
@@ -354,12 +403,13 @@ func (r Run) roots() []root {
 }
 
 // policy is the policy of run r under profile name: the run's checkout as the root, with the
-// main checkout's store when the run is a workspace of it (Run.roots), the
-// closure and the harness's executable exe as the toolchain, a shared home area, the
-// environment, and the model-API and GitHub routes with the account's minters. A reviewer's has
-// the model-API route alone: it reads the run as data and needs no GitHub.
-func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, error) {
-	toolchain := make([]root, 0, len(c.Paths)+2)
+// main checkout's store when the run is a workspace of it (Run.roots), the closure, the harness's
+// executable exe and the generated identity configs as the toolchain, a shared home area, the
+// environment, and the model-API and GitHub routes with the account's minters. gitConfig is empty
+// for a jj project, leaving its policy unchanged. A reviewer's has the model-API route alone: it
+// reads the run as data and needs no GitHub.
+func policy(name string, r Run, c closureOf, exe, jjConfig, gitConfig string) ([]byte, error) {
+	toolchain := make([]root, 0, len(c.Paths)+3)
 	for _, p := range c.Paths {
 		toolchain = append(toolchain, root{Path: p})
 	}
@@ -374,6 +424,16 @@ func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, erro
 		minters[githubMinter] = minter{Command: r.Account.GitHubMinter}
 		routes = append(routes, route{Host: "api.github.com", PathPrefix: "/", Minter: githubMinter, Delivery: delivery{Env: "GH_TOKEN"}})
 	}
+	envSet := map[string]any{
+		"PATH":                path,
+		"HOME":                areaRef(name + "/home"),
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"JJ_CONFIG":           jjConfig,
+	}
+	if gitConfig != "" {
+		toolchain = append(toolchain, root{Path: gitConfig})
+		envSet["GIT_CONFIG_GLOBAL"] = gitConfig
+	}
 	doc := document{
 		Version: 1,
 		Minters: minters,
@@ -382,14 +442,9 @@ func policy(name string, r Run, c closureOf, exe, jjConfig string) ([]byte, erro
 			Areas: map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}},
 		}},
 		Profiles: map[string]profile{name: {
-			Workspaces: []string{name},
-			Toolchain:  toolchain,
-			Env: env{Set: map[string]any{
-				"PATH":                path,
-				"HOME":                areaRef(name + "/home"),
-				"GIT_CONFIG_NOSYSTEM": "1",
-				"JJ_CONFIG":           jjConfig,
-			}},
+			Workspaces:  []string{name},
+			Toolchain:   toolchain,
+			Env:         env{Set: envSet},
 			Credentials: routes,
 		}},
 	}

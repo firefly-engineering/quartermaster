@@ -1118,15 +1118,18 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      the worklog's sandbox state (`$XDG_STATE_HOME`, else `~/.local/state`, then
      `quartermaster/worklog/sandbox`), the run's directory `runs/<owner>/<repo>/<name>` holds a
      GC root for the closure, a read-only jj config (the developer's `user.name` and
-     `user.email`, read with `jj config get`, and `signing.behavior = "drop"`) and the policy,
+     `user.email`, read with `jj config get` — in the main checkout for a jj project, or outside
+     any repository for a git project so it matches the jj user identity the publisher signs with
+     — and `signing.behavior = "drop"`), for a git project a read-only git config with the same
+     identity and `commit.gpgsign = false`, and the policy,
      which `playpen check` must accept. The policy's profile and workspace are
      `qm-<owner>-<repo>`, with the run's checkout as a `readwrite` root (with `sandbox_checkout
      = "workspace"`, the main checkout's store too: `<main>/.jj/repo`, and `<main>/.git` when
      colocated, never its working copy), the closure, the
-     harness's program (by absolute path) and the jj config as its toolchain, a persistent shared
+     harness's program (by absolute path) and the generated config files as its toolchain, a persistent shared
      area `home`, and the environment `PATH` (the devshell's, then
-     `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1` and
-     `JJ_CONFIG`; its routes are `api.anthropic.com` `/`, delivered as
+     `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
+     `JJ_CONFIG` and, for a git project, `GIT_CONFIG_GLOBAL`; its routes are `api.anthropic.com` `/`, delivered as
      `CLAUDE_CODE_OAUTH_TOKEN` with the account's `model_minter`, and `api.github.com` `/`,
      delivered as `GH_TOKEN` with its `github_minter`. The profile's claude state
      (`<playpen state>/agents/qm-<owner>-<repo>/claude`) is seeded: `"hasCompletedOnboarding":
