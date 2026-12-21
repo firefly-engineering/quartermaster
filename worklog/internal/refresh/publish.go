@@ -184,7 +184,9 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 		}
 	}
 	top := local[prefix+changes[len(changes)-1].Bookmark]
-	if _, err := jj("sign", "-r", base+".."+top); err != nil {
+	// What origin has is published, signed then: signing it again would remake the same commit
+	// (an ed25519 signature is deterministic), which jj refuses.
+	if _, err := jj("sign", "-r", base+".."+top+` ~ ::remote_bookmarks(remote=exact:"origin")`); err != nil {
 		return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
 	}
 	if local, err = headsOf(jj, false); err != nil {
