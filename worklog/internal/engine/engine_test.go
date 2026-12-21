@@ -91,12 +91,7 @@ func newVault(t *testing.T, src string, jj bool) vault {
 	if err != nil {
 		t.Fatal("jj not found: run the tests in the dev shell")
 	}
-	home := t.TempDir()
-	cfg := filepath.Join(home, "jj.toml")
-	if err := os.WriteFile(cfg, []byte("[user]\nname = \"Test\"\nemail = \"test@example.com\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	e.JJ, e.Env = bin, []string{"HOME=" + home, "JJ_CONFIG=" + cfg}
+	e.JJ, e.Env = bin, exectest.VCSEnv(t)
 	initRepo := exec.Command(bin, "git", "init", repo)
 	initRepo.Env = e.Env
 	if out, err := initRepo.CombinedOutput(); err != nil {

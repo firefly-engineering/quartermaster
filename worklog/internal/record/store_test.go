@@ -40,12 +40,7 @@ func newStore(t *testing.T, withJJ bool) (*Store, string) {
 		if err != nil {
 			t.Fatal("jj not found: run the tests in the dev shell")
 		}
-		home := t.TempDir()
-		cfg := filepath.Join(home, "jj.toml")
-		if err := os.WriteFile(cfg, []byte("[user]\nname = \"Test\"\nemail = \"test@example.com\"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		e.JJ, e.Env = bin, []string{"HOME=" + home, "JJ_CONFIG=" + cfg}
+		e.JJ, e.Env = bin, exectest.VCSEnv(t)
 		for _, args := range [][]string{{"git", "init", repo}, {"-R", repo, "commit", "-m", "init"}} {
 			cmd := exec.Command(bin, args...)
 			cmd.Env = e.Env

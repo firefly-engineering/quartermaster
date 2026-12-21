@@ -169,7 +169,9 @@ func (e *pubEnv) report(changes ...Change) {
 
 // originHas returns the commit origin's branch b is at, "" when it has none.
 func (e *pubEnv) originHas(b string) string {
-	out, err := exec.Command(e.git, "--git-dir", e.origin, "rev-parse", "--verify", "-q", "refs/heads/"+b).Output()
+	cmd := exec.Command(e.git, "--git-dir", e.origin, "rev-parse", "--verify", "-q", "refs/heads/"+b)
+	cmd.Env = e.env
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -52,12 +53,7 @@ func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps
 	if err != nil {
 		t.Fatal("jj not found: run the tests in the dev shell")
 	}
-	home := t.TempDir()
-	cfg := filepath.Join(home, "jj.toml")
-	if err := os.WriteFile(cfg, []byte("[user]\nname = \"Test\"\nemail = \"test@example.com\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	d.JJ, d.Env = bin, []string{"HOME=" + home, "JJ_CONFIG=" + cfg}
+	d.JJ, d.Env = bin, exectest.VCSEnv(t)
 	d.jj(t, "git", "init", repo)
 	d.jj(t, "-R", repo, "commit", "-m", "init")
 	return d

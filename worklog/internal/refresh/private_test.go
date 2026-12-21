@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
@@ -155,8 +156,8 @@ func tool(t *testing.T, env []string, dir, path string, args ...string) string {
 }
 
 // TestPrivateWarningsRealTools runs the jj check against real git and jj, in a temp colocated repo
-// whose orphan beadwork branch is authored as beadwork writes it. Its jj config is isolated: the
-// child's JJ_CONFIG is an empty file, so neither the user's config nor their repos are read.
+// whose orphan beadwork branch is authored as beadwork writes it. Its jj and git configs are
+// isolated, so neither the user's config nor their repos are read.
 func TestPrivateWarningsRealTools(t *testing.T) {
 	t.Parallel()
 	gitPath, err := exec.LookPath("git")
@@ -168,11 +169,7 @@ func TestPrivateWarningsRealTools(t *testing.T) {
 		t.Skip("jj not found")
 	}
 	tmp := t.TempDir()
-	empty := filepath.Join(tmp, "jj-config.toml")
-	if err := os.WriteFile(empty, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + tmp, "JJ_CONFIG=" + empty, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+	env := append(exectest.VCSEnv(t), "PATH="+os.Getenv("PATH"))
 	repo := filepath.Join(tmp, "repo")
 	if err := os.Mkdir(repo, 0o700); err != nil {
 		t.Fatal(err)

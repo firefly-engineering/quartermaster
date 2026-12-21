@@ -68,11 +68,7 @@ func newFixture(t *testing.T) *fixture {
 	if f.gitBin, err = exec.LookPath("git"); err != nil {
 		t.Fatal("git not found: run the tests in the dev shell")
 	}
-	home := t.TempDir()
-	jjCfg, gitCfg := filepath.Join(home, "jj.toml"), filepath.Join(home, "gitconfig")
-	write(t, jjCfg, "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n")
-	write(t, gitCfg, "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
-	f.toolchain = []string{"HOME=" + home, "JJ_CONFIG=" + jjCfg, "GIT_CONFIG_GLOBAL=" + gitCfg, "GIT_CONFIG_NOSYSTEM=1"}
+	f.toolchain = exectest.VCSEnv(t)
 
 	vaultRepo := t.TempDir()
 	f.vault = filepath.Join(vaultRepo, "worklog")
