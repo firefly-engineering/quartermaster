@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"slices"
@@ -15,27 +16,50 @@ type ProjectLinear struct {
 	Project *string `json:"project,omitempty" jsonschema:"the Linear project's name that narrows the team; absent: every project of the team"`
 }
 
-// ProjectConfig is one configured project.
+// ProjectConfig is one configured project or `<owner>/*` owner table.
 type ProjectConfig struct {
-	Repo   string         `json:"repo" jsonschema:"owner/repo"`
-	Linear *ProjectLinear `json:"linear,omitempty" jsonschema:"the project's Linear mapping, absent when its issues are its repo's"`
+	Repo     string         `json:"repo" jsonschema:"owner/repo, or <owner>/* for an owner table"`
+	Linear   *ProjectLinear `json:"linear,omitempty" jsonschema:"the project's Linear mapping, absent when its issues are its repo's"`
+	Accounts []string       `json:"accounts" jsonschema:"the accounts the project's work may use (ADR 0024), sorted"`
 }
 
 // ProjectsReadOutput is projects_read's result.
 type ProjectsReadOutput struct {
-	Projects []ProjectConfig `json:"projects" jsonschema:"every project with an entry in the config, sorted by repo; empty when none"`
+	DefaultAccounts []string        `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
+	Projects        []ProjectConfig `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
 }
 
-// projectsRead returns the projects the config declares, with their Linear mapping, which
-// bosun takes from here instead of declaring its own. It reads no note and writes nothing.
+// projectsRead returns the projects and `<owner>/*` tables the config declares, with their
+// effective Linear mapping and accounts, and the default non-reserved accounts for any project
+// not listed. bosun takes each project's Linear team and perimeter from here instead of
+// declaring its own. It reads no note and writes nothing.
 func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsReadOutput, error) {
-	out := ProjectsReadOutput{Projects: []ProjectConfig{}}
-	for _, repo := range slices.Sorted(maps.Keys(d.Config.Projects.Repos)) {
-		v := ProjectConfig{Repo: repo}
-		if l := d.Config.Projects.Repos[repo].Linear; l != nil {
+	out := ProjectsReadOutput{DefaultAccounts: nonNil(d.Config.DefaultAccounts()), Projects: []ProjectConfig{}}
+	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
+		w := d.Config.Projects.Wildcards[owner]
+		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(d.Config.WildcardAccounts(owner))}
+		if l := w.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}
 		out.Projects = append(out.Projects, v)
 	}
+	for _, repo := range slices.Sorted(maps.Keys(d.Config.Projects.Repos)) {
+		pr := d.Config.Projects.Project(repo)
+		v := ProjectConfig{Repo: repo, Accounts: nonNil(d.Config.AccountsFor(repo))}
+		if l := pr.Linear; l != nil {
+			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
+		}
+		out.Projects = append(out.Projects, v)
+	}
+	slices.SortFunc(out.Projects, func(a, b ProjectConfig) int {
+		return cmp.Compare(a.Repo, b.Repo)
+	})
 	return out, nil
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

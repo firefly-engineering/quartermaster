@@ -112,8 +112,8 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		p.Events = events.Discard
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
-		gate: newGate(p.Rituals)}
+		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{}}
+	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
 	}
@@ -284,10 +284,10 @@ type run struct {
 	unlisted map[string]bool
 	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
 	statuses map[string]string
-	// budgets is each quota's budget as read this tick, and tierHolds each tier's quota hold, once
-	// resolved (quota.go).
+	// budgets is each quota's budget as read this tick, and tierHolds each tier's quota hold
+	// within a perimeter, once resolved (quota.go).
 	budgets   map[quota.Quota]quota.Budget
-	tierHolds map[string]*tierHold
+	tierHolds map[holdKey]*tierHold
 }
 
 func (r *run) report(err error) { r.errs = append(r.errs, err) }
@@ -628,7 +628,7 @@ func (r *run) runsAlone(it worklog.Item) bool {
 // repo, and says so of what. The project's own tier held the whole project back already
 // (announceHeld); another may have no channel off a harness a ritual holds back.
 func (r *run) holds(repo, tier, what string) bool {
-	why, held := r.quotaHolds(tier)
+	why, held := r.quotaHolds(repo, tier)
 	if !held && tier != r.cfg.Projects[repo].Dispatch.Tier {
 		var rit worklog.Ritual
 		if rit, held = r.gate.holds(repo, tier); held {
@@ -805,7 +805,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	case have && t.Marked():
 		return candidate{}, false // its agent is working
 	}
-	if _, held := r.quotaHolds(pr.Dispatch.Tier); held {
+	if _, held := r.quotaHolds(repo, pr.Dispatch.Tier); held {
 		return candidate{}, false // the triage agent has no channel with headroom
 	}
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}

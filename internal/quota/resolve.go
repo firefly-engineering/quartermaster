@@ -54,22 +54,27 @@ var ErrNoModel = errors.New("no such model")
 // are weakest first. It takes the weakest model ranked at or above minimum with an available
 // channel (Headroom.Available); among that model's channels, the largest slack, an unknown
 // reading after every known one, a tie to the channel listed first. With no channel available
-// anywhere, None is set and the choice is the same pick among the minimum model's channels.
+// anywhere, None is set and the choice is the same pick among the weakest qualifying model that
+// has a channel inside allowed.
+//
+// allowed is the project's perimeter: only channels whose account is in it are candidates, even
+// for the None fallback, and read is never called for a channel outside it. A nil allowed admits
+// every account; a non-nil empty map admits none.
 //
 // read is asked for a quota only when a model needs it, weakest first, and may be asked twice
-// for one quota: a caller that pays for a reading keeps it. A model with no channels is
+// for one quota: a caller that pays for a reading keeps it. A model with no allowed channels is
 // skipped, and a minimum with no model qualifying, or one no model has, is an error.
-func Resolve(models []Model, minimum string, read func(Quota) Headroom) (Choice, error) {
+func Resolve(models []Model, minimum string, allowed map[string]bool, read func(Quota) Headroom) (Choice, error) {
 	from := slices.IndexFunc(models, func(m Model) bool { return m.Name == minimum })
 	if from < 0 {
 		return Choice{}, fmt.Errorf("%w: %q", ErrNoModel, minimum)
 	}
 	var fallback *Choice
 	for i := from; i < len(models); i++ {
-		if len(models[i].Quotas) == 0 {
+		best, ok := pick(i, models[i], allowed, read)
+		if best.Channel < 0 {
 			continue
 		}
-		best, ok := pick(i, models[i], read)
 		if ok {
 			return best, nil
 		}
@@ -78,22 +83,29 @@ func Resolve(models []Model, minimum string, read func(Quota) Headroom) (Choice,
 		}
 	}
 	if fallback == nil {
+		if allowed != nil {
+			return Choice{}, fmt.Errorf("%w: model %q and the ones above it have no channels inside the perimeter", ErrNoModel, minimum)
+		}
 		return Choice{}, fmt.Errorf("%w: model %q and the ones above it have no channels", ErrNoModel, minimum)
 	}
 	fallback.None = true
 	return *fallback, nil
 }
 
-// pick is the best channel of m, and whether it is available.
-func pick(i int, m Model, read func(Quota) Headroom) (Choice, bool) {
+// pick is the best allowed channel of m, and whether it is available. Channel is -1 when m has
+// no channel inside allowed.
+func pick(i int, m Model, allowed map[string]bool, read func(Quota) Headroom) (Choice, bool) {
 	best := Choice{Model: i, Channel: -1}
 	for c, q := range m.Quotas {
+		if allowed != nil && !allowed[q.Account] {
+			continue
+		}
 		r := read(q)
 		if best.Channel < 0 || beats(r, best.Headroom) {
 			best = Choice{Model: i, Channel: c, Headroom: r}
 		}
 	}
-	return best, best.Headroom.Available()
+	return best, best.Channel >= 0 && best.Headroom.Available()
 }
 
 // beats reports whether reading a is strictly better than b: an available one over one that is

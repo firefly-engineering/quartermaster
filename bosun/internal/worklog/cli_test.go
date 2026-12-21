@@ -426,23 +426,41 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("a ritual that is not due has a record: %v", err)
 	}
 
-	// Linears: the worklog's config declares the Linear mapping, and the verb returns it.
+	// Linears and perimeters: the worklog's config declares the Linear mapping and accounts, and the verb returns them.
 	lcfg := filepath.Join(tmp, "linear.toml")
 	ltoml := "[vault]\nrepo = " + strconv.Quote(repo) + "\ndir = \"worklog\"\n" +
+		"[harness.claude]\nkind = \"claude\"\n" +
+		"[harness.claude-work]\nkind = \"claude\"\naccount = \"work\"\n" +
+		"[account.work]\nreserved = true\n" +
+		"[[model]]\nname = \"default\"\nchannels = [{ harness = \"claude\" }, { harness = \"claude-work\" }]\n" +
+		"[tier_minimum]\ndefault = \"default\"\n" +
 		"[linear.acme]\napi_key_command = [\"k\"]\n" +
+		"[projects.\"w/*\"]\naccounts = [\"work\"]\n" +
 		"[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\", project = \"Checkout\" }\n" +
 		"[projects.\"o/s\"]\nlinear = { team = \"acme/OPS\" }\n" +
 		"[projects.\"o/t\"]\nworkspace = \"t\"\n"
 	if err := os.WriteFile(lcfg, []byte(ltoml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ls, err := worklog.New(run, lcfg).Linears(t.Context())
+	pcs, err := worklog.New(run, lcfg).Projects(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkout := "Checkout"
-	if want := map[string]worklog.Linear{"o/r": {Team: "acme/ENG", Project: &checkout}, "o/s": {Team: "acme/OPS"}}; !reflect.DeepEqual(ls, want) {
-		t.Errorf("linears %+v, want %+v", ls, want)
+	if l, ok := pcs.LinearFor("o/r"); !ok || !reflect.DeepEqual(l, worklog.Linear{Team: "acme/ENG", Project: &checkout}) {
+		t.Errorf("LinearFor(o/r) = %+v, %v", l, ok)
+	}
+	if l, ok := pcs.LinearFor("o/s"); !ok || !reflect.DeepEqual(l, worklog.Linear{Team: "acme/OPS"}) {
+		t.Errorf("LinearFor(o/s) = %+v, %v", l, ok)
+	}
+	if _, ok := pcs.LinearFor("o/t"); ok {
+		t.Errorf("LinearFor(o/t) unexpectedly found")
+	}
+	if got, want := pcs.AccountsFor("w/app"), []string{"work"}; !slices.Equal(got, want) {
+		t.Errorf("AccountsFor(w/app) = %q, want %q", got, want)
+	}
+	if got, want := pcs.AccountsFor("unconfigured/app"), []string{"claude"}; !slices.Equal(got, want) {
+		t.Errorf("AccountsFor(unconfigured/app) = %q, want %q", got, want)
 	}
 
 	// Refresh: the worklog's refresh runs over the records. Its env has no PATH, so no gh, rex or jj

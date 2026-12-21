@@ -101,6 +101,15 @@ command = "agy"                 # optional: the word typed to start it, when not
 trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity: where agy keeps its trusted folders (§9.2)
 # account = "work"              # optional: the login it draws on, which bosun paces (ADR 0020); its kind when absent
 
+# Optional: a work harness drawing on a reserved account (ADR 0024).
+# [harness.claude-work]
+# kind = "claude"
+# command = "claude-work"
+# account = "work"
+#
+# [account.work]
+# reserved = true               # used only by projects whose `accounts` lists it
+
 [[model]]                       # weakest first: the order is the rank (ADR 0024)
 name = "gemini-carbon"
 channels = [{ harness = "agy", args = ["--model", "gemini-4-carbon-medium"], pool = "Gemini Models" }]
@@ -110,6 +119,7 @@ name = "opus-high"              # a channel is a harness, the arguments that sel
 channels = [
   { harness = "claude", args = ["--model", "claude-opus-5-5", "--effort", "high"] },
   { harness = "agy", args = ["--model", "claude-opus-5-5-high"], pool = "Claude and GPT models" },
+  # { harness = "claude-work", args = ["--model", "claude-opus-5-5", "--effort", "high"] },
 ]
 
 [tier_minimum]                  # a work item's tier to the weakest model that may run it
@@ -123,10 +133,15 @@ pace_margin = 0.05              # optional: how far a quota may be ahead of pace
 [projects]
 root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<repo>
 
+# Optional: an owner table applies to every repo of that owner; a repo's own entry overrides it key by key.
+# [projects."arbora-partners/*"]
+# accounts = ["work"]           # perimeter: only these accounts may run this owner's work (ADR 0024)
+
 # Optional: an override, only for a project that breaks the convention.
 # [projects."arbora-partners/IaC"]
 # path = "~/work/IaC"           # its checkout, instead of <root>/<owner>/<repo>
 # workspace = "infra"           # its workspace's label, instead of finding it (§9.2)
+# accounts = ["claude", "antigravity"]  # overrides the owner table's perimeter for this repo
 
 # Optional: one table per Linear workspace, keyed by its URL key (linear.app/<workspace>).
 # [linear.acme]
@@ -184,7 +199,18 @@ After merging, each of these is a load error:
 - a harness `command` has whitespace: it is one word, and its arguments go in `args`;
 - a harness name does not match `[a-z][a-z0-9_-]*`;
 - `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses, list your models in
-  `[[model]]` ...". `worker` is a reserved name.
+  `[[model]]` ...". `worker` is a reserved name;
+- an `[account.<name>]` table or a project's `accounts` entry names an account no harness draws on;
+- a perimeter (the default non-reserved set, an `<owner>/*` table or a configured project) leaves
+  any tier (`default` or any tier in the worklog skill's `## Tiers` table) with no model at or above
+  its minimum that has a channel inside it; the error names the project (or default perimeter) and
+  the tier;
+- a `[projects]` key is neither `root`, `owner/repo` nor `<owner>/*`.
+
+An `[account.<name>]` table sets properties of an account a harness draws on ([ADR 0024]):
+`reserved = true` restricts the account to projects whose `accounts` lists it, so a held personal
+tier never falls back onto a reserved work subscription. A reserved Claude account's usage is read
+the same way as any other: its status line pipes into `worklog quota record --account <name>`.
 
 A harness or a model no tier names is allowed. Several harnesses may share a kind ([ADR 0020]):
 claude and its `--model` arguments are one harness serving several models, told apart by their
@@ -205,11 +231,14 @@ beadwork task id is beadwork's own: a prefix of letters, digits, `-` and `_` (at
 starting with `-` or `_`), a `-`, and an alphanumeric suffix, then `.<N>` for each level of child
 task, such as `bw-a1b2` or `bw-a1b2.3`.
 
-Any `owner/repo` is a project, with no entry: its checkout is `<root>/<owner>/<repo>`, and
-its workspace is found in rex's live state when it is needed (§9.2). In the
-`projects` table, `root` is a string and every other key an `owner/repo` table overriding
-that project's `path`, `workspace`, or both; `root` is never an `owner/repo`, so the two do
-not collide. `root`, like every path here, expands a leading `~`.
+Any `owner/repo` is a project, with no entry: its checkout is `<root>/<owner>/<repo>`, its
+workspace is found in rex's live state when it is needed (§9.2), and its **perimeter** is every
+configured account that is not `reserved` ([ADR 0024]). In the `projects` table, `root` is a string
+and every other key is either an `<owner>/*` table applying to every repo of that owner or an
+`owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`);
+`root` is never an `owner/repo`, so the two do not collide. `accounts` lists the account names the
+project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
+account. `root`, like every path here, expands a leading `~`.
 
 A project whose shared tracker is a Linear team ([ADR 0013]) names it here, once, so that `refresh` lists the team's issues awaiting triage instead of the repo's ([ADR 0018]):
 
@@ -645,7 +674,7 @@ tool's fields.
 | `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], models, tier_minimum, harnesses}`, the rituals in config order, `why` the reason when due, with `models` the models weakest first, each `{name, channels: [{harness, quota: {account, pool?}}]}`, and `tier_minimum` the `[tier_minimum]` table (tier, or `default`, to the weakest model that may run it), so a caller can tell which quotas a tier draws on ([ADR 0024]); `harnesses` each harness's `{kind, account}` by name ([ADR 0020]); the models and the minimum let a caller tell which tiers a `harness:<name>` scope covers; the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
 | `dashboard` | Write `Work items.base`, `Dashboard.md`, `Projects.md` and the CSS snippet ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Returns `{files: [{path, result}], committed, skipped?}`, each `result` `written` (new, or overwritten by `force`), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for every file. | — |
-| `projects_read` | The projects the config declares, sorted by repo: `{projects: [{repo, linear?: {team, project?}}]}`, `linear` when `projects."o/r".linear` names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team from it ([bosun](bosun.md)). | — |
+| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts` and `linear`, plus `default_accounts` (every non-reserved account): `{default_accounts, projects: [{repo, linear?: {team, project?}, accounts}]}`, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team and perimeter from it ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`). | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt. Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. | `task_dispatch` |
@@ -763,20 +792,24 @@ it does from the record as it is at click time, in one switch:
    project whose `workspace` override is the label, else the project of the item's ref or
    of its section whose repo is named as the label and has no override. No such project is
    an error asking for the override. The worklog skill writes the `owner/repo` form.
-2. Resolve the channel ([ADR 0024]) from the item's tier: the tier's minimum model through
-   `[tier_minimum]`, or its `default` when the item has none (§3). Models are taken weakest
-   first from the minimum up, and a model's channel is **available** when its quota's slack is
-   0 or more, where slack is `elapsed / length + pace_margin - used` over the quota's worst
-   window (a window with no reset time limits nothing; `internal/quota`'s `Slack`). The first
-   model with an available channel wins, and among its channels the largest slack: a channel
-   whose quota cannot be read is available but ranks after every channel with a reading, and a
-   tie goes to the channel listed first (`quota.Resolve`; `channel.Resolver`). A record that ran
-   before reuses its recorded `model` and `harness` while that channel is available and the
-   model is still ranked at the tier's minimum or above, so an unblock goes back to the model
-   that began the work; otherwise the tier resolves again. With no channel available, the send
-   still goes, to the best channel of the weakest qualifying model, and says which quota is
-   ahead of pace and why in a `warnings` line (bosun, not a send the developer starts, holds
-   instead, [`bosun.md`](bosun.md)).
+2. Resolve the channel ([ADR 0024]) from the item's tier inside the project's **perimeter**
+   (its `accounts`, else its `<owner>/*` table's, else every non-reserved account; §3): the tier's
+   minimum model through `[tier_minimum]`, or its `default` when the item has none. Only channels
+   whose account is inside the perimeter are candidates, even when no channel is available, and the
+   perimeter binds sends the developer starts as well as bosun's. Models are taken weakest
+   first from the minimum up (skipping models with no channel inside the perimeter), and a model's
+   channel is **available** when its quota's slack is 0 or more, where slack is
+   `elapsed / length + pace_margin - used` over the quota's worst window (a window with no reset
+   time limits nothing; `internal/quota`'s `Slack`). The first model with an available channel
+   wins, and among its channels the largest slack: a channel whose quota cannot be read is
+   available but ranks after every channel with a reading, and a tie goes to the channel listed
+   first (`quota.Resolve`; `channel.Resolver`). A record that ran before reuses its recorded
+   `model` and `harness` while that channel is inside the perimeter, available and the model is
+   still ranked at the tier's minimum or above, so an unblock goes back to the model that began
+   the work; otherwise the tier resolves again. With no channel available inside the perimeter,
+   the send still goes, to the best allowed channel of the weakest qualifying model that has one,
+   and says which quota is ahead of pace and why in a `warnings` line (bosun, not a send the
+   developer starts, holds instead, [`bosun.md`](bosun.md)).
 3. Pick the agent. An agent is a pane whose foreground program is not its shell: its kind
    is that program's name, its name the pane's label (which says its harness, below), and its status what the program last
    reported to rex (`program_status`), none when it reported nothing. Rex lists them
@@ -932,9 +965,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      a missing one is created. A file that does not parse fails the dispatch, naming it: no tab or
      agent is made, and the record stays as it was.
   4. Start the agent in the tab's pane as a session's spawn does (§9.1 step 4), with the
-     `command` (or `kind`) and `args` of the channel the item's tier resolves to (§9.1 step 2), the
-     harness's `args` first, then the channel's; a record that ran before keeps its channel while
-     it is available, as an unblock needs. The claim writes `pane`, `ws`, `model` and `harness`
+     `command` (or `kind`) and `args` of the channel the item's tier resolves to inside the
+     project's perimeter (§9.1 step 2), the harness's `args` first, then the channel's; a record
+     that ran before keeps its channel while it is inside the perimeter and available, as an
+     unblock needs. The claim writes `pane`, `ws`, `model` and `harness`
      together. The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
      `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch; `<repo>-<team>-<n>`, … for a Linear
      ref, its identifier lowercased; `<repo>-bw-a1b2`, … for a private task, its id lowercased) that no live agent has as its

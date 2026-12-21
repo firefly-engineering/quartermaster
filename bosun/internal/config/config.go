@@ -65,6 +65,10 @@ type Project struct {
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
 	// when it has none. Load checks the name; main checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
+	// Accounts is the project's perimeter (ADR 0024): the accounts its work may use. It is not
+	// a bosun.toml key: the worklog's config declares it, and main sets it from `worklog note
+	// projects` through [Config.ResolveAccounts]. Nil before that (unrestricted).
+	Accounts []string `toml:"-"`
 }
 
 // Worklog is how bosun runs the worklog's CLI. Neither key has a developer-specific default.
@@ -157,6 +161,15 @@ func (c *Config) ResolveLinear(byRepo map[string]LinearSource) error {
 		c.Projects[repo] = pr
 	}
 	return errors.Join(errs...)
+}
+
+// ResolveAccounts sets each project's effective perimeter from accountsFor, which returns the
+// accounts repo may use (from `worklog note projects`), or nil when unknown.
+func (c *Config) ResolveAccounts(accountsFor func(repo string) []string) {
+	for repo, pr := range c.Projects {
+		pr.Accounts = slices.Clone(accountsFor(repo))
+		c.Projects[repo] = pr
+	}
 }
 
 // wantKey is what a key of the projects table may be.

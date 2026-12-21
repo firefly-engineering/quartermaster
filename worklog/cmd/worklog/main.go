@@ -376,14 +376,15 @@ func verifyPrivate(ctx context.Context, cfg *config.Config, h host, stderr io.Wr
 	var errs []error
 	var git private.Git // looked up at the first private project: a config with none needs no git
 	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
-		p := cfg.Projects.Repos[repo].Private
+		pr := cfg.Projects.Project(repo)
+		p := pr.Private
 		if p == nil {
 			continue
 		}
 		if git == nil {
 			git = private.GitRunner(h.path("git"), h.environ)
 		}
-		dir := cfg.Projects.Project(repo).Path
+		dir := pr.Path
 		if dir == "" {
 			errs = append(errs, fmt.Errorf("projects.%q.private: no checkout path: set projects.root or its path", repo))
 			continue
@@ -416,9 +417,9 @@ func (h host) path(name string) string {
 // path the worklog knows it by, and is looked up only when a call needs it.
 func beadwork(cfg config.Config, h host) *tracker.SyncedBeadwork {
 	dirs := map[string]string{}
-	for repo, pr := range cfg.Projects.Repos {
-		if pr.Private != nil {
-			dirs[repo] = cfg.Projects.Project(repo).Path
+	for repo := range cfg.Projects.Repos {
+		if pr := cfg.Projects.Project(repo); pr.Private != nil {
+			dirs[repo] = pr.Path
 		}
 	}
 	if len(dirs) == 0 {

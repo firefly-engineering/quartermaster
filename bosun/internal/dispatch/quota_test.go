@@ -272,3 +272,120 @@ func TestQuotaNeutralByDefault(t *testing.T) {
 		t.Errorf("dispatches %q, raised %v", got, s.raised)
 	}
 }
+
+// TestQuotaPerimeter: a fenced project is held when its own channels are over pace even though an
+// outside channel is on pace, and an unfenced project does not fall back onto a reserved account.
+func TestQuotaPerimeter(t *testing.T) {
+	t.Parallel()
+	rs := worklog.Rituals{
+		Models: []worklog.Model{
+			{Name: "gemini-carbon", Channels: []worklog.Channel{
+				{Harness: "agy", Quota: worklog.Quota{Account: "antigravity", Pool: "Gemini Models"}},
+			}},
+			{Name: "opus-high", Channels: []worklog.Channel{
+				{Harness: "claude", Quota: worklog.Quota{Account: "claude"}},
+				{Harness: "claude-work", Quota: worklog.Quota{Account: "work"}},
+			}},
+		},
+		TierMinimum: map[string]string{"default": "opus-high", tier: "gemini-carbon"},
+		Harnesses: map[string]worklog.Harness{
+			"claude":      {Kind: "claude", Account: "claude"},
+			"claude-work": {Kind: "claude", Account: "work"},
+			"agy":         {Kind: "antigravity", Account: "antigravity"},
+		},
+	}
+	meter := func(t *testing.T, claudeUsed, workUsed, agyGeminiUsed float64) quota.Meter {
+		t.Helper()
+		dir := t.TempDir()
+		rec := func(acct string, used float64) {
+			in := fmt.Sprintf(`{"rate_limits":{"five_hour":{"used_percentage":%g,"resets_at":%d}}}`, used*100, quotaNow.Add(150*time.Minute).Unix())
+			if err := quota.Record(dir, acct, []byte(in), quotaNow); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec("claude", claudeUsed)
+		rec("work", workUsed)
+		return quota.Meter{Dir: dir, Now: func() time.Time { return quotaNow },
+			Agy: func(context.Context) ([]byte, error) { return agyUsage(agyGeminiUsed, 0), nil }}
+	}
+
+	t.Run("fenced project held when its own channel is over pace despite outside channel on pace", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("work/app", 1))
+		f.Add(ready("me/app", 1))
+		cfg := ghCfg(9, "work/app", "me/app")
+		w := cfg.Projects["work/app"]
+		w.Accounts = []string{"work"}
+		cfg.Projects["work/app"] = w
+		m := cfg.Projects["me/app"]
+		m.Accounts = []string{"antigravity", "claude"}
+		cfg.Projects["me/app"] = m
+
+		n := &notes{}
+		var out strings.Builder
+		// work is over pace (0.9); claude and agy are on pace (0.1).
+		p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: rs, Quota: meter(t, 0.1, 0.9, 0.1)}
+		if err := p.Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := dispatched(n), []string{"dispatch app-1 fresh"}; !slices.Equal(got, want) {
+			t.Errorf("dispatches %q, want only me/app (%q); out:\n%s", got, want, &out)
+		}
+		if !strings.Contains(out.String(), "work/app#1: held back:") || !strings.Contains(out.String(), "claude-work (work)") {
+			t.Errorf("report lacks work/app hold on work:\n%s", &out)
+		}
+		if strings.Contains(out.String(), "opus-high on claude (claude)") {
+			t.Errorf("work/app hold mentioned outside channel claude:\n%s", &out)
+		}
+	})
+
+	t.Run("unfenced project held when non-reserved accounts are over pace despite reserved account on pace", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("work/app", 1))
+		f.Add(ready("me/app", 1))
+		cfg := ghCfg(9, "work/app", "me/app")
+		w := cfg.Projects["work/app"]
+		w.Accounts = []string{"work"}
+		cfg.Projects["work/app"] = w
+		m := cfg.Projects["me/app"]
+		m.Accounts = []string{"antigravity", "claude"}
+		cfg.Projects["me/app"] = m
+
+		n := &notes{}
+		var out strings.Builder
+		// claude and agy are over pace (0.9); reserved work is on pace (0.1).
+		p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: rs, Quota: meter(t, 0.9, 0.1, 0.9)}
+		if err := p.Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := dispatched(n), []string{"dispatch app-1 fresh"}; !slices.Equal(got, want) {
+			t.Errorf("dispatches %q, want only work/app (%q); out:\n%s", got, want, &out)
+		}
+		if !strings.Contains(out.String(), "me/app#1: held back:") || !strings.Contains(out.String(), "dispatched ^app-1 in work/app") {
+			t.Errorf("report:\n%s", &out)
+		}
+	})
+
+	t.Run("unblock respects project perimeter", func(t *testing.T) {
+		t.Parallel()
+		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("work/app", "app-5", 5)}}}
+		rv := &reviews{prs: map[string][]automerge.Open{"work/app": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+		cfg := ghCfg(4, "work/app")
+		w := cfg.Projects["work/app"]
+		w.Accounts = []string{"work"}
+		cfg.Projects["work/app"] = w
+		var out strings.Builder
+		p := Pass{Notes: n, Reviews: rv, GitHub: trackertest.New(t), Out: &out, Rituals: rs, Quota: meter(t, 0.1, 0.9, 0.1)}
+		if err := p.Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := dispatched(n); got != nil {
+			t.Errorf("dispatches %q, want none", got)
+		}
+		if !strings.Contains(out.String(), "not unblocked") || !strings.Contains(out.String(), "claude-work") {
+			t.Errorf("report:\n%s", &out)
+		}
+	})
+}

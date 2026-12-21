@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -1308,5 +1310,67 @@ esac
 	}
 	if n := strings.Count(string(calls), " pulse "); n != 1 {
 		t.Errorf("%d pulse calls, want 1:\n%s", n, calls)
+	}
+}
+
+// TestTickPerimeterFromWorklog verifies end-to-end that `bosun tick` takes each project's
+// perimeter (including `<owner>/*` wildcards and `default_accounts`) from `worklog note projects`
+// and holds a fenced project when its own account is over pace even though an outside account is
+// on pace.
+func TestTickPerimeterFromWorklog(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	bin, home := t.TempDir(), t.TempDir()
+	cacheDir := quota.CacheDir("", home)
+	record := func(acct string, used float64) {
+		in := fmt.Sprintf(`{"rate_limits":{"five_hour":{"used_percentage":%g,"resets_at":%d}}}`, used*100, now.Add(150*time.Minute).Unix())
+		if err := quota.Record(cacheDir, acct, []byte(in), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// claude is on pace (10% used); reserved work is ahead of pace (90% used).
+	record("claude", 0.1)
+	record("work", 0.9)
+
+	log := filepath.Join(bin, "calls")
+	gh := script(t, bin, "gh", `case "$*" in
+  *"work/app"*) echo '[{"number":1,"title":"Work task","url":"https://github.com/work/app/issues/1","state":"OPEN","labels":[{"name":"ready-for-agent"}]}]' ;;
+  *"me/app"*) echo '[{"number":2,"title":"Personal task","url":"https://github.com/me/app/issues/2","state":"OPEN","labels":[{"name":"ready-for-agent"}]}]' ;;
+  *) echo '[]' ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  *" projects "*) echo '{"default_accounts":["claude"],"projects":[{"repo":"work/*","accounts":["work"]}]}' ;;
+  *" rituals "*) echo '{"rituals":[],"models":[{"name":"opus","channels":[{"harness":"claude","quota":{"account":"claude"}},{"harness":"claude-work","quota":{"account":"work"}}]}],"tier_minimum":{"default":"opus"},"harnesses":{"claude":{"kind":"claude","account":"claude"},"claude-work":{"kind":"claude","account":"work"}}}' ;;
+  *" read "*) echo '{"note":{"objectives":[],"projects":[]},"records":[]}' ;;
+  *" item "*) echo '{"record":{"id":"app-2","state":"TODO","kind":"issue","repo":"me/app","ref":"me/app#2"}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[github]\nbudget_floor = 0\n[dispatch]\nmax = 4\n" +
+		"[projects.\"work/app\".dispatch]\nmax = 2\n" +
+		"[projects.\"me/app\".dispatch]\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.now = func() time.Time { return now }
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return gh, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "work/app#1: held back:") || !strings.Contains(out.String(), "dispatched ^app-2 in me/app") {
+		t.Fatalf("stdout:\n%s", out.String())
 	}
 }

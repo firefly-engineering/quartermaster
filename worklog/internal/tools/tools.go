@@ -282,8 +282,9 @@ func All(d Deps) []Tool {
 		},
 		Def[ProjectsReadInput, ProjectsReadOutput]{
 			Name: "projects_read", Verb: "projects", ReadOnly: true,
-			Description: "List the projects the config declares, sorted, each with its Linear team and optional Linear " +
-				"project when it has one (`projects.\"o/r\".linear`), read-only. bosun takes the mapping from here.",
+			Description: "List the projects and `<owner>/*` tables the config declares, sorted, each with its Linear " +
+				"mapping and effective accounts perimeter, plus default_accounts (non-reserved accounts), read-only. " +
+				"bosun takes each project's Linear team and perimeter from here.",
 			Run: d.projectsRead,
 		},
 		Def[ProjectsActiveInput, ProjectsActiveOutput]{

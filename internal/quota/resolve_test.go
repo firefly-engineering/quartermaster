@@ -90,7 +90,7 @@ func TestResolve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := Resolve(models, tt.minimum, func(q Quota) Headroom { return tt.readings[q] })
+			got, err := Resolve(models, tt.minimum, nil, func(q Quota) Headroom { return tt.readings[q] })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,6 +102,67 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestResolvePerimeter(t *testing.T) {
+	t.Parallel()
+	claude := Quota{Account: "claude"}
+	agyGemini := Quota{Account: "agy", Pool: "Gemini Models"}
+	work := Quota{Account: "work"}
+	models := []Model{
+		{Name: "gemini", Quotas: []Quota{agyGemini}},
+		{Name: "opus", Quotas: []Quota{claude, work}},
+	}
+	known := func(s float64) Headroom { return Headroom{Slack: s, Known: true} }
+	personal := map[string]bool{"claude": true, "agy": true}
+	fenced := map[string]bool{"work": true}
+
+	tests := []struct {
+		name     string
+		minimum  string
+		allowed  map[string]bool
+		readings map[Quota]Headroom
+		model    string
+		channel  int
+		none     bool
+	}{
+		{"fenced project skips weaker outside model and uses its own account", "gemini", fenced,
+			map[Quota]Headroom{agyGemini: known(0.9), claude: known(0.9), work: known(0.1)}, "opus", 1, false},
+		{"fenced project never crosses perimeter even when nothing inside is available", "gemini", fenced,
+			map[Quota]Headroom{agyGemini: known(0.9), claude: known(0.9), work: known(-0.5)}, "opus", 1, true},
+		{"reserved account is skipped when not in allowed, even with more slack", "opus", personal,
+			map[Quota]Headroom{claude: known(0.1), work: known(0.9)}, "opus", 0, false},
+		{"reserved account is skipped even when all non-reserved accounts are over pace", "opus", personal,
+			map[Quota]Headroom{claude: known(-0.3), work: known(0.9)}, "opus", 0, true},
+		{"project naming reserved account uses it", "opus", fenced,
+			map[Quota]Headroom{claude: known(0.9), work: known(0.2)}, "opus", 1, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Resolve(models, tt.minimum, tt.allowed, func(q Quota) Headroom {
+				if !tt.allowed[q.Account] {
+					t.Errorf("read called for outside account %q", q.Account)
+				}
+				return tt.readings[q]
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if models[got.Model].Name != tt.model || got.Channel != tt.channel || got.None != tt.none {
+				t.Errorf("Resolve = %s channel %d none=%v; want %s channel %d none=%v",
+					models[got.Model].Name, got.Channel, got.None, tt.model, tt.channel, tt.none)
+			}
+		})
+	}
+	// Empty non-nil perimeter leaves nothing to run on.
+	if _, err := Resolve(models, "gemini", map[string]bool{}, nil); err == nil {
+		t.Error("empty perimeter resolved")
+	}
+	// A perimeter that covers no model at or above minimum fails.
+	if _, err := Resolve(models, "opus", map[string]bool{"agy": true}, nil); err == nil {
+		t.Error("perimeter with no qualifying channel resolved")
+	}
+}
+
 // A missing reading of the tests above is Headroom{}: unknown, so available. Not reading what a
 // weaker model already settled keeps `agy usage` from running for nothing.
 func TestResolveReadsOnlyWhatItNeeds(t *testing.T) {
@@ -109,7 +170,7 @@ func TestResolveReadsOnlyWhatItNeeds(t *testing.T) {
 	a, b := Quota{Account: "a"}, Quota{Account: "b"}
 	models := []Model{{Name: "weak", Quotas: []Quota{a}}, {Name: "strong", Quotas: []Quota{b}}}
 	var asked []Quota
-	if _, err := Resolve(models, "weak", func(q Quota) Headroom {
+	if _, err := Resolve(models, "weak", nil, func(q Quota) Headroom {
 		asked = append(asked, q)
 		return Headroom{Slack: 1, Known: true}
 	}); err != nil {
@@ -122,10 +183,10 @@ func TestResolveReadsOnlyWhatItNeeds(t *testing.T) {
 
 func TestResolveUnknownMinimum(t *testing.T) {
 	t.Parallel()
-	if _, err := Resolve([]Model{{Name: "a", Quotas: []Quota{{Account: "x"}}}}, "b", nil); err == nil {
+	if _, err := Resolve([]Model{{Name: "a", Quotas: []Quota{{Account: "x"}}}}, "b", nil, nil); err == nil {
 		t.Error("an unknown minimum resolved")
 	}
-	if _, err := Resolve([]Model{{Name: "a"}}, "a", nil); err == nil {
+	if _, err := Resolve([]Model{{Name: "a"}}, "a", nil, nil); err == nil {
 		t.Error("a model with no channels resolved")
 	}
 }

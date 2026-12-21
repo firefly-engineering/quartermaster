@@ -28,7 +28,8 @@ Built today:
 - `worklog migrate [--date <date>]`: a one-off that turns the open work of the latest note of the
   old layout into records ([spec §4.7](docs/spec.md#47-the-journal-and-worklog-migrate)).
 - `worklog quota record --account <name>`: keep an account's usage from a status line's JSON on stdin,
-  which bosun paces by ([spec §6](docs/spec.md#6-mcp-tools)).
+  which bosun paces by ([spec §6](docs/spec.md#6-mcp-tools)). A reserved Claude account's status
+  line pipes into the same command with its own `--account <name>`.
 - `worklog jump <record-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
   to where focus was ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)). A CLI command only.
 - `worklog send <vault> <date> <record-id>`: the ▶ button handler
@@ -53,6 +54,9 @@ programs, `[[model]]` lists the models they serve, weakest first, each with its 
 harness, the arguments that select the model on it, and the quota it draws on), and
 `[tier_minimum]` maps each work item's tier to the weakest model that may run it; by default
 every tier runs on the built-in `claude` harness ([spec §3](docs/spec.md#3-configuration)).
+A project (or `[projects."<owner>/*"]`) may set `accounts = [...]` as its **perimeter**, and
+`[account.<name>] reserved = true` restricts an account to projects that name it; a reserved
+Claude account's status line pipes into `worklog quota record --account <name>`.
 
 Each `note` verb runs the MCP tool of the same operation. It takes the tool's input as one
 JSON object argument, `{}` when left out, and prints the tool's output as JSON:
@@ -83,7 +87,7 @@ worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in 
 | `dashboard` | `dashboard` | writes `Work items.base` and `Dashboard.md` |
 | `refresh` | `refresh` | reconciles the records with GitHub, Linear and rex |
 | `rituals` | `rituals` | runs the configured rituals' checks and keeps their records |
-| `projects` | `projects_read` | lists the configured projects, with their Linear teams |
+| `projects` | `projects_read` | lists the configured projects and `<owner>/*` tables, with their Linear teams and effective accounts |
 | `send` | `prompt_send` | sends a record's prompt to its session |
 | `dispatch` | `task_dispatch` | starts work on a ref or a record, in its project's session or a fresh agent |
 | `private_task` | `private_task` | writes to a project's private tracker |

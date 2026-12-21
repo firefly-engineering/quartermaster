@@ -68,10 +68,11 @@ the cwd.
 
 ### Projects
 
-`[projects."<owner>/<repo>"]` declares a project bosun works on. Which Linear issues belong to it
-is not declared here: the worklog's config declares it once, as `projects."<owner>/<repo>".linear`
-(spec §3), and bosun reads it through `worklog note projects` at the start of a tick that runs
-the dispatch or the merge pass:
+`[projects."<owner>/<repo>"]` declares a project bosun works on. Which Linear issues belong to it,
+and which accounts its **perimeter** admits ([ADR 0024](adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md)),
+are not declared here: the worklog's config declares them once (`projects."<owner>/<repo>"`,
+`projects."<owner>/*"`, and `[account.<name>] reserved`, spec §3), and bosun reads them through
+`worklog note projects` at the start of a tick that runs the dispatch or the merge pass:
 
 ```toml
 # worklog.toml
@@ -494,7 +495,7 @@ While a ritual is due, the pass holds back what its `scope` covers:
 | Scope | Holds back |
 |---|---|
 | `global` | everything: no unblock, no pick |
-| `harness:<name>` | an unblock of an item, and a pick, whose tier has no channel off that harness: the tier of the issue's label, else its project's. A tier with a channel on another harness is not held: the quota resolution below passes over the due harness's channels |
+| `harness:<name>` | an unblock of an item, and a pick, whose tier has no channel inside the project's perimeter off that harness: the tier of the issue's label, else its project's. A tier with an allowed channel on another harness is not held: the quota resolution below passes over the due harness's channels |
 | `project:<owner/repo>` | that project's unblocks and picks |
 
 bosun does not know which channels a tier may run on: the worklog does, through `[tier_minimum]`
@@ -571,16 +572,21 @@ reading kept: pipe the status line into ...`.
 
 **The hold.** For a pick, a batch (by the batch's tier) or an unblock, the pass takes the models
 that qualify for its tier, weakest first, and resolves them with the worklog's resolver
-(`internal/quota`): the weakest model with an available channel wins, a channel being available
-while its quota's slack is 0 or more or unknown. The work is held only when no qualifying channel
-is available. A tier whose weakest model's quota is ahead of pace therefore still goes through a
-stronger model, or the same model on another quota, that has headroom. The same holds for a triage
-dispatch of a project and the unblock of an `IN_REVIEW` item. The channels of a harness with a due
-[ritual](#rituals) are not counted. The first hold of a tier in a tick is named on the output, with
-why each qualifying channel was out: `dispatch: held back for tier basic-implementation:
-gemini-carbon on agy (Gemini Models): ahead of pace: 5h window 80% used, 50% elapsed, resets ...;
-opus-high on claude (claude): ahead of pace: ...`. Running agents are never stopped, and
-`task_dispatch`, `prompt_send` and ▶, which the developer starts, are never held. A quota ahead of
+(`internal/quota`) restricted to the project's effective **perimeter** (`accounts` from `worklog
+note projects`, excluding `reserved` accounts unless the project or its `<owner>/*` table names
+them): the weakest model with an available allowed channel wins, a channel being available
+while its quota's slack is 0 or more or unknown. The work is held when no qualifying channel
+inside the project's perimeter is available — a fenced project is held when its own channels are
+ahead of pace even if an outside channel has headroom, and an unfenced project never falls back
+onto a reserved account. A tier whose weakest model's quota is ahead of pace therefore still goes
+through a stronger model, or the same model on another quota inside the perimeter, that has
+headroom. The same holds for a triage dispatch of a project and the unblock of an `IN_REVIEW` item.
+The channels of a harness with a due [ritual](#rituals) are not counted. The first hold of a tier
+within a perimeter in a tick is named on the output, with why each qualifying allowed channel was
+out: `dispatch: held back for tier basic-implementation: gemini-carbon on agy (Gemini Models):
+ahead of pace: 5h window 80% used, 50% elapsed, resets ...; opus-high on claude (claude): ahead
+of pace: ...`. Running agents are never stopped, and `task_dispatch`, `prompt_send` and ▶, which
+the developer starts, are never held (though the perimeter still binds them). A quota ahead of
 pace is the [`quota-<account>` or `quota-<account>-<pool>` event](#events), one per quota, which
 `attention` lists, so you see it before starting work by hand; a later tick that reads the quota on
 pace closes it. The per-account event of ADR 0020 (`bosun-quota-<account>`) is closed as cleared

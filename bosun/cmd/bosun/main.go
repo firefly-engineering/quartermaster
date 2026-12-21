@@ -176,10 +176,11 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		failAll(rec, "dispatch", projectsWith(all, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return errors.Join(expErr, err, flushEvents(ctx, all, h, rec))
 	}
-	// The worklog's config declares each project's Linear team (spec §3); the passes need it. It is
-	// read after the wildcards are expanded, so an expanded project gets its team too.
-	if err := resolveLinear(ctx, &cfg, h); err != nil {
-		err = fmt.Errorf("linear: %w", err)
+	// The worklog's config declares each project's Linear team and perimeter (spec §3, ADR 0024);
+	// the passes need them. Read after the wildcards are expanded, so an expanded project gets
+	// its team and perimeter too.
+	if err := resolveProjects(ctx, &cfg, h); err != nil {
+		err = fmt.Errorf("projects: %w", err)
 		failAll(rec, "auto-merge", projectsWith(cfg, func(p config.Project) bool { return p.AutoMerge != nil }), err)
 		failAll(rec, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return errors.Join(expErr, err, flushEvents(ctx, cfg, h, rec))
@@ -231,10 +232,10 @@ func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h hos
 	return nil
 }
 
-// resolveLinear sets each project's Linear source in cfg from the worklog's config, through
-// `worklog note projects`. A config with no project that has a dispatch or an auto_merge table,
-// the only passes that read Linear, looks up no worklog.
-func resolveLinear(ctx context.Context, cfg *config.Config, h host) error {
+// resolveProjects sets each project's Linear source and accounts perimeter in cfg from the
+// worklog's config, through `worklog note projects`. A config with no project that has a
+// dispatch or an auto_merge table looks up no worklog.
+func resolveProjects(ctx context.Context, cfg *config.Config, h host) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil }) {
 		return nil
 	}
@@ -242,13 +243,16 @@ func resolveLinear(ctx context.Context, cfg *config.Config, h host) error {
 	if err != nil {
 		return err
 	}
-	linears, err := wl.Linears(ctx)
+	pcs, err := wl.Projects(ctx)
 	if err != nil {
 		return err
 	}
-	byRepo := make(map[string]config.LinearSource, len(linears))
-	for repo, l := range linears {
-		byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
+	cfg.ResolveAccounts(pcs.AccountsFor)
+	byRepo := map[string]config.LinearSource{}
+	for repo := range cfg.Projects {
+		if l, ok := pcs.LinearFor(repo); ok {
+			byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
+		}
 	}
 	return cfg.ResolveLinear(byRepo)
 }

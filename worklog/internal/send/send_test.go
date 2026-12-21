@@ -2,12 +2,15 @@ package send
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -674,4 +677,55 @@ func TestSendReviewNoExe(t *testing.T) {
 		t.Fatalf("got %v, want an error about the executable", err)
 	}
 	assertNothingSent(t, f)
+}
+
+// TestSendPerimeter: a project fenced to one account spawns that account's harness even when
+// another account has more slack (and even when the fenced account is ahead of pace).
+func TestSendPerimeter(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, "idle")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	record := func(acct string, used float64) {
+		in := fmt.Sprintf(`{"rate_limits":{"five_hour":{"used_percentage":%v,"resets_at":%d}}}`, used*100, now.Add(150*time.Minute).Unix())
+		if err := quota.Record(dir, acct, []byte(in), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Personal claude has plenty of slack (10% used); work account is ahead of pace (80% used).
+	record("claude", 0.1)
+	record("work", 0.8)
+	s.Meter = quota.Meter{Dir: dir, Now: func() time.Time { return now }}
+	s.Config.Harness = map[string]config.Harness{
+		"claude":      {Kind: "claude"},
+		"claude-work": {Kind: "claude", Command: "claude-work", Account: "work"},
+	}
+	s.Config.Account = map[string]config.Account{"work": {Reserved: true}}
+	s.Config.Models = []config.Model{
+		{Name: "opus", Channels: []config.Channel{
+			{Harness: "claude"},
+			{Harness: "claude-work"},
+		}},
+	}
+	s.Config.TierMinimum = map[string]string{config.DefaultTier: "opus"}
+	s.Config.Projects.Wildcards = map[string]config.Project{
+		"o": {Accounts: []string{"work"}},
+	}
+
+	got, err := s.Send(context.Background(), vault, date, "batch-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Harness != "claude-work" || got.Model != "opus" {
+		t.Fatalf("sent on %s/%s, want opus/claude-work", got.Model, got.Harness)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "work") {
+		t.Errorf("warnings = %q, want warning naming work quota ahead of pace", got.Warnings)
+	}
+	if w := f.Writes(); !strings.Contains(w, "claude-work") {
+		t.Errorf("rex writes did not start claude-work:\n%s", w)
+	}
+	if r := getRecord(t, vault, "batch-c"); r.Harness != "claude-work" || r.Model != "opus" {
+		t.Errorf("record harness/model = %s/%s, want claude-work/opus", r.Harness, r.Model)
+	}
 }

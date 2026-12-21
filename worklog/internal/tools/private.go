@@ -74,7 +74,7 @@ func (d Deps) needPrivate(project string) error {
 	if !tracker.ValidRepo(project) {
 		return fmt.Errorf("private_task: project %q: want owner/repo", project)
 	}
-	if d.Config.Projects.Repos[project].Private == nil || d.Beadwork == nil {
+	if d.Config.Projects.Project(project).Private == nil || d.Beadwork == nil {
 		return fmt.Errorf("private_task: %s has no private tracker: set `private = { remote = \"<remote>\" }` in its [projects.%q] table (ADR 0017)", project, project)
 	}
 	return nil
