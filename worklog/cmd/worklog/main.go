@@ -34,6 +34,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -80,6 +81,7 @@ func usage(stderr io.Writer) int {
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
 		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] <record-id>\n"+
+		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
@@ -113,6 +115,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return ritualVerb(args[1:], stdout, stderr, h)
 	case "review":
 		return reviewVerb(args[1:], stdout, stderr, h)
+	case "publish":
+		return publishVerb(args[1:], stdout, stderr, h)
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
@@ -290,6 +294,32 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog review:", err)
+		return 1
+	}
+	return 0
+}
+
+// publishVerb is `worklog publish [--force] <id>` (spec §9.2): the publisher on one sandboxed
+// run awaiting publication or refused; --force passes the deny and size gates. Not a tool: forcing
+// is the developer's call.
+func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
+	var date string
+	var force bool
+	cfg, rest, err := configFlagsWith("publish", args, stderr, h, func(fs *flag.FlagSet) {
+		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
+		fs.BoolVar(&force, "force", false, "publish past the deny and size gates")
+	})
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
+		return usage(stderr)
+	}
+	if err == nil {
+		var a refresh.Applied
+		if a, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force); err == nil {
+			_, err = fmt.Fprintln(stdout, a.Item, a.To, a.Summary)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog publish:", err)
 		return 1
 	}
 	return 0
@@ -490,7 +520,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		GHCache: ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		Ritual:  ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, jj, git)}
+		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, jj, git), Format: formatter(h)}
 }
 
 // playpen prepares sandboxed fresh dispatches (ADR 0025): playpen.command found on PATH, nix,
@@ -519,6 +549,19 @@ func ritualRunner(h host) ritual.Runner {
 			return err
 		}
 		_, err = command.Run(ctx, path, "", h.environ, argv[1:])
+		return err
+	}
+}
+
+// formatter runs a project's formatter for the publisher: argv[0] looked up on PATH, in dir, in
+// this process's environment.
+func formatter(h host) func(context.Context, string, []string) error {
+	return func(ctx context.Context, dir string, argv []string) error {
+		path, err := h.lookPath(argv[0])
+		if err != nil {
+			return err
+		}
+		_, err = command.Run(ctx, path, dir, h.environ, argv[1:])
 		return err
 	}
 }

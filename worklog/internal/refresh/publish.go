@@ -1,0 +1,431 @@
+package refresh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/internal/ghstack"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+// The publisher (spec §9.2, ADR 0025) publishes a sandboxed run's reported changes from outside
+// the sandbox: it fetches them, judges them with publish.Check, formats them with the project's
+// trunk formatter, signs them with the developer's jj config, pushes each under the name the
+// worker reported and opens or updates one PR each. No model runs in it, and nothing of the
+// worker's runs: jj and git read the commits as data, from the project, never from the clone,
+// and never from a checkout of the worker's tree, except the formatter's scratch checkouts.
+
+// RefusedPrefix starts the summary of a record whose run the publisher refused; attention lists it.
+const RefusedPrefix = "publish refused:"
+
+// The gates the publisher refuses at outside publish.Check's.
+const (
+	gateProject = "project"
+	gateFormat  = "format"
+	gateSign    = "sign"
+)
+
+// published is what one publishing pushed and opened, bottom of the stack first.
+type published struct {
+	branches []string // pushed; set as each push succeeds, so a later failure still records them
+	prs      []string // the PRs' URLs
+}
+
+// publishApply is a publishing's part of a move: the branches it pushed, the bottom PR, and the
+// record's publish value after it ("" published, awaiting or refused).
+type publishApply struct {
+	was      string // the record's publish value when read
+	branches []string
+	pr       string
+	publish  string
+}
+
+// publishMove publishes changes, a report's, for rec and plans the record's change: IN_REVIEW
+// with the bottom PR once published, WAITING with the refusal when a gate refuses. A failure
+// that is no refusal (a fetch, a push, GitHub) leaves the record awaiting, with what it pushed
+// recorded, for the next refresh; reason says why. m is the move so far: the report's, or none.
+func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, changes []Change, force bool) (move, string) {
+	res, err := g.publishRun(ctx, rec, changes, force)
+	m.pub = &publishApply{was: rec.Publish, branches: rec.Branches}
+	if len(res.branches) > 0 {
+		m.pub.branches = mergeBranches(rec.Branches, res.branches)
+	}
+	var refusal *publish.Refusal
+	switch {
+	case errors.As(err, &refusal):
+		m = m.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
+		m.pub.publish, m.Publish = record.PublishRefused, record.PublishRefused
+		return m, ""
+	case err != nil:
+		m.pub.publish, m.Publish = record.PublishAwaiting, record.PublishAwaiting
+		return m, "publish: " + err.Error() + "; retried next refresh"
+	}
+	m = m.transition(note.InReview, res.prs[0])
+	m.PR, m.pub.pr = res.prs[0], res.prs[0]
+	m.Publish = "published"
+	m.Branches = res.branches
+	return m, ""
+}
+
+// mergeBranches is had with every branch of pushed it lacks, in order.
+func mergeBranches(had, pushed []string) []string {
+	out := append([]string(nil), had...)
+	for _, b := range pushed {
+		if !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// publishRun publishes changes of rec's run. A gate's no is a *publish.Refusal.
+func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes []Change, force bool) (published, error) {
+	var out published
+	owner, name, run := dispatch.SplitCheckout(rec.WS)
+	repo := owner + "/" + name
+	project := g.Projects.Project(repo).Path
+	switch {
+	case project == "":
+		return out, errors.New("the project's checkout is not known")
+	case g.GH == nil || g.JJ == nil || g.Git == nil:
+		return out, errors.New("jj, git and gh are needed to publish")
+	case !dispatch.IsJJ(project):
+		return out, &publish.Refusal{Gate: gateProject, Reason: "the publisher needs a jj checkout of the project"}
+	}
+	jj := func(args ...string) (string, error) {
+		b, err := g.JJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		return string(b), err
+	}
+	// A clone's bookmarks are fetched under qm/<run>/; a workspace's are the worker's own names.
+	prefix := ""
+	if dispatch.IsClone(rec.WS) {
+		if err := g.jjFetch(ctx, project, rec.WS, run); err != nil {
+			return out, fmt.Errorf("fetching the run's commits: %w", err)
+		}
+		prefix = "qm/" + run + "/"
+	}
+	api := ghstack.New(g.GH)
+	trunk, err := api.DefaultBranch(ctx, repo)
+	if err != nil {
+		return out, err
+	}
+	if _, err := jj("git", "fetch", "--remote", "origin"); err != nil {
+		return out, fmt.Errorf("fetching origin: %w", err)
+	}
+	// Trunk is origin's, never a local bookmark: in a workspace run the worker may have moved any.
+	remote, err := headsOf(jj, true)
+	if err != nil {
+		return out, err
+	}
+	base := remote[trunk]
+	if base == "" {
+		return out, fmt.Errorf("origin has no branch %s", trunk)
+	}
+	local, err := headsOf(jj, false)
+	if err != nil {
+		return out, err
+	}
+
+	facts := publish.Facts{Trunk: trunk}
+	below, complete := base, true
+	for _, c := range changes {
+		h := publish.Head{Bookmark: c.Bookmark, Commit: local[prefix+c.Bookmark]}
+		if _, ok := remote[c.Bookmark]; ok {
+			facts.Taken = append(facts.Taken, c.Bookmark)
+		}
+		if h.Commit == "" {
+			complete = false
+		} else {
+			if h.OnBelow, err = holds(jj, below+" & ::"+h.Commit); err != nil {
+				return out, err
+			}
+			if h.Ahead, err = holds(jj, h.Commit+" ~ ::"+below); err != nil {
+				return out, err
+			}
+			below = h.Commit
+		}
+		facts.Heads = append(facts.Heads, h)
+	}
+	gitDir, err := jj("git", "root")
+	if err != nil {
+		return out, err
+	}
+	gitDir = strings.TrimSpace(gitDir)
+	if complete {
+		if facts.Merges, err = holds(jj, "merges() & ("+base+".."+below+")"); err != nil {
+			return out, err
+		}
+		if facts.Paths, facts.Lines, err = g.diffStat(ctx, jj, gitDir, base, below); err != nil {
+			return out, err
+		}
+	}
+	pol := g.Publish(repo)
+	if r := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force}); r != nil {
+		return out, r
+	}
+
+	if pol.Format != nil {
+		if err := g.format(ctx, project, rec.WS, pol.Format, base, prefix, changes); err != nil {
+			return out, err
+		}
+		if local, err = headsOf(jj, false); err != nil {
+			return out, err
+		}
+	}
+	top := local[prefix+changes[len(changes)-1].Bookmark]
+	// What origin has is published, signed then: signing it again would remake the same commit
+	// (an ed25519 signature is deterministic), which jj refuses.
+	if _, err := jj("sign", "-r", base+".."+top+` ~ ::remote_bookmarks(remote=exact:"origin")`); err != nil {
+		return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
+	}
+	if local, err = headsOf(jj, false); err != nil {
+		return out, err
+	}
+
+	for _, c := range changes {
+		args := []string{"--git-dir", gitDir, "push", "--porcelain", "origin"}
+		if old, ok := remote[c.Bookmark]; ok {
+			args = append(args, "--force-with-lease=refs/heads/"+c.Bookmark+":"+old)
+		}
+		if _, err := g.Git(ctx, append(args, local[prefix+c.Bookmark]+":refs/heads/"+c.Bookmark)...); err != nil {
+			return out, fmt.Errorf("pushing %s: %w", c.Bookmark, err)
+		}
+		out.branches = append(out.branches, c.Bookmark)
+	}
+
+	var numbers []int
+	baseBranch := trunk
+	for _, c := range changes {
+		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), publish.Body(c.Body, rec.ID, rec.Ref))
+		if err != nil {
+			return out, err
+		}
+		numbers = append(numbers, p.Number)
+		out.prs = append(out.prs, p.URL)
+		baseBranch = c.Bookmark
+	}
+	if len(numbers) > 1 {
+		if err := api.Stack(ctx, repo, numbers); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// headsOf maps each bookmark to its commit id: the local ones, or origin's. A conflicted one
+// is left out. jj prints the names; no revset is built from them.
+func headsOf(jj func(...string) (string, error), origin bool) (map[string]string, error) {
+	args := []string{"bookmark", "list", "-T", `if(!remote && normal_target, name ++ "\t" ++ normal_target.commit_id() ++ "\n")`}
+	if origin {
+		args = []string{"bookmark", "list", "--remote", "origin", "-T",
+			`if(remote == "origin" && normal_target, name ++ "\t" ++ normal_target.commit_id() ++ "\n")`}
+	}
+	text, err := jj(args...)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, l := range strings.Split(text, "\n") {
+		if name, id, ok := strings.Cut(l, "\t"); ok {
+			out[name] = id
+		}
+	}
+	return out, nil
+}
+
+// holds reports whether revset, built from commit ids only, holds a commit.
+func holds(jj func(...string) (string, error), revset string) (bool, error) {
+	out, err := jj("log", "--no-graph", "--limit", "1", "-r", revset, "-T", `commit_id ++ "\n"`)
+	return strings.TrimSpace(out) != "", err
+}
+
+// diffStat reads the paths the changes touch and the lines they add and remove, from their fork
+// point with trunk to top, with git's numstat on the project's store: NUL-separated and with
+// renames split into a deletion and an addition, so a path moved out of a denied directory
+// counts too. No external diff or textconv runs.
+func (g *gatherer) diffStat(ctx context.Context, jj func(...string) (string, error), gitDir, base, top string) ([]string, int, error) {
+	fork, err := jj("log", "--no-graph", "-r", "fork_point("+base+" | "+top+")", "-T", "commit_id")
+	if err != nil {
+		return nil, 0, err
+	}
+	b, err := g.Git(ctx, "--git-dir", gitDir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z",
+		strings.TrimSpace(fork), top)
+	if err != nil {
+		return nil, 0, err
+	}
+	var paths []string
+	lines := 0
+	for _, rec := range strings.Split(string(b), "\x00") {
+		added, rest, ok := strings.Cut(rec, "\t")
+		if !ok {
+			continue
+		}
+		removed, path, ok := strings.Cut(rest, "\t")
+		if !ok {
+			continue
+		}
+		paths = append(paths, path)
+		for _, n := range []string{added, removed} {
+			if v, err := strconv.Atoi(n); err == nil { // "-" for a binary file
+				lines += v
+			}
+		}
+	}
+	return paths, lines, nil
+}
+
+// format runs the project's formatter, argv, on each change, bottom first, in a scratch jj
+// workspace of the change made beside the run's checkout, and squashes its edits into the change.
+// `{trunk}` in a word is a scratch workspace of trunk, so the formatter is configured from merged
+// code, never from the change. A formatter that fails is a refusal.
+func (g *gatherer) format(ctx context.Context, project, ws string, argv []string, base, prefix string, changes []Change) error {
+	if g.Format == nil {
+		return &publish.Refusal{Gate: gateFormat, Reason: "no formatter runner"}
+	}
+	_, _, run := dispatch.SplitCheckout(ws)
+	scratch, err := os.MkdirTemp(filepath.Dir(ws), "."+run+"-publish-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	jj := func(args ...string) (string, error) {
+		b, err := g.JJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		return string(b), err
+	}
+	// checkout adds a workspace named qm-publish-<run>-<what> at rev, and returns its directory
+	// and a cleanup that forgets it and abandons its working-copy commit.
+	checkout := func(what, rev string) (string, func(), error) {
+		wsName := "qm-publish-" + run + "-" + what
+		dir := filepath.Join(scratch, what)
+		_, _ = jj("workspace", "forget", wsName) // a crashed run's
+		if _, err := g.JJ(ctx, "-R", project, "workspace", "add", "--name", wsName, "-r", rev, dir); err != nil {
+			return "", nil, err
+		}
+		return dir, func() {
+			id, err := jj("log", "--no-graph", "-r", wsName+"@", "-T", "commit_id")
+			_, _ = jj("workspace", "forget", wsName)
+			if err == nil && strings.TrimSpace(id) != "" {
+				_, _ = jj("abandon", strings.TrimSpace(id))
+			}
+		}, nil
+	}
+	words := argv
+	for _, w := range argv {
+		if strings.Contains(w, "{trunk}") {
+			dir, done, err := checkout("trunk", base)
+			if err != nil {
+				return err
+			}
+			defer done()
+			words = make([]string, len(argv))
+			for i, a := range argv {
+				words[i] = strings.ReplaceAll(a, "{trunk}", dir)
+			}
+			break
+		}
+	}
+	for i, c := range changes {
+		local, err := headsOf(jj, false)
+		if err != nil {
+			return err
+		}
+		dir, done, err := checkout(strconv.Itoa(i+1), local[prefix+c.Bookmark])
+		if err != nil {
+			return err
+		}
+		if err := g.Format(ctx, dir, words); err != nil {
+			done()
+			return &publish.Refusal{Gate: gateFormat, Reason: fmt.Sprintf("%s: %s", c.Bookmark, firstLine(err.Error()))}
+		}
+		_, err = g.JJ(ctx, "-R", dir, "squash", "--use-destination-message")
+		done()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// firstLine is s's first line, for a summary, with its last line when it has more: jj puts the
+// root cause of an error last, under "Caused by:".
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	first, rest, ok := strings.Cut(s, "\n")
+	if !ok {
+		return clip(first, 200)
+	}
+	return clip(first, 200) + " (" + clip(strings.TrimSpace(rest[strings.LastIndex(rest, "\n")+1:]), 200) + ")"
+}
+
+// pull is a PR as the API returns it.
+type pull struct {
+	Number int    `json:"number"`
+	URL    string `json:"html_url"`
+}
+
+// upsertPR opens the PR of head on base, or updates the open one head has: its title, body and
+// base. Every value is passed as a raw field (-f), never read from a file.
+func upsertPR(ctx context.Context, api *ghstack.API, repo, owner, head, base, title, body string) (pull, error) {
+	open, err := ghstack.List[pull](ctx, api, "repos/"+repo+"/pulls?state=open&head="+url.QueryEscape(owner+":"+head))
+	if err != nil {
+		return pull{}, err
+	}
+	args := []string{"api", "--method", "POST", "repos/" + repo + "/pulls", "-f", "head=" + head}
+	if len(open) > 0 {
+		args = []string{"api", "--method", "PATCH", "repos/" + repo + "/pulls/" + strconv.Itoa(open[0].Number)}
+	}
+	b, err := api.Run(ctx, append(args, "-f", "base="+base, "-f", "title="+title, "-f", "body="+body)...)
+	if err != nil {
+		return pull{}, fmt.Errorf("the PR of %s: %w", head, err)
+	}
+	var p pull
+	if err := json.Unmarshal(b, &p); err != nil || p.Number == 0 || p.URL == "" {
+		return pull{}, fmt.Errorf("the PR of %s: gh returned no number and URL", head)
+	}
+	return p, nil
+}
+
+// PublishOne publishes the run of rec, awaiting publication or refused, as refresh would, and
+// past the deny and size gates when force is set: `worklog publish` (spec §9.2). Its report is
+// read again from the checkout and must be the one applied. The plan holds the record's change;
+// a failure that is no refusal is an error, and changes nothing but what it pushed.
+func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, force bool) (Plan, error) {
+	switch {
+	case r.Publish == nil:
+		return Plan{}, errors.New("publishing is not configured")
+	case rec.Publish != record.PublishAwaiting && rec.Publish != record.PublishRefused:
+		return Plan{}, fmt.Errorf("%s is not awaiting publication", rec.ID)
+	case rec.WS == "":
+		return Plan{}, fmt.Errorf("%s has no checkout", rec.ID)
+	}
+	g := &gatherer{Reconciler: r}
+	read := g.readReport(ctx, rec.WS, "")
+	switch {
+	case read.reason != "":
+		return Plan{}, errors.New(read.reason)
+	case read.rep.Hash != rec.Report || read.rep.State != ReportInReview:
+		return Plan{}, errors.New("the report changed since refresh applied it")
+	}
+	m := move{Applied: Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String()}, from: rec.State, state: rec.State,
+		kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
+	if rec.Ref != (note.Ref{}) {
+		m.Ref = rec.Ref.String()
+	}
+	m, reason := g.publishMove(ctx, m, rec, read.rep.Changes, force)
+	p := Plan{moves: []move{m}}
+	if reason != "" {
+		return p, errors.New(reason)
+	}
+	return p, nil
+}

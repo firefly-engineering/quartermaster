@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/firefly-engineering/quartermaster/bosun/internal/glob"
+	"github.com/firefly-engineering/quartermaster/internal/glob"
 )
 
 // AutoMerge is a project's auto-merge policy (ADR 0016): the gates every PR of a stack must

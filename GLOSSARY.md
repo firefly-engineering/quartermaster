@@ -124,6 +124,13 @@ commits, writes its **report** and stops. Publishing happens outside.
 The file a sandboxed worker leaves in its checkout to say how its work ended and what it asks
 to have published. The worklog reads it as untrusted input.
 
+## Publisher
+
+The deterministic step outside the **sandbox** that decides whether a sandboxed run's reported
+changes go out: it checks them against fixed gates, may format them with the project's trunk
+formatter, signs them with the developer's key, pushes them and opens the PRs. No model runs in
+it, and it never builds, tests or runs the worker's code. _Avoid_: publishing gate, release step.
+
 ## Harness
 
 A named agent program configuration: its kind, the program it runs, and the arguments every

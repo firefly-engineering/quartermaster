@@ -39,6 +39,7 @@ const (
 	KeyHarness = "harness"
 	KeyReport  = "report"
 	KeyPublish = "publish"
+	KeyBranch  = "branches"
 	KeyCreated = "created"
 	KeyClosed  = "closed"
 	KeyDone    = "done"
@@ -47,6 +48,10 @@ const (
 // PublishAwaiting is the value of a record's `publish` key while its worker's reported changes
 // wait to be published (ADR 0025).
 const PublishAwaiting = "awaiting"
+
+// PublishRefused is the value of a record's `publish` key once the publisher refused its run's
+// changes (spec §9.2): the record is WAITING, and `worklog publish` may try it again.
+const PublishRefused = "refused"
 
 // Kind is what a record is, the `kind` property a view filters on (ADR 0021): one of the
 // constants below.
@@ -102,9 +107,12 @@ type Record struct {
 	// be published from outside the sandbox; the publisher clears it when it moves the record with
 	// its PR. "" is not awaiting.
 	Publish string
-	Created string // YYYY-MM-DD
-	Closed  string // YYYY-MM-DD
-	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
+	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
+	// first: a later report of the run may update them, and no one else's (spec §9.2).
+	Branches []string
+	Created  string // YYYY-MM-DD
+	Closed   string // YYYY-MM-DD
+	Done     bool   // a manual-action record's checkbox; written when true or when the key exists
 	// Checkbox is the `done` key's presence, so Done is written even when false. Decode sets it
 	// from the key; a new action record sets it. What makes a record an action is its Kind.
 	Checkbox bool
@@ -201,21 +209,30 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 			return fmt.Errorf("%s: %q is not true or false", KeyDone, s)
 		}
 	}
-	r.Labels = nil
-	if v := value(m, KeyLabels); v != nil {
+	if r.Labels, err = list(m, KeyLabels); err != nil {
+		return err
+	}
+	r.Branches, err = list(m, KeyBranch)
+	return err
+}
+
+// list reads key, a list of words or one word; nil when absent.
+func list(m *yaml.Node, key string) ([]string, error) {
+	var out []string
+	if v := value(m, key); v != nil {
 		switch {
 		case v.Kind == yaml.SequenceNode:
 			for _, c := range v.Content {
 				if c.Kind != yaml.ScalarNode {
-					return fmt.Errorf("%s: want a list of words", KeyLabels)
+					return nil, fmt.Errorf("%s: want a list of words", key)
 				}
-				r.Labels = append(r.Labels, c.Value)
+				out = append(out, c.Value)
 			}
 		case v.Kind == yaml.ScalarNode && v.Tag != "!!null":
-			r.Labels = []string{v.Value}
+			out = []string{v.Value}
 		}
 	}
-	return nil
+	return out, nil
 }
 
 // Bytes is the record's file: the frontmatter, then Body. A record read from a file whose
@@ -256,7 +273,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyBatch, r.Batch, false))
 	set(setStr(m, KeyTier, r.Tier, false))
 	set(setStr(m, KeyRoute, r.Route, false))
-	set(setLabels(m, r.Labels))
+	set(setList(m, KeyLabels, r.Labels))
 	set(setStr(m, KeySummary, r.Summary, false))
 	set(setStr(m, KeyPR, r.PR, false))
 	set(setNext(m, r.Next))
@@ -267,6 +284,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyHarness, r.Harness, false))
 	set(setStr(m, KeyReport, r.Report, false))
 	set(setStr(m, KeyPublish, r.Publish, false))
+	set(setList(m, KeyBranch, r.Branches))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setDone(m, r.Done, r.Checkbox))
@@ -316,7 +334,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyReport, KeyPublish, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyReport, KeyPublish, KeyBranch, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -489,9 +507,10 @@ func setDone(m *yaml.Node, done, checkbox bool) bool {
 	return setScalar(m, KeyDone, strconv.FormatBool(done), "!!bool")
 }
 
-func setLabels(m *yaml.Node, labels []string) bool {
-	i := keyIndex(m, KeyLabels)
-	if len(labels) == 0 {
+// setList writes key as a list of words, removing it when vals is empty; false when it is so already.
+func setList(m *yaml.Node, key string, vals []string) bool {
+	i := keyIndex(m, key)
+	if len(vals) == 0 {
 		if i < 0 || isNull(m.Content[i+1]) || m.Content[i+1].Kind == yaml.SequenceNode && len(m.Content[i+1].Content) == 0 {
 			return false
 		}
@@ -500,25 +519,25 @@ func setLabels(m *yaml.Node, labels []string) bool {
 	}
 	if i >= 0 {
 		v := m.Content[i+1]
-		if v.Kind == yaml.SequenceNode && len(v.Content) == len(labels) {
+		if v.Kind == yaml.SequenceNode && len(v.Content) == len(vals) {
 			same := true
 			for k, c := range v.Content {
-				same = same && c.Kind == yaml.ScalarNode && c.Value == labels[k]
+				same = same && c.Kind == yaml.ScalarNode && c.Value == vals[k]
 			}
 			if same {
 				return false
 			}
 		}
-		if v.Kind == yaml.ScalarNode && len(labels) == 1 && v.Value == labels[0] {
+		if v.Kind == yaml.ScalarNode && len(vals) == 1 && v.Value == vals[0] {
 			return false
 		}
 	}
 	seq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
-	for _, l := range labels {
+	for _, l := range vals {
 		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: l})
 	}
 	if i < 0 {
-		appendKey(m, KeyLabels, seq)
+		appendKey(m, key, seq)
 		return true
 	}
 	if old := m.Content[i+1]; old.Kind == yaml.SequenceNode {
