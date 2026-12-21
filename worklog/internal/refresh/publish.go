@@ -114,8 +114,12 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 		return out, errors.New("jj, git and gh are needed to publish")
 	case g.Store == nil || g.Date == "":
 		return out, errors.New("a record store and date are needed to publish")
-	case !dispatch.IsJJ(project):
-		return out, &publish.Refusal{Gate: gateProject, Reason: "the publisher needs a jj checkout of the project"}
+	}
+	// Every jj command below runs in the publisher's repository: a git project's own (publisher.go).
+	checkout := project
+	project, err := g.publisherRepo(ctx, repo, checkout)
+	if err != nil {
+		return out, err
 	}
 	jj := func(args ...string) (string, error) {
 		b, err := g.JJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
@@ -124,7 +128,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, changes [
 	// A clone's bookmarks are fetched under qm/<run>/; a workspace's are the worker's own names.
 	prefix := ""
 	if dispatch.IsClone(rec.WS) {
-		if err := g.jjFetch(ctx, project, rec.WS, run); err != nil {
+		if err := g.fetchRun(ctx, checkout, project, rec.WS, run); err != nil {
 			return out, fmt.Errorf("fetching the run's commits: %w", err)
 		}
 		prefix = "qm/" + run + "/"

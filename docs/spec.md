@@ -1160,9 +1160,18 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      later one, or for one record with `worklog publish [--force] <id>`, a command and not a tool,
      since forcing is the developer's call. No model runs in it, and nothing of the worker's runs:
      the commits, file names, bookmark names and report text are data. It works on a jj checkout
-     of the project, with `--ignore-working-copy` but for the formatter's scratch workspaces; a git
-     project's run is refused (gate `project`). A clone's bookmarks are fetched as on removal, and
-     read under `qm/<name>/`; a run in a workspace of the project has its bookmarks under the
+     of the project, with `--ignore-working-copy` but for the formatter's scratch workspaces. For
+     a git project it works the same way on a jj repository of its own over the checkout's git
+     store, `quartermaster/worklog/publisher/<owner>/<repo>` under the worklog's state directory
+     (`$XDG_STATE_HOME`, else `~/.local/state`): made on first need with `jj git init --git-repo
+     <checkout>/.git`, its working copy then emptied, and kept; it imports the store's refs
+     (`jj git import`) before each use and never exports. The checkout itself gets no `.jj`, and
+     no command runs in it, so its `HEAD`, index and working tree stay as they are; the
+     repository is small, and deleting it only costs the next publish its making again (jj's
+     `refs/jj/keep/*` refs it wrote into the store stay, and `git for-each-ref refs/jj/` lists them). A checkout
+     of neither jj nor git is refused (gate `project`). A clone's bookmarks are fetched as on
+     removal, and read under `qm/<name>/` (a git project's, fetched into its store, are imported,
+     each set to its branch's commit); a run in a workspace of the project has its bookmarks under the
      worker's own names. It fetches `origin` and takes the trunk, the default branch GitHub names,
      from `origin`'s bookmark, never from a local one, which a workspace run could have moved. The
      gates are pure (`publish.Check`), in this order, and a failure names the gate and why:

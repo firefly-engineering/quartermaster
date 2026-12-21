@@ -34,6 +34,16 @@ func TestDeps(t *testing.T) {
 	if d.JJ != "/bin/jj" || d.Git != "/bin/git" || d.GH != "/bin/gh" || d.Rex != "/bin/rex" || len(d.Env) != 1 {
 		t.Errorf("deps %+v", d)
 	}
+	// The state directory's base, ~/.local/state with no XDG_STATE_HOME, holds the sandbox's state
+	// and the publisher's repositories side by side.
+	state := filepath.Join(h.home, ".local", "state", "quartermaster", "worklog")
+	if d.Sandbox.Dir != filepath.Join(state, "sandbox") || d.PublisherDir != filepath.Join(state, "publisher") {
+		t.Errorf("sandbox %q, publisher %q", d.Sandbox.Dir, d.PublisherDir)
+	}
+	h.home = ""
+	if d := deps(config.Config{}, h); d.Sandbox.Dir != "" || d.PublisherDir != "" {
+		t.Errorf("with no home: sandbox %q, publisher %q", d.Sandbox.Dir, d.PublisherDir)
+	}
 }
 
 func TestVersion(t *testing.T) {

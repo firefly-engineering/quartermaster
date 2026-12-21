@@ -127,6 +127,12 @@ On this repo, playpen `64077b9`, macOS 27:
   run's policy file.
 - A project gains `sandbox_checkout`. Config refuses an unknown value, and `workspace` on a git
   checkout.
+- The publisher publishes a git project's run through a jj repository of its own over the
+  checkout's git store, never a `.jj` in the developer's checkout
+  ([#426](https://github.com/firefly-engineering/quartermaster/issues/426)). It lives at
+  `$XDG_STATE_HOME/quartermaster/worklog/publisher/<owner>/<repo>` (else under
+  `~/.local/state`), is kept between publishes, and may be deleted: the next publish makes it
+  again. The `refs/jj/keep/*` refs it writes into the checkout's store outlive it.
 - The worklog, implement and mass-implement skills gain a sandboxed worker's instructions:
   commit, write the report, do not push, do not record.
 - Two Keychain items per account are the developer's to create: the setup-token grant and

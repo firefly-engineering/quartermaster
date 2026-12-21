@@ -1,0 +1,94 @@
+package refresh
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+)
+
+// publisherRepo is the jj repository the publisher runs its jj commands in for project, the
+// main checkout of repo (spec §9.2, ADR 0025): project itself when it is a jj checkout. For a git
+// checkout it is a jj repository of the publisher's own, <PublisherDir>/<owner>/<repo>, over the
+// checkout's git store: made on first need with `jj git init --git-repo`, then kept, its working
+// copy emptied so it stays small and is never snapshotted, and the store's refs imported before
+// each use. No command runs in the checkout and none is given it as a repository: it gets no
+// .jj, and its HEAD, index and working tree stay as they are. A checkout of neither is refused.
+func (g *gatherer) publisherRepo(ctx context.Context, repo, project string) (string, error) {
+	if dispatch.IsJJ(project) {
+		return project, nil
+	}
+	store := filepath.Join(project, ".git")
+	if _, err := os.Lstat(store); err != nil {
+		return "", &publish.Refusal{Gate: gateProject, Reason: fmt.Sprintf("%s: %s is neither a jj nor a git checkout", repo, project)}
+	}
+	if g.PublisherDir == "" {
+		return "", errors.New("no state directory for the publisher's repository of a git project: set HOME or XDG_STATE_HOME")
+	}
+	dir := filepath.Join(g.PublisherDir, filepath.FromSlash(repo))
+	if !dispatch.IsJJ(dir) {
+		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+			return "", err
+		}
+		// init checks the store's HEAD out into dir; the empty working copy it moves to then
+		// removes those files. One that fails is removed whole, for the next refresh to make.
+		_, err := g.JJ(ctx, "git", "init", "--git-repo", store, dir)
+		if err == nil {
+			_, err = g.JJ(ctx, "-R", dir, "new", "root()")
+		}
+		if err != nil {
+			return "", errors.Join(fmt.Errorf("making the publisher's repository %s: %w", dir, err), os.RemoveAll(dir))
+		}
+	}
+	if _, err := g.JJ(ctx, "-R", dir, "--ignore-working-copy", "git", "import"); err != nil {
+		return "", fmt.Errorf("importing %s into the publisher's repository: %w", store, err)
+	}
+	return dir, nil
+}
+
+// fetchRun fetches the bookmarks of ws, a sandboxed run's clone, into pub, the publisher's
+// repository of project, as qm/<name>/<bookmark>. A jj project's are fetched as on removal
+// (jjFetch). A git project's are fetched with git into the store under refs/heads/qm/<name>/, as
+// on removal, imported, and each local bookmark set to its branch's commit: the publisher's
+// repository never exports, so a branch the publisher signed and the worker then moved would be
+// a conflict on import.
+func (g *gatherer) fetchRun(ctx context.Context, project, pub, ws, name string) error {
+	if pub == project {
+		return g.jjFetch(ctx, project, ws, name)
+	}
+	jj := func(args ...string) (string, error) {
+		out, err := g.JJ(ctx, append([]string{"-R", pub, "--ignore-working-copy"}, args...)...)
+		return string(out), err
+	}
+	gitDir, err := jj("git", "root")
+	if err != nil {
+		return err
+	}
+	gitDir = strings.TrimSpace(gitDir)
+	prefix := "refs/heads/qm/" + name + "/"
+	if _, err := g.Git(ctx, "--git-dir", gitDir, "fetch", "--no-tags", ws, "+refs/heads/*:"+prefix+"*"); err != nil {
+		return err
+	}
+	if _, err := jj("git", "import"); err != nil {
+		return err
+	}
+	refs, err := g.Git(ctx, "--git-dir", gitDir, "for-each-ref", "--format=%(refname)%09%(objectname)", prefix)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(refs), "\n") {
+		ref, id, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		if _, err := jj("bookmark", "set", "--allow-backwards", strings.TrimPrefix(ref, "refs/heads/"), "-r", id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
