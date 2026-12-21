@@ -22,6 +22,7 @@ const (
 // read-only ones.
 type fakeRex struct {
 	t             *testing.T
+	fg            string // foreground process name for agent; "" is "claude"
 	status, taken string
 	calls         []string
 	// started is false until a paste lands in agent, before which it holds only its shell.
@@ -58,8 +59,12 @@ func (f *fakeRex) run(_ context.Context, args ...string) ([]byte, error) {
 		case in["method"] == "process" && (in["block_id"] == shell || !f.started):
 			return []byte(bare), nil
 		case in["method"] == "process":
-			return []byte(`{"child":{"pid":20,"name":"login"},"foreground":{"pid":22,"name":"claude","cwd":"/src/web"},` +
-				`"ancestors":[{"pid":21,"name":"fish"},{"pid":20,"name":"login"}]}`), nil
+			name := f.fg
+			if name == "" {
+				name = "claude"
+			}
+			return []byte(fmt.Sprintf(`{"child":{"pid":20,"name":"login"},"foreground":{"pid":22,"name":%q,"cwd":"/src/web"},`+
+				`"ancestors":[{"pid":21,"name":"fish"},{"pid":20,"name":"login"}]}`, name)), nil
 		case in["method"] == "program_status" && f.pasted && f.taken != "":
 			return []byte(f.taken), nil
 		case in["method"] == "program_status":
@@ -91,6 +96,10 @@ func statusAt(state string, pid int, at string) string {
 	return fmt.Sprintf(`{"records":[{"state":%q,"app":"claude-code","owner":{"pid":%d,"name":"claude"},"updated_at":%q}]}`, state, pid, at)
 }
 
+func supervisedStatus(state string, pid int, app string) string {
+	return fmt.Sprintf(`{"records":[{"state":%q,"app":%q,"effective_app":%q,"owner":{"pid":%d,"name":"playpen"},"updated_at":"2026-11-09T10:00:00Z"}]}`, state, app, app, pid)
+}
+
 func TestAgentList(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ name, status, want string }{
@@ -108,6 +117,69 @@ func TestAgentList(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSupervisedAgent(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name               string
+		status             string
+		wantKind, wantStat string
+	}{
+		{"claude under playpen", supervisedStatus("working", 22, "claude-code"), "claude", "working"},
+		{"supervisor with no report", `{"records":[]}`, "", ""},
+		{"stale report from another pid", supervisedStatus("idle", 99, "claude-code"), "", ""},
+		{"report owned by another program", status("idle", 22), "", ""},
+		{"report with no app", supervisedStatus("idle", 22, ""), "", ""},
+		{"non-root report", `{"records":[{"id":"sub","state":"idle","app":"claude-code","owner":{"pid":22,"name":"playpen"}}]}`, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeRex{t: t, fg: "playpen", status: tt.status, started: true}
+			c := Client{Run: f.run}
+			got, err := c.AgentList(t.Context())
+			var want []Agent
+			if tt.wantKind != "" {
+				want = []Agent{{Kind: tt.wantKind, Name: "web-claude", Workspace: sess, Tab: sess + "/window:w2", Pane: sess + "/" + agent, Cwd: "/src/web", Status: tt.wantStat}}
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("AgentList = %+v, %v; want %+v", got, err, want)
+			}
+			p, err := c.PaneGet(t.Context(), sess+"/"+agent)
+			wantPane := Pane{ID: sess + "/" + agent, Workspace: sess, Tab: sess + "/window:w2", Cwd: "/src/web", Kind: tt.wantKind, Status: tt.wantStat}
+			if err != nil || p != wantPane {
+				t.Fatalf("PaneGet = %+v, %v; want %+v", p, err, wantPane)
+			}
+		})
+	}
+}
+
+func TestAgentStartSupervised(t *testing.T) {
+	t.Parallel()
+	t.Run("claude under playpen starts", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeRex{t: t, fg: "playpen", status: supervisedStatus("idle", 22, "claude-code")}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: time.Second}
+		if err := c.AgentStart(t.Context(), "r-1", "playpen", sess+"/"+agent, []string{"run", "--policy", "p"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("supervisor with no agent never starts", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeRex{t: t, fg: "playpen", status: `{"records":[]}`}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: 20 * time.Millisecond}
+		if err := c.AgentStart(t.Context(), "r-1", "playpen", sess+"/"+agent, nil); err == nil || !strings.Contains(err.Error(), "did not start") {
+			t.Fatalf("got %v, want did not start", err)
+		}
+	})
+	t.Run("blocked agent under playpen waits on a question", func(t *testing.T) {
+		t.Parallel()
+		f := &fakeRex{t: t, fg: "playpen", status: supervisedStatus("blocked", 22, "claude-code")}
+		c := Client{Run: f.run, Tick: time.Millisecond, Patience: 20 * time.Millisecond}
+		if err := c.AgentStart(t.Context(), "r-1", "playpen", sess+"/"+agent, nil); err == nil || !strings.Contains(err.Error(), "waiting on a question") {
+			t.Fatalf("got %v, want waiting on a question", err)
+		}
+	})
 }
 
 func TestPaneGetGone(t *testing.T) {

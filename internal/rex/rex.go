@@ -51,7 +51,7 @@ func NameChar(r rune) bool { return NameStart(r) || r >= '0' && r <= '9' || r ==
 
 // Agent is a pane running a program other than its shell (AgentList).
 type Agent struct {
-	Kind      string // the program in the pane's foreground, as claude or omp
+	Kind      string // the program in the pane's foreground, as claude or omp, or the agent a sandbox supervisor runs
 	Name      string // its block's label: the name send or dispatch gave it, else the developer's
 	Workspace string
 	Tab       string
@@ -502,7 +502,9 @@ type view struct {
 
 // pane reads block b of session as a Pane. Its Kind is the name of the program in its
 // foreground when that is not the block's shell, and its Status what that program last
-// reported, "" when it reported nothing.
+// reported, "" when it reported nothing. When the foreground is a sandbox supervisor (playpen),
+// Kind comes from the status record's app (ADR 0025), and with no such record the pane holds
+// no agent (Kind is "").
 func (c Client) pane(ctx context.Context, session string, b block) (view, error) {
 	v := view{Pane: Pane{ID: join(session, b.ID), Workspace: session, Tab: join(session, b.Window)}, Label: b.Label}
 	var pr struct {
@@ -520,11 +522,15 @@ func (c Client) pane(ctx context.Context, session string, b block) (view, error)
 	if !agentRunning(pr.Child, pr.Foreground, pr.Ancestors) {
 		return v, nil
 	}
-	v.Kind = pr.Foreground.Name
+	supervised := isSupervisor(pr.Foreground.Name)
+	if !supervised {
+		v.Kind = pr.Foreground.Name
+	}
 	var st struct {
 		Records []struct {
 			ID      string          `json:"id"`
 			State   string          `json:"state"`
+			App     string          `json:"app"`
 			Owner   *proc           `json:"owner"`
 			Updated json.RawMessage `json:"updated_at"`
 		} `json:"records"`
@@ -536,10 +542,32 @@ func (c Client) pane(ctx context.Context, session string, b block) (view, error)
 		// The root record, reported by the program now in the foreground: an exited program's
 		// record outlives it. pid and name together, as rex asks, since pids are reused.
 		if r.ID == "" && r.Owner != nil && r.Owner.PID == pr.Foreground.PID && r.Owner.Name == pr.Foreground.Name {
+			if supervised {
+				k := appKind(r.App)
+				if k == "" {
+					continue
+				}
+				v.Kind = k
+			}
 			v.Status, v.Reported = r.State, string(r.Updated)
 		}
 	}
 	return v, nil
+}
+
+// isSupervisor reports whether name is a sandbox supervisor whose foreground pane holds the
+// agent it runs rather than being an agent itself (ADR 0025).
+func isSupervisor(name string) bool { return name == "playpen" }
+
+// appKind is the agent kind for a program_status record's app field, used when a sandbox
+// supervisor is in the foreground (ADR 0025).
+func appKind(app string) string {
+	switch app {
+	case "claude-code":
+		return "claude"
+	default:
+		return app
+	}
 }
 
 // look is block blk of session, read as pane does. A block, or a session, that does not exist
