@@ -137,6 +137,26 @@ func TestResolveLinear(t *testing.T) {
 	}
 }
 
+func TestResolveAccounts(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: "/home/u", Config: write(t, "[projects.\"work/app\"]\n[projects.\"me/app\"]\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ResolveAccounts(func(repo string) []string {
+		if repo == "work/app" {
+			return []string{"work"}
+		}
+		return []string{"claude"}
+	})
+	if got, want := cfg.Projects["work/app"].Accounts, []string{"work"}; !slices.Equal(got, want) {
+		t.Errorf("work/app accounts = %q, want %q", got, want)
+	}
+	if got, want := cfg.Projects["me/app"].Accounts, []string{"claude"}; !slices.Equal(got, want) {
+		t.Errorf("me/app accounts = %q, want %q", got, want)
+	}
+}
+
 func TestAutoMerge(t *testing.T) {
 	t.Parallel()
 	const ok = "[projects.\"o/r\".auto_merge]\ndeny = [\".github/workflows/**\"]\nallow = [\"docs/**\"]\nmax_files = 5\nmax_lines = 200\n"

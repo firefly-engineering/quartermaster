@@ -394,7 +394,17 @@ func TestLoadErrors(t *testing.T) {
 		{
 			name: "unknown key in projects",
 			file: "[projects]\nroots = \"/p\"\n",
-			want: []string{`"roots"`, "root or owner/repo"},
+			want: []string{`"roots"`, "root, owner/repo or <owner>/*"},
+		},
+		{
+			name: "wildcard with star as owner",
+			file: "[projects.\"*/repo\"]\naccounts = [\"claude\"]\n",
+			want: []string{`"*/repo"`, "root, owner/repo or <owner>/*"},
+		},
+		{
+			name: "wildcard with partial repo glob",
+			file: "[projects.\"o/x*\"]\naccounts = [\"claude\"]\n",
+			want: []string{`"o/x*"`, "root, owner/repo or <owner>/*"},
 		},
 		{
 			name: "harness.worker is gone",
@@ -597,11 +607,11 @@ func TestProject(t *testing.T) {
 		{"o/moved", Project{Path: "/elsewhere/moved"}},
 		{"o/named", Project{Path: "/src/o/named", Workspace: "nm"}},
 	} {
-		if got := p.Project(c.repo); got != c.want {
+		if got := p.Project(c.repo); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", c.repo, got, c.want)
 		}
 	}
-	if got := (Projects{}).Project("o/r"); got != (Project{}) {
+	if got := (Projects{}).Project("o/r"); !reflect.DeepEqual(got, Project{}) {
 		t.Errorf("no root: %+v, want no path", got)
 	}
 }
@@ -802,5 +812,203 @@ func TestLoadReview(t *testing.T) {
 	}
 	if none.Review.Command != nil {
 		t.Fatalf("a default review.command %q: a reviewer is a developer's choice", none.Review.Command)
+	}
+}
+
+func TestLoadPerimetersAndOwnerTables(t *testing.T) {
+	t.Parallel()
+	const base = `
+[harness.claude]
+kind = "claude"
+
+[harness.agy]
+kind = "antigravity"
+command = "agy"
+
+[harness.claude-work]
+kind = "claude"
+account = "work"
+
+[account.work]
+reserved = true
+
+[[model]]
+name = "gemini-carbon"
+channels = [{ harness = "agy", pool = "Gemini Models" }]
+
+[[model]]
+name = "opus-high"
+channels = [
+  { harness = "claude" },
+  { harness = "claude-work" },
+]
+
+[tier_minimum]
+default = "opus-high"
+basic-implementation = "gemini-carbon"
+
+[linear.acme]
+api_key_command = ["op", "read", "key"]
+
+[projects."arbora-partners/*"]
+workspace = "arbora"
+accounts = ["work"]
+linear = { team = "acme/ENG" }
+
+[projects."arbora-partners/trunk"]
+path = "~/work/trunk"
+
+[projects."arbora-partners/oss"]
+workspace = "oss"
+accounts = ["claude", "antigravity"]
+`
+	cfg, err := Load(Options{Home: home, Config: write(t, base)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// DefaultAccounts excludes reserved "work".
+	if got, want := cfg.DefaultAccounts(), []string{"antigravity", "claude"}; !slices.Equal(got, want) {
+		t.Errorf("DefaultAccounts = %q, want %q", got, want)
+	}
+	// An unconfigured repo inherits the default non-reserved accounts.
+	if got, want := cfg.AccountsFor("me/app"), []string{"antigravity", "claude"}; !slices.Equal(got, want) {
+		t.Errorf("AccountsFor(me/app) = %q, want %q", got, want)
+	}
+	// A repo under the owner wildcard inherits workspace, accounts and linear from it.
+	if got := cfg.Projects.Project("arbora-partners/api"); got.Workspace != "arbora" ||
+		got.Path != "/home/u/src/github.com/arbora-partners/api" ||
+		got.Linear == nil || got.Linear.Team != "acme/ENG" ||
+		!slices.Equal(cfg.AccountsFor("arbora-partners/api"), []string{"work"}) {
+		t.Errorf("Project(arbora-partners/api) = %+v, accounts %q", got, cfg.AccountsFor("arbora-partners/api"))
+	}
+	// Case-insensitive lookup matches both the owner wildcard and explicit repo overrides.
+	if got, want := cfg.AccountsFor("Arbora-Partners/api"), []string{"work"}; !slices.Equal(got, want) {
+		t.Errorf("AccountsFor(Arbora-Partners/api) = %q, want %q", got, want)
+	}
+	if got, want := cfg.AccountsFor("Arbora-Partners/OSS"), []string{"antigravity", "claude"}; !slices.Equal(got, want) {
+		t.Errorf("AccountsFor(Arbora-Partners/OSS) = %q, want %q", got, want)
+	}
+	// An explicit repo overrides the owner wildcard key by key: path overrides, workspace/accounts/linear inherit.
+	if got := cfg.Projects.Project("arbora-partners/trunk"); got.Path != "/home/u/work/trunk" ||
+		got.Workspace != "arbora" || got.Linear == nil || got.Linear.Team != "acme/ENG" ||
+		!slices.Equal(cfg.AccountsFor("arbora-partners/trunk"), []string{"work"}) {
+		t.Errorf("Project(arbora-partners/trunk) = %+v, accounts %q", got, cfg.AccountsFor("arbora-partners/trunk"))
+	}
+	// An explicit repo overrides workspace and accounts while still inheriting linear.
+	if got := cfg.Projects.Project("arbora-partners/oss"); got.Workspace != "oss" ||
+		got.Linear == nil || got.Linear.Team != "acme/ENG" ||
+		!slices.Equal(cfg.AccountsFor("arbora-partners/oss"), []string{"antigravity", "claude"}) {
+		t.Errorf("Project(arbora-partners/oss) = %+v, accounts %q", got, cfg.AccountsFor("arbora-partners/oss"))
+	}
+}
+
+func TestLoadPerimeterErrors(t *testing.T) {
+	t.Parallel()
+	const harnessesAndModels = `
+[harness.claude]
+kind = "claude"
+
+[harness.agy]
+kind = "antigravity"
+command = "agy"
+
+[harness.claude-work]
+kind = "claude"
+account = "work"
+
+[[model]]
+name = "gemini-carbon"
+channels = [{ harness = "agy", pool = "Gemini Models" }]
+
+[[model]]
+name = "opus-high"
+channels = [
+  { harness = "claude" },
+  { harness = "claude-work" },
+]
+
+[tier_minimum]
+default = "gemini-carbon"
+design = "opus-high"
+`
+	tests := []struct {
+		name string
+		file string
+		want []string
+	}{
+		{
+			name: "unknown account in [account.*]",
+			file: harnessesAndModels + "[account.ghost]\nreserved = true\n",
+			want: []string{`account."ghost"`, "no harness draws on account", `"ghost"`},
+		},
+		{
+			name: "unknown key in [account.*]",
+			file: harnessesAndModels + "[account.work]\nreserved = true\nextra = 1\n",
+			want: []string{"unknown key", "account.work.extra"},
+		},
+		{
+			name: "unknown account in project accounts",
+			file: harnessesAndModels + "[projects.\"o/r\"]\naccounts = [\"ghost\"]\n",
+			want: []string{`projects."o/r".accounts`, "no harness draws on account", `"ghost"`},
+		},
+		{
+			name: "unknown account in owner wildcard accounts",
+			file: harnessesAndModels + "[projects.\"o/*\"]\naccounts = [\"ghost\"]\n",
+			want: []string{`projects."o/*".accounts`, "no harness draws on account", `"ghost"`},
+		},
+		{
+			name: "project perimeter leaves a tier with no channel",
+			file: harnessesAndModels + "[projects.\"o/r\"]\naccounts = [\"antigravity\"]\n",
+			want: []string{`projects."o/r"`, `"design"`, `"opus-high"`},
+		},
+		{
+			name: "owner wildcard perimeter leaves a tier with no channel",
+			file: harnessesAndModels + "[projects.\"o/*\"]\naccounts = [\"antigravity\"]\n",
+			want: []string{`projects."o/*"`, `"design"`, `"opus-high"`},
+		},
+		{
+			name: "project empty accounts list leaves default tier uncovered",
+			file: harnessesAndModels + "[projects.\"o/r\"]\naccounts = []\n",
+			want: []string{`projects."o/r"`, `"default"`},
+		},
+		{
+			name: "project empty accounts overrides a valid owner wildcard and fails",
+			file: harnessesAndModels + "[projects.\"o/*\"]\naccounts = [\"work\"]\n[projects.\"o/r\"]\naccounts = []\n",
+			want: []string{`projects."o/r"`, `"default"`},
+		},
+		{
+			name: "reserving every account serving a tier leaves default perimeter with a gap",
+			file: harnessesAndModels + "[account.claude]\nreserved = true\n[account.work]\nreserved = true\n",
+			want: []string{"default perimeter", `"design"`, `"opus-high"`},
+		},
+		{
+			name: "reserving all accounts leaves default perimeter empty",
+			file: "[account.claude]\nreserved = true\n",
+			want: []string{"default perimeter", `"default"`},
+		},
+		{
+			name: "bad linear in owner wildcard",
+			file: harnessesAndModels + "[projects.\"o/*\"]\nlinear = { team = \"ENG\" }\n",
+			want: []string{`projects."o/*".linear.team`},
+		},
+		{
+			name: "bad private in owner wildcard",
+			file: harnessesAndModels + "[projects.\"o/*\"]\nprivate = { remote = \"origin\" }\n",
+			want: []string{`projects."o/*".private`, "origin"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{Home: home, Config: write(t, tt.file)})
+			if err == nil {
+				t.Fatal("loaded with no error")
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
 	}
 }

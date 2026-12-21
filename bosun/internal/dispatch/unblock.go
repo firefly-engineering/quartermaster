@@ -236,7 +236,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 					r.sayHeldItem(repo, it, rit)
 					continue // a due ritual covers its agent's login
 				}
-				if why, held := r.quotaHolds(it.Tier); held {
+				if why, held := r.quotaHolds(repo, it.Tier); held {
 					r.sayQuotaItem(repo, it, why)
 					continue // no channel that may run its tier has headroom
 				}

@@ -345,7 +345,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 			return Sent{}, err
 		}
 	}
-	res, err := s.channel().Tier(ctx, p.Tier, prev)
+	res, err := s.channel().Tier(ctx, p.Repo, p.Tier, prev)
 	if err != nil {
 		return Sent{}, err
 	}
@@ -514,8 +514,8 @@ func (s Sender) workspace(ctx context.Context, label string) (Workspace, error) 
 // repo is named label and has no override.
 func (s Sender) project(r *record.Record, label string) (string, error) {
 	var set []string
-	for repo, p := range s.Config.Projects.Repos {
-		if p.Workspace == label {
+	for repo := range s.Config.Projects.Repos {
+		if s.Config.Projects.Project(repo).Workspace == label {
 			set = append(set, repo)
 		}
 	}
@@ -533,7 +533,8 @@ func (s Sender) project(r *record.Record, label string) (string, error) {
 	}
 	for _, repo := range repos {
 		_, name, _ := strings.Cut(repo, "/")
-		if repo != "" && name == label && s.Config.Projects.Project(repo).Workspace == "" {
+		ws := s.Config.Projects.Project(repo).Workspace
+		if repo != "" && (ws == label || ws == "" && name == label) {
 			return repo, nil
 		}
 	}

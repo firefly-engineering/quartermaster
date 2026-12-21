@@ -1326,3 +1326,31 @@ func TestBatchPromptFails(t *testing.T) {
 		})
 	}
 }
+
+// TestFreshPerimeter: a fresh dispatch respects the project's perimeter and skips outside
+// accounts even when they are listed first.
+func TestFreshPerimeter(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.d.Config.Harness = map[string]config.Harness{
+		"claude":      {Kind: "claude"},
+		"claude-work": {Kind: "claude", Command: "claude-work", Account: "work"},
+	}
+	f.d.Config.Account = map[string]config.Account{"work": {Reserved: true}}
+	f.d.Config.Models = []config.Model{
+		{Name: "opus", Channels: []config.Channel{{Harness: "claude"}, {Harness: "claude-work"}}},
+	}
+	f.d.Config.TierMinimum = map[string]string{config.DefaultTier: "opus"}
+	f.d.Config.Projects.Wildcards = map[string]config.Project{"o": {Accounts: []string{"work"}}}
+
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Harness != "claude-work" || res.Model != "opus" {
+		t.Fatalf("dispatched on %s/%s, want opus/claude-work", res.Model, res.Harness)
+	}
+	if w := f.rex.Writes(); !strings.Contains(w, "claude-work") {
+		t.Errorf("rex writes did not start claude-work:\n%s", w)
+	}
+}

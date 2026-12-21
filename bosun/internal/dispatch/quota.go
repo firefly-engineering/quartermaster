@@ -16,8 +16,16 @@ type Quota interface {
 	Budget(ctx context.Context, a quota.Account) quota.Budget
 }
 
-// tierHold is whether work of a tier is held for quota, and why; told is whether the report has
-// said it.
+// holdKey identifies a tier within a distinct perimeter, so two projects with different allowed
+// accounts are held independently while projects sharing a perimeter announce a tier hold once.
+type holdKey struct {
+	tier       string
+	restricted bool   // true when the project carries a perimeter
+	accounts   string // sorted allowed accounts joined by "\x00"
+}
+
+// tierHold is whether work of a tier within a perimeter is held for quota, and why; told is
+// whether the report has said it.
 type tierHold struct {
 	why  string
 	held bool
@@ -32,7 +40,7 @@ type tierHold struct {
 // account has no quota of its own without a pool.
 func (r *run) paceQuota(ctx context.Context) {
 	r.budgets = map[quota.Quota]quota.Budget{}
-	r.tierHolds = map[string]*tierHold{}
+	r.tierHolds = map[holdKey]*tierHold{}
 	if r.Quota == nil {
 		return
 	}
@@ -88,19 +96,44 @@ func (r *run) headroom(q quota.Quota) quota.Headroom {
 	return b.Headroom()
 }
 
-// quotaHolds reports why work of tier is held back for quota, if it is: only when none of the
-// channels of the models that qualify for the tier has headroom (ADR 0024), which the shared
-// resolver decides. The channels of a harness whose ritual is due are not counted. The first hold
-// of a tier in a tick is said.
-func (r *run) quotaHolds(tier string) (why string, held bool) {
-	h := r.tierHolds[tier]
+// allowedAccounts is the perimeter of project repo: the set of accounts its work may use
+// (ADR 0024), or nil when no perimeter was loaded (unrestricted).
+func (r *run) allowedAccounts(repo string) map[string]bool {
+	accounts := r.cfg.Projects[repo].Accounts
+	if accounts == nil {
+		return nil
+	}
+	set := make(map[string]bool, len(accounts))
+	for _, a := range accounts {
+		set[a] = true
+	}
+	return set
+}
+
+func (r *run) holdKeyFor(repo, tier string) holdKey {
+	accounts := r.cfg.Projects[repo].Accounts
+	if accounts == nil {
+		return holdKey{tier: tier}
+	}
+	sorted := slices.Clone(accounts)
+	slices.Sort(sorted)
+	return holdKey{tier: tier, restricted: true, accounts: strings.Join(slices.Compact(sorted), "\x00")}
+}
+
+// quotaHolds reports why work of tier in project repo is held back for quota, if it is: only
+// when none of the channels of the models that qualify for the tier inside repo's perimeter has
+// headroom (ADR 0024), which the shared resolver decides. The channels of a harness whose ritual
+// is due are not counted. The first hold of a tier within a perimeter in a tick is said.
+func (r *run) quotaHolds(repo, tier string) (why string, held bool) {
+	key := r.holdKeyFor(repo, tier)
+	h := r.tierHolds[key]
 	if h == nil {
 		if r.tierHolds == nil {
-			r.tierHolds = map[string]*tierHold{} // a run that paceQuota did not start
+			r.tierHolds = map[holdKey]*tierHold{} // a run that paceQuota did not start
 		}
 		h = &tierHold{}
-		r.tierHolds[tier] = h
-		h.why, h.held = r.resolveHold(tier)
+		r.tierHolds[key] = h
+		h.why, h.held = r.resolveHold(repo, tier)
 	}
 	if h.held && !h.told {
 		h.told = true
@@ -119,10 +152,11 @@ func tierName(tier string) string {
 	return tier
 }
 
-func (r *run) resolveHold(tier string) (string, bool) {
+func (r *run) resolveHold(repo, tier string) (string, bool) {
 	if len(r.budgets) == 0 {
 		return "", false
 	}
+	allowed := r.allowedAccounts(repo)
 	ms := r.Rituals.Qualifying(tier)
 	qm := make([]quota.Model, len(ms))
 	for i, m := range ms {
@@ -136,7 +170,7 @@ func (r *run) resolveHold(tier string) (string, bool) {
 	if len(qm) == 0 {
 		return "", false
 	}
-	c, err := quota.Resolve(qm, qm[0].Name, r.headroom)
+	c, err := quota.Resolve(qm, qm[0].Name, allowed, r.headroom)
 	if err != nil || !c.None {
 		return "", false // a minimum no model has, or every channel on a due ritual's harness, is not a quota hold
 	}
@@ -144,6 +178,9 @@ func (r *run) resolveHold(tier string) (string, bool) {
 	for _, m := range ms {
 		for _, ch := range m.Channels {
 			q := quotaOf(ch)
+			if allowed != nil && !allowed[q.Account] {
+				continue
+			}
 			what := q.Account
 			if q.Pool != "" {
 				what = q.Pool

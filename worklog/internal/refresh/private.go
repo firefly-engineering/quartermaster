@@ -36,11 +36,12 @@ func (r Reconciler) PrivateWarnings(ctx context.Context) []string {
 		warns = append(warns, repo+": "+r.Projects.PrivateOff[repo])
 	}
 	for _, repo := range slices.Sorted(maps.Keys(r.Projects.Repos)) {
-		p := r.Projects.Repos[repo].Private
+		pr := r.Projects.Project(repo)
+		p := pr.Private
 		if p == nil {
 			continue
 		}
-		dir := r.Projects.Project(repo).Path
+		dir := pr.Path
 		if dir == "" {
 			warns = append(warns, fmt.Sprintf("%s: no checkout path, so its private tracker's guards were not checked", repo))
 			continue

@@ -60,14 +60,29 @@ func (r Resolved) Warning() string {
 // zero Previous has none.
 type Previous struct{ Model, Harness string }
 
-// Tier resolves tier, "" for an item with none. A record that ran before names its channel in
-// prev: an unblock or a re-dispatch reuses it while its model is still ranked at the tier's
-// minimum or above, the harness still offers it, and its quota has headroom; otherwise the tier
-// resolves again.
-func (r Resolver) Tier(ctx context.Context, tier string, prev Previous) (Resolved, error) {
+// Tier resolves tier, "" for an item with none, inside project repo's perimeter (ADR 0024):
+// only channels whose account is in Config.AllowedAccounts(repo) are candidates, including for
+// reuse and when no channel has headroom. A record that ran before names its channel in prev: an
+// unblock or a re-dispatch reuses it while its model is still ranked at the tier's minimum or
+// above, the harness still offers it inside the perimeter, and its quota has headroom; otherwise
+// the tier resolves again.
+func (r Resolver) Tier(ctx context.Context, repo, tier string, prev Previous) (Resolved, error) {
 	minimum := r.Config.MinimumFor(tier)
 	if minimum == "" {
 		return Resolved{}, fmt.Errorf("[tier_minimum] names no model for tier %q", tier)
+	}
+	from := slices.IndexFunc(r.Config.Models, func(m config.Model) bool { return m.Name == minimum })
+	if from < 0 {
+		return Resolved{}, fmt.Errorf("tier %q: %w: %q", tier, quota.ErrNoModel, minimum)
+	}
+	for i := from; i < len(r.Config.Models); i++ {
+		m := r.Config.Models[i]
+		for _, ch := range m.Channels {
+			hn, ok := r.Config.Harness[ch.Harness]
+			if !ok || hn.Kind == "" {
+				return Resolved{}, fmt.Errorf("model %q: channel harness %q is not defined: nothing to start", m.Name, ch.Harness)
+			}
+		}
 	}
 	models := make([]quota.Model, len(r.Config.Models))
 	for i, m := range r.Config.Models {
@@ -93,35 +108,34 @@ func (r Resolver) Tier(ctx context.Context, tier string, prev Previous) (Resolve
 		}
 		return b.Headroom()
 	}
-	build := func(model, channel int, h quota.Headroom, none bool) (Resolved, error) {
+	build := func(model, channel int, h quota.Headroom, none bool) Resolved {
 		m := r.Config.Models[model]
 		ch := m.Channels[channel]
-		hn, ok := r.Config.Harness[ch.Harness]
-		if !ok || hn.Kind == "" {
-			return Resolved{}, fmt.Errorf("model %q: channel harness %q is not defined: nothing to start", m.Name, ch.Harness)
-		}
+		hn := r.Config.Harness[ch.Harness]
 		q := ch.Quota(hn)
 		res := Resolved{Model: m.Name, HarnessName: ch.Harness, Harness: hn, Channel: ch, Quota: q, Headroom: h, None: none}
 		if none {
 			res.Why = budgets[q].Why
 		}
-		return res, nil
+		return res
 	}
 
+	allowed := r.Config.AllowedAccounts(repo)
 	if prev.Model != "" {
-		if got, ok := r.reuse(models, minimum, prev, read); ok {
-			return build(got.Model, got.Channel, got.Headroom, false)
+		if got, ok := r.reuse(models, minimum, allowed, prev, read); ok {
+			return build(got.Model, got.Channel, got.Headroom, false), nil
 		}
 	}
-	got, err := quota.Resolve(models, minimum, read)
+	got, err := quota.Resolve(models, minimum, allowed, read)
 	if err != nil {
 		return Resolved{}, fmt.Errorf("tier %q: %w", tier, err)
 	}
-	return build(got.Model, got.Channel, got.Headroom, got.None)
+	return build(got.Model, got.Channel, got.Headroom, got.None), nil
 }
 
-// reuse is prev's channel when it is still one the tier may use and its quota has headroom.
-func (r Resolver) reuse(models []quota.Model, minimum string, prev Previous, read func(quota.Quota) quota.Headroom) (quota.Choice, bool) {
+// reuse is prev's channel when it is still one the tier may use inside allowed and its quota has
+// headroom.
+func (r Resolver) reuse(models []quota.Model, minimum string, allowed map[string]bool, prev Previous, read func(quota.Quota) quota.Headroom) (quota.Choice, bool) {
 	from := slices.IndexFunc(models, func(m quota.Model) bool { return m.Name == minimum })
 	i := slices.IndexFunc(models, func(m quota.Model) bool { return m.Name == prev.Model })
 	if from < 0 || i < from {
@@ -133,6 +147,9 @@ func (r Resolver) reuse(models []quota.Model, minimum string, prev Previous, rea
 		if ch.Harness != prev.Harness {
 			continue
 		}
+		if allowed != nil && !allowed[models[i].Quotas[j].Account] {
+			continue
+		}
 		// The first channel of the harness with headroom, as listed.
 		if h := read(models[i].Quotas[j]); h.Available() {
 			best, found = quota.Choice{Model: i, Channel: j, Headroom: h}, true
@@ -142,17 +159,27 @@ func (r Resolver) reuse(models []quota.Model, minimum string, prev Previous, rea
 	return best, found
 }
 
-// Nominal is the channel tier names before any quota is read: the first channel of its minimum
-// model. It is what a caller with no use for headroom, such as a listing, shows for a tier; ok is
-// false when the config names no model for it.
-func (r Resolver) Nominal(tier string) (Resolved, bool) {
-	m, ok := r.Config.Model(r.Config.MinimumFor(tier))
-	if !ok || len(m.Channels) == 0 {
+// Nominal is the channel tier names for repo before any quota is read: the first channel at or
+// above its minimum model whose account is inside repo's perimeter. It is what a caller with no
+// use for headroom, such as a listing, shows for a tier; ok is false when the config names no
+// qualifying channel inside the perimeter.
+func (r Resolver) Nominal(repo, tier string) (Resolved, bool) {
+	from := slices.IndexFunc(r.Config.Models, func(m config.Model) bool { return m.Name == r.Config.MinimumFor(tier) })
+	if from < 0 {
 		return Resolved{}, false
 	}
-	ch := m.Channels[0]
-	h := r.Config.Harness[ch.Harness]
-	return Resolved{Model: m.Name, HarnessName: ch.Harness, Harness: h, Channel: ch, Quota: ch.Quota(h)}, true
+	allowed := r.Config.AllowedAccounts(repo)
+	for i := from; i < len(r.Config.Models); i++ {
+		m := r.Config.Models[i]
+		for _, ch := range m.Channels {
+			h, ok := r.Config.Harness[ch.Harness]
+			if !ok || !allowed[h.AccountName()] {
+				continue
+			}
+			return Resolved{Model: m.Name, HarnessName: ch.Harness, Harness: h, Channel: ch, Quota: ch.Quota(h)}, true
+		}
+	}
+	return Resolved{}, false
 }
 
 func (r Resolved) String() string { return r.Model + " on " + r.HarnessName }

@@ -324,7 +324,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	// A record that ran before keeps its channel while it has headroom: an unblock goes back to
 	// the model that began the work.
-	on, err := channel.Resolver{Config: d.Config, Meter: d.Meter}.Tier(ctx, rec.Tier, channel.Previous{Model: rec.Model, Harness: rec.Harness})
+	on, err := channel.Resolver{Config: d.Config, Meter: d.Meter}.Tier(ctx, j.repo, rec.Tier, channel.Previous{Model: rec.Model, Harness: rec.Harness})
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: a fresh dispatch needs the program to start: %w", rec.ID, err)
 	}

@@ -172,3 +172,41 @@ func TestRitualGatesLabelledTier(t *testing.T) {
 		t.Errorf("report lacks the hold:\n%s", &out)
 	}
 }
+
+// TestRitualPerimeter: a harness ritual holds a fenced project when every channel inside its
+// perimeter is on that harness, even when an outside channel is not due, and does not hold a
+// project whose perimeter excludes that harness.
+func TestRitualPerimeter(t *testing.T) {
+	t.Parallel()
+	rs := worklog.Rituals{
+		States: []worklog.Ritual{due("work-login", "harness:claude-work")},
+		Models: []worklog.Model{{Name: "opus", Channels: []worklog.Channel{
+			{Harness: "claude", Quota: worklog.Quota{Account: "claude"}},
+			{Harness: "claude-work", Quota: worklog.Quota{Account: "work"}},
+		}}},
+		TierMinimum: map[string]string{"default": "opus"},
+	}
+	f := trackertest.New(t)
+	f.Add(ready("work/app", 1))
+	f.Add(ready("me/app", 1))
+	cfg := ghCfg(9, "work/app", "me/app")
+	w := cfg.Projects["work/app"]
+	w.Accounts = []string{"work"}
+	cfg.Projects["work/app"] = w
+	m := cfg.Projects["me/app"]
+	m.Accounts = []string{"claude"}
+	cfg.Projects["me/app"] = m
+
+	n := &notes{}
+	var out strings.Builder
+	p := Pass{Notes: n, GitHub: f, Out: &out, Rituals: rs}
+	if err := p.Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := dispatched(n), []string{"dispatch app-1 fresh"}; !slices.Equal(got, want) {
+		t.Errorf("dispatches %q, want %q; out:\n%s", got, want, &out)
+	}
+	if !strings.Contains(out.String(), "work/app: held back: ritual work-login") || !strings.Contains(out.String(), "dispatched ^app-1 in me/app") {
+		t.Errorf("report:\n%s", &out)
+	}
+}

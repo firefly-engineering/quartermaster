@@ -272,7 +272,7 @@ func (v Reviewer) workerHarness(r *record.Record) config.Harness {
 	if h, ok := v.Config.Harness[r.Harness]; ok {
 		return h
 	}
-	if c, ok := (channel.Resolver{Config: v.Config}).Nominal(r.Tier); ok {
+	if c, ok := (channel.Resolver{Config: v.Config}).Nominal(r.Repo, r.Tier); ok {
 		return c.Harness
 	}
 	return config.Harness{}

@@ -91,7 +91,7 @@ func TestTier(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			r := Resolver{Config: cfg(), Meter: quota.Meter{Dir: claude(t, tt.claude), Agy: usage(tt.agy), Now: func() time.Time { return now }}}
-			got, err := r.Tier(context.Background(), tt.tier, tt.prev)
+			got, err := r.Tier(context.Background(), "me/app", tt.tier, tt.prev)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +114,7 @@ func TestTier(t *testing.T) {
 func TestWarningNamesQuotaAndReason(t *testing.T) {
 	t.Parallel()
 	r := Resolver{Config: cfg(), Meter: quota.Meter{Dir: claude(t, 0.9), Agy: usage(map[string]float64{"Gemini Models": 0.9, "Claude and GPT models": 0.9}), Now: func() time.Time { return now }}}
-	got, err := r.Tier(context.Background(), "basic-implementation", Previous{})
+	got, err := r.Tier(context.Background(), "me/app", "basic-implementation", Previous{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestWarningNamesQuotaAndReason(t *testing.T) {
 // A quota nobody reports is unknown, and so available: the first channel listed wins.
 func TestZeroMeterIsUnknown(t *testing.T) {
 	t.Parallel()
-	got, err := Resolver{Config: cfg()}.Tier(context.Background(), "design", Previous{})
+	got, err := Resolver{Config: cfg()}.Tier(context.Background(), "me/app", "design", Previous{})
 	if err != nil || got.Model != "opus-high" || got.HarnessName != "claude" || got.None {
 		t.Fatalf("resolved %v, %v", got, err)
 	}
@@ -137,10 +137,10 @@ func TestZeroMeterIsUnknown(t *testing.T) {
 func TestNominal(t *testing.T) {
 	t.Parallel()
 	r := Resolver{Config: cfg()}
-	if got, ok := r.Nominal("basic-implementation"); !ok || got.HarnessName != "agy" || got.Model != "gemini-carbon" {
+	if got, ok := r.Nominal("me/app", "basic-implementation"); !ok || got.HarnessName != "agy" || got.Model != "gemini-carbon" {
 		t.Errorf("Nominal = %v, %v", got, ok)
 	}
-	if _, ok := (Resolver{}).Nominal("design"); ok {
+	if _, ok := (Resolver{}).Nominal("me/app", "design"); ok {
 		t.Error("an empty config has a nominal channel")
 	}
 }
@@ -150,7 +150,51 @@ func TestUndefinedHarness(t *testing.T) {
 	t.Parallel()
 	c := cfg()
 	delete(c.Harness, "claude")
-	if _, err := (Resolver{Config: c}).Tier(context.Background(), "design", Previous{}); err == nil || !strings.Contains(err.Error(), `"claude"`) {
+	if _, err := (Resolver{Config: c}).Tier(context.Background(), "me/app", "design", Previous{}); err == nil || !strings.Contains(err.Error(), `"claude"`) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPerimeter(t *testing.T) {
+	t.Parallel()
+	c := cfg()
+	c.Harness["claude-work"] = config.Harness{Kind: "claude", Account: "work"}
+	c.Account = map[string]config.Account{"work": {Reserved: true}}
+	c.Models[1].Channels = append(c.Models[1].Channels, config.Channel{Harness: "claude-work"})
+	c.Projects = config.Projects{
+		Wildcards: map[string]config.Project{"work": {Accounts: []string{"work"}}},
+	}
+
+	dir := t.TempDir()
+	record := func(acct string, used float64) {
+		in := fmt.Sprintf(`{"rate_limits":{"five_hour":{"used_percentage":%v,"resets_at":%d}}}`, used*100, now.Add(150*time.Minute).Unix())
+		if err := quota.Record(dir, acct, []byte(in), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// personal claude and agy are over pace; reserved work has plenty of slack.
+	record("claude", 0.9)
+	record("work", 0.1)
+	m := quota.Meter{Dir: dir, Agy: usage(map[string]float64{"Gemini Models": 0.9, "Claude and GPT models": 0.9}), Now: func() time.Time { return now }}
+	r := Resolver{Config: c, Meter: m}
+
+	// An unconfigured project never uses the reserved account, even when all its own are ahead of pace.
+	got, err := r.Tier(context.Background(), "me/app", "design", Previous{})
+	if err != nil || got.HarnessName != "claude" || !got.None {
+		t.Fatalf("personal project = %v (none=%v), err %v; want claude with none=true", got, got.None, err)
+	}
+	// A project fenced to work uses work, even for a tier whose weakest model is outside the perimeter.
+	got, err = r.Tier(context.Background(), "work/app", "basic-implementation", Previous{})
+	if err != nil || got.Model != "opus-high" || got.HarnessName != "claude-work" || got.None {
+		t.Fatalf("work project = %v (none=%v), err %v; want opus-high on claude-work", got, got.None, err)
+	}
+	// Previous channel outside the project's perimeter is NOT reused.
+	got, err = r.Tier(context.Background(), "work/app", "design", Previous{Model: "opus-high", Harness: "claude"})
+	if err != nil || got.HarnessName != "claude-work" {
+		t.Fatalf("work project with outside prev = %v, err %v; want claude-work", got, err)
+	}
+	// Nominal also respects the perimeter.
+	if nom, ok := r.Nominal("work/app", "basic-implementation"); !ok || nom.HarnessName != "claude-work" || nom.Model != "opus-high" {
+		t.Errorf("Nominal(work/app) = %v, %v; want opus-high on claude-work", nom, ok)
 	}
 }

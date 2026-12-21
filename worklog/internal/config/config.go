@@ -37,13 +37,20 @@ type Config struct {
 	Harness  map[string]Harness `toml:"harness"` // keyed by the harness's name
 	// Models are the models a harness serves, weakest first: the order is each one's rank
 	// (ADR 0024). TierMinimum maps a tier, or default, to the weakest model that may run it.
-	Models      []Model           `toml:"model"`
-	TierMinimum map[string]string `toml:"tier_minimum"`
-	Quota       Quota             `toml:"quota"`   // how the accounts' quotas are paced
-	Projects    Projects          `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
-	Linear      map[string]Linear `toml:"linear"`  // keyed by the Linear workspace's URL key
-	Rituals     []Ritual          `toml:"rituals"` // in file order; none by default (ADR 0019)
-	Review      Review            `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
+	Models      []Model            `toml:"model"`
+	TierMinimum map[string]string  `toml:"tier_minimum"`
+	Account     map[string]Account `toml:"account"` // keyed by account name (ADR 0024)
+	Quota       Quota              `toml:"quota"`   // how the accounts' quotas are paced
+	Projects    Projects           `toml:"-"`       // decodeFile reads the projects table key by key: see Projects
+	Linear      map[string]Linear  `toml:"linear"`  // keyed by the Linear workspace's URL key
+	Rituals     []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
+	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
+}
+
+// Account is an [account.<name>] table (ADR 0024): properties of a login a harness draws on.
+type Account struct {
+	// Reserved means the account is used only by projects whose perimeter (`accounts`) names it.
+	Reserved bool `toml:"reserved"`
 }
 
 // Quota is the [quota] table, as bosun's: how a send paces each account's agent quota (ADR 0020).
@@ -282,18 +289,20 @@ func (ch Channel) Quota(h Harness) quota.Quota {
 }
 
 // Projects locates every GitHub repo's checkout by convention, at <Root>/<owner>/<repo>; an
-// entry in Repos overrides it. In TOML both live in the projects table: `root` is a string,
-// every other key an owner/repo table, and no owner/repo is named root.
+// entry in Wildcards (`<owner>/*`) applies to every repo of that owner, and an entry in Repos
+// overrides it key by key. In TOML all three live in the projects table: `root` is a string,
+// every other key an owner/repo or `<owner>/*` table, and no owner/repo is named root.
 type Projects struct {
-	Root  string             // projects.root
-	Repos map[string]Project // projects."owner/repo", keyed by owner/repo (ADR 0007)
+	Root      string             // projects.root
+	Repos     map[string]Project // projects."owner/repo", keyed by owner/repo (ADR 0007)
+	Wildcards map[string]Project // projects."<owner>/*", keyed by owner (ADR 0024)
 	// PrivateOff is the projects whose private tracker main turned off at startup, by owner/repo,
 	// each with why: its remote is not one of the checkout's (ADR 0017). Not a file key.
 	PrivateOff map[string]string
 }
 
-// Project is one GitHub repo's checkout and session. In an override, an empty field
-// keeps the convention.
+// Project is one GitHub repo's checkout, session, trackers and perimeter. In an override, an
+// empty or nil field keeps the owner wildcard's value or the convention.
 type Project struct {
 	Path      string `toml:"path"`      // checkout
 	Workspace string `toml:"workspace"` // workspace label of the project's session
@@ -304,6 +313,10 @@ type Project struct {
 	// here: bosun reads it through `worklog note projects`. refresh lists the team's issues awaiting triage (ADR 0018), not the
 	// repo's. Nil when the project's issues are its repo's.
 	Linear *LinearTeam `toml:"linear"`
+	// Accounts is the project's perimeter (ADR 0024): the account names its work may use. Nil
+	// inherits the owner's `<owner>/*` table, else every non-reserved account. An explicit empty
+	// slice (`accounts = []`) overrides the owner table to admit no account.
+	Accounts []string `toml:"accounts"`
 }
 
 // LinearTeam names the Linear team a project's issues live in.
@@ -315,15 +328,122 @@ type LinearTeam struct {
 	Project *string `toml:"project"`
 }
 
-// Project resolves repo, an owner/repo: its checkout is its entry's path, else
-// <Root>/<owner>/<repo> ("" when Root is unset); its workspace label is its entry's, or "" for
-// the caller to find in rex's live state (spec §9.2).
+// lookupFold returns m[key] when present, else the first entry whose key matches key
+// case-insensitively (in sorted key order, so lookups are deterministic).
+func lookupFold[V any](m map[string]V, key string) (V, bool) {
+	if v, ok := m[key]; ok {
+		return v, true
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if strings.EqualFold(k, key) {
+			return m[k], true
+		}
+	}
+	var zero V
+	return zero, false
+}
+
+// owner returns the `<owner>/*` wildcard entry for repo, matching the owner exact first and then
+// case-insensitively (as GitHub owner names match).
+func (p Projects) owner(repo string) (Project, bool) {
+	owner, _, ok := strings.Cut(repo, "/")
+	if !ok || len(p.Wildcards) == 0 {
+		return Project{}, false
+	}
+	return lookupFold(p.Wildcards, owner)
+}
+
+// Project resolves repo, an owner/repo: starting from its owner's `<owner>/*` table when one
+// exists, its own entry in Repos overrides each field key by key (both matched exact first, then
+// case-insensitively). Its checkout is its entry's path, else <Root>/<owner>/<repo> ("" when
+// Root is unset); its workspace label is its entry's, or "" for the caller to find in rex's live
+// state (spec §9.2). A project whose private tracker main turned off (PrivateOff) has Private
+// cleared.
 func (p Projects) Project(repo string) Project {
-	pr := p.Repos[repo]
+	pr, _ := p.owner(repo)
+	if r, ok := lookupFold(p.Repos, repo); ok {
+		if r.Path != "" {
+			pr.Path = r.Path
+		}
+		if r.Workspace != "" {
+			pr.Workspace = r.Workspace
+		}
+		if r.Private != nil {
+			pr.Private = r.Private
+		}
+		if r.Linear != nil {
+			pr.Linear = r.Linear
+		}
+		if r.Accounts != nil {
+			pr.Accounts = r.Accounts
+		}
+	}
+	if _, off := lookupFold(p.PrivateOff, repo); off {
+		pr.Private = nil
+	}
 	if pr.Path == "" {
 		pr.Path = projects.Checkout(p.Root, repo)
 	}
 	return pr
+}
+
+// knownAccounts is the set of account names at least one configured harness draws on.
+func (c Config) knownAccounts() map[string]bool {
+	accounts := make(map[string]bool, len(c.Harness))
+	for _, h := range c.Harness {
+		if a := h.AccountName(); a != "" {
+			accounts[a] = true
+		}
+	}
+	return accounts
+}
+
+// DefaultAccounts is the sorted list of configured account names that are not marked reserved:
+// the perimeter of any project without an `accounts` entry.
+func (c Config) DefaultAccounts() []string {
+	var out []string
+	for a := range c.knownAccounts() {
+		if !c.Account[a].Reserved {
+			out = append(out, a)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// AccountsFor is the effective perimeter of project repo (owner/repo): the sorted, deduplicated
+// list of account names its work may use (ADR 0024). It takes repo's own `accounts` when set,
+// else its owner wildcard's (`projects."<owner>/*"`), else every non-reserved account.
+func (c Config) AccountsFor(repo string) []string {
+	return c.effectiveAccounts(c.Projects.Project(repo).Accounts)
+}
+
+// WildcardAccounts is the effective perimeter of the `<owner>/*` table for owner: its own
+// `accounts` when set, else every non-reserved account.
+func (c Config) WildcardAccounts(owner string) []string {
+	return c.effectiveAccounts(c.Projects.Wildcards[owner].Accounts)
+}
+
+func (c Config) effectiveAccounts(explicit []string) []string {
+	if explicit == nil {
+		return c.DefaultAccounts()
+	}
+	out := slices.Clone(explicit)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// AllowedAccounts is AccountsFor(repo) as a set, for quota.Resolve.
+func (c Config) AllowedAccounts(repo string) map[string]bool {
+	return accountSet(c.AccountsFor(repo))
+}
+
+func accountSet(accounts []string) map[string]bool {
+	set := make(map[string]bool, len(accounts))
+	for _, a := range accounts {
+		set[a] = true
+	}
+	return set
 }
 
 // Options are Load's inputs, all resolved by main. Every path, here and in the user file, must
@@ -380,6 +500,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateModels(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateAccounts(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateLinear(cfg); err != nil {
 		return Config{}, err
 	}
@@ -418,6 +541,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Harness  map[string]Harness        `toml:"harness"`
 		Models   []Model                   `toml:"model"`
 		Minimum  map[string]string         `toml:"tier_minimum"`
+		Account  map[string]Account        `toml:"account"`
 		Quota    *Quota                    `toml:"quota"`
 		Projects map[string]toml.Primitive `toml:"projects"`
 		Linear   map[string]Linear         `toml:"linear"`
@@ -446,17 +570,30 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	if md.IsDefined("tier_minimum") {
 		cfg.TierMinimum = file.Minimum
 	}
+	cfg.Account = file.Account
 	cfg.Linear = file.Linear
 	cfg.Rituals = file.Rituals
-	for key, v := range file.Projects {
+	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
+		v := file.Projects[key]
 		if key == "root" {
 			if err := md.PrimitiveDecode(v, &cfg.Projects.Root); err != nil {
 				return fmt.Errorf("%s: projects.root: %w", path, err)
 			}
 			continue
 		}
+		if owner, ok := wildcardOwner(key); ok {
+			var p Project
+			if err := md.PrimitiveDecode(v, &p); err != nil {
+				return fmt.Errorf("%s: projects.%s: %w", path, strconv.Quote(key), err)
+			}
+			if cfg.Projects.Wildcards == nil {
+				cfg.Projects.Wildcards = map[string]Project{}
+			}
+			cfg.Projects.Wildcards[owner] = p
+			continue
+		}
 		if !validRef(key) {
-			return fmt.Errorf("%s: projects.%s: want root or owner/repo", path, strconv.Quote(key))
+			return fmt.Errorf("%s: projects.%s: want root, owner/repo or <owner>/*", path, strconv.Quote(key))
 		}
 		var p Project
 		if err := md.PrimitiveDecode(v, &p); err != nil {
@@ -577,6 +714,86 @@ func validateModels(cfg Config) error {
 	return nil
 }
 
+// eachProject calls fn for every declared `<owner>/*` wildcard and `owner/repo` entry in sorted
+// order, stopping at the first error.
+func eachProject(p Projects, fn func(key string, pr Project) error) error {
+	for _, owner := range slices.Sorted(maps.Keys(p.Wildcards)) {
+		if err := fn(owner+"/*", p.Wildcards[owner]); err != nil {
+			return err
+		}
+	}
+	for _, repo := range slices.Sorted(maps.Keys(p.Repos)) {
+		if err := fn(repo, p.Repos[repo]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAccounts checks [account.*] and every project's perimeter (ADR 0024): every account
+// named in [account.*] or a project's `accounts` must be drawn on by a configured harness, and
+// every perimeter (the default non-reserved set, every `<owner>/*` table and every configured
+// project) must leave no tier without a qualifying model's channel inside it.
+func validateAccounts(cfg Config) error {
+	known := cfg.knownAccounts()
+	for _, name := range slices.Sorted(maps.Keys(cfg.Account)) {
+		if !known[name] {
+			return fmt.Errorf("account.%s: no harness draws on account %q", strconv.Quote(name), name)
+		}
+	}
+	if err := eachProject(cfg.Projects, func(key string, p Project) error {
+		for _, a := range p.Accounts {
+			if !known[a] {
+				return fmt.Errorf("projects.%s.accounts: no harness draws on account %q", strconv.Quote(key), a)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	tiers, err := skills.Tiers()
+	if err != nil {
+		return err
+	}
+	allTiers := append([]string{DefaultTier}, tiers...)
+	if err := checkPerimeter(cfg, "default perimeter (non-reserved accounts)", accountSet(cfg.DefaultAccounts()), allTiers); err != nil {
+		return err
+	}
+	for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
+		if err := checkPerimeter(cfg, "projects."+strconv.Quote(owner+"/*"), accountSet(cfg.WildcardAccounts(owner)), allTiers); err != nil {
+			return err
+		}
+	}
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
+		if err := checkPerimeter(cfg, "projects."+strconv.Quote(repo), cfg.AllowedAccounts(repo), allTiers); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkPerimeter reports an error naming where and tier if any tier in tiers has no model at or
+// above its minimum with a channel whose account is in allowed.
+func checkPerimeter(cfg Config, where string, allowed map[string]bool, tiers []string) error {
+	for _, tier := range tiers {
+		min := cfg.MinimumFor(tier)
+		from := slices.IndexFunc(cfg.Models, func(m Model) bool { return m.Name == min })
+		covered := false
+		for i := from; i >= 0 && i < len(cfg.Models) && !covered; i++ {
+			for _, ch := range cfg.Models[i].Channels {
+				if allowed[cfg.Harness[ch.Harness].AccountName()] {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			return fmt.Errorf("%s: tier %q (minimum model %q) has no channel inside its perimeter", where, tier, min)
+		}
+	}
+	return nil
+}
+
 // validateLinear checks every Linear workspace names a command for its key.
 func validateLinear(cfg Config) error {
 	for _, ws := range slices.Sorted(maps.Keys(cfg.Linear)) {
@@ -591,36 +808,36 @@ func validateLinear(cfg Config) error {
 // validateProjectLinear checks every project's Linear team is a `<workspace>/<TEAM>` whose
 // workspace has a [linear.<workspace>] to hold its key.
 func validateProjectLinear(cfg Config) error {
-	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
-		l := cfg.Projects.Repos[repo].Linear
+	return eachProject(cfg.Projects, func(key string, pr Project) error {
+		l := pr.Linear
 		if l == nil {
-			continue
+			return nil
 		}
 		ws, _, err := tracker.ParseTeam(l.Team)
 		if err != nil {
-			return fmt.Errorf("projects.%s.linear.team: %w", strconv.Quote(repo), err)
+			return fmt.Errorf("projects.%s.linear.team: %w", strconv.Quote(key), err)
 		}
 		if l.Project != nil && *l.Project == "" {
-			return fmt.Errorf("projects.%s.linear.project is empty: omit it to take every project of the team", strconv.Quote(repo))
+			return fmt.Errorf("projects.%s.linear.project is empty: omit it to take every project of the team", strconv.Quote(key))
 		}
 		if _, ok := cfg.Linear[ws]; !ok {
-			return fmt.Errorf("projects.%s.linear.team: workspace %q needs a [linear.%s] with api_key_command", strconv.Quote(repo), ws, ws)
+			return fmt.Errorf("projects.%s.linear.team: workspace %q needs a [linear.%s] with api_key_command", strconv.Quote(key), ws, ws)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // validatePrivate checks every project's private remote is a name that is not origin. Whether
 // its URL is origin's needs the checkout, so main asks private.Verify after Load.
 func validatePrivate(cfg Config) error {
-	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
-		if p := cfg.Projects.Repos[repo].Private; p != nil {
-			if err := p.Validate(); err != nil {
-				return fmt.Errorf("projects.%s.private: %w", strconv.Quote(repo), err)
+	return eachProject(cfg.Projects, func(key string, pr Project) error {
+		if pr.Private != nil {
+			if err := pr.Private.Validate(); err != nil {
+				return fmt.Errorf("projects.%s.private: %w", strconv.Quote(key), err)
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // validateRituals checks every ritual (ADR 0019): a unique name that makes an item id, a scope
@@ -720,7 +937,17 @@ func expandPaths(cfg *Config, home string) error {
 		h.TrustFile = v
 		cfg.Harness[name] = h
 	}
-	for key, p := range cfg.Projects.Repos {
+	for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
+		p := cfg.Projects.Wildcards[owner]
+		v, err := expand(p.Path, home)
+		if err != nil {
+			return fmt.Errorf("projects.%s.path: %w", strconv.Quote(owner+"/*"), err)
+		}
+		p.Path = v
+		cfg.Projects.Wildcards[owner] = p
+	}
+	for _, key := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
+		p := cfg.Projects.Repos[key]
 		v, err := expand(p.Path, home)
 		if err != nil {
 			return fmt.Errorf("projects.%s.path: %w", strconv.Quote(key), err)
@@ -732,6 +959,12 @@ func expandPaths(cfg *Config, home string) error {
 }
 
 func expand(p, home string) (string, error) { return projects.Expand(p, home) }
+
+// wildcardOwner is the owner of key when key is an <owner>/* table's.
+func wildcardOwner(key string) (string, bool) {
+	owner, star, ok := strings.Cut(key, "/")
+	return owner, ok && star == "*" && validOwner(owner)
+}
 
 // validRef reports whether key is owner/repo: two non-empty GitHub names joined by one slash.
 func validRef(key string) bool {

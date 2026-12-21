@@ -14,11 +14,12 @@ type gate struct {
 	harness map[string]worklog.Ritual // by harness's name
 	project map[string]worklog.Ritual // by owner/repo
 	rituals worklog.Rituals
-	told    map[string]bool // the projects whose hold the report has named
+	allowed func(repo string) map[string]bool // project's perimeter; nil means unrestricted
+	told    map[string]bool                   // the projects whose hold the report has named
 }
 
-func newGate(rs worklog.Rituals) gate {
-	g := gate{harness: map[string]worklog.Ritual{}, project: map[string]worklog.Ritual{}, rituals: rs, told: map[string]bool{}}
+func newGate(rs worklog.Rituals, allowed func(repo string) map[string]bool) gate {
+	g := gate{harness: map[string]worklog.Ritual{}, project: map[string]worklog.Ritual{}, rituals: rs, allowed: allowed, told: map[string]bool{}}
 	for _, r := range rs.States {
 		if !r.Due {
 			continue
@@ -49,18 +50,25 @@ func (g gate) holds(repo, tier string) (worklog.Ritual, bool) {
 	if r, ok := g.project[repo]; ok {
 		return r, true
 	}
-	return g.harnessHolds(tier)
+	return g.harnessHolds(repo, tier)
 }
 
-// harnessHolds reports the due harness ritual that holds back work of tier: one holds every
-// channel on its harness, so a tier is held when each channel of each model that qualifies for it
-// is on a harness with a due ritual. With one channel off such a harness, the quota resolution
-// passes over the others (quotaHolds).
-func (g gate) harnessHolds(tier string) (worklog.Ritual, bool) {
+// harnessHolds reports the due harness ritual that holds back work of tier in repo: one holds
+// every channel on its harness, so a tier is held when each channel of each model that qualifies
+// for it inside repo's perimeter is on a harness with a due ritual. With one channel inside the
+// perimeter off such a harness, the quota resolution passes over the others (quotaHolds).
+func (g gate) harnessHolds(repo, tier string) (worklog.Ritual, bool) {
+	var allowed map[string]bool
+	if g.allowed != nil {
+		allowed = g.allowed(repo)
+	}
 	var first worklog.Ritual
 	n := 0
 	for _, m := range g.rituals.Qualifying(tier) {
 		for _, ch := range m.Channels {
+			if allowed != nil && !allowed[ch.Quota.Account] {
+				continue
+			}
 			r, due := g.harness[ch.Harness]
 			if !due {
 				return worklog.Ritual{}, false

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -645,27 +646,91 @@ type Linear struct {
 	Project *string `json:"project,omitempty"` // the Linear project's name that narrows the team; nil: every project
 }
 
-// Linears reads the Linear source of each project the worklog's config declares one for
-// (`projects`), by owner/repo. A project with none is not in the map.
-func (c *Client) Linears(ctx context.Context) (map[string]Linear, error) {
+// ProjectInfo is one configured project's (or `<owner>/*` owner table's) Linear source and
+// effective allowed accounts, as `worklog note projects` returns them.
+type ProjectInfo struct {
+	Linear   *Linear
+	Accounts []string // effective perimeter; nil when omitted (older worklog)
+}
+
+// ProjectConfigs is what `worklog note projects` returns: each declared project and `<owner>/*`
+// owner table, plus the default non-reserved accounts for any project not listed.
+type ProjectConfigs struct {
+	DefaultAccounts []string               // non-reserved accounts; nil when omitted (older worklog)
+	Repos           map[string]ProjectInfo // by owner/repo
+	Wildcards       map[string]ProjectInfo // by owner, from `<owner>/*`
+}
+
+// LinearFor returns the effective Linear mapping of repo: its explicit entry, else its owner's
+// `<owner>/*` entry.
+func (p ProjectConfigs) LinearFor(repo string) (Linear, bool) {
+	if r, ok := lookupFold(p.Repos, repo); ok && r.Linear != nil {
+		return *r.Linear, true
+	}
+	if owner, _, ok := strings.Cut(repo, "/"); ok {
+		if w, ok := lookupFold(p.Wildcards, owner); ok && w.Linear != nil {
+			return *w.Linear, true
+		}
+	}
+	return Linear{}, false
+}
+
+// AccountsFor returns the effective perimeter of repo: its explicit entry's accounts, else its
+// owner's `<owner>/*` accounts, else DefaultAccounts. Nil when the worklog omitted accounts.
+func (p ProjectConfigs) AccountsFor(repo string) []string {
+	if r, ok := lookupFold(p.Repos, repo); ok && r.Accounts != nil {
+		return r.Accounts
+	}
+	if owner, _, ok := strings.Cut(repo, "/"); ok {
+		if w, ok := lookupFold(p.Wildcards, owner); ok && w.Accounts != nil {
+			return w.Accounts
+		}
+	}
+	return p.DefaultAccounts
+}
+
+func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
+	if v, ok := m[key]; ok {
+		return v, true
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		if strings.EqualFold(k, key) {
+			return m[k], true
+		}
+	}
+	return ProjectInfo{}, false
+}
+
+// Projects reads each declared project's (and `<owner>/*` table's) Linear source and effective
+// perimeter, and the default non-reserved accounts (`projects`).
+func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 	out, err := c.call(ctx, "projects", map[string]any{})
 	if err != nil {
-		return nil, err
+		return ProjectConfigs{}, err
 	}
 	var v struct {
-		Projects []struct {
-			Repo   string  `json:"repo"`
-			Linear *Linear `json:"linear"`
+		DefaultAccounts []string `json:"default_accounts"`
+		Projects        []struct {
+			Repo     string   `json:"repo"`
+			Linear   *Linear  `json:"linear"`
+			Accounts []string `json:"accounts"`
 		} `json:"projects"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("worklog note projects: %w", err)
+		return ProjectConfigs{}, fmt.Errorf("worklog note projects: %w", err)
 	}
-	m := map[string]Linear{}
+	pcs := ProjectConfigs{
+		DefaultAccounts: v.DefaultAccounts,
+		Repos:           map[string]ProjectInfo{},
+		Wildcards:       map[string]ProjectInfo{},
+	}
 	for _, p := range v.Projects {
-		if p.Linear != nil {
-			m[p.Repo] = *p.Linear
+		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts}
+		if owner, star, ok := strings.Cut(p.Repo, "/"); ok && star == "*" {
+			pcs.Wildcards[owner] = info
+		} else {
+			pcs.Repos[p.Repo] = info
 		}
 	}
-	return m, nil
+	return pcs, nil
 }

@@ -58,7 +58,7 @@ type source struct {
 // sources are the trackers repo's candidates come from: its Linear team or its GitHub repo, then
 // its private tracker. An absent tracker is a source with a nil t, whose listing fails.
 func (g *gatherer) sources(repo string) []source {
-	pr := g.Projects.Repos[repo]
+	pr := g.Projects.Project(repo)
 	var out []source
 	if pr.Linear != nil {
 		team := pr.Linear.Team
