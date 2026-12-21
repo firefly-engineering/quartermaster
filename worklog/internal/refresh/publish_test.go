@@ -127,6 +127,8 @@ func newPubEnv(t *testing.T) *pubEnv {
 	e.rec.GH = e.gh.run
 	e.rec.Harnesses = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}}
 	e.rec.Publish = func(string) config.Publish { return e.pol }
+	e.rec.Store = e.v.store
+	e.rec.Date = date
 	e.rec.Format = func(ctx context.Context, dir string, argv []string) error {
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir, cmd.Env = dir, e.env
@@ -441,4 +443,250 @@ func TestFirstLine(t *testing.T) {
 			t.Errorf("firstLine(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+// Changing the record between gather and apply causes apply to skip it, but the branches pushed
+// were claimed on the record before the first push, so a second publish updates them without a
+// branch-gate refusal.
+func TestPublishRecordChangedBetweenGatherAndApply(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{Bookmark: "feat", Title: "one", Body: "1"})
+
+	plan := e.v.gather(e.rec)
+	if c := e.originHas("feat"); c == "" {
+		t.Fatal("feat was not pushed during gather")
+	}
+	if r := e.v.get("r-7"); !slices.Equal(r.Branches, []string{"feat"}) {
+		t.Fatalf("after gather, branches = %v, want [feat]", r.Branches)
+	}
+	// Simulate a concurrent change (e.g. a send) before apply.
+	if _, err := e.v.store.Update(t.Context(), date, "send", "r-7", func(r *record.Record) error {
+		r.Pane = "w1/p9"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped, err := e.v.apply(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 0 || len(skipped) != 1 {
+		t.Fatalf("applied %+v, skipped %+v, want 0 applied and 1 skipped", applied, skipped)
+	}
+	r := e.v.get("r-7")
+	if r.State != note.InProgress || !slices.Equal(r.Branches, []string{"feat"}) {
+		t.Fatalf("after skipped apply, record = %+v", r)
+	}
+
+	// Next second so deterministic ed25519 re-signing does not recreate the same commit hash.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	applied, skipped = e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) || applied[0].Publish != "published" {
+		t.Fatalf("second publish: applied %+v, skipped %+v", applied, skipped)
+	}
+	if len(e.gh.prs) != 1 {
+		t.Errorf("opened a duplicate PR: %+v", e.gh.prs)
+	}
+	if r := e.v.get("r-7"); r.State != note.InReview || r.PR != prURL(1) || !slices.Equal(r.Branches, []string{"feat"}) {
+		t.Errorf("final record = %+v", r)
+	}
+}
+
+// A record that changes before the branch claim is skipped with why and nothing is pushed, both
+// through refresh (fresh report or awaiting) and through PublishOne (`worklog publish`).
+func TestPublishRecordChangedBeforeClaim(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		awaiting bool
+		pubOne   bool
+		mutate   func(r *record.Record)
+		wantWhy  string
+	}{
+		{
+			name:     "awaiting moved to WAITING",
+			awaiting: true,
+			mutate:   func(r *record.Record) { r.State = note.Waiting; r.Summary = "question: wait" },
+			wantWhy:  "moved from IN_PROGRESS to WAITING",
+		},
+		{
+			name:     "awaiting publish cleared",
+			awaiting: true,
+			mutate:   func(r *record.Record) { r.Publish = "" },
+			wantWhy:  "publish state changed",
+		},
+		{
+			name:     "awaiting report hash changed",
+			awaiting: true,
+			mutate:   func(r *record.Record) { r.Report = "other-hash" },
+			wantWhy:  "report changed",
+		},
+		{
+			name:    "fresh report moved to WAITING",
+			mutate:  func(r *record.Record) { r.State = note.Waiting; r.Summary = "question: wait" },
+			wantWhy: "moved from IN_PROGRESS to WAITING",
+		},
+		{
+			name:     "PublishOne moved to WAITING",
+			awaiting: true,
+			pubOne:   true,
+			mutate:   func(r *record.Record) { r.State = note.Waiting; r.Summary = "question: wait" },
+			wantWhy:  "moved from IN_PROGRESS to WAITING",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnv(t)
+			e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+			e.report(Change{Bookmark: "feat", Title: "one", Body: "1"})
+			if tc.awaiting {
+				// First refresh with Publish disabled marks the record awaiting with its report hash.
+				recNoPub := e.rec
+				recNoPub.Publish = nil
+				if applied, skipped := e.v.run(recNoPub); len(applied) != 1 || applied[0].Publish != record.PublishAwaiting {
+					t.Fatalf("seed awaiting: applied %+v, skipped %+v", applied, skipped)
+				}
+			}
+			// Mutate the record during gather/PublishOne, before recordBranches runs (when gh reads
+			// the default branch, right before gates and recording).
+			origGH := e.rec.GH
+			mutated := false
+			e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+				if !mutated {
+					mutated = true
+					if _, err := e.v.store.Update(ctx, date, "test", "r-7", func(r *record.Record) error {
+						tc.mutate(r)
+						return nil
+					}); err != nil {
+						return nil, err
+					}
+				}
+				return origGH(ctx, args...)
+			}
+
+			if tc.pubOne {
+				r := e.v.get("r-7")
+				plan, err := e.rec.PublishOne(t.Context(), r, false)
+				if err == nil || !strings.Contains(err.Error(), tc.wantWhy) {
+					t.Fatalf("PublishOne err = %v, want %q", err, tc.wantWhy)
+				}
+				if applied, _, aerr := e.v.apply(plan); aerr != nil || len(applied) != 0 {
+					t.Fatalf("apply: applied %+v, err %v", applied, aerr)
+				}
+			} else {
+				applied, skipped := e.v.run(e.rec)
+				if len(applied) != 0 {
+					t.Fatalf("applied %+v, want none", applied)
+				}
+				if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, tc.wantWhy) {
+					t.Fatalf("skipped %+v, want 1 entry with %q", skipped, tc.wantWhy)
+				}
+			}
+			if c := e.originHas("feat"); c != "" {
+				t.Errorf("feat was pushed (%s) despite record changing before claim", c)
+			}
+			if len(e.gh.prs) != 0 {
+				t.Errorf("opened PRs %+v despite record changing before claim", e.gh.prs)
+			}
+			if r := e.v.get("r-7"); len(r.Branches) != 0 {
+				t.Errorf("branches claimed despite record changing: %v", r.Branches)
+			}
+		})
+	}
+}
+
+// A push that fails after the claim leaves the claimed branch names on the record even when none
+// reached the remote (or only part of a stack did); the next publish passes the branch gate and
+// succeeds.
+func TestPublishPushFailsAfterClaim(t *testing.T) {
+	t.Parallel()
+	t.Run("first push fails", func(t *testing.T) {
+		t.Parallel()
+		e := newPubEnv(t)
+		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+		e.report(Change{Bookmark: "feat", Title: "one", Body: "1"})
+
+		origGit := e.rec.Git
+		failPush := true
+		e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+			if failPush && slices.Contains(args, "push") {
+				return nil, fmt.Errorf("simulated push failure")
+			}
+			return origGit(ctx, args...)
+		}
+
+		applied, skipped := e.v.run(e.rec)
+		if len(applied) != 1 || applied[0].Publish != record.PublishAwaiting {
+			t.Fatalf("first run: applied %+v, skipped %+v", applied, skipped)
+		}
+		if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "simulated push failure") {
+			t.Fatalf("first run skipped %+v", skipped)
+		}
+		if e.originHas("feat") != "" {
+			t.Fatal("feat reached origin despite failed push")
+		}
+		if r := e.v.get("r-7"); r.Publish != record.PublishAwaiting || !slices.Equal(r.Branches, []string{"feat"}) {
+			t.Fatalf("after failed push, record = %+v", r)
+		}
+
+		failPush = false
+		applied, skipped = e.v.run(e.rec)
+		if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
+			t.Fatalf("retry: applied %+v, skipped %+v", applied, skipped)
+		}
+		if c := e.originHas("feat"); c == "" || !e.signed(c) {
+			t.Fatalf("origin's feat %q missing or unsigned", c)
+		}
+		if r := e.v.get("r-7"); r.State != note.InReview || r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+			t.Errorf("final record = %+v", r)
+		}
+	})
+
+	t.Run("second branch of stack fails then PublishOne succeeds", func(t *testing.T) {
+		t.Parallel()
+		e := newPubEnv(t)
+		e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+		e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+		e.report(Change{Bookmark: "s1", Title: "one", Body: "1"}, Change{Bookmark: "s2", Title: "two", Body: "2"})
+
+		origGit := e.rec.Git
+		pushes := 0
+		e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+			if slices.Contains(args, "push") {
+				pushes++
+				if pushes == 2 {
+					return nil, fmt.Errorf("simulated s2 push failure")
+				}
+			}
+			return origGit(ctx, args...)
+		}
+
+		applied, skipped := e.v.run(e.rec)
+		if len(applied) != 1 || applied[0].Publish != record.PublishAwaiting || len(skipped) != 1 {
+			t.Fatalf("first run: applied %+v, skipped %+v", applied, skipped)
+		}
+		if e.originHas("s1") == "" || e.originHas("s2") != "" {
+			t.Fatalf("origin state: s1=%q s2=%q", e.originHas("s1"), e.originHas("s2"))
+		}
+		r := e.v.get("r-7")
+		if r.Publish != record.PublishAwaiting || !slices.Equal(r.Branches, []string{"s1", "s2"}) {
+			t.Fatalf("after partial push, record = %+v", r)
+		}
+
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+		plan, err := e.rec.PublishOne(t.Context(), r, false)
+		if err != nil {
+			t.Fatalf("PublishOne: %v", err)
+		}
+		applied, skipped, err = e.v.apply(plan)
+		if err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+			t.Fatalf("apply: applied %+v, skipped %+v, err %v", applied, skipped, err)
+		}
+		if e.originHas("s1") == "" || e.originHas("s2") == "" || len(e.gh.prs) != 2 {
+			t.Errorf("origin/prs after retry: s1=%q s2=%q prs=%+v", e.originHas("s1"), e.originHas("s2"), e.gh.prs)
+		}
+	})
 }
