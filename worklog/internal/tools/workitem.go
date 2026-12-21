@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
@@ -420,7 +421,7 @@ func (d Deps) itemTransition(ctx context.Context, in ItemTransitionInput) (ItemT
 			headline += ": " + summary
 		}
 		if in.Part != 0 {
-			if out.Part, err = linkIntoPart(tx, r, in.Part); err != nil {
+			if out.Part, err = d.linkIntoPart(tx, r, date, in.Part); err != nil {
 				return "", err
 			}
 			headline += ", into Part " + strconv.Itoa(in.Part)
@@ -471,7 +472,7 @@ func transition(r *record.Record, to note.State, summary string, filing bool, da
 
 // linkIntoPart queues the edit of the journal that appends r's link to Part number of its
 // project. A record with no project has no Part to go in.
-func linkIntoPart(tx *record.Tx, r *record.Record, number int) (*PartLink, error) {
+func (d Deps) linkIntoPart(tx *record.Tx, r *record.Record, date string, number int) (*PartLink, error) {
 	if r.Repo == "" {
 		return nil, fmt.Errorf("%s has no repo, so it has no project Part to go in: give no part", r.ID)
 	}
@@ -479,7 +480,11 @@ func linkIntoPart(tx *record.Tx, r *record.Record, number int) (*PartLink, error
 	err := tx.Journal(func(n *note.Note, src []byte) ([]byte, error) {
 		*link = PartLink{Repo: r.Repo, Part: number}
 		if n == nil {
-			return nil, errors.New("there is no journal for that date: day_open creates today's")
+			if today := d.today().Format(time.DateOnly); date != today {
+				return nil, noJournalErr(date, today)
+			}
+			// A freshly opened journal holds no project sections or Parts yet.
+			return nil, fmt.Errorf("the journal has no section for %s: part_write needs one", r.Repo)
 		}
 		p := projectOf(n, r.Repo)
 		if p == nil {

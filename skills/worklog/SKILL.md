@@ -35,7 +35,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | Tool | Use it to |
 |---|---|
 | `day_open` | create today's journal: the status line, and the previous note's unmet objectives |
-| `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null before `day_open`) and the open records, those in *Next* first |
+| `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first |
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
@@ -236,6 +236,14 @@ The day runs **open**, then repeats **unblock → AFK → land** as often as nee
 **close**. **Capture** happens any time. Work out the phase from what the user says.
 When they only ask "where are we", call `refresh`, then `day_read`, and report from it.
 
+**Open** no longer has to come first before anything can write the journal: the first journal
+write of today (`part_write`, `objective_set`, `status_set`) opens today's journal lazily,
+carrying the previous note's unmet objectives just as `day_open` does, and returns
+`opened: true` so you can tell the developer. Reads (`day_read`, `attention`) still create
+nothing, and writing to an explicit date other than today with no journal still refuses.
+The open phase's judgement steps (checking overnight records, setting the day's objectives,
+ranking *Next*) still happen when the developer opens the day.
+
 Every phase ends the same way: `refresh`, then the tool calls that write the phase's
 result, then `status_set` and `next_set`.
 
@@ -244,11 +252,12 @@ result, then `status_set` and `next_set`.
 1. Call `day_open`. It writes today's journal: the status line, and the previous note's
    **unmet objectives** as written, the rows not `DONE` or `DROPPED`. Nothing else is
    carried over: the open work is already on the dashboard, and one record stays open
-   until it closes. When today's note was prepared ahead, `day_open` keeps it: it adds only the
-   objectives the note does not carry yet (`added` counts them) and rewrites the status
-   line as `open`, leaving the rest as written. A prepared note that does not parse is refused
-   with its errors: fix them through the tools, then call `day_open` again. Open once a day: a
-   later call rewrites the status line as `open` again.
+   until it closes. When today's note already exists — prepared ahead, or opened lazily by an
+   earlier write — `day_open` keeps it: it adds only the objectives the note does not carry
+   yet (`added` counts them, `0` after a lazy open) and rewrites the status line as `open`,
+   leaving the rest as written. A note that does not parse is refused with its errors: fix
+   them through the tools, then call `day_open` again. Open once a day: a later call rewrites
+   the status line as `open` again.
    Review findings left as judgement calls in prose are not carried: read the previous
    note and capture them.
 2. Call `day_read`. Its `records` are the open work. Check each record the day touches

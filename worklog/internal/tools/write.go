@@ -10,7 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
-// Written is what every write tool returns besides the units it changed.
+// Written is what a write tool returns besides the units it changed.
 type Written struct {
 	Path      string `json:"path" jsonschema:"the note's path"`
 	Changed   bool   `json:"changed" jsonschema:"false when the note already read so and nothing was written"`
@@ -18,37 +18,54 @@ type Written struct {
 	Skipped   string `json:"skipped,omitempty" jsonschema:"why the change was not committed"`
 }
 
+// JournalWritten is what every journal-writing tool returns besides the units it changed.
+type JournalWritten struct {
+	Written
+	Opened bool `json:"opened,omitempty" jsonschema:"today's journal did not exist and this write opened it first, as day_open does"`
+}
+
 // edit is a write tool's one change to a note: n parsed from src, and r renders its units.
 type edit func(n *note.Note, src []byte, r note.Renderer) (out []byte, headline string, err error)
 
-// write runs e on the note of date, today (UTC) when "", through the engine as tool. The note
-// must exist: day_open creates it.
-func (d Deps) write(ctx context.Context, date, tool string, e edit) (engine.Result, Written, error) {
+// write runs e on the note of date, today (UTC) when "", through the engine as tool. When
+// today's journal does not exist yet (or is empty), it opens it first as day_open does and
+// applies e in the same mutation and commit. An explicit date other than today with no journal
+// is refused.
+func (d Deps) write(ctx context.Context, date, tool string, e edit) (engine.Result, JournalWritten, error) {
 	vault, err := d.vault()
 	if err != nil {
-		return engine.Result{}, Written{}, err
+		return engine.Result{}, JournalWritten{}, err
 	}
 	if date == "" {
 		date = d.today().Format(time.DateOnly)
 	}
 	if !note.IsDate(date) {
-		return engine.Result{}, Written{}, fmt.Errorf("not a date: %q, want YYYY-MM-DD", date)
+		return engine.Result{}, JournalWritten{}, fmt.Errorf("not a date: %q, want YYYY-MM-DD", date)
 	}
 	id, err := shellCommandID(vault)
 	if err != nil {
-		return engine.Result{}, Written{}, err
+		return engine.Result{}, JournalWritten{}, err
 	}
 	r := note.Renderer{Vault: d.Config.Vault.Name, Date: date, CommandID: id}
+	var opened bool
 	res, err := d.engine().Mutate(ctx, date, tool, func(n *note.Note, src []byte) ([]byte, string, error) {
+		opened = false
 		if n == nil {
-			return nil, "", fmt.Errorf("no note for %s: day_open creates today's", date)
+			var err error
+			if n, src, err = d.lazyOpen(date); err != nil {
+				return nil, "", err
+			}
+			opened = true
 		}
 		return e(n, src, r)
 	})
 	if err != nil {
-		return engine.Result{}, Written{}, err
+		return engine.Result{}, JournalWritten{}, err
 	}
-	return res, Written{Path: res.Path, Changed: res.Changed, Committed: res.Committed, Skipped: res.Skipped}, nil
+	return res, JournalWritten{
+		Written: Written{Path: res.Path, Changed: res.Changed, Committed: res.Committed, Skipped: res.Skipped},
+		Opened:  opened,
+	}, nil
 }
 
 // clock is the time a write records, HH:MM UTC: at when given, else the clock's.

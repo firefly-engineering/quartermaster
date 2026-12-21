@@ -35,7 +35,7 @@ type PartOutput struct {
 
 // PartWriteOutput is part_write's result.
 type PartWriteOutput struct {
-	Written
+	JournalWritten
 	Created bool `json:"created" jsonschema:"the Part is new"`
 	PartOutput
 }
@@ -102,7 +102,7 @@ func (d Deps) partWrite(ctx context.Context, in PartWriteInput) (PartWriteOutput
 		return PartWriteOutput{}, err
 	}
 	pt := partOf(projectOf(res.Note, in.Repo), in.N)
-	return PartWriteOutput{Written: w, Created: created, PartOutput: PartOutput{Repo: in.Repo, Part: partView(res.Src, pt)}}, nil
+	return PartWriteOutput{JournalWritten: w, Created: created, PartOutput: PartOutput{Repo: in.Repo, Part: partView(res.Src, pt)}}, nil
 }
 
 // newPartAt is where Part number goes in project p: before its first Part numbered higher, else

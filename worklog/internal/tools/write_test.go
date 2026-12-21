@@ -1,6 +1,9 @@
 package tools
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,12 +135,251 @@ func TestStatusSetWritesMissing(t *testing.T) {
 	d.checkNote(t, edited(t, statusLine, "**18:05 UTC:** Back.\n"))
 }
 
-func TestWriteNeedsANote(t *testing.T) {
+func TestWriteNeedsANoteForOtherDates(t *testing.T) {
 	t.Parallel()
-	d := newDeps(t, friday, nil, false)
-	if _, err := d.statusSet(t.Context(), StatusSetInput{Text: "x"}); err == nil || !strings.Contains(err.Error(), "day_open") {
-		t.Errorf("err %v", err)
+	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t))}, false)
+	for _, date := range []string{"2026-10-17", "2026-10-20"} {
+		for name, call := range map[string]func() error{
+			"status_set": func() error {
+				_, err := d.statusSet(t.Context(), StatusSetInput{Date: date, Text: "x"})
+				return err
+			},
+			"objective_set": func() error {
+				_, err := d.objectiveSet(t.Context(), ObjectiveSetInput{Date: date, Objective: "A (o/r)", DoneWhen: "done"})
+				return err
+			},
+			"part_write": func() error {
+				_, err := d.partWrite(t.Context(), PartWriteInput{Date: date, Repo: "acme/web", N: 1, Kind: "Land", Icon: "✅"})
+				return err
+			},
+			"process_set": func() error {
+				_, err := d.processSet(t.Context(), ProcessSetInput{Date: date, Text: "Keep PRs small"})
+				return err
+			},
+		} {
+			if err := call(); err == nil || !strings.Contains(err.Error(), "no journal") {
+				t.Errorf("%s (%s): err = %v, want no journal refusal", name, date, err)
+			}
+			if _, err := os.Stat(filepath.Join(d.Config.Vault.Repo, "worklog", date+".md")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s (%s): created a journal on a refused write: %v", name, date, err)
+			}
+		}
 	}
+}
+
+func TestLazyOpen(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	prev := string(readFixture(t))
+	commitCount := func(t *testing.T, d Deps) int {
+		t.Helper()
+		// Count commits after the initial "init" commit.
+		out := d.jj(t, "log", "--no-graph", "-r", "root()..@-", "-T", `description.first_line() ++ "\n"`)
+		var n int
+		for line := range strings.Lines(out) {
+			line = strings.TrimSpace(line)
+			if line != "" && line != "init" && !strings.HasPrefix(line, "chore(vault): ignore ") {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("status_set", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, true)
+		out, err := d.statusSet(ctx, StatusSetInput{Text: "Morning start.", Label: "unblock"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Opened || !out.Changed || !out.Committed {
+			t.Fatalf("out = %+v, want opened, changed, committed", out)
+		}
+		if got := commitCount(t, d); got != 1 {
+			t.Fatalf("commits = %d, want 1", got)
+		}
+		src := d.note(t, "2026-10-19")
+		for _, want := range []string{
+			"previous: \"[[2026-10-16]]\"",
+			"**08:30 UTC, unblock:** Morning start.",
+			objective1,
+			objective4,
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("journal lacks %q:\n%s", want, src)
+			}
+		}
+		// A second write on today's existing journal does not report opened.
+		second, err := d.statusSet(ctx, StatusSetInput{Text: "Later."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second.Opened {
+			t.Fatalf("second write reported opened: %+v", second)
+		}
+	})
+
+	t.Run("objective_set", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, true)
+		out, err := d.objectiveSet(ctx, ObjectiveSetInput{Objective: "New goal (acme/web)", DoneWhen: "merged"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Opened || !out.Changed || !out.Committed || out.Row != 3 {
+			t.Fatalf("out = %+v, want opened, changed, committed, row 3", out)
+		}
+		if got := commitCount(t, d); got != 1 {
+			t.Fatalf("commits = %d, want 1", got)
+		}
+		src := d.note(t, "2026-10-19")
+		for _, want := range []string{
+			"**08:30 UTC, open:** Opened from 2026-10-16: 2 unmet objectives carried",
+			objective1,
+			objective4,
+			"| New goal (acme/web) | merged | ⬜ |\n",
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("journal lacks %q:\n%s", want, src)
+			}
+		}
+	})
+
+	t.Run("part_write", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, true)
+		out, err := d.partWrite(ctx, PartWriteInput{
+			Repo: "acme/web", N: 1, Kind: "Land", Title: "Auto-merged", Icon: "✅", Body: "- merged #12",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Opened || !out.Created || !out.Changed || !out.Committed {
+			t.Fatalf("out = %+v, want opened, created, changed, committed", out)
+		}
+		if got := commitCount(t, d); got != 1 {
+			t.Fatalf("commits = %d, want 1", got)
+		}
+		src := d.note(t, "2026-10-19")
+		for _, want := range []string{
+			"projects:\n  - acme/web\n",
+			"**08:30 UTC, open:** Opened from 2026-10-16: 2 unmet objectives carried",
+			objective1,
+			objective4,
+			"## ✅ acme/web\n\n### ✅ Part 1 — Land: Auto-merged\n\n- merged #12\n",
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("journal lacks %q:\n%s", want, src)
+			}
+		}
+	})
+
+	t.Run("process_set", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, true)
+		out, err := d.processSet(ctx, ProcessSetInput{Text: "Keep PRs small"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Opened || !out.Changed || !out.Committed || len(out.Process) != 1 {
+			t.Fatalf("out = %+v, want opened, changed, committed, 1 entry", out)
+		}
+		if got := commitCount(t, d); got != 1 {
+			t.Fatalf("commits = %d, want 1", got)
+		}
+		src := d.note(t, "2026-10-19")
+		for _, want := range []string{
+			"**08:30 UTC, open:** Opened from 2026-10-16: 2 unmet objectives carried",
+			objective1,
+			objective4,
+			"## Process\n\n- Keep PRs small\n",
+		} {
+			if !strings.Contains(src, want) {
+				t.Errorf("journal lacks %q:\n%s", want, src)
+			}
+		}
+	})
+
+	t.Run("explicit today date opens lazily", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, false)
+		out, err := d.statusSet(ctx, StatusSetInput{Date: "2026-10-19", Text: "Explicit today."})
+		if err != nil || !out.Opened {
+			t.Fatalf("out = %+v, err = %v", out, err)
+		}
+	})
+
+	t.Run("whitespace-only note opens lazily", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev, "2026-10-19.md": " \n\t\n"}, false)
+		out, err := d.partWrite(ctx, PartWriteInput{Repo: "acme/web", N: 1, Kind: "Human session", Icon: "🔄"})
+		if err != nil || !out.Opened {
+			t.Fatalf("out = %+v, err = %v", out, err)
+		}
+	})
+
+	t.Run("failed edit leaves no journal", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, false)
+		if _, err := d.objectiveSet(ctx, ObjectiveSetInput{Row: 99, State: "DONE"}); err == nil {
+			t.Fatal("expected error for row 99")
+		}
+		if _, err := os.Stat(filepath.Join(d.Config.Vault.Repo, "worklog", "2026-10-19.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed edit left a journal: %v", err)
+		}
+	})
+
+	t.Run("unparseable previous note refuses", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": "stray\n\n# Worklog — 2026-10-16\n"}, false)
+		if _, err := d.statusSet(ctx, StatusSetInput{Text: "x"}); err == nil || !strings.Contains(err.Error(), "2026-10-16.md does not parse") {
+			t.Fatalf("err = %v, want previous note parse error", err)
+		}
+		if _, err := os.Stat(filepath.Join(d.Config.Vault.Repo, "worklog", "2026-10-19.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("refused write left a journal: %v", err)
+		}
+	})
+
+	t.Run("day_open after lazy open adds nothing twice", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, false)
+		if _, err := d.partWrite(ctx, PartWriteInput{Repo: "acme/web", N: 1, Kind: "Agent batch", Title: "early", Icon: "🔄", Body: "- running"}); err != nil {
+			t.Fatal(err)
+		}
+		// Refine one of the carried objectives before day_open runs.
+		if _, err := d.objectiveSet(ctx, ObjectiveSetInput{Row: 1, DoneWhen: "PR merged", Reason: "narrowed"}); err != nil {
+			t.Fatal(err)
+		}
+		opened, err := d.dayOpen(ctx, DayOpenInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !opened.Prepared || opened.Added != 0 || len(opened.Objectives) != 2 || opened.Status.Label != "open" {
+			t.Fatalf("day_open after lazy open: %+v", opened)
+		}
+		src := d.note(t, "2026-10-19")
+		if strings.Count(src, "Ship the login page (acme/web)") != 1 || strings.Count(src, "Upgrade the runner (acme/infra)") != 1 {
+			t.Fatalf("duplicate objectives:\n%s", src)
+		}
+		if !strings.Contains(src, "### 🔄 Part 1 — Agent batch: early") {
+			t.Fatalf("day_open dropped the Part:\n%s", src)
+		}
+	})
+
+	t.Run("reads stay reads", func(t *testing.T) {
+		t.Parallel()
+		d := newDeps(t, monday, map[string]string{"2026-10-16.md": prev}, false)
+		read, err := d.dayRead(ctx, DayReadInput{})
+		if err != nil || read.Note != nil {
+			t.Fatalf("day_read: %+v, %v", read, err)
+		}
+		if _, err := d.attention(ctx, AttentionInput{}); err != nil {
+			t.Fatalf("attention: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(d.Config.Vault.Repo, "worklog", "2026-10-19.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read created a journal: %v", err)
+		}
+	})
 }
 
 const (

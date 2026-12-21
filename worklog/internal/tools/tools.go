@@ -167,7 +167,7 @@ func All(d Deps) []Tool {
 			Name: "objective_set", Verb: "objective",
 			Description: "Add an objective (no row), or change one by its 1-based row: refine its objective or " +
 				"done-condition (stamped `(refined HH:MM UTC: <reason>)`, reason required), set its progress, or " +
-				"settle it as DONE or DROPPED (progress says why).",
+				"settle it as DONE or DROPPED (progress says why). Opens today's journal lazily if it does not exist yet.",
 			Run: d.objectiveSet,
 		},
 		Def[ItemUpsertInput, ItemUpsertOutput]{
@@ -201,7 +201,8 @@ func All(d Deps) []Tool {
 			Name: "part_write", Verb: "part",
 			Description: "Create or rewrite one Part of a project whole: its number, kind (Human session, Agent " +
 				"batch or Land), title, icon (🔄 running, 🔍 in review, ✅ done; written, never derived) and body. " +
-				"The body is markdown: lines, a table, anchors (a paragraph ending ^<id>); no heading or work item.",
+				"The body is markdown: lines, a table, anchors (a paragraph ending ^<id>); no heading or work item. " +
+				"Opens today's journal lazily if it does not exist yet.",
 			Run: d.partWrite,
 		},
 		Def[ActionUpsertInput, ActionUpsertOutput]{
@@ -213,7 +214,8 @@ func All(d Deps) []Tool {
 		Def[ProcessSetInput, ProcessSetOutput]{
 			Name: "process_set", Verb: "process",
 			Description: "Legacy: add a Process entry to a note of the old layout, or reword or settle one by its 1-based place. " +
-				"Nothing carries Process over: a process change to keep is a decision record (item_upsert).",
+				"Nothing carries Process over: a process change to keep is a decision record (item_upsert). " +
+				"Opens today's journal lazily if it does not exist yet.",
 			Run: d.processSet,
 		},
 		Def[NextSetInput, NextSetOutput]{
@@ -225,8 +227,9 @@ func All(d Deps) []Tool {
 		},
 		Def[StatusSetInput, StatusSetOutput]{
 			Name: "status_set", Verb: "status",
-			Description: "Rewrite the status line: `**HH:MM UTC, <label>:** <text>`, at the clock's time or at.",
-			Run:         d.statusSet,
+			Description: "Rewrite the status line: `**HH:MM UTC, <label>:** <text>`, at the clock's time or at. " +
+				"Opens today's journal lazily if it does not exist yet.",
+			Run: d.statusSet,
 		},
 		Def[CarryOverVerdictInput, CarryOverVerdictOutput]{
 			Name: "carryover_verdict", Verb: "verdict",

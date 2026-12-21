@@ -531,4 +531,12 @@ func TestRealWorklog(t *testing.T) {
 	if _, err := nc.Rituals(t.Context()); err != nil {
 		t.Errorf("Rituals with no note: %v, want none", err)
 	}
+	// The first Part write of the day opens today's journal lazily and writes the Part in one call.
+	if err := nc.WritePart(t.Context(), worklog.Part{Repo: "o/r", N: 1, Kind: "Agent batch", Title: "Unblocked", Icon: "🔄", Body: "- r-5 check `lint` @ abc123"}); err != nil {
+		t.Fatalf("WritePart with no journal: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(empty, "worklog", time.Now().UTC().Format(time.DateOnly)+".md")); err != nil ||
+		!strings.Contains(string(b), "### 🔄 Part 1 — Agent batch: Unblocked") {
+		t.Errorf("lazily opened journal: %v\n%s", err, b)
+	}
 }
