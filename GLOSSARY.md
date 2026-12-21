@@ -113,6 +113,17 @@ its shell.
 Starting work on a ref or a work item, by prompting a session (`session`) or by creating an
 isolated checkout and a new agent (`fresh`). Its mode is independent of the **tier**.
 
+## Sandbox
+
+The boundary a `fresh` **dispatch** runs inside when its **harness** opts in: the worker sees
+only its own checkout and the project's tools, and holds no credential that can write. It
+commits, writes its **report** and stops. Publishing happens outside.
+
+## Report
+
+The file a sandboxed worker leaves in its checkout to say how its work ended and what it asks
+to have published. The worklog reads it as untrusted input.
+
 ## Harness
 
 A named agent program configuration: its kind, the program it runs, and the arguments every
