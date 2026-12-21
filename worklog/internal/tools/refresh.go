@@ -51,6 +51,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, Harnesses: d.Config.Harness,
 		Sources: trk, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
+		PublisherDir: d.PublisherDir,
 	}
 }
 

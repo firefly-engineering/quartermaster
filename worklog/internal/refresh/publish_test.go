@@ -129,10 +129,17 @@ const pubRecord = "state: IN_PROGRESS\nkind: issue\ntitle: t\nref: o/r#7\nrepo: 
 
 func newPubEnv(t *testing.T) *pubEnv {
 	t.Helper()
+	return newPubEnvOf(t, true)
+}
+
+// newPubEnvOf is pubEnv for a jj project, or for a git one (jjProject false), whose run is a git
+// clone, as dispatch makes it.
+func newPubEnvOf(t *testing.T, jjProject bool) *pubEnv {
+	t.Helper()
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("ssh-keygen not found")
 	}
-	e := &pubEnv{cloneEnv: newCloneEnv(t, true), gh: &fakeGH{t: t}, v: newVault(t)}
+	e := &pubEnv{cloneEnv: newCloneEnv(t, jjProject), gh: &fakeGH{t: t}, v: newVault(t)}
 	key := filepath.Join(t.TempDir(), "key")
 	e.do("ssh-keygen", "", "-q", "-t", "ed25519", "-N", "", "-f", key)
 	for _, kv := range e.env {
@@ -153,8 +160,9 @@ func newPubEnv(t *testing.T) *pubEnv {
 	e.do(e.git, seed, "commit", "-m", "trunk")
 	e.do(e.git, seed, "push", "origin", "HEAD:main")
 
-	e.ws = e.clone("issue-7", true)
+	e.ws = e.clone("issue-7", jjProject)
 	e.rec = e.g.Reconciler
+	e.rec.PublisherDir = filepath.Join(t.TempDir(), "publisher")
 	e.rec.GH = e.gh.run
 	e.rec.Harnesses = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}}
 	e.rec.Publish = func(string) config.Publish { return e.pol }

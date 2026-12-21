@@ -112,6 +112,10 @@ type Reconciler struct {
 	// set.
 	Store *record.Store
 	Date  string
+	// PublisherDir holds the publisher's own jj repositories, one per git project,
+	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go). "" has none,
+	// and a git project's run waits, awaiting.
+	PublisherDir string
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
