@@ -635,6 +635,8 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		}
 
 		failPush = false
+		// Next second, so re-signing the claimed commits does not recreate one that already exists.
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 		applied, skipped = e.v.run(e.rec)
 		if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
 			t.Fatalf("retry: applied %+v, skipped %+v", applied, skipped)
