@@ -423,3 +423,17 @@ func TestPublishFormatterFailureRefuses(t *testing.T) {
 		t.Error("pushed")
 	}
 }
+
+// A refusal's reason keeps an error's first line and, from jj's "Caused by:" chain, its root cause.
+func TestFirstLine(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"one":    "one",
+		" one\n": "one",
+		"jj: Internal error: Unexpected error from backend\nCaused by:\n1: Signing error\n2: ssh-keygen failed\n": "jj: Internal error: Unexpected error from backend (2: ssh-keygen failed)",
+	} {
+		if got := firstLine(in); got != want {
+			t.Errorf("firstLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

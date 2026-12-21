@@ -355,10 +355,15 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 	return nil
 }
 
-// firstLine is s's first line, for a summary.
+// firstLine is s's first line, for a summary, with its last line when it has more: jj puts the
+// root cause of an error last, under "Caused by:".
 func firstLine(s string) string {
-	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
-	return clip(s, 200)
+	s = strings.TrimSpace(s)
+	first, rest, ok := strings.Cut(s, "\n")
+	if !ok {
+		return clip(first, 200)
+	}
+	return clip(first, 200) + " (" + clip(strings.TrimSpace(rest[strings.LastIndex(rest, "\n")+1:]), 200) + ")"
 }
 
 // pull is a PR as the API returns it.
