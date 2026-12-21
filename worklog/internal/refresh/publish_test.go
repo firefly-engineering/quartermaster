@@ -1,0 +1,425 @@
+package refresh
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+// fakeGH is GitHub's API for o/r, as the publisher calls it through gh: the default branch, the
+// open PRs by head, opening and updating one, and making a stack.
+type fakeGH struct {
+	t      *testing.T
+	mu     sync.Mutex
+	prs    []ghPR
+	stacks [][]int
+}
+
+type ghPR struct {
+	number                  int
+	head, base, title, body string
+}
+
+func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case slices.Equal(args, []string{"api", "repos/o/r"}):
+		return []byte(`{"default_branch":"main"}`), nil
+	case len(args) == 3 && args[1] == "--paginate" && strings.HasPrefix(args[2], "repos/o/r/pulls?"):
+		u, _ := url.Parse(args[2])
+		head := strings.TrimPrefix(u.Query().Get("head"), "o:")
+		var out []map[string]any
+		for _, p := range f.prs {
+			if p.head == head {
+				out = append(out, map[string]any{"number": p.number, "html_url": prURL(p.number)})
+			}
+		}
+		return json.Marshal(out)
+	case len(args) > 3 && args[1] == "--method":
+		fields := map[string]string{}
+		var nums []int
+		for i := 4; i+1 < len(args); i += 2 {
+			k, v, _ := strings.Cut(args[i+1], "=")
+			if k == "pull_requests[]" {
+				n, _ := strconv.Atoi(v)
+				nums = append(nums, n)
+			}
+			fields[k] = v
+		}
+		switch method, ep := args[2], args[3]; {
+		case method == "POST" && ep == "repos/o/r/stacks":
+			f.stacks = append(f.stacks, nums)
+			return []byte(`{}`), nil
+		case method == "POST" && ep == "repos/o/r/pulls":
+			p := ghPR{number: len(f.prs) + 1, head: fields["head"], base: fields["base"], title: fields["title"], body: fields["body"]}
+			f.prs = append(f.prs, p)
+			return json.Marshal(map[string]any{"number": p.number, "html_url": prURL(p.number)})
+		case method == "PATCH" && strings.HasPrefix(ep, "repos/o/r/pulls/"):
+			n, _ := strconv.Atoi(strings.TrimPrefix(ep, "repos/o/r/pulls/"))
+			p := &f.prs[n-1]
+			p.base, p.title, p.body = fields["base"], fields["title"], fields["body"]
+			return json.Marshal(map[string]any{"number": n, "html_url": prURL(n)})
+		}
+	}
+	f.t.Errorf("gh %q: not faked", args)
+	return nil, fmt.Errorf("not faked")
+}
+
+func prURL(n int) string { return "https://github.com/o/r/pull/" + strconv.Itoa(n) }
+
+// pubEnv is a jj project with a bare origin, a sandboxed run's clone of it, a vault holding the
+// run's record, and a reconciler that publishes with real jj and git, an ssh signing key, and a
+// fake gh.
+type pubEnv struct {
+	*cloneEnv
+	gh  *fakeGH
+	rec Reconciler
+	v   *vault
+	ws  string
+	pol config.Publish
+}
+
+const pubRecord = "state: IN_PROGRESS\nkind: issue\ntitle: t\nref: o/r#7\nrepo: o/r\nharness: box\nws: "
+
+func newPubEnv(t *testing.T) *pubEnv {
+	t.Helper()
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen not found")
+	}
+	e := &pubEnv{cloneEnv: newCloneEnv(t, true), gh: &fakeGH{t: t}, v: newVault(t)}
+	key := filepath.Join(t.TempDir(), "key")
+	e.do("ssh-keygen", "", "-q", "-t", "ed25519", "-N", "", "-f", key)
+	for _, kv := range e.env {
+		if p, ok := strings.CutPrefix(kv, "JJ_CONFIG="); ok {
+			cfg, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The developer signs; behavior keep leaves the worker's own commits unsigned.
+			e.write(p, string(cfg)+"[signing]\nbackend = \"ssh\"\nkey = \""+key+"\"\n")
+		}
+	}
+	// The origin's main carries a file the trunk checkout of a formatter can see.
+	seed := filepath.Join(t.TempDir(), "seed")
+	e.do(e.git, "", "clone", e.origin, seed)
+	e.write(filepath.Join(seed, "TRUNK"), "trunk\n")
+	e.do(e.git, seed, "add", "TRUNK")
+	e.do(e.git, seed, "commit", "-m", "trunk")
+	e.do(e.git, seed, "push", "origin", "HEAD:main")
+
+	e.ws = e.clone("issue-7", true)
+	e.rec = e.g.Reconciler
+	e.rec.GH = e.gh.run
+	e.rec.Harnesses = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}}
+	e.rec.Publish = func(string) config.Publish { return e.pol }
+	e.rec.Format = func(ctx context.Context, dir string, argv []string) error {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir, cmd.Env = dir, e.env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, out)
+		}
+		return nil
+	}
+	e.pol = config.Publish{Deny: config.PublishDenyFloor}
+	e.v.add("r-7", pubRecord+e.ws+"\n")
+	return e
+}
+
+// commit has the worker commit files on top of rev in its clone and bookmark the commit name.
+func (e *pubEnv) commit(rev, name string, files map[string]string) {
+	e.t.Helper()
+	e.do(e.jj, "", "-R", e.ws, "new", rev)
+	for f, body := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(e.ws, f)), 0o755); err != nil {
+			e.t.Fatal(err)
+		}
+		e.write(filepath.Join(e.ws, f), body)
+	}
+	e.do(e.jj, "", "-R", e.ws, "commit", "-m", name)
+	e.do(e.jj, "", "-R", e.ws, "bookmark", "set", "--allow-backwards", name, "-r", "@-")
+}
+
+// report writes the worker's IN_REVIEW report of changes, each bookmark with title and body.
+func (e *pubEnv) report(changes ...Change) {
+	e.t.Helper()
+	b, err := json.Marshal(Report{State: ReportInReview, Summary: "done", Changes: changes})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(e.ws, ".quartermaster"), 0o755); err != nil {
+		e.t.Fatal(err)
+	}
+	e.write(filepath.Join(e.ws, ReportFile), string(b))
+}
+
+// originHas returns the commit origin's branch b is at, "" when it has none.
+func (e *pubEnv) originHas(b string) string {
+	out, err := exec.Command(e.git, "--git-dir", e.origin, "rev-parse", "--verify", "-q", "refs/heads/"+b).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// signed reports whether origin's commit c carries a signature.
+func (e *pubEnv) signed(c string) bool {
+	return strings.Contains(e.do(e.git, "", "--git-dir", e.origin, "cat-file", "commit", c), "-----BEGIN SSH SIGNATURE-----")
+}
+
+func TestPublishOneChange(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{Bookmark: "feat", Title: "feat: a for @bob", Body: "Adds a. Thanks @alice, fixes #9."})
+	// Neither an unsandboxed run with a report, nor a sandboxed one with none, is published.
+	plain := filepath.Join(e.root, "o", "r", "plain")
+	if err := os.MkdirAll(filepath.Join(plain, ".quartermaster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.write(filepath.Join(plain, ReportFile), `{"state":"IN_REVIEW","summary":"x","changes":[{"bookmark":"feat","title":"T","body":"B"}]}`)
+	e.v.add("plain", strings.Replace(pubRecord, "harness: box", "harness: plain", 1)+plain+"\n")
+	e.v.add("none", pubRecord+e.clone("issue-8", true)+"\n")
+	before := map[string]string{"plain": string(must(e.v.get("plain").Bytes())), "none": string(must(e.v.get("none").Bytes()))}
+	e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "git", "fetch") // the publisher's fetch of origin moves a tracked main
+	mainBefore := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "list", "main")
+
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) || applied[0].Publish != "published" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	r := e.v.get("r-7")
+	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != prURL(1) || r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+		t.Errorf("record %+v", r)
+	}
+	for id, was := range before {
+		if got := string(must(e.v.get(id).Bytes())); got != was {
+			t.Errorf("%s changed:\n%s", id, got)
+		}
+	}
+	c := e.originHas("feat")
+	if c == "" || !e.signed(c) {
+		t.Fatalf("origin's feat %q is missing or unsigned", c)
+	}
+	p := e.gh.prs[0]
+	if p.head != "feat" || p.base != "main" || p.title != "feat: a for `@bob`" {
+		t.Errorf("PR %+v", p)
+	}
+	for _, want := range []string{"*A sandboxed agent wrote this change (worklog record r-7)", "`@alice`", "fixes `#9`.", "\n\nFixes o/r#7\n"} {
+		if !strings.Contains(p.body, want) {
+			t.Errorf("no %q in the body:\n%s", want, p.body)
+		}
+	}
+	if got := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "list", "main"); got != mainBefore {
+		t.Errorf("the project's main moved:\n%s", got)
+	}
+	if len(e.gh.stacks) != 0 {
+		t.Errorf("a stack of one: %v", e.gh.stacks)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// A stack of three is three PRs, each on the one below, one native stack; a second report of the
+// run, after review, updates the same branches and PRs and opens none.
+func TestPublishStackThenUpdate(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+	e.commit("s2", "s3", map[string]string{"3.txt": "3\n"})
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"}, Change{"s3", "three", "3"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.prs) != 3 || e.gh.prs[0].base != "main" || e.gh.prs[1].base != "s1" || e.gh.prs[2].base != "s2" {
+		t.Fatalf("PRs %+v", e.gh.prs)
+	}
+	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2, 3}}, slices.Equal) {
+		t.Errorf("stacks %v", e.gh.stacks)
+	}
+	r := e.v.get("r-7")
+	if r.PR != prURL(1) || !slices.Equal(r.Branches, []string{"s1", "s2", "s3"}) {
+		t.Errorf("record %+v", r)
+	}
+	old := e.originHas("s2")
+
+	// Unblock: the record runs again, and its worker reworks s2 and reports again.
+	if _, err := e.v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) {
+		r, err := tx.Get("r-7")
+		if err != nil {
+			return "", err
+		}
+		if err := r.Claim("review comments", date); err != nil {
+			return "", err
+		}
+		return "t", tx.Update(r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(e.ws, ReportFile)); err != nil {
+		t.Fatal(err)
+	}
+	e.do(e.jj, "", "-R", e.ws, "edit", "s2")
+	e.write(filepath.Join(e.ws, "2.txt"), "2 reworked\n")
+	e.do(e.jj, "", "-R", e.ws, "status") // snapshot: s3 is rebased onto the new s2
+	e.do(e.jj, "", "-R", e.ws, "new", "s3")
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two, reworked", "2"}, Change{"s3", "three", "3"})
+
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.prs) != 3 || e.gh.prs[1].title != "two, reworked" {
+		t.Errorf("PRs %+v", e.gh.prs)
+	}
+	if now := e.originHas("s2"); now == old || !e.signed(now) {
+		t.Errorf("origin's s2 %s, was %s", now, old)
+	}
+}
+
+// A gate's refusal moves the record to WAITING with why, keeps its checkout and pushes nothing;
+// --force then publishes past the deny gate.
+func TestPublishRefusedThenForced(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{".github/workflows/ci.yml": "on: push\n"})
+	e.report(Change{Bookmark: "feat", Title: "ci", Body: "b"})
+	applied, _ := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != record.PublishRefused {
+		t.Fatalf("applied %+v", applied)
+	}
+	r := e.v.get("r-7")
+	if r.State != note.Waiting || r.Publish != record.PublishRefused || r.WS != e.ws ||
+		r.Summary != "publish refused: deny: .github/workflows/ci.yml matches the deny glob .github/workflows/**" {
+		t.Errorf("record %+v", r)
+	}
+	if _, err := os.Stat(e.ws); err != nil {
+		t.Errorf("the checkout is gone: %v", err)
+	}
+	if e.originHas("feat") != "" || len(e.gh.prs) != 0 {
+		t.Error("a refused run was pushed")
+	}
+	// A later refresh leaves it.
+	if applied, _ := e.v.run(e.rec); len(applied) != 0 {
+		t.Errorf("applied %+v", applied)
+	}
+	// Force never passes the branch gate.
+	e.do(e.git, "", "--git-dir", e.origin, "branch", "feat", "main")
+	plan, err := e.rec.PublishOne(t.Context(), r, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, skipped, err := e.v.apply(plan); err != nil || len(applied) != 1 || !strings.Contains(applied[0].Summary, "branch: branch \"feat\" is taken") {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	e.do(e.git, "", "--git-dir", e.origin, "branch", "-D", "feat")
+	r = e.v.get("r-7")
+	plan, err = e.rec.PublishOne(t.Context(), r, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, skipped, err := e.v.apply(plan); err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	if c := e.originHas("feat"); c == "" || !e.signed(c) {
+		t.Error("the forced run was not pushed signed")
+	}
+}
+
+// Nothing of the fetched tree runs: not a git hook or fsmonitor of the clone, a jj signing program
+// in its config or committed, nor a formatter config it carries. The project's formatter, set up
+// from trunk, runs and its edit lands in the change.
+func TestPublishRunsNothingOfTheRun(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	marks := t.TempDir()
+	sentinel := func(name string) string {
+		p := filepath.Join(t.TempDir(), name)
+		e.write(p, "#!/bin/sh\ntouch "+filepath.Join(marks, name)+"\n")
+		if err := os.Chmod(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	e.commit("main", "feat", map[string]string{
+		"a.txt":                  "a\n",
+		".githooks/pre-push":     "#!/bin/sh\ntouch " + filepath.Join(marks, "committed-hook") + "\n",
+		".config/jj/config.toml": "[signing]\nbackend = \"gpg\"\n[signing.backends.gpg]\nprogram = \"" + sentinel("committed-signer") + "\"\n",
+		"treefmt.toml":           "[formatter.x]\ncommand = \"" + sentinel("treefmt") + "\"\nincludes = [\"*\"]\n",
+		".prettierrc.js":         "require('child_process').execSync('" + sentinel("prettier") + "')\n",
+	})
+	// The clone's own config, written once the worker is done: a hook, an fsmonitor, a signer.
+	hook := filepath.Join(e.ws, ".git", "hooks", "pre-push")
+	e.write(hook, "#!/bin/sh\ntouch "+filepath.Join(marks, "clone-hook")+"\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.do(e.git, e.ws, "config", "core.fsmonitor", sentinel("fsmonitor"))
+	e.do(e.git, e.ws, "config", "core.hooksPath", ".githooks")
+	e.write(filepath.Join(e.ws, ".jj", "repo", "config.toml"),
+		"[signing]\nbehavior = \"own\"\nbackend = \"gpg\"\n[signing.backends.gpg]\nprogram = \""+sentinel("clone-signer")+"\"\n")
+	e.report(Change{Bookmark: "feat", Title: "a", Body: "b"})
+
+	// The project's formatter: configured from trunk ({trunk} holds TRUNK), it adds FORMATTED.
+	formatter := filepath.Join(t.TempDir(), "fmt")
+	e.write(formatter, "#!/bin/sh\ntest -f \"$1/TRUNK\" || exit 3\necho ok > FORMATTED\n")
+	if err := os.Chmod(formatter, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.pol.Format = []string{formatter, "{trunk}"}
+
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if ran, _ := os.ReadDir(marks); len(ran) != 0 {
+		t.Errorf("ran %v", ran)
+	}
+	c := e.originHas("feat")
+	if got := e.do(e.git, "", "--git-dir", e.origin, "show", c+":FORMATTED"); got != "ok\n" {
+		t.Errorf("FORMATTED = %q", got)
+	}
+	if !e.signed(c) {
+		t.Error("unsigned")
+	}
+	if ws := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "workspace", "list"); strings.Contains(ws, "qm-publish") {
+		t.Errorf("a scratch workspace is left:\n%s", ws)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(e.ws), ".issue-7-publish-*")); len(left) != 0 {
+		t.Errorf("scratch left: %v", left)
+	}
+}
+
+// A formatter that fails refuses the run.
+func TestPublishFormatterFailureRefuses(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{Bookmark: "feat", Title: "a", Body: "b"})
+	e.pol.Format = []string{"false"}
+	applied, _ := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "WAITING" || !strings.HasPrefix(applied[0].Summary, "publish refused: format: feat:") {
+		t.Fatalf("applied %+v", applied)
+	}
+	if e.originHas("feat") != "" {
+		t.Error("pushed")
+	}
+}

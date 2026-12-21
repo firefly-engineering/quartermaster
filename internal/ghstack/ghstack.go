@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -199,6 +200,19 @@ func (g *API) Merge(ctx context.Context, repo string, top int) error {
 		}
 	}
 	return fmt.Errorf("merge of #%d: still running after %d polls", top, g.MaxPolls)
+}
+
+// Stack makes numbers, bottom to top, one native GitHub stack. A 422 saying they "are already
+// part of a stack" is done already.
+func (g *API) Stack(ctx context.Context, repo string, numbers []int) error {
+	args := []string{"api", "--method", "POST", "repos/" + repo + "/stacks"}
+	for _, n := range numbers {
+		args = append(args, "-F", "pull_requests[]="+strconv.Itoa(n))
+	}
+	if _, err := g.run(ctx, args...); err != nil && !strings.Contains(err.Error(), "already part of a stack") {
+		return fmt.Errorf("gh api POST repos/%s/stacks: %w", repo, err)
+	}
+	return nil
 }
 
 // NativeStack reports whether GET repos/{o}/{r}/stacks lists exactly the PRs numbers, bottom

@@ -72,6 +72,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -89,7 +90,7 @@ type Reconciler struct {
 	Tracker  tracker.Tracker // reads the issues and PRs the note links; nil is no tracker
 	Rex      rex.Client      // calls rex
 	JJ, Git  Runner          // run jj and git, to remove a finished fresh checkout
-	GH       Runner          // runs gh, to read the rate-limit budget; nil reads none
+	GH       Runner          // runs gh, to read the rate-limit budget and to publish; nil reads none and publishes nothing
 	Projects config.Projects // where that checkout's project is, and which tracker each lists its triage from
 	// TrustFiles are the settings files a fresh dispatch may have trusted its checkout in (package
 	// trust): removing the checkout drops it from them.
@@ -100,6 +101,12 @@ type Reconciler struct {
 	// Harnesses are the configured harnesses, by name: a record whose harness sets a sandbox has
 	// its worker's report file read (report.go).
 	Harnesses map[string]config.Harness
+	// Publish is a project's publisher gates (config.PublishFor): a sandboxed run's reported
+	// changes are published (publish.go). Nil publishes nothing: they wait, awaiting.
+	Publish func(repo string) config.Publish
+	// Format runs a project's formatter, argv, in dir, for the publisher; nil runs none, and a
+	// project that names one has its changes refused.
+	Format func(ctx context.Context, dir string, argv []string) error
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -120,10 +127,11 @@ type Applied struct {
 	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch, or a TODO record whose send pane is gone: the pane dropped from its marker"`
 	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch: the tab closed with it; absent when it was gone already"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
-	Workspace string `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
-	PR        string `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
-	Report    string `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report applied: awaiting, the record's changes wait to be published"`
+	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
+	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
+	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
+	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
+	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -159,11 +167,12 @@ type move struct {
 	from      note.State
 	state     note.State // the state it moves to
 	kind      record.Kind
-	summary   string       // the record's summary when read, which an acked status builds on
-	ack       string       // the summary an acked status writes
-	wasStatus string       // the sent status when read, which Status replaces
-	pane, ws  string       // the marker when read
-	rep       *reportApply // a sandboxed worker's report applied (report.go); nil for any other move
+	summary   string        // the record's summary when read, which an acked status builds on
+	ack       string        // the summary an acked status writes
+	wasStatus string        // the sent status when read, which Status replaces
+	pane, ws  string        // the marker when read
+	rep       *reportApply  // a sandboxed worker's report applied (report.go); nil for any other move
+	pub       *publishApply // a sandboxed run's changes published or refused (publish.go); nil for any other move
 }
 
 // gatherer is one Gather's state: what it asked once and reuses.
@@ -340,13 +349,37 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	// which outranks its exiting.
 	if rec.WS != "" && from == note.InProgress && g.Harnesses[rec.Harness].Sandbox != "" {
 		checked = true
-		if r := g.readReport(ctx, rec.WS, rec.Report); r.reason != "" {
-			reasons = append(reasons, r.reason)
-			// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
-			awaiting = rec.Publish == record.PublishAwaiting
-		} else {
-			p.moves = append(p.moves, reportMove(m, rec, r.rep))
+		r := g.readReport(ctx, rec.WS, rec.Report)
+		if r.reason == "" {
+			m = reportMove(m, rec, r.rep)
+			if r.rep.State == ReportInReview && g.Publish != nil {
+				var reason string
+				if m, reason = g.publishMove(ctx, m, rec, r.rep.Changes, false); reason != "" {
+					p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
+				}
+			}
+			p.moves = append(p.moves, m)
 			return
+		}
+		reasons = append(reasons, r.reason)
+		// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
+		awaiting = rec.Publish == record.PublishAwaiting
+		if awaiting && g.Publish != nil {
+			// Applied by an earlier refresh, its report waits on the publisher: read it again.
+			if r = g.readReport(ctx, rec.WS, ""); r.reason != "" {
+				reasons = append(reasons, "not published: "+r.reason)
+			} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
+				reasons = append(reasons, "not published: the report changed since it was applied")
+			} else {
+				pm, reason := g.publishMove(ctx, m, rec, r.rep.Changes, false)
+				if pm.pub.publish != rec.Publish || !slices.Equal(pm.pub.branches, rec.Branches) {
+					p.moves = append(p.moves, pm)
+				}
+				if reason == "" {
+					return
+				}
+				reasons = append(reasons, reason)
+			}
 		}
 	}
 	// Only a fresh dispatch's worker (ws) exiting moves its record: a session's pane, recorded by
@@ -577,6 +610,15 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.rep != nil && r.Report != m.rep.was {
 		return errors.New("its report changed since refresh read it")
 	}
+	if m.pub != nil && m.rep == nil && r.Publish != m.pub.was {
+		return errors.New("its publish state changed since refresh read it")
+	}
+	if m.pub != nil && m.from == note.Waiting && m.state == note.InReview {
+		// A refused run the developer published: unblocked, then in review.
+		if err := r.Move(note.InProgress, m.Summary, date); err != nil {
+			return err
+		}
+	}
 	if m.state != m.from {
 		if err := r.Move(m.state, m.Summary, date); err != nil {
 			return err
@@ -602,6 +644,12 @@ func (m move) apply(tx *record.Tx, date string) error {
 			if m.Summary != "" {
 				r.Summary = m.Summary
 			}
+		}
+	}
+	if m.pub != nil {
+		r.Publish, r.Branches = m.pub.publish, m.pub.branches
+		if m.pub.pr != "" {
+			r.PR = m.pub.pr
 		}
 	}
 	return tx.Update(r)

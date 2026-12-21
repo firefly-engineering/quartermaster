@@ -56,7 +56,7 @@ func TestSnippetGolden(t *testing.T) {
 var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyNext, record.KeyRun, record.KeyPane,
-	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPublish, record.KeyCreated, record.KeyClosed, record.KeyDone,
+	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPublish, record.KeyBranch, record.KeyCreated, record.KeyClosed, record.KeyDone,
 }
 
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).

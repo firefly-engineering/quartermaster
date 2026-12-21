@@ -50,7 +50,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, Harnesses: d.Config.Harness,
-		Sources: trk,
+		Sources: trk, Publish: d.Config.PublishFor, Format: d.Format,
 	}
 }
 
@@ -172,6 +172,9 @@ func headline(applied []refresh.Applied) string {
 		}
 		if a.PR != "" {
 			part += " pr set"
+		}
+		if a.Publish != "" {
+			part += " " + a.Publish
 		}
 		parts = append(parts, part)
 	}

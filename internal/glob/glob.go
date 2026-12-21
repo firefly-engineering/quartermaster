@@ -1,5 +1,5 @@
 // Package glob matches slash-separated paths against patterns, for bosun's auto-merge
-// policy (docs/bosun.md).
+// policy (docs/bosun.md) and the worklog publisher's deny list (spec §9.2).
 //
 // A pattern is split on "/" into segments. A segment that is exactly "**" matches zero or
 // more whole path segments, as in `.github/workflows/**`; any other segment is matched with

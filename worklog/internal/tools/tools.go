@@ -66,6 +66,9 @@ type Deps struct {
 	// Sandbox prepares a sandboxed fresh dispatch (ADR 0025); its Dir is where refresh removes a
 	// finished run's policy from.
 	Sandbox sandbox.Playpen
+	// Format runs a project's formatter, argv looked up on PATH, in dir, for the publisher (spec
+	// §9.2); nil runs none.
+	Format func(ctx context.Context, dir string, argv []string) error
 }
 
 // Tool is one operation, servable over MCP and runnable from the CLI.

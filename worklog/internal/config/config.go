@@ -22,6 +22,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/firefly-engineering/quartermaster/internal/glob"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/projects"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -47,6 +48,41 @@ type Config struct {
 	Rituals     []Ritual           `toml:"rituals"` // in file order; none by default (ADR 0019)
 	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
 	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
+	Publish     Publish            `toml:"publish"` // the publisher's gates for every project (spec §9.2); a project's own add to them
+}
+
+// PublishDenyFloor is the deny list every project's publisher holds, which config extends and
+// cannot remove: a workflow runs with the repository's secrets.
+var PublishDenyFloor = []string{".github/workflows/**"}
+
+// Publish is the publisher's gates (spec §9.2): `[publish]` for every project, and a project's
+// own `publish` table, which adds its deny globs and overrides its limits.
+type Publish struct {
+	Deny     []string `toml:"deny"`      // path globs (package glob) no published change may touch
+	MaxFiles int      `toml:"max_files"` // the most files a run's changes may touch; 0 is no limit
+	MaxLines int      `toml:"max_lines"` // the most lines they may add and remove; 0 is no limit
+	// Format is a project's formatter, an argv run in a scratch checkout of each change before
+	// it is signed; `{trunk}` in a word is a scratch checkout of the project's trunk, so what
+	// runs is configured from there, never from the change. Project only; nil runs none.
+	Format []string `toml:"format"`
+}
+
+// PublishFor is the gates of repo's publisher: the floor, `[publish] deny` and the project's
+// deny globs; the project's limits where set, else `[publish]`'s; the project's formatter.
+func (c Config) PublishFor(repo string) Publish {
+	out := Publish{MaxFiles: c.Publish.MaxFiles, MaxLines: c.Publish.MaxLines}
+	out.Deny = append(slices.Clone(PublishDenyFloor), c.Publish.Deny...)
+	if p := c.Projects.Project(repo).Publish; p != nil {
+		out.Deny = append(out.Deny, p.Deny...)
+		if p.MaxFiles > 0 {
+			out.MaxFiles = p.MaxFiles
+		}
+		if p.MaxLines > 0 {
+			out.MaxLines = p.MaxLines
+		}
+		out.Format = p.Format
+	}
+	return out
 }
 
 // SandboxPlaypen is the one value of a harness's sandbox (ADR 0025).
@@ -340,6 +376,9 @@ type Project struct {
 	// inherits the owner's `<owner>/*` table, else every non-reserved account. An explicit empty
 	// slice (`accounts = []`) overrides the owner table to admit no account.
 	Accounts []string `toml:"accounts"`
+	// Publish is the project's publisher gates (spec §9.2), added to `[publish]`'s. Nil has
+	// none of its own.
+	Publish *Publish `toml:"publish"`
 	// SandboxCheckout is how a sandboxed run's checkout is made (ADR 0025): CheckoutClone, the
 	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed harness.
 	SandboxCheckout string `toml:"sandbox_checkout"`
@@ -431,6 +470,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.SandboxCheckout != "" {
 			pr.SandboxCheckout = r.SandboxCheckout
+		}
+		if r.Publish != nil {
+			pr.Publish = r.Publish
 		}
 	}
 	if _, off := lookupFold(p.PrivateOff, repo); off {
@@ -569,6 +611,9 @@ func Load(opts Options) (Config, error) {
 	if err := validatePrivate(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validatePublish(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateRituals(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -608,7 +653,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Rituals  []Ritual                  `toml:"rituals"`
 		Review   *Review                   `toml:"review"`
 		Playpen  *Playpen                  `toml:"playpen"`
-	}{Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+		Publish  *Publish                  `toml:"publish"`
+	}{Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -956,6 +1002,37 @@ func validatePrivate(cfg Config) error {
 			}
 		}
 		return nil
+	})
+}
+
+// validatePublish checks `[publish]` and every project's `publish`: valid globs, limits of 0 or
+// more, and a formatter, a project's only, whose first word is a program.
+func validatePublish(cfg Config) error {
+	check := func(where string, p Publish) error {
+		for _, g := range p.Deny {
+			if err := glob.Check(g); err != nil {
+				return fmt.Errorf("%s.deny: %w", where, err)
+			}
+		}
+		if p.MaxFiles < 0 || p.MaxLines < 0 {
+			return fmt.Errorf("%s: max_files and max_lines are 0 (no limit) or more", where)
+		}
+		if p.Format != nil && (len(p.Format) == 0 || p.Format[0] == "") {
+			return fmt.Errorf("%s.format: the first word is the program, not empty: leave the key out to format nothing", where)
+		}
+		return nil
+	}
+	if cfg.Publish.Format != nil {
+		return errors.New("publish.format: a formatter is a project's, in projects.\"owner/repo\".publish")
+	}
+	if err := check("publish", cfg.Publish); err != nil {
+		return err
+	}
+	return eachProject(cfg.Projects, func(key string, pr Project) error {
+		if pr.Publish == nil {
+			return nil
+		}
+		return check("projects."+strconv.Quote(key)+".publish", *pr.Publish)
 	})
 }
 

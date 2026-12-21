@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
-	"github.com/firefly-engineering/quartermaster/bosun/internal/glob"
+	"github.com/firefly-engineering/quartermaster/internal/glob"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 

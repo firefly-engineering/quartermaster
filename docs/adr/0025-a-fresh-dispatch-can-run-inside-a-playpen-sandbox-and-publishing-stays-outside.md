@@ -109,11 +109,13 @@ On this repo, playpen `64077b9`, macOS 27:
 ## Consequences
 
 - A sandboxed run has stated limits: no nix inside (`nix fmt`, `nix flake check` and
-  `flake.lock` bumps are checked by the publishing gate or CI), `$TMPDIR` in place of `/tmp`,
+  `flake.lock` bumps are checked by CI, and formatting by the publisher), `$TMPDIR` in place of `/tmp`,
   no plugins or MCP servers, open network egress (playpen confines credentials, not the
   network), and a cold claude state on a project's first run.
-- The publishing gate is where the project's full gate runs, on the fetched commits, before
-  anything is signed.
+- The publisher never builds or tests the fetched commits: that is CI's. Running the worker's
+  code outside the boundary, with the developer's credentials at hand, would undo the boundary.
+  It may format them, with the formatter of the project's trunk (amended 2026-12-21,
+  [#403](https://github.com/firefly-engineering/quartermaster/issues/403)).
 - A harness gains `sandbox`. Config refuses it on any kind but `claude`.
 - The developer's `CLAUDE.md` and skills are copied into the project's claude state: on the
   host they are symlinks into store paths outside the closure. The developer's `settings.json`
@@ -129,3 +131,23 @@ On this repo, playpen `64077b9`, macOS 27:
   commit, write the report, do not push, do not record.
 - Two Keychain items per account are the developer's to create: the setup-token grant and
   the read-only GitHub token.
+
+## Amendment: the publisher (2026-12-21)
+
+Settled with the developer for [#403](https://github.com/firefly-engineering/quartermaster/issues/403):
+
+- **A deterministic publisher holds the credentials.** No model runs in it, and no agent that
+  reads the worker's diff can push. `refresh` publishes; `worklog publish <id>` does it for one
+  record.
+- **Deterministic gates, always**: the reported bookmarks are sound (they exist, none is trunk,
+  they form one line of new commits from trunk), no reported branch is taken on the remote but
+  by this run, no changed path matches the deny list, and size limits. `.github/workflows/**` is
+  a built-in floor of the deny list that config extends and cannot remove. A refused run moves
+  to `WAITING` and keeps its checkout; the developer may force it past the deny list and the
+  size limits, never past the first two.
+- **A reviewer agent's verdict is a per-project option**, off by default
+  ([#423](https://github.com/firefly-engineering/quartermaster/issues/423)).
+- **The PR text is the worker's, neutralised**: no mention notifies, no closing keyword closes
+  another issue, raw HTML shows as text, and a first line names the author as a sandboxed agent.
+- **Signing** uses the developer's jj config; a signing failure is a refusal, never an unsigned
+  push.

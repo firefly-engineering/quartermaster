@@ -281,6 +281,21 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"review.command", "program"},
 		},
 		{
+			name: "publish deny glob",
+			file: "[publish]\ndeny = [\"[\"]\n",
+			want: []string{"publish.deny", "syntax error"},
+		},
+		{
+			name: "publish format on the config",
+			file: "[publish]\nformat = [\"nix\"]\n",
+			want: []string{"publish.format", "a project's"},
+		},
+		{
+			name: "project publish negative limit",
+			file: "[projects.\"o/r\"]\npublish = { max_lines = -1 }\n",
+			want: []string{`projects."o/r".publish`, "max_files and max_lines"},
+		},
+		{
 			name: "unknown nested key",
 			file: "[vault]\nrepos = \"/v\"\n",
 			want: []string{"unknown key", "vault.repos"},
@@ -833,6 +848,33 @@ func TestLoadReview(t *testing.T) {
 	}
 	if none.Review.Command != nil {
 		t.Fatalf("a default review.command %q: a reviewer is a developer's choice", none.Review.Command)
+	}
+}
+
+// A project's publish table adds its deny globs to the floor and [publish]'s, and overrides the
+// limits it sets; the floor cannot be removed.
+func TestLoadPublish(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "worklog.toml")
+	file := "[publish]\ndeny = [\"**/*.pem\"]\nmax_files = 10\nmax_lines = 500\n\n" +
+		"[projects.\"o/r\"]\npublish = { deny = [\"nix/**\"], max_lines = 50, format = [\"nix\", \"run\", \"{trunk}#formatter\"] }\n"
+	if err := os.WriteFile(path, []byte(file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(Options{Home: home, Config: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Publish{Deny: []string{".github/workflows/**", "**/*.pem", "nix/**"}, MaxFiles: 10, MaxLines: 50,
+		Format: []string{"nix", "run", "{trunk}#formatter"}}
+	if got := cfg.PublishFor("o/r"); !reflect.DeepEqual(got, want) {
+		t.Errorf("o/r: %+v, want %+v", got, want)
+	}
+	if got := cfg.PublishFor("o/other"); !reflect.DeepEqual(got, Publish{Deny: []string{".github/workflows/**", "**/*.pem"}, MaxFiles: 10, MaxLines: 500}) {
+		t.Errorf("o/other: %+v", got)
+	}
+	if got := Defaults().PublishFor("o/r"); !reflect.DeepEqual(got, Publish{Deny: PublishDenyFloor}) {
+		t.Errorf("defaults: %+v", got)
 	}
 }
 
