@@ -22,11 +22,12 @@ test:
 
 fmt:
     gofmt -s -w .
-    nix fmt
+    treefmt
 
+# `treefmt` is the flake's formatter, on the dev shell's PATH: `nix fmt` without nix.
 fmt-check:
     test -z "$(gofmt -s -l .)"
-    nix fmt -- --ci
+    treefmt --ci
 
 lint:
     golangci-lint run ./...
