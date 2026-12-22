@@ -579,18 +579,18 @@ func TestLoadErrors(t *testing.T) {
 		},
 		{
 			name: "a relative sandbox_toolchain",
-			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\nsandbox_toolchain = [\"opt/agy\"]\n[account.antigravity]\ngithub_minter = [\"mint\"]\n",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\nsandbox_toolchain = [\"opt/agy\"]\n[account.antigravity]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n",
 			want: []string{"harness.agy.sandbox_toolchain", `"opt/agy" is not an absolute path`},
 		},
 		{
 			name: "a sandboxed antigravity harness whose account has no GitHub minter",
-			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n[account.antigravity]\nmodel_minter = [\"mint\"]\n",
 			want: []string{"harness.agy.sandbox", `account."antigravity".github_minter`},
 		},
 		{
-			name: "a model minter on an antigravity account",
-			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n[account.antigravity]\ngithub_minter = [\"mint\"]\nmodel_minter = [\"mint\"]\n",
-			want: []string{`account."antigravity".model_minter`, "claude account"},
+			name: "a sandboxed antigravity harness whose account has no model minter",
+			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n[account.antigravity]\ngithub_minter = [\"mint\"]\n",
+			want: []string{"harness.agy.sandbox", `account."antigravity".model_minter`},
 		},
 		{
 			name: "a sandbox other than playpen",
@@ -1232,9 +1232,9 @@ func TestSandbox(t *testing.T) {
 	if a := cfg.Account["claude"]; !slices.Equal(a.ModelMinter, []string{"mint", "model"}) || !slices.Equal(a.GitHubMinter, []string{"mint", "gh"}) {
 		t.Errorf("account %+v", a)
 	}
-	// An antigravity harness opts in with a GitHub minter alone, and extra toolchain roots.
+	// An antigravity harness opts in with both minters, as a claude one, and extra toolchain roots.
 	cfg, err = Load(Options{Home: home, DefaultPath: write(t, "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\n"+
-		"sandbox_toolchain = [\"~/agy/bin\", \"/opt/agy\"]\n[account.antigravity]\ngithub_minter = [\"mint\", \"gh\"]\n")})
+		"sandbox_toolchain = [\"~/agy/bin\", \"/opt/agy\"]\n[account.antigravity]\nmodel_minter = [\"playpen-minter-agy\"]\ngithub_minter = [\"mint\", \"gh\"]\n")})
 	if err != nil {
 		t.Fatal(err)
 	}

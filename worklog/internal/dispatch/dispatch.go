@@ -38,6 +38,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -405,15 +406,24 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 	}
 
-	// A sandboxed harness starts through playpen, its program and arguments after playpen's.
+	// A sandboxed harness starts through playpen, its program and arguments after playpen's. Its
+	// profile's launch lock is held until the agent has reported its first status.
 	args := on.Argv()
+	release := func() {}
+	defer func() { release() }()
 	if harness.Sandbox != "" {
-		argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
+		run := sandbox.Run{
 			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName, Shared: sandboxCheckout == config.CheckoutWorkspace,
 			Program: harness.Program(), Args: args, Account: d.Config.Account[harness.AccountName()],
 			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 			Devshells: d.Config.DevshellRefs(j.repo), Library: d.Config.SandboxDevshell,
-		})
+		}
+		unlock, err := d.Sandbox.Lock(ctx, run)
+		if err != nil {
+			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
+		}
+		release = sync.OnceFunc(unlock)
+		argv, err := d.Sandbox.Prepare(ctx, run)
 		if err != nil {
 			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
 		}
@@ -423,6 +433,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	// The agent starts idle, with nothing to work on: the claim goes to disk before it is told.
 	c := d.client()
 	pane, err := send.Start(ctx, c, harness, args, project.ID, ws, agentName)
+	release()
 	if err != nil {
 		// playpen refuses with one line and exits, which rex sees as an agent that never started.
 		// shortcut: the refusal is read only once AgentStart's patience ran out; watch the pane's

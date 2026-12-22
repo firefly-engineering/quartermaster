@@ -196,20 +196,48 @@ It replaces "only kind `claude` may opt in":
   agy has no private state directory, so that kind moves `HOME` itself, to the agent state
   directory. The policy of an agy run sets no `HOME`, and so a project has one profile per kind:
   claude's keeps `HOME` on the project's area, agy's does not share it.
-- **A real credential enters the boundary, for agy only.** A sandboxed agy is better than an
+- **A real credential enters the boundary, for agy only** (ended 2026-12-22, below). A sandboxed agy is better than an
   unsandboxed one, even if its credential can leak. agy always renews its login by sending its
   refresh token in a request body, and playpen's broker swaps a header, so no phantom can stand
   in for it. The login is two files under the moved `HOME`. Claude's credential stays a phantom,
   and still no write credential for the forge enters any boundary. If playpen learns to answer
   the token endpoint, agy moves to a phantom and this point goes.
-- **One login, copied.** The developer signs in once per agy account, inside a boundary.
+- **One login, copied** (ended 2026-12-22, below). The developer signs in once per agy account, inside a boundary.
   quartermaster keeps those files outside every run and copies them into the project's agy
   profile when it seeds it. A login per project was the alternative: more sign-ins, for a leak
   that could be revoked alone.
-- **Seeded state for agy** is the login, the onboarding record marked complete, the run's
+- **Seeded state for agy** is the login (no longer, below), the onboarding record marked complete, the run's
   checkout among the trusted folders, and the developer's `GEMINI.md` and skills copied with
   symlinks dereferenced. The folder trust quartermaster writes for an unsandboxed agy goes to
   the file under the moved `HOME`.
 - **Not yet buildable.** agy runs each command in a PTY, and playpen's boundary denies
   allocating one. The build waits for that grant
   ([playpen#187](https://github.com/firefly-engineering/playpen/issues/187)).
+
+### The session phantom (2026-12-22)
+
+Decided with the developer for
+[#459](https://github.com/firefly-engineering/quartermaster/issues/459). The real-credential
+exception ends: a sandboxed agy runs on playpen's session phantom, and no real Google login
+enters a boundary.
+
+- **Why.** The login quartermaster kept carries Google's `cloud-platform` scope
+  ([#452](https://github.com/firefly-engineering/quartermaster/issues/452#issuecomment-7957569894)),
+  far more than agy needs, readable by the whole confined tree. And the premise was wrong: agy
+  does not refresh at every start, only on expiry, on a `401` and in `agy login --status`, and
+  playpen's broker now answers the refresh grant that presents the phantom
+  ([playpen ADR 0034](https://github.com/firefly-engineering/playpen/blob/main/docs/adr/0034-the-broker-answers-a-refresh-grant-that-presents-the-phantom.md)).
+- **Minters.** An antigravity account names a `model_minter` as a claude one does; the
+  developer's argv, as playpen's `playpen-minter-agy`, reads the host's own agy login outside
+  the boundary. The policy carries the five routes of playpen's recipe, each delivering the
+  phantom in `AGY_TOKEN`, the token endpoint's answered by the broker.
+- **A generated wrapper.** At each dispatch quartermaster writes the recipe's launch wrapper
+  into the run's own directory, outside every writable root, granted read-only; its last line
+  execs the harness's program by its resolved path. playpen launches it in agy's place, and it
+  writes the phantom into agy's login file under the moved `HOME`.
+- **One launch of a profile at a time.** Two launches of one profile race on that file. A lock
+  per profile is held from before the policy is generated until the agent reports its first
+  status; after that agy has read the file and there is no race.
+- **The kept login goes outright**, not kept as a fallback: `worklog sandbox login`, the copy at
+  seeding and the "no login, no dispatch" refusal. A login left in `qm-login-<account>` is
+  removed at the account's next agy dispatch.

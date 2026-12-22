@@ -62,7 +62,6 @@ One binary, several subcommands:
 | `worklog migrate [--date <date>]` | one-off: turn the open work of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
 | `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
-| `worklog sandbox login [--status] <harness>` | sign an antigravity account in once inside playpen, or say whether it is signed in ([§9.2], [ADR 0025]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -125,11 +124,16 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # model_minter = ["playpen-minter-anthropic"]   # argv: the model-API token, as playpen's minter contract has it
 # github_minter = ["mint-gh-read-only"]         # argv: a read-only GitHub token
 #
-# [harness.agy-boxed]           # antigravity in playpen: signed in once, `worklog sandbox login agy-boxed`
+# [harness.agy-boxed]           # antigravity in playpen, on the session phantom
 # kind = "antigravity"
 # command = "agy"
 # sandbox = "playpen"
 # sandbox_toolchain = ["/opt/agy/libexec"]  # read-only roots beside the program, for a launcher that execs another binary
+# account = "agy"
+#
+# [account.agy]                 # an antigravity account names its two minters too
+# model_minter = ["playpen-minter-agy", "--agy", "/opt/homebrew/bin/agy"]  # argv: reads the host's own agy login
+# github_minter = ["mint-gh-read-only"]
 #
 # [playpen]
 # command = "playpen"           # the executable, a path or a name on PATH; "playpen" when absent
@@ -204,9 +208,9 @@ its trusted folders in, to which a `fresh` dispatch adds its checkout ([§9.2]);
 and unset, agy asks about each new checkout and its agent waits on the answer. `sandbox =
 "playpen"` runs every `fresh` dispatch on the harness inside playpen ([ADR 0025], [§9.2]); only
 kinds `claude` and `antigravity` may set it, nothing is sandboxed by default, and a session's agents
-are never wrapped. A sandboxed antigravity harness signs its account in with `worklog sandbox
-login` ([§9.2]); its account needs a `github_minter` only, and a `model_minter` on an
-antigravity account is refused. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
+are never wrapped. A sandboxed antigravity harness runs on playpen's session phantom ([§9.2]);
+its account needs a `model_minter` and a `github_minter`, as a claude one does, and
+quartermaster names no minter itself. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
 the checkout is trusted in the profile's own settings file ([§9.2]).
 `sandbox_toolchain`, optional with `sandbox` only, is a list of absolute paths (`~` expanded)
 every policy generated for the harness grants read-only as toolchain roots, beside its program:
@@ -266,8 +270,7 @@ After merging, each of these is a load error:
 - a harness has no `kind`;
 - a harness has a `trust_file` and is not of kind `antigravity`;
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude` or `antigravity`;
-- a harness has `sandbox` and its account has no `github_minter`, or, for kind `claude`, no `model_minter`;
-- an antigravity account has a `model_minter`;
+- a harness has `sandbox` and its account has no `model_minter` or no `github_minter`;
 - a harness has `sandbox_toolchain` and no `sandbox`, or a path in it is not absolute;
 - `playpen.command` is empty;
 - a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
@@ -314,8 +317,9 @@ reason is in the verdict. The status-line path stays: `worklog quota record --ac
 for accounts with no command and as the fallback. See [`docs/bosun.md`](bosun.md#quota) for an
 example script.
 `model_minter` and `github_minter` are argvs playpen runs outside the sandbox, on every launch, to
-mint the account's model-API token and a read-only GitHub token ([ADR 0025]); a sandboxed harness's
-account needs both.
+mint the account's model-API token (claude's, or the Google access token behind agy's session
+phantom, as playpen's `playpen-minter-agy` reads it from the host's own agy login) and a
+read-only GitHub token ([ADR 0025]); a sandboxed harness's account needs both, of either kind.
 
 A harness or a model no tier names is allowed. Several harnesses may share a kind ([ADR 0020]):
 claude and its `--model` arguments are one harness serving several models, told apart by their
@@ -1189,38 +1193,42 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      qm-<owner>-<repo> --agent claude -- <program> <args…>`, from the checkout. A launch playpen
      refuses (exit 125, one line `playpen: refusal.<kind>: <text> — run <id>`) fails the
      dispatch with that line, read from the pane, and the record stays as it was.
-     **An antigravity run.** A sandboxed antigravity harness's run differs from claude's thus.
+     **An antigravity run.** A sandboxed antigravity harness's run differs from claude's thus,
+     and holds no real Google credential: agy runs on playpen's session phantom (playpen's
+     `docs/install.md`, "Running agy on the session phantom", and its ADR 0034).
      Its profile and workspace are `qm-<owner>-<repo>-agy` (a reviewer's
      `qm-<owner>-<repo>-review-agy`), since playpen's agy kind sets `HOME` to the profile's agent
-     state and claude's cannot share it. Its policy has no `HOME` and no `home` area, no
-     `api.anthropic.com` route and no model minter (agy's own login enters the boundary); the
-     GitHub route stays, absent for a reviewer. A harness's `sandbox_toolchain` is granted
-     read-only beside its program, on either kind. With no kept login for the account (below),
-     the dispatch fails before anything else, naming `worklog sandbox login <harness>`, and the
-     record stays `TODO`. At each dispatch the profile's
-     `<playpen state>/agents/<profile>/agy/.gemini` is seeded: the kept login's two files, copied
-     by bytes, each written atomically with mode 0600; `antigravity-cli/cache/onboarding.json`
+     state and claude's cannot share it. Its policy has no `HOME` and no `home` area and no
+     `api.anthropic.com` route. It declares the account's `model_minter` as minter `agy` and five
+     routes, each delivering the phantom in `AGY_TOKEN`: `daily-cloudcode-pa.googleapis.com` `/`,
+     `www.googleapis.com` `/oauth2/`, `play.googleapis.com` `/`, `aicode.googleapis.com` `/`, and
+     `oauth2.googleapis.com` `/token` with `answer: oauth-refresh`, which the broker answers
+     itself. The GitHub route stays, absent for a reviewer. A harness's `sandbox_toolchain` is
+     granted read-only beside its program, on either kind. At each dispatch a launch wrapper is
+     generated, `bin/agy-phantom` in the run's directory (a reviewer's: beside its `work`),
+     outside every root the agent can write, and its directory is granted read-only as a
+     toolchain entry. It is the recipe's script with one change, named in its comment: its last
+     line execs the harness's program by its resolved path, not the first `agy` on `PATH`. It
+     writes the phantom into both token fields of
+     `$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified`, an empty `-session` file
+     beside it, both mode 0600, sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, and execs agy; with
+     `AGY_TOKEN` unset it fails and writes nothing. The profile's
+     `<playpen state>/agents/<profile>/agy/.gemini` is seeded, with no login:
+     `antigravity-cli/cache/onboarding.json`
      with `consumerOnboardingComplete` and `onboardingComplete` true, every other key kept; the
      real path (symlinks resolved) of the directory it starts in, the checkout or a reviewer's
      directory, added to `trustedWorkspaces` of `antigravity-cli/settings.json`, every other key
      kept; and the developer's `~/.gemini/GEMINI.md` and `~/.gemini/skills`, copied through their
      symlinks, a source that is gone removing the copy. playpen writes `.gemini/AGENTS.md` itself.
-     The tab types `playpen run --policy <file> --profile <profile> --agent agy -- <program>
+     A login an earlier version kept for the account, `<playpen state>/agents/qm-login-<account>`,
+     is removed at the dispatch if it exists: it holds a real refresh token.
+     The tab types `playpen run --policy <file> --profile <profile> --agent agy -- <wrapper>
      <args…>`; the harness's own arguments carry the permission mode, and quartermaster adds none.
-     **The antigravity login.** A sandboxed antigravity harness's agy keeps its login as files
-     under its `HOME`, which playpen's agy kind moves, so its account is signed in once, inside
-     a boundary: `worklog sandbox login <harness>` runs, in the terminal it was started from,
-     `playpen run --policy <file> --profile qm-login-<account> --agent agy -- <program> login
-     --no-browser`, from `<sandbox state>/login/<account>/work`, and exits with its status;
-     `--status` runs `login --status` instead and prints `signed in` (exit 0) or `signed out`
-     (exit 1). Any harness not of kind `antigravity`, or without `sandbox`, is refused with why.
-     The policy, `<sandbox state>/login/<account>/policy.yaml`, grants that empty directory
-     `readwrite` and the program and `sandbox_toolchain` read-only, with `PATH`
-     `/usr/bin:/bin:/usr/sbin:/sbin`: no closure, no credential route, no area and no `HOME`. No
-     dispatch runs under `qm-login-<account>`; its agent state keeps the login, the two files
-     `<playpen state>/agents/qm-login-<account>/agy/.gemini/antigravity-cli/antigravity-oauth-token-unified`
-     and `…/.gemini/antigravity-unified-session`, both needed, which `sandbox.Login` names. Their
-     content is never printed, logged or put in an error.
+     Two launches of one profile would race on the login file the wrapper writes, so a lock per
+     profile (`<sandbox state>/locks/<profile>.lock`) is held from before the policy is
+     generated until the agent has reported its first status to rex, or the dispatch has failed;
+     a second dispatch on the same profile waits for it. The phantom and a token file's content
+     are never printed, logged or put in an error.
   5. Prompt it as §9.1 step 5 does, with `/implement <url>`, or a batch's prompt, and the
      instruction. A private task's prompt is not `/implement`: it holds the task's title,
      description and comments, names the branch (the task id, not to be renamed), and tells the
