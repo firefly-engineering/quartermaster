@@ -66,7 +66,7 @@ type Run struct {
 	Checkout string   // the run's checkout, granted read-write, where the tab starts
 	Name     string   // the checkout's name, which keys the run's directory
 	Program  string   // the harness's program, a path or a name looked up on PATH
-	Args     []string // the harness's arguments, then the channel's
+	Args     []string // the harness's arguments, then its sandbox_args, then the channel's
 	Account  config.Account
 	// Kind is the harness's kind: quota.KindAntigravity runs agy, under playpen's agy kind and a
 	// profile of its own (AgyProfile); any other runs claude.

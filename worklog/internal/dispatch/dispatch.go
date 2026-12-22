@@ -414,7 +414,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if harness.Sandbox != "" {
 		run := sandbox.Run{
 			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName, Shared: sandboxCheckout == config.CheckoutWorkspace,
-			Program: harness.Program(), Args: args, Account: d.Config.Account[harness.AccountName()],
+			Program: harness.Program(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
 			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 			Devshells: d.Config.DevshellRefs(j.repo), Library: d.Config.SandboxDevshell,
 		}

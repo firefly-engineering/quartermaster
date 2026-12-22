@@ -78,6 +78,24 @@ func TestSendMatchesAgentsByModel(t *testing.T) {
 	}
 }
 
+// A session send never passes a harness's sandbox_args, even when that harness opts into playpen.
+func TestSendOmitsSandboxArgs(t *testing.T) {
+	t.Parallel()
+	_, s, f := twoClaudes(t)
+	h := s.Config.Harness["claude"]
+	h.Sandbox = config.SandboxPlaypen
+	h.SandboxArgs = []string{"--dangerously-skip-permissions"}
+	s.Config.Harness["claude"] = h
+	deliver(t, s, "design")
+	calls := strings.Join(f.Calls(), "\n")
+	if !strings.Contains(calls, "paste wZ/p9 claude --verbose --model opus --effort high\n") {
+		t.Errorf("session spawn did not use harness args then channel args:\n%s", calls)
+	}
+	if strings.Contains(calls, "--dangerously-skip-permissions") {
+		t.Errorf("session send carried sandbox_args:\n%s", calls)
+	}
+}
+
 // A sandboxed claude running under playpen matches a claude channel; a bare playpen with no
 // status record is not an agent and is never matched.
 func TestSendMatchesSupervisedClaude(t *testing.T) {
