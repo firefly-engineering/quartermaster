@@ -14,6 +14,8 @@ When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the 
 
 Edit the right-hand column to match whatever vocabulary you actually use.
 
+`ready-for-agent` is what bosun picks from, never a lock: before working such a ticket by hand, `claim` it.
+
 ## Tier label
 
 When triage makes an issue `ready-for-agent`, it also adds `tier:<name>`, `<name>` being a tier of
