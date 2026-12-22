@@ -48,7 +48,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `worklog/internal/send/` | the one send path for ▶, `prompt_send` and `task_dispatch` session: pick or spawn an agent of the tier's channel (harness and model), open the project's workspace on demand, record the pane, with the claim of a dispatch, on the record (spec §9.1, §9.2); the agent naming dispatch shares |
 | `worklog/internal/server/` | the MCP server (`worklog serve`): the prompts, cut from the embedded skill |
 | `worklog/internal/trust/` | the folders agy trusts: adds a fresh checkout to, and removes it from, `trustedWorkspaces` of a harness's `trust_file`, or of a sandboxed agy profile's settings file (spec §3, §9.2) |
-| `worklog/internal/tools/` | every MCP tool and `note` verb, one `Def` each (spec §6) |
+| `worklog/internal/tools/` | every MCP tool and `note` verb, one `Def` each (spec §6); `claim.go` takes a record's lock for work started by hand (spec §9.3) |
 | `skills/worklog/` | the worklog skill: one source for the installed skill and the `workflow_rules` prompt (ADR 0005) |
 | `skills/worktree-build-cache/` | the worktree-build-cache skill: do fresh workspaces reuse the shared caches; skill-only (ADR 0010) |
 | `skills/mass-implement/` | the mass-implement skill: implement a DAG of tickets, then ship a clean PR stack; skill-only (ADR 0010) |

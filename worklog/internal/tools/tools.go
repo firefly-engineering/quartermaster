@@ -25,6 +25,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -330,6 +331,13 @@ func All(d Deps) []Tool {
 				"before the prompt reaches the agent, the record is claimed (IN_PROGRESS, with its pane, model, harness and ws). A batch's members, the records whose batch names it, move to IN_PROGRESS with it, and one that someone else claimed refuses the dispatch. Dispatched fresh " +
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
 			Run: d.taskDispatch,
+		},
+		Def[ClaimInput, ClaimOutput]{
+			Name: "claim", Verb: "claim",
+			Description: "Take a work item's lock for work started by hand, not dispatched: a ref (owner/repo#N, a Linear <workspace>/<TEAM>-<N>, beadwork:owner/repo/<task>) or a record id. In one write it creates the record when the ref has none, titled from the tracker, " +
+				"and moves it to IN_PROGRESS with summary ('claimed by hand' when absent), as a dispatch's claim does, with no pane and no workspace. A batch's members move with it. A record that is IN_PROGRESS, DONE or DROPPED " +
+				"is refused, with the text of a refused dispatch ('" + claim.Refused + "'), and nothing is written; so a later dispatch of it is refused as claimed, and bosun's. refresh leaves it IN_PROGRESS.",
+			Run: d.claim,
 		},
 		Def[PrivateTaskInput, PrivateTaskOutput]{
 			Name: "private_task", Verb: "private_task",
