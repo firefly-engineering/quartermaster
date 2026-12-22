@@ -6,7 +6,9 @@
 // The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
 // with the devshell's PATH, per hash of the trunk's flake.lock; or, by the project's
 // sandbox_devshell key or for a project with no flake, the union of devshells from the developer's
-// config, each kept by the locked revision its reference resolved to (spec §3). Each run has a directory of its
+// config, each kept by the locked revision its reference resolved to (spec §3). Every run also gets
+// the config's `always` devshells behind those, and one with no VCS tool of the project's on its
+// devshells' PATH is refused. Each run has a directory of its
 // own under Dir, holding its policy, its jj (and for a git project, git) config and a GC root for
 // the closure, which refresh removes with the run's checkout (Remove).
 //
@@ -195,6 +197,17 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		}
 		cl = cl.union(c)
 	}
+	// A clone is a git repository whatever the project is.
+	var vcs []string
+	if jjRepo {
+		vcs = append(vcs, "jj")
+	}
+	if fi, err := os.Stat(filepath.Join(r.Checkout, ".git")); !jjRepo || err == nil && fi.IsDir() {
+		vcs = append(vcs, "git")
+	}
+	if tool := missingTool(cl.PATH, vcs); tool != "" {
+		return nil, fmt.Errorf("%s: no %s in the run's devshells: mark a [sandbox_devshell.<name>] entry that holds it `always = true`", r.Repo, tool)
+	}
 	name, email, err := p.identity(ctx, r.Project, run, jjRepo)
 	if err != nil {
 		return nil, err
@@ -273,10 +286,29 @@ type shell struct {
 	lock []byte
 }
 
-// devshells picks r's devshells at trunk rev, whose files show reads (spec §3), first match: the
-// project's sandbox_devshell key; its own flake; the library's entries one of whose markers is a
-// file at the trunk's root; the entries with no markers. Library entries come in name order.
+// devshells is r's devshells at trunk rev, whose files show reads (spec §3): the picked ones,
+// then every library entry marked always that was not picked, in name order.
 func devshells(r Run, rev string, show func(string) (string, error)) ([]shell, error) {
+	out, err := picked(r, rev, show)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Library)) {
+		d := r.Library[name]
+		if d.Always && !slices.ContainsFunc(out, func(s shell) bool { return s.ref == d.Flake }) {
+			out = append(out, shell{ref: d.Flake})
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no flake.nix at trunk %.12s, and no devshell for it: set the project's sandbox_devshell key, or declare a [sandbox_devshell.<name>] table its markers match", rev)
+	}
+	return out, nil
+}
+
+// picked is the devshells r was picked, first match: the project's sandbox_devshell key; its own
+// flake; the library's entries one of whose markers is a file at the trunk's root; the entries
+// with no markers. Library entries come in name order. It may be none.
+func picked(r Run, rev string, show func(string) (string, error)) ([]shell, error) {
 	var out []shell
 	for _, ref := range r.Devshells {
 		out = append(out, shell{ref: ref})
@@ -303,9 +335,6 @@ func devshells(r Run, rev string, show func(string) (string, error)) ([]shell, e
 	if len(out) == 0 {
 		out = bare
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("no flake.nix at trunk %.12s, and no devshell for it: set the project's sandbox_devshell key, or declare a [sandbox_devshell.<name>] table its markers match", rev)
-	}
 	return out, nil
 }
 
@@ -331,6 +360,25 @@ func (c closureOf) union(o closureOf) closureOf {
 	}
 	c.Out = cmp.Or(c.Out, o.Out)
 	return c
+}
+
+// missingTool is the first of tools that no directory of path, the system's left out, holds as
+// an executable; "" when each has one. The system's git is Apple's shim on macOS, which fails
+// inside the sandbox.
+func missingTool(path string, tools []string) string {
+	system := filepath.SplitList(hostPath)
+	dirs := slices.DeleteFunc(filepath.SplitList(path), func(dir string) bool {
+		return !filepath.IsAbs(dir) || slices.Contains(system, filepath.Clean(dir))
+	})
+	for _, tool := range tools {
+		if !slices.ContainsFunc(dirs, func(dir string) bool {
+			fi, err := os.Stat(filepath.Join(dir, tool))
+			return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+		}) {
+			return tool
+		}
+	}
+	return ""
 }
 
 // closure is the closure of devshell sh, with a GC root at root. The project's own flake at rev is

@@ -57,6 +57,7 @@ type fixture struct {
 	gitBin    string
 	toolchain []string // the env jj and git run with
 	bare      string   // o/r's origin, once sandboxed gives it one
+	shellBin  string   // the sandboxed devshell's PATH, once sandboxed
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -1368,13 +1369,17 @@ func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n")
 	bin := t.TempDir()
 	playpen, claude, nix := filepath.Join(bin, "playpen"), filepath.Join(bin, "claude"), filepath.Join(bin, "nix")
+	// The devshell's PATH holds the VCS tools a run is refused without.
+	f.shellBin = t.TempDir()
 	for path, body := range map[string]string{
-		playpen: "exit 0\n",
-		claude:  "exit 0\n",
+		filepath.Join(f.shellBin, "jj"):  "exit 0\n",
+		filepath.Join(f.shellBin, "git"): "exit 0\n",
+		playpen:                          "exit 0\n",
+		claude:                           "exit 0\n",
 		nix: `case "$1" in
 build) case "$*" in *--print-out-paths*) echo /nix/store/aaa-shell-env ;; esac ;;
 path-info) echo /nix/store/aaa-shell-env ;;
-print-dev-env) echo '{"variables":{"PATH":{"value":"/nix/store/aaa-shell-env/bin"}}}' ;;
+print-dev-env) echo '{"variables":{"PATH":{"value":"` + f.shellBin + `"}}}' ;;
 esac
 `,
 	} {
@@ -1413,7 +1418,7 @@ func TestFreshSandboxed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
-	for _, w := range []string{"path: " + ws + "\n        mode: readwrite", "path: /nix/store/aaa-shell-env\n", "PATH: /nix/store/aaa-shell-env/bin:/usr/bin"} {
+	for _, w := range []string{"path: " + ws + "\n        mode: readwrite", "path: /nix/store/aaa-shell-env\n", "PATH: " + f.shellBin + ":/usr/bin"} {
 		if !strings.Contains(string(b), w) {
 			t.Errorf("policy lacks %q:\n%s", w, b)
 		}
@@ -1456,6 +1461,23 @@ func TestFreshSandboxNoFlake(t *testing.T) {
 	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err == nil || !strings.Contains(err.Error(), "no flake.nix at trunk") {
 		t.Fatalf("err %v, want no flake", err)
+	}
+	if strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
+		t.Errorf("started:\n%s", f.rex.Writes())
+	}
+}
+
+// A devshell with no jj is a jj project's dispatch refused: nothing starts and the record stays.
+func TestFreshSandboxNoVCS(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	if err := os.Remove(filepath.Join(f.shellBin, "jj")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "no jj in the run's devshells") {
+		t.Fatalf("err %v, want no jj", err)
 	}
 	if strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
 		t.Errorf("started:\n%s", f.rex.Writes())

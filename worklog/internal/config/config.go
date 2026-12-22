@@ -57,10 +57,11 @@ type Config struct {
 
 // Devshell is a [sandbox_devshell.<name>] entry: a devshell by flake reference, and the files
 // at the root of a project's trunk that pick it (spec §3). No markers matches every project
-// that no entry with markers matches.
+// that no entry with markers matches. Always adds it to every run, behind the picked ones.
 type Devshell struct {
 	Flake   string   `toml:"flake"`   // any flake reference; its fragment names the devshell, none is default
 	Markers []string `toml:"markers"` // file names at the root of the project's trunk
+	Always  bool     `toml:"always"`  // every sandboxed run gets it, behind the devshells it was picked
 }
 
 // IsDevshellName reports whether s, an item of a project's sandbox_devshell, names a library

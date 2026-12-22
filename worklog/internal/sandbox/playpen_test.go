@@ -20,21 +20,36 @@ import (
 )
 
 // fakeNix writes a nix that logs each call to the returned file and answers a devshell whose
-// closure is two paths and whose PATH is the second's bin.
-func fakeNix(t *testing.T) (bin, log string) {
+// closure is two paths and whose PATH is the second's bin, then extra.
+func fakeNix(t *testing.T, extra ...string) (bin, log string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin, log = filepath.Join(dir, "nix"), filepath.Join(dir, "calls")
+	path := strings.Join(append([]string{"/nix/store/bbb-go/bin"}, extra...), ":")
 	if err := exectest.WriteScript(bin, `echo "$*" >> `+log+`
 case "$1" in
 build) case "$*" in *--print-out-paths*) echo /nix/store/aaa-shell-env ;; esac ;;
 path-info) printf '/nix/store/aaa-shell-env\n/nix/store/bbb-go\n' ;;
-print-dev-env) echo '{"variables":{"PATH":{"type":"exported","value":"/nix/store/bbb-go/bin"}}}' ;;
+print-dev-env) echo '{"variables":{"PATH":{"type":"exported","value":"`+path+`"}}}' ;;
 esac
 `); err != nil {
 		t.Fatal(err)
 	}
 	return bin, log
+}
+
+// vcsBin makes dir, with a stub of each of tools in it.
+func vcsBin(t *testing.T, dir string, tools ...string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		if err := exectest.WriteScript(filepath.Join(dir, tool), "exit 0\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func calls(t *testing.T, log string) []string {
@@ -324,7 +339,7 @@ func prepareFixture(t *testing.T, name, email string) (Playpen, []string) {
 	if err != nil {
 		t.Fatal("git not found: run the tests in the dev shell")
 	}
-	nixBin, _ := fakeNix(t)
+	nixBin, _ := fakeNix(t, vcsBin(t, t.TempDir(), "jj", "git"))
 	bin := t.TempDir()
 	playpenBin, claudeBin := filepath.Join(bin, "playpen"), filepath.Join(bin, "claude")
 	for _, script := range []string{playpenBin, claudeBin} {
@@ -512,7 +527,7 @@ func TestPrepareJJProjectUnchanged(t *testing.T) {
 // fakeShells writes a nix that logs each call and answers any devshell attribute <a>: its output
 // /nix/store/<a>-env, its closure that and /nix/store/<a>-bin, and its PATH /nix/store/<a>-bin/bin.
 // A reference resolves to itself locked at rev 1, but a path: one, which has no rev.
-func fakeShells(t *testing.T) (bin, log string) {
+func fakeShells(t *testing.T, store string) (bin, log string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin, log = filepath.Join(dir, "nix"), filepath.Join(dir, "calls")
@@ -525,7 +540,7 @@ flake*) case "$last" in
   esac ;;
 build*--print-out-paths*) f=${last%.inputDerivation}; echo "/nix/store/${f##*.}-env" ;;
 path-info*) n=${last##*/}; printf '%s\n/nix/store/%s-bin\n' "$last" "${n%-env}" ;;
-print-dev-env*) echo "{\"variables\":{\"PATH\":{\"value\":\"/nix/store/${last##*.}-bin/bin\"}}}" ;;
+print-dev-env*) echo "{\"variables\":{\"PATH\":{\"value\":\"`+store+`/${last##*.}-bin/bin\"}}}" ;;
 esac
 `); err != nil {
 		t.Fatal(err)
@@ -584,7 +599,7 @@ func TestDevshells(t *testing.T) {
 // revision, a path:, is built every time; the union keeps every path and PATH in order.
 func TestClosureRef(t *testing.T) {
 	t.Parallel()
-	nix, log := fakeShells(t)
+	nix, log := fakeShells(t, "/nix/store")
 	p := Playpen{Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
 	r := Run{Repo: "o/r", Project: t.TempDir()}
 	var u closureOf
@@ -620,7 +635,9 @@ func TestClosureRef(t *testing.T) {
 func TestPrepareDetects(t *testing.T) {
 	t.Parallel()
 	p, env := prepareFixture(t, "Dev", "dev@example.com")
-	p.Nix, _ = fakeShells(t)
+	store := t.TempDir()
+	vcsBin(t, filepath.Join(store, "go-bin", "bin"), "git")
+	p.Nix, _ = fakeShells(t, store)
 	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
 	runTool(t, p.Git, "", env, "init", "--bare", bare)
 	runTool(t, p.Git, "", env, "init", proj)
@@ -652,14 +669,159 @@ func TestPrepareDetects(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"- path: /nix/store/go-bin\n", "- path: /nix/store/lint-bin\n",
-		"PATH: /nix/store/go-bin/bin:/nix/store/lint-bin/bin:/usr/bin"} {
+		"PATH: " + store + "/go-bin/bin:" + store + "/lint-bin/bin:/usr/bin"} {
 		if !strings.Contains(string(pol), want) {
 			t.Errorf("policy lacks %q:\n%s", want, pol)
 		}
 	}
 	for _, not := range []string{"rust", "base"} {
-		if strings.Contains(string(pol), not) {
+		if strings.Contains(string(pol), not+"-bin") {
 			t.Errorf("policy holds %s:\n%s", not, pol)
+		}
+	}
+}
+
+// Every entry marked always follows what was picked, by the key, the project's flake or
+// detection, in name order, and one already picked is not added again.
+func TestDevshellsAlways(t *testing.T) {
+	t.Parallel()
+	lib := map[string]config.Devshell{
+		"go":   {Flake: "lib#go", Markers: []string{"go.mod"}},
+		"vcs":  {Flake: "lib#vcs", Always: true},
+		"base": {Flake: "lib#base", Always: true, Markers: []string{"Cargo.toml"}},
+	}
+	for _, c := range []struct {
+		name  string
+		files []string
+		key   []string
+		want  []string // "" is the project's own flake
+	}{
+		{"own flake", []string{"flake.nix", "flake.lock"}, nil, []string{"", "lib#base", "lib#vcs"}},
+		{"key", nil, []string{"x#a"}, []string{"x#a", "lib#base", "lib#vcs"}},
+		{"key names an always entry", nil, []string{"lib#vcs", "x#a"}, []string{"lib#vcs", "x#a", "lib#base"}},
+		{"detection", []string{"go.mod"}, nil, []string{"lib#go", "lib#base", "lib#vcs"}},
+		{"detection picks an always entry", []string{"Cargo.toml"}, nil, []string{"lib#base", "lib#vcs"}},
+		{"nothing else", nil, nil, []string{"lib#vcs", "lib#base"}},
+	} {
+		show := func(f string) (string, error) {
+			if slices.Contains(c.files, f) {
+				return f, nil
+			}
+			return "", os.ErrNotExist
+		}
+		shells, err := devshells(Run{Devshells: c.key, Library: lib}, "abc", show)
+		var got []string
+		for _, s := range shells {
+			got = append(got, s.ref)
+		}
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
+	}
+}
+
+// originProject is a git repository whose origin's HEAD holds a flake.
+func originProject(t *testing.T, p Playpen, env []string) string {
+	t.Helper()
+	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
+	runTool(t, p.Git, "", env, "init", "--bare", bare)
+	runTool(t, p.Git, "", env, "init", proj)
+	for _, file := range []string{"flake.nix", "flake.lock"} {
+		if err := os.WriteFile(filepath.Join(proj, file), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runTool(t, p.Git, proj, env, "add", "flake.nix", "flake.lock")
+	runTool(t, p.Git, proj, env, "commit", "-m", "flake")
+	runTool(t, p.Git, proj, env, "remote", "add", "origin", bare)
+	runTool(t, p.Git, proj, env, "push", "-u", "origin", "HEAD:main")
+	runTool(t, p.Git, proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	return proj
+}
+
+// A run is refused when its devshells' PATH has no jj for a jj project, or no git for a git
+// project or a clone; an always entry that holds it lets it run, behind the project's own
+// devshell, with both closures.
+func TestPrepareVCS(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		jj      bool     // the project is a jj repository
+		clone   bool     // the checkout holds a .git directory
+		own     []string // the tools of the project's devshell
+		always  []string // the tools of the always entry; nil is no entry
+		missing string
+	}{
+		{name: "git project", own: []string{"git"}},
+		{name: "git project, no git", own: []string{"jj"}, missing: "git"},
+		{name: "git from an always entry", always: []string{"git"}},
+		{name: "jj workspace", jj: true, own: []string{"jj"}},
+		{name: "jj project, no jj", jj: true, clone: true, own: []string{"git"}, missing: "jj"},
+		{name: "clone, no git", jj: true, clone: true, own: []string{"jj"}, missing: "git"},
+		{name: "clone, both from an always entry", jj: true, clone: true, always: []string{"jj", "git"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p, env := prepareFixture(t, "Dev", "dev@example.com")
+			proj := originProject(t, p, env)
+			if c.jj {
+				runTool(t, p.JJ, proj, env, "git", "init", "--colocate")
+			}
+			store := t.TempDir()
+			own := vcsBin(t, filepath.Join(store, "default-bin", "bin"), c.own...)
+			base := vcsBin(t, filepath.Join(store, "base-bin", "bin"), c.always...)
+			p.Nix, _ = fakeShells(t, store)
+			r := Run{Repo: "o/r", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-1"), Name: "issue-1", Program: "claude"}
+			if c.always != nil {
+				r.Library = map[string]config.Devshell{"base": {Flake: "github:o/t#base", Always: true}}
+			}
+			if c.clone {
+				if err := os.MkdirAll(filepath.Join(r.Checkout, ".git"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := p.Prepare(context.Background(), r)
+			pol, readErr := os.ReadFile(filepath.Join(RunDir(p.Dir, r.Repo, r.Name), "policy.yaml"))
+			if c.missing != "" {
+				if err == nil || !strings.Contains(err.Error(), "no "+c.missing+" in") || !strings.Contains(err.Error(), "always") {
+					t.Errorf("err %v, want a refusal naming %s and always", err, c.missing)
+				}
+				if readErr == nil {
+					t.Errorf("a refused run has a policy:\n%s", pol)
+				}
+				return
+			}
+			if err != nil || readErr != nil {
+				t.Fatal(err, readErr)
+			}
+			want := []string{"PATH: " + own + ":/usr/bin", "- path: /nix/store/default-bin\n"}
+			if c.always != nil {
+				want = []string{"PATH: " + own + ":" + base + ":/usr/bin", "- path: /nix/store/default-bin\n", "- path: /nix/store/base-bin\n"}
+			}
+			for _, w := range want {
+				if !strings.Contains(string(pol), w) {
+					t.Errorf("policy lacks %q:\n%s", w, pol)
+				}
+			}
+		})
+	}
+}
+
+// A tool in the system's directories does not count. /bin/sh is on every host, and stands for
+// Apple's /usr/bin/git.
+func TestMissingTool(t *testing.T) {
+	t.Parallel()
+	dir := vcsBin(t, t.TempDir(), "jj")
+	for _, c := range []struct {
+		path, tool, want string
+	}{
+		{dir, "jj", ""},
+		{dir, "git", "git"},
+		{"/bin:/usr/bin/", "sh", "sh"},
+		{"", "jj", "jj"},
+	} {
+		if got := missingTool(c.path, []string{c.tool}); got != c.want {
+			t.Errorf("missingTool(%q, %s) = %q, want %q", c.path, c.tool, got, c.want)
 		}
 	}
 }
