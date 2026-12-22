@@ -311,6 +311,9 @@ type Harness struct {
 	// as toolchain roots, beside its program: for a launcher, as Homebrew's agy, whose real binary
 	// lives elsewhere. Only with Sandbox.
 	SandboxToolchain []string `toml:"sandbox_toolchain"`
+	// SandboxArgs is arguments added only to a sandboxed launch of the harness (a worker's or a
+	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox.
+	SandboxArgs []string `toml:"sandbox_args"`
 }
 
 // TrustFiles is every harness's TrustFile, sorted, each once.
@@ -395,6 +398,18 @@ func AgentSuffix(harness, model string) string { return harness + "-" + model }
 // channel's.
 func (ch Channel) Argv(h Harness) []string {
 	return append(slices.Clone(h.Args), ch.Args...)
+}
+
+// SandboxArgv is the arguments a sandboxed agent of channel ch starts with: its harness's own,
+// then its harness's sandbox_args, then the channel's.
+func (ch Channel) SandboxArgv(h Harness) []string {
+	if len(h.SandboxArgs) == 0 {
+		return ch.Argv(h)
+	}
+	out := make([]string, 0, len(h.Args)+len(h.SandboxArgs)+len(ch.Args))
+	out = append(out, h.Args...)
+	out = append(out, h.SandboxArgs...)
+	return append(out, ch.Args...)
 }
 
 // Account is the account and pool channel ch draws on, with the kind of its harness, which is
@@ -824,6 +839,9 @@ func validateHarnesses(cfg Config) error {
 		}
 		if tc := cfg.Harness[name].SandboxToolchain; len(tc) != 0 && cfg.Harness[name].Sandbox == "" {
 			return fmt.Errorf("harness.%s.sandbox_toolchain is for a sandboxed harness: set sandbox", name)
+		}
+		if sa := cfg.Harness[name].SandboxArgs; len(sa) != 0 && cfg.Harness[name].Sandbox == "" {
+			return fmt.Errorf("harness.%s.sandbox_args is for a sandboxed harness: set sandbox", name)
 		}
 		if base, k, ok := counterOf(name); ok && k > 1 {
 			if _, other := cfg.Harness[base]; other {

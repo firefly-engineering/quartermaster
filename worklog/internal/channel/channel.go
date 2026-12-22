@@ -40,6 +40,10 @@ type Resolved struct {
 // Argv is the arguments the agent starts with: the harness's, then the channel's.
 func (r Resolved) Argv() []string { return r.Channel.Argv(r.Harness) }
 
+// SandboxArgv is the arguments a sandboxed agent starts with: the harness's, then its
+// sandbox_args, then the channel's.
+func (r Resolved) SandboxArgv() []string { return r.Channel.SandboxArgv(r.Harness) }
+
 // Suffix is the suffix of the name of an agent started on r (config.AgentSuffix).
 func (r Resolved) Suffix() string { return config.AgentSuffix(r.HarnessName, r.Model) }
 

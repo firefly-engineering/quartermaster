@@ -1642,3 +1642,127 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	}
 	again()
 }
+
+// A sandboxed launch — a claude worker, an agy worker or a reviewer — passes the harness's args,
+// then its sandbox_args, then the channel's args; claude seeding reads the same full args, so a
+// bypass flag in sandbox_args only writes skipDangerousModePermissionPrompt.
+func TestSandboxArgs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude worker and reviewer", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		playpen, claude, dir := f.sandboxed(t)
+		h := f.d.Config.Harness["glm"]
+		h.Args = []string{"--verbose"}
+		h.SandboxArgs = []string{"--dangerously-skip-permissions"}
+		f.d.Config.Harness["glm"] = h
+		f.d.Config.Models[0].Channels[0].Args = []string{"--model", "opus"}
+
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
+		want := "paste w1/p9 " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " +
+			claude + " --verbose --dangerously-skip-permissions --model opus\n"
+		if !strings.Contains(f.rex.Writes(), want) {
+			t.Errorf("worker rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
+		}
+		assertBypassSeeded(t, filepath.Join(f.d.Sandbox.Agents, "qm-o-r", "claude", "settings.json"))
+
+		pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("diff\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewPolicy := filepath.Join(dir, "runs", "o", "r", "issue-11", "review", "policy.yaml")
+		wantReview := "paste " + pane + " " + playpen + " run --policy " + reviewPolicy + " --profile qm-o-r-review --agent claude -- " +
+			claude + " --verbose --dangerously-skip-permissions --model opus\n"
+		if !strings.Contains(f.rex.Writes(), wantReview) {
+			t.Errorf("reviewer rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), wantReview)
+		}
+		assertBypassSeeded(t, filepath.Join(f.d.Sandbox.Agents, "qm-o-r-review", "claude", "settings.json"))
+	})
+
+	t.Run("agy worker", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		playpen, _, dir := f.sandboxed(t)
+		f.sandboxedAgy(t, "")
+		h := f.d.Config.Harness["glm"]
+		h.Args = []string{"--verbose"}
+		h.SandboxArgs = []string{"--boxed"}
+		f.d.Config.Harness["glm"] = h
+		f.d.Config.Models[0].Channels[0].Args = []string{"--model", "gemini"}
+
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		run := filepath.Join(dir, "runs", "o", "r", "issue-11")
+		want := "paste w1/p9 " + playpen + " run --policy " + filepath.Join(run, "policy.yaml") + " --profile qm-o-r-agy --agent agy -- " +
+			filepath.Join(run, "bin", "agy-phantom") + " --verbose --boxed --model gemini\n"
+		if !strings.Contains(f.rex.Writes(), want) {
+			t.Errorf("agy rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
+		}
+	})
+}
+
+func assertBypassSeeded(t *testing.T, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["skipDangerousModePermissionPrompt"] != true {
+		t.Errorf("%s = %v, want skipDangerousModePermissionPrompt: true", path, got)
+	}
+}
+
+// Nothing unsandboxed ever receives sandbox_args: not a session dispatch of a sandboxed harness,
+// nor a fresh dispatch of an unsandboxed harness in a config that sets sandbox_args elsewhere.
+func TestUnsandboxedNeverGetsSandboxArgs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("session dispatch on a sandboxed harness", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.d.Config.Harness = map[string]config.Harness{
+			"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--verbose"}, SandboxArgs: []string{"--dangerously-skip-permissions"}},
+		}
+		f.d.Config.Models[0].Channels[0].Args = []string{"--model", "opus"}
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Session, ""); err != nil {
+			t.Fatal(err)
+		}
+		w := f.rex.Writes()
+		if !strings.Contains(w, "paste w1/p9 claude --verbose --model opus\n") {
+			t.Errorf("session rex writes:\n%s\nwant harness args then channel args only", w)
+		}
+		if strings.Contains(w, "--dangerously-skip-permissions") {
+			t.Errorf("session dispatch carried sandbox_args:\n%s", w)
+		}
+	})
+
+	t.Run("fresh dispatch on an unsandboxed harness", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.d.Config.Harness["boxed"] = config.Harness{
+			Kind: "claude", Sandbox: config.SandboxPlaypen,
+			Args: []string{"--verbose"}, SandboxArgs: []string{"--dangerously-skip-permissions"},
+		}
+		f.d.Config.Models[0].Channels[0].Args = []string{"--effort", "high"}
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		w := f.rex.Writes()
+		if !strings.Contains(w, "paste w1/p9 omp --model glm-5 --effort high\n") {
+			t.Errorf("unsandboxed fresh rex writes:\n%s\nwant harness args then channel args only", w)
+		}
+		if strings.Contains(w, "--dangerously-skip-permissions") {
+			t.Errorf("unsandboxed fresh dispatch carried sandbox_args:\n%s", w)
+		}
+	})
+}

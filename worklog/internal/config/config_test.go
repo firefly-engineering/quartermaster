@@ -578,6 +578,11 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"harness.agy.sandbox_toolchain", "set sandbox"},
 		},
 		{
+			name: "sandbox_args on an unsandboxed harness",
+			file: "[harness.claude]\nkind = \"claude\"\nsandbox_args = [\"--dangerously-skip-permissions\"]\n",
+			want: []string{"harness.claude.sandbox_args", "set sandbox"},
+		},
+		{
 			name: "a relative sandbox_toolchain",
 			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\nsandbox_toolchain = [\"opt/agy\"]\n[account.antigravity]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n",
 			want: []string{"harness.agy.sandbox_toolchain", `"opt/agy" is not an absolute path`},
@@ -659,13 +664,23 @@ func TestMinimumFor(t *testing.T) {
 
 func TestChannel(t *testing.T) {
 	t.Parallel()
-	h := Harness{Kind: "antigravity", Account: "work", Args: []string{"--yolo"}}
+	h := Harness{Kind: "antigravity", Account: "work", Args: []string{"--yolo"}, SandboxArgs: []string{"--boxed"}}
 	ch := Channel{Harness: "agy", Args: []string{"--model", "m"}, Pool: "Gemini Models"}
 	if got, want := ch.Argv(h), []string{"--yolo", "--model", "m"}; !slices.Equal(got, want) {
 		t.Errorf("Argv = %q, want %q", got, want)
 	}
-	if h.Args[0] != "--yolo" || len(h.Args) != 1 {
-		t.Errorf("Argv changed the harness's args: %q", h.Args)
+	if got, want := ch.SandboxArgv(h), []string{"--yolo", "--boxed", "--model", "m"}; !slices.Equal(got, want) {
+		t.Errorf("SandboxArgv = %q, want %q", got, want)
+	}
+	if h.Args[0] != "--yolo" || len(h.Args) != 1 || h.SandboxArgs[0] != "--boxed" || len(h.SandboxArgs) != 1 {
+		t.Errorf("Argv changed the harness's args: %q / %q", h.Args, h.SandboxArgs)
+	}
+	plain := Harness{Kind: "claude", Args: []string{"--verbose"}}
+	if got, want := ch.SandboxArgv(plain), ch.Argv(plain); !slices.Equal(got, want) {
+		t.Errorf("SandboxArgv without sandbox_args = %q, want %q", got, want)
+	}
+	if got := (Channel{}).SandboxArgv(Harness{}); got != nil {
+		t.Errorf("empty SandboxArgv = %#v, want nil", got)
 	}
 	if got, want := ch.Quota(h), (quota.Quota{Account: "work", Pool: "Gemini Models"}); got != want {
 		t.Errorf("Quota = %+v, want %+v", got, want)
@@ -1222,11 +1237,13 @@ func TestSandbox(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	cfg, err := Load(Options{Home: home, DefaultPath: write(t, "[harness.claude]\nkind = \"claude\"\nsandbox = \"playpen\"\n"+
+		"sandbox_args = [\"--dangerously-skip-permissions\"]\n"+
 		"[account.claude]\nmodel_minter = [\"mint\", \"model\"]\ngithub_minter = [\"mint\", \"gh\"]\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h := cfg.Harness["claude"]; h.Sandbox != SandboxPlaypen || cfg.Playpen.Command != "playpen" {
+	if h := cfg.Harness["claude"]; h.Sandbox != SandboxPlaypen || cfg.Playpen.Command != "playpen" ||
+		!slices.Equal(h.SandboxArgs, []string{"--dangerously-skip-permissions"}) {
 		t.Errorf("harness %+v, playpen %+v", h, cfg.Playpen)
 	}
 	if a := cfg.Account["claude"]; !slices.Equal(a.ModelMinter, []string{"mint", "model"}) || !slices.Equal(a.GitHubMinter, []string{"mint", "gh"}) {

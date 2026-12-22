@@ -118,7 +118,7 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # [harness.claude-boxed]
 # kind = "claude"
 # sandbox = "playpen"           # the one value; kinds claude and antigravity; nothing is sandboxed by default
-# args = ["--dangerously-skip-permissions"]
+# sandbox_args = ["--dangerously-skip-permissions"]  # arguments added only to a sandboxed launch, after args and before the channel's
 #
 # [account.claude]              # the account it draws on names its two minters
 # model_minter = ["playpen-minter-anthropic"]   # argv: the model-API token, as playpen's minter contract has it
@@ -212,7 +212,11 @@ are never wrapped. A sandboxed antigravity harness runs on playpen's session pha
 its account needs a `model_minter` and a `github_minter`, as a claude one does, and
 quartermaster names no minter itself. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
 the checkout is trusted in the profile's own settings file ([§9.2]).
-`sandbox_toolchain`, optional with `sandbox` only, is a list of absolute paths (`~` expanded)
+`sandbox_args`, optional with `sandbox` only, is a list of arguments added only to a sandboxed
+launch of the harness (a worker's or a reviewer's), after the harness's `args` and before the
+channel's `args`; nothing unsandboxed (a session agent, a `fresh` dispatch on a harness with no
+`sandbox`, the review tab) ever gets them. It has no default, and quartermaster adds no permission
+flag of its own. `sandbox_toolchain`, optional with `sandbox` only, is a list of absolute paths (`~` expanded)
 every policy generated for the harness grants read-only as toolchain roots, beside its program:
 for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has no default. `[playpen] command` is the playpen executable, a path or a name looked up on `PATH`,
 `playpen` when absent.
@@ -271,6 +275,7 @@ After merging, each of these is a load error:
 - a harness has a `trust_file` and is not of kind `antigravity`;
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude` or `antigravity`;
 - a harness has `sandbox` and its account has no `model_minter` or no `github_minter`;
+- a harness has `sandbox_args` and no `sandbox`;
 - a harness has `sandbox_toolchain` and no `sandbox`, or a path in it is not absolute;
 - `playpen.command` is empty;
 - a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
@@ -1185,12 +1190,14 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      delivered as `GH_TOKEN` with its `github_minter`. The profile's claude state
      (`<playpen state>/agents/qm-<owner>-<repo>/claude`) is seeded: `"hasCompletedOnboarding":
      true` in its `.claude.json`, every other key kept; quartermaster's own `settings.json`,
-     holding `"skipDangerousModePermissionPrompt": true` only when the args carry
+     holding `"skipDangerousModePermissionPrompt": true` only when the launch's args (the harness's
+     `args`, its `sandbox_args`, then the channel's `args`) carry
      `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`; the developer's
      `~/.claude/CLAUDE.md` as `rules/developer.md` (playpen writes the directory's `CLAUDE.md`)
      and `~/.claude/skills`, copied through their symlinks at each dispatch. The developer's
      `settings.json` is never copied. The tab then types `playpen run --policy <file> --profile
-     qm-<owner>-<repo> --agent claude -- <program> <args…>`, from the checkout. A launch playpen
+     qm-<owner>-<repo> --agent claude -- <program> <args…>`, from the checkout, with `<args…>`
+     the harness's `args`, its `sandbox_args`, then the channel's `args`. A launch playpen
      refuses (exit 125, one line `playpen: refusal.<kind>: <text> — run <id>`) fails the
      dispatch with that line, read from the pane, and the record stays as it was.
      **An antigravity run.** A sandboxed antigravity harness's run differs from claude's thus,
@@ -1223,7 +1230,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      A login an earlier version kept for the account, `<playpen state>/agents/qm-login-<account>`,
      is removed at the dispatch if it exists: it holds a real refresh token.
      The tab types `playpen run --policy <file> --profile <profile> --agent agy -- <wrapper>
-     <args…>`; the harness's own arguments carry the permission mode, and quartermaster adds none.
+     <args…>`, with `<args…>` the harness's `args`, its `sandbox_args`, then the channel's `args`;
+     the harness's own arguments (`args` and `sandbox_args`) carry the permission mode, and
+     quartermaster adds none.
      Two launches of one profile would race on the login file the wrapper writes, so a lock per
      profile (`<sandbox state>/locks/<profile>.lock`) is held from before the policy is
      generated until the agent has reported its first status to rex, or the dispatch has failed;
