@@ -1276,14 +1276,25 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      from `origin`'s bookmark, never from a local one, which a workspace run could have moved. The
      gates are pure (`publish.Check`), in this order, and a failure names the gate and why:
      *bookmarks*, each reported bookmark exists, none is the trunk, each descends from the one
-     below it (the bottom from trunk) and adds a commit, and no merge commit lies between trunk and
-     the top; *branch*, no reported name is a branch on `origin` already, unless the record's
+     below it (the bottom from its fork point, the newest commit that is an ancestor of both
+     `origin`'s trunk and the bottom change, so a run whose trunk moved while it worked is judged
+     from where it left trunk; a bottom that shares no history with trunk has none and is refused)
+     and adds a commit, and no merge commit lies between the fork point and the top; *branch*, no reported name is a branch on `origin` already, unless the record's
      `branches` holds it; *deny*, no changed path matches a deny glob (§3); *size*, the changes are
      within `max_files` and `max_lines`; *verdict*, only for a project with `publish.review`, the
      reviewer approved exactly the reported commits (the commits of the reported bookmarks). The
      paths and line counts come from `git diff --numstat
-     -z --no-renames --no-ext-diff --no-textconv` on the project's store, from the changes' fork
-     point with trunk to the top, so a path moved out of a denied directory counts. A project's
+     -z --no-renames --no-ext-diff --no-textconv` on the project's store, from the fork point to
+     the top, so they see the worker's change and never trunk's, and a path moved out of a denied
+     directory counts. When the fork point is not `origin`'s trunk head, the whole line then moves
+     onto that head (`jj rebase`), only on the run's first publish: when a reported branch is on
+     `origin` already, nothing is rebased, so an open PR's branch is never rewritten by one, and
+     the new commits go on the base the run has. A stack moves as one line or not at all: a rebase
+     that leaves any commit conflicted is moved back onto the fork point, where the conflict
+     cancels out, and the run is published on its old base, for the PR's conflict with its base to
+     reach a worker through bosun's unblock pass; nothing says on the PR that a rebase happened,
+     and its CI checks the rebased commits. A conflicted commit is never signed or pushed (gate
+     `sign`). A project's
      `format` then runs on each change, bottom first, in a scratch jj workspace beside the run's
      checkout, and its edits are squashed into the change; a formatter that fails is a refusal
      (gate `format`). Each commit origin does not have yet is then rewritten, children first, for

@@ -170,7 +170,16 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	}
 
 	facts := publish.Facts{Trunk: trunk}
-	below, complete := base, true
+	// The fork point is the base the gates judge from: where the run's line leaves trunk's history,
+	// which may be behind origin's head when trunk moved while the run worked.
+	if len(changes) > 0 && local[prefix+changes[0].Bookmark] != "" {
+		fork, err := jj("log", "--no-graph", "-r", "latest(fork_point("+base+" | "+local[prefix+changes[0].Bookmark]+") ~ root())", "-T", "commit_id")
+		if err != nil {
+			return out, err
+		}
+		facts.Fork = strings.TrimSpace(fork)
+	}
+	below, complete := facts.Fork, facts.Fork != ""
 	for _, c := range changes {
 		h := publish.Head{Bookmark: c.Bookmark, Commit: local[prefix+c.Bookmark]}
 		if _, ok := remote[c.Bookmark]; ok {
@@ -178,7 +187,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		}
 		if h.Commit == "" {
 			complete = false
-		} else {
+		} else if below != "" { // "" with no fork point, which the gate refuses
 			if h.OnBelow, err = holds(jj, below+" & ::"+h.Commit); err != nil {
 				return out, err
 			}
@@ -195,10 +204,10 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	}
 	gitDir = strings.TrimSpace(gitDir)
 	if complete {
-		if facts.Merges, err = holds(jj, "merges() & ("+base+".."+below+")"); err != nil {
+		if facts.Merges, err = holds(jj, "merges() & ("+facts.Fork+".."+below+")"); err != nil {
 			return out, err
 		}
-		if facts.Paths, facts.Lines, err = g.diffStat(ctx, jj, gitDir, base, below); err != nil {
+		if facts.Paths, facts.Lines, err = g.diffStat(ctx, gitDir, facts.Fork, below); err != nil {
 			return out, err
 		}
 	}
@@ -223,6 +232,15 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		return out, r
 	}
 
+	// Only a run's first publish is rebased: an open PR's branch is never rewritten by one.
+	if facts.Fork != base && len(facts.Taken) == 0 {
+		if err := rebase(jj, facts.Fork, base, below, prefix+changes[len(changes)-1].Bookmark); err != nil {
+			return out, err
+		}
+		if local, err = headsOf(jj, false); err != nil {
+			return out, err
+		}
+	}
 	if pol.Format != nil {
 		if err := g.format(ctx, project, rec.WS, pol.Format, base, prefix, changes); err != nil {
 			return out, err
@@ -235,6 +253,12 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	// signing the same commit again (an ed25519 signature is deterministic) jj refuses.
 	unpublished := func() string {
 		return base + ".." + local[prefix+changes[len(changes)-1].Bookmark] + ` ~ ::remote_bookmarks(remote=exact:"origin")`
+	}
+	// No conflicted commit is ever signed or pushed: a worker's, or one a rebase left.
+	if conflicted, err := holds(jj, "conflicts() & ("+unpublished()+")"); err != nil {
+		return out, err
+	} else if conflicted {
+		return out, &publish.Refusal{Gate: gateSign, Reason: "a commit to publish is conflicted"}
 	}
 	refs := g.allowedRefs(rec)
 	// A failure part way leaves some commits rewritten, unsigned and unpushed: the next try
@@ -440,17 +464,36 @@ func holds(jj func(...string) (string, error), revset string) (bool, error) {
 	return strings.TrimSpace(out) != "", err
 }
 
-// diffStat reads the paths the changes touch and the lines they add and remove, from their fork
-// point with trunk to top, with git's numstat on the project's store: NUL-separated and with
+// rebase moves the run's line, fork..top, onto base, origin's trunk head. The line moves whole, or, when any commit of
+// it would be conflicted, is moved back onto fork, where jj's conflicts cancel out: the worker's
+// trees on their old base, for bosun's unblock pass to hand the PR's conflict to a worker. bookmark
+// is the top change's local bookmark, read again once the line moved.
+func rebase(jj func(...string) (string, error), fork, base, top, bookmark string) error {
+	if _, err := jj("rebase", "-s", "roots("+fork+".."+top+")", "-o", base); err != nil {
+		return fmt.Errorf("rebasing onto %s: %w", base, err)
+	}
+	local, err := headsOf(jj, false)
+	if err != nil {
+		return err
+	}
+	line := base + ".." + local[bookmark]
+	conflicted, err := holds(jj, "conflicts() & ("+line+")")
+	if err != nil || !conflicted {
+		return err
+	}
+	if _, err := jj("rebase", "-s", "roots("+line+")", "-o", fork); err != nil {
+		return fmt.Errorf("moving a conflicted rebase back onto %s: %w", fork, err)
+	}
+	return nil
+}
+
+// diffStat reads the paths the changes touch and the lines they add and remove, from fork, their
+// fork point with trunk, to top, with git's numstat on the project's store: NUL-separated and with
 // renames split into a deletion and an addition, so a path moved out of a denied directory
 // counts too. No external diff or textconv runs.
-func (g *gatherer) diffStat(ctx context.Context, jj func(...string) (string, error), gitDir, base, top string) ([]string, int, error) {
-	fork, err := jj("log", "--no-graph", "-r", "fork_point("+base+" | "+top+")", "-T", "commit_id")
-	if err != nil {
-		return nil, 0, err
-	}
+func (g *gatherer) diffStat(ctx context.Context, gitDir, fork, top string) ([]string, int, error) {
 	b, err := g.Git(ctx, "--git-dir", gitDir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z",
-		strings.TrimSpace(fork), top)
+		fork, top)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -152,7 +152,13 @@ Settled with the developer for [#403](https://github.com/firefly-engineering/qua
 - **Deterministic gates, always**: the reported bookmarks are sound (they exist, none is trunk,
   they form one line of new commits from trunk), no reported branch is taken on the remote but
   by this run, no changed path matches the deny list, and size limits. `.github/workflows/**` is
-  a built-in floor of the deny list that config extends and cannot remove. A refused run moves
+  a built-in floor of the deny list that config extends and cannot remove.
+- **A run is judged from its fork point and rebased** (amended 2026-12-22,
+  [#453](https://github.com/firefly-engineering/quartermaster/issues/453)): the gates take the
+  newest commit shared by trunk and the run's bottom change as its base, so a run whose trunk
+  moved is not refused, and its whole line then moves onto trunk's head, after the gates and the
+  verdict and before formatting, on its first publish only. A conflict is no refusal: the run is
+  published on its old base, and its PR conflicts with its base. The publisher never resolves one. A refused run moves
   to `WAITING` and keeps its checkout; the developer may force it past the deny list and the
   size limits, never past the first two.
 - **A reviewer agent's verdict is a per-project option**, off by default

@@ -39,20 +39,23 @@ type Verdict struct {
 type Head struct {
 	Bookmark string // the name the worker reported, which its branch is pushed as
 	Commit   string // its commit id; "" when the run has no such bookmark
-	// OnBelow is whether the change below it, trunk for the bottom, is one of its ancestors.
+	// OnBelow is whether the change below it, the fork point for the bottom, is one of its ancestors.
 	OnBelow bool
-	// Ahead is whether it holds a commit the change below it, or trunk, does not.
+	// Ahead is whether it holds a commit the change below it, or the fork point, does not.
 	Ahead bool
 }
 
 // Facts is what the gates judge, read from the project's store and its remote.
 type Facts struct {
-	Trunk  string // the default branch's name
+	Trunk string // the default branch's name
+	// Fork is the fork point: the newest commit that is an ancestor of both origin's trunk and the
+	// bottom change, the base every gate judges from. "" when they share no history.
+	Fork   string
 	Heads  []Head // bottom of the stack first
-	Merges bool   // a merge commit lies between trunk and the top change
+	Merges bool   // a merge commit lies between the fork point and the top change
 	// Taken are the reported bookmarks that are a branch on the remote already.
 	Taken []string
-	Paths []string // every path the changes touch, from their fork point with trunk to the top
+	Paths []string // every path the changes touch, from the fork point to the top
 	Lines int      // the lines they add and remove
 	// Commits are the reported changes' commits, bottom first: the ones a verdict must name.
 	Commits []string
@@ -136,15 +139,17 @@ func sameSet(a, b []string) bool {
 }
 
 // bookmarks is the first gate: every reported bookmark exists, none is trunk, and the changes
-// are one line of new commits descending from trunk.
+// are one line of new commits descending from their fork point with trunk.
 func bookmarks(f Facts) *Refusal {
-	below := "trunk"
-	for _, h := range f.Heads {
+	below := "the fork point"
+	for i, h := range f.Heads {
 		switch {
 		case h.Bookmark == f.Trunk:
 			return &Refusal{Gate: GateBookmarks, Reason: fmt.Sprintf("%q is the trunk", h.Bookmark)}
 		case h.Commit == "":
 			return &Refusal{Gate: GateBookmarks, Reason: fmt.Sprintf("the run has no bookmark %q", h.Bookmark)}
+		case i == 0 && f.Fork == "":
+			return &Refusal{Gate: GateBookmarks, Reason: fmt.Sprintf("%q has no fork point with trunk: it shares no history with %s", h.Bookmark, f.Trunk)}
 		case !h.OnBelow:
 			return &Refusal{Gate: GateBookmarks, Reason: fmt.Sprintf("%q does not descend from %s: the changes are not one line", h.Bookmark, below)}
 		case !h.Ahead:
@@ -153,7 +158,7 @@ func bookmarks(f Facts) *Refusal {
 		below = fmt.Sprintf("%q", h.Bookmark)
 	}
 	if f.Merges {
-		return &Refusal{Gate: GateBookmarks, Reason: "a merge commit lies between trunk and the top change: the changes are not one line"}
+		return &Refusal{Gate: GateBookmarks, Reason: "a merge commit lies between the fork point and the top change: the changes are not one line"}
 	}
 	return nil
 }
