@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -1556,25 +1557,88 @@ func TestReviewNeedsASandbox(t *testing.T) {
 	}
 }
 
-// A sandboxed antigravity harness whose account has no kept login is refused with the login
-// command to run, the record stays TODO, and the host's trust_file is never edited: a sandboxed
-// agy trusts its checkout in its profile's own file.
-func TestFreshSandboxedAgyNoLogin(t *testing.T) {
+// sandboxedAgy makes the fixture's sandboxed harness an antigravity one, with the host's
+// trust_file host and its program on the sandbox's PATH, and leaves the login the removed `worklog sandbox login` kept for its account.
+// It returns that login's profile directory.
+func (f *fixture) sandboxedAgy(t *testing.T, host string) (old string) {
+	t.Helper()
+	h := f.d.Config.Harness["glm"]
+	h.Kind, h.TrustFile, h.Account = "antigravity", host, "pro"
+	f.d.Config.Harness["glm"] = h
+	f.d.Config.Account = map[string]config.Account{"pro": f.d.Config.Account["claude"]}
+	if err := exectest.WriteScript(filepath.Join(filepath.Dir(f.d.Sandbox.Exe), "antigravity"), "exit 0\n"); err != nil {
+		t.Fatal(err)
+	}
+	old = filepath.Join(f.d.Sandbox.Agents, "qm-login-pro")
+	write(t, filepath.Join(old, "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), "SECRET-TOKEN")
+	return old
+}
+
+// A sandboxed antigravity harness starts playpen's run of its generated wrapper under agy's
+// profile; the account's old kept login is gone, and the host's trust_file is never edited: a
+// sandboxed agy trusts its checkout in its profile's own file.
+func TestFreshSandboxedAgy(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.sandboxed(t)
+	playpen, _, dir := f.sandboxed(t)
 	host := filepath.Join(t.TempDir(), "settings.json")
-	h := f.d.Config.Harness["glm"]
-	h.Kind, h.TrustFile = "antigravity", host
-	f.d.Config.Harness["glm"] = h
-	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-	if err == nil || !strings.Contains(err.Error(), "worklog sandbox login glm") {
-		t.Fatalf("err %v, want the missing login", err)
+	old := f.sandboxedAgy(t, host)
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
 	}
-	if f.records(t) != f.initial {
-		t.Errorf("the records changed:\n%s", f.records(t))
+	run := filepath.Join(dir, "runs", "o", "r", "issue-11")
+	want := "paste w1/p9 " + playpen + " run --policy " + filepath.Join(run, "policy.yaml") + " --profile qm-o-r-agy --agent agy -- " +
+		filepath.Join(run, "bin", "agy-phantom") + " --model opus\n"
+	if !strings.Contains(f.rex.Writes(), want) {
+		t.Errorf("rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("the old kept login is left: %v", err)
 	}
 	if _, err := os.Stat(host); !os.IsNotExist(err) {
 		t.Errorf("the host's trust_file was written: %v", err)
 	}
+	if r := f.rec(t, "r-11"); r.State != note.InProgress {
+		t.Errorf("record %+v", r)
+	}
+}
+
+// A sandboxed agy launch waits for its profile's launch lock, so two never overlap between the
+// launch and the first status, and lets it go once the agent has started, or failed to.
+func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, _, _ := f.sandboxed(t)
+	f.sandboxedAgy(t, "")
+	f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"start": "did not start"} })
+	agy := sandbox.Run{Repo: "o/r", Kind: "antigravity"}
+	ctx := context.Background()
+	release, err := f.d.Sandbox.Lock(ctx, agy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		_, err := f.d.Dispatch(ctx, date, ref(t, "o/r#11"), Fresh, "")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("the dispatch ran while another launch held the profile: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if strings.Contains(f.rex.Writes(), playpen) {
+		t.Errorf("launched while another launch held the profile:\n%s", f.rex.Writes())
+	}
+	release()
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "did not start") {
+		t.Fatalf("err %v, want the failed start", err)
+	}
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	again, err := f.d.Sandbox.Lock(short, agy)
+	if err != nil {
+		t.Fatalf("the failed dispatch kept the profile's lock: %v", err)
+	}
+	again()
 }

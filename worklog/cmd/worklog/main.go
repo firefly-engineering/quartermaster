@@ -84,7 +84,6 @@ func usage(stderr io.Writer) int {
 		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
-		"       worklog sandbox login [--config <file>] [--vault <repo>] [--status] <harness>\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
@@ -120,8 +119,6 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return publishVerb(args[1:], stdout, stderr, h)
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
-	case "sandbox":
-		return sandboxVerb(args[1:], stdout, stderr, h)
 	case "send":
 		if len(args) != 4 {
 			return usage(stderr)
@@ -352,60 +349,6 @@ func quotaVerb(args []string, stderr io.Writer, h host) int {
 	}
 	_ = quota.Record(quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), *account, in, now())
 	return 0
-}
-
-// sandboxVerb is `worklog sandbox login [--status] <harness>` (ADR 0025): agy's sign-in, or with
-// --status its check, for the account of an antigravity harness with sandbox = "playpen", inside
-// playpen, in this terminal. The login stays in the login profile's agent state, for the
-// account's sandboxed runs. It exits with the run's status; playpen's refusals show as they are.
-func sandboxVerb(args []string, stdout, stderr io.Writer, h host) int {
-	if len(args) == 0 || args[0] != "login" {
-		return usage(stderr)
-	}
-	var status bool
-	cfg, rest, err := configFlagsWith("sandbox login", args[1:], stderr, h, func(fs *flag.FlagSet) {
-		fs.BoolVar(&status, "status", false, "say whether the account is signed in, instead of signing in")
-	})
-	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
-		return usage(stderr)
-	}
-	var argv []string
-	var dir, account string
-	if err == nil {
-		name := rest[0]
-		harness, ok := cfg.Harness[name]
-		account = harness.AccountName()
-		switch {
-		case !ok:
-			err = fmt.Errorf("no harness %q in the config", name)
-		case harness.Kind != quota.KindAntigravity:
-			err = fmt.Errorf("harness %s is of kind %q: only an antigravity harness keeps a login of its own; claude's credential never enters the sandbox", name, harness.Kind)
-		case harness.Sandbox != config.SandboxPlaypen:
-			err = fmt.Errorf("harness %s does not set sandbox = %q: its runs use the host's login", name, config.SandboxPlaypen)
-		default:
-			argv, dir, err = playpen(cfg, h, "", "").LoginRun(account, harness.Program(), harness.SandboxToolchain, status)
-		}
-	}
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "worklog sandbox login:", err)
-		return 1
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Env = dir, h.environ
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = h.stdin, stdout, stderr
-	err = cmd.Run()
-	code := 0
-	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-		code = max(exit.ExitCode(), 1) // -1 is a signal
-	} else if err != nil {
-		_, _ = fmt.Fprintln(stderr, "worklog sandbox login:", err)
-		return 1
-	}
-	if status && code <= 1 {
-		state := map[int]string{0: "signed in", 1: "signed out"}[code]
-		_, _ = fmt.Fprintf(stdout, "account %s: %s\n", account, state)
-	}
-	return code
 }
 
 // defaultConfigPath is the user file's default path (spec §3): $XDG_CONFIG_HOME, else

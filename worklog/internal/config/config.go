@@ -158,8 +158,9 @@ type Account struct {
 	// a shell line; its first word is looked up on PATH.
 	UsageCommand []string `toml:"usage_command"`
 	// ModelMinter and GitHubMinter are argvs playpen runs outside the sandbox (ADR 0025): the
-	// first prints the account's model-API token, the second a read-only GitHub token, each as
-	// playpen's minter contract has it. A sandboxed harness's account needs both.
+	// first prints the account's model-API token (claude's, or agy's Google access token, which
+	// playpen delivers as the session phantom), the second a read-only GitHub token, each as
+	// playpen's minter contract has it. A sandboxed harness's account needs both, of either kind.
 	ModelMinter  []string `toml:"model_minter"`
 	GitHubMinter []string `toml:"github_minter"`
 }
@@ -980,18 +981,10 @@ func validateAccounts(cfg Config) error {
 			continue
 		}
 		a := cfg.Account[h.AccountName()]
-		minters := []struct {
+		for _, m := range []struct {
 			key  string
 			argv []string
-		}{{"github_minter", a.GitHubMinter}}
-		// agy's own login enters its boundary: no model route, so no model minter (ADR 0025).
-		if h.Kind == quota.KindClaude {
-			minters = append([]struct {
-				key  string
-				argv []string
-			}{{"model_minter", a.ModelMinter}}, minters...)
-		}
-		for _, m := range minters {
+		}{{"model_minter", a.ModelMinter}, {"github_minter", a.GitHubMinter}} {
 			if key, argv := m.key, m.argv; len(argv) == 0 || argv[0] == "" {
 				return fmt.Errorf("harness.%s.sandbox: account.%s.%s is not set: a sandboxed run mints its tokens through it (ADR 0025)",
 					name, strconv.Quote(h.AccountName()), key)
@@ -1005,9 +998,6 @@ func validateAccounts(cfg Config) error {
 		kind, ok := kinds[name]
 		if !ok {
 			return fmt.Errorf("account.%s: no harness draws on account %q", strconv.Quote(name), name)
-		}
-		if kind == quota.KindAntigravity && cfg.Account[name].ModelMinter != nil {
-			return fmt.Errorf("account.%s.model_minter is for a claude account: agy's own login enters the sandbox, with no model route (ADR 0025)", strconv.Quote(name))
 		}
 		if cmd := cfg.Account[name].UsageCommand; cmd != nil {
 			if kind != quota.KindClaude {

@@ -1,6 +1,7 @@
 // Package sandbox prepares a fresh dispatch that runs inside playpen (ADR 0025): the policy,
-// generated outside the boundary from the project's trunk, the claude state seeded in the
-// profile's agent state directory, and the command line the run's tab types.
+// generated outside the boundary from the project's trunk, the claude or agy state seeded in the
+// profile's agent state directory, an agy run's launch wrapper, and the command line the run's
+// tab types.
 //
 // The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
 // with the devshell's PATH, per hash of the trunk's flake.lock; or, by the project's
@@ -70,8 +71,8 @@ type Run struct {
 	// Kind is the harness's kind: quota.KindAntigravity runs agy, under playpen's agy kind and a
 	// profile of its own (AgyProfile); any other runs claude.
 	Kind string
-	// Harness and AccountName name the harness and its account: an agy run copies the account's
-	// kept login (Login), and its absence names the harness's `worklog sandbox login`.
+	// Harness and AccountName name the harness and its account: an agy run removes the login the
+	// account kept under the removed `worklog sandbox login`, if it is still there.
 	Harness, AccountName string
 	// Toolchain is the harness's sandbox_toolchain, granted read-only beside its program.
 	Toolchain []string
@@ -124,9 +125,26 @@ func RunDir(dir, repo, name string) string {
 // that has none is not an error.
 func Remove(dir, repo, name string) error { return os.RemoveAll(RunDir(dir, repo, name)) }
 
+// agy reports whether r runs agy, under playpen's agy kind; any other kind runs claude.
+func (r Run) agy() bool { return r.Kind == quota.KindAntigravity }
+
+// profile is r's playpen profile and workspace: Profile's, ReviewProfile's for a reviewer, and
+// AgyProfile's of either for an agy run.
+func (r Run) profile() string {
+	profile := Profile(r.Repo)
+	if r.Review != "" {
+		profile = ReviewProfile(r.Repo)
+	}
+	if r.agy() {
+		profile = AgyProfile(profile)
+	}
+	return profile
+}
+
 // Prepare generates r's policy, checks it with playpen, seeds the profile's agent state (claude's,
-// or agy's with the account's kept login) and returns the command line that launches the agent:
-// playpen, then its arguments.
+// or agy's, with its launch wrapper) and returns the command line that launches the agent:
+// playpen, then its arguments. An agy run also removes the account's old kept login. Hold Lock
+// around it and the launch.
 func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if p.Exe == "" {
 		return nil, errors.New("playpen not found: install it, or set playpen.command")
@@ -134,12 +152,15 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if p.Dir == "" || p.Agents == "" {
 		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 	}
-	agy := r.Kind == quota.KindAntigravity
-	var login [2]string
+	agy := r.agy()
 	if agy {
-		var ok bool
-		if login, ok = Login(p.Agents, r.AccountName); !ok {
-			return nil, fmt.Errorf("account %s has no kept agy login: run `worklog sandbox login %s`", r.AccountName, r.Harness)
+		// A login the removed `worklog sandbox login` kept is a real Google refresh token.
+		old, err := oldLogin(p.Agents, r.AccountName)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.RemoveAll(old); err != nil {
+			return nil, fmt.Errorf("removing the old kept login of account %s: %w", r.AccountName, err)
 		}
 	}
 	exe, err := lookPath(r.Program, p.Env)
@@ -155,12 +176,9 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", r.Repo, err)
 	}
-	run, profile := RunDir(p.Dir, r.Repo, r.Name), Profile(r.Repo)
+	run, profile := RunDir(p.Dir, r.Repo, r.Name), r.profile()
 	if r.Review != "" {
-		run, profile = filepath.Dir(r.Review), ReviewProfile(r.Repo)
-	}
-	if agy {
-		profile = AgyProfile(profile)
+		run = filepath.Dir(r.Review)
 	}
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, err
@@ -192,7 +210,14 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, err
 		}
 	}
-	doc, err := policy(profile, r, cl, exe, jjConfig, gitConfig)
+	launch, wrapDir := exe, ""
+	if agy {
+		if launch, err = writeWrapper(run, exe); err != nil {
+			return nil, err
+		}
+		wrapDir = wrapperDir(run)
+	}
+	doc, err := policy(profile, r, cl, exe, wrapDir, jjConfig, gitConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -206,13 +231,13 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	agent := "claude"
 	if agy {
 		agent = agyAgent
-		if err := p.seedAgy(geminiDir(p.Agents, profile), login, cmp.Or(r.Review, r.Checkout)); err != nil {
+		if err := p.seedAgy(geminiDir(p.Agents, profile), cmp.Or(r.Review, r.Checkout)); err != nil {
 			return nil, fmt.Errorf("seeding the agy state of %s: %w", profile, err)
 		}
 	} else if err := p.seed(filepath.Join(p.Agents, profile, "claude"), r.Args); err != nil {
 		return nil, fmt.Errorf("seeding the claude state of %s: %w", profile, err)
 	}
-	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", agent, "--", exe}, r.Args...), nil
+	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", agent, "--", launch}, r.Args...), nil
 }
 
 // isJJ reports whether project is a jj repository (it has a .jj directory).
@@ -493,6 +518,7 @@ type (
 		PathPrefix string   `yaml:"path_prefix"`
 		Minter     string   `yaml:"minter"`
 		Delivery   delivery `yaml:"delivery"`
+		Answer     string   `yaml:"answer,omitempty"`
 	}
 	delivery struct {
 		Env string `yaml:"env"`
@@ -539,10 +565,11 @@ func (r Run) roots() []root {
 // shared home area, the environment, and the model-API and GitHub routes with the account's
 // minters. gitConfig is empty for a jj project, leaving its policy unchanged. A reviewer's has no
 // GitHub route: it reads the run as data. An agy run has no home area, no HOME, which playpen's
-// agy kind sets, and no model-API route, since its own login enters the boundary.
-func policy(name string, r Run, c closureOf, exe, jjConfig, gitConfig string) ([]byte, error) {
-	agy := r.Kind == quota.KindAntigravity
-	toolchain := make([]root, 0, len(c.Paths)+len(r.Toolchain)+3)
+// agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
+// on the session phantom (agyRoutes) with the account's model minter.
+func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
+	agy := r.agy()
+	toolchain := make([]root, 0, len(c.Paths)+len(r.Toolchain)+4)
 	for _, p := range c.Paths {
 		toolchain = append(toolchain, root{Path: p})
 	}
@@ -550,13 +577,19 @@ func policy(name string, r Run, c closureOf, exe, jjConfig, gitConfig string) ([
 	for _, p := range r.Toolchain {
 		toolchain = append(toolchain, root{Path: p})
 	}
+	if wrapDir != "" {
+		toolchain = append(toolchain, root{Path: wrapDir})
+	}
 	toolchain = append(toolchain, root{Path: jjConfig})
 	path := hostPath
 	if c.PATH != "" {
 		path = c.PATH + ":" + hostPath
 	}
 	minters, routes := map[string]minter{}, []route(nil)
-	if !agy {
+	if agy {
+		minters[agyMinter] = minter{Command: r.Account.ModelMinter}
+		routes = append(routes, agyRoutes...)
+	} else {
 		minters[modelMinter] = minter{Command: r.Account.ModelMinter}
 		routes = append(routes, route{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}})
 	}

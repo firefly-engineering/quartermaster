@@ -864,111 +864,12 @@ func TestReviewUsage(t *testing.T) {
 	}
 }
 
-// sandboxHost is a host whose config has an antigravity harness agy, sandboxed, with an extra
-// toolchain root, a claude harness and an unsandboxed agy, and whose playpen is a fake that logs
-// its arguments, its directory and its first line of stdin, then exits $EXIT.
-func sandboxHost(t *testing.T, exit string) (h host, log string) {
-	t.Helper()
-	h = testHost(t)
-	bin := t.TempDir()
-	log = filepath.Join(bin, "calls")
-	fake := script(t, bin, "playpen", `echo "$*" >> `+log+`
-pwd -P >> `+log+`
-read -r line; echo "$line" >> `+log+`
-echo answered
-exit "$EXIT"
-`)
-	h.environ = []string{"EXIT=" + exit}
-	h.stdin = strings.NewReader("the code\n")
-	h.lookPath = func(name string) (string, error) {
-		if name == "playpen" {
-			return fake, nil
-		}
-		return "", errors.New("not found")
-	}
-	cfg := filepath.Join(h.home, ".config", "quartermaster", "worklog.toml")
-	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := `[harness.agy]
-kind = "antigravity"
-command = "/opt/agy"
-account = "pro"
-sandbox = "playpen"
-sandbox_toolchain = ["/opt/agy-real"]
-[harness.agy-host]
-kind = "antigravity"
-[harness.claude]
-kind = "claude"
-[account.pro]
-github_minter = ["mint"]
-`
-	if err := os.WriteFile(cfg, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return h, log
-}
-
-// `worklog sandbox login` runs agy's sign-in inside playpen, under the account's login profile,
-// from the granted directory, with the terminal passed through.
-func TestSandboxLogin(t *testing.T) {
+// `worklog sandbox login` is gone: a sandboxed agy runs on playpen's session phantom (ADR 0025),
+// so no login is kept, and the usage names no sandbox verb.
+func TestNoSandboxVerb(t *testing.T) {
 	t.Parallel()
-	h, log := sandboxHost(t, "0")
 	var out, errb bytes.Buffer
-	if code := run([]string{"sandbox", "login", "agy"}, &out, &errb, h); code != 0 {
-		t.Fatalf("code %d, stderr %q", code, errb.String())
-	}
-	state := filepath.Join(h.home, ".local", "state", "quartermaster", "worklog", "sandbox", "login", "pro")
-	dir, err := filepath.EvalSymlinks(filepath.Join(state, "work"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "run --policy " + filepath.Join(state, "policy.yaml") + " --profile qm-login-pro --agent agy -- /opt/agy login --no-browser\n" +
-		dir + "\nthe code\n"
-	if b, _ := os.ReadFile(log); string(b) != want {
-		t.Errorf("playpen ran:\n%s\nwant:\n%s", b, want)
-	}
-	if out.String() != "answered\n" {
-		t.Errorf("stdout %q", out.String())
-	}
-}
-
-// --status maps agy's exit status to signed in and out; playpen's refusal passes through.
-func TestSandboxLoginStatus(t *testing.T) {
-	t.Parallel()
-	for exit, want := range map[string]string{"0": "account pro: signed in\n", "1": "account pro: signed out\n", "125": ""} {
-		h, log := sandboxHost(t, exit)
-		var out, errb bytes.Buffer
-		code := run([]string{"sandbox", "login", "--status", "agy"}, &out, &errb, h)
-		if strconv.Itoa(code) != exit || out.String() != "answered\n"+want {
-			t.Errorf("exit %s: code %d, stdout %q", exit, code, out.String())
-		}
-		if b, _ := os.ReadFile(log); !strings.Contains(string(b), "-- /opt/agy login --status\n") {
-			t.Errorf("exit %s: playpen ran %s", exit, b)
-		}
-	}
-}
-
-// A harness that keeps no login of its own is refused, with why.
-func TestSandboxLoginRefused(t *testing.T) {
-	t.Parallel()
-	for name, want := range map[string]string{
-		"claude":   `harness claude is of kind "claude"`,
-		"agy-host": `harness agy-host does not set sandbox = "playpen"`,
-		"nope":     `no harness "nope"`,
-	} {
-		h, log := sandboxHost(t, "0")
-		var out, errb bytes.Buffer
-		if code := run([]string{"sandbox", "login", name}, &out, &errb, h); code != 1 || !strings.Contains(errb.String(), want) {
-			t.Errorf("%s: code %d, stderr %q", name, code, errb.String())
-		}
-		if _, err := os.Stat(log); err == nil {
-			t.Errorf("%s: playpen ran", name)
-		}
-	}
-	h := testHost(t)
-	var out, errb bytes.Buffer
-	if code := run([]string{"sandbox", "logout", "agy"}, &out, &errb, h); code != 2 {
-		t.Errorf("sandbox logout: code %d", code)
+	if code := run([]string{"sandbox", "login", "agy"}, &out, &errb, testHost(t)); code != 2 || strings.Contains(errb.String(), "sandbox") {
+		t.Errorf("code %d, stderr %q", code, errb.String())
 	}
 }

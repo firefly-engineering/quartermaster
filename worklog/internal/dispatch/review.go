@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -79,12 +80,20 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, sandbox.DiffFile), r.Diff, 0o444); err != nil {
 		return "", err
 	}
-	argv, err := d.Sandbox.Prepare(ctx, sandbox.Run{
+	run := sandbox.Run{
 		Repo: r.Repo, Project: project, Checkout: r.WS, Name: name, Review: dir,
 		Program: harness.Program(), Args: on.Argv(), Account: d.Config.Account[harness.AccountName()],
 		Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 		Devshells: d.Config.DevshellRefs(r.Repo), Library: d.Config.SandboxDevshell,
-	})
+	}
+	// The profile's launch lock is held until the reviewer has reported its first status.
+	unlock, err := d.Sandbox.Lock(ctx, run)
+	if err != nil {
+		return "", fmt.Errorf("sandboxing the reviewer: %w", err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	argv, err := d.Sandbox.Prepare(ctx, run)
 	if err != nil {
 		return "", fmt.Errorf("sandboxing the reviewer: %w", err)
 	}
@@ -99,6 +108,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	}
 	agent := send.AgentName(repo, strings.TrimPrefix(name, wsPrefix), taken)
 	pane, err := send.Start(ctx, c, harness, argv[1:], ws.ID, dir, agent)
+	release()
 	if err != nil {
 		if pane != "" {
 			return "", fmt.Errorf("%w; its tab, pane %s, is left in place", err, pane)
