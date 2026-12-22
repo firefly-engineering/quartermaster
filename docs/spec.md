@@ -170,6 +170,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # accounts = ["work"]           # perimeter: only these accounts may run this owner's work (ADR 0024)
 # sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj only (ADR 0025)
 # publish = { review = true }   # a reviewer agent's verdict before a sandboxed run is published (§9.2); off by default
+# sandbox_devshell = ["go"]     # a sandboxed run's devshells: [sandbox_devshell] names or flake references, over its own flake
 
 # Optional: an override, only for a project that breaks the convention.
 # [projects."arbora-partners/IaC"]
@@ -177,6 +178,13 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # workspace = "infra"           # its workspace's label, instead of finding it (§9.2)
 # accounts = ["claude", "antigravity"]  # overrides the owner table's perimeter for this repo
 # publish = { deny = ["nix/**"], max_lines = 500, format = ["nix", "run", "{trunk}#formatter.aarch64-darwin", "--"] }
+
+# Optional: the developer's library of devshells, for a sandboxed run of a project with no flake (ADR 0025).
+# [sandbox_devshell.go]
+# flake = "github:firefly-engineering/toolbox#go"   # any flake reference; its fragment names the devshell
+# markers = ["go.mod"]                               # picks it when one is a file at the root of the project's trunk
+# [sandbox_devshell.base]
+# flake = "github:firefly-engineering/toolbox#base"  # no markers: when no entry with markers matches
 
 # Optional: one table per Linear workspace, keyed by its URL key (linear.app/<workspace>).
 # [linear.acme]
@@ -262,6 +270,8 @@ After merging, each of these is a load error:
 - an antigravity account has a `model_minter`;
 - a harness has `sandbox_toolchain` and no `sandbox`, or a path in it is not absolute;
 - `playpen.command` is empty;
+- a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
+  has an empty item or names (lowercase letters, digits and `-`) no entry;
 - a project's `sandbox_checkout` is any value but `clone` or `workspace`, or is `workspace` on an
   `owner/repo` whose checkout is there and has no `.jj` (a repo only an `<owner>/*` table covers
   is refused by its dispatch instead);
@@ -331,13 +341,30 @@ workspace is found in rex's live state when it is needed (§9.2), and its **peri
 configured account that is not `reserved` ([ADR 0024]). In the `projects` table, `root` is a string
 and every other key is either an `<owner>/*` table applying to every repo of that owner or an
 `owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`,
-`sandbox_checkout`);
+`sandbox_checkout`, `sandbox_devshell`);
 `root` is never an `owner/repo`, so the two do not collide. `accounts` lists the account names the
 project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
 account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout ([ADR 0025],
 [§9.2]): `clone`, the default, a local clone of the main checkout with its objects hardlinked; or
 `workspace`, a jj workspace of the main checkout, whose store the run then shares. It has no
 effect on an unsandboxed harness. `root`, like every path here, expands a leading `~`.
+
+A sandboxed run's devshells ([§9.2]), first match:
+
+1. the project's `sandbox_devshell`, when set, even if the project has a flake: each item the name
+   of a `[sandbox_devshell.<name>]` entry (lowercase letters, digits and `-`), or else a flake
+   reference used as it is;
+2. the project's own flake at trunk;
+3. every `[sandbox_devshell]` entry one of whose `markers` is a file at the root of the project's
+   trunk, read at the trunk revision, never from a working copy;
+4. when none matches, every entry with no `markers`;
+5. none: the dispatch fails, naming `sandbox_devshell`.
+
+A flake reference is anything nix accepts; its fragment names the devshell, `<ref>#go` being
+`devShells.<system>.go` and no fragment `devShells.<system>.default`. Several devshells are a
+union: every closure is the toolchain, and `PATH` is their `bin` directories in the order picked,
+the key's order, then the entries' names sorted. The source is the developer's config, never the
+repository: markers only choose among its entries. quartermaster ships no entry.
 
 A project whose shared tracker is a Linear team ([ADR 0013]) names it here, once, so that `refresh` lists the team's issues awaiting triage instead of the repo's ([ADR 0018]):
 
@@ -1125,11 +1152,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `<workspace_root>/<owner>/<repo>/<item-id>`, `git worktree add -b <item-id>`.
      A harness with `sandbox = "playpen"` ([ADR 0025]) starts its agent through playpen instead.
      Before the start, outside the boundary, the dispatch reads the trunk of the project's main
-     checkout (jj's `trunk()`, or git's `origin/HEAD`), never the run's branch: a trunk with no
-     `flake.nix` fails the dispatch, saying so. It builds the devshell's
+     checkout (jj's `trunk()`, or git's `origin/HEAD`), never the run's branch, and picks the
+     run's devshells by §3's order: with none, the dispatch fails, saying so. For the project's
+     own flake it builds the devshell's
      `devShells.<system>.default.inputDerivation` from `git+file://<checkout>?rev=<trunk>` with
      nix, lists its closure with `nix path-info -r`, and reads its `PATH` with `nix
-     print-dev-env`; closure and `PATH` are cached per hash of the trunk's `flake.lock`. Under
+     print-dev-env`; closure and `PATH` are cached per hash of the trunk's `flake.lock`. A
+     configured reference is resolved with `nix flake metadata` and built the same way from its
+     locked URL, cached by the locked revision it resolved to (one with no `rev` or `narHash`, a
+     plain `path:`, is not cached); one that fails to resolve fails the dispatch with nix's
+     reason. Several devshells' closures and `PATH`s are joined in order. Under
      the worklog's sandbox state (`$XDG_STATE_HOME`, else `~/.local/state`, then
      `quartermaster/worklog/sandbox`), the run's directory `runs/<owner>/<repo>/<name>` holds a
      GC root for the closure, a read-only jj config (the developer's `user.name` and

@@ -50,6 +50,42 @@ type Config struct {
 	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
 	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
 	Publish     Publish            `toml:"publish"` // the publisher's gates for every project (spec §9.2); a project's own add to them
+	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
+	// run of a project with no flake of its own picks from (spec §3). None by default.
+	SandboxDevshell map[string]Devshell `toml:"sandbox_devshell"`
+}
+
+// Devshell is a [sandbox_devshell.<name>] entry: a devshell by flake reference, and the files
+// at the root of a project's trunk that pick it (spec §3). No markers matches every project
+// that no entry with markers matches.
+type Devshell struct {
+	Flake   string   `toml:"flake"`   // any flake reference; its fragment names the devshell, none is default
+	Markers []string `toml:"markers"` // file names at the root of the project's trunk
+}
+
+// IsDevshellName reports whether s, an item of a project's sandbox_devshell, names a library
+// entry (lowercase letters, digits and -) rather than being a flake reference.
+func IsDevshellName(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-'
+	})
+}
+
+// DevshellRefs is repo's sandbox_devshell as flake references, each name replaced by its
+// library entry's flake, in the key's order; nil when the project has no key.
+func (c Config) DevshellRefs(repo string) []string {
+	key := c.Projects.Project(repo).SandboxDevshell
+	if key == nil {
+		return nil
+	}
+	refs := make([]string, len(key))
+	for i, item := range key {
+		refs[i] = item
+		if IsDevshellName(item) {
+			refs[i] = c.SandboxDevshell[item].Flake
+		}
+	}
+	return refs
 }
 
 // PublishDenyFloor is the deny list every project's publisher holds, which config extends and
@@ -406,6 +442,10 @@ type Project struct {
 	// SandboxCheckout is how a sandboxed run's checkout is made (ADR 0025): CheckoutClone, the
 	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed harness.
 	SandboxCheckout string `toml:"sandbox_checkout"`
+	// SandboxDevshell is the devshells a sandboxed run gets, in order, ahead of the project's own
+	// flake (spec §3): each the name of a [sandbox_devshell] entry, or a flake reference. Nil has
+	// none.
+	SandboxDevshell []string `toml:"sandbox_devshell"`
 }
 
 // The values of a project's sandbox_checkout (ADR 0025).
@@ -497,6 +537,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.Publish != nil {
 			pr.Publish = r.Publish
+		}
+		if r.SandboxDevshell != nil {
+			pr.SandboxDevshell = r.SandboxDevshell
 		}
 	}
 	if _, off := lookupFold(p.PrivateOff, repo); off {
@@ -639,6 +682,9 @@ func Load(opts Options) (Config, error) {
 	if err := validatePublish(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateDevshells(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateRituals(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -679,6 +725,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Review   *Review                   `toml:"review"`
 		Playpen  *Playpen                  `toml:"playpen"`
 		Publish  *Publish                  `toml:"publish"`
+		Devshell map[string]Devshell       `toml:"sandbox_devshell"`
 	}{Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -705,6 +752,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	cfg.Account = file.Account
 	cfg.Linear = file.Linear
 	cfg.Rituals = file.Rituals
+	cfg.SandboxDevshell = file.Devshell
 	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
 		v := file.Projects[key]
 		if key == "root" {
@@ -876,6 +924,31 @@ func validateCheckout(cfg Config) error {
 		}
 	}
 	return nil
+}
+
+// validateDevshells checks [sandbox_devshell] and every project's sandbox_devshell: each entry has
+// a flake and no empty marker, and each name a project gives is an entry.
+func validateDevshells(cfg Config) error {
+	for _, name := range slices.Sorted(maps.Keys(cfg.SandboxDevshell)) {
+		d := cfg.SandboxDevshell[name]
+		if d.Flake == "" {
+			return fmt.Errorf("sandbox_devshell.%s.flake is not set: name the devshell's flake reference", strconv.Quote(name))
+		}
+		if slices.Contains(d.Markers, "") {
+			return fmt.Errorf("sandbox_devshell.%s.markers: a marker is a file name, not empty", strconv.Quote(name))
+		}
+	}
+	return eachProject(cfg.Projects, func(key string, p Project) error {
+		for _, item := range p.SandboxDevshell {
+			if item == "" {
+				return fmt.Errorf("projects.%s.sandbox_devshell: an item is a name or a flake reference, not empty", strconv.Quote(key))
+			}
+			if _, ok := cfg.SandboxDevshell[item]; IsDevshellName(item) && !ok {
+				return fmt.Errorf("projects.%s.sandbox_devshell: %q names no [sandbox_devshell.%s] entry", strconv.Quote(key), item, item)
+			}
+		}
+		return nil
+	})
 }
 
 // eachProject calls fn for every declared `<owner>/*` wildcard and `owner/repo` entry in sorted

@@ -3,7 +3,9 @@
 // profile's agent state directory, and the command line the run's tab types.
 //
 // The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
-// with the devshell's PATH, per hash of the trunk's flake.lock. Each run has a directory of its
+// with the devshell's PATH, per hash of the trunk's flake.lock; or, by the project's
+// sandbox_devshell key or for a project with no flake, the union of devshells from the developer's
+// config, each kept by the locked revision its reference resolved to (spec §3). Each run has a directory of its
 // own under Dir, holding its policy, its jj (and for a git project, git) config and a GC root for
 // the closure, which refresh removes with the run's checkout (Remove).
 //
@@ -21,11 +23,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -71,6 +75,11 @@ type Run struct {
 	Harness, AccountName string
 	// Toolchain is the harness's sandbox_toolchain, granted read-only beside its program.
 	Toolchain []string
+	// Devshells is the project's sandbox_devshell key as flake references (config.DevshellRefs),
+	// which win over its own flake; Library is the developer's [sandbox_devshell] table, which a
+	// project with neither picks from by the markers at its trunk's root (devshells).
+	Devshells []string
+	Library   map[string]config.Devshell
 	// Shared is true when Checkout is a jj workspace of Project (sandbox_checkout = "workspace"):
 	// Project's store, .jj/repo and a colocated .git, is granted read-write too, never its
 	// working copy.
@@ -138,7 +147,11 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, err
 	}
 	jjRepo := isJJ(r.Project)
-	rev, lock, err := p.trunk(ctx, r.Project, jjRepo)
+	rev, show, err := p.trunk(ctx, r.Project, jjRepo)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", r.Repo, err)
+	}
+	shells, err := devshells(r, rev, show)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", r.Repo, err)
 	}
@@ -152,9 +165,17 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, err
 	}
-	cl, err := p.closure(ctx, r, rev, lock, filepath.Join(run, "gcroot"))
-	if err != nil {
-		return nil, fmt.Errorf("%s: the devshell's closure: %w", r.Repo, err)
+	var cl closureOf
+	for i, sh := range shells {
+		root := filepath.Join(run, "gcroot")
+		if i > 0 {
+			root += "-" + strconv.Itoa(i)
+		}
+		c, err := p.closure(ctx, r, rev, sh, root)
+		if err != nil {
+			return nil, fmt.Errorf("%s: the devshell's closure: %w", r.Repo, err)
+		}
+		cl = cl.union(c)
 	}
 	name, email, err := p.identity(ctx, r.Project, run, jjRepo)
 	if err != nil {
@@ -200,10 +221,9 @@ func isJJ(project string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// trunk is the project's trunk commit and its flake.lock. A trunk with no flake.nix is an
-// error that says so.
-func (p Playpen) trunk(ctx context.Context, project string, jjRepo bool) (rev string, lock []byte, err error) {
-	show := func(file string) (string, error) {
+// trunk is the project's trunk commit, and show, which reads a file of it: never the working copy.
+func (p Playpen) trunk(ctx context.Context, project string, jjRepo bool) (rev string, show func(string) (string, error), err error) {
+	show = func(file string) (string, error) {
 		return p.run(ctx, "git", p.Git, project, "-C", project, "show", rev+":"+file)
 	}
 	if jjRepo {
@@ -218,15 +238,50 @@ func (p Playpen) trunk(ctx context.Context, project string, jjRepo bool) (rev st
 	if err != nil {
 		return "", nil, fmt.Errorf("finding trunk: %w", err)
 	}
-	rev = strings.TrimSpace(rev)
-	if _, err := show("flake.nix"); err != nil {
-		return "", nil, fmt.Errorf("no flake.nix at trunk %.12s, so no devshell to sandbox with: %w", rev, err)
+	return strings.TrimSpace(rev), show, nil
+}
+
+// shell is one devshell a run gets: a flake reference from the config, or, when ref is "", the
+// project's own flake at trunk, with its flake.lock.
+type shell struct {
+	ref  string
+	lock []byte
+}
+
+// devshells picks r's devshells at trunk rev, whose files show reads (spec §3), first match: the
+// project's sandbox_devshell key; its own flake; the library's entries one of whose markers is a
+// file at the trunk's root; the entries with no markers. Library entries come in name order.
+func devshells(r Run, rev string, show func(string) (string, error)) ([]shell, error) {
+	var out []shell
+	for _, ref := range r.Devshells {
+		out = append(out, shell{ref: ref})
 	}
-	l, err := show("flake.lock")
-	if err != nil {
-		return "", nil, fmt.Errorf("no flake.lock at trunk %.12s: %w", rev, err)
+	if len(out) > 0 {
+		return out, nil
 	}
-	return rev, []byte(l), nil
+	if _, err := show("flake.nix"); err == nil {
+		lock, err := show("flake.lock")
+		if err != nil {
+			return nil, fmt.Errorf("no flake.lock at trunk %.12s: %w", rev, err)
+		}
+		return []shell{{lock: []byte(lock)}}, nil
+	}
+	var bare []shell
+	for _, name := range slices.Sorted(maps.Keys(r.Library)) {
+		d := r.Library[name]
+		if len(d.Markers) == 0 {
+			bare = append(bare, shell{ref: d.Flake})
+		} else if slices.ContainsFunc(d.Markers, func(m string) bool { _, err := show(m); return err == nil }) {
+			out = append(out, shell{ref: d.Flake})
+		}
+	}
+	if len(out) == 0 {
+		out = bare
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no flake.nix at trunk %.12s, and no devshell for it: set the project's sandbox_devshell key, or declare a [sandbox_devshell.<name>] table its markers match", rev)
+	}
+	return out, nil
 }
 
 // closureOf is a devshell's realised inputs: its output, every store path of its closure, and
@@ -237,25 +292,67 @@ type closureOf struct {
 	PATH  string   `json:"path"`
 }
 
-// closure is the closure of the devshell at rev, from the cache kept by the hash of lock when it
-// has it, with a GC root at root either way.
-func (p Playpen) closure(ctx context.Context, r Run, rev string, lock []byte, root string) (closureOf, error) {
-	sum := sha256.Sum256(lock)
-	owner, repo, _ := strings.Cut(r.Repo, "/")
-	cache := filepath.Join(p.Dir, "closures", owner, repo, hex.EncodeToString(sum[:])+".json")
-	nix := func(args ...string) (string, error) { return p.run(ctx, "nix", p.Nix, r.Project, args...) }
+// union is c with o's store paths it lacks added and o's PATH after its own.
+func (c closureOf) union(o closureOf) closureOf {
+	for _, p := range o.Paths {
+		if !slices.Contains(c.Paths, p) {
+			c.Paths = append(c.Paths, p)
+		}
+	}
+	if c.PATH == "" {
+		c.PATH = o.PATH
+	} else if o.PATH != "" {
+		c.PATH += ":" + o.PATH
+	}
+	c.Out = cmp.Or(c.Out, o.Out)
+	return c
+}
+
+// closure is the closure of devshell sh, with a GC root at root. The project's own flake at rev is
+// cached by the hash of its lock; a reference is resolved by nix and cached by the locked
+// revision it resolved to, when it has one (a rev or a narHash).
+func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root string) (closureOf, error) {
+	nix := func(args ...string) (string, error) { return p.run(ctx, "nix", p.Nix, p.Dir, args...) }
+	system := p.System
+	if system == "" {
+		system = hostSystem()
+	}
+	var flake, cache string
+	if sh.ref == "" {
+		sum := sha256.Sum256(sh.lock)
+		owner, repo, _ := strings.Cut(r.Repo, "/")
+		cache = filepath.Join(p.Dir, "closures", owner, repo, hex.EncodeToString(sum[:])+".json")
+		flake = (&url.URL{Scheme: "git+file", Path: r.Project, RawQuery: "rev=" + rev}).String() + "#devShells." + system + ".default"
+	} else {
+		ref, attr, _ := strings.Cut(sh.ref, "#")
+		out, err := nix("flake", "metadata", "--quiet", "--json", ref)
+		if err != nil {
+			return closureOf{}, fmt.Errorf("resolving %s: %w", sh.ref, err)
+		}
+		var m struct {
+			URL    string                     `json:"url"`
+			Locked map[string]json.RawMessage `json:"locked"`
+		}
+		if err := json.Unmarshal([]byte(out), &m); err != nil || m.URL == "" {
+			return closureOf{}, fmt.Errorf("resolving %s: nix flake metadata gave no locked url: %v", sh.ref, err)
+		}
+		flake = m.URL + "#devShells." + system + "." + cmp.Or(attr, "default")
+		if m.Locked["rev"] != nil || m.Locked["narHash"] != nil {
+			locked, err := json.Marshal(m.Locked) // map keys sorted: one key per locked revision
+			if err != nil {
+				return closureOf{}, err
+			}
+			sum := sha256.Sum256(append(locked, "#"+flake...))
+			cache = filepath.Join(p.Dir, "closures", "ref", hex.EncodeToString(sum[:])+".json")
+		}
+	}
 	var c closureOf
-	if b, err := os.ReadFile(cache); err == nil && json.Unmarshal(b, &c) == nil && c.Out != "" {
+	if b, err := os.ReadFile(cache); cache != "" && err == nil && json.Unmarshal(b, &c) == nil && c.Out != "" {
 		// A closure collected since it was cached is built again below.
 		if _, err := nix("build", "--quiet", "--out-link", root, c.Out); err == nil {
 			return c, nil
 		}
 	}
-	system := p.System
-	if system == "" {
-		system = hostSystem()
-	}
-	flake := (&url.URL{Scheme: "git+file", Path: r.Project, RawQuery: "rev=" + rev}).String() + "#devShells." + system + ".default"
 	out, err := nix("build", "--quiet", "--out-link", root, "--print-out-paths", flake+".inputDerivation")
 	if err != nil {
 		return closureOf{}, err
@@ -280,6 +377,9 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, lock []byte, ro
 	}
 	if err := json.Unmarshal(dev.Variables["PATH"].Value, &c.PATH); err != nil {
 		return closureOf{}, fmt.Errorf("nix print-dev-env: the devshell has no PATH: %w", err)
+	}
+	if cache == "" {
+		return c, nil
 	}
 	b, err := json.Marshal(c)
 	if err != nil {

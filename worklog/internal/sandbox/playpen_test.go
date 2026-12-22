@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -206,7 +207,7 @@ func TestClosureCached(t *testing.T) {
 	p := Playpen{Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
 	r := Run{Repo: "o/r", Project: t.TempDir()}
 	for i, lock := range []string{"a", "a", "b"} {
-		c, err := p.closure(context.Background(), r, "abc", []byte(lock), filepath.Join(t.TempDir(), "gcroot"))
+		c, err := p.closure(context.Background(), r, "abc", shell{lock: []byte(lock)}, filepath.Join(t.TempDir(), "gcroot"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -575,6 +576,161 @@ func TestLogin(t *testing.T) {
 		}
 		if _, ok := Login(agents, "pro"); ok != (i == 1) {
 			t.Errorf("with %d of 2 files: ok = %v", i+1, ok)
+		}
+	}
+}
+
+// fakeShells writes a nix that logs each call and answers any devshell attribute <a>: its output
+// /nix/store/<a>-env, its closure that and /nix/store/<a>-bin, and its PATH /nix/store/<a>-bin/bin.
+// A reference resolves to itself locked at rev 1, but a path: one, which has no rev.
+func fakeShells(t *testing.T) (bin, log string) {
+	t.Helper()
+	dir := t.TempDir()
+	bin, log = filepath.Join(dir, "nix"), filepath.Join(dir, "calls")
+	if err := exectest.WriteScript(bin, `echo "$*" >> `+log+`
+for a; do last=$a; done
+case "$1 $*" in
+flake*) case "$last" in
+  path:*) echo "{\"url\":\"$last\",\"locked\":{\"type\":\"path\"}}" ;;
+  *) echo "{\"url\":\"$last?rev=1\",\"locked\":{\"rev\":\"1\"}}" ;;
+  esac ;;
+build*--print-out-paths*) f=${last%.inputDerivation}; echo "/nix/store/${f##*.}-env" ;;
+path-info*) n=${last##*/}; printf '%s\n/nix/store/%s-bin\n' "$last" "${n%-env}" ;;
+print-dev-env*) echo "{\"variables\":{\"PATH\":{\"value\":\"/nix/store/${last##*.}-bin/bin\"}}}" ;;
+esac
+`); err != nil {
+		t.Fatal(err)
+	}
+	return bin, log
+}
+
+// The devshells a run gets, first match: the project's key, its own flake, the library's entries
+// whose markers are at trunk (in name order), the entries with no markers; else an error naming
+// sandbox_devshell.
+func TestDevshells(t *testing.T) {
+	t.Parallel()
+	lib := map[string]config.Devshell{
+		"go":    {Flake: "lib#go", Markers: []string{"go.mod"}},
+		"tools": {Flake: "lib#tools", Markers: []string{"Cargo.toml", "go.mod"}},
+		"rust":  {Flake: "lib#rust", Markers: []string{"Cargo.toml"}},
+		"base":  {Flake: "lib#base"},
+		"extra": {Flake: "lib#extra"},
+	}
+	refs := func(shells []shell) []string {
+		var out []string
+		for _, s := range shells {
+			out = append(out, cmp.Or(s.ref, "own:"+string(s.lock)))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name  string
+		files []string
+		r     Run
+		want  []string
+	}{
+		{"key over own flake", []string{"flake.nix", "flake.lock", "go.mod"}, Run{Devshells: []string{"x#b", "x#a"}, Library: lib}, []string{"x#b", "x#a"}},
+		{"own flake over detection", []string{"flake.nix", "flake.lock", "go.mod"}, Run{Library: lib}, []string{"own:flake.lock"}},
+		{"markers, in name order", []string{"go.mod"}, Run{Library: lib}, []string{"lib#go", "lib#tools"}},
+		{"no marker matches", []string{"README"}, Run{Library: lib}, []string{"lib#base", "lib#extra"}},
+	} {
+		show := func(f string) (string, error) {
+			if slices.Contains(c.files, f) {
+				return f, nil
+			}
+			return "", os.ErrNotExist
+		}
+		got, err := devshells(c.r, "abc", show)
+		if err != nil || !slices.Equal(refs(got), c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.name, refs(got), err, c.want)
+		}
+	}
+	none := func(string) (string, error) { return "", os.ErrNotExist }
+	if _, err := devshells(Run{Library: map[string]config.Devshell{"go": lib["go"]}}, "abc", none); err == nil || !strings.Contains(err.Error(), "sandbox_devshell") {
+		t.Errorf("no devshell: %v, want an error naming sandbox_devshell", err)
+	}
+}
+
+// A reference's closure is built once per locked revision and reused; one that resolves to no
+// revision, a path:, is built every time; the union keeps every path and PATH in order.
+func TestClosureRef(t *testing.T) {
+	t.Parallel()
+	nix, log := fakeShells(t)
+	p := Playpen{Nix: nix, Dir: t.TempDir(), System: "aarch64-darwin"}
+	r := Run{Repo: "o/r", Project: t.TempDir()}
+	var u closureOf
+	for _, ref := range []string{"github:o/t#go", "github:o/t#go", "github:o/t#tools", "path:/s#rs", "path:/s#rs"} {
+		c, err := p.closure(context.Background(), r, "abc", shell{ref: ref}, filepath.Join(t.TempDir(), "gcroot"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u = u.union(c)
+	}
+	if want := []string{"/nix/store/go-env", "/nix/store/go-bin", "/nix/store/tools-env", "/nix/store/tools-bin", "/nix/store/rs-env", "/nix/store/rs-bin"}; !slices.Equal(u.Paths, want) {
+		t.Errorf("paths %q, want %q", u.Paths, want)
+	}
+	if want := "/nix/store/go-bin/bin:/nix/store/go-bin/bin:/nix/store/tools-bin/bin:/nix/store/rs-bin/bin:/nix/store/rs-bin/bin"; u.PATH != want {
+		t.Errorf("PATH %q, want %q", u.PATH, want)
+	}
+	var listed []string
+	for _, c := range calls(t, log) {
+		if strings.HasPrefix(c, "path-info") {
+			listed = append(listed, c)
+		}
+	}
+	if len(listed) != 4 {
+		t.Errorf("nix path-info ran %d times, want 4 (go, tools, rs twice):\n%s", len(listed), strings.Join(calls(t, log), "\n"))
+	}
+	if c := calls(t, log); !strings.HasSuffix(c[1], " --print-out-paths github:o/t?rev=1#devShells.aarch64-darwin.go.inputDerivation") {
+		t.Errorf("no build of the locked reference's devshell:\n%s", strings.Join(c, "\n"))
+	}
+}
+
+// A git project with no flake gets the library's entries whose markers are files at origin's
+// HEAD, never one only in the working copy, with PATH in the entries' name order.
+func TestPrepareDetects(t *testing.T) {
+	t.Parallel()
+	p, env := prepareFixture(t, "Dev", "dev@example.com")
+	p.Nix, _ = fakeShells(t)
+	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
+	runTool(t, p.Git, "", env, "init", "--bare", bare)
+	runTool(t, p.Git, "", env, "init", proj)
+	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTool(t, p.Git, proj, env, "add", "go.mod")
+	runTool(t, p.Git, proj, env, "commit", "-m", "go")
+	runTool(t, p.Git, proj, env, "remote", "add", "origin", bare)
+	runTool(t, p.Git, proj, env, "push", "-u", "origin", "HEAD:main")
+	runTool(t, p.Git, proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if err := os.WriteFile(filepath.Join(proj, "Cargo.toml"), nil, 0o644); err != nil { // working copy only
+		t.Fatal(err)
+	}
+	r := Run{
+		Repo: "o/g", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-5"), Name: "issue-5", Program: "claude",
+		Library: map[string]config.Devshell{
+			"go":   {Flake: "github:o/t#go", Markers: []string{"go.mod"}},
+			"lint": {Flake: "github:o/t#lint", Markers: []string{"go.mod"}},
+			"rust": {Flake: "github:o/t#rust", Markers: []string{"Cargo.toml"}},
+			"base": {Flake: "github:o/t#base"},
+		},
+	}
+	if _, err := p.Prepare(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := os.ReadFile(filepath.Join(RunDir(p.Dir, r.Repo, r.Name), "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"- path: /nix/store/go-bin\n", "- path: /nix/store/lint-bin\n",
+		"PATH: /nix/store/go-bin/bin:/nix/store/lint-bin/bin:/usr/bin"} {
+		if !strings.Contains(string(pol), want) {
+			t.Errorf("policy lacks %q:\n%s", want, pol)
+		}
+	}
+	for _, not := range []string{"rust", "base"} {
+		if strings.Contains(string(pol), not) {
+			t.Errorf("policy holds %s:\n%s", not, pol)
 		}
 	}
 }
