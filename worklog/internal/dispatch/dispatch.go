@@ -412,6 +412,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName, Shared: sandboxCheckout == config.CheckoutWorkspace,
 			Program: harness.Program(), Args: args, Account: d.Config.Account[harness.AccountName()],
 			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
+			Devshells: d.Config.DevshellRefs(j.repo), Library: d.Config.SandboxDevshell,
 		})
 		if err != nil {
 			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)

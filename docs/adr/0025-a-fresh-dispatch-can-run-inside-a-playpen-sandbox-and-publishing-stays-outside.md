@@ -25,7 +25,11 @@ So (settled with the developer on 2026-12-21, epic
 - **The policy is quartermaster's**, generated at dispatch, outside the boundary, from the
   project's merged trunk, never from a run's branch: the trust is the one already placed in the
   repository. It is passed as `playpen run --policy <file>`, and holds:
-  - the project's devshell closure as the toolchain, cached by `flake.lock` hash;
+  - the project's devshell closure as the toolchain, cached by `flake.lock` hash; a project with
+    no flake, or whose `sandbox_devshell` key names some, gets devshells from the developer's
+    `[sandbox_devshell]` library instead, picked by its trunk's root files and cached by locked
+    revision: the source is still the config and the trunk, never a run's branch
+    ([#455](https://github.com/firefly-engineering/quartermaster/issues/455));
   - an explicit `PATH` of the closure's `bin` directories;
   - `HOME` set to a per-project area, so every tool's default cache and config directory
     lands inside, with no variable per language and nothing read from the host's;

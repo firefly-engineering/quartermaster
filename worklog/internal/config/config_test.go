@@ -1321,3 +1321,45 @@ func TestReviewTierIsASkillTier(t *testing.T) {
 		t.Fatalf("tiers %v, %v: no %q", tiers, err, ReviewTier)
 	}
 }
+
+// [sandbox_devshell] is the developer's library; a project's sandbox_devshell, set owner-wide and
+// overridden per repo, gives names and flake references, a name resolved to its entry's flake.
+// An entry with no flake or an empty marker, and a name with no entry, are refused.
+func TestSandboxDevshell(t *testing.T) {
+	t.Parallel()
+	lib := "[sandbox_devshell.go]\nflake = \"github:o/toolbox#go\"\nmarkers = [\"go.mod\"]\n" +
+		"[sandbox_devshell.base]\nflake = \"github:o/toolbox#base\"\n"
+	cfg, err := Load(Options{Home: home, Config: write(t, lib+"[projects.\"o/*\"]\nsandbox_devshell = [\"base\"]\n"+
+		"[projects.\"o/r\"]\nsandbox_devshell = [\"go\", \"path:/shells#rust\"]\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := cfg.SandboxDevshell["go"]; d.Flake != "github:o/toolbox#go" || !slices.Equal(d.Markers, []string{"go.mod"}) {
+		t.Errorf("library go = %+v", d)
+	}
+	for repo, want := range map[string][]string{
+		"o/r":     {"github:o/toolbox#go", "path:/shells#rust"},
+		"o/other": {"github:o/toolbox#base"},
+		"x/y":     nil,
+	} {
+		if got := cfg.DevshellRefs(repo); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", repo, got, want)
+		}
+	}
+	for _, tt := range []struct{ name, file, want string }{
+		{"no flake", "[sandbox_devshell.go]\nmarkers = [\"go.mod\"]\n", `sandbox_devshell."go".flake is not set`},
+		{"empty marker", "[sandbox_devshell.go]\nflake = \"x\"\nmarkers = [\"\"]\n", `sandbox_devshell."go".markers`},
+		{"unknown name", lib + "[projects.\"o/r\"]\nsandbox_devshell = [\"rust\"]\n", `"rust" names no [sandbox_devshell.rust] entry`},
+		{"unknown name owner-wide", "[projects.\"o/*\"]\nsandbox_devshell = [\"go\"]\n", `projects."o/*".sandbox_devshell`},
+		{"empty item", "[projects.\"o/r\"]\nsandbox_devshell = [\"\"]\n", "not empty"},
+		{"flake reference", "[projects.\"o/r\"]\nsandbox_devshell = [\"github:o/t#Go\"]\n", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{Home: home, Config: write(t, tt.file)})
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("Load error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
