@@ -39,13 +39,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 // reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved. A router
 // sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
 func (d Deps) reconciler() refresh.Reconciler {
-	trk := tracker.Router{GitHub: tracker.NewGitHub(d.GHCache.Wrap(refresh.Command("gh", d.GH, d.Env)))}
-	if d.Linear != nil {
-		trk.Linear = d.Linear
-	}
-	if d.Beadwork != nil {
-		trk.Beadwork = d.Beadwork
-	}
+	trk := d.router()
 	// A publisher's reviewer (publish.review) writes no record: refresh records its pane.
 	reviewer := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env, Sandbox: d.Sandbox}
 	return refresh.Reconciler{
@@ -57,6 +51,18 @@ func (d Deps) reconciler() refresh.Reconciler {
 		PublisherDir: d.PublisherDir,
 		Review:       reviewer.Review,
 	}
+}
+
+// router sends each ref to its tracker: GitHub through gh, Linear and beadwork when built.
+func (d Deps) router() tracker.Router {
+	trk := tracker.Router{GitHub: tracker.NewGitHub(d.GHCache.Wrap(refresh.Command("gh", d.GH, d.Env)))}
+	if d.Linear != nil {
+		trk.Linear = d.Linear
+	}
+	if d.Beadwork != nil {
+		trk.Beadwork = d.Beadwork
+	}
+	return trk
 }
 
 // refreshWith is refresh asking GitHub, rex, jj and git through rec, which tests stand fakes in.

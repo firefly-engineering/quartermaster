@@ -825,6 +825,7 @@ tool's fields.
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`). | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt. Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. | `task_dispatch` |
+| `claim` | Take a work item's lock for work started by hand ([§9.3]): `{date?, ref?, item?, repo?, summary?}`, exactly one of `ref` and `item`. In one write it creates the record when the ref has none (titled from the tracker; `repo` for a Linear ref) and moves it to `IN_PROGRESS` with `summary` (`claimed by hand` when absent) as a dispatch's claim does, a batch's members with it, and no `pane`, `ws`, `model` or `harness`. A record that is `IN_PROGRESS`, `DONE` or `DROPPED` is refused with a refused dispatch's text, and nothing is written. Returns `{path, changed, committed, skipped?, item, created, members?}`. One commit, `claim: claim <id>`. | — |
 | `private_task` | Write to a project's private tracker ([ADR 0017]); the CLI verb is `private_task`. `{action: "create", project, title, description?, type?, priority? (0 to 4), labels?}` runs `bw create --silent` in the project's main checkout, which prints the new task's id alone, then `bw sync`, and returns the task's `beadwork:owner/repo/<task>` link in `ref`. The task always carries `needs-triage`, whatever `labels` says, as beadwork records no author. `{action: "comment", ref, text}` runs `bw comment` on an existing task, then syncs; an unknown id is an error naming it. A project with no `private = { remote = … }` (§3) is refused, naming that setting, and one whose guards fail never loads (§3). A title or comment starting with `-` is refused, as `bw` would read it as a flag. A failed `bw sync` is a line in `warnings`, never an error: the write has landed locally. It reads, lists and closes nothing, and writes no note, so it commits nothing and takes no `date`. | — |
 
 `worklog jump <item-id | pane-id>` focuses the pane with rex's `session.focus_block`; given an item id, it
@@ -1453,6 +1454,23 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 Rex knows no agents, only the programs its panes run, so dispatch, like a session's spawn
 (§9.1), composes opening a tab, starting the agent in its shell and prompting it.
 
+### 9.3 `claim`
+
+Work started by hand, with no dispatch, takes the lock a dispatch takes, or a dispatch of the same
+ticket (bosun's, a ▶) would start a second worker on it. Input: `{ref | item, repo?, summary?, date?}`,
+with exactly one of `ref` and `item`. In one engine mutation `claim` finds the record by its ref or
+id, creates it when a ref has none (kind `issue`, `TODO`, titled from the tracker; a Linear ref
+needs `repo`), and claims it as a dispatch does (`Tx.Claim`, §9.2 step 4): it is `IN_PROGRESS` with
+`summary` (`claimed by hand` when absent), and a batch's members move with it. It sets no `pane`,
+`ws`, `model` or `harness`: nobody's tab is recorded. A record that is `IN_PROGRESS`, `DONE` or
+`DROPPED` is refused with the text of a refused dispatch (`claim.Refused`), and a member of a batch
+that someone else claimed refuses the batch; nothing is written. A later dispatch of the record is
+refused as claimed, and so is bosun's.
+
+`refresh` leaves a claimed record as it is: an `IN_PROGRESS` record with no `pane` and no `ws` has
+no worker for it to see exit, so only GitHub's evidence (its PR merged, its issue closed) moves it.
+Releasing a claim is `item_transition`'s.
+
 ## 10. Packaging
 
 The flake exports:
@@ -1595,6 +1613,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [§9]: #9-sending-and-dispatch
 [§9.1]: #91-worklog-send--buttons
 [§9.2]: #92-task_dispatch
+[§9.3]: #93-claim
 [§10]: #10-packaging
 [§10.1]: #101-home-manager-module
 [§11]: #11-failure-modes
