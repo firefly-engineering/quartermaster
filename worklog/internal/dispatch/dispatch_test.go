@@ -1405,7 +1405,8 @@ func TestFreshSandboxed(t *testing.T) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
 	}
 	// The prompt ends with the report closing line, which names no worklog tool.
-	if w := f.rex.Writes(); !strings.Contains(w, send.ClosingSandboxed) || strings.Contains(w, send.ClosingLead) || strings.Contains(send.ClosingSandboxed, "worklog") {
+	if w := f.rex.Writes(); !strings.Contains(w, send.ClosingSandboxed) || strings.Contains(w, send.ClosingLead) || strings.Contains(send.ClosingSandboxed, "worklog") ||
+		!strings.Contains(send.ClosingSandboxed, send.NoPush+"Once your report is written, your work is published from outside. Then write your report") {
 		t.Errorf("rex writes:\n%s\nwant the sandboxed closing line %q, not the worklog's", w, send.ClosingSandboxed)
 	}
 	b, err := os.ReadFile(policy)
@@ -1515,7 +1516,7 @@ func TestReviewSandboxed(t *testing.T) {
 	// The worker's tab closes first; the reviewer starts in its own directory.
 	want := "close w1/t9\nwindow new w1 r-11 " + review + "\nlabel " + pane + " r-11\npaste " + pane + " " + playpen + " run --policy " + policy +
 		" --profile qm-o-r-review --agent claude -- " + claude + " --model opus\n"
-	if w := f.rex.Writes(); !strings.Contains(w, want) || !strings.Contains(w, "Judge it.\n\n"+ClosingReviewer) {
+	if w := f.rex.Writes(); !strings.Contains(w, want) || !strings.Contains(w, "Judge it.\n\n"+ClosingReviewer) || !strings.Contains(ClosingReviewer, send.NoPush) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", w, want)
 	}
 	b, err := os.ReadFile(policy)

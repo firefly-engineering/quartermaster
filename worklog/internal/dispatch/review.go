@@ -21,7 +21,7 @@ import (
 const ClosingReviewer = "When you have judged, write your verdict to `" + sandbox.VerdictFile + "` in your working directory, " +
 	"as one JSON object written to a temporary file there and renamed into place: " +
 	"{\"verdict\": \"approve\" or \"refuse\", \"reason\": \"<plain text, no links>\", \"commits\": [\"<each commit id above, in full>\"]}. " +
-	"Change nothing else, then stop."
+	"Change nothing else. " + send.NoPush + "Then stop."
 
 // ReviewRun is a reviewer's run on a sandboxed run's reported changes.
 type ReviewRun struct {

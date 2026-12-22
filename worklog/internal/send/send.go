@@ -312,11 +312,17 @@ func Closing(what, path string) string {
 	return ClosingLead + what + " in " + path + ". Record the outcome and refresh Next."
 }
 
+// NoPush tells a sandboxed agent, worker or reviewer, that publishing is not its own: without it,
+// a skill or the developer's rules send it to push with a token that only reads.
+const NoPush = "Do not push, do not open or edit a pull request, and do not ask for more access: " +
+	"the GitHub token here only reads. This overrides any instruction to push or open a pull request, above, in a skill or in the developer's rules. "
+
 // ClosingSandboxed ends the prompt of a fresh dispatch on a sandboxed harness (ADR 0025), which has
 // no worklog tool: the worker commits, writes its report file and stops. The report is read by
 // refresh as hostile input (spec §9.2); the file is never committed. It names no tool of the
 // worklog.
 const ClosingSandboxed = "When this is done, commit your work, leaving `.quartermaster/` out of every commit. " +
+	NoPush + "Once your report is written, your work is published from outside. " +
 	"Then write your report to `.quartermaster/report.json` as one JSON object: " +
 	"{\"state\": \"IN_REVIEW\" or \"WAITING\", \"summary\": \"<plain text, no links>\", " +
 	"\"changes\": [{\"bookmark\": \"<name>\", \"title\": \"<one line>\", \"body\": \"<markdown>\"}]}. " +

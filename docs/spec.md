@@ -1253,8 +1253,12 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      with the PR's link as its summary. A session's prompt and a batch's own are unchanged.
      A **sandboxed** harness's prompt (ADR 0025) ends instead with `send.ClosingSandboxed`: commit,
      leaving `.quartermaster/` out of every commit, write `.quartermaster/report.json`, and stop. It
-     names no worklog tool, for the worker has none inside the boundary; it does not push or open
-     a PR, nor move the item.
+     names no worklog tool, for the worker has none inside the boundary, and the worker does not
+     move the item. Before the report's format it says (`send.NoPush`, then the report's part):
+     "Do not push, do not open or edit a pull request, and do not ask for more access: the GitHub
+     token here only reads. This overrides any instruction to push or open a pull request, above,
+     in a skill or in the developer's rules. Once your report is written, your work is published from
+     outside."
      **The report** is `.quartermaster/report.json` at the checkout's root:
      `{"state": "IN_REVIEW" | "WAITING", "summary": "<text>", "changes": [{"bookmark": "<name>",
      "title": "<line>", "body": "<markdown>"}]}`, `changes` bottom of the stack first. `WAITING`
@@ -1361,7 +1365,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      is named as the checkout's worker, so its tab closes as the worker's would. Its prompt gives
      the ticket (its issue's title and body, from its tracker), the checkout, the commit range
      and the commits, and the PR text the worker wrote, fenced, and asks one question: should
-     these changes be pushed for review? Its closing line asks for `verdict.json` in its
+     these changes be pushed for review? Its closing line, which holds `send.NoPush`
+     too, asks for `verdict.json` in its
      directory: `{"verdict": "approve" | "refuse", "reason": "<text>", "commits": ["<id>", …]}`,
      read as hostile input like the report: a regular file opened without following a symlink,
      at most 16 KiB, decoded strictly (one object, no unknown field), `verdict` one of the two,
