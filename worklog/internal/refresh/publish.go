@@ -249,6 +249,22 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 			return out, err
 		}
 	}
+	refs := g.allowedRefs(rec)
+	keep := publish.Keep{Refs: refs, Mentions: pol.Mentions, Coauthors: pol.Coauthors}
+	// A later report is not rebased: when trunk moved, its commits still sit on the fork point.
+	on := base
+	if len(facts.Taken) != 0 {
+		on = facts.Fork
+	}
+	moved, err := g.reusePublished(ctx, jj, gitDir, on, prefix, changes, local, remote, &keep)
+	if err != nil {
+		return out, err
+	}
+	if moved {
+		if local, err = headsOf(jj, false); err != nil {
+			return out, err
+		}
+	}
 	// What origin has is published, signed then: rewriting or signing it again would remake it, and
 	// signing the same commit again (an ed25519 signature is deterministic) jj refuses.
 	unpublished := func() string {
@@ -260,21 +276,23 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	} else if conflicted {
 		return out, &publish.Refusal{Gate: gateSign, Reason: "a commit to publish is conflicted"}
 	}
-	refs := g.allowedRefs(rec)
 	// A failure part way leaves some commits rewritten, unsigned and unpushed: the next try
 	// rewrites the rest, and a rewritten one needs nothing more.
-	keep := publish.Keep{Refs: refs, Mentions: pol.Mentions, Coauthors: pol.Coauthors}
-	if err := g.rewrite(ctx, jj, unpublished(), keep); err != nil {
+	if hasUnpub, err := holds(jj, unpublished()); err != nil {
 		return out, err
-	}
-	if local, err = headsOf(jj, false); err != nil {
-		return out, err
-	}
-	if _, err := jj("sign", "-r", unpublished()); err != nil {
-		return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
-	}
-	if local, err = headsOf(jj, false); err != nil {
-		return out, err
+	} else if hasUnpub {
+		if err := g.rewrite(ctx, jj, unpublished(), &keep); err != nil {
+			return out, err
+		}
+		if local, err = headsOf(jj, false); err != nil {
+			return out, err
+		}
+		if _, err := jj("sign", "-r", unpublished()); err != nil {
+			return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
+		}
+		if local, err = headsOf(jj, false); err != nil {
+			return out, err
+		}
 	}
 
 	names := make([]string, len(changes))
@@ -286,11 +304,16 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	}
 
 	for _, c := range changes {
+		head := local[prefix+c.Bookmark]
+		if old, ok := remote[c.Bookmark]; ok && head == old {
+			out.branches = append(out.branches, c.Bookmark)
+			continue
+		}
 		args := []string{"--git-dir", gitDir, "push", "--porcelain", "origin"}
 		if old, ok := remote[c.Bookmark]; ok {
 			args = append(args, "--force-with-lease=refs/heads/"+c.Bookmark+":"+old)
 		}
-		if _, err := g.Git(ctx, append(args, local[prefix+c.Bookmark]+":refs/heads/"+c.Bookmark)...); err != nil {
+		if _, err := g.Git(ctx, append(args, head+":refs/heads/"+c.Bookmark)...); err != nil {
 			return out, fmt.Errorf("pushing %s: %w", c.Bookmark, err)
 		}
 		out.branches = append(out.branches, c.Bookmark)
@@ -364,13 +387,162 @@ func (g *gatherer) allowedRefs(rec *record.Record) publish.Refs {
 	return refs
 }
 
+// reusePublished matches a prefix of the run's commits against the branches origin already holds:
+// a commit whose tree, parent's published counterpart, and message after publish.Message match
+// origin's commit reuses that commit, so later reports do not re-sign or force-push unchanged
+// changes. Any remaining commits are rebased onto the last matched published commit, and each
+// bookmark sitting on a matched commit moves to its published counterpart. It updates keep with
+// any resolved tracker.Me and reports whether any commit or bookmark moved.
+func (g *gatherer) reusePublished(ctx context.Context, jj func(...string) (string, error), gitDir, base, prefix string,
+	changes []Change, local, remote map[string]string, keep *publish.Keep) (bool, error) {
+	workerBelow, pubBelow := base, base
+	var lastWorker, lastPub string
+	type bookmarkMove struct{ name, to string }
+	var moves []bookmarkMove
+
+	for _, c := range changes {
+		originHead := remote[c.Bookmark]
+		if originHead == "" {
+			break
+		}
+		onBelow, err := holds(jj, pubBelow+" & ::"+originHead)
+		if err != nil {
+			return false, err
+		}
+		if !onBelow {
+			break
+		}
+		merges, err := holds(jj, "merges() & ("+pubBelow+".."+originHead+")")
+		if err != nil {
+			return false, err
+		}
+		if merges {
+			break
+		}
+		workerHead := local[prefix+c.Bookmark]
+		wCommits, err := commitsIn(jj, workerBelow, workerHead)
+		if err != nil {
+			return false, err
+		}
+		pCommits, err := commitsIn(jj, pubBelow, originHead)
+		if err != nil {
+			return false, err
+		}
+		matched := 0
+		expectedParent := pubBelow
+		for matched < len(wCommits) && matched < len(pCommits) {
+			wID, pID := wCommits[matched], pCommits[matched]
+			ok, err := g.samePublished(ctx, jj, gitDir, wID, pID, expectedParent, keep)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				break
+			}
+			lastWorker, lastPub = wID, pID
+			expectedParent = pID
+			matched++
+		}
+		if matched == len(wCommits) && workerHead != lastPub {
+			moves = append(moves, bookmarkMove{name: prefix + c.Bookmark, to: lastPub})
+		}
+		if matched != len(wCommits) || len(wCommits) != len(pCommits) {
+			break
+		}
+		workerBelow, pubBelow = workerHead, originHead
+	}
+
+	if lastWorker == "" || lastWorker == lastPub {
+		return false, nil
+	}
+	top := local[prefix+changes[len(changes)-1].Bookmark]
+	if lastWorker != top {
+		if _, err := jj("rebase", "-s", "roots("+lastWorker+".."+top+")", "-o", lastPub); err != nil {
+			return false, fmt.Errorf("rebasing onto published %s: %w", lastPub, err)
+		}
+	}
+	for _, m := range moves {
+		if _, err := jj("bookmark", "set", "--allow-backwards", "-r", m.to, "--", m.name); err != nil {
+			return false, fmt.Errorf("moving %s to published %s: %w", m.name, m.to, err)
+		}
+	}
+	return true, nil
+}
+
+// samePublished reports whether worker commit wID matches origin's commit pID: pID is a single-
+// parent commit on expectedParent, and wID has the same commit id, or the same tree and the same
+// description once filtered by publish.Message.
+func (g *gatherer) samePublished(ctx context.Context, jj func(...string) (string, error), gitDir, wID, pID, expectedParent string, keep *publish.Keep) (bool, error) {
+	pTree, pParents, err := g.commitTreeParents(ctx, gitDir, pID)
+	if err != nil {
+		return false, err
+	}
+	if len(pParents) != 1 || pParents[0] != expectedParent {
+		return false, nil
+	}
+	if wID == pID {
+		return true, nil
+	}
+	wTree, _, err := g.commitTreeParents(ctx, gitDir, wID)
+	if err != nil {
+		return false, err
+	}
+	if wTree != pTree {
+		return false, nil
+	}
+	wDesc, err := jj("log", "--no-graph", "-r", wID, "-T", "description")
+	if err != nil {
+		return false, fmt.Errorf("reading commit %s: %w", wID, err)
+	}
+	pDesc, err := jj("log", "--no-graph", "-r", pID, "-T", "description")
+	if err != nil {
+		return false, fmt.Errorf("reading commit %s: %w", pID, err)
+	}
+	filtered, err := g.filterMessage(ctx, wDesc, keep)
+	if err != nil {
+		return false, err
+	}
+	return filtered == pDesc, nil
+}
+
+// filterMessage filters desc with publish.Message, resolving tracker.Me in keep.Mentions once
+// when desc holds a mention.
+func (g *gatherer) filterMessage(ctx context.Context, desc string, keep *publish.Keep) (string, error) {
+	if publish.HasMention(desc) {
+		var err error
+		if keep.Mentions, err = g.resolveMe(ctx, keep.Mentions); err != nil {
+			return "", err
+		}
+	}
+	return publish.Message(desc, *keep), nil
+}
+
+// commitTreeParents returns commit id's git tree id and parent commit ids from gitDir.
+func (g *gatherer) commitTreeParents(ctx context.Context, gitDir, id string) (string, []string, error) {
+	b, err := g.Git(ctx, "--git-dir", gitDir, "log", "-n", "1", "--format=%T%n%P", id)
+	if err != nil {
+		return "", nil, fmt.Errorf("reading commit %s: %w", id, err)
+	}
+	tree, parents, _ := strings.Cut(strings.TrimRight(string(b), "\n"), "\n")
+	return tree, strings.Fields(parents), nil
+}
+
+// commitsIn lists the commit ids of from..to oldest first.
+func commitsIn(jj func(...string) (string, error), from, to string) ([]string, error) {
+	out, err := jj("log", "--reversed", "--no-graph", "-r", from+".."+to, "-T", `commit_id ++ "\n"`)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
+}
+
 // rewrite makes each commit of revs, the run's unpublished ones, the developer's before it is
 // signed (spec §9.2): its message through publish.Message, and its author the jj config's user,
 // the author date kept. A commit that needs neither keeps both. Children come first, as jj log
 // lists them, so a rewrite only rebases commits already done and every id read stays valid.
 // keep's mentions may name tracker.Me: it is resolved to the developer's login through gh, once,
 // and only when a message holds a mention.
-func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep publish.Keep) error {
+func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep *publish.Keep) error {
 	name, nerr := jj("config", "get", "user.name")
 	email, eerr := jj("config", "get", "user.email")
 	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
@@ -396,12 +568,11 @@ func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, erro
 		if parts[0] != name || parts[1] != email {
 			args = append(args, "--update-author")
 		}
-		if publish.HasMention(parts[2]) {
-			if keep.Mentions, err = g.resolveMe(ctx, keep.Mentions); err != nil {
-				return err
-			}
+		msg, err := g.filterMessage(ctx, parts[2], keep)
+		if err != nil {
+			return err
 		}
-		if msg := publish.Message(parts[2], keep); msg != parts[2] {
+		if msg != parts[2] {
 			args = append(args, "-m", msg)
 		}
 		if len(args) == 3 {

@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -98,7 +97,7 @@ func TestPublishGitProject(t *testing.T) {
 	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2}}, slices.Equal) {
 		t.Errorf("stacks %v", e.gh.stacks)
 	}
-	old := e.originHas("s2")
+	oldS1, oldS2 := e.originHas("s1"), e.originHas("s2")
 	for _, b := range []string{"s1", "s2"} {
 		if c := e.originHas(b); c == "" || !e.signed(c) {
 			t.Errorf("origin's %s %q is missing or unsigned", b, c)
@@ -118,9 +117,6 @@ func TestPublishGitProject(t *testing.T) {
 	e.unblock()
 	e.gitAmend("s2", map[string]string{"2.txt": "2 reworked\n"}, true)
 	e.report(Change{"s1", "one", "1"}, Change{"s2", "two, reworked", "2"})
-	// s1, unchanged, signed again in the second it was first signed would be that same commit,
-	// which jj refuses (TestPublishStackThenUpdate).
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	applied, skipped = e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -128,8 +124,15 @@ func TestPublishGitProject(t *testing.T) {
 	if len(e.gh.prs) != 2 || e.gh.prs[1].title != "two, reworked" {
 		t.Errorf("PRs %+v", e.gh.prs)
 	}
-	if now := e.originHas("s2"); now == old || !e.signed(now) {
-		t.Errorf("origin's s2 %s, was %s", now, old)
+	if got := e.originHas("s1"); got != oldS1 {
+		t.Errorf("origin's unchanged s1 moved from %s to %s", oldS1, got)
+	}
+	nowS2 := e.originHas("s2")
+	if nowS2 == oldS2 || !e.signed(nowS2) {
+		t.Errorf("origin's s2 %s, was %s", nowS2, oldS2)
+	}
+	if parent := e.originParent(nowS2); parent != oldS1 {
+		t.Errorf("reworked s2's parent is %s, want unchanged s1 %s", parent, oldS1)
 	}
 	if got := e.do(e.git, "", "--git-dir", e.origin, "show", e.originHas("s2")+":2.txt"); got != "2 reworked\n" {
 		t.Errorf("origin's s2 has 2.txt %q", got)

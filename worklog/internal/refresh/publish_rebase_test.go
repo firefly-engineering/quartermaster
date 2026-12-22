@@ -115,14 +115,13 @@ func TestPublishLaterReportIsNotRebased(t *testing.T) {
 	e.rerun()
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
 	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
-	nextSecond()
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
-	// s1 is signed again, as any later report's unpublished commits are, but on the base it had.
+	// s1 is unchanged, so origin keeps the commit it has, on the base it had.
 	now := e.originHas("s1")
-	if e.parent(now) != e.parent(s1) {
-		t.Errorf("s1 moved from %s to %s", e.parent(s1), e.parent(now))
+	if now != s1 {
+		t.Errorf("s1 is %s, was %s", now, s1)
 	}
 	if s2 := e.originHas("s2"); e.parent(s2) != now || !e.signed(s2) {
 		t.Errorf("s2 %s on %s, want on %s", s2, e.parent(s2), now)

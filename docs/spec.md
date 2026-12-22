@@ -1297,7 +1297,11 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `sign`). A project's
      `format` then runs on each change, bottom first, in a scratch jj workspace beside the run's
      checkout, and its edits are squashed into the change; a formatter that fails is a refusal
-     (gate `format`). Each commit origin does not have yet is then rewritten, children first, for
+     (gate `format`). Before rewriting or signing, a prefix of the run's commits whose content
+     (tree, parent's published counterpart and message after `publish.Message`) matches what
+     `origin`'s branches already hold reuses those commits, with the remaining commits rebased onto
+     the last matched one: unchanged lower branches keep their heads on `origin` and are neither
+     re-signed nor pushed again. Each commit origin does not have yet is then rewritten, children first, for
      the commits are the worker's and hostile too, and a merge commit's history keeps them. Its
      message is plain text, so it is filtered, not neutralised: what is legitimate stays verbatim
      and the rest is removed, with nothing added and no line reflowed. A closing keyword and the issue
