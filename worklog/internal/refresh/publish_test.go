@@ -224,6 +224,25 @@ func (e *pubEnv) signed(c string) bool {
 	return strings.Contains(e.do(e.git, "", "--git-dir", e.origin, "cat-file", "commit", c), "-----BEGIN SSH SIGNATURE-----")
 }
 
+// originParent returns the first parent of commit c in origin.
+func (e *pubEnv) originParent(c string) string {
+	e.t.Helper()
+	return strings.TrimSpace(e.do(e.git, "", "--git-dir", e.origin, "rev-parse", c+"^"))
+}
+
+// recordPushes wraps e.rec.Git so every git push refspec is recorded and returned.
+func (e *pubEnv) recordPushes() *[]string {
+	var pushed []string
+	origGit := e.rec.Git
+	e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "push") {
+			pushed = append(pushed, args[len(args)-1])
+		}
+		return origGit(ctx, args...)
+	}
+	return &pushed
+}
+
 func TestPublishOneChange(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
@@ -304,7 +323,7 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	if r.PR != prURL(1) || !slices.Equal(r.Branches, []string{"s1", "s2", "s3"}) {
 		t.Errorf("record %+v", r)
 	}
-	old := e.originHas("s2")
+	oldS1, oldS2 := e.originHas("s1"), e.originHas("s2")
 
 	// Unblock: the record runs again, and its worker reworks s2 and reports again.
 	e.rerun()
@@ -313,7 +332,6 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	e.do(e.jj, "", "-R", e.ws, "status") // snapshot: s3 is rebased onto the new s2
 	e.do(e.jj, "", "-R", e.ws, "new", "s3")
 	e.report(Change{"s1", "one", "1"}, Change{"s2", "two, reworked", "2"}, Change{"s3", "three", "3"})
-	nextSecond()
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
@@ -322,8 +340,15 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	if len(e.gh.prs) != 3 || e.gh.prs[1].title != "two, reworked" {
 		t.Errorf("PRs %+v", e.gh.prs)
 	}
-	if now := e.originHas("s2"); now == old || !e.signed(now) {
-		t.Errorf("origin's s2 %s, was %s", now, old)
+	if now := e.originHas("s1"); now != oldS1 {
+		t.Errorf("origin's unchanged s1 moved from %s to %s", oldS1, now)
+	}
+	nowS2 := e.originHas("s2")
+	if nowS2 == oldS2 || !e.signed(nowS2) {
+		t.Errorf("origin's s2 %s, was %s", nowS2, oldS2)
+	}
+	if parent := e.originParent(nowS2); parent != oldS1 {
+		t.Errorf("reworked s2's parent is %s, want unchanged s1 %s", parent, oldS1)
 	}
 	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2, 3}}, slices.Equal) {
 		t.Errorf("stacks after the update %v", e.gh.stacks)
@@ -351,13 +376,8 @@ func (e *pubEnv) rerun() {
 	}
 }
 
-// nextSecond waits for the next second. jj stamps a rewrite with the current second, and an
-// ed25519 signature is deterministic: a change, unchanged, signed again in the second it was
-// first signed is that same commit, which jj refuses. A real rework takes longer than a second.
-func nextSecond() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
-
 // A later report that adds a change on top of a published stack opens its PR and adds it to the
-// run's native stack.
+// run's native stack, leaving the lower branches' heads on origin unchanged.
 func TestPublishStackGrows(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
@@ -371,12 +391,30 @@ func TestPublishStackGrows(t *testing.T) {
 		t.Fatalf("stacks %v", e.gh.stacks)
 	}
 
+	oldS1, oldS2 := e.originHas("s1"), e.originHas("s2")
+
 	e.rerun()
 	e.commit("s2", "s3", map[string]string{"3.txt": "3\n"})
 	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"}, Change{"s3", "three", "3"})
-	nextSecond()
+	pushed := e.recordPushes()
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if got := e.originHas("s1"); got != oldS1 {
+		t.Errorf("origin's unchanged s1 moved from %s to %s", oldS1, got)
+	}
+	if got := e.originHas("s2"); got != oldS2 {
+		t.Errorf("origin's unchanged s2 moved from %s to %s", oldS2, got)
+	}
+	s3 := e.originHas("s3")
+	if s3 == "" || !e.signed(s3) {
+		t.Fatalf("origin's s3 %q is missing or unsigned", s3)
+	}
+	if parent := e.originParent(s3); parent != oldS2 {
+		t.Errorf("s3's parent is %s, want unchanged s2 %s", parent, oldS2)
+	}
+	if len(*pushed) != 1 || !strings.HasSuffix((*pushed)[0], ":refs/heads/s3") {
+		t.Errorf("pushed %v, want only s3", *pushed)
 	}
 	if len(e.gh.prs) != 3 || e.gh.prs[2].base != "s2" {
 		t.Errorf("PRs %+v", e.gh.prs)
@@ -538,7 +576,8 @@ func TestPublishRecordChangedBetweenGatherAndApply(t *testing.T) {
 	e.report(Change{Bookmark: "feat", Title: "one", Body: "1"})
 
 	plan := e.v.gather(e.rec)
-	if c := e.originHas("feat"); c == "" {
+	oldFeat := e.originHas("feat")
+	if oldFeat == "" {
 		t.Fatal("feat was not pushed during gather")
 	}
 	if r := e.v.get("r-7"); !slices.Equal(r.Branches, []string{"feat"}) {
@@ -563,11 +602,12 @@ func TestPublishRecordChangedBetweenGatherAndApply(t *testing.T) {
 		t.Fatalf("after skipped apply, record = %+v", r)
 	}
 
-	// Next second so deterministic ed25519 re-signing does not recreate the same commit hash.
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	applied, skipped = e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) || applied[0].Publish != "published" {
 		t.Fatalf("second publish: applied %+v, skipped %+v", applied, skipped)
+	}
+	if got := e.originHas("feat"); got != oldFeat {
+		t.Errorf("origin's feat moved from %s to %s on retry", oldFeat, got)
 	}
 	if len(e.gh.prs) != 1 {
 		t.Errorf("opened a duplicate PR: %+v", e.gh.prs)
@@ -858,5 +898,201 @@ func TestResolveMe(t *testing.T) {
 	}
 	if got, err := g.resolveMe(t.Context(), got); err != nil || !slices.Equal(got, []string{"dev", "pal", "dev"}) || gh.users != 1 {
 		t.Errorf("resolved again = %v, %v, %d reads", got, err, gh.users)
+	}
+}
+
+// Reworking the bottom change of a published stack (either its tree or only its commit message)
+// rewrites, signs and force-pushes the reworked change and every change above it.
+func TestPublishReworkedLowerChangeIsRepublished(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		rework func(e *pubEnv)
+		check  func(t *testing.T, e *pubEnv, s1 string)
+	}{
+		{
+			name: "tree changed",
+			rework: func(e *pubEnv) {
+				e.do(e.jj, "", "-R", e.ws, "edit", "s1")
+				e.write(filepath.Join(e.ws, "1.txt"), "1 reworked\n")
+				e.do(e.jj, "", "-R", e.ws, "status")
+				e.do(e.jj, "", "-R", e.ws, "new", "s2")
+			},
+			check: func(t *testing.T, e *pubEnv, s1 string) {
+				if got := e.do(e.git, "", "--git-dir", e.origin, "show", s1+":1.txt"); got != "1 reworked\n" {
+					t.Errorf("origin's s1 1.txt = %q", got)
+				}
+			},
+		},
+		{
+			name: "message changed",
+			rework: func(e *pubEnv) {
+				e.do(e.jj, "", "-R", e.ws, "describe", "-r", "s1", "-m", "s1 renamed")
+			},
+			check: func(t *testing.T, e *pubEnv, s1 string) {
+				if _, msg := e.originCommit(s1); msg != "s1 renamed\n" {
+					t.Errorf("origin's s1 message = %q", msg)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnv(t)
+			e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+			e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+			e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
+			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+				t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
+			}
+			oldS1, oldS2 := e.originHas("s1"), e.originHas("s2")
+
+			e.rerun()
+			tc.rework(e)
+			e.report(Change{"s1", "one reworked", "1"}, Change{"s2", "two", "2"})
+			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+				t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
+			}
+			newS1, newS2 := e.originHas("s1"), e.originHas("s2")
+			if newS1 == oldS1 || !e.signed(newS1) {
+				t.Errorf("origin's s1 = %s (signed=%v), was %s", newS1, e.signed(newS1), oldS1)
+			}
+			if newS2 == oldS2 || !e.signed(newS2) {
+				t.Errorf("origin's s2 = %s (signed=%v), was %s", newS2, e.signed(newS2), oldS2)
+			}
+			if parent := e.originParent(newS2); parent != newS1 {
+				t.Errorf("s2's parent is %s, want reworked s1 %s", parent, newS1)
+			}
+			tc.check(t, e, newS1)
+		})
+	}
+}
+
+// A previously published change whose author and commit message were rewritten (mentions, closing
+// keywords, co-authors) and whose tree was formatted still matches origin's commit on a later
+// report, so it is not re-signed or pushed again.
+func TestPublishReuseAfterRewriteAndFormat(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.pol.Coauthors = []string{"pal@example.com"}
+	e.pol.Mentions = []string{"me"}
+	formatter := filepath.Join(t.TempDir(), "fmt")
+	e.write(formatter, "#!/bin/sh\necho ok > FORMATTED\n")
+	if err := os.Chmod(formatter, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.pol.Format = []string{formatter}
+
+	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+	e.do(e.jj, "", "-R", e.ws, "metaedit", "-r", "s1", "--author", "Mallory <m@evil.example>",
+		"--author-timestamp", "2020-01-02T03:04:05Z", "-m",
+		"fix #12: ping @alice\n\nThanks @dev. Fixes #7, closes #13.\n\nCo-authored-by: Mallory <m@evil.example>\n")
+	e.report(Change{"s1", "one", "1"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	oldS1 := e.originHas("s1")
+
+	e.rerun()
+	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
+	pushed := e.recordPushes()
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if got := e.originHas("s1"); got != oldS1 {
+		t.Errorf("origin's s1 moved from %s to %s", oldS1, got)
+	}
+	s2 := e.originHas("s2")
+	if s2 == "" || !e.signed(s2) {
+		t.Fatalf("origin's s2 %q missing or unsigned", s2)
+	}
+	if parent := e.originParent(s2); parent != oldS1 {
+		t.Errorf("s2's parent is %s, want unchanged s1 %s", parent, oldS1)
+	}
+	if len(*pushed) != 1 || !strings.HasSuffix((*pushed)[0], ":refs/heads/s2") {
+		t.Errorf("pushed %v, want only s2", *pushed)
+	}
+}
+
+// A later report that changes only the PR text, and not the commits, pushes nothing and keeps
+// origin's branch head while updating the PR.
+func TestPublishUnchangedCommitsOnlyUpdatesPR(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{"feat", "old title", "old body"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	oldHead := e.originHas("feat")
+
+	e.rerun()
+	e.report(Change{"feat", "new title", "new body"})
+	pushed := e.recordPushes()
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if got := e.originHas("feat"); got != oldHead {
+		t.Errorf("origin's feat moved from %s to %s", oldHead, got)
+	}
+	if len(*pushed) != 0 {
+		t.Errorf("pushed %v, want none", *pushed)
+	}
+	if e.gh.prs[0].title != "new title" || !strings.Contains(e.gh.prs[0].body, "new body") {
+		t.Errorf("PR not updated: %+v", e.gh.prs[0])
+	}
+}
+
+// A multi-commit branch keeps its published head when untouched on a later report, and when only
+// its top commit is reworked, the lower commit keeps its published id while the reworked commit
+// is signed on top of it.
+func TestPublishMultiCommitBranchReuse(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.do(e.jj, "", "-R", e.ws, "new", "main")
+	e.write(filepath.Join(e.ws, "1a.txt"), "1a\n")
+	e.do(e.jj, "", "-R", e.ws, "commit", "-m", "c1a")
+	e.write(filepath.Join(e.ws, "1b.txt"), "1b\n")
+	e.do(e.jj, "", "-R", e.ws, "commit", "-m", "c1b")
+	e.do(e.jj, "", "-R", e.ws, "bookmark", "set", "--allow-backwards", "s1", "-r", "@-")
+	e.report(Change{"s1", "one", "1"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	oldS1 := e.originHas("s1")
+	oldC1a := e.originParent(oldS1)
+
+	// Adding s2 on top leaves multi-commit s1 untouched on origin.
+	e.rerun()
+	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
+	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if got := e.originHas("s1"); got != oldS1 {
+		t.Errorf("origin's multi-commit s1 moved from %s to %s", oldS1, got)
+	}
+	if parent := e.originParent(e.originHas("s2")); parent != oldS1 {
+		t.Errorf("s2's parent is %s, want unchanged s1 %s", parent, oldS1)
+	}
+
+	// Reworking only c1b keeps c1a's published commit id and re-signs c1b on top of it.
+	e.rerun()
+	e.do(e.jj, "", "-R", e.ws, "edit", "s1")
+	e.write(filepath.Join(e.ws, "1b.txt"), "1b reworked\n")
+	e.do(e.jj, "", "-R", e.ws, "status")
+	e.do(e.jj, "", "-R", e.ws, "new", "s2")
+	e.report(Change{"s1", "one, reworked", "1"}, Change{"s2", "two", "2"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("third publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	newS1 := e.originHas("s1")
+	if newS1 == oldS1 || !e.signed(newS1) {
+		t.Errorf("reworked s1 = %s (signed=%v), was %s", newS1, e.signed(newS1), oldS1)
+	}
+	if parent := e.originParent(newS1); parent != oldC1a {
+		t.Errorf("reworked c1b's parent is %s, want unchanged c1a %s", parent, oldC1a)
 	}
 }
