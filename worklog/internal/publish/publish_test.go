@@ -11,7 +11,7 @@ import (
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	ok := func(b, c string) Head { return Head{Bookmark: b, Commit: c, OnBelow: true, Ahead: true} }
-	good := Facts{Trunk: "main", Heads: []Head{ok("a", "1"), ok("b", "2")}, Paths: []string{"x.go", "y/z.go"}, Lines: 40}
+	good := Facts{Trunk: "main", Fork: "0", Heads: []Head{ok("a", "1"), ok("b", "2")}, Paths: []string{"x.go", "y/z.go"}, Lines: 40}
 	deny := config.Publish{Deny: append(config.PublishDenyFloor, "**/*.pem")}
 	with := func(f func(*Facts)) Facts {
 		c := good
@@ -35,7 +35,8 @@ func TestCheck(t *testing.T) {
 		{name: "pass", facts: good, pol: Policy{Publish: deny}},
 		{name: "missing bookmark", facts: with(func(f *Facts) { f.Heads[1].Commit = "" }), gate: GateBookmarks, why: `no bookmark "b"`},
 		{name: "forked stack", facts: with(func(f *Facts) { f.Heads[1].OnBelow = false }), gate: GateBookmarks, why: `"b" does not descend from "a"`},
-		{name: "bottom off trunk", facts: with(func(f *Facts) { f.Heads[0].OnBelow = false }), gate: GateBookmarks, why: "from trunk"},
+		{name: "bottom off its fork point", facts: with(func(f *Facts) { f.Heads[0].OnBelow = false }), gate: GateBookmarks, why: "from the fork point"},
+		{name: "no history with trunk", facts: with(func(f *Facts) { f.Fork = "" }), gate: GateBookmarks, why: `"a" has no fork point with trunk`},
 		{name: "empty change", facts: with(func(f *Facts) { f.Heads[1].Ahead = false }), gate: GateBookmarks, why: "adds nothing"},
 		{name: "trunk reported", facts: with(func(f *Facts) { f.Heads[0].Bookmark = "main" }), gate: GateBookmarks, why: "is the trunk"},
 		{name: "merge", facts: with(func(f *Facts) { f.Merges = true }), gate: GateBookmarks, why: "merge commit"},
