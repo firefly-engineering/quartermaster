@@ -10,7 +10,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | Path | Holds |
 |---|---|
 | `worklog/cmd/worklog/` | the `worklog` binary's entry point |
-| `bosun/cmd/bosun/` | the `bosun` binary's entry point: `version`, `tick` ([`docs/bosun.md`](docs/bosun.md), ADR 0015) |
+| `bosun/cmd/bosun/` | the `bosun` binary's entry point: `version`, `tick`, `config check` ([`docs/bosun.md`](docs/bosun.md), ADR 0015) |
 | `bosun/internal/config/` | bosun's config loading: defaults, then `bosun.toml`, then `--config`; `Expand` turns `projects."<owner>/*"` tables into projects each tick |
 | `bosun/internal/resolve/` | which repo a Linear issue belongs to: note section, `repo:` label, sole candidate (ADR 0013) |
 | `bosun/internal/pass/` | the pass lock: a non-blocking flock in bosun's state directory, so passes never overlap |

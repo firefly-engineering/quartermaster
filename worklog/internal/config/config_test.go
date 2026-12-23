@@ -1303,6 +1303,13 @@ func TestSandboxCheckout(t *testing.T) {
 			}
 		})
 	}
+	// NoCheckouts skips inspecting checkouts on disk while still refusing unknown values.
+	if _, err := Load(Options{Home: home, Config: write(t, "[projects.\"o/r\"]\npath = \""+gitRepo+"\"\nsandbox_checkout = \"workspace\"\n"), NoCheckouts: true}); err != nil {
+		t.Errorf("NoCheckouts on git repo: %v", err)
+	}
+	if _, err := Load(Options{Home: home, Config: write(t, "[projects.\"o/r\"]\nsandbox_checkout = \"worktree\"\n"), NoCheckouts: true}); err == nil {
+		t.Errorf("NoCheckouts accepted unknown sandbox_checkout")
+	}
 }
 
 // publish.review is a project's or an owner's, carried by PublishFor, and needs a model that may

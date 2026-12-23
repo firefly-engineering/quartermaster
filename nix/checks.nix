@@ -1,8 +1,8 @@
 # The packages build, the skill bundle builds with the package's version and its
-# manifest lists every skill under skills/, and the home-manager modules install the binaries
-# and emit quartermaster/worklog.toml and bosun.toml. bosun's module also installs the timer for
-# the platform being checked (launchd on darwin, systemd on Linux) and refuses to be enabled
-# without an interval.
+# manifest lists every skill under skills/, and the home-manager modules install the binaries,
+# check and emit quartermaster/worklog.toml and bosun.toml, and refuse invalid configs at build
+# time. bosun's module also installs the timer for the platform being checked (launchd on darwin,
+# systemd on Linux) and refuses to be enabled without an interval.
 {
   self,
   nixpkgs,
@@ -40,6 +40,31 @@ let
       interval = 300;
     };
   };
+  tildeWorklog = homeWith {
+    programs.quartermaster.worklog = {
+      enable = true;
+      settings.vault.repo = "~/vault";
+    };
+  };
+  badWorklog = homeWith {
+    programs.quartermaster.worklog = {
+      enable = true;
+      settings.tiers.default = "claude";
+    };
+  };
+  badBosun = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      settings.bogus = 1;
+    };
+  };
+  refusedWorklog =
+    pkgs.testers.testBuildFailure
+      badWorklog.config.xdg.configFile."quartermaster/worklog.toml".source;
+  refusedBosun =
+    pkgs.testers.testBuildFailure
+      badBosun.config.xdg.configFile."quartermaster/bosun.toml".source;
   inherit (home) config;
   noInterval = homeWith { programs.quartermaster.bosun.enable = true; };
   # Home-manager turns a failed assertion into a throw when the activation package is built.
@@ -198,6 +223,11 @@ assert backoffTick;
   '';
   module = pkgs.runCommand "worklog-module-check" { } ''
     grep -qFx 'repo = "/vault"' ${config.xdg.configFile."quartermaster/worklog.toml".source}
+    grep -qFx 'repo = "~/vault"' ${
+      tildeWorklog.config.xdg.configFile."quartermaster/worklog.toml".source
+    }
+    grep -qF '[tiers] is gone' ${refusedWorklog}/testBuildFailure.log
+    test "$(cat ${refusedWorklog}/testBuildFailure.exit)" = 1
     touch "$out"
   '';
   bosun-module =
@@ -209,6 +239,8 @@ assert backoffTick;
       grep -qFx 'command = "${pkgs.lib.getExe qm.worklog}"' ${bosunToml}
       grep -qFx '[backoff]' ${bosunToml}
       grep -qFx 'tick = "300s"' ${bosunToml}
+      grep -qF 'unknown key bogus' ${refusedBosun}/testBuildFailure.log
+      test "$(cat ${refusedBosun}/testBuildFailure.exit)" = 1
       ${pkgs.lib.optionalString (!pkgs.stdenv.hostPlatform.isDarwin) ''
         # The rendered unit quotes the whole assignment, so a PATH entry with a space stays one value.
         grep -qFx 'Environment="PATH=${timerPath spaced [ "/opt/my dir/bin" ]}"' \

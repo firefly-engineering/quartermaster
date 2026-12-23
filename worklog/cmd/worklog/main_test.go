@@ -906,3 +906,86 @@ func TestNoSandboxVerb(t *testing.T) {
 		t.Errorf("code %d, stderr %q", code, errb.String())
 	}
 }
+
+func TestConfigCheck(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.lookPath = func(name string) (string, error) {
+		t.Fatalf("config check looked up %q on PATH", name)
+		return "", errors.New("unexpected")
+	}
+
+	// Missing default config is valid and prints nothing.
+	var out, errb bytes.Buffer
+	if code := run([]string{"config", "check"}, &out, &errb, h); code != 0 || out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("missing default: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+
+	// Valid file via --config (with ~ paths, a non-existent vault, a private tracker that
+	// needs no git or checkout check, and sandbox_checkout = "workspace" on an existing git
+	// directory so host and build sandbox give the same answer).
+	dir := t.TempDir()
+	gitRepo := t.TempDir()
+	h.cwd = dir
+	valid := filepath.Join(dir, "valid.toml")
+	body := "[vault]\nrepo = \"~/does-not-exist\"\n[projects.\"o/r\"]\npath = " + strconv.Quote(gitRepo) + "\nsandbox_checkout = \"workspace\"\nprivate = { remote = \"priv\" }\n"
+	if err := os.WriteFile(valid, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{valid, "valid.toml"} {
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"config", "check", "--config", arg}, &out, &errb, h); code != 0 || out.Len() != 0 || errb.Len() != 0 {
+			t.Fatalf("--config %q: code %d, stdout %q, stderr %q", arg, code, out.String(), errb.String())
+		}
+	}
+
+	// Invalid files print the loader's error on stderr, nothing on stdout, and exit 1.
+	for _, tt := range []struct {
+		name, body, want string
+	}{
+		{"unknown key", "bogus = 1\n", "unknown key bogus"},
+		{"removed tiers", "[tiers]\ndefault = \"claude\"\n", "[tiers] is gone"},
+	} {
+		f := filepath.Join(dir, tt.name+".toml")
+		if err := os.WriteFile(f, []byte(tt.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"config", "check", "--config", f}, &out, &errb, h); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), tt.want) {
+			t.Fatalf("%s: code %d, stdout %q, stderr %q, want %q", tt.name, code, out.String(), errb.String(), tt.want)
+		}
+	}
+
+	// Missing --config file is an error.
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"config", "check", "--config", filepath.Join(dir, "missing.toml")}, &out, &errb, h); code != 1 || out.Len() != 0 || errb.Len() == 0 {
+		t.Fatalf("missing --config: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+
+	// Invalid default config file is caught when --config is omitted.
+	def := filepath.Join(h.home, ".config", "quartermaster", "worklog.toml")
+	if err := os.MkdirAll(filepath.Dir(def), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(def, []byte("bogus = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"config", "check"}, &out, &errb, h); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "unknown key bogus") {
+		t.Fatalf("bad default: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+}
+
+func TestConfigCheckUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"config"}, {"config", "nope"}, {"config", "check", "extra"}, {"config", "check", "--bogus"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "worklog config check") {
+			t.Errorf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}

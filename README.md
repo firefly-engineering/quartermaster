@@ -45,10 +45,13 @@ Built today:
 ```sh
 worklog serve [--config <file>] [--vault <repo>]
 worklog note [--config <file>] [--vault <repo>] <verb> [<json input>]
+worklog config check [--config <file>]
 ```
 
 The config file defaults to `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, else
-`~/.config/quartermaster/worklog.toml`; a missing default file is not an error. `--vault`
+`~/.config/quartermaster/worklog.toml`; a missing default file is not an error.
+`worklog config check [--config <file>]` loads the config and exits 0 when valid without touching
+the vault, state directory or network (the home-manager module runs it when building `worklog.toml`). `--vault`
 overrides `vault.repo`, the repo that holds the vault. `[harness.<name>]` names the agent
 programs, `[[model]]` lists the models they serve, weakest first, each with its channels (a
 harness, the arguments that select the model on it, and the quota it draws on), and
