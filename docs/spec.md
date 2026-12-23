@@ -886,7 +886,8 @@ A mutation runs this sequence ([ADR 0006]):
    fileset for each changed file, one change for all. If the repo is not jj, skip and say so
    in the result. If the commit fails, rename the content read in step 2 back over every
    file (remove one that did not exist), so the files on disk match the last commit, and
-   return the commit's error; if a restore fails too, return both errors.
+   return the commit's error; if a restore fails too, return both errors. A commit whose
+   signature lost the signing agent is first tried once more, a second later ([§9.2]).
 8. Release the lock.
 
 Step 5 narrows but cannot close the race with Obsidian, which writes without a lock; the
@@ -1347,7 +1348,21 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      trailers kept. Its author becomes the developer's
      jj `user.name` and `user.email`, the author date kept (gate `sign` when the config has none). A commit that
      needs none of this is left as it is. The changes origin does not have yet are signed with `jj sign` and the
-     developer's jj config (one origin has was signed when it was published), and a signing failure is a refusal (gate `sign`), never an unsigned push. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still matches what was read (state, ref, marker, report hash and publish state); if the record changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
+     developer's jj config (one origin has was signed when it was published), and a signing failure is a refusal (gate `sign`), never an unsigned push.
+     **A held publish.** A signing agent that refused (`agent refused operation`, as one whose key
+     cannot sign while the screen is locked does) or could not be reached (`communication with
+     agent failed`, a broken pipe) says nothing of the commit, so it is no refusal, in
+     `jj sign` as in any earlier step that makes a commit under the developer's signing config (the
+     publisher's repository, the fetch, the rebase, the format, the rewrite): the publish is
+     **held**. Nothing is pushed, the record stays as it was, awaiting publication (no
+     `WAITING`, no `publish: refused`), and `refresh` reports one skipped item, `publish held:
+     signing failed:` with the agent's own line, which is why a run in `IN_PROGRESS` with a
+     report has no PR. The next `refresh` tries again from the same report, taking up what an
+     earlier step left rewritten as after any failure part way; `worklog publish` does the same,
+     with nothing to force. A lost connection is first tried once more, a second later; a refusal
+     is not. The failure is recognised by jj's and ssh-keygen's wording. Any other signing
+     failure (no key configured, a key the agent does not hold) is the refusal above; so is an
+     agent that is not running at all, which ssh-keygen words as a key it cannot find. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still matches what was read (state, ref, marker, report hash and publish state); if the record changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
      from the project's store, under the name the worker reported (`--force-with-lease` on a branch
      the run published before), and gets one PR through `gh api`: opened, or updated (title, body,
      base) when the branch has an open one, each on the one below and the bottom on trunk; several
@@ -1531,6 +1546,8 @@ own way; the README shows the snippets for `programs.agentSkills`,
 | Worker can't finish | Item moves to `WAITING`, `question: …` or `stuck: …` | `question:` goes to the developer. `stuck:` from a non-claude tier is escalated once to `complex-implementation`, re-dispatched by a human; `stuck:` at a claude tier goes to the developer ([§9.2]). |
 | Process dies holding the lock | — | The OS frees an `flock` with the descriptor. |
 | Obsidian writes mid-mutation | Lost edit | Hash check and retry ([§7]); jj history for the narrow window left. |
+| The signing agent refuses or cannot be reached while publishing | Nothing is pushed, the record stays awaiting publication | The publish is held: `refresh` reports it as a skipped item and the next one tries again ([§9.2]). |
+| The signing agent refuses or cannot be reached while the engine commits the vault | The mutation fails and the files are put back; nothing is claimed or dispatched | A lost connection is tried once more ([§7]). `signing.behavior = "drop"` on the vault repository leaves its commits unsigned ([bosun](bosun.md)). |
 | A sandboxed run's devshells hold no `jj` (a jj project) or `git` (a git project, a clone) | The worker could not commit | The dispatch, or the reviewer's, fails before anything is launched, naming the tool: mark a `[sandbox_devshell]` entry that holds it `always` ([§3], [§9.2]). |
 | Workspace for a ref already exists | `add` fails | Reuse it if it is the ref's; otherwise fail with its path. `git worktree prune` before a git add. |
 | Unparseable note (hand edit broke a structure) | — | Mutating tools refuse, naming the unit and line; `day_read` returns what it could parse plus the errors. Never rewrite what failed to parse. |

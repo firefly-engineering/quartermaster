@@ -18,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
 
 // The publisher (spec §9.2, ADR 0025) publishes a sandboxed run's reported changes from outside
@@ -67,6 +68,7 @@ func (e *recordChangedError) Error() string { return e.reason }
 // that is no refusal (a fetch, a record that changed before its branches were recorded, a push,
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and m.pub.stale is
 // true when the record changed before recording so Apply skips it without touching the record.
+// A signing agent that would not sign holds the publish: the record's publish value stays.
 // m is the move so far: the report's, or none.
 // A report applied in this move (m.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever publish state an earlier report left.
@@ -91,6 +93,13 @@ func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, 
 	case errors.As(err, &changed):
 		m.pub.stale = true
 		return m, "publish: " + changed.Error() + "; retried next refresh"
+	case err != nil && signing.Unavailable(err.Error()):
+		// Held: the record stays as it was, or awaiting when this move applies its report.
+		m.pub.publish = rec.Publish
+		if m.rep != nil {
+			m.pub.publish = record.PublishAwaiting
+		}
+		return m, "publish held: signing failed: " + signing.Line(err.Error()) + "; retried next refresh"
 	case err != nil:
 		m.pub.publish, m.Publish = record.PublishAwaiting, record.PublishAwaiting
 		return m, "publish: " + err.Error() + "; retried next refresh"
@@ -136,7 +145,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		return out, err
 	}
 	jj := func(args ...string) (string, error) {
-		b, err := g.JJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		b, err := g.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
 	// A clone's bookmarks are fetched under qm/<run>/; a workspace's are the worker's own names.
@@ -288,6 +297,9 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 			return out, err
 		}
 		if _, err := jj("sign", "-r", unpublished()); err != nil {
+			if signing.Unavailable(err.Error()) {
+				return out, err // held, not refused
+			}
 			return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
 		}
 		if local, err = headsOf(jj, false); err != nil {
@@ -704,7 +716,7 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	jj := func(args ...string) (string, error) {
-		b, err := g.JJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		b, err := g.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
 	// checkout adds a workspace named qm-publish-<run>-<what> at rev, and returns its directory
@@ -712,8 +724,15 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 	checkout := func(what, rev string) (string, func(), error) {
 		wsName := "qm-publish-" + run + "-" + what
 		dir := filepath.Join(scratch, what)
-		_, _ = jj("workspace", "forget", wsName) // a crashed run's
-		if _, err := g.JJ(ctx, "-R", project, "workspace", "add", "--name", wsName, "-r", rev, dir); err != nil {
+		if err := signing.Retry(ctx, func() error {
+			// A crashed run's, or a first try's that half made it.
+			_, _ = jj("workspace", "forget", wsName)
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
+			_, err := g.JJ(ctx, "-R", project, "workspace", "add", "--name", wsName, "-r", rev, dir)
+			return err
+		}); err != nil {
 			return "", nil, err
 		}
 		return dir, func() {
@@ -752,7 +771,7 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 			done()
 			return &publish.Refusal{Gate: gateFormat, Reason: fmt.Sprintf("%s: %s", c.Bookmark, firstLine(err.Error()))}
 		}
-		_, err = g.JJ(ctx, "-R", dir, "squash", "--use-destination-message")
+		_, err = g.signingJJ(ctx, "-R", dir, "squash", "--use-destination-message")
 		done()
 		if err != nil {
 			return err
