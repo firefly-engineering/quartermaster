@@ -374,14 +374,50 @@ func configFlags(name string, args []string, stderr io.Writer, h host) (config.C
 	return configFlagsWith(name, args, stderr, h, func(*flag.FlagSet) {})
 }
 
+// noteHelp answers `note --help` and `note <verb> --help`, reading no config and no vault; ok is
+// false when args ask for neither.
+func noteHelp(args []string, stdout, stderr io.Writer) (code int, ok bool) {
+	fs, _, _ := newConfigFlags("note", io.Discard)
+	err := fs.Parse(args)
+	list := errors.Is(err, flag.ErrHelp)
+	rest := fs.Args()
+	if !list && (err != nil || len(rest) != 2 || rest[1] != "--help" && rest[1] != "-h") {
+		return 0, false
+	}
+	all := tools.All(tools.Deps{})
+	var text string
+	if list {
+		text, err = tools.HelpList(all), nil
+	} else {
+		text, err = tools.HelpVerb(all, rest[0])
+	}
+	if errors.Is(err, tools.ErrUnknownVerb) {
+		return usage(stderr), true
+	}
+	if err == nil {
+		_, err = io.WriteString(stdout, text)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog note:", err)
+		return 1, true
+	}
+	return 0, true
+}
+
+// newConfigFlags is the flag set of a subcommand that reads the configuration.
+func newConfigFlags(name string, stderr io.Writer) (fs *flag.FlagSet, cfgFile, vault *string) {
+	fs = flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgFile = fs.String("config", "", "the config file, instead of the default one")
+	vault = fs.String("vault", "", "the repo holding the vault, overriding vault.repo")
+	return fs, cfgFile, vault
+}
+
 // configFlagsWith is configFlags for a subcommand with flags of its own, which extra defines
 // before the parse.
 func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra func(*flag.FlagSet)) (config.Config, []string, error) {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs, cfgFile, vault := newConfigFlags(name, stderr)
 	extra(fs)
-	cfgFile := fs.String("config", "", "the config file, instead of the default one")
-	vault := fs.String("vault", "", "the repo holding the vault, overriding vault.repo")
 	if err := fs.Parse(args); err != nil {
 		return config.Config{}, nil, errUsage // the flag package has said why
 	}
@@ -688,6 +724,9 @@ func serve(args []string, stderr io.Writer, h host) int {
 // note runs one tool as a verb: its input is one JSON object argument, `{}` when absent, and
 // its output JSON is printed.
 func note(args []string, stdout, stderr io.Writer, h host) int {
+	if code, ok := noteHelp(args, stdout, stderr); ok {
+		return code
+	}
 	cfg, rest, err := configFlags("note", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && (len(rest) == 0 || len(rest) > 2) {
 		return usage(stderr)
@@ -706,6 +745,9 @@ func note(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "worklog note %s: %v\n", rest[0], err)
+		if errors.Is(err, tools.ErrUnknownField) {
+			_, _ = fmt.Fprintf(stderr, "see worklog note %s --help\n", rest[0])
+		}
 		return 1
 	}
 	return 0

@@ -59,7 +59,8 @@ A project (or `[projects."<owner>/*"]`) may set `accounts = [...]` as its **peri
 Claude account's status line pipes into `worklog quota record --account <name>`.
 
 Each `note` verb runs the MCP tool of the same operation. It takes the tool's input as one
-JSON object argument, `{}` when left out, and prints the tool's output as JSON:
+JSON object argument, `{}` when left out, and prints the tool's output as JSON.
+`worklog note --help` lists the verbs, and `worklog note <verb> --help` a verb's input fields:
 
 ```sh
 worklog note open                          # day_open: create today's journal
