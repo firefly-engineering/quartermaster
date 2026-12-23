@@ -15,7 +15,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
 
-`tick` loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -919,6 +919,24 @@ gives both platforms the same schedule. It has no default (built-in defaults sta
 a launchd agent running `bosun tick` every `interval` seconds, logging to
 `~/.local/share/quartermaster/bosun/tick.log`; on Linux, a systemd user service (`Type=oneshot`)
 and a timer (`OnBootSec` and `OnUnitActiveSec` of `interval`).
+
+### The log
+
+Every `bosun tick` frames its output with two lines on stdout, on every path out (a clean tick, a
+failed pass, and `another pass is running`):
+
+```
+tick-start 2026-12-23T08:00:00Z pid=12345
+…
+tick-end 2026-12-23T08:00:04Z duration=4s exit=0
+```
+
+Times are RFC 3339 in UTC, `duration` is how long the tick ran, and `exit` is the process's exit
+status. The lines between them are unchanged; any `bosun tick:` error on stderr is written before
+`tick-end`, so `tick-end` is always the tick's last line in `tick.log`. Both lines start with a
+fixed word (`tick-start` and `tick-end`) so a reader can tell one tick from the next. An agent
+waiting on a tick watches the file for the `tick-end` line (a `Monitor` on `tick.log`) and does
+not sleep.
 
 ## Auto-merge
 

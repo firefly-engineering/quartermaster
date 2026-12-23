@@ -113,8 +113,17 @@ func stateDir(home string) string {
 	return filepath.Join(home, ".local", "share", "quartermaster", "bosun")
 }
 
+// nowTime is the current time from h.now, or time.Now when h.now is nil.
+func (h host) nowTime() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
+}
+
 // tick runs one pass. It takes the pass lock first: a pass that finds another running says so
-// and exits 0, since the timer will fire again.
+// and exits 0, since the timer will fire again. Every tick writes a tick-start line first and a
+// tick-end line last on stdout, on every path out (docs/bosun.md).
 func tick(args []string, stdout, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("tick", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -125,11 +134,16 @@ func tick(args []string, stdout, stderr io.Writer, h host) int {
 	if fs.NArg() != 0 {
 		return usage(stderr)
 	}
+	start := h.nowTime()
+	_, _ = fmt.Fprintf(stdout, "tick-start %s pid=%d\n", start.UTC().Format(time.RFC3339), os.Getpid())
+	code := 0
 	if err := runTick(*cfgFile, stdout, h); err != nil {
 		_, _ = fmt.Fprintln(stderr, "bosun tick:", err)
-		return 1
+		code = 1
 	}
-	return 0
+	end := h.nowTime()
+	_, _ = fmt.Fprintf(stdout, "tick-end %s duration=%s exit=%d\n", end.UTC().Format(time.RFC3339), end.Sub(start).Round(time.Millisecond), code)
+	return code
 }
 
 func runTick(cfgFile string, stdout io.Writer, h host) error {
@@ -499,15 +513,11 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 	// The ready issues are kept between passes in the state directory, so a pass asks GitHub for
 	// the changes since the last (docs/bosun.md). The pass's start is the clock. No state
 	// directory keeps none: every listing is full.
-	now := time.Now
-	if h.now != nil {
-		now = h.now
-	}
 	var path string
 	if dir != "" {
 		path = filepath.Join(dir, readystate.File)
 	}
-	p.Ready = readystate.Open(path, now())
+	p.Ready = readystate.Open(path, h.nowTime())
 	err = p.Run(ctx, cfg)
 	if serr := p.Ready.Save(); serr != nil {
 		// Losing the state only costs the next pass a full list: say so, and do not fail the tick.
