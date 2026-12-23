@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -84,6 +85,9 @@ type Tool interface {
 	// Call runs the tool on a JSON object input, as the CLI does, and returns its output as
 	// indented JSON. An empty input is `{}`.
 	Call(ctx context.Context, input []byte) ([]byte, error)
+	// Help is what `worklog note <verb> --help` prints: the description and each input field.
+	Help() (string, error)
+	description() string
 }
 
 // Def defines a tool from its function. In and Out are structs: their JSON schemas are the
@@ -96,6 +100,8 @@ type Def[In, Out any] struct {
 
 // Names implements Tool.
 func (d Def[In, Out]) Names() (tool, verb string) { return d.Name, d.Verb }
+
+func (d Def[In, Out]) description() string { return d.Description }
 
 // AddTo implements Tool.
 func (d Def[In, Out]) AddTo(s *mcp.Server) {
@@ -118,6 +124,10 @@ func (d Def[In, Out]) Call(ctx context.Context, input []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(input))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
+		// encoding/json has no type for this error, only its text.
+		if strings.HasPrefix(err.Error(), "json: unknown field ") {
+			return nil, fmt.Errorf("%s: input: %w%w", d.Name, err, unknownField{})
+		}
 		return nil, fmt.Errorf("%s: input: %w", d.Name, err)
 	}
 	if dec.More() {

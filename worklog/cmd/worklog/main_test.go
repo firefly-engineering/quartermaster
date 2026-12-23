@@ -257,6 +257,39 @@ func TestNoteUsage(t *testing.T) {
 	}
 }
 
+// TestNoteHelp prints help with no vault configured and a --config that does not exist, and
+// points an unknown input field at it.
+func TestNoteHelp(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"note", "--help"}, []string{"\n  open: ", "\n  transition: "}},
+		{[]string{"note", "transition", "--help"}, []string{"\n  item (string, required): ", "\n  to (string, required): ", "\n  summary (string, optional): "}},
+		{[]string{"note", "--config", "missing.toml", "item", "-h"}, []string{"\n  prompt (object, optional): ", "\n    to ("}},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(c.args, &out, &errb, testHost(t)); code != 0 {
+			t.Fatalf("%q: code %d, stderr %q", c.args, code, errb.String())
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("%q: no %q in %s", c.args, w, out.String())
+			}
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"note", "close", "--help"}, &out, &errb, testHost(t)); code != 2 {
+		t.Fatalf("help of an unknown verb: code %d", code)
+	}
+	errb.Reset()
+	want := "worklog note transition: item_transition: input: json: unknown field \"id\"\nsee worklog note transition --help\n"
+	if code := run([]string{"note", "transition", `{"id":"x"}`}, &out, &errb, testHost(t)); code != 1 || errb.String() != want {
+		t.Fatalf("unknown field: code %d, stderr %q", code, errb.String())
+	}
+}
+
 // TestBadConfig fails on a --config that does not exist, resolved against the cwd.
 func TestBadConfig(t *testing.T) {
 	t.Parallel()
