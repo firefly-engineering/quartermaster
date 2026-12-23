@@ -6,6 +6,7 @@ on:
   pull_request:
     branches: [main]
 
+# One run per ref: a newer push cancels the older run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
