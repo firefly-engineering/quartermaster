@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
 
 // DefaultLockTimeout is how long Mutate waits for the note's lock when Engine.LockTimeout is 0.
@@ -542,7 +543,8 @@ func ignores(gitignore []byte, dir string) bool {
 // commit runs `jj commit` on the repo-relative path rel alone, with no shell in between. The
 // note locks are per date but jj's working copy is the repo's, so commits take a repo-wide
 // lock of their own. Whatever else `@` holds stays in the new `@`; a description `@` had is
-// replaced by msg, so the vault repo is expected to keep `@` undescribed.
+// replaced by msg, so the vault repo is expected to keep `@` undescribed. A commit whose
+// signature lost the signing agent is tried once more.
 func (e *Engine) commit(ctx context.Context, timeout time.Duration, msg string, rels ...string) error {
 	unlock, err := lock(ctx, filepath.Join(e.Repo, e.Dir, lockDir, "jj.lock"), timeout)
 	if err != nil {
@@ -553,15 +555,17 @@ func (e *Engine) commit(ctx context.Context, timeout time.Duration, msg string, 
 	for _, rel := range rels {
 		args = append(args, fileset(rel))
 	}
-	cmd := exec.CommandContext(ctx, e.JJ, args...)
-	cmd.Env = e.Env
-	if cmd.Env == nil {
-		cmd.Env = []string{} // nil would hand jj this process's environment
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("jj commit %s: %w: %s", strings.Join(rels, " "), err, bytes.TrimSpace(out))
-	}
-	return nil
+	return signing.Retry(ctx, func() error {
+		cmd := exec.CommandContext(ctx, e.JJ, args...)
+		cmd.Env = e.Env
+		if cmd.Env == nil {
+			cmd.Env = []string{} // nil would hand jj this process's environment
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("jj commit %s: %w: %s", strings.Join(rels, " "), err, bytes.TrimSpace(out))
+		}
+		return nil
+	})
 }
 
 // fileset is the jj fileset naming exactly the repo-relative path rel.

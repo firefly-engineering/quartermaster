@@ -906,6 +906,18 @@ of your keys:
 programs.quartermaster.bosun.environment.SSH_AUTH_SOCK = "/path/to/agent.socket";
 ```
 
+An agent may also refuse to sign while the screen is locked (Secretive, with its key in the Secure
+Enclave, is one that appears to). Every vault commit then fails, so nothing is claimed and nothing
+is dispatched until it signs again. To leave the vault's own commits unsigned, set jj's setting on
+the vault repository; quartermaster has no switch of its own:
+
+```sh
+jj -R <vault repo> config set --repo signing.behavior drop
+```
+
+This covers the vault only. A sandboxed run's publish is never pushed unsigned: it is held, and
+tried again at each refresh until the agent signs ([spec §9.2](spec.md#92-task_dispatch)).
+
 `PATH` is the module's: setting `environment.PATH` fails evaluation with an assertion; use
 `extraPath`.
 

@@ -50,7 +50,7 @@ func (g *gatherer) cloneRemove(ctx context.Context, project, ws string) error {
 func (g *gatherer) jjFetch(ctx context.Context, project, ws, name string) (err error) {
 	remote := "qm-" + name
 	jj := func(args ...string) (string, error) {
-		out, err := g.JJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		out, err := g.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(out), err
 	}
 	// A remote left by a fetch whose removal failed is replaced.

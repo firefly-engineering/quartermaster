@@ -10,6 +10,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
 
 // publisherRepo is the jj repository the publisher runs its jj commands in for project, the
@@ -37,18 +38,34 @@ func (g *gatherer) publisherRepo(ctx context.Context, repo, project string) (str
 		}
 		// init checks the store's HEAD out into dir; the empty working copy it moves to then
 		// removes those files. One that fails is removed whole, for the next refresh to make.
-		_, err := g.JJ(ctx, "git", "init", "--git-repo", store, dir)
-		if err == nil {
-			_, err = g.JJ(ctx, "-R", dir, "new", "root()")
-		}
+		err := signing.Retry(ctx, func() error {
+			_, err := g.JJ(ctx, "git", "init", "--git-repo", store, dir)
+			if err == nil {
+				_, err = g.JJ(ctx, "-R", dir, "new", "root()")
+			}
+			if err != nil {
+				return errors.Join(err, os.RemoveAll(dir))
+			}
+			return nil
+		})
 		if err != nil {
-			return "", errors.Join(fmt.Errorf("making the publisher's repository %s: %w", dir, err), os.RemoveAll(dir))
+			return "", fmt.Errorf("making the publisher's repository %s: %w", dir, err)
 		}
 	}
-	if _, err := g.JJ(ctx, "-R", dir, "--ignore-working-copy", "git", "import"); err != nil {
+	if _, err := g.signingJJ(ctx, "-R", dir, "--ignore-working-copy", "git", "import"); err != nil {
 		return "", fmt.Errorf("importing %s into the publisher's repository: %w", store, err)
 	}
 	return dir, nil
+}
+
+// signingJJ runs jj, and once more when a commit it was signing lost the signing agent: a jj
+// command that fails so records nothing of its own, so args repeat safely.
+func (g *gatherer) signingJJ(ctx context.Context, args ...string) (out []byte, err error) {
+	err = signing.Retry(ctx, func() error {
+		out, err = g.JJ(ctx, args...)
+		return err
+	})
+	return out, err
 }
 
 // fetchRun fetches the bookmarks of ws, a sandboxed run's clone, into pub, the publisher's
@@ -62,7 +79,7 @@ func (g *gatherer) fetchRun(ctx context.Context, project, pub, ws, name string) 
 		return g.jjFetch(ctx, project, ws, name)
 	}
 	jj := func(args ...string) (string, error) {
-		out, err := g.JJ(ctx, append([]string{"-R", pub, "--ignore-working-copy"}, args...)...)
+		out, err := g.signingJJ(ctx, append([]string{"-R", pub, "--ignore-working-copy"}, args...)...)
 		return string(out), err
 	}
 	gitDir, err := jj("git", "root")
