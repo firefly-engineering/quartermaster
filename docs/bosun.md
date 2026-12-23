@@ -14,6 +14,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 |---|---|
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
+| `bosun config check [--config <file>]` | loads the config and exits 0 when valid, touching no state directory or network (the home-manager module runs it when building `bosun.toml`) |
 
 `tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 

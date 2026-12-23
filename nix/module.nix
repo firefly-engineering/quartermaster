@@ -41,7 +41,15 @@ in
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
     xdg.configFile."quartermaster/worklog.toml" = lib.mkIf (cfg.settings != { }) {
-      source = toml.generate "worklog.toml" cfg.settings;
+      source =
+        let
+          raw = toml.generate "worklog.toml" cfg.settings;
+        in
+        pkgs.runCommand "worklog.toml" { } ''
+          # Give the loader a home directory so `~` in paths expands as on the host.
+          HOME="$TMPDIR" "${lib.getExe cfg.package}" config check --config "${raw}"
+          cp "${raw}" "$out"
+        '';
     };
   };
 }

@@ -635,6 +635,7 @@ type Options struct {
 	DefaultPath string // the user file's default path; a missing file there is not an error
 	Config      string // --config: replaces DefaultPath, and must exist
 	Vault       string // --vault: overrides vault.repo
+	NoCheckouts bool   // skip inspecting checkouts on disk (for `config check`)
 }
 
 // Defaults returns the built-in configuration, before `~` expansion.
@@ -711,7 +712,7 @@ func Load(opts Options) (Config, error) {
 	if err := expandPaths(&cfg, opts.Home); err != nil {
 		return Config{}, err
 	}
-	if err := validateCheckout(cfg); err != nil {
+	if err := validateCheckout(cfg, !opts.NoCheckouts); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -924,10 +925,10 @@ func validateModels(cfg Config) error {
 	return nil
 }
 
-// validateCheckout checks every project's sandbox_checkout: a known value, and CheckoutWorkspace
-// only on a jj checkout, for each owner/repo entry whose checkout is there to look at. A repo
-// that only an `<owner>/*` table covers is checked by its dispatch.
-func validateCheckout(cfg Config) error {
+// validateCheckout checks every project's sandbox_checkout: a known value, and (when onDisk)
+// CheckoutWorkspace only on a jj checkout, for each owner/repo entry whose checkout is there to
+// look at. A repo that only an `<owner>/*` table covers is checked by its dispatch.
+func validateCheckout(cfg Config, onDisk bool) error {
 	if err := eachProject(cfg.Projects, func(key string, p Project) error {
 		switch p.SandboxCheckout {
 		case "", CheckoutClone, CheckoutWorkspace:
@@ -936,6 +937,9 @@ func validateCheckout(cfg Config) error {
 		return fmt.Errorf("projects.%s.sandbox_checkout %q: want %q or %q", strconv.Quote(key), p.SandboxCheckout, CheckoutClone, CheckoutWorkspace)
 	}); err != nil {
 		return err
+	}
+	if !onDisk {
+		return nil
 	}
 	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
 		p := cfg.Projects.Project(repo)

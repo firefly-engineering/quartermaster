@@ -84,6 +84,7 @@ func usage(stderr io.Writer) int {
 		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
+		"       worklog config check [--config <file>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
@@ -117,6 +118,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return reviewVerb(args[1:], stdout, stderr, h)
 	case "publish":
 		return publishVerb(args[1:], stdout, stderr, h)
+	case "config":
+		return configVerb(args[1:], stderr, h)
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
@@ -320,6 +323,31 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog publish:", err)
+		return 1
+	}
+	return 0
+}
+
+// configVerb is `worklog config check [--config <file>]`: it loads the configuration as every
+// other verb does, prints nothing and exits 0 when it loads, and prints the loader's error and
+// exits 1 otherwise. It touches no vault, state directory, checkout or program on PATH.
+func configVerb(args []string, stderr io.Writer, h host) int {
+	if len(args) == 0 || args[0] != "check" {
+		return usage(stderr)
+	}
+	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgFile := fs.String("config", "", "the config file, instead of the default one")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	if _, err := config.Load(config.Options{
+		Home:        h.home,
+		DefaultPath: defaultConfigPath(h.getenv, h.home),
+		Config:      absolute(*cfgFile, h.cwd),
+		NoCheckouts: true,
+	}); err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
 		return 1
 	}
 	return 0

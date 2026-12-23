@@ -1579,3 +1579,106 @@ esac
 		t.Errorf("stderr = %q, want usage_command and antigravity", errb.String())
 	}
 }
+
+func TestConfigCheck(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	h := testHost(home)
+	h.lookPath = func(name string) (string, error) {
+		t.Fatalf("config check looked up %q on PATH", name)
+		return "", errors.New("unexpected")
+	}
+	h.isDir = func(p string) bool {
+		t.Fatalf("config check stated %q", p)
+		return false
+	}
+
+	// Missing default config is valid, prints nothing, and creates no state directory.
+	var out, errb bytes.Buffer
+	if code := run([]string{"config", "check"}, &out, &errb, h); code != 0 || out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("missing default: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(stateDir(home)); !os.IsNotExist(err) {
+		t.Fatalf("config check touched state dir: %v", err)
+	}
+
+	// Valid file via --config (with ~, wildcard, private tracker, dispatch and auto_merge).
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.toml")
+	body := "[projects]\nroot = \"~/src\"\n[dispatch]\nmax = 2\n" +
+		"[projects.\"o/*\".dispatch]\nmax = 1\n" +
+		"[projects.\"o/r\"]\nprivate = { remote = \"priv\" }\n"
+	if err := os.WriteFile(valid, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"config", "check", "--config", valid}, &out, &errb, h); code != 0 || out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("valid --config: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(stateDir(home)); !os.IsNotExist(err) {
+		t.Fatalf("config check touched state dir: %v", err)
+	}
+
+	// No home directory still works when the config has no ~ (no state directory needed).
+	noTilde := filepath.Join(dir, "notilde.toml")
+	if err := os.WriteFile(noTilde, []byte("[projects]\nroot = \"/src\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"config", "check", "--config", noTilde}, &out, &errb, testHost("")); code != 0 || out.Len() != 0 || errb.Len() != 0 {
+		t.Fatalf("no home without ~: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+
+	// Invalid files print the loader's error on stderr, nothing on stdout, and exit 1.
+	for _, tt := range []struct {
+		name, body, want string
+	}{
+		{"unknown key", "bogus = 1\n", "unknown key bogus"},
+		{"moved linear", "[projects.\"o/r\"]\nlinear = { team = \"acme/ENG\" }\n", "linear: moved to worklog.toml"},
+	} {
+		f := filepath.Join(dir, tt.name+".toml")
+		if err := os.WriteFile(f, []byte(tt.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"config", "check", "--config", f}, &out, &errb, h); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), tt.want) {
+			t.Fatalf("%s: code %d, stdout %q, stderr %q, want %q", tt.name, code, out.String(), errb.String(), tt.want)
+		}
+	}
+
+	// Relative and missing --config are errors.
+	for _, arg := range []string{"rel.toml", filepath.Join(dir, "missing.toml")} {
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"config", "check", "--config", arg}, &out, &errb, h); code != 1 || out.Len() != 0 || errb.Len() == 0 {
+			t.Fatalf("--config %q: code %d, stdout %q, stderr %q", arg, code, out.String(), errb.String())
+		}
+	}
+
+	// Invalid default config file is caught when --config is omitted.
+	def := filepath.Join(home, ".config", "quartermaster", "bosun.toml")
+	if err := os.MkdirAll(filepath.Dir(def), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(def, []byte("bogus = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"config", "check"}, &out, &errb, h); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "unknown key bogus") {
+		t.Fatalf("bad default: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+}
+
+func TestConfigCheckUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"config"}, {"config", "nope"}, {"config", "check", "extra"}, {"config", "check", "--bogus"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, testHost("")); code != 2 || errb.Len() == 0 {
+			t.Errorf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}

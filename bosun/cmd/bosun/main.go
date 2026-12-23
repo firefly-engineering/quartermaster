@@ -67,7 +67,9 @@ func main() {
 }
 
 func usage(stderr io.Writer) int {
-	_, _ = fmt.Fprintln(stderr, "usage: bosun version\n       bosun tick [--config <file>]")
+	_, _ = fmt.Fprintln(stderr, "usage: bosun version\n"+
+		"       bosun tick [--config <file>]\n"+
+		"       bosun config check [--config <file>]")
 	return 2
 }
 
@@ -86,6 +88,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return 0
 	case "tick":
 		return tick(args[1:], stdout, stderr, h)
+	case "config":
+		return configVerb(args[1:], stderr, h)
 	}
 	return usage(stderr)
 }
@@ -121,6 +125,37 @@ func (h host) nowTime() time.Time {
 	return time.Now()
 }
 
+// loadConfig loads bosun.toml from cfgFile, or the default path when empty, with h's home.
+func loadConfig(cfgFile string, h host) (config.Config, error) {
+	if cfgFile != "" && !filepath.IsAbs(cfgFile) {
+		return config.Config{}, fmt.Errorf("--config %q is not an absolute path", cfgFile)
+	}
+	return config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home), Config: cfgFile})
+}
+
+// configVerb is `bosun config check [--config <file>]`: it loads the configuration as tick does,
+// prints nothing and exits 0 when it loads, and prints the loader's error and exits 1 otherwise.
+// It touches no state directory, worklog, checkout or network.
+func configVerb(args []string, stderr io.Writer, h host) int {
+	if len(args) == 0 || args[0] != "check" {
+		return usage(stderr)
+	}
+	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgFile := fs.String("config", "", "the config file, instead of the default one")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2 // the flag package has said why
+	}
+	if fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	if _, err := loadConfig(*cfgFile, h); err != nil {
+		_, _ = fmt.Fprintln(stderr, "bosun config check:", err)
+		return 1
+	}
+	return 0
+}
+
 // tick runs one pass. It takes the pass lock first: a pass that finds another running says so
 // and exits 0, since the timer will fire again. Every tick writes a tick-start line first and a
 // tick-end line last on stdout, on every path out (docs/bosun.md).
@@ -147,10 +182,7 @@ func tick(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 func runTick(cfgFile string, stdout io.Writer, h host) error {
-	if cfgFile != "" && !filepath.IsAbs(cfgFile) {
-		return fmt.Errorf("--config %q is not an absolute path", cfgFile)
-	}
-	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home), Config: cfgFile})
+	cfg, err := loadConfig(cfgFile, h)
 	if err != nil {
 		return err
 	}

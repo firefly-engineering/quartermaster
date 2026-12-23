@@ -110,7 +110,15 @@ in
           lib.mkDefault "${toString cfg.interval}s"
         );
         xdg.configFile."quartermaster/bosun.toml" = lib.mkIf (cfg.settings != { }) {
-          source = toml.generate "bosun.toml" cfg.settings;
+          source =
+            let
+              raw = toml.generate "bosun.toml" cfg.settings;
+            in
+            pkgs.runCommand "bosun.toml" { } ''
+              # Give the loader a home directory so `~` in paths expands as on the host.
+              HOME="$TMPDIR" "${lib.getExe cfg.package}" config check --config "${raw}"
+              cp "${raw}" "$out"
+            '';
         };
       }
 
