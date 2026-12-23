@@ -52,6 +52,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `task_dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
 | `dashboard` | write `Work items.base` and `Dashboard.md`, once per vault |
 | `migrate` | a one-off: turn the open work of a note of the old layout into records |
+| `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
 | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 
 `attention`, `day_read` and `record_read` write nothing, so they commit nothing. The user
@@ -161,7 +162,7 @@ A record's state is the same six, whatever its kind. Pick the state; the server 
 
 **The state is the claim.** A record in any state but `TODO` is claimed, whatever the day:
 bosun never picks its issue, and nothing else should. Creating a record is not a claim:
-`TODO` is the backlog. `task_dispatch`, `/implement` and a ▶ that dispatches move a record
+`TODO` is the backlog. `task_dispatch`, `claim`, `/implement` and a ▶ that dispatches move a record
 to `IN_PROGRESS` before any work starts, so a second dispatch or an overnight bosun pass
 finds the claim. Nothing is mirrored to the tracker. A work item with no record is
 invisible to bosun's claim check: give every ticket you work a record before you start it.
@@ -312,6 +313,13 @@ Done when every decision taken is recorded outside the vault, and *Next* leads w
 agent work's ▶.
 
 ### AFK
+
+**Claim before working by hand.** Before working by hand on a ticket bosun could dispatch,
+call `claim` with its ref. It creates the record when there is none and moves it to
+`IN_PROGRESS`. A refusal means someone has it, or it is closed: stop and say so, with the
+reason `claim` gave. A label change on the tracker is not a claim: removing `ready-for-agent`
+only stops later bosun passes, and a dispatch may already be running. Work that
+`task_dispatch` or bosun gave you is claimed already: do not `claim` it again.
 
 Agent work runs through `/implement` for one ticket, or through `/mass-implement` for
 several, as a **batch**. Both are user-invoked, so the work starts from the ▶ of the record
