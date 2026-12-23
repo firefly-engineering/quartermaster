@@ -242,6 +242,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	for _, rec := range batches {
 		g.batch(ctx, &p, rec, members[rec.ID], states)
 	}
+	g.sweepStaleBookmarks(ctx, recs, &p)
 	g.triage(ctx, recs, &p)
 	return p
 }

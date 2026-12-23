@@ -1099,11 +1099,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      own store, with no network: `git clone --local --no-checkout` of its git directory (`jj git
      root`, or git's), so the objects are hardlinked; then `git fetch --prune` of the main
      checkout's `refs/remotes/origin/*` over the clone's, so its remote-tracking refs are the
-     ones a clone of the remote would have; then its `origin` set to the project's origin URL, an
+     ones a clone of the remote would have, with `refs/remotes/origin/HEAD` pointed at the
+     project's default branch on `origin` (or removed when none can be identified, never left
+     dangling); then its `origin` set to the project's origin URL, an
      SSH GitHub URL (`git@github.com:o/r.git`, `ssh://git@github.com/o/r.git`) rewritten to HTTPS,
-     since a sandboxed run holds no SSH key (any other URL is used as it is). With `.jj`, the
-     clone is checked out detached at the main checkout's `trunk()` and `jj git init --colocate`d;
-     without, `git switch -c <name>` at its `origin/HEAD`, else its `HEAD`. A fresh dispatch
+     since a sandboxed run holds no SSH key (any other URL is used as it is). Any local branch
+     `git clone` copied from the store's `HEAD` (such as a leftover `qm/…` bookmark) and any
+     `refs/remotes/origin/qm/*` ref is removed after detaching at trunk, so the clone carries no
+     `qm/…` bookmark of the project's. With `.jj`, the
+     clone is `jj git init --colocate`d, setting `trunk()` to `<default>@origin`;
+     without, `git switch -c <name>` creates the run's branch at trunk. A fresh dispatch
      needs the main checkout, so there is no network clone to fall back on. `.quartermaster/` is
      added to the clone's `.git/info/exclude`, so the worker's report is never tracked.
      `workspace` is a **jj workspace** of the main checkout, made with `jj workspace add` as an
@@ -1463,15 +1468,20 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      commits are fetched into the project's checkout first. The clone is the worker's, so
      `refresh` never runs git or jj in it, nor with it as the working directory (its config could
      name an fsmonitor command or a signing program): it only fetches, from the project, with
-     the clone as the path. jj: `jj git remote add qm-<name> <ws>`, `jj git fetch --remote
-     qm-<name>`, a local bookmark `qm/<name>/<bookmark>` for each fetched bookmark, then `jj git
-     remote remove`. git: `git fetch <ws> '+refs/heads/*:refs/heads/qm/<name>/*'`. So only work the
+     the clone as the path. Publishing fetches the clone's bookmarks into the `qm/<name>/`
+     namespace (jj: `jj git remote add qm-<name> <ws>`, `jj git fetch --remote qm-<name>`, a local
+     bookmark `qm/<name>/<bookmark>` for each fetched bookmark whose name does not start with
+     `qm/`, then `jj git remote remove`; git: `git fetch <ws> '+refs/heads/*:refs/heads/qm/<name>/*'
+     '^refs/heads/qm/*'`), so fetch-back never nests `qm/` bookmarks and never touches a bookmark
+     of the project's own. On removal, `refresh` fetches the clone's commits into the project's
+     store (leaving any commit only they kept to jj as abandoned work, or git's object store),
+     removes every `qm/<name>/…` bookmark for that run (and in a git project's publisher
+     repository, when present), and deletes the directory. So only work the
      worker committed and bookmarked (git: put on a branch) is carried; uncommitted edits and
-     unbookmarked commits go with the directory. The `qm/<name>/` namespace, `<name>` being the
-     checkout's directory name, holds every bookmark of the run whatever the worker called it, and
-     never touches a bookmark of the project's own; publishing from outside (ADR 0025) reads it
-     there. Then the directory is deleted. A fetch that fails keeps the clone and `ws=`, a skipped
-     item the next `refresh` retries.
+     unbookmarked commits go with the directory. A fetch or bookmark removal that fails keeps the
+     clone and `ws=`, a skipped item the next `refresh` retries. `refresh` also sweeps any stale
+     `qm/…` bookmarks (including nested ones) left in any project it meets when no live run of
+     that name remains.
      The branch (`issue-<N>`, `<team>-<n>`, the task id or the item id) is never deleted, merged or not: committed work stays
      recoverable.
   9. A worker that can't finish moves its item to `WAITING` with its summary

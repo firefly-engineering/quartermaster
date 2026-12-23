@@ -317,3 +317,85 @@ func TestFreshSandboxedAgainBundlesOrigin(t *testing.T) {
 		t.Error("git ran in the clone")
 	}
 }
+
+// A clone of a project that holds qm/... bookmarks carries none of them, whatever the project
+// holds, and in a jj clone trunk() resolves to the fork commit on the default branch with no
+// warning (including a non-standard default branch).
+func TestCloneExcludesQMBookmarksAndResolvesTrunk(t *testing.T) {
+	t.Parallel()
+	t.Run("jj project with qm/old/main and no local main", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		// Drop local main (keeping main@origin) and plant qm/... bookmarks at trunk, as a
+		// project with leftover fetch-back bookmarks looks in practice.
+		f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "forget", "main")
+		f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "qm/old/main", "-r", "main@origin")
+		f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "qm/issue-485/qm/issue-468/main", "-r", "main@origin")
+		trunk := strings.TrimSpace(f.run(t, f.jjBin, "-R", f.jjRepo, "--ignore-working-copy", "log", "-r", "main@origin", "--no-graph", "-T", "commit_id"))
+
+		ws := filepath.Join(f.root, "o", "r", "issue-11")
+		if _, err := f.d.workspace(context.Background(), "o/r", f.jjRepo, ws, "issue-11", config.CheckoutClone); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.run(t, f.jjBin, "-R", ws, "bookmark", "list", "--all-remotes"); strings.Contains(got, "qm/") {
+			t.Errorf("clone holds qm/ bookmark:\n%s", got)
+		}
+		if got := f.run(t, f.gitBin, "-C", ws, "for-each-ref"); strings.Contains(got, "qm/") {
+			t.Errorf("clone git refs hold qm/:\n%s", got)
+		}
+		got := f.run(t, f.jjBin, "-R", ws, "log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
+		if strings.TrimSpace(got) != trunk || strings.Contains(got, "Warning") {
+			t.Errorf("jj log -r 'trunk()' = %q, want %q with no warning", got, trunk)
+		}
+	})
+
+	t.Run("jj project with non-standard default branch develop", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		bare := filepath.Join(t.TempDir(), "origin-dev.git")
+		seed := filepath.Join(t.TempDir(), "seed-dev")
+		f.run(t, f.gitBin, "init", "-q", "-b", "develop", seed)
+		f.run(t, f.gitBin, "-C", seed, "commit", "-q", "--allow-empty", "-m", "old")
+		f.run(t, f.gitBin, "-C", seed, "branch", "old")
+		f.run(t, f.gitBin, "-C", seed, "commit", "-q", "--allow-empty", "-m", "base")
+		f.run(t, f.gitBin, "clone", "-q", "--bare", seed, bare)
+		proj := filepath.Join(t.TempDir(), "proj-dev")
+		f.run(t, f.jjBin, "git", "clone", "--colocate", bare, proj)
+		// Plant a stale origin/HEAD on a different branch to verify jj's trunk() wins over it.
+		f.run(t, f.gitBin, "-C", proj, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/old")
+		f.run(t, f.jjBin, "-R", proj, "bookmark", "forget", "develop")
+		f.run(t, f.jjBin, "-R", proj, "bookmark", "create", "qm/old/develop", "-r", "develop@origin")
+		trunk := strings.TrimSpace(f.run(t, f.jjBin, "-R", proj, "--ignore-working-copy", "log", "-r", "trunk()", "--no-graph", "-T", "commit_id"))
+
+		ws := filepath.Join(f.root, "o", "dev", "issue-12")
+		if _, err := f.d.workspace(context.Background(), "o/dev", proj, ws, "issue-12", config.CheckoutClone); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.run(t, f.jjBin, "-R", ws, "bookmark", "list", "--all-remotes"); strings.Contains(got, "qm/") {
+			t.Errorf("clone holds qm/ bookmark:\n%s", got)
+		}
+		got := f.run(t, f.jjBin, "-R", ws, "log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
+		if strings.TrimSpace(got) != trunk || strings.Contains(got, "Warning") {
+			t.Errorf("jj log -r 'trunk()' = %q, want %q with no warning", got, trunk)
+		}
+	})
+
+	t.Run("git project with qm/old/main", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.withOrigin(t, f.gitRepo, "o/g")
+		f.run(t, f.gitBin, "-C", f.gitRepo, "branch", "qm/old/main", "HEAD")
+		f.run(t, f.gitBin, "-C", f.gitRepo, "checkout", "-q", "qm/old/main")
+		ws := filepath.Join(f.root, "o", "g", "issue-5")
+		if _, err := f.d.workspace(context.Background(), "o/g", f.gitRepo, ws, "issue-5", config.CheckoutClone); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.run(t, f.gitBin, "-C", ws, "for-each-ref"); strings.Contains(got, "qm/") {
+			t.Errorf("git clone refs hold qm/:\n%s", got)
+		}
+		if b := strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "branch", "--show-current")); b != "issue-5" {
+			t.Errorf("branch %q, want issue-5", b)
+		}
+	})
+}

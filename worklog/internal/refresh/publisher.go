@@ -87,8 +87,8 @@ func (g *gatherer) fetchRun(ctx context.Context, project, pub, ws, name string) 
 		return err
 	}
 	gitDir = strings.TrimSpace(gitDir)
-	prefix := "refs/heads/qm/" + name + "/"
-	if _, err := g.Git(ctx, "--git-dir", gitDir, "fetch", "--no-tags", ws, "+refs/heads/*:"+prefix+"*"); err != nil {
+	prefix := "refs/heads/" + qmPrefix + name + "/"
+	if _, err := g.Git(ctx, append([]string{"--git-dir", gitDir, "fetch", "--no-tags", ws}, gitCloneFetchRefspecs(name)...)...); err != nil {
 		return err
 	}
 	if _, err := jj("git", "import"); err != nil {
@@ -100,7 +100,7 @@ func (g *gatherer) fetchRun(ctx context.Context, project, pub, ws, name string) 
 	}
 	for _, line := range strings.Split(string(refs), "\n") {
 		ref, id, ok := strings.Cut(line, "\t")
-		if !ok {
+		if !ok || strings.HasPrefix(strings.TrimPrefix(ref, prefix), qmPrefix) {
 			continue
 		}
 		if _, err := jj("bookmark", "set", "--allow-backwards", strings.TrimPrefix(ref, "refs/heads/"), "-r", id); err != nil {

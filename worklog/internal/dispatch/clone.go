@@ -74,16 +74,21 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		},
 		func() error { return git("-C", ws, "remote", "set-url", "origin", HTTPSURL(remote)) },
 		func() error { return exclude(filepath.Join(ws, ".git")) },
+		// Detach at trunk and clear any local branch git clone copied from store's HEAD, any
+		// origin/qm/* ref, and the stale origin/HEAD before setting origin/HEAD and running jj init.
+		func() error { return git("-C", ws, "checkout", "--quiet", "--detach", trunk) },
+		func() error { return d.clearCloneRefs(ctx, ws) },
+		// Point origin/HEAD at project's default branch on origin so jj git init sets trunk() to
+		// <default>@origin with no warning.
+		func() error { return d.setOriginHead(ctx, cloneTarget{project, store, ws, trunk, isJJ}) },
 	}
 	if isJJ {
-		steps = append(steps,
-			func() error { return git("-C", ws, "checkout", "--quiet", "--detach", trunk) },
-			func() error {
-				_, err := d.run(ctx, "jj", d.JJ, ws, "git", "init", "--colocate", ws)
-				return err
-			})
+		steps = append(steps, func() error {
+			_, err := d.run(ctx, "jj", d.JJ, ws, "git", "init", "--colocate", ws)
+			return err
+		})
 	} else {
-		steps = append(steps, func() error { return git("-C", ws, "switch", "--quiet", "-c", name, trunk) })
+		steps = append(steps, func() error { return git("-C", ws, "switch", "--quiet", "-c", name) })
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
@@ -91,6 +96,123 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		}
 	}
 	return false, nil
+}
+
+// cloneTarget bundles the project and clone paths used while configuring a fresh clone's refs.
+type cloneTarget struct {
+	project, store, ws, trunk string
+	isJJ                      bool
+}
+
+// setOriginHead points the clone's refs/remotes/origin/HEAD at project's default branch on origin
+// when one can be identified; clearCloneRefs has already removed any stale one.
+func (d Dispatcher) setOriginHead(ctx context.Context, c cloneTarget) error {
+	branch := d.defaultBranch(ctx, c)
+	if branch == "" {
+		return nil
+	}
+	_, err := d.run(ctx, "git", d.Git, c.ws, "-C", c.ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
+	return err
+}
+
+// defaultBranch identifies project's default branch on origin, verified to exist under
+// refs/remotes/origin/ in c.ws. For a jj project, its trunk() alias takes precedence over git's
+// origin/HEAD (which may be stale); candidates matching c.trunk are preferred, then any origin
+// branch at c.trunk (preferring main, master, trunk).
+func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
+	originCommit := func(b string) (string, bool) {
+		if b == "" || strings.HasPrefix(b, "qm/") {
+			return "", false
+		}
+		out, err := d.run(ctx, "git", d.Git, c.ws, "-C", c.ws, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
+		if err != nil {
+			return "", false
+		}
+		return strings.TrimSpace(out), true
+	}
+	var candidates []string
+	if c.isJJ {
+		if out, err := d.run(ctx, "jj", d.JJ, c.project, "-R", c.project, "--ignore-working-copy", "config", "get", `revset-aliases."trunk()"`); err == nil {
+			if b := trunkAliasBranch(out); b != "" {
+				candidates = append(candidates, b)
+			}
+		}
+	}
+	if out, err := d.run(ctx, "git", d.Git, c.project, "--git-dir", c.store, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+		if b, ok := strings.CutPrefix(strings.TrimSpace(out), "refs/remotes/origin/"); ok && b != "" {
+			candidates = append(candidates, b)
+		}
+	}
+	var fallback string
+	for _, b := range candidates {
+		commit, ok := originCommit(b)
+		if !ok {
+			continue
+		}
+		if commit == c.trunk {
+			return b
+		}
+		if fallback == "" {
+			fallback = b
+		}
+	}
+	out, err := d.run(ctx, "git", d.Git, c.ws, "-C", c.ws, "for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
+	if err == nil {
+		var branches []string
+		for _, line := range strings.Split(out, "\n") {
+			if b := strings.TrimSpace(line); b != "" && b != "HEAD" && !strings.HasPrefix(b, "qm/") {
+				branches = append(branches, b)
+			}
+		}
+		for _, pref := range []string{"main", "master", "trunk"} {
+			if slices.Contains(branches, pref) {
+				return pref
+			}
+		}
+		if len(branches) > 0 {
+			return branches[0]
+		}
+	}
+	return fallback
+}
+
+// trunkAliasBranch extracts a branch name from a jj revset-aliases."trunk()" value such as
+// "main@origin", "\"release/1\"@origin", or "main". Complex revsets and other remotes return "".
+func trunkAliasBranch(s string) string {
+	s = strings.TrimSpace(s)
+	if before, remote, ok := strings.Cut(s, "@"); ok {
+		if remote != "origin" {
+			return ""
+		}
+		s = before
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = s[1 : len(s)-1]
+	}
+	if s == "" || strings.ContainsAny(s, " \t\n()|&~") {
+		return ""
+	}
+	return s
+}
+
+// clearCloneRefs deletes every local branch (refs/heads/*), any origin qm/* ref, and the stale
+// refs/remotes/origin/HEAD in ws. HEAD must be detached.
+func (d Dispatcher) clearCloneRefs(ctx context.Context, ws string) error {
+	if _, err := d.run(ctx, "git", d.Git, ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
+		return err
+	}
+	out, err := d.run(ctx, "git", d.Git, ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if ref := strings.TrimSpace(line); ref != "" {
+			if _, err := d.run(ctx, "git", d.Git, ws, "-C", ws, "update-ref", "-d", ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // gitDir is the git directory of project's store: its .git, or a jj project's backing store.
