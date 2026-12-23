@@ -889,6 +889,12 @@ bare one. The module gives it `PATH` as the home-manager profile's `bin`
 Homebrew's `/opt/homebrew/bin`, is found only if its directory is in `extraPath`. Whatever bosun
 runs, a ritual check ([rituals](rituals.md)) included, runs with this `PATH`.
 
+A harness that sets `sandbox` needs `nix` on this `PATH` as well: the worklog bosun starts builds
+the project's devshell closure with it ([ADR 0025](adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
+Where nix is in no profile directory, add its own, such as `/nix/var/nix/profiles/default/bin`.
+Without it every sandboxed dispatch fails with `the devshell's closure: nix not found on PATH`,
+though the same dispatch works from a login shell.
+
 The timer does not inherit the rest of your shell's environment either. `environment` adds
 variables to the launchd agent's `EnvironmentVariables` and the systemd service's `Environment`.
 The usual one is `SSH_AUTH_SOCK`: jj (and git) run under the timer sign commits with whatever
