@@ -335,7 +335,10 @@ func prepareFixture(t *testing.T, name, email string) (Playpen, []string) {
 	home := t.TempDir()
 	jjCfg, gitCfg := filepath.Join(home, "jj.toml"), filepath.Join(home, "gitconfig")
 	var jjBuf bytes.Buffer
-	if err := toml.NewEncoder(&jjBuf).Encode(map[string]any{"user": map[string]string{"name": name, "email": email}}); err != nil {
+	if err := toml.NewEncoder(&jjBuf).Encode(map[string]any{
+		"user": map[string]string{"name": name, "email": email},
+		"git":  map[string]string{"executable-path": gitBin},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(jjCfg, jjBuf.Bytes(), 0o644); err != nil {

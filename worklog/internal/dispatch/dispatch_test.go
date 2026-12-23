@@ -1365,7 +1365,7 @@ func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "main", "-r", "@-")
 	f.bare = f.withOrigin(t, f.jjRepo, "o/r")
 	jjCfg := filepath.Join(t.TempDir(), "jj.toml")
-	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n")
+	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n"+exectest.JJGit(t))
 	bin := t.TempDir()
 	playpen, claude, nix := filepath.Join(bin, "playpen"), filepath.Join(bin, "claude"), filepath.Join(bin, "nix")
 	for path, body := range map[string]string{

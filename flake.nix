@@ -82,7 +82,7 @@
         }
       );
 
-      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);
+      formatter = forAllSystems (system: toolbox.packages.${system}.nixfmt-tree);
 
       devShells = forAllSystems (
         system:
@@ -95,6 +95,7 @@
             packages = [
               (goToolchainFor system)
               tb.just
+              # Its treefmt is the flake's formatter (toolbox's nixfmt-tree): `just fmt` calls it.
               tb.nix-toolchain
               tb.vcs-toolchain
             ];
