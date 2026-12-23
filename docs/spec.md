@@ -189,6 +189,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # markers = ["go.mod"]                               # picks it when one is a file at the root of the project's trunk
 # [sandbox_devshell.base]
 # flake = "github:firefly-engineering/toolbox#base"  # no markers: when no entry with markers matches
+# always = true                                      # every sandboxed run gets it too, behind the others
 
 # Optional: one table per Linear workspace, keyed by its URL key (linear.app/<workspace>).
 # [linear.acme]
@@ -369,11 +370,18 @@ A sandboxed run's devshells ([§9.2]), first match:
 4. when none matches, every entry with no `markers`;
 5. none: the dispatch fails, naming `sandbox_devshell`.
 
+Then, whichever of these picked the devshells, a worker's run and a reviewer's alike get every
+`[sandbox_devshell]` entry with `always = true`, in name order; one already picked (the same flake
+reference) is not added again. An `always` entry's `markers` keep their meaning for steps 3 and 4,
+so step 5 is reached only with no `always` entry either.
+
 A flake reference is anything nix accepts; its fragment names the devshell, `<ref>#go` being
 `devShells.<system>.go` and no fragment `devShells.<system>.default`. Several devshells are a
-union: every closure is the toolchain, and `PATH` is their `bin` directories in the order picked,
-the key's order, then the entries' names sorted. The source is the developer's config, never the
-repository: markers only choose among its entries. quartermaster ships no entry.
+union: every closure is the toolchain, and `PATH` is their `bin` directories in the order picked
+(the key's order, or the entries' names sorted), then the `always` entries': the project's tools
+win, and an `always` entry only fills what is missing. The source is the developer's config, never
+the repository: markers only choose among its entries. quartermaster ships no entry and marks none
+`always`.
 
 A project whose shared tracker is a Linear team ([ADR 0013]) names it here, once, so that `refresh` lists the team's issues awaiting triage instead of the repo's ([ADR 0018]):
 
@@ -1171,7 +1179,11 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      configured reference is resolved with `nix flake metadata` and built the same way from its
      locked URL, cached by the locked revision it resolved to (one with no `rev` or `narHash`, a
      plain `path:`, is not cached); one that fails to resolve fails the dispatch with nix's
-     reason. Several devshells' closures and `PATH`s are joined in order. Under
+     reason. Several devshells' closures and `PATH`s are joined in order, §3's `always` entries
+     last. A run whose devshells' `PATH`, the system directories left out (macOS's `/usr/bin/git`
+     is a shim that fails inside the sandbox), then holds no executable `jj` for a jj project, or
+     no `git` for a git project or a clone, fails here, naming the tool and `always`: nothing is
+     launched, the checkout stays and the record is not moved. Under
      the worklog's sandbox state (`$XDG_STATE_HOME`, else `~/.local/state`, then
      `quartermaster/worklog/sandbox`), the run's directory `runs/<owner>/<repo>/<name>` holds a
      GC root for the closure, a read-only jj config (the developer's `user.name` and
@@ -1514,6 +1526,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 | Worker can't finish | Item moves to `WAITING`, `question: …` or `stuck: …` | `question:` goes to the developer. `stuck:` from a non-claude tier is escalated once to `complex-implementation`, re-dispatched by a human; `stuck:` at a claude tier goes to the developer ([§9.2]). |
 | Process dies holding the lock | — | The OS frees an `flock` with the descriptor. |
 | Obsidian writes mid-mutation | Lost edit | Hash check and retry ([§7]); jj history for the narrow window left. |
+| A sandboxed run's devshells hold no `jj` (a jj project) or `git` (a git project, a clone) | The worker could not commit | The dispatch, or the reviewer's, fails before anything is launched, naming the tool: mark a `[sandbox_devshell]` entry that holds it `always` ([§3], [§9.2]). |
 | Workspace for a ref already exists | `add` fails | Reuse it if it is the ref's; otherwise fail with its path. `git worktree prune` before a git add. |
 | Unparseable note (hand edit broke a structure) | — | Mutating tools refuse, naming the unit and line; `day_read` returns what it could parse plus the errors. Never rewrite what failed to parse. |
 | rex not found or not answering, label ambiguous or missing, or no checkout to open a project's workspace at | Send fails | Fail with the reason; the item stays **to send**. |

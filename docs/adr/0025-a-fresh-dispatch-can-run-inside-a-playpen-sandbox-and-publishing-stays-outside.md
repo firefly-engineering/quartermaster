@@ -29,7 +29,9 @@ So (settled with the developer on 2026-12-21, epic
     no flake, or whose `sandbox_devshell` key names some, gets devshells from the developer's
     `[sandbox_devshell]` library instead, picked by its trunk's root files and cached by locked
     revision: the source is still the config and the trunk, never a run's branch
-    ([#455](https://github.com/firefly-engineering/quartermaster/issues/455));
+    ([#455](https://github.com/firefly-engineering/quartermaster/issues/455)). The library's
+    `always` entries join every run, behind the others, and a run left with no VCS tool of the
+    project's is refused ([#472](https://github.com/firefly-engineering/quartermaster/issues/472));
   - an explicit `PATH` of the closure's `bin` directories;
   - `HOME` set to a per-project area, so every tool's default cache and config directory
     lands inside, with no variable per language and nothing read from the host's;
