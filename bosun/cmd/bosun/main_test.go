@@ -110,6 +110,116 @@ func TestTickWhileAnotherPassRuns(t *testing.T) {
 	}
 }
 
+func TestTickMarksStartAndEnd(t *testing.T) {
+	t.Parallel()
+	cest := time.FixedZone("CEST", 2*3600)
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, cest) // 2026-12-23T08:00:00Z
+	pid := os.Getpid()
+	wantStart := fmt.Sprintf("tick-start 2026-12-23T08:00:00Z pid=%d", pid)
+
+	clock := func(step time.Duration) func() time.Time {
+		calls := 0
+		return func() time.Time {
+			calls++
+			if calls == 1 {
+				return t0
+			}
+			return t0.Add(step)
+		}
+	}
+
+	t.Run("clean tick", func(t *testing.T) {
+		t.Parallel()
+		h := testHost(t.TempDir())
+		h.now = clock(4 * time.Second)
+		var out, errb bytes.Buffer
+		code := run([]string{"tick"}, &out, &errb, h)
+		if code != 0 {
+			t.Fatalf("tick = %d: %s", code, errb.String())
+		}
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		want := []string{
+			wantStart,
+			"tick-end 2026-12-23T08:00:04Z duration=4s exit=0",
+		}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("stdout lines =\n%q\nwant:\n%q", lines, want)
+		}
+		if errb.Len() != 0 {
+			t.Errorf("stderr = %q, want empty", errb.String())
+		}
+	})
+
+	t.Run("failed pass", func(t *testing.T) {
+		t.Parallel()
+		bin, home := t.TempDir(), t.TempDir()
+		badGH := script(t, bin, "gh", "echo boom >&2; exit 1\n")
+		wl := script(t, bin, "worklog", `echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
+`)
+		cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+		toml := "[worklog]\ncommand = \"" + wl + "\"\n[github]\nbudget_floor = 0\n" +
+			"[projects.\"o/r\".auto_merge]\nmax_files = 3\nmax_lines = 50\n"
+		if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		h := testHost(home)
+		h.now = clock(2500 * time.Millisecond)
+		h.lookPath = func(name string) (string, error) {
+			if name == "gh" {
+				return badGH, nil
+			}
+			return "", errors.New("not found: " + name)
+		}
+		// Combined writer mirrors tick.log, where stdout and stderr land in one file.
+		var combined bytes.Buffer
+		code := run([]string{"tick", "--config", cfgFile}, &combined, &combined, h)
+		if code != 1 {
+			t.Fatalf("tick = %d, want 1:\n%s", code, combined.String())
+		}
+		lines := strings.Split(strings.TrimSuffix(combined.String(), "\n"), "\n")
+		if len(lines) < 3 {
+			t.Fatalf("expected start, error and end lines, got:\n%q", lines)
+		}
+		if lines[0] != wantStart {
+			t.Errorf("first line = %q, want %q", lines[0], wantStart)
+		}
+		wantEnd := "tick-end 2026-12-23T08:00:02Z duration=2.5s exit=1"
+		if lines[len(lines)-1] != wantEnd {
+			t.Errorf("last line = %q, want %q", lines[len(lines)-1], wantEnd)
+		}
+		middle := strings.Join(lines[1:len(lines)-1], "\n")
+		if !strings.Contains(middle, "bosun tick:") || !strings.Contains(middle, "auto-merge o/r") {
+			t.Errorf("middle lines = %q, want pass failure", middle)
+		}
+	})
+
+	t.Run("lock held", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		release, err := pass.Lock(filepath.Join(home, ".local/share/quartermaster/bosun/pass.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		h := testHost(home)
+		h.now = clock(50 * time.Millisecond)
+		var out, errb bytes.Buffer
+		code := run([]string{"tick"}, &out, &errb, h)
+		if code != 0 {
+			t.Fatalf("tick = %d: %s", code, errb.String())
+		}
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		want := []string{
+			wantStart,
+			"bosun: another pass is running; nothing to do",
+			"tick-end 2026-12-23T08:00:00Z duration=50ms exit=0",
+		}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("stdout lines =\n%q\nwant:\n%q", lines, want)
+		}
+	})
+}
+
 func TestTickConfig(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
