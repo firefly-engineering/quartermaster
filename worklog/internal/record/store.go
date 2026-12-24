@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -32,6 +33,8 @@ var (
 // engine mutation under the vault-wide lock.
 type Store struct {
 	Engine *engine.Engine
+	// Now is the clock `waiting_since` is stamped from; nil is time.Now.
+	Now func() time.Time
 }
 
 // Filter picks records; nil picks all.
@@ -146,6 +149,7 @@ func (s *Store) List(filter Filter) ([]*Record, error) {
 // writes. It is handed to the func of Mutate, and valid only there.
 type Tx struct {
 	r       engine.Reader
+	now     func() time.Time
 	date    string
 	pending map[string][]byte // rel -> source queued
 	order   []engine.Write
@@ -159,7 +163,7 @@ type Tx struct {
 // date, `YYYY-MM-DD`; the commit message is `worklog(<date>): <tool>: <headline>`.
 func (s *Store) Mutate(ctx context.Context, date, tool string, fn func(tx *Tx) (headline string, err error)) (engine.FilesResult, error) {
 	return s.Engine.MutateFiles(ctx, date, tool, func(r engine.Reader) (engine.Plan, error) {
-		tx := &Tx{r: r, date: date, pending: map[string][]byte{}}
+		tx := &Tx{r: r, now: s.Now, date: date, pending: map[string][]byte{}}
 		headline, err := fn(tx)
 		if err != nil {
 			return engine.Plan{}, err
@@ -357,6 +361,7 @@ func (tx *Tx) put(r *Record) error {
 	if err := CheckID(r.ID); err != nil {
 		return err
 	}
+	r.settle(tx.now)
 	src, err := r.Bytes()
 	if err != nil {
 		return err

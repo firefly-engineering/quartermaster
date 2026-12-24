@@ -12,7 +12,7 @@ import (
 // functions below read them, so the base and a caller (bosun's pulse) cannot drift apart.
 var (
 	// AskedPrefixes are the summary prefixes of a record that asks something of the developer.
-	AskedPrefixes = []string{"question:", "stuck:", "stalled:"}
+	AskedPrefixes = record.AskedPrefixes
 	// DeepTiers are the tiers of work that needs a design session with the developer.
 	DeepTiers = []string{"design", "architecture"}
 	// DeepPrefix is the summary prefix that makes a record deep whatever its tier.
@@ -55,7 +55,7 @@ func Rank(r record.Record) int {
 		return NotRanked
 	case r.State == note.InReview:
 		return RankReview
-	case asked(r.Summary):
+	case r.Asks():
 		return RankAsked
 	case isDecision(r.Kind):
 		return RankDecision
@@ -63,15 +63,6 @@ func Rank(r record.Record) int {
 		return RankPinned
 	}
 	return NotRanked
-}
-
-func asked(summary string) bool {
-	for _, p := range AskedPrefixes {
-		if strings.HasPrefix(summary, p) {
-			return true
-		}
-	}
-	return false
 }
 
 func isDecision(k record.Kind) bool {

@@ -111,7 +111,7 @@ func recordLink(r *record.Record) string {
 func closed(r *record.Record) bool { return !r.Open() || r.Done }
 
 // records is the store of the configured vault.
-func (d Deps) records() *record.Store { return &record.Store{Engine: d.engine()} }
+func (d Deps) records() *record.Store { return &record.Store{Engine: d.engine(), Now: d.Now} }
 
 // dayOf is date, YYYY-MM-DD, or today (UTC) when it is "".
 func (d Deps) dayOf(date string) (string, error) {

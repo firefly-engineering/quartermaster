@@ -394,7 +394,7 @@ func TestGatherAndApply(t *testing.T) {
 
 func equalApplied(a, b Applied) bool {
 	return a.Item == b.Item && a.Ref == b.Ref && a.From == b.From && a.To == b.To && a.Summary == b.Summary &&
-		a.Status == b.Status && slices.Equal(a.Links, b.Links)
+		a.Status == b.Status && a.Blocked == b.Blocked && slices.Equal(a.Links, b.Links)
 }
 
 // TestApplyChangedSinceRead skips a record whose state changed between the read the evidence
@@ -1318,7 +1318,12 @@ func TestTodoDeadSendPane(t *testing.T) {
 				v.add("r-1", "state: TODO\nkind: issue\nref: o/r#1\npane: w1/p1\n")
 				before := v.all()
 				applied, skipped := v.run(Reconciler{Tracker: openRef(t), Rex: rx.Client()})
-				if len(applied) != 0 || v.all() != before {
+				if tc.status == rex.Blocked {
+					// The record is kept, and says its agent waits (panes.go).
+					if len(applied) != 1 || applied[0].Blocked != paneBlocked {
+						t.Errorf("applied %+v, want blocked", applied)
+					}
+				} else if len(applied) != 0 || v.all() != before {
 					t.Errorf("applied %+v, record changed", applied)
 				}
 				if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "w1/p1") {
@@ -1363,8 +1368,9 @@ func TestTodoDeadSendPane(t *testing.T) {
 		if len(applied) != 0 || v.all() != before {
 			t.Errorf("applied %+v, record changed", applied)
 		}
-		if calls := rx.Calls(); len(calls) != 0 {
-			t.Errorf("rex calls %q, want none", calls)
+		// Only whether the pane is blocked is asked (panes.go).
+		if calls := rx.Calls(); !slices.Equal(calls, []string{"session.list"}) {
+			t.Errorf("rex calls %q, want the agents' list alone", calls)
 		}
 	})
 }

@@ -7,7 +7,9 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
 // JumpOutput is what Jump focused.
@@ -64,4 +66,25 @@ func (d Deps) Jump(ctx context.Context, date, target string, back bool) (JumpOut
 		return JumpOutput{}, fmt.Errorf("jump: %w", err)
 	}
 	return out, nil
+}
+
+// ClickJump is a ▶ on a record that waits in its pane (record.JumpsToPane): it focuses the
+// pane, as Jump does, instead of the send the ▶ otherwise is. It reports false, having done
+// nothing, for any other record, one whose pane is gone, and an input it cannot place, which the
+// send then refuses as it does. Like the send it checks vault, date and id, since any web page
+// can open the ▶'s URI.
+func (d Deps) ClickJump(ctx context.Context, vault, date, id string) (JumpOutput, bool, error) {
+	own, err := d.vault()
+	if err != nil || !send.SameDir(vault, own) || !note.IsDate(date) || record.CheckID(id) != nil {
+		return JumpOutput{}, false, nil
+	}
+	r, err := d.records().Get(id)
+	if err != nil || !r.JumpsToPane() {
+		return JumpOutput{}, false, nil
+	}
+	out, err := d.Jump(ctx, date, id, false)
+	if rex.Code(err) == rex.PaneNotFound {
+		return JumpOutput{}, false, nil
+	}
+	return out, err == nil, err
 }

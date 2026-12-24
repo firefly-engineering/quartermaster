@@ -35,3 +35,7 @@ harness.
 - Notifications, if ever wanted, are a separate process polling `worklog attention`.
 - Amended by [ADR 0018](0018-attention-reads-triage-and-events-from-the-note.md): `attention`
   also lists triage candidates, `stuck:` items and bosun's events, all written into the note.
+- Amended by [#491](https://github.com/firefly-engineering/quartermaster/issues/491): `refresh`
+  writes `blocked` on the record of a blocked pane, so the dashboard, which is a filter over
+  records, shows it. It is one key, written only when it changes, at most one tick old, not the
+  item state rejected above.

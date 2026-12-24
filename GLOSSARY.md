@@ -257,7 +257,8 @@ See **Note**: the day's note, which says what the day was and holds no work item
 
 ## Dashboard
 
-The static note whose views, over the **records**, show *Next*, what waits on the user (quick
+The static note whose views, over the **records**, show *Waiting on you* (the agents and publishes
+waiting on the user for something specific), *Next*, what waits on the user (quick
 feedback and design sessions apart), what runs, what is in review, the agent queue and the
 backlog, led by the **pulse**.
 

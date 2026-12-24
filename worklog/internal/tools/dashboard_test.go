@@ -299,3 +299,14 @@ func TestDashboardMarksModelAboveTierMinimum(t *testing.T) {
 		t.Errorf("second run: %+v", second)
 	}
 }
+
+// A base the view cannot be placed in leaves the page without its embed.
+func TestDashboardNeverEmbedsAMissingView(t *testing.T) {
+	t.Parallel()
+	old := strings.Replace(string(dashboard.Page()), "\n## Waiting on you\n\n![[Work items.base#Waiting on you]]\n", "", 1)
+	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), map[string]string{
+		dashboard.PageFile: old, dashboard.BaseFile: "views: []\n"}, true)
+	if got := results(runDashboard(t, d, "")); got[0] != DashboardKept || got[1] != DashboardKept {
+		t.Errorf("results: %v", got)
+	}
+}

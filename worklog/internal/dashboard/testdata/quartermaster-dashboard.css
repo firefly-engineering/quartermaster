@@ -13,7 +13,13 @@
   white-space: nowrap;
 }
 
+/* The ask is read in full. */
+.quartermaster-dashboard .bases-td[data-property="formula.ask"] * {
+  white-space: normal;
+}
+
 /* State accents, by the view's heading. */
+.quartermaster-dashboard [data-heading="Waiting on you"] { border-left: 4px solid var(--color-orange); padding-left: 8px; }
 .quartermaster-dashboard [data-heading="Next"] { border-left: 4px solid var(--color-green); padding-left: 8px; }
 .quartermaster-dashboard [data-heading="Quick feedback"] { border-left: 4px solid var(--color-yellow); padding-left: 8px; }
 .quartermaster-dashboard [data-heading="Design session"] { border-left: 4px solid var(--color-red); padding-left: 8px; }

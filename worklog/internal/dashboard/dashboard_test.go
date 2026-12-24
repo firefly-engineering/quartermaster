@@ -56,7 +56,7 @@ func TestSnippetGolden(t *testing.T) {
 var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
-	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPublish, record.KeyBranch, record.KeyForced, record.KeyCreated, record.KeyClosed, record.KeyDone,
+	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPublish, record.KeyBranch, record.KeyForced, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyDone,
 }
 
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).
@@ -110,7 +110,7 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 		check := func(where, expr string) {
 			t.Helper()
 			for _, name := range properties(expr) {
-				if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" {
+				if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" && name != "date" && name != "relative" && name != "mtime" {
 					t.Errorf("%s %s: %q names %q, which is not a record property", cfgName, where, expr, name)
 				}
 			}
@@ -138,7 +138,7 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 			for _, s := range v.Sort {
 				check(v.Name+" sort", s.Property)
 			}
-			if v.Name != Views[0] && len(v.Sort) != 0 {
+			if v.Name != ViewNext && len(v.Sort) != 0 {
 				t.Errorf("%s %s is sorted: only Next is", cfgName, v.Name)
 			}
 			if v.GroupBy.Property != "" {
@@ -161,7 +161,7 @@ func TestNextIsDerivedAndSortedByRankThenNext(t *testing.T) {
 	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
-	v := b.Views[0]
+	v := b.Views[slices.Index(Views, ViewNext)]
 	want := []string{formulaRank, record.KeyNext}
 	if v.Name != ViewNext || len(v.Sort) != 2 || v.Sort[0].Property != want[0] || v.Sort[1].Property != want[1] ||
 		v.Sort[0].Direction != "ASC" || v.Sort[1].Direction != "ASC" {
@@ -295,7 +295,7 @@ func TestActionFormula(t *testing.T) {
 	f := action()
 	for _, want := range []string{
 		`run.isEmpty()`, `state == "DONE"`, `state == "DROPPED"`, `link(run, `,
-		`if(state == "IN_REVIEW", "🔍 review"`, `"▶ " + route`, `"💬 discuss"`,
+		`if(state == "IN_REVIEW", "🔍 review"`, `blocked == true`, `"⤴ jump"`, `"▶ " + route`, `"💬 discuss"`,
 	} {
 		if !strings.Contains(f, want) {
 			t.Errorf("action formula lacks %s: %s", want, f)
@@ -315,7 +315,11 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range b.Views {
-		for _, col := range []string{record.KeyRepo, formulaAction, formulaModel} {
+		cols := []string{record.KeyRepo, formulaAction, formulaModel, formulaAge}
+		if v.Name == ViewWaiting {
+			cols = []string{formulaWait, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}
+		}
+		for _, col := range cols {
 			if !slices.Contains(v.Order, col) {
 				t.Errorf("%s lacks %s: %v", v.Name, col, v.Order)
 			}

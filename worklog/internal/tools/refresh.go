@@ -191,6 +191,9 @@ func headline(applied []refresh.Applied) string {
 		if a.PR != "" {
 			part += " pr set"
 		}
+		if a.Blocked != "" {
+			part += " " + a.Blocked
+		}
 		if a.Publish != "" {
 			part += " " + a.Publish
 		}

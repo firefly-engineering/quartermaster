@@ -989,3 +989,46 @@ func TestConfigCheckUsage(t *testing.T) {
 		}
 	}
 }
+
+// A ▶ on a record that waits in its pane, an agent at a prompt or a refused publish, jumps
+// there instead of sending (spec §9.1); one whose pane is gone sends as before.
+func TestSendJumpsToAWaitingPane(t *testing.T) {
+	t.Parallel()
+	h, vault, fake := ritualHost(t)
+	fake.Edit(func(s *rextest.State) {
+		s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2"})
+	})
+	add := func(id, fm string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vault, "items", id+".md"), []byte("---\nkind: send\n"+fm+"---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("prompted", "state: IN_PROGRESS\npane: w1/p2\nblocked: true\n")
+	add("refused", "state: WAITING\npane: w1/p2\npublish: refused\nsummary: 'publish refused: deny: x'\n")
+	add("gone", "state: IN_PROGRESS\npane: w1/p9\nblocked: true\n")
+
+	for _, id := range []string{"prompted", "refused"} {
+		fake.ClearCalls()
+		var out, errb bytes.Buffer
+		if code := run([]string{"send", vault, "2026-10-16", id}, &out, &errb, h); code != 0 {
+			t.Fatalf("%s: code %d, stderr %q", id, code, errb.String())
+		}
+		if got := fake.Writes(); got != "focus w1/p2\n" {
+			t.Errorf("%s wrote %q", id, got)
+		}
+	}
+	fake.ClearCalls()
+	var out, errb bytes.Buffer
+	run([]string{"send", vault, "2026-10-16", "gone"}, &out, &errb, h)
+	if strings.Contains(errb.String(), "jump") || strings.Contains(out.String(), "jumped") {
+		t.Errorf("a gone pane did not fall back to the send: %q %q", out.String(), errb.String())
+	}
+	out.Reset()
+	if code := run([]string{"send", t.TempDir(), "2026-10-16", "prompted"}, &out, &errb, h); code != 1 {
+		t.Errorf("another vault: code %d", code)
+	}
+}
