@@ -96,7 +96,8 @@ func (e *cloneEnv) write(path, body string) {
 	}
 }
 
-// A jj clone's bookmarked commits reach the project before the clone is deleted, and the run's
+// A jj clone's bookmarked commits reach the project before the clone is deleted, are abandoned
+// there (hidden, to be had by id), and the run's
 // qm/<name>/... bookmarks are removed with it (another live run's are kept); no workspace is
 // forgotten, no remote is left behind, and a bookmark the worker gave a name the project has
 // leaves the project's own as it was. What the worker did not bookmark goes with the directory.
@@ -115,6 +116,7 @@ func TestRemoveCloneFetchesJJ(t *testing.T) {
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "bookmarked")
 	e.do(e.jj, "", "-R", ws, "bookmark", "create", "issue-1", "-r", "@-")
 	e.do(e.jj, "", "-R", ws, "bookmark", "set", "main", "-r", "@-")
+	cid := e.do(e.jj, "", "-R", ws, "log", "--no-graph", "-r", "issue-1", "-T", "commit_id")
 	e.write(filepath.Join(ws, "b.txt"), "b\n")
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "unbookmarked")
 	before := jjp("workspace", "list")
@@ -136,11 +138,11 @@ func TestRemoveCloneFetchesJJ(t *testing.T) {
 		t.Errorf("the project's main changed:\n%s\nwas:\n%s", got, mainBefore)
 	}
 	log := jjp("log", "-r", "all()", "--no-graph", "-T", `description.first_line() ++ "|" ++ bookmarks ++ "\n"`)
-	if !strings.Contains(log, "bookmarked|") {
-		t.Errorf("project lacks bookmarked commit:\n%s", log)
+	if strings.Contains(log, "bookmarked|") {
+		t.Errorf("a commit of the run is visible:\n%s", log)
 	}
-	if strings.Contains(log, "unbookmarked|") {
-		t.Errorf("an unbookmarked commit is carried:\n%s", log)
+	if got := jjp("log", "--no-graph", "-r", cid, "-T", "description"); got != "bookmarked\n" {
+		t.Errorf("the fetched commit %s is %q", cid, got)
 	}
 	bms := jjp("bookmark", "list", "--all-remotes")
 	if strings.Contains(bms, "qm/issue-1/") {

@@ -18,9 +18,10 @@ import (
 const qmPrefix = "qm/"
 
 // cloneRemove fetches the commits of ws, a sandboxed run's clone of project (ADR 0025), into
-// project, removes the project's qm/<name>/... bookmarks for that run, then deletes ws. A fetch
-// or cleanup that fails leaves ws as it was, for the next refresh. Nothing is forgotten in
-// project: a clone is no workspace of it.
+// project, abandons those only that run keeps (abandonRun), in project and in the publisher's
+// repository of a git project, removes the qm/<name>/... bookmarks for that run, then deletes ws.
+// Its record is closed, so nothing publishes them again. A fetch or cleanup that fails leaves ws
+// as it was, for the next refresh. Nothing is forgotten in project: a clone is no workspace of it.
 //
 // The clone is the worker's: it may hold any config, hooks or fsmonitor command, which git or jj
 // run on `status`, a snapshot or a bookmark write. So refresh never runs either with the clone as
@@ -28,8 +29,8 @@ const qmPrefix = "qm/"
 // which git's upload-pack serves: it reads the clone's objects and refs and runs none of its
 // fsmonitor or hooks (TestRemoveCloneRunsNothingOfTheClone checks it). What is carried is
 // therefore what the worker committed and bookmarked (jj) or put on a branch (git); uncommitted
-// edits and unbookmarked commits go with the directory. Once the run's bookmarks are removed, any
-// commit only they kept is left to jj as abandoned work (or git's object store).
+// edits and unbookmarked commits go with the directory. An abandoned commit is hidden, not lost:
+// it stays in the store until that is collected, to be had by its id.
 func (g *gatherer) cloneRemove(ctx context.Context, project, ws string) error {
 	there, err := exists(ws)
 	if err != nil {
@@ -39,13 +40,21 @@ func (g *gatherer) cloneRemove(ctx context.Context, project, ws string) error {
 		return nil
 	}
 	owner, rname, name := dispatch.SplitCheckout(ws)
+	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
+	repoDir := project
 	if dispatch.IsJJ(project) {
-		err = g.withTempRemote(ctx, project, ws, name, nil)
+		err = g.jjFetch(ctx, project, ws, name)
 	} else {
+		repoDir = g.publisherJJ(owner + "/" + rname)
 		_, err = g.Git(ctx, append([]string{"-C", project, "fetch", "--no-tags", ws}, gitCloneFetchRefspecs(name)...)...)
 	}
 	if err != nil {
 		return fmt.Errorf("fetching the clone's commits into %s: %w", project, err)
+	}
+	if repoDir != "" {
+		if err := g.abandonRun(ctx, repoDir, name); err != nil {
+			return fmt.Errorf("abandoning %s's commits in %s: %w", name, repoDir, err)
+		}
 	}
 	match := func(b string) bool { return strings.HasPrefix(b, qmPrefix+name+"/") }
 	if err := g.dropProjectBookmarks(ctx, project, owner+"/"+rname, match); err != nil {
@@ -60,34 +69,31 @@ func gitCloneFetchRefspecs(name string) []string {
 	return []string{"+refs/heads/*:refs/heads/" + qmPrefix + name + "/*", "^refs/heads/" + qmPrefix + "*"}
 }
 
+// abandonRun abandons in repoDir, a jj repository, the commits only the fetch-back bookmarks of
+// run keep: ancestors of qm/<run>/... that are no ancestor of an immutable commit, another
+// bookmark, origin's included, a tag or a workspace's working copy, and have no descendant but
+// such commits, so nothing else is rebased. The bookmarks on them go with them.
+func (g *gatherer) abandonRun(ctx context.Context, repoDir, run string) error {
+	if g.JJ == nil {
+		return nil
+	}
+	mine := `glob:"` + qmPrefix + run + `/*"`
+	only := "(::bookmarks(" + mine + ") ~ ::(immutable_heads() | bookmarks(~" + mine +
+		") | remote_bookmarks() | tags() | working_copies()))"
+	_, err := g.signingJJ(ctx, "-R", repoDir, "--ignore-working-copy", "abandon", "-r", only+" ~ ::(~"+only+")")
+	return err
+}
+
 // jjFetch fetches ws into the jj project, as the remote qm-<name>, added and removed for the
 // fetch, and makes a local bookmark qm/<name>/<bookmark> of each fetched one whose name does not
 // start with qm/, so its commits stay referenced for publishing once the remote is gone without
-// ever nesting fetch-back bookmarks.
-func (g *gatherer) jjFetch(ctx context.Context, project, ws, name string) error {
-	return g.withTempRemote(ctx, project, ws, name, func(jj func(...string) (string, error), remote string) error {
-		// Commit ids, not names, go into the revsets: a bookmark's name is the worker's.
-		fetched, err := jj("bookmark", "list", "--remote", remote, "-T",
-			`if(normal_target, name ++ "\t" ++ normal_target.commit_id() ++ "\n")`)
-		if err != nil {
-			return err
-		}
-		for _, line := range strings.Split(fetched, "\n") {
-			b, id, ok := strings.Cut(line, "\t")
-			if !ok || strings.HasPrefix(b, qmPrefix) {
-				continue
-			}
-			if _, err := jj("bookmark", "set", "--allow-backwards", qmPrefix+name+"/"+b, "-r", id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// withTempRemote adds ws as remote qm-<name> in the jj project, fetches it, runs fn (if non-nil)
-// while the remote exists, and removes the remote on return.
-func (g *gatherer) withTempRemote(ctx context.Context, project, ws, name string, fn func(jj func(...string) (string, error), remote string) error) (err error) {
+// ever nesting fetch-back bookmarks. What an earlier fetch of the run left is abandoned first
+// (abandonRun): the versions the publisher rewrote and did not push, and those the worker has
+// since replaced.
+func (g *gatherer) jjFetch(ctx context.Context, project, ws, name string) (err error) {
+	if err := g.abandonRun(ctx, project, name); err != nil {
+		return err
+	}
 	remote := "qm-" + name
 	jj := func(args ...string) (string, error) {
 		out, err := g.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
@@ -114,8 +120,20 @@ func (g *gatherer) withTempRemote(ctx context.Context, project, ws, name string,
 	if _, err := jj("git", "fetch", "--remote", remote); err != nil {
 		return err
 	}
-	if fn != nil {
-		return fn(jj, remote)
+	// Commit ids, not names, go into the revsets: a bookmark's name is the worker's.
+	fetched, err := jj("bookmark", "list", "--remote", remote, "-T",
+		`if(normal_target, name ++ "\t" ++ normal_target.commit_id() ++ "\n")`)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(fetched, "\n") {
+		b, id, ok := strings.Cut(line, "\t")
+		if !ok || strings.HasPrefix(b, qmPrefix) {
+			continue
+		}
+		if _, err := jj("bookmark", "set", "--allow-backwards", qmPrefix+name+"/"+b, "-r", id); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -147,11 +165,8 @@ func (g *gatherer) dropProjectBookmarks(ctx context.Context, project, repo strin
 // project (if it exists and holds any qm/* bookmark) and forgets any remaining matching local
 // qm/* bookmarks there.
 func (g *gatherer) cleanPublisherBookmarks(ctx context.Context, repo string, drop func(string) bool) error {
-	if g.PublisherDir == "" || g.JJ == nil {
-		return nil
-	}
-	pub := filepath.Join(g.PublisherDir, filepath.FromSlash(repo))
-	if !dispatch.IsJJ(pub) {
+	pub := g.publisherJJ(repo)
+	if pub == "" || g.JJ == nil {
 		return nil
 	}
 	has, err := g.signingJJ(ctx, "-R", pub, "--ignore-working-copy", "bookmark", "list", "--all-remotes", "glob:"+qmPrefix+"*", "-T", `name ++ "\n"`)
@@ -165,6 +180,17 @@ func (g *gatherer) cleanPublisherBookmarks(ctx context.Context, repo string, dro
 		return err
 	}
 	return g.jjForgetBookmarks(ctx, pub, drop)
+}
+
+// publisherJJ is the publisher's jj repository of repo, a git project; "" when it has none.
+func (g *gatherer) publisherJJ(repo string) string {
+	if g.PublisherDir == "" {
+		return ""
+	}
+	if dir := filepath.Join(g.PublisherDir, filepath.FromSlash(repo)); dispatch.IsJJ(dir) {
+		return dir
+	}
+	return ""
 }
 
 // jjForgetBookmarks forgets every local bookmark under qm/* in repoDir for which drop returns true.
