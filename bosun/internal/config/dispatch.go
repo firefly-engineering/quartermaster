@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -42,6 +43,18 @@ type Limits struct {
 	MaxInReview *int `toml:"max_in_review"`
 	// BatchMax caps a batch's members (ADR 0023); nil is no cap, otherwise 2 or more.
 	BatchMax *int `toml:"batch_max"`
+	// StaleAfter is how long a ready issue is skipped for the same unexpected reason before bosun
+	// raises an event, a Go duration; empty turns the check off.
+	StaleAfter string `toml:"stale_after"`
+}
+
+// Stale is StaleAfter of a validated table, 0 for a nil one or with the check off.
+func (l *Limits) Stale() time.Duration {
+	if l == nil {
+		return 0
+	}
+	d, _ := time.ParseDuration(l.StaleAfter)
+	return d
 }
 
 // LinearWorkspace is one Linear workspace bosun reaches, as the worklog's [linear.<workspace>]

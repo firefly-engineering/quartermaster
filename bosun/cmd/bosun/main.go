@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pace"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/stale"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
@@ -290,6 +292,8 @@ func runTick(cfg config.Config, stdout io.Writer, h host) (err error) {
 		failAll(rec, "dispatch", projectsWith(all, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return errors.Join(expErr, err, flushEvents(ctx, all, h, rec))
 	}
+	off := slices.DeleteFunc(projectsWith(all, func(p config.Project) bool { return p.Dispatch != nil }),
+		func(repo string) bool { _, on := cfg.Projects[repo]; return on })
 	// The worklog's config declares each project's Linear team and perimeter (spec §3, ADR 0024);
 	// the passes need them. Read after the wildcards are expanded, so an expanded project gets
 	// its team and perimeter too.
@@ -319,7 +323,7 @@ func runTick(cfg config.Config, stdout io.Writer, h host) (err error) {
 	refreshErr := skippable(held, "refresh", func() error { return refreshNote(ctx, cfg, stdout, h, rec, mark) })
 	err = errors.Join(expErr, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo, mark) }),
-		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo, failing, mark) }))
+		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo, failing, off, mark) }))
 	changed = changed || bo.Changed()
 	err = errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
 	// The pulse comes last, so it counts what this tick wrote.
@@ -590,11 +594,11 @@ func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 	return worklog.New(runner(path, h.environ), cfg.Worklog.Config), nil
 }
 
-// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table. With
-// none, it looks up neither gh, the worklog nor Linear. A GitHub project's issues need gh on
-// PATH; with it missing the pass reports each such project and still serves the Linear ones.
-func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store, failing map[string][]string, changed func()) error {
-	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
+// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; off is
+// those that have one and are switched off. With neither, it looks up neither gh, the worklog nor
+// Linear. A GitHub project's issues need gh on PATH; with it missing the pass reports each such project and still serves the Linear ones.
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store, failing map[string][]string, off []string, changed func()) error {
+	if len(off) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
 	wl, err := worklogClient(cfg, h)
@@ -602,7 +606,19 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h), Preflight: failing, Changed: changed}
+	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h), Preflight: failing, Off: off, Changed: changed}
+	// With no stale_after the check is off: no state is kept, and none is left to age.
+	if dir != "" {
+		path := filepath.Join(dir, stale.File)
+		if after := cfg.Dispatch.Stale(); after > 0 {
+			if p.Stale, err = stale.Open(path, after); err != nil {
+				return fmt.Errorf("dispatch: %w", err)
+			}
+			p.Stale.Now = h.nowTime
+		} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("dispatch: %w", err)
+		}
+	}
 	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
 	// check that cannot run holds back everything.
 	p.Rituals, p.RitualsErr = wl.Rituals(ctx)
@@ -634,7 +650,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		// Losing the state only costs the next pass a full list: say so, and do not fail the tick.
 		_, _ = fmt.Fprintf(stdout, "dispatch: %v; the next pass lists in full\n", serr)
 	}
-	return err
+	return errors.Join(err, p.Stale.Save())
 }
 
 // agyTimeout bounds `agy usage --json`, which makes no model call.
