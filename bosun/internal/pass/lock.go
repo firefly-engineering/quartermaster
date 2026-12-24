@@ -36,5 +36,10 @@ func Lock(path string) (func(), error) {
 		}
 		return nil, err
 	}
-	return func() { _ = f.Close() }, nil // closing the descriptor releases the lock
+	// Unlocked before the close: a child being forked holds a copy of the descriptor until its
+	// exec, which would keep a lock that only closing releases.
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
 }
