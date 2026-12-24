@@ -74,9 +74,9 @@ func (f *fakeRex) run(_ context.Context, args ...string) ([]byte, error) {
 		f.started, f.pasted = true, true
 		f.calls = append(f.calls, m+" "+in["event"].(map[string]any)["payload"].(map[string]any)["text"].(string))
 		return []byte(`{}`), nil
-	case "session.set_block_label", "session.close_window":
+	case "session.set_block_label", "session.set_window_label", "session.close_window":
 		f.calls = append(f.calls, m+" "+args[3])
-		if m == "session.close_window" && in["window_id"] != "window:w2" {
+		if (m == "session.close_window" || m == "session.set_window_label") && in["window_id"] != "window:w2" {
 			return nil, notFoundExit(args, "not_found")
 		}
 		return []byte(`{}`), nil
@@ -204,6 +204,39 @@ func TestTabClose(t *testing.T) {
 	}
 	if err := c.TabClose(t.Context(), sess+"/window:gone"); Code(err) != TabNotFound {
 		t.Fatalf("%v, code %q", err, Code(err))
+	}
+}
+
+func TestTabRename(t *testing.T) {
+	t.Parallel()
+	f := &fakeRex{t: t}
+	c := Client{Run: f.run}
+	if err := c.TabRename(t.Context(), sess+"/window:w2", "quartermaster-518 fix CI"); err != nil {
+		t.Fatal(err)
+	}
+	want := `session.set_window_label {"label":"quartermaster-518 fix CI","session_id":"session:s1","window_id":"window:w2"}`
+	if !slices.Equal(f.calls, []string{want}) {
+		t.Fatalf("calls %q, want [%q]", f.calls, want)
+	}
+	if err := c.TabRename(t.Context(), sess+"/window:gone", "x"); Code(err) != TabNotFound {
+		t.Fatalf("%v, code %q", err, Code(err))
+	}
+	if err := c.TabRename(t.Context(), "bad-id", "x"); err == nil {
+		t.Fatal("bad tab id succeeded")
+	}
+}
+
+func TestTabOf(t *testing.T) {
+	t.Parallel()
+	c := Client{Run: (&fakeRex{t: t}).run}
+	tab, panes, err := c.TabOf(t.Context(), sess+"/"+agent)
+	if err != nil || tab != sess+"/window:w2" || !slices.Equal(panes, []string{sess + "/" + agent}) {
+		t.Fatalf("TabOf = %q, %q, %v", tab, panes, err)
+	}
+	for _, id := range []string{sess + "/block:gone", "session:gone/" + shell} {
+		if _, _, err := c.TabOf(t.Context(), id); Code(err) != PaneNotFound {
+			t.Errorf("TabOf(%s): %v, code %q", id, err, Code(err))
+		}
 	}
 }
 

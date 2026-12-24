@@ -3,6 +3,9 @@ package send
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 func TestAgentName(t *testing.T) {
@@ -43,4 +46,66 @@ func validName(s string) bool {
 		return false
 	}
 	return strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789_-") == ""
+}
+
+func TestTabLabel(t *testing.T) {
+	t.Parallel()
+	longTitle := "A re-publish starts two CI runs for one head, and the cancelled one makes the PR read as stuck"
+	for _, c := range []struct {
+		name string
+		rec  record.Record
+		want string
+	}{
+		{
+			name: "id and title",
+			rec:  record.Record{ID: "quartermaster-518", Title: "a re-publish starts two CI runs"},
+			want: "quartermaster-518 a re-publish starts two CI runs",
+		},
+		{
+			name: "implement route omitted",
+			rec:  record.Record{ID: "quartermaster-518", Route: "/implement", Title: "a re-publish starts two CI runs"},
+			want: "quartermaster-518 a re-publish starts two CI runs",
+		},
+		{
+			name: "mass-implement route omitted",
+			rec:  record.Record{ID: "batch-c", Route: "/mass-implement", Title: "Run batch"},
+			want: "batch-c Run batch",
+		},
+		{
+			name: "triage route leads",
+			rec:  record.Record{ID: "quartermaster-518", Route: "/triage", Title: "a re-publish starts two CI runs"},
+			want: "triage quartermaster-518 a re-publish starts two CI runs",
+		},
+		{
+			name: "other non-implementation route leads",
+			rec:  record.Record{ID: "session-store", Route: "/grill-with-docs", Title: "which session store?"},
+			want: "grill-with-docs session-store which session store?",
+		},
+		{
+			name: "empty title",
+			rec:  record.Record{ID: "quartermaster-518", Route: "/triage"},
+			want: "triage quartermaster-518",
+		},
+		{
+			name: "whitespace and control characters collapsed",
+			rec:  record.Record{ID: "quartermaster-518", Title: "  two\n\tlines\x07 here  "},
+			want: "quartermaster-518 two lines here",
+		},
+		{
+			name: "long title cut to MaxTabLabel",
+			rec:  record.Record{ID: "quartermaster-518", Title: longTitle},
+			want: "quartermaster-518 A re-publish starts two CI runs for one head,…",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := TabLabel(&c.rec)
+			if got != c.want {
+				t.Errorf("TabLabel = %q (%d runes), want %q (%d runes)", got, utf8.RuneCountInString(got), c.want, utf8.RuneCountInString(c.want))
+			}
+			if utf8.RuneCountInString(got) > MaxTabLabel {
+				t.Errorf("TabLabel exceeds MaxTabLabel (%d): %q", MaxTabLabel, got)
+			}
+		})
+	}
 }

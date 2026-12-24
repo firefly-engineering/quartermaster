@@ -94,10 +94,11 @@ func TestPromptSend(t *testing.T) {
 	for _, c := range []struct {
 		name, tier, pane string
 		command          string // the prompt's command, as the pane's harness runs it
+		tabLabel         string // tab renamed after delivery, when the picked agent bears a spawn name
 	}{
-		{"no tier goes to default", "", "w1/p6", "/grill-with-docs"},
-		{"a tier [tiers] lists", "basic-implementation", "w1/p2", "/skill:grill-with-docs"},
-		{"a tier [tiers] does not list", "design", "w1/p6", "/grill-with-docs"},
+		{"no tier goes to default", "", "w1/p6", "/grill-with-docs", ""},
+		{"a tier [tiers] lists", "basic-implementation", "w1/p2", "/skill:grill-with-docs", "tab-label w1/t2 session-store which session store?\n"},
+		{"a tier [tiers] does not list", "design", "w1/p6", "/grill-with-docs", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -120,7 +121,7 @@ func TestPromptSend(t *testing.T) {
 				}
 			}
 			if want := prompt(c.pane, c.command+" https://github.com/acme/web/issues/14\n\n"+
-				send.Closing(send.Item("session-store"), path)); h.Writes() != want {
+				send.Closing(send.Item("session-store"), path)) + c.tabLabel; h.Writes() != want {
 				t.Errorf("rex got\n%s\nwant\n%s", h.Writes(), want)
 			}
 			if r := d.rec(t, "session-store"); r.Pane != c.pane || r.WS != "" || r.State != note.Todo {
@@ -199,7 +200,8 @@ func TestPromptSendSpawns(t *testing.T) {
 				t.Errorf("result %+v", out)
 			}
 			want := "window new w1 " + c.agent + " /src/web\n" + start("w1/p9", c.agent, c.start) +
-				prompt("w1/p9", c.command+" https://github.com/acme/web/issues/14\n\n"+send.Closing(send.Item("session-store"), path))
+				prompt("w1/p9", c.command+" https://github.com/acme/web/issues/14\n\n"+send.Closing(send.Item("session-store"), path)) +
+				"tab-label w1/t9 session-store which session store?\n"
 			if got := h.Writes(); got != want {
 				t.Errorf("rex got\n%s\nwant\n%s", got, want)
 			}
@@ -355,7 +357,8 @@ func TestPromptSendToRepo(t *testing.T) {
 			calls := h.Writes()
 			want := prompt(c.pane, "/grill-with-docs https://github.com/acme/web/issues/14\n\n"+send.Closing(send.Item("session-store"), path))
 			if c.create != "" {
-				want = "new " + c.create + " " + checkout + "\n" + start("w9/p1", "web-claude-claude", "claude") + want
+				want = "new " + c.create + " " + checkout + "\n" + start("w9/p1", "web-claude-claude", "claude") + want +
+					"tab-label w9/t1 session-store which session store?\n"
 			}
 			if calls != want {
 				t.Errorf("rex got\n%s\nwant\n%s", calls, want)

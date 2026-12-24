@@ -352,6 +352,52 @@ func (c Client) TabClose(ctx context.Context, id string) error {
 	return gone(err, TabNotFound)
 }
 
+// TabRename is `session.set_window_label`: it sets the label of tab id (`<session_id>/<window_id>`,
+// at most 128 characters with no control characters). A tab, or a session, that does not exist
+// is an error whose Code is TabNotFound.
+func (c Client) TabRename(ctx context.Context, id, label string) error {
+	s, w, err := split(id)
+	if err != nil {
+		return err
+	}
+	err = c.call(ctx, nil, "session.set_window_label", map[string]string{"session_id": s, "window_id": w, "label": label})
+	return gone(err, TabNotFound)
+}
+
+// TabOf is the tab of pane and every pane id in that tab, read from `session.list_blocks`
+// without inspecting any pane's process. A pane, or a session, that does not exist is an error
+// whose Code is PaneNotFound.
+func (c Client) TabOf(ctx context.Context, pane string) (tab string, panes []string, err error) {
+	s, b, err := split(pane)
+	if err != nil {
+		return "", nil, err
+	}
+	blocks, err := c.blocks(ctx, s)
+	if err != nil {
+		return "", nil, gone(err, PaneNotFound)
+	}
+	var w string
+	found := false
+	for _, bl := range blocks {
+		if bl.ID == b {
+			w, found = bl.Window, true
+			break
+		}
+	}
+	if !found {
+		return "", nil, &notFound{err: fmt.Errorf("rex: no block %s in session %s", b, s), want: PaneNotFound}
+	}
+	if w == "" {
+		return "", nil, nil
+	}
+	for _, bl := range blocks {
+		if bl.Window == w {
+			panes = append(panes, join(s, bl.ID))
+		}
+	}
+	return join(s, w), panes, nil
+}
+
 // AgentStart labels pane's block name, then types command and args into its shell and presses
 // Enter: rex has no agent kinds, so command is the program to run. It returns once the program is
 // in the foreground and has reported a status. Not by Patience is an error, and nothing more is

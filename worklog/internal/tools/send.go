@@ -22,7 +22,7 @@ type PromptSendOutput struct {
 	// Model and Harness are the channel the agent runs on, recorded on the record with the pane.
 	Model    string   `json:"model,omitempty" jsonschema:"the model the agent runs, by its name in config; recorded on the record with the pane"`
 	Harness  string   `json:"harness,omitempty" jsonschema:"the harness it runs through, by its name in config"`
-	Warnings []string `json:"warnings,omitempty" jsonschema:"one line each: the quota that is ahead of pace and why, when no channel that may run the work had headroom and the send went ahead anyway"`
+	Warnings []string `json:"warnings,omitempty" jsonschema:"one line each: a quota ahead of pace used anyway when no qualifying channel had headroom, or a tab rename that failed"`
 }
 
 // promptSend sends a record's prompt block to its session, as `worklog send` does

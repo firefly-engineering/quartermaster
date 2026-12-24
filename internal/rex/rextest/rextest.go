@@ -87,8 +87,9 @@ type Copy struct{ From, To string }
 
 // Session is one rex session: a workspace.
 type Session struct {
-	ID, Label string
-	Blocks    []Block
+	ID, Label    string
+	Blocks       []Block
+	WindowLabels map[string]string // window_id -> label; updated by window new/run and tab-label
 }
 
 // Block is one block of a session, a pane, in its window, a tab.
@@ -145,6 +146,22 @@ func (s *State) Block(id string) *Block {
 		return nil
 	}
 	return &s.Sessions[sess].Blocks[b]
+}
+
+// TabLabel is the label of tab id (`<session>/<window>`), "" when there is none.
+func (s *State) TabLabel(id string) string {
+	sid, wid, _ := strings.Cut(id, "/")
+	if i := s.session(sid); i >= 0 {
+		return s.Sessions[i].WindowLabels[wid]
+	}
+	return ""
+}
+
+func setWindowLabel(sess *Session, win, label string) {
+	if sess.WindowLabels == nil {
+		sess.WindowLabels = map[string]string{}
+	}
+	sess.WindowLabels[win] = label
 }
 
 func (s *State) session(id string) int {
@@ -261,6 +278,7 @@ func (f *Fake) Edit(edit func(*State)) {
 //	session.list_blocks <session>
 //	process <pane>, program_status <pane>
 //	label <pane> <name>
+//	tab-label <tab> <label>
 //	paste <pane> <text>
 //	send-key <pane> <key>
 //	capture <pane>
@@ -393,17 +411,26 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 	case "window run":
 		n := next()
 		sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: "t" + n, Cwd: c.cwd, Label: c.label})
+		setWindowLabel(sess, "t"+n, c.label)
 		return []byte(`{"session_id":"` + sess.ID + `","block_ids":["p` + n + `"]}`), nil
 	case "window new":
 		n := next()
 		sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: "t" + n, Cwd: c.cwd})
+		setWindowLabel(sess, "t"+n, c.label)
 		return []byte(`{"block_ids":["p` + n + `"]}`), nil
+	case "tab-label":
+		if !slices.ContainsFunc(sess.Blocks, func(b Block) bool { return b.Window == c.target }) {
+			return nil, gone("not_found")
+		}
+		setWindowLabel(sess, c.target, c.text)
+		return []byte(`{}`), nil
 	case "close":
 		kept := slices.DeleteFunc(slices.Clone(sess.Blocks), func(b Block) bool { return b.Window == c.target })
 		if len(kept) == len(sess.Blocks) {
 			return nil, gone("not_found")
 		}
 		sess.Blocks = kept
+		delete(sess.WindowLabels, c.target)
 		return []byte(`{}`), nil
 	}
 	j := slices.IndexFunc(sess.Blocks, func(b Block) bool { return b.ID == c.target })
@@ -497,7 +524,7 @@ func (c call) String() string {
 		return c.name
 	case "session.list_blocks":
 		return c.name + " " + c.session
-	case "label", "paste":
+	case "label", "tab-label", "paste":
 		return c.name + " " + pane + " " + c.text
 	case "send-key":
 		return c.name + " " + pane + " " + c.text
@@ -548,6 +575,8 @@ func parse(args []string) (call, error) {
 			c.name = in.Method
 		case "session.set_block_label":
 			c.name, c.text = "label", in.Label
+		case "session.set_window_label":
+			c.name, c.target, c.text = "tab-label", in.Window, in.Label
 		case "block.event":
 			if in.Event.Type != "paste" {
 				return call{}, bad

@@ -1070,7 +1070,14 @@ alone, not `prompt_send`'s. Then, in one switch:
    (`send.Closing`): update work item `<id>`, or `owner/repo#N` for a prompt no block
    holds, in the record at its path. A send fails, and records nothing,
    when the agent does not take its prompt: no `working` or `blocked`, nor a status newer
-   than the send, within 15 s ([ADR 0012]).
+   than the send, within 15 s ([ADR 0012]). Once the prompt is taken, when the send is for a
+   record, the agent bears a spawn name (`send.ChannelOf` named: its pane keeps
+   `<repo>-<harness>-<model>[-<k>]`) and its tab holds only that pane, send renames the tab
+   (`session.set_window_label`) to the record: `<id> <title>`, led by its route (without `/`)
+   when the route is not an implementation (`/implement`, `/mass-implement`), cut to 64
+   characters (`send.TabLabel`). A tab the developer arranged, or one with several panes, is
+   left alone; a second record sent to the same agent relabels its tab; a rename that fails is
+   a `warnings` line and never fails the send; nothing reads the tab's label back.
 6. Record the pane on the record, through the engine ([§7]): its `pane` becomes the agent's,
    replacing any it had, and its `model` and `harness` the channel's (step 2), in the same write. A
    record with `ws` is a `fresh` dispatch's (§9.2) and stays as it is:
