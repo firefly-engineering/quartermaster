@@ -96,13 +96,20 @@ func (e *cloneEnv) write(path, body string) {
 	}
 }
 
-// A jj clone's bookmarked commits reach the project under qm/<name>/, before the clone is
-// deleted; no workspace is forgotten, no remote is left behind, and a bookmark the worker gave a
-// name the project has is carried, not lost, and leaves the project's own as it was. What the
-// worker did not bookmark goes with the directory.
+// A jj clone's bookmarked commits reach the project before the clone is deleted, and the run's
+// qm/<name>/... bookmarks are removed with it (another live run's are kept); no workspace is
+// forgotten, no remote is left behind, and a bookmark the worker gave a name the project has
+// leaves the project's own as it was. What the worker did not bookmark goes with the directory.
 func TestRemoveCloneFetchesJJ(t *testing.T) {
 	t.Parallel()
 	e := newCloneEnv(t, true)
+	jjp := func(args ...string) string {
+		return e.do(e.jj, "", append([]string{"-R", e.project, "--ignore-working-copy"}, args...)...)
+	}
+	// Earlier publish bookmarks for this run, and another live run's bookmarks.
+	jjp("bookmark", "create", "qm/issue-1/prev", "-r", "main@origin")
+	jjp("bookmark", "create", "qm/issue-2/issue-2", "-r", "main@origin")
+
 	ws := e.clone("issue-1", true)
 	e.write(filepath.Join(ws, "a.txt"), "a\n")
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "bookmarked")
@@ -110,17 +117,14 @@ func TestRemoveCloneFetchesJJ(t *testing.T) {
 	e.do(e.jj, "", "-R", ws, "bookmark", "set", "main", "-r", "@-")
 	e.write(filepath.Join(ws, "b.txt"), "b\n")
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "unbookmarked")
-	before := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "workspace", "list")
-	mainBefore := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "list", "main")
+	before := jjp("workspace", "list")
+	mainBefore := jjp("bookmark", "list", "main")
 
 	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
 		t.Fatalf("kept: %s", reason)
 	}
 	if _, err := os.Lstat(ws); err == nil {
 		t.Error("the clone is still there")
-	}
-	jjp := func(args ...string) string {
-		return e.do(e.jj, "", append([]string{"-R", e.project, "--ignore-working-copy"}, args...)...)
 	}
 	if got := jjp("workspace", "list"); got != before {
 		t.Errorf("workspaces:\n%s\nwere:\n%s", got, before)
@@ -132,16 +136,21 @@ func TestRemoveCloneFetchesJJ(t *testing.T) {
 		t.Errorf("the project's main changed:\n%s\nwas:\n%s", got, mainBefore)
 	}
 	log := jjp("log", "-r", "all()", "--no-graph", "-T", `description.first_line() ++ "|" ++ bookmarks ++ "\n"`)
-	for _, want := range []string{"bookmarked|qm/issue-1/issue-1", "qm/issue-1/main"} {
-		if !strings.Contains(log, want) {
-			t.Errorf("project lacks %q:\n%s", want, log)
-		}
+	if !strings.Contains(log, "bookmarked|") {
+		t.Errorf("project lacks bookmarked commit:\n%s", log)
 	}
-	if strings.Contains(log, "unbookmarked|qm") {
+	if strings.Contains(log, "unbookmarked|") {
 		t.Errorf("an unbookmarked commit is carried:\n%s", log)
 	}
-	if strings.Contains(log, " issue-1 ") || strings.Contains(log, "|issue-1 ") {
-		t.Errorf("a worker's bookmark is a top-level one of the project:\n%s", log)
+	bms := jjp("bookmark", "list", "--all-remotes")
+	if strings.Contains(bms, "qm/issue-1/") {
+		t.Errorf("project still holds qm/issue-1/ bookmarks:\n%s", bms)
+	}
+	if !strings.Contains(bms, "qm/issue-2/issue-2:") {
+		t.Errorf("another live run's bookmark was dropped:\n%s", bms)
+	}
+	if strings.Contains(bms, "\nissue-1:") || strings.HasPrefix(bms, "issue-1:") {
+		t.Errorf("a worker's bookmark is a top-level one of the project:\n%s", bms)
 	}
 }
 
@@ -226,23 +235,125 @@ func TestRemoveCloneFetchFailsJJ(t *testing.T) {
 	}
 }
 
-// A git clone's branches are fetched, namespaced by the checkout, before it is deleted.
+// A git clone's branches are fetched into the project's store before it is deleted, and the
+// run's qm/<name>/... branches are removed with it while another live run's are kept.
 func TestRemoveCloneGit(t *testing.T) {
 	t.Parallel()
 	e := newCloneEnv(t, false)
+	e.do(e.git, e.project, "branch", "qm/issue-1/prev", "HEAD")
+	e.do(e.git, e.project, "branch", "qm/issue-2/issue-2", "HEAD")
 	ws := e.clone("issue-1", false)
 	e.write(filepath.Join(ws, "a.txt"), "a\n")
 	e.do(e.git, ws, "add", ".")
 	e.do(e.git, ws, "commit", "-m", "work")
+	cid := strings.TrimSpace(e.do(e.git, ws, "rev-parse", "HEAD"))
 	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
 		t.Fatalf("kept: %s", reason)
 	}
 	if _, err := os.Lstat(ws); err == nil {
 		t.Error("the clone is still there")
 	}
-	if got := e.do(e.git, "", "-C", e.project, "log", "-1", "--format=%s", "qm/issue-1/issue-1"); strings.TrimSpace(got) != "work" {
-		t.Errorf("the branch's tip is %q", got)
+	if got := e.do(e.git, "", "-C", e.project, "log", "-1", "--format=%s", cid); strings.TrimSpace(got) != "work" {
+		t.Errorf("fetched commit %s is %q, want work", cid, got)
 	}
+	refs := e.do(e.git, "", "-C", e.project, "for-each-ref")
+	if strings.Contains(refs, "refs/heads/qm/issue-1/") {
+		t.Errorf("project still holds qm/issue-1/ refs:\n%s", refs)
+	}
+	if !strings.Contains(refs, "refs/heads/qm/issue-2/issue-2") {
+		t.Errorf("another live run's ref was dropped:\n%s", refs)
+	}
+}
+
+// Fetch-back never copies a bookmark whose name starts with qm/, so two runs in a row never
+// produce nested qm/.../qm/... bookmarks in either a jj or a git project.
+func TestFetchBackSkipsQMBookmarks(t *testing.T) {
+	t.Parallel()
+	t.Run("jj", func(t *testing.T) {
+		t.Parallel()
+		e := newCloneEnv(t, true)
+		jjp := func(args ...string) string {
+			return e.do(e.jj, "", append([]string{"-R", e.project, "--ignore-working-copy"}, args...)...)
+		}
+		ws1 := e.clone("issue-1", true)
+		e.write(filepath.Join(ws1, "a.txt"), "a\n")
+		e.do(e.jj, "", "-R", ws1, "commit", "-m", "one")
+		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "feat-1", "-r", "@-")
+		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "qm/old/main", "-r", "main@origin")
+		if err := e.g.jjFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Second run whose clone carries a qm/... bookmark too.
+		ws2 := e.clone("issue-2", true)
+		e.write(filepath.Join(ws2, "b.txt"), "b\n")
+		e.do(e.jj, "", "-R", ws2, "commit", "-m", "two")
+		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "feat-2", "-r", "@-")
+		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "qm/issue-1/feat-1", "-r", "main@origin")
+		if err := e.g.jjFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
+			t.Fatal(err)
+		}
+
+		bms := jjp("bookmark", "list", "-T", `if(!remote, name ++ "\n")`)
+		for _, want := range []string{"qm/issue-1/feat-1", "qm/issue-2/feat-2"} {
+			if !strings.Contains(bms, want) {
+				t.Errorf("project lacks %q:\n%s", want, bms)
+			}
+		}
+		for _, line := range strings.Split(bms, "\n") {
+			if strings.Count(line, "qm/") > 1 {
+				t.Errorf("nested qm/ bookmark created: %q\nfull list:\n%s", line, bms)
+			}
+		}
+	})
+
+	t.Run("git", func(t *testing.T) {
+		t.Parallel()
+		e := newCloneEnv(t, false)
+		e.g.PublisherDir = t.TempDir()
+		ws1 := e.clone("issue-1", false)
+		e.write(filepath.Join(ws1, "a.txt"), "a\n")
+		e.do(e.git, ws1, "add", ".")
+		e.do(e.git, ws1, "commit", "-m", "one")
+		e.do(e.git, ws1, "branch", "qm/old/main", "HEAD")
+
+		pub, err := e.g.publisherRepo(t.Context(), "o/r", e.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.g.fetchRun(t.Context(), e.project, pub, ws1, "issue-1"); err != nil {
+			t.Fatal(err)
+		}
+		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")
+		if !strings.Contains(refs, "refs/heads/qm/issue-1/issue-1") {
+			t.Errorf("project lacks qm/issue-1/issue-1:\n%s", refs)
+		}
+		for _, line := range strings.Split(refs, "\n") {
+			if strings.Count(line, "qm/") > 1 {
+				t.Errorf("nested qm/ git ref created: %q", line)
+			}
+		}
+		bms := e.do(e.jj, "", "-R", pub, "--ignore-working-copy", "bookmark", "list", "-T", `if(!remote, name ++ "\n")`)
+		if !strings.Contains(bms, "qm/issue-1/issue-1") {
+			t.Errorf("publisher repo lacks qm/issue-1/issue-1:\n%s", bms)
+		}
+		for _, line := range strings.Split(bms, "\n") {
+			if strings.Count(line, "qm/") > 1 {
+				t.Errorf("nested qm/ publisher bookmark created: %q", line)
+			}
+		}
+
+		// Removing the checkout also removes qm/issue-1/... from both project and publisher repo.
+		if reason := e.g.removeCheckout(t.Context(), ws1); reason != "" {
+			t.Fatalf("kept: %s", reason)
+		}
+		if got := e.do(e.git, "", "-C", e.project, "for-each-ref", "refs/heads/qm/issue-1/"); got != "" {
+			t.Errorf("project still holds qm/issue-1/ refs:\n%s", got)
+		}
+		if got := e.do(e.jj, "", "-R", pub, "--ignore-working-copy", "bookmark", "list", "glob:qm/issue-1/*"); got != "" {
+			t.Errorf("publisher repo still holds qm/issue-1/ bookmarks:\n%s", got)
+		}
+	})
 }
 
 // A jj workspace of the project, a sandboxed run's with sandbox_checkout = "workspace" too, is no
@@ -304,4 +415,116 @@ func TestRefreshSkipsFailedCloneFetch(t *testing.T) {
 	if r := v.get("i1"); r.WS != ws {
 		t.Errorf("ws dropped: %+v", r)
 	}
+}
+
+// Refresh removes qm/... bookmarks left by an earlier version (including nested ones) the first
+// time it meets a project with no live run of that name, while keeping a live run's own bookmarks.
+func TestRefreshSweepsStaleQMBookmarks(t *testing.T) {
+	t.Parallel()
+	t.Run("jj", func(t *testing.T) {
+		t.Parallel()
+		e := newCloneEnv(t, true)
+		jjp := func(args ...string) string {
+			return e.do(e.jj, "", append([]string{"-R", e.project, "--ignore-working-copy"}, args...)...)
+		}
+		for _, bm := range []string{
+			"qm/issue-479/main",
+			"qm/orphan/feat",
+			"qm/issue-485/qm/issue-468/qm/issue-477/main",
+			"qm/live-1/live-1",
+			"qm/live-1/qm/old/main",
+		} {
+			jjp("bookmark", "create", bm, "-r", "main@origin")
+		}
+		liveWS := filepath.Join(e.root, "o", "r", "live-1")
+		v := newVault(t)
+		v.add("r-479", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#479\nclosed: 2026-10-01\n")
+		v.add("r-live", "state: IN_REVIEW\nkind: issue\nrepo: o/r\nref: o/r#2\nws: "+liveWS+"\n")
+		rec := e.g.Reconciler
+		rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#2": {out: issue("OPEN", "", "")}}}).run)
+		rec.Rex = rextest.New(t).Client()
+
+		v.run(rec)
+
+		bms := jjp("bookmark", "list", "-T", `if(!remote, name ++ "\n")`)
+		for _, gone := range []string{
+			"qm/issue-479/main",
+			"qm/orphan/feat",
+			"qm/issue-485/qm/issue-468/qm/issue-477/main",
+			"qm/live-1/qm/old/main",
+		} {
+			if strings.Contains(bms, gone) {
+				t.Errorf("stale bookmark %q was not removed:\n%s", gone, bms)
+			}
+		}
+		for _, keep := range []string{"main", "qm/live-1/live-1"} {
+			if !strings.Contains(bms, keep) {
+				t.Errorf("bookmark %q was wrongly removed:\n%s", keep, bms)
+			}
+		}
+	})
+
+	t.Run("git", func(t *testing.T) {
+		t.Parallel()
+		e := newCloneEnv(t, false)
+		for _, br := range []string{
+			"qm/issue-479/main",
+			"qm/issue-485/qm/issue-468/main",
+			"qm/live-1/live-1",
+			"qm/live-1/qm/old/main",
+		} {
+			e.do(e.git, e.project, "branch", br, "HEAD")
+		}
+		liveWS := filepath.Join(e.root, "o", "r", "live-1")
+		v := newVault(t)
+		v.add("r-live", "state: IN_REVIEW\nkind: issue\nrepo: o/r\nref: o/r#2\nws: "+liveWS+"\n")
+		rec := e.g.Reconciler
+		rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#2": {out: issue("OPEN", "", "")}}}).run)
+		rec.Rex = rextest.New(t).Client()
+
+		v.run(rec)
+
+		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")
+		for _, gone := range []string{
+			"refs/heads/qm/issue-479/main",
+			"refs/heads/qm/issue-485/qm/issue-468/main",
+			"refs/heads/qm/live-1/qm/old/main",
+		} {
+			if strings.Contains(refs, gone) {
+				t.Errorf("stale ref %q was not removed:\n%s", gone, refs)
+			}
+		}
+		for _, keep := range []string{"refs/heads/main", "refs/heads/qm/live-1/live-1"} {
+			if !strings.Contains(refs, keep) {
+				t.Errorf("ref %q was wrongly removed:\n%s", keep, refs)
+			}
+		}
+	})
+
+	t.Run("project via projects.root", func(t *testing.T) {
+		t.Parallel()
+		e := newCloneEnv(t, true)
+		projRoot := t.TempDir()
+		dst := filepath.Join(projRoot, "o", "r")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(e.project, dst); err != nil {
+			t.Fatal(err)
+		}
+		e.do(e.jj, "", "-R", dst, "--ignore-working-copy", "bookmark", "create", "qm/old/main", "-r", "main@origin")
+		v := newVault(t)
+		v.add("r-1", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nclosed: 2026-10-01\n")
+		rec := e.g.Reconciler
+		rec.Projects = config.Projects{Root: projRoot}
+		rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run)
+		rec.Rex = rextest.New(t).Client()
+
+		v.run(rec)
+
+		bms := e.do(e.jj, "", "-R", dst, "--ignore-working-copy", "bookmark", "list", "-T", `if(!remote, name ++ "\n")`)
+		if strings.Contains(bms, "qm/old/main") {
+			t.Errorf("stale bookmark was not removed:\n%s", bms)
+		}
+	})
 }
