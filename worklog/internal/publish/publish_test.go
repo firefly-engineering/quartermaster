@@ -31,6 +31,7 @@ func TestCheck(t *testing.T) {
 		gate    string // "" passes
 		why     string
 		pending bool
+		forced  []Refusal // gates passed by force, in gate order
 	}{
 		{name: "pass", facts: good, pol: Policy{Publish: deny}},
 		{name: "missing bookmark", facts: with(func(f *Facts) { f.Heads[1].Commit = "" }), gate: GateBookmarks, why: `no bookmark "b"`},
@@ -48,9 +49,18 @@ func TestCheck(t *testing.T) {
 			gate: GateDeny, why: "**/*.pem"},
 		{name: "max files", facts: good, pol: Policy{Publish: config.Publish{MaxFiles: 1}}, gate: GateSize, why: "2 files changed, at most 1"},
 		{name: "max lines", facts: good, pol: Policy{Publish: config.Publish{MaxLines: 39}}, gate: GateSize, why: "40 lines changed, at most 39"},
+		{name: "force with nothing refused", facts: good, pol: Policy{Publish: deny, Force: true}},
 		{name: "force passes deny", facts: with(func(f *Facts) { f.Paths = append(f.Paths, ".github/workflows/ci.yml") }),
-			pol: Policy{Publish: deny, Force: true}},
-		{name: "force passes size", facts: good, pol: Policy{Publish: config.Publish{MaxFiles: 1}, Force: true}},
+			pol:    Policy{Publish: deny, Force: true},
+			forced: []Refusal{{Gate: GateDeny, Reason: ".github/workflows/ci.yml matches the deny glob .github/workflows/**"}}},
+		{name: "force passes size", facts: good, pol: Policy{Publish: config.Publish{MaxFiles: 1}, Force: true},
+			forced: []Refusal{{Gate: GateSize, Reason: "2 files changed, at most 1"}}},
+		{name: "force passes deny and size", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "keys/a.pem") }),
+			pol: Policy{Publish: config.Publish{Deny: deny.Deny, MaxLines: 39}, Force: true},
+			forced: []Refusal{
+				{Gate: GateDeny, Reason: "keys/a.pem matches the deny glob **/*.pem"},
+				{Gate: GateSize, Reason: "40 lines changed, at most 39"},
+			}},
 		{name: "force never passes bookmarks", facts: with(func(f *Facts) { f.Heads[0].Commit = "" }), pol: Policy{Force: true}, gate: GateBookmarks},
 		{name: "force never passes branch", facts: with(func(f *Facts) { f.Taken = []string{"a"} }), pol: Policy{Force: true}, gate: GateBranch},
 		{name: "review off reads no verdict", facts: good, pol: Policy{Publish: deny}},
@@ -65,22 +75,54 @@ func TestCheck(t *testing.T) {
 		{name: "a malformed verdict refuses", facts: with(func(f *Facts) { f.Commits, f.VerdictFault = []string{"1", "2"}, "does not decode: not valid JSON" }),
 			pol: review, gate: GateVerdict, why: "the reviewer's verdict does not decode"},
 		{name: "deny before verdict", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "k.pem") }), pol: review, gate: GateDeny},
-		{name: "force passes a refuse", facts: reviewed(&Verdict{Verdict: Refuse, Commits: []string{"1", "2"}}), pol: Policy{Publish: config.Publish{Review: true}, Force: true}},
-		{name: "force passes no verdict", facts: reviewed(nil), pol: Policy{Publish: config.Publish{Review: true}, Force: true}},
+		{name: "force passes a refuse", facts: reviewed(&Verdict{Verdict: Refuse, Reason: "bad diff", Commits: []string{"1", "2"}}),
+			pol:    Policy{Publish: config.Publish{Review: true}, Force: true},
+			forced: []Refusal{{Gate: GateVerdict, Reason: "the reviewer refused: bad diff"}}},
+		{name: "force passes no verdict", facts: reviewed(nil),
+			pol:    Policy{Publish: config.Publish{Review: true}, Force: true},
+			forced: []Refusal{{Gate: GateVerdict, Reason: "awaiting the reviewer's verdict", Pending: true}}},
+		{name: "stopped reviewer with no verdict refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
+			pol: review, gate: GateVerdict, why: "the reviewer stopped with no verdict for these commits: worker exited"},
+		{name: "force passes stopped reviewer", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
+			pol:    Policy{Publish: config.Publish{Review: true}, Force: true},
+			forced: []Refusal{{Gate: GateVerdict, Reason: "the reviewer stopped with no verdict for these commits: worker exited"}}},
+		{name: "force passes approved verdict records nothing", facts: reviewed(&Verdict{Verdict: Approve, Reason: "ok", Commits: []string{"1", "2"}}),
+			pol: Policy{Publish: config.Publish{Review: true}, Force: true}},
+		{name: "force passes all three gates", facts: with(func(f *Facts) {
+			f.Paths = append(f.Paths, ".github/workflows/ci.yml")
+			f.Commits = []string{"1", "2"}
+			f.Verdict = &Verdict{Verdict: Refuse, Reason: "nope", Commits: []string{"1", "2"}}
+		}),
+			pol: Policy{Publish: config.Publish{Deny: deny.Deny, MaxFiles: 1, Review: true}, Force: true},
+			forced: []Refusal{
+				{Gate: GateDeny, Reason: ".github/workflows/ci.yml matches the deny glob .github/workflows/**"},
+				{Gate: GateSize, Reason: "3 files changed, at most 1"},
+				{Gate: GateVerdict, Reason: "the reviewer refused: nope"},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := Check(tc.facts, tc.pol)
+			r, forced := Check(tc.facts, tc.pol)
 			switch {
 			case tc.gate == "" && r != nil:
 				t.Fatalf("refused: %v", r)
 			case tc.gate == "":
+				if len(forced) != len(tc.forced) {
+					t.Fatalf("forced %+v, want %+v", forced, tc.forced)
+				}
+				for i := range forced {
+					if forced[i] != tc.forced[i] {
+						t.Fatalf("forced[%d] = %+v, want %+v", i, forced[i], tc.forced[i])
+					}
+				}
 			case r == nil:
 				t.Fatalf("passed, want a refusal of %s", tc.gate)
 			case r.Gate != tc.gate || !strings.Contains(r.Reason, tc.why):
 				t.Fatalf("refused %v, want %s containing %q", r, tc.gate, tc.why)
 			case r.Pending != tc.pending:
 				t.Fatalf("refused %v pending=%v, want pending=%v", r, r.Pending, tc.pending)
+			case len(forced) != 0:
+				t.Fatalf("refused %v with forced %+v", r, forced)
 			}
 		})
 	}
@@ -135,6 +177,63 @@ func TestBody(t *testing.T) {
 	}
 	if got := Body("x", "r-7", Refs{Own: own}); !strings.Contains(got, "(worklog record r-7)") || !strings.HasSuffix(got, "\n\nFixes o/r#7\n") {
 		t.Errorf("own ref:\n%s", got)
+	}
+}
+
+func TestBodyForced(t *testing.T) {
+	t.Parallel()
+	own := tracker.Ref{Repo: "o/r", N: 7}
+	refs := Refs{Own: own}
+	plain := Body("Adds a.", "r-7", refs)
+	if got := Body("Adds a.", "r-7", refs, nil...); got != plain {
+		t.Fatalf("empty forced changed the body:\ngot:\n%s\nwant:\n%s", got, plain)
+	}
+
+	// Single gate: deny names the gate, path and glob, and --force.
+	one := Body("Adds a.", "r-7", refs, Refusal{
+		Gate:   GateDeny,
+		Reason: ".github/workflows/ci.yml matches the deny glob .github/workflows/**",
+	})
+	wantOne := "*A sandboxed agent wrote this change (worklog record r-7); quartermaster's publisher checked and published it.*\n" +
+		"The developer published this change with `--force`, past deny: .github/workflows/ci.yml matches the deny glob .github/workflows/**.\n\n" +
+		"Adds a.\n\nFixes o/r#7\n"
+	if one != wantOne {
+		t.Errorf("one gate:\ngot:\n%q\nwant:\n%q", one, wantOne)
+	}
+
+	// Two gates: names both in one sentence.
+	two := Body("Adds a.", "r-7", refs,
+		Refusal{Gate: GateDeny, Reason: "keys/a.pem matches the deny glob **/*.pem"},
+		Refusal{Gate: GateSize, Reason: "51 files changed, at most 50"},
+	)
+	wantTwo := "*A sandboxed agent wrote this change (worklog record r-7); quartermaster's publisher checked and published it.*\n" +
+		"The developer published this change with `--force`, past deny: keys/a.pem matches the deny glob **/*.pem; size: 51 files changed, at most 50.\n\n" +
+		"Adds a.\n\nFixes o/r#7\n"
+	if two != wantTwo {
+		t.Errorf("two gates:\ngot:\n%q\nwant:\n%q", two, wantTwo)
+	}
+
+	// Mentions, closing keywords (even own ref!) and raw HTML inside a refusal's reason are neutralised,
+	// and a closing keyword inside a refusal reason does not suppress the PR's own Fixes footer.
+	hostile := Body("Adds a.", "r-7", refs, Refusal{
+		Gate:   GateVerdict,
+		Reason: "the reviewer refused: @alice says fixes #12 and closes #7 <img src=x>.",
+	})
+	for _, want := range []string{
+		"`@alice`",
+		"fixes `#12`",
+		"closes `#7`",
+		"&lt;img src=x>",
+		"\n\nFixes o/r#7\n",
+	} {
+		if !strings.Contains(hostile, want) {
+			t.Errorf("hostile lacks %q:\n%s", want, hostile)
+		}
+	}
+	for _, lose := range []string{" @alice", "<img", ".."} {
+		if strings.Contains(hostile, lose) {
+			t.Errorf("hostile still has %q:\n%s", lose, hostile)
+		}
 	}
 }
 

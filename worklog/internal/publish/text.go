@@ -77,13 +77,37 @@ func (c *closer) scan(src []byte, start, stop int) {
 }
 
 // Body is a report's body, markdown, as a PR's: a first line saying a sandboxed agent wrote the
-// change (naming the record id, unless the own ref is a private task's); every `@name` put in a
-// code span, so nobody is notified; a closing keyword's issue put in one too unless refs allows
-// it; raw HTML escaped, so it shows as text and hides nothing; and, when no closing keyword names
-// refs.Own, a last line closing it. A private task's ref gets none: the PR is public.
-func Body(body, id string, refs Refs) string {
+// change (naming the record id, unless the own ref is a private task's), and beside it, when
+// forced is non-empty, one sentence naming every gate `--force` passed and its neutralised
+// reason; every `@name` put in a code span, so nobody is notified; a closing keyword's issue put
+// in one too unless refs allows it; raw HTML escaped, so it shows as text and hides nothing;
+// and, when no closing keyword names refs.Own, a last line closing it. A private task's ref gets
+// none: the PR is public.
+func Body(body, id string, refs Refs, forced ...Refusal) string {
 	ref := refs.Own
-	src := []byte(body)
+	bodyText, own := neutralise(body, refs)
+	var b strings.Builder
+	b.WriteString("*A sandboxed agent wrote this change")
+	if !ref.Beadwork() && id != "" {
+		b.WriteString(" (worklog record " + id + ")")
+	}
+	b.WriteString("; quartermaster's publisher checked and published it.*")
+	if len(forced) > 0 {
+		b.WriteString("\n" + forcedLine(forced))
+	}
+	b.WriteString("\n\n")
+	b.WriteString(strings.TrimRight(bodyText, "\n"))
+	if line := closingLine(ref); line != "" && !own {
+		b.WriteString("\n\n" + line)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// neutralise parses s as markdown with goldmark and splices neutralised mentions, disallowed
+// closing keywords and escaped raw HTML, also reporting whether a closing keyword named refs.Own.
+func neutralise(s string, refs Refs) (string, bool) {
+	src := []byte(s)
 	root := markdown.Parser().Parse(text.NewReader(src))
 	c := &closer{refs: refs}
 	var block ast.Node
@@ -130,19 +154,26 @@ func Body(body, id string, refs Refs) string {
 		}
 		return ast.WalkContinue, nil
 	})
-	var b strings.Builder
-	b.WriteString("*A sandboxed agent wrote this change")
-	if !ref.Beadwork() && id != "" {
-		b.WriteString(" (worklog record " + id + ")")
-	}
-	b.WriteString("; quartermaster's publisher checked and published it.*\n\n")
-	b.WriteString(strings.TrimRight(string(splice(src, c.edits)), "\n"))
-	if line := closingLine(ref); line != "" && !c.own {
-		b.WriteString("\n\n" + line)
-	}
-	b.WriteString("\n")
-	return b.String()
+	return string(splice(src, c.edits)), c.own
 }
+
+// forcedLine is the header sentence naming every gate `--force` passed and its neutralised reason.
+func forcedLine(forced []Refusal) string {
+	parts := make([]string, len(forced))
+	for i, r := range forced {
+		part, _ := neutralise(r.Gate+": "+oneLine(r.Reason), Refs{})
+		parts[i] = part
+	}
+	s := "The developer published this change with `--force`, past " + strings.Join(parts, "; ")
+	if !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
+}
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+func oneLine(s string) string { return lineBreaks.Replace(s) }
 
 // closingLine is the line that closes ref when the PR merges: "" for a private task's.
 func closingLine(ref tracker.Ref) string {

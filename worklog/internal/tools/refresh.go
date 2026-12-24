@@ -194,6 +194,9 @@ func headline(applied []refresh.Applied) string {
 		if a.Publish != "" {
 			part += " " + a.Publish
 		}
+		if len(a.Forced) > 0 {
+			part += " forced past " + strings.Join(a.Forced, ", ")
+		}
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ", ")

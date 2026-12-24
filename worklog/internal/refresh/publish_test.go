@@ -467,9 +467,136 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	}
 	if applied, skipped, err := e.v.apply(plan); err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	} else if !slices.Equal(applied[0].Forced, []string{"deny"}) {
+		t.Errorf("applied.Forced = %v, want [deny]", applied[0].Forced)
+	}
+	if r := e.v.get("r-7"); !slices.Equal(r.Forced, []string{"deny"}) {
+		t.Errorf("record forced = %v, want [deny]", r.Forced)
+	}
+	if len(e.gh.prs) != 1 {
+		t.Fatalf("PRs %+v", e.gh.prs)
+	}
+	for _, want := range []string{"--force", "deny", ".github/workflows/ci.yml", ".github/workflows/**"} {
+		if !strings.Contains(e.gh.prs[0].body, want) {
+			t.Errorf("forced PR body lacks %q:\n%s", want, e.gh.prs[0].body)
+		}
 	}
 	if c := e.originHas("feat"); c == "" || !e.signed(c) {
 		t.Error("the forced run was not pushed signed")
+	}
+}
+
+// Forced past two gates names both on every PR of the publish and on the record; a later report
+// that passes every gate drops the sentence and clears the key; one refused and forced again
+// states the new gates; --force with nothing refused yields today's body byte for byte.
+func TestPublishForcedLifecycle(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.pol.MaxFiles = 1
+	e.commit("main", "s1", map[string]string{".github/workflows/ci.yml": "on: push\n"})
+	e.commit("s1", "s2", map[string]string{"b.txt": "b\n"})
+	e.report(Change{"s1", "one", "body 1"}, Change{"s2", "two", "body 2"})
+	applied, _ := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].Publish != record.PublishRefused {
+		t.Fatalf("applied %+v", applied)
+	}
+	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped, err := e.v.apply(plan)
+	if err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	if !slices.Equal(applied[0].Forced, []string{"deny", "size"}) {
+		t.Errorf("applied.Forced = %v, want [deny size]", applied[0].Forced)
+	}
+	if r := e.v.get("r-7"); !slices.Equal(r.Forced, []string{"deny", "size"}) {
+		t.Errorf("record forced = %v, want [deny size]", r.Forced)
+	}
+	if len(e.gh.prs) != 2 {
+		t.Fatalf("PRs %+v", e.gh.prs)
+	}
+	for i, pr := range e.gh.prs {
+		for _, want := range []string{"--force", "deny: .github/workflows/ci.yml matches the deny glob .github/workflows/**", "size: 2 files changed, at most 1"} {
+			if !strings.Contains(pr.body, want) {
+				t.Errorf("PR %d lacks %q:\n%s", i+1, want, pr.body)
+			}
+		}
+	}
+
+	// A later report that passes every gate drops the sentence from every PR and clears the key.
+	e.rerun()
+	e.pol.MaxFiles = 10
+	e.do(e.jj, "", "-R", e.ws, "edit", "s1")
+	if err := os.Remove(filepath.Join(e.ws, ".github/workflows/ci.yml")); err != nil {
+		t.Fatal(err)
+	}
+	e.write(filepath.Join(e.ws, "a.txt"), "a\n")
+	e.do(e.jj, "", "-R", e.ws, "status")
+	e.do(e.jj, "", "-R", e.ws, "new", "s2")
+	e.report(Change{"s1", "one", "body 1 clean"}, Change{"s2", "two", "body 2 clean"})
+	applied, skipped = e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || len(applied[0].Forced) != 0 {
+		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+	}
+	if r := e.v.get("r-7"); len(r.Forced) != 0 {
+		t.Errorf("record forced not cleared: %v", r.Forced)
+	}
+	for i, pr := range e.gh.prs {
+		if strings.Contains(pr.body, "--force") {
+			t.Errorf("PR %d still has forced sentence:\n%s", i+1, pr.body)
+		}
+	}
+
+	// Refused again for size only and forced again states only size.
+	e.rerun()
+	e.pol.MaxFiles = 1
+	e.report(Change{"s1", "one", "body 1 size"}, Change{"s2", "two", "body 2 size"})
+	applied, _ = e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].Publish != record.PublishRefused {
+		t.Fatalf("applied %+v", applied)
+	}
+	plan, err = e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped, err = e.v.apply(plan)
+	if err != nil || len(applied) != 1 || !slices.Equal(applied[0].Forced, []string{"size"}) {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	if r := e.v.get("r-7"); !slices.Equal(r.Forced, []string{"size"}) {
+		t.Errorf("record forced = %v, want [size]", r.Forced)
+	}
+	if strings.Contains(e.gh.prs[0].body, "deny:") || !strings.Contains(e.gh.prs[0].body, "size: 2 files changed, at most 1") {
+		t.Errorf("PR body after second force:\n%s", e.gh.prs[0].body)
+	}
+
+	// --force with nothing refused yields today's body byte for byte and clears the key.
+	e.rerun()
+	e.pol.MaxFiles = 10
+	e.report(Change{"s1", "one", "body 1 plain"}, Change{"s2", "two", "body 2 plain"})
+	// Apply the report without publishing so the record is awaiting publication.
+	recNoPub := e.rec
+	recNoPub.Publish = nil
+	applied, skipped = e.v.run(recNoPub)
+	if len(applied) != 1 || applied[0].Publish != record.PublishAwaiting {
+		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+	}
+	plan, err = e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped, err = e.v.apply(plan)
+	if err != nil || len(applied) != 1 || len(applied[0].Forced) != 0 {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	if r := e.v.get("r-7"); len(r.Forced) != 0 {
+		t.Errorf("record forced not cleared on clean --force: %v", r.Forced)
+	}
+	wantBody := "*A sandboxed agent wrote this change (worklog record r-7); quartermaster's publisher checked and published it.*\n\nbody 1 plain\n\nFixes o/r#7\n"
+	if e.gh.prs[0].body != wantBody {
+		t.Errorf("clean --force body:\ngot:\n%q\nwant:\n%q", e.gh.prs[0].body, wantBody)
 	}
 }
 

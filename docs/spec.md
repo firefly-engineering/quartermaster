@@ -600,6 +600,7 @@ no view shows. Code: `worklog/internal/record`.
 | `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account it was started on, written by the claim; absent for a harness of another kind. A later dispatch resumes it ([§9.2]) |
 | `report`, `publish` | string | a sandboxed worker's report ([§9.2]): `report` is the content hash (hex SHA-256) of the last report `refresh` applied; `publish: awaiting` marks an `IN_REVIEW` report whose changes wait to be published from outside the sandbox, which the publisher clears when it moves the record; `publish: review` marks one whose changes passed the publisher's own gates and wait on the reviewer's verdict (`publish.review`), its `pane` the reviewer's; `publish: refused` marks a run the publisher refused, `WAITING`, which `worklog publish` may try again |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
+| `forced` | list | the publisher gates passed by `--force` on the run's last publish; cleared when a later publish passes every gate or when the record closes ([§9.2]) |
 | `created`, `closed` | `YYYY-MM-DD` | written as plain YAML dates |
 | `done` | boolean | a manual action's checkbox (its `kind` is `action`); written when true or already present |
 
@@ -1410,8 +1411,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      cleared and `branches` set. A refusal moves it to `WAITING` with `publish refused: <gate>:
      <reason>` and `publish: refused`; the checkout is kept, `attention` lists it (`publish
      refused`), and `worklog publish --force <id>` publishes past *deny*, *size* and *verdict*, never past
-     *bookmarks* or *branch*. A later report of the same run, after an unblock, goes through the
-     gates again and updates the same branches and PRs.
+     *bookmarks* or *branch*. When `--force` passes one or more gates that refused (*deny*, *size* or
+     *verdict*, including a missing verdict), each PR of that publish carries one sentence in its
+     header beside the line about the sandboxed agent naming every gate passed and its reason as the
+     refusal gave it (neutralised for mentions, closing keywords and raw HTML as the body is) and
+     that the developer published it with `--force`; the record lists those gate names in `forced`
+     until the record closes, and the vault commit's headline says `forced past <gates>`. A `--force`
+     on a run that no gate refused changes nothing: no sentence, no key and no commit suffix. A later
+     report of the same run, after an unblock, goes through the gates again and updates the same
+     branches and PRs: one that passes every gate drops the sentence from each PR and clears `forced`,
+     and one refused and forced again states the new gates.
      **The reviewer** (`publish.review`): when the changes pass every other gate and no verdict
      names exactly their commits, the publisher dispatches one reviewer per report, the record
      takes `publish: review` and the reviewer's pane, and it waits; `attention` does not list it.

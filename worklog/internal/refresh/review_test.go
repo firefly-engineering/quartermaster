@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -159,10 +160,73 @@ func TestPublishReviewRefuses(t *testing.T) {
 	}
 	if applied, skipped, err := e.v.apply(plan); err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	} else if !slices.Equal(applied[0].Forced, []string{"verdict"}) {
+		t.Errorf("applied.Forced = %v, want [verdict]", applied[0].Forced)
+	}
+	if r := e.v.get("r-7"); !slices.Equal(r.Forced, []string{"verdict"}) {
+		t.Errorf("record forced = %v, want [verdict]", r.Forced)
+	}
+	if len(e.gh.prs) != 1 || !strings.Contains(e.gh.prs[0].body, "--force") ||
+		!strings.Contains(e.gh.prs[0].body, "verdict: the reviewer refused: reads ~/.ssh") {
+		t.Errorf("forced PR body:\n%s", e.gh.prs[0].body)
 	}
 	if e.dispatched() != 1 {
 		t.Errorf("%d reviews", e.dispatched())
 	}
+}
+
+// Forcing past a missing verdict names verdict; forcing when the verdict already approves leaves
+// no forced trace.
+func TestPublishReviewForcedMissingAndApproved(t *testing.T) {
+	t.Parallel()
+	t.Run("missing verdict", func(t *testing.T) {
+		t.Parallel()
+		e := newReviewEnv(t, rex.Working)
+		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+		e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+			t.Fatalf("applied %+v", applied)
+		}
+		plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied, skipped, err := e.v.apply(plan)
+		if err != nil || len(applied) != 1 || !slices.Equal(applied[0].Forced, []string{"verdict"}) {
+			t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+		}
+		if r := e.v.get("r-7"); !slices.Equal(r.Forced, []string{"verdict"}) {
+			t.Errorf("record forced = %v", r.Forced)
+		}
+		if !strings.Contains(e.gh.prs[0].body, "verdict: awaiting the reviewer's verdict") {
+			t.Errorf("body:\n%s", e.gh.prs[0].body)
+		}
+	})
+	t.Run("approved verdict with force leaves no trace", func(t *testing.T) {
+		t.Parallel()
+		e := newReviewEnv(t, rex.Working)
+		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+		e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+		commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
+		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+			t.Fatalf("applied %+v", applied)
+		}
+		e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)
+		plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied, skipped, err := e.v.apply(plan)
+		if err != nil || len(applied) != 1 || len(applied[0].Forced) != 0 {
+			t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+		}
+		if r := e.v.get("r-7"); len(r.Forced) != 0 {
+			t.Errorf("record forced = %v, want empty", r.Forced)
+		}
+		if strings.Contains(e.gh.prs[0].body, "--force") {
+			t.Errorf("approved --force added forced sentence:\n%s", e.gh.prs[0].body)
+		}
+	})
 }
 
 // A reviewer that stopped with no verdict refuses the run, and none starts again for the report.
@@ -181,6 +245,16 @@ func TestPublishReviewerStopped(t *testing.T) {
 	if e.dispatched() != 1 {
 		t.Errorf("%d reviews", e.dispatched())
 	}
+	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, skipped, err = e.v.apply(plan); err != nil || len(applied) != 1 || !slices.Equal(applied[0].Forced, []string{"verdict"}) {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	if !strings.Contains(e.gh.prs[0].body, "verdict: the reviewer stopped with no verdict for these commits:") {
+		t.Errorf("forced stopped-reviewer body:\n%s", e.gh.prs[0].body)
+	}
 }
 
 // A verdict that fails a check once its reviewer has stopped refuses the run.
@@ -196,5 +270,15 @@ func TestPublishReviewMalformed(t *testing.T) {
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Summary != RefusedPrefix+" verdict: the reviewer's verdict commit 1 is not a full commit id" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, skipped, err = e.v.apply(plan); err != nil || len(applied) != 1 || !slices.Equal(applied[0].Forced, []string{"verdict"}) {
+		t.Fatalf("applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	if !strings.Contains(e.gh.prs[0].body, "verdict: the reviewer's verdict commit 1 is not a full commit id") {
+		t.Errorf("forced malformed verdict body:\n%s", e.gh.prs[0].body)
 	}
 }

@@ -36,6 +36,7 @@ func (r *Record) Move(to note.State, summary, date string) error {
 			r.Closed = date
 		}
 		r.Next = 0
+		r.Forced = nil
 	}
 	return nil
 }

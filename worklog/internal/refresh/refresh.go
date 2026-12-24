@@ -150,6 +150,7 @@ type Applied struct {
 	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
 	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's verdict (publish.review); held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
+	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -723,6 +724,9 @@ func (m move) apply(tx *record.Tx, date string) error {
 		}
 		if m.pub.summary != "" {
 			r.Summary = m.pub.summary
+		}
+		if m.pub.ok {
+			r.Forced = m.pub.forced
 		}
 	}
 	return tx.Update(r)

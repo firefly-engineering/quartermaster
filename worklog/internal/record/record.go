@@ -43,6 +43,7 @@ const (
 	KeyReport  = "report"
 	KeyPublish = "publish"
 	KeyBranch  = "branches"
+	KeyForced  = "forced"
 	KeyCreated = "created"
 	KeyClosed  = "closed"
 	KeyDone    = "done"
@@ -130,9 +131,12 @@ type Record struct {
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
 	// first: a later report of the run may update them, and no one else's (spec §9.2).
 	Branches []string
-	Created  string // YYYY-MM-DD
-	Closed   string // YYYY-MM-DD
-	Done     bool   // a manual-action record's checkbox; written when true or when the key exists
+	// Forced are the publisher gates passed by `--force` on the run's last publish, in gate order;
+	// cleared when a later publish passes every gate or when the record closes (spec §9.2).
+	Forced  []string
+	Created string // YYYY-MM-DD
+	Closed  string // YYYY-MM-DD
+	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
 	// Checkbox is the `done` key's presence, so Done is written even when false. Decode sets it
 	// from the key; a new action record sets it. What makes a record an action is its Kind.
 	Checkbox bool
@@ -236,7 +240,10 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Links, err = list(m, KeyLinks); err != nil {
 		return err
 	}
-	r.Branches, err = list(m, KeyBranch)
+	if r.Branches, err = list(m, KeyBranch); err != nil {
+		return err
+	}
+	r.Forced, err = list(m, KeyForced)
 	return err
 }
 
@@ -312,6 +319,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyReport, r.Report, false))
 	set(setStr(m, KeyPublish, r.Publish, false))
 	set(setList(m, KeyBranch, r.Branches))
+	set(setList(m, KeyForced, r.Forced))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setDone(m, r.Done, r.Checkbox))
@@ -361,7 +369,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -428,6 +436,8 @@ func (r *Record) Clone() *Record {
 	c := *r
 	c.Labels = slices.Clone(r.Labels)
 	c.Links = slices.Clone(r.Links)
+	c.Branches = slices.Clone(r.Branches)
+	c.Forced = slices.Clone(r.Forced)
 	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)
