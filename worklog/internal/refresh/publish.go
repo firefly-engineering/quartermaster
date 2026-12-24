@@ -45,6 +45,7 @@ const (
 type published struct {
 	branches []string // pushed; set as each push succeeds, so a later failure still records them
 	prs      []string // the PRs' URLs
+	forced   []string // gate names passed by `--force`, in gate order; nil when none
 	reviewer string   // the pane of the reviewer dispatched as the verdict gate waits (publish.review)
 }
 
@@ -56,10 +57,12 @@ type publishApply struct {
 	branches []string
 	pr       string
 	publish  string
-	held     string // why the publish was held (the signing agent's failure); "" when not held
-	summary  string // the summary to write without a transition (a held publish); "" for none
-	stale    bool   // the record changed before its branch names were recorded; skip Apply
-	pane     string // a reviewer dispatched: its pane, the record's from then
+	held     string   // why the publish was held (the signing agent's failure); "" when not held
+	summary  string   // the summary to write without a transition (a held publish); "" for none
+	ok       bool     // true when this publish succeeded, so forced replaces r.Forced (nil clears it)
+	forced   []string // gates passed by `--force`; nil when none
+	stale    bool     // the record changed before its branch names were recorded; skip Apply
+	pane     string   // a reviewer dispatched: its pane, the record's from then
 }
 
 // recordChangedError is returned when the record changed before the publisher could record its
@@ -119,6 +122,9 @@ func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, 
 	m.PR, m.pub.pr = res.prs[0], res.prs[0]
 	m.Publish = "published"
 	m.Branches = res.branches
+	m.Forced = res.forced
+	m.pub.ok = true
+	m.pub.forced = res.forced
 	return m, ""
 }
 
@@ -238,18 +244,22 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		r.Publish = record.PublishAwaiting
 		judged = &r
 	}
-	if pol.Review && complete && !force {
+	if pol.Review && complete {
 		if err := g.verdictFacts(ctx, &facts, judged, repo, run); err != nil {
 			return out, err
 		}
 	}
-	if r := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force}); r != nil {
+	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force})
+	if r != nil {
 		if r.Pending {
 			if out.reviewer, err = g.review(ctx, judged, repo, jj, gitDir, base, below, changes, facts.Commits); err != nil {
 				return out, err
 			}
 		}
 		return out, r
+	}
+	for _, f := range forced {
+		out.forced = append(out.forced, f.Gate)
 	}
 
 	// Only a run's first publish is rebased: an open PR's branch is never rewritten by one.
@@ -345,7 +355,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	var numbers []int
 	baseBranch := trunk
 	for _, c := range changes {
-		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), publish.Body(c.Body, rec.ID, refs))
+		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), publish.Body(c.Body, rec.ID, refs, forced...))
 		if err != nil {
 			return out, err
 		}

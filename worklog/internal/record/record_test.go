@@ -306,3 +306,46 @@ func TestBytesTwice(t *testing.T) {
 		t.Errorf("first %q, second %q, err %v", first, second, err)
 	}
 }
+
+// TestForcedKey: forced round-trips as a list, is refused by SetProperty, stays across Claim,
+// and clears when the record closes (DONE or DROPPED).
+func TestForcedKey(t *testing.T) {
+	t.Parallel()
+	r := &Record{ID: "r-7", State: note.InReview, Kind: KindIssue, Forced: []string{"deny", "size"}}
+	if err := r.SetProperty(KeyForced, "deny"); err == nil {
+		t.Error("SetProperty accepted known key forced")
+	}
+	b, err := r.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "forced:\n  - deny\n  - size\n") {
+		t.Fatalf("bytes:\n%s", b)
+	}
+	back, err := Parse("r-7", b)
+	if err != nil || len(back.Forced) != 2 || back.Forced[0] != "deny" || back.Forced[1] != "size" {
+		t.Fatalf("parsed %+v, %v", back, err)
+	}
+	if err := back.Claim("unblock", "2026-12-24"); err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Forced) != 2 {
+		t.Errorf("Claim cleared forced: %v", back.Forced)
+	}
+	for _, to := range []note.State{note.Done, note.Dropped} {
+		c := back.Clone()
+		if err := c.Move(to, "closed", "2026-12-24"); err != nil {
+			t.Fatalf("Move(%s): %v", to, err)
+		}
+		if len(c.Forced) != 0 {
+			t.Errorf("Move(%s) kept forced: %v", to, c.Forced)
+		}
+		out, err := c.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(out), "forced:") {
+			t.Errorf("Move(%s) left forced key in bytes:\n%s", to, out)
+		}
+	}
+}

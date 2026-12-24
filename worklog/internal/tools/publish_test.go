@@ -64,3 +64,21 @@ func TestPublishWithCommitsRefusal(t *testing.T) {
 		t.Errorf("commit %q", log)
 	}
 }
+
+func TestHeadlineForced(t *testing.T) {
+	t.Parallel()
+	base := refresh.Applied{Item: "quartermaster-485", From: "WAITING", To: "IN_REVIEW", PR: "https://github.com/o/r/pull/1", Publish: "published"}
+	if got, want := headline([]refresh.Applied{base}), "quartermaster-485 WAITING to IN_REVIEW pr set published"; got != want {
+		t.Errorf("plain: got %q, want %q", got, want)
+	}
+	one := base
+	one.Forced = []string{"deny"}
+	if got, want := headline([]refresh.Applied{one}), "quartermaster-485 WAITING to IN_REVIEW pr set published forced past deny"; got != want {
+		t.Errorf("one gate: got %q, want %q", got, want)
+	}
+	two := base
+	two.Forced = []string{"deny", "size"}
+	if got, want := headline([]refresh.Applied{two}), "quartermaster-485 WAITING to IN_REVIEW pr set published forced past deny, size"; got != want {
+		t.Errorf("two gates: got %q, want %q", got, want)
+	}
+}

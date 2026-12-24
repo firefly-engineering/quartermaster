@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
@@ -18,9 +19,10 @@ import (
 // reviewer a report gets when the gate finds no verdict for its commits.
 
 // verdictFacts sets f's reported commits and the reviewer's verdict on them, read from the
-// reviewer's directory of rec's run, the checkout called run. A verdict file that fails a check
-// counts only once this report's reviewer has stopped: one left by an earlier report's is
-// ignored, as a verdict for other commits is, and one the reviewer is still writing waits.
+// reviewer's directory of rec's run, the checkout called run. A verdict file that fails a check,
+// or a missing verdict once this report's reviewer has stopped, counts only when the reviewer has
+// stopped: one left by an earlier report's is ignored, as a verdict for other commits is, and
+// one the reviewer is still writing waits.
 func (g *gatherer) verdictFacts(ctx context.Context, f *publish.Facts, rec *record.Record, repo, run string) error {
 	if g.SandboxDir == "" {
 		return errors.New("publish.review: no sandbox state directory to read a verdict from")
@@ -29,20 +31,39 @@ func (g *gatherer) verdictFacts(ctx context.Context, f *publish.Facts, rec *reco
 		f.Commits = append(f.Commits, h.Commit)
 	}
 	f.Verdict, f.VerdictFault = readVerdict(sandbox.ReviewDir(g.SandboxDir, repo, run))
-	if f.VerdictFault == "" {
-		return nil
-	}
-	stopped := ""
-	if rec.Publish == record.PublishReview {
-		var err error
-		if stopped, err = g.reviewerStopped(ctx, rec); err != nil {
-			return err
+	switch rec.Publish {
+	case record.PublishReview:
+		// Only ask rex when there is no valid verdict for these commits yet (or it failed a check).
+		if f.VerdictFault != "" || f.Verdict == nil || !sameCommits(f.Verdict.Commits, f.Commits) {
+			stopped, err := g.reviewerStopped(ctx, rec)
+			if err != nil {
+				return err
+			}
+			f.ReviewerStopped = stopped
+			if stopped == "" {
+				f.VerdictFault = ""
+			}
 		}
-	}
-	if stopped == "" {
+	case record.PublishRefused:
+		reason, ok := strings.CutPrefix(rec.Summary, RefusedPrefix+" "+publish.GateVerdict+": ")
+		if !ok {
+			f.VerdictFault = ""
+			return nil
+		}
+		if stopped, ok := strings.CutPrefix(reason, "the reviewer stopped with no verdict for these commits: "); ok {
+			f.ReviewerStopped = stopped
+		}
+	default:
 		f.VerdictFault = ""
 	}
 	return nil
+}
+
+func sameCommits(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
 // reviewerStopped says how rec's reviewer, in its pane, stopped: gone, or idle under the name its
@@ -59,19 +80,12 @@ func (g *gatherer) reviewerStopped(ctx context.Context, rec *record.Record) (str
 }
 
 // review answers the verdict gate's wait for rec's run: the reviewer's pane when it dispatches
-// one, "" while the one rec's report has (publish: review) is still at work. A report gets one
-// reviewer: one that stopped with no verdict for these commits is a refusal. jj reads the
-// project's store, gitDir its git directory; base is trunk and top the top change.
+// one, "" while the one rec's report has (publish: review) is still at work (a stopped reviewer
+// already refused in publish.Check). jj reads the project's store, gitDir its git directory; base
+// is trunk and top the top change.
 func (g *gatherer) review(ctx context.Context, rec *record.Record, repo string, jj func(...string) (string, error),
 	gitDir, base, top string, changes []Change, commits []string) (string, error) {
 	if rec.Publish == record.PublishReview {
-		stopped, err := g.reviewerStopped(ctx, rec)
-		if err != nil {
-			return "", err
-		}
-		if stopped != "" {
-			return "", &publish.Refusal{Gate: publish.GateVerdict, Reason: "the reviewer stopped with no verdict for these commits: " + stopped}
-		}
 		return "", nil
 	}
 	if g.Review == nil {

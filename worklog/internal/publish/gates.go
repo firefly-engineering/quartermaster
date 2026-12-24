@@ -60,9 +60,12 @@ type Facts struct {
 	// Commits are the reported changes' commits, bottom first: the ones a verdict must name.
 	Commits []string
 	// Verdict is the reviewer's, nil when it wrote none. VerdictFault is why its file failed a
-	// check, "" when it passed or there is none. Read only when the policy asks for a review.
-	Verdict      *Verdict
-	VerdictFault string
+	// check, "" when it passed or there is none. ReviewerStopped is why this report's reviewer
+	// stopped without a valid verdict for Commits, "" while it works or before one ran. Read only
+	// when the policy asks for a review.
+	Verdict         *Verdict
+	VerdictFault    string
+	ReviewerStopped string
 }
 
 // Policy is how the gates judge: the project's publish config, the branches the record's run
@@ -83,19 +86,34 @@ type Refusal struct {
 func (r *Refusal) Error() string { return r.Gate + ": " + r.Reason }
 
 // Check evaluates the gates in order and returns the first refusal, nil when every gate passes.
-// Force passes deny, size and verdict; it never passes bookmarks or branch.
-func Check(f Facts, p Policy) *Refusal {
+// Force passes deny, size and verdict; it never passes bookmarks or branch. When Force passes
+// one or more gates that refused, forced holds every such refusal in gate order (nil when none
+// refused or when Check itself refuses).
+func Check(f Facts, p Policy) (*Refusal, []Refusal) {
 	if r := bookmarks(f); r != nil {
-		return r
+		return r, nil
 	}
 	for _, b := range f.Taken {
 		if !slices.Contains(p.Published, b) {
-			return &Refusal{Gate: GateBranch, Reason: fmt.Sprintf("branch %q is taken on the remote, and this run did not publish it", b)}
+			return &Refusal{Gate: GateBranch, Reason: fmt.Sprintf("branch %q is taken on the remote, and this run did not publish it", b)}, nil
 		}
 	}
-	if p.Force {
-		return nil
+	var refusals []Refusal
+	for _, r := range []*Refusal{deny(f, p), size(f, p), verdict(f, p)} {
+		if r != nil {
+			refusals = append(refusals, *r)
+		}
 	}
+	if !p.Force {
+		if len(refusals) > 0 {
+			return &refusals[0], nil
+		}
+		return nil, nil
+	}
+	return nil, refusals
+}
+
+func deny(f Facts, p Policy) *Refusal {
 	for _, path := range f.Paths {
 		for _, g := range p.Deny {
 			if glob.Match(g, path) {
@@ -103,26 +121,33 @@ func Check(f Facts, p Policy) *Refusal {
 			}
 		}
 	}
+	return nil
+}
+
+func size(f Facts, p Policy) *Refusal {
 	if n := len(f.Paths); p.MaxFiles > 0 && n > p.MaxFiles {
 		return &Refusal{Gate: GateSize, Reason: fmt.Sprintf("%d files changed, at most %d", n, p.MaxFiles)}
 	}
 	if p.MaxLines > 0 && f.Lines > p.MaxLines {
 		return &Refusal{Gate: GateSize, Reason: fmt.Sprintf("%d lines changed, at most %d", f.Lines, p.MaxLines)}
 	}
-	if p.Review {
-		return verdict(f)
-	}
 	return nil
 }
 
 // verdict is the last gate, with the project's review on: the reviewer approved exactly the
 // reported commits. A verdict for other commits is ignored, so a later report needs its own.
-func verdict(f Facts) *Refusal {
+func verdict(f Facts, p Policy) *Refusal {
+	if !p.Review {
+		return nil
+	}
 	v := f.Verdict
 	switch {
 	case f.VerdictFault != "":
 		return &Refusal{Gate: GateVerdict, Reason: "the reviewer's verdict " + f.VerdictFault}
 	case v == nil || !sameSet(v.Commits, f.Commits):
+		if f.ReviewerStopped != "" {
+			return &Refusal{Gate: GateVerdict, Reason: "the reviewer stopped with no verdict for these commits: " + f.ReviewerStopped}
+		}
 		return &Refusal{Gate: GateVerdict, Reason: "awaiting the reviewer's verdict", Pending: true}
 	case v.Verdict != Approve:
 		return &Refusal{Gate: GateVerdict, Reason: "the reviewer refused: " + v.Reason}
