@@ -21,17 +21,26 @@ func (q Quota) validate() error {
 	return nil
 }
 
-// Account is an [account.<name>] table in bosun.toml: an optional command that reads a claude
+// Account is an [account.<name>] table in bosun.toml: an optional way to read a claude
 // account's usage without a live session (ADR 0020, ADR 0025).
 type Account struct {
 	// UsageCommand is an optional argv, for a claude account only, that prints status-line JSON
 	// (rate_limits) on stdout. Never a shell line; its first word is looked up on PATH.
 	UsageCommand []string `toml:"usage_command"`
+	// TokenCommand, in place of UsageCommand, is an optional argv that prints the subscription's
+	// OAuth token, with which the usage endpoint is read (quota.TokenRunner).
+	TokenCommand []string `toml:"token_command"`
 }
 
 func (a Account) validate() error {
 	if a.UsageCommand != nil && (len(a.UsageCommand) == 0 || a.UsageCommand[0] == "") {
 		return errors.New("usage_command: the first word is the program, not empty: leave the key out to use none")
+	}
+	if a.TokenCommand != nil && (len(a.TokenCommand) == 0 || a.TokenCommand[0] == "") {
+		return errors.New("token_command: the first word is the program, not empty: leave the key out to use none")
+	}
+	if a.UsageCommand != nil && a.TokenCommand != nil {
+		return errors.New("usage_command and token_command are two ways to read the same usage: keep one")
 	}
 	return nil
 }

@@ -79,7 +79,7 @@ func quotas(rs worklog.Rituals) []quota.Account {
 }
 
 func budget(a quota.Account, b quota.Budget) worklog.Budget {
-	out := worklog.Budget{Account: a.Name, Pool: a.Pool}
+	out := worklog.Budget{Account: a.Name, Pool: a.Pool, Failed: b.Failed}
 	switch b.State {
 	case quota.Unknown:
 		out.Unknown = b.Why

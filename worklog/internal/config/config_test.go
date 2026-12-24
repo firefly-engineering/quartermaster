@@ -1215,6 +1215,21 @@ usage_command = ["claude-usage", "--account", "work"]
 			more: "[account.claude]\nusage_command = [\"\", \"--flag\"]\n",
 			want: []string{"usage_command"},
 		},
+		{
+			name: "both commands refused",
+			more: "[account.claude]\nusage_command = [\"a\"]\ntoken_command = [\"b\"]\n",
+			want: []string{"usage_command", "token_command", "claude"},
+		},
+		{
+			name: "token_command on an antigravity account refused",
+			more: "[account.antigravity]\ntoken_command = [\"fetch\"]\n",
+			want: []string{"token_command", "antigravity", "claude"},
+		},
+		{
+			name: "empty token_command refused",
+			more: "[account.claude]\ntoken_command = []\n",
+			want: []string{"token_command"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

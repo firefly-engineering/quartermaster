@@ -568,6 +568,8 @@ usage_command = ["claude-usage", "--account", "work"]
 		{"empty usage_command", "[account.claude]\nusage_command = []\n", "usage_command"},
 		{"empty program", "[account.claude]\nusage_command = [\"\", \"--flag\"]\n", "usage_command"},
 		{"unknown key", "[account.claude]\nextra = 1\n", "unknown key account.claude.extra"},
+		{"both commands", "[account.claude]\nusage_command = [\"a\"]\ntoken_command = [\"b\"]\n", "usage_command and token_command"},
+		{"empty token_command", "[account.claude]\ntoken_command = []\n", "token_command"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -602,6 +604,12 @@ func TestResolveAccountKinds(t *testing.T) {
 			toml:    "[account.glm]\nusage_command = [\"fetch\"]\n",
 			kinds:   map[string]string{"glm": "omp"},
 			wantErr: []string{"usage_command", "glm", "omp"},
+		},
+		{
+			name:    "token_command on an antigravity account refused",
+			toml:    "[account.gem]\ntoken_command = [\"fetch\"]\n",
+			kinds:   map[string]string{"gem": "antigravity"},
+			wantErr: []string{"token_command", "gem", "antigravity"},
 		},
 		{
 			name:    "unknown account refused when kinds are reported",

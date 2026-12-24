@@ -100,6 +100,7 @@ type Budget struct {
 	Pool    string
 	Unknown string // why its usage is unreadable; "" when read
 	Over    bool   // ahead of pace
+	Failed  string // why Windows are of a kept reading; "" when just read
 	Windows []Use
 }
 
@@ -230,7 +231,11 @@ func (p Pulse) Render() string {
 				writeDonut(&b, donut{title: label + ": no window used", center: "0%", caption: a.Account})
 			default:
 				for _, w := range a.Windows {
-					writeDonut(&b, windowDonut(a.Account, label, w))
+					d := windowDonut(a.Account, label, w)
+					if a.Failed != "" {
+						d.title += " (kept reading; " + a.Failed + ")"
+					}
+					writeDonut(&b, d)
 				}
 			}
 		}

@@ -20,6 +20,7 @@ type Budget struct {
 	Pool    string   `json:"pool,omitempty"`
 	Unknown string   `json:"unknown,omitempty"` // why its usage could not be read
 	Over    bool     `json:"over,omitempty"`    // ahead of pace
+	Failed  string   `json:"failed,omitempty"`  // why Windows are of a kept reading
 	Windows []Window `json:"windows,omitempty"`
 }
 

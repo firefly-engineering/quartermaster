@@ -29,6 +29,7 @@ type PulseBudget struct {
 	Unknown string        `json:"unknown,omitempty" jsonschema:"why its usage could not be read; absent when it was"`
 	Over    bool          `json:"over,omitempty" jsonschema:"the account is ahead of pace"`
 	Windows []PulseWindow `json:"windows,omitempty" jsonschema:"each window's use"`
+	Failed  string        `json:"failed,omitempty" jsonschema:"why the last read failed, when the windows are of a kept reading"`
 }
 
 // PulseWindow is one window of a budget.
@@ -61,7 +62,7 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	} // a record that does not parse is no reason to leave the pulse stale
 	p := dashboard.Pulse{Counts: dashboard.Count(rs), Cap: in.Cap, At: d.today()}
 	for _, b := range in.Budgets {
-		db := dashboard.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over}
+		db := dashboard.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over, Failed: b.Failed}
 		for _, w := range b.Windows {
 			db.Windows = append(db.Windows, dashboard.Use{Name: w.Name, Used: w.Used, Elapsed: w.Elapsed, Reset: w.Reset})
 		}

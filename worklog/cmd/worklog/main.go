@@ -56,6 +56,7 @@ type host struct {
 	exe      string    // this executable's path, which a ritual's tab runs; "" when unknown
 	stdin    io.Reader // what `quota record` reads; nil reads nothing
 	wake     *waker    // run sets it: what a verb run by hand does to wake bosun
+	usage    string    // Claude's usage endpoint
 }
 
 // waker writes bosun's wake file once a verb run by hand has changed a record or published
@@ -104,7 +105,7 @@ func osHost() host {
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	exe, _ := os.Executable()
-	return host{exe: exe, stdin: os.Stdin,
+	return host{exe: exe, stdin: os.Stdin, usage: quota.UsageEndpoint,
 		getenv: os.Getenv, environ: os.Environ(), home: home, cwd: cwd,
 		lookPath: exec.LookPath, now: time.Now,
 	}
@@ -666,7 +667,7 @@ const agyTimeout = 30 * time.Second
 
 // quotaMeter reads the quotas a send resolves a tier's channel by (ADR 0024): claude's from the
 // worklog's cache directory, where `worklog quota record` keeps it (refreshed by an account's
-// usage_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
+// usage_command or token_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
 // [quota] pace_margin is the margin, as bosun's.
 func quotaMeter(cfg config.Config, h host) quota.Meter {
 	m := quota.Meter{Dir: cacheDir(h.getenv, h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
@@ -682,13 +683,19 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 		}
 	}
 	for name, acct := range cfg.Account {
-		if len(acct.UsageCommand) == 0 {
+		var run func(context.Context) ([]byte, error)
+		switch {
+		case len(acct.UsageCommand) > 0:
+			run = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
+		case len(acct.TokenCommand) > 0:
+			run = quota.TokenRunner(acct.TokenCommand, h.lookPath, h.environ, &http.Client{}, h.usage)
+		default:
 			continue
 		}
 		if m.Claude == nil {
 			m.Claude = map[string]func(context.Context) ([]byte, error){}
 		}
-		m.Claude[name] = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
+		m.Claude[name] = run
 	}
 	return m
 }
