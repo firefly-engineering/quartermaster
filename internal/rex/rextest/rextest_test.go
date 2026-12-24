@@ -1,9 +1,11 @@
 package rextest
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
@@ -247,5 +249,42 @@ func TestSupervised(t *testing.T) {
 				t.Errorf("AgentPrompt supervised: %v", err)
 			}
 		})
+	}
+}
+
+// TestStartOver checks AgentStart's checks: with none the pane is never read, and with one a
+// program that exited ends the wait with the check's error at the first look.
+func TestStartOver(t *testing.T) {
+	t.Parallel()
+	over := errors.New("over")
+	start := func(checks ...func([]byte) error) (int, error) {
+		f := New(t)
+		f.Edit(func(s *State) {
+			s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Cwd: "/src/web"})
+			s.Exits = map[string]string{"playpen": "gone\n"}
+		})
+		c := f.Client()
+		c.Patience = 20 * time.Millisecond
+		err := c.AgentStart(t.Context(), "web-1", "playpen", "w1/p1", nil, checks...)
+		reads := 0
+		for _, call := range f.Calls() {
+			if call == "capture w1/p1" {
+				reads++
+			}
+		}
+		return reads, err
+	}
+
+	if reads, err := start(); err == nil || !strings.Contains(err.Error(), "did not start") || reads != 0 {
+		t.Errorf("with no check: %v, %d reads", err, reads)
+	}
+	reads, err := start(func(screen []byte) error {
+		if string(screen) != "gone\n" {
+			return nil
+		}
+		return over
+	})
+	if !errors.Is(err, over) || reads != 1 {
+		t.Errorf("with a check: %v, %d reads", err, reads)
 	}
 }

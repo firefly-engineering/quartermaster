@@ -353,7 +353,12 @@ func (c Client) TabClose(ctx context.Context, id string) error {
 // in the foreground and has reported a status. Not by Patience is an error, and nothing more is
 // typed: a program that shows a screen before it reports, as claude's folder-trust question,
 // would take a prompt's Enter as its answer.
-func (c Client) AgentStart(ctx context.Context, name, command, pane string, args []string) error {
+//
+// A program that already exited looks like one not started yet. So while no agent is in the
+// foreground, each look also reads the pane's last StartLines lines and asks each of over
+// whether they mean the launch is over: the first error one returns ends the wait, as it is.
+// With no over, the pane is not read.
+func (c Client) AgentStart(ctx context.Context, name, command, pane string, args []string, over ...func(screen []byte) error) error {
 	s, b, err := split(pane)
 	if err != nil {
 		return err
@@ -386,6 +391,16 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 				return nil
 			}
 			running = p.Kind != ""
+		}
+		if !running && len(over) > 0 {
+			// A screen that cannot be read says nothing: the wait goes on.
+			if screen, err := c.AgentRead(ctx, pane, StartLines); err == nil {
+				for _, check := range over {
+					if err := check(screen); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		if time.Now().After(deadline) {
 			if running {
@@ -444,6 +459,9 @@ func (c Client) AgentPrompt(ctx context.Context, pane, text string) error {
 		}
 	}
 }
+
+// StartLines is how many of a pane's last lines AgentStart gives its checks.
+const StartLines = 20
 
 // notTakenLines is how many of the screen's last lines a prompt not taken quotes.
 const notTakenLines = 5

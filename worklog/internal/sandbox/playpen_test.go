@@ -325,6 +325,15 @@ func TestRefusal(t *testing.T) {
 	if got := Refusal([]byte("claude exited\n")); got != "" {
 		t.Errorf("Refusal = %q, want none", got)
 	}
+	// The command line typed into the pane is not one: Refusal's own form tells them apart.
+	for _, typed := range []string{
+		"/nix/bin/playpen run --policy /s/policy.yaml --agent claude -- /nix/bin/claude",
+		"$ '/a dir/playpen' run --policy /s/policy.yaml -- claude",
+	} {
+		if got := Refusal([]byte(typed + "\n")); got != "" {
+			t.Errorf("Refusal(%q) = %q, want none", typed, got)
+		}
+	}
 }
 
 // prepareFixture builds a Playpen with real jj and git, fake nix, playpen and claude, and an

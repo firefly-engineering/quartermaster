@@ -41,6 +41,7 @@ import (
 	"sync"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -432,16 +433,20 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 	// The agent starts idle, with nothing to work on: the claim goes to disk before it is told.
 	c := d.client()
-	pane, err := send.Start(ctx, c, harness, args, project.ID, ws, agentName)
+	// playpen refuses with one line and exits, which rex sees as an agent not started yet: its
+	// line on the screen ends the wait.
+	var over []func([]byte) error
+	if harness.Sandbox != "" {
+		over = append(over, refused)
+	}
+	pane, err := send.Start(ctx, c, harness, args, project.ID, ws, agentName, over...)
 	release()
 	if err != nil {
-		// playpen refuses with one line and exits, which rex sees as an agent that never started.
-		// shortcut: the refusal is read only once AgentStart's patience ran out; watch the pane's
-		// exit if a refused launch must fail fast.
+		// A refusal the wait did not see is read once more.
 		if harness.Sandbox != "" && pane != "" {
-			if screen, rerr := c.AgentRead(ctx, pane, refusalLines); rerr == nil {
-				if line := sandbox.Refusal(screen); line != "" {
-					err = fmt.Errorf("playpen refused the run: %s", line)
+			if screen, rerr := c.AgentRead(ctx, pane, rex.StartLines); rerr == nil {
+				if r := refused(screen); r != nil {
+					err = r
 				}
 			}
 		}
@@ -481,8 +486,14 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	return res, nil
 }
 
-// refusalLines is how many of a sandboxed pane's last lines are searched for playpen's refusal.
-const refusalLines = 20
+// refused is playpen's refusal on screen as an error, nil when it shows none. The command line
+// typed into the pane is never one: a refusal's line starts `playpen: refusal.`.
+func refused(screen []byte) error {
+	if line := sandbox.Refusal(screen); line != "" {
+		return fmt.Errorf("playpen refused the run: %s", line)
+	}
+	return nil
+}
 
 // closePrevious closes the tab of the worker a fresh dispatch of it started before, under
 // CloseTab's guards, and returns the tab it closed. A marker with no ws= records a session
