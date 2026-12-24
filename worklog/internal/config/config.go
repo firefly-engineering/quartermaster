@@ -114,6 +114,9 @@ type Publish struct {
 	// Review asks a reviewer agent's verdict before the run is published (spec §9.2): a sandboxed
 	// dispatch of tier ReviewTier, on a harness that sets sandbox. Project only; off by default.
 	Review bool `toml:"review"`
+	// FollowupLabel marks the issues filed from a worker's follow-ups (spec §9.2),
+	// tracker.LabelFromAgent when "". `[publish]` only.
+	FollowupLabel string `toml:"followup_label"`
 }
 
 // ReviewTier is the tier a publisher's reviewer runs at (publish.review).
@@ -124,7 +127,7 @@ const ReviewTier = "security-review"
 // `[publish]`'s co-authors and mentions with the project's.
 func (c Config) PublishFor(repo string) Publish {
 	out := Publish{MaxFiles: c.Publish.MaxFiles, MaxLines: c.Publish.MaxLines, Coauthors: slices.Clone(c.Publish.Coauthors),
-		Mentions: slices.Clone(c.Publish.Mentions)}
+		Mentions: slices.Clone(c.Publish.Mentions), FollowupLabel: c.Publish.FollowupLabel}
 	out.Deny = append(slices.Clone(PublishDenyFloor), c.Publish.Deny...)
 	if p := c.Projects.Project(repo).Publish; p != nil {
 		out.Deny = append(out.Deny, p.Deny...)
@@ -581,6 +584,20 @@ func (p Projects) Project(repo string) Project {
 		pr.Path = projects.Checkout(p.Root, repo)
 	}
 	return pr
+}
+
+// Reaches reports whether the config reaches repo, an owner/repo: by its own entry, or by its
+// owner's `<owner>/*` table with a checkout.
+func (p Projects) Reaches(repo string) bool {
+	if _, ok := lookupFold(p.Repos, repo); ok {
+		return true
+	}
+	if _, ok := p.owner(repo); !ok {
+		return false
+	}
+	path := p.Project(repo).Path
+	fi, err := os.Stat(path)
+	return path != "" && err == nil && fi.IsDir()
 }
 
 // AccountKinds maps each account name at least one configured harness draws on to its harness
@@ -1195,6 +1212,10 @@ func validatePublish(cfg Config) error {
 	if cfg.Publish.Review {
 		return errors.New("publish.review: a review is a project's, in projects.\"owner/repo\".publish or projects.\"owner/*\".publish")
 	}
+	if l := cfg.Publish.FollowupLabel; l != "" && (strings.TrimSpace(l) != l || strings.ContainsFunc(l, unicode.IsControl) ||
+		strings.Contains(l, ",") || slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) })) {
+		return fmt.Errorf("publish.followup_label: %q is a triage state label, holds a comma or is not trimmed", l)
+	}
 	if err := check("publish", cfg.Publish); err != nil {
 		return err
 	}
@@ -1203,6 +1224,9 @@ func validatePublish(cfg Config) error {
 			return nil
 		}
 		where := "projects." + strconv.Quote(key) + ".publish"
+		if pr.Publish.FollowupLabel != "" {
+			return fmt.Errorf("%s.followup_label: the label is every project's, in [publish]", where)
+		}
 		if pr.Publish.Review && !cfg.sandboxedTier(ReviewTier) {
 			return fmt.Errorf("%s.review: no model that may run tier %s has a channel on a harness that sets sandbox: the reviewer runs sandboxed", where, ReviewTier)
 		}

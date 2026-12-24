@@ -354,8 +354,12 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 
 	var numbers []int
 	baseBranch := trunk
-	for _, c := range changes {
-		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), publish.Body(c.Body, rec.ID, refs, forced...))
+	for i, c := range changes {
+		body := publish.Body(c.Body, rec.ID, refs, forced...)
+		if i == 0 { // the bottom PR is the record's
+			body = publish.WithFollowups(body, followupLinks(rec.Followups))
+		}
+		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)
 		if err != nil {
 			return out, err
 		}

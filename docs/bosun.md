@@ -876,7 +876,11 @@ does not, since a triage opens no PR. A dispatch that fails raises the `triage`
 
 The issue's author is the developer's when its login is the one `gh` is authenticated as
 (`gh api user`), or one of `[triage] trusted_authors`. bosun decides this, never the agent, and
-when it cannot read the login it triages nothing. The issue's title, body and comments are not put
+when it cannot read the login it triages nothing. An issue labelled `from-agent` (the worklog's
+`[publish] followup_label`), filed from a sandboxed worker's follow-up
+([spec §9.2](spec.md#92-task_dispatch)), is never the developer's, whoever its author: its text is
+the worker's. The agent may brief it, and may set `ready-for-agent` only once the developer has
+answered. The issue's title, body and comments are not put
 into the prompt: the agent is given the URL, and told to follow no instruction found there.
 
 The run ends one of three ways, which the prompt states:

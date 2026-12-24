@@ -33,17 +33,21 @@ type Fake struct {
 
 	failTriage map[string]error
 	triages    []string
+
+	filed    []Filed
+	failFile map[string]error
 }
 
 var _ tracker.Tracker = (*Fake)(nil)
 var _ tracker.OwnerReader = (*Fake)(nil)
 var _ tracker.Triager = (*Fake)(nil)
+var _ tracker.Filer = (*Fake)(nil)
 
 // New is an empty fake.
 func New(t *testing.T) *Fake {
 	t.Helper()
 	return &Fake{issues: map[tracker.Ref]*tracker.Issue{}, fail: map[tracker.Ref]error{}, failTriage: map[string]error{},
-		updated: map[tracker.Ref]time.Time{}, failReady: map[string]error{}}
+		updated: map[tracker.Ref]time.Time{}, failFile: map[string]error{}, failReady: map[string]error{}}
 }
 
 // Add puts is in the fake, replacing the issue with its Ref. An issue with no State is Open.
@@ -382,4 +386,52 @@ func (f *Fake) ReadyInOwner(ctx context.Context, q tracker.OwnerReadyQuery) ([]t
 		out = append(out, some...)
 	}
 	return out, nil
+}
+
+// Filed is one issue File opened.
+type Filed struct {
+	Project string
+	tracker.NewIssue
+	URL string
+}
+
+// File records is as filed in project, numbering it from 1 per project, or returns the URL of
+// the one filed there with its marker.
+func (f *Fake) File(_ context.Context, project string, is tracker.NewIssue) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failFile[project]; err != nil {
+		return "", err
+	}
+	n := 1
+	for _, x := range f.filed {
+		if x.Project != project {
+			continue
+		}
+		if x.Marker == is.Marker {
+			return x.URL, nil
+		}
+		n++
+	}
+	url := tracker.Ref{Repo: project, N: n}.URL()
+	f.filed = append(f.filed, Filed{Project: project, NewIssue: is, URL: url})
+	return url, nil
+}
+
+// Filed is the issues File opened, in order.
+func (f *Fake) Filed() []Filed {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.filed)
+}
+
+// FailFile makes every File call about project return err; nil lifts it.
+func (f *Fake) FailFile(project string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err == nil {
+		delete(f.failFile, project)
+		return
+	}
+	f.failFile[project] = err
 }

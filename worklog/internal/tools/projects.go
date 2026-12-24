@@ -28,6 +28,7 @@ type ProjectsReadOutput struct {
 	DefaultAccounts []string          `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
 	AccountKinds    map[string]string `json:"account_kinds,omitempty" jsonschema:"each configured account name to the harness kind that draws on it"`
 	Projects        []ProjectConfig   `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
+	FollowupLabel   string            `json:"followup_label,omitempty" jsonschema:"[publish] followup_label, the label of the issues filed from a sandboxed worker's follow-ups; absent: from-agent"`
 }
 
 // projectsRead returns the projects and `<owner>/*` tables the config declares, with their
@@ -39,6 +40,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 		DefaultAccounts: nonNil(d.Config.DefaultAccounts()),
 		AccountKinds:    d.Config.AccountKinds(),
 		Projects:        []ProjectConfig{},
+		FollowupLabel:   d.Config.Publish.FollowupLabel,
 	}
 	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
 		w := d.Config.Projects.Wildcards[owner]
