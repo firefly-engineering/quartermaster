@@ -500,7 +500,9 @@ An issue is never picked when:
   is the backlog: it is dispatched as it is, with no second record and its own tier, whether a
   failed pass left it or the developer filed it, as long as it is of kind `issue`; a `TODO`
   record of another kind (a triage, a decision) is not work to start, and the issue is skipped
-  with that said (`skipped: ^id is a TODO triage record, not an issue`). A dispatch the worklog
+  with that said (`skipped: ^id is a TODO decision record, not an issue`). `refresh` closes a
+  triage record once its issue is ready, so a `TODO` one left is a fault, and reads as one
+  (`skipped: ^id is a TODO triage record of a ready issue: its triage record was not closed`). A dispatch the worklog
   refuses because the record was claimed since the read (`it is claimed or finished already`) is
   a skip too, never an error or an event;
 - it has an open blocker, so it waits ([below](#blocked-issues));

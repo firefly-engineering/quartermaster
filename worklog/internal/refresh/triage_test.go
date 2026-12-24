@@ -166,6 +166,38 @@ func TestTriageClosesRecordsThatLeave(t *testing.T) {
 	}
 }
 
+// A record's project need not be named by the config for the record to be closed: bosun's triage
+// pass and item_upsert make records in projects reached by convention. No candidate of such a
+// project is added.
+func TestTriageClosesRecordsOfUnnamedProjects(t *testing.T) {
+	t.Parallel()
+	gh := trackertest.New(t)
+	gh.Add(tracker.Issue{Ref: ghRef(1), Labels: []string{"bug", "ready-for-agent"}})
+	gh.Add(tracker.Issue{Ref: ghRef(2), Labels: []string{"needs-triage"}})
+	gh.Add(tracker.Issue{Ref: ghRef(3), Title: "no record"})
+	v := newVault(t)
+	v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\nlabels: [needs-triage]\n")
+	v.add("r-2", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: two\n")
+	applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, config.Projects{})
+	want := []Applied{
+		{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"},
+		{Item: "r-2", Ref: "o/r#2", From: "TODO", To: "TODO", Summary: "relabelled: needs-triage"},
+	}
+	if !slices.EqualFunc(applied, want, equalApplied) || len(skipped) != 0 {
+		t.Errorf("applied %+v, skipped %+v\nwant %+v", applied, skipped, want)
+	}
+	if got := v.get("r-1").Labels; !slices.Equal(got, []string{"bug", "ready-for-agent"}) {
+		t.Errorf("r-1 labels %q", got)
+	}
+	if got := gh.Triages(); len(got) != 0 {
+		t.Errorf("triage calls %q", got)
+	}
+	before := v.all()
+	if applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, config.Projects{}); v.all() != before || len(applied) != 0 {
+		t.Errorf("a second refresh applied %+v", applied)
+	}
+}
+
 // A refresh never reopens what the user finished, but reopens a record it closed itself when its
 // issue needs triage again (a reporter's reply), and retitles a renamed issue.
 func TestTriageReopensItsOwnRecords(t *testing.T) {
@@ -408,7 +440,9 @@ func TestTriageKeepsWhatAwaitsTheReporter(t *testing.T) {
 	v.add("r-4", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: four\n"+asks)
 	v.add("r-5", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#5\ntitle: five\nsummary: 'answer: ask them again'\n")
 	applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
-	if want := []string{"r-3 WAITING>DONE", "r-4 WAITING>DONE"}; !slices.Equal(ids(applied), want) || len(skipped) != 0 {
+	// The records left open only take their issues' labels.
+	want := []string{"r-1 WAITING>WAITING", "r-2 IN_PROGRESS>IN_PROGRESS", "r-3 WAITING>DONE", "r-4 WAITING>DONE", "r-5 WAITING>WAITING"}
+	if !slices.Equal(ids(applied), want) || len(skipped) != 0 {
 		t.Errorf("applied %q, skipped %+v, want %q", ids(applied), skipped, want)
 	}
 }

@@ -1,6 +1,7 @@
 package refresh
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,9 +29,15 @@ import (
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
 //     closed, or labelled into a state past triage. A needs-info one stays while its triage
 //     runs or waits on an answer (see left);
+//   - a triage record's labels are replaced by its issue's whenever the issue is listed or read;
 //   - nothing else is touched: a record of another kind, one with no tracker ref, or one whose
 //     ref this project's trackers do not list is left alone, and so is a candidate whose ref
 //     another kind of record already tracks.
+//
+// Closing does not depend on the configuration naming the project: an open triage record of any
+// other project (one reached by convention or an `<owner>/*` table, whose records bosun's triage
+// pass or item_upsert made) has its issue read, and is moved to DONE by the same rules. No
+// candidate of such a project is listed, so none is added or reopened here.
 //
 // A Reconciler with no Sources lists nothing. A tracker that cannot be listed is a warning naming the project; the other project's and the
 // other tracker's candidates are still written, and no record of the failed tracker is closed.
@@ -43,9 +50,11 @@ const triagedPrefix = "left triage: "
 type triageOp struct {
 	repo    string
 	ref     tracker.Ref
-	title   string // upsert: the issue's title, as one line
-	closing bool   // close the record of ref, instead of upserting it
-	summary string // closing: why
+	title   string   // upsert: the issue's title, as one line
+	labels  []string // the issue's labels
+	closing bool     // close the record of ref, instead of upserting it
+	summary string   // closing: why
+	relabel bool     // only replace the labels of the record of ref
 }
 
 // source is one tracker a project's candidates are listed from.
@@ -88,17 +97,17 @@ func (g *gatherer) covered(repo string, ref tracker.Ref) bool {
 	return slices.ContainsFunc(g.sources(repo), func(s source) bool { return s.covers(ref) })
 }
 
-// triage plans the triage records of every configured project.
+// triage plans the triage records of every configured project, and the closing of every other
+// project's.
 func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	if !g.triaged() {
 		return // no tracker to list from: a Reconciler built without Sources does not triage
 	}
 	listed := map[string]listing{} // one listing per tracker project, as projects may share a team
 	repos := slices.Sorted(maps.Keys(g.Projects.Repos))
+	// A glob names no one project.
+	repos = slices.DeleteFunc(repos, func(repo string) bool { return strings.Contains(repo, "*") })
 	for _, repo := range repos {
-		if strings.Contains(repo, "*") {
-			continue // a glob names no one project
-		}
 		var cands []tracker.Issue
 		var failed []source
 		for _, s := range g.sources(repo) {
@@ -118,10 +127,10 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 		listedRefs := map[tracker.Ref]bool{}
 		for _, is := range cands {
 			listedRefs[is.Ref] = true
-			p.triage = append(p.triage, triageOp{repo: repo, ref: is.Ref, title: oneLine(is.Title)})
+			p.triage = append(p.triage, triageOp{repo: repo, ref: is.Ref, title: oneLine(is.Title), labels: is.Labels})
 		}
 		for _, rec := range recs {
-			if rec.Kind != record.KindTriage || rec.Repo != repo || rec.Ref == (tracker.Ref{}) || !rec.Open() {
+			if !openTriage(rec) || !strings.EqualFold(rec.Repo, repo) {
 				continue
 			}
 			ref := rec.Ref
@@ -131,17 +140,47 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 			if slices.ContainsFunc(failed, func(s source) bool { return s.covers(ref) }) {
 				continue
 			}
-			summary, why := g.left(ctx, rec)
-			if summary == "" && why == "" {
-				continue // its triage still waits, or runs
-			}
-			if why != "" {
-				p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref.String(), Reason: why})
-				continue
-			}
-			p.triage = append(p.triage, triageOp{repo: repo, ref: ref, closing: true, summary: summary})
+			g.leave(ctx, p, rec, true)
 		}
 	}
+	for _, rec := range recs {
+		named := func(repo string) bool { return strings.EqualFold(rec.Repo, repo) }
+		if openTriage(rec) && !slices.ContainsFunc(repos, named) && g.covered(rec.Repo, rec.Ref) {
+			g.leave(ctx, p, rec, false)
+		}
+	}
+}
+
+// openTriage reports whether rec is a triage record with an issue, not DONE or DROPPED.
+func openTriage(rec *record.Record) bool {
+	return rec.Kind == record.KindTriage && rec.Ref != (tracker.Ref{}) && rec.Open()
+}
+
+// leave reads the issue of rec, an open triage record no listing returned, and plans what that
+// proves: its move to DONE, else only its labels. listed is whether rec's project was listed, in
+// which case an issue that still awaits triage is one the listing should have held, and is said.
+func (g *gatherer) leave(ctx context.Context, p *Plan, rec *record.Record, listed bool) {
+	skip := func(why string) {
+		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: rec.Ref.String(), Reason: why})
+	}
+	if g.Tracker == nil {
+		skip("tracker: not available")
+		return
+	}
+	is, err := g.Tracker.Issue(ctx, rec.Ref)
+	if err != nil {
+		skip(err.Error())
+		return
+	}
+	o := triageOp{repo: rec.Repo, ref: rec.Ref, labels: is.Labels, relabel: true}
+	if tracker.NeedsTriage(is) {
+		if listed {
+			skip(rec.Ref.String() + " still awaits triage but the listing did not reach it")
+		}
+	} else if summary := left(is, rec); summary != "" {
+		o.relabel, o.closing, o.summary = false, true, summary
+	}
+	p.triage = append(p.triage, o)
 }
 
 // listing is one Triage call's answer.
@@ -158,45 +197,33 @@ func (g *gatherer) list(ctx context.Context, s source) ([]tracker.Issue, error) 
 	return s.t.Triage(ctx, s.project)
 }
 
-// left says why the issue of rec, not listed as awaiting triage, is out of triage: the summary of
-// its item's move to DONE. why is set instead when the issue cannot be read, or reads as one that
-// still awaits triage (a listing that did not reach it), which leaves the item as it is. Both are
-// empty, and the item stays, for a needs-info issue whose triage waits on an answer (WAITING,
-// asking), holds an answer bosun has not acted on yet, or still runs (IN_PROGRESS): the record is
-// what the developer sees of it.
-func (g *gatherer) left(ctx context.Context, rec *record.Record) (summary, why string) {
-	ref := rec.Ref
-	if g.Tracker == nil {
-		return "", "tracker: not available"
-	}
-	is, err := g.Tracker.Issue(ctx, ref)
-	if err != nil {
-		return "", err.Error()
-	}
+// left says why is, the issue of rec, which does not await triage, is out of triage: the summary
+// of its record's move to DONE. It is empty, and the record stays, for a needs-info issue whose
+// triage waits on an answer (WAITING, asking), holds an answer bosun has not acted on yet, or
+// still runs (IN_PROGRESS): the record is what the developer sees of it.
+func left(is tracker.Issue, rec *record.Record) string {
 	switch {
 	case is.State == tracker.Merged:
-		return triagedPrefix + "merged", ""
+		return triagedPrefix + "merged"
 	case is.State == tracker.Closed && is.Reason != "":
-		return triagedPrefix + "closed as " + strings.ReplaceAll(string(is.Reason), "_", " "), ""
+		return triagedPrefix + "closed as " + strings.ReplaceAll(string(is.Reason), "_", " ")
 	case is.State == tracker.Closed:
-		return triagedPrefix + "closed", ""
-	case tracker.NeedsTriage(is):
-		return "", ref.String() + " still awaits triage but the listing did not reach it"
+		return triagedPrefix + "closed"
 	}
 	for _, l := range is.Labels {
 		if slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) }) &&
 			!strings.EqualFold(l, tracker.LabelTriage) && !strings.EqualFold(l, tracker.LabelNeedsInfo) {
-			return triagedPrefix + "labelled " + l, ""
+			return triagedPrefix + "labelled " + l
 		}
 	}
 	if slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) }) {
 		answered := strings.HasPrefix(rec.Summary, tracker.TriageAnswerPrefix)
 		if rec.State == note.InProgress || rec.State == note.Waiting && (rec.Asks() || answered) {
-			return "", ""
+			return ""
 		}
-		return triagedPrefix + "waiting on the reporter (needs-info)", ""
+		return triagedPrefix + "waiting on the reporter (needs-info)"
 	}
-	return triagedPrefix + "no longer awaits triage", ""
+	return triagedPrefix + "no longer awaits triage"
 }
 
 // oneLine is title as the one line an item's title is: whitespace collapsed, and the separators
@@ -244,8 +271,11 @@ func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err
 	if o.closing {
 		return o.closeRecord(tx, r, date)
 	}
+	if o.relabel {
+		return o.relabelRecord(tx, r)
+	}
 	if r == nil {
-		n := &record.Record{Kind: record.KindTriage, State: note.Todo, Title: o.title, Repo: o.repo, Ref: o.ref, Created: date}
+		n := &record.Record{Kind: record.KindTriage, State: note.Todo, Title: o.title, Repo: o.repo, Ref: o.ref, Labels: o.labels, Created: date}
 		if err := tx.Create(n); err != nil {
 			return nil, err.Error(), nil
 		}
@@ -265,10 +295,10 @@ func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err
 		reopen = true
 	}
 	if !reopen && r.Title == o.title {
-		return nil, "", nil
+		return o.relabelRecord(tx, r)
 	}
 	from := r.State
-	r.Title = o.title
+	r.Title, r.Labels = o.title, slices.Clone(o.labels)
 	summary := "retitled: " + o.title
 	if reopen {
 		r.State, r.Closed = note.Todo, ""
@@ -287,6 +317,7 @@ func (o triageOp) closeRecord(tx *record.Tx, r *record.Record, date string) (a *
 		return nil, "", nil
 	}
 	from := r.State
+	r.Labels = slices.Clone(o.labels)
 	if err := r.Move(note.Done, o.summary, date); err != nil {
 		return nil, err.Error(), nil
 	}
@@ -294,6 +325,20 @@ func (o triageOp) closeRecord(tx *record.Tx, r *record.Record, date string) (a *
 		return nil, err.Error(), nil
 	}
 	return &Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: note.Done.String(), Summary: o.summary}, "", nil
+}
+
+// relabelRecord replaces the labels of r, the record of o's ref, with the issue's, when r is an
+// open triage record.
+func (o triageOp) relabelRecord(tx *record.Tx, r *record.Record) (a *Applied, why string, err error) {
+	if r == nil || r.Kind != record.KindTriage || !r.Open() || slices.Equal(r.Labels, o.labels) {
+		return nil, "", nil
+	}
+	r.Labels = slices.Clone(o.labels)
+	if err := tx.Update(r); err != nil {
+		return nil, err.Error(), nil
+	}
+	summary := "relabelled: " + cmp.Or(strings.Join(o.labels, ", "), "(none)")
+	return &Applied{Item: r.ID, Ref: o.ref.String(), From: r.State.String(), To: r.State.String(), Summary: summary}, "", nil
 }
 
 // triaged reports whether the triage step runs: the Reconciler has a tracker to list from.

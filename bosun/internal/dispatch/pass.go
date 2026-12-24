@@ -647,9 +647,13 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			m.batch = b.ID
 		}
 	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked():
-		// A TODO record of another kind, a triage or a decision, is not work bosun starts.
-		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is a TODO %s record, not an issue, so it is not bosun's to start",
-			ref, items[0].ID, items[0].Kind)); err != nil {
+		// A TODO record of another kind, a triage or a decision, is not work bosun starts. The issue
+		// is ready, so refresh should have closed a triage one: that is a fault.
+		why := fmt.Sprintf("is a TODO %s record, not an issue, so it is not bosun's to start", items[0].Kind)
+		if items[0].Kind == worklog.KindTriage {
+			why = "is a TODO triage record of a ready issue: its triage record was not closed"
+		}
+		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s %s", ref, items[0].ID, why)); err != nil {
 			r.report(err)
 		}
 		return member{}, false
