@@ -250,6 +250,8 @@ records apart by it.
 ## Claim
 
 A **record** in any state but `TODO`: its issue is taken, whatever the day, and bosun never picks it.
+The one exception is a `DONE` record of kind `triage`, which finished the triage and not the issue's
+work ([ADR 0027](docs/adr/0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md)).
 Creating a record claims nothing; dispatching it does.
 
 ## Journal

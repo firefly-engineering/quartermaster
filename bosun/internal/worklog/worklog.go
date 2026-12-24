@@ -69,6 +69,7 @@ type recordView struct {
 	Batch    string `json:"batch"`
 	Tier     string `json:"tier"`
 	Kind     string `json:"kind"`
+	Summary  string `json:"summary"`
 	PR       string `json:"pr"`
 	Model    string `json:"model"`
 	Harness  string `json:"harness"`
@@ -261,11 +262,13 @@ type Objective struct {
 	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
 }
 
-// Kinds of record, as the worklog names them (spec §4.5). bosun writes these three.
+// Kinds of record, as the worklog names them (spec §4.5). bosun writes these four.
 const (
 	KindIssue = "issue" // work on an issue, dispatched to an agent
 	KindBatch = "batch" // several issues dispatched to one agent (ADR 0023), written by UpsertBatch
-	KindEvent = "event" // something only the developer can settle (ADR 0018)
+	// KindTriage is an issue awaiting triage, which refresh writes and the triage pass dispatches.
+	KindTriage = "triage"
+	KindEvent  = "event" // something only the developer can settle (ADR 0018)
 )
 
 // Item is a work item: a record (spec §4.5), as day_read and record_read give it.
@@ -282,6 +285,8 @@ type Item struct {
 	// dispatch again reuses while it can (ADR 0024).
 	Model   string
 	Harness string
+	// Summary is the evidence or reason of its last transition.
+	Summary string
 	Pane    string // its dispatch marker's pane, "" for none
 	Ws      string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
 }
@@ -332,7 +337,8 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 
 // item is r as bosun's Item.
 func (r recordView) item() Item {
-	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness}
+	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness,
+		Summary: r.Summary}
 	if r.Dispatch != nil {
 		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}
@@ -378,12 +384,15 @@ type NewItem struct {
 	ID string
 	// Repo is the project's owner/repo; "" for none.
 	Repo string
-	// Kind is KindIssue or KindEvent.
+	// Kind is KindIssue, KindEvent or KindTriage.
 	Kind   string
 	Title  string
 	Ref    string
 	Tier   string
+	Route  string // the next skill, as `/triage`; "" keeps the record's
 	Prompt *Prompt
+	// Reopen brings a DONE triage record back to TODO before the rest is written.
+	Reopen bool
 }
 
 // itemInput is item_upsert's input as bosun writes it.
@@ -394,14 +403,17 @@ type itemInput struct {
 	Title  string  `json:"title"`
 	Tier   string  `json:"tier,omitempty"`
 	Kind   string  `json:"kind"`
+	Route  string  `json:"route,omitempty"`
 	Prompt *Prompt `json:"prompt,omitempty"`
+	Reopen bool    `json:"reopen,omitempty"`
 }
 
 // UpsertItem creates the work item it as a record (item_upsert), or updates the one that its
 // ref, or else its id, names: a record is never made twice. It returns the record as written,
 // whose id is the one to dispatch and transition by: a ref's, which differs from it.ID.
 func (c *Client) UpsertItem(ctx context.Context, it NewItem) (Item, error) {
-	in := itemInput{Repo: it.Repo, Ref: it.Ref, Title: it.Title, Tier: it.Tier, Prompt: it.Prompt, Kind: it.Kind}
+	in := itemInput{Repo: it.Repo, Ref: it.Ref, Title: it.Title, Tier: it.Tier, Prompt: it.Prompt, Kind: it.Kind,
+		Route: it.Route, Reopen: it.Reopen}
 	if it.Ref == "" {
 		in.ID = it.ID // a record with a ref takes the id its ref gives
 	}

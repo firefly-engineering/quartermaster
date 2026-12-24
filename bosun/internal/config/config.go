@@ -52,6 +52,7 @@ type Config struct {
 	GitHub  GitHub                     `toml:"github"`
 	Quota   Quota                      `toml:"quota"`
 	Account map[string]Account         `toml:"account"` // keyed by account name (ADR 0020, ADR 0025)
+	Triage  Triage                     `toml:"triage"`
 }
 
 // Project is one project's entry in bosun.toml.
@@ -65,6 +66,9 @@ type Project struct {
 	AutoMerge   *AutoMerge  `toml:"auto_merge"`
 	Filter      *Filter     `toml:"filter"` // replaces the top-level filter whole
 	Dispatch    *Dispatch   `toml:"dispatch"`
+	// Triage opts the project into the triage pass (docs/bosun.md), off by default. It needs a
+	// dispatch table, whose caps hold the triage agents too.
+	Triage bool `toml:"triage"`
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
 	// when it has none. Load checks the name; main checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
@@ -129,6 +133,9 @@ func (c Config) validate() error {
 	}
 	if err := c.GitHub.validate(); err != nil {
 		errs = append(errs, fmt.Errorf("github.%w", err))
+	}
+	if err := c.Triage.validate(); err != nil {
+		errs = append(errs, fmt.Errorf("triage.%w", err))
 	}
 	if err := c.Quota.validate(); err != nil {
 		errs = append(errs, fmt.Errorf("quota.%w", err))
@@ -229,6 +236,9 @@ func (c Config) validateProject(key string, p Project) []error {
 			errs = append(errs, fmt.Errorf("projects.%q.dispatch: %w", key, err))
 		}
 	}
+	if p.Triage && p.Dispatch == nil {
+		errs = append(errs, fmt.Errorf("projects.%q.triage: needs a dispatch table, whose caps hold the triage agents", key))
+	}
 	if am := p.AutoMerge; am != nil {
 		if err := am.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("projects.%q.auto_merge.%w", key, err))
@@ -295,7 +305,8 @@ func load(opts Options) (Config, error) {
 		Quota    *Quota                      `toml:"quota"`
 		Account  *map[string]Account         `toml:"account"`
 		Pace     **Pace                      `toml:"pace"`
-	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account, Pace: &cfg.Pace}
+		Triage   *Triage                     `toml:"triage"`
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account, Triage: &cfg.Triage, Pace: &cfg.Pace}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)

@@ -137,8 +137,14 @@ func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instructio
 			return job{}, err
 		}
 		switch rec.Kind {
-		case record.KindDecision, record.KindTriage, record.KindAction, record.KindRitual, record.KindEvent:
+		case record.KindDecision, record.KindAction, record.KindRitual, record.KindEvent:
 			return job{}, fmt.Errorf("%s is a %s, not work to start", id, rec.Kind)
+		case record.KindTriage:
+			// A triage is settled in the project's session, where its agent labels and comments
+			// (bosun's triage pass); it has no code of its own to check out.
+			if mode == Fresh {
+				return job{}, fmt.Errorf("%s is a %s, which is dispatched in %s mode only", id, rec.Kind, Session)
+			}
 		}
 		if !rec.Open() {
 			return job{}, fmt.Errorf("not dispatched: %s is %s: %w", id, rec.State, record.ErrClaimed)

@@ -287,7 +287,7 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?"}) {
 		t.Errorf("after WAITING: %+v, %v", day.Items, err)
 	}
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
@@ -306,8 +306,28 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "which-repo-eng-2", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?"}) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
+	}
+
+	// The triage pass's writes: a triage record with its route and prompt, which the worklog takes
+	// a session dispatch of (failing here only to start the agent), and, once DONE, reopens as the
+	// issue's work.
+	triage := worklog.NewItem{Repo: "o/r", Kind: worklog.KindTriage, Title: "New issue", Ref: "o/r#30", Tier: "design",
+		Route: "/triage", Prompt: &worklog.Prompt{To: "o/r", Text: "/triage https://github.com/o/r/issues/30\n\n| quoted"}}
+	r30, err := c.UpsertItem(t.Context(), triage)
+	if err != nil || r30.ID != "r-30" || r30.Kind != worklog.KindTriage {
+		t.Fatalf("upsert of a triage: %+v, %v", r30, err)
+	}
+	if err := c.Dispatch(t.Context(), r30.ID, worklog.Session); err == nil || strings.Contains(err.Error(), "not work to start") || errors.Is(err, worklog.ErrClaimed) {
+		t.Errorf("session dispatch of a triage: %v, want the worklog's failure to start an agent", err)
+	}
+	if err := c.Transition(t.Context(), r30.ID, "DONE", "settled"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "New issue", Ref: "o/r#30", Reopen: true})
+	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-30", Title: "New issue", State: "TODO", Ref: "o/r#30"}); err != nil || again != want {
+		t.Errorf("reopen: %+v, %v", again, err)
 	}
 
 	// The pulse: the first writes the block into a page the dashboard has not made yet, a second

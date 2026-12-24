@@ -103,6 +103,17 @@ func (d Deps) claimWith(ctx context.Context, in ClaimInput, trk tracker.Tracker)
 		if err != nil {
 			return "", err
 		}
+		// A finished triage is no claim on its issue (ADR 0027): working it by hand makes the record
+		// the issue's.
+		if r.Kind == record.KindTriage && r.State == note.Done {
+			if err := reopenTriage(r, false); err != nil {
+				return "", err
+			}
+			r.Kind = record.KindIssue
+			if err := tx.Update(r); err != nil {
+				return "", err
+			}
+		}
 		switch r.Kind {
 		case record.KindDecision, record.KindTriage, record.KindAction, record.KindRitual, record.KindEvent:
 			return "", fmt.Errorf("%s is a %s, not work to claim", r.ID, r.Kind)

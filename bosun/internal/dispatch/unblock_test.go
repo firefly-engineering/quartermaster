@@ -81,11 +81,11 @@ func TestRecordRoundTrip(t *testing.T) {
 		{Repo: "o/b", N: 1, Kind: PartKind, Title: PartTitle, Body: body},
 		{Repo: "o/c", N: 1, Kind: "Land", Title: PartTitle, Body: body},
 	}
-	h := handledLines(parts, "o/a")
+	h := handledLines(parts, "o/a", PartTitle)
 	if len(h) != 2 || !h["- web-1 check `build / test (ubuntu)` @ s1"] || !h["- web-1 comment https://x/1#r1"] {
 		t.Errorf("handled = %v", h)
 	}
-	if len(handledLines(parts, "o/c")) != 0 || len(handledLines(parts, "o/z")) != 0 {
+	if len(handledLines(parts, "o/c", PartTitle)) != 0 || len(handledLines(parts, "o/z", PartTitle)) != 0 {
 		t.Error("a Part of another kind or project was read")
 	}
 	if again := newEvidence("web-1", "s1", []automerge.Check{red("build / test (ubuntu)")}, []automerge.Comment{comment("https://x/1#r1")}, "", h); !again.none() {
@@ -450,14 +450,14 @@ func TestUnblockBeforePicksAndCaps(t *testing.T) {
 func TestRecorderNumbering(t *testing.T) {
 	t.Parallel()
 	parts := []worklog.Part{{Repo: "o/r", N: 1, Kind: "Human session"}, {Repo: "o/r", N: 3, Kind: "Land", Title: "Auto-merged"}, {Repo: "o/x", N: 9, Kind: PartKind, Title: PartTitle}}
-	if rec := recorderFor(parts, "o/r"); rec.n != 4 || rec.written {
+	if rec := recorderFor(parts, "o/r", PartTitle, partHeader); rec.n != 4 || rec.written {
 		t.Errorf("no Part of ours: %+v", rec)
 	}
 	parts = append(parts, worklog.Part{Repo: "o/r", N: 2, Kind: PartKind, Title: PartTitle, Body: "b"})
-	if rec := recorderFor(parts, "o/r"); rec.n != 2 || !rec.written || rec.body != "b" {
+	if rec := recorderFor(parts, "o/r", PartTitle, partHeader); rec.n != 2 || !rec.written || rec.body != "b" {
 		t.Errorf("ours: %+v", rec)
 	}
-	if rec := recorderFor(nil, "o/r"); rec.n != 1 {
+	if rec := recorderFor(nil, "o/r", PartTitle, partHeader); rec.n != 1 {
 		t.Errorf("empty: %+v", rec)
 	}
 }

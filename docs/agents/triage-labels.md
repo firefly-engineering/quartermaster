@@ -16,6 +16,10 @@ Edit the right-hand column to match whatever vocabulary you actually use.
 
 `ready-for-agent` is what bosun picks from, never a lock: before working such a ticket by hand, `claim` it.
 
+`bosun` can triage for a project that opts in ([`docs/bosun.md`](../bosun.md#triage)): its agent
+sets `ready-for-agent` only on an issue filed by the maintainer or their agents, or one the
+maintainer approved.
+
 ## Tier label
 
 When triage makes an issue `ready-for-agent`, it also adds `tier:<name>`, `<name>` being a tier of

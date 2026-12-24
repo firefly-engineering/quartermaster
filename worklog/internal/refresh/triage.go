@@ -26,7 +26,8 @@ import (
 //     puts a needs-info issue back;
 //   - a triage record whose ref is one of the project's trackers' and that is not DONE or
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
-//     closed, or labelled into a state past triage;
+//     closed, or labelled into a state past triage. A needs-info one stays while its triage
+//     runs or waits on an answer (see left);
 //   - nothing else is touched: a record of another kind, one with no tracker ref, or one whose
 //     ref this project's trackers do not list is left alone, and so is a candidate whose ref
 //     another kind of record already tracks.
@@ -130,7 +131,10 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 			if slices.ContainsFunc(failed, func(s source) bool { return s.covers(ref) }) {
 				continue
 			}
-			summary, why := g.left(ctx, ref)
+			summary, why := g.left(ctx, rec)
+			if summary == "" && why == "" {
+				continue // its triage still waits, or runs
+			}
 			if why != "" {
 				p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref.String(), Reason: why})
 				continue
@@ -154,10 +158,14 @@ func (g *gatherer) list(ctx context.Context, s source) ([]tracker.Issue, error) 
 	return s.t.Triage(ctx, s.project)
 }
 
-// left says why the issue of ref, not listed as awaiting triage, is out of triage: the summary of
+// left says why the issue of rec, not listed as awaiting triage, is out of triage: the summary of
 // its item's move to DONE. why is set instead when the issue cannot be read, or reads as one that
-// still awaits triage (a listing that did not reach it), which leaves the item as it is.
-func (g *gatherer) left(ctx context.Context, ref tracker.Ref) (summary, why string) {
+// still awaits triage (a listing that did not reach it), which leaves the item as it is. Both are
+// empty, and the item stays, for a needs-info issue whose triage waits on an answer (WAITING,
+// asking), holds an answer bosun has not acted on yet, or still runs (IN_PROGRESS): the record is
+// what the developer sees of it.
+func (g *gatherer) left(ctx context.Context, rec *record.Record) (summary, why string) {
+	ref := rec.Ref
 	if g.Tracker == nil {
 		return "", "tracker: not available"
 	}
@@ -182,6 +190,10 @@ func (g *gatherer) left(ctx context.Context, ref tracker.Ref) (summary, why stri
 		}
 	}
 	if slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) }) {
+		answered := strings.HasPrefix(rec.Summary, tracker.TriageAnswerPrefix)
+		if rec.State == note.InProgress || rec.State == note.Waiting && (rec.Asks() || answered) {
+			return "", ""
+		}
 		return triagedPrefix + "waiting on the reporter (needs-info)", ""
 	}
 	return triagedPrefix + "no longer awaits triage", ""

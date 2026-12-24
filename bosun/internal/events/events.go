@@ -336,6 +336,14 @@ func TriageFailed(repo, ref string, err error) Event {
 		ref, line(first, 160))}
 }
 
+// CandidateTriageFailed is the event of the triage pass's dispatch for ref, a triage candidate of
+// project repo, failing with err.
+func CandidateTriageFailed(repo, ref string, err error) Event {
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	return Event{Kind: Triage, Repo: repo, Title: fmt.Sprintf("bosun could not dispatch the triage of %s: %s; triage it yourself, or fix the cause and the next tick retries",
+		ref, line(first, 160))}
+}
+
 // BudgetLow is the event of the passes being held for GitHub's rate-limit budget: low says which
 // resources are below the floor, with what is left and when each resets. It belongs to no
 // project: its record has no repo, one for the whole tick.

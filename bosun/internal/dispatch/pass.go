@@ -139,7 +139,8 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		p.Events = events.Discard
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{}}
+		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
+		triageRan: map[string]bool{}, triageOpen: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
@@ -150,7 +151,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		if it.Ref != "" {
 			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
 		}
-		if it.Ws != "" && it.State == "IN_PROGRESS" { // the agents running now
+		if it.State == "IN_PROGRESS" && (it.Ws != "" || r.triaging(ctx, it)) { // the agents running now
 			r.live[it.Repo]++
 			r.liveAll++
 		}
@@ -164,6 +165,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
 	}
 	r.announceHeld(repos)
+	left = r.triageTriageCandidates(ctx, repos, left) // before the dispatch pass (ADR 0027)
 	left = r.unblock(ctx, repos, left)
 	held := r.holdPicks(repos)
 	if !held {
@@ -277,7 +279,9 @@ func (r *run) settle(repos []string, picked bool) {
 		} else {
 			r.Events.Clear(events.Error, repo)
 		}
-		if st := r.triaged[repo]; picked && st != triageFailed && st != triagePending && !r.unlisted[repo] {
+		st := r.triaged[repo]
+		looked := picked || r.triageRan[repo] // the triage pass runs whether the picks are held or not
+		if looked && !r.triageOpen[repo] && st != triageFailed && st != triagePending && !r.unlisted[repo] {
 			r.Events.Clear(events.Triage, repo)
 		}
 	}
@@ -311,6 +315,9 @@ type run struct {
 	// unlisted holds the projects whose issues the pass could not list: it cannot tell their
 	// triage is clear.
 	unlisted map[string]bool
+	// triageRan holds the projects the triage pass started a triage in, and triageOpen those it
+	// left one in: held, capped or failed.
+	triageRan, triageOpen map[string]bool
 	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
 	statuses map[string]string
 	// budgets is each quota's budget as read this tick, and tierHolds each tier's quota hold
@@ -594,6 +601,7 @@ type member struct {
 	id        string // its TODO record, "" for none
 	tier      string // its record's tier, else the one its label or project gives
 	batch     string // a batch of bosun's its record is in that was never started, "" for none
+	reopen    bool   // its record is a finished triage, to reopen as the issue's (ADR 0027)
 	running   bool   // an agent works it alone: it is not to start, but holds its group (ADR 0023)
 }
 
@@ -619,6 +627,8 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		case err != nil:
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 			return member{}, false
+		case closed != nil && closed.Kind == worklog.KindTriage && closed.State == "DONE":
+			m.reopen = true // the triage is finished, not the issue's work (ADR 0027)
 		case closed != nil:
 			r.skipClaimed(ref, *closed)
 			return member{}, false
@@ -721,7 +731,7 @@ func (r *run) ensureRecord(ctx context.Context, m member) (string, error) {
 	ref := m.issue.Ref.String()
 	it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
 		Repo: m.repo, Kind: worklog.KindIssue, Title: title(m.issue.Title, ref), Ref: ref,
-		Tier: r.tier(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier),
+		Tier: r.tier(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier), Reopen: m.reopen,
 	})
 	if err != nil {
 		return "", fmt.Errorf("dispatch: %s: %w", ref, err)
