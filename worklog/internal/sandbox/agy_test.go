@@ -104,13 +104,14 @@ profiles:
 }
 
 // The wrapper, run by sh, writes agy's login file and its -session file under HOME with mode
-// 0600, the phantom in both token fields, then execs the program it names with its arguments.
+// 0600, the phantom in both token fields, then execs the program it names with its arguments,
+// under the umask it was started with.
 // With AGY_TOKEN unset it fails and writes nothing.
 func TestWrapper(t *testing.T) {
 	t.Parallel()
 	bin := t.TempDir()
 	prog := filepath.Join(bin, "it's agy") // a quote and a space in the path
-	writeT(t, prog, "#!/bin/sh\nprintf '%s|' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" \"$@\"\n")
+	writeT(t, prog, "#!/bin/sh\nprintf '%s|' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" \"$(umask)\" \"$@\"\n")
 	if err := os.Chmod(prog, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -122,14 +123,14 @@ func TestWrapper(t *testing.T) {
 		t.Errorf("the wrapper names no recipe:\n%s", b)
 	}
 	sh := func(home string, env ...string) (string, error) {
-		cmd := exec.Command("/bin/sh", wrap, "-p", "a b")
+		cmd := exec.Command("/bin/sh", "-c", `umask 027; exec /bin/sh "$0" "$@"`, wrap, "-p", "a b")
 		cmd.Env = append([]string{"HOME=" + home, "PATH=/usr/bin:/bin"}, env...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	home := t.TempDir()
 	out, err := sh(home, "AGY_TOKEN=PHANTOM")
-	if err != nil || out != "1|-p|a b|" {
+	if err != nil || out != "1|0027|-p|a b|" {
 		t.Fatalf("wrapper: %q, %v", out, err)
 	}
 	login := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
