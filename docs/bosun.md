@@ -853,7 +853,7 @@ fails the load, since the dispatch caps hold the triage agents; an empty trusted
 The open GitHub issues (`gh api repos/<repo>/issues`, through the [ETag cache](#the-etag-cache))
 with none of `ready-for-agent`, `ready-for-human` and `wontfix`, whose record is a `TODO` record
 of kind `triage` (`refresh` writes it, [ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md);
-bosun writes it when the issue has no record at all). Oldest first, across projects. The
+bosun writes it when the issue has no record at all). The
 [filter](#filter) does not apply: a new issue is rarely assigned. Linear and private
 (beadwork) issues are not triaged here, and a Linear project says so once.
 
@@ -866,13 +866,32 @@ A triage whose pane rex no longer shows `working` or `blocked` while its record 
 `refresh` reads no session pane.
 
 Each pick upserts the record with tier `design`, route `/triage` and its prompt, and dispatches
-it in `session` mode. Like every dispatch of bosun's it is `unattended`: it is typed only into an
+it in `session` mode ([order and starts](#order-and-starts)). Like every dispatch of bosun's it is `unattended`: it is typed only into an
 agent a send or dispatch started and nobody renamed, else into a new one, never into one the
 developer started ([spec §9.2](spec.md#92-task_dispatch)). It takes one slot of the global [cap](#caps) and one of its project's, and
 while it runs (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds them. A due
 [ritual](#rituals) or a held [quota](#quota) holds it as it holds a dispatch; `max_in_review`
 does not, since a triage opens no PR. A dispatch that fails raises the `triage`
-[event](#events) and keeps its slot for the pass.
+[event](#events).
+
+### Order and starts
+
+Candidates are taken one project at a time, in turn, each project's newest issue first, so a new
+issue is not behind another project's backlog. The project the round starts with moves on from
+tick to tick (`turn` in `ready.json`), so none is always first.
+
+A tick starts at most two triage agents (`MaxTriageStarts`), so that triage does not block it; the
+rest wait for a later tick. Opening a workspace and a start that fails each count as one.
+
+A start that fails frees its slot at once, so the next candidate is tried in the same pass. Its
+record is backed off ([`backoff.json`](#backoff), key `triage <id>`): twice the tick interval,
+doubling up to `[backoff] max`, being active or not, until a dispatch of it succeeds. The pane the
+start opened is closed ([spec §9.1](spec.md#91-the-button-and-worklog-send)).
+
+A project with no rex workspace has it opened (`worklog note workspace`, at the checkout and with
+the label a send would use), says so once, and gets no agent on that tick: its shell may first
+have to build the devshell. A later tick finds the workspace and starts the agent in a new tab. A
+workspace is opened once: the next tick finds it, shell ready or not.
 
 ### Whose issue it is
 
@@ -1064,6 +1083,10 @@ The trade-off is latency: **a comment on a quiet PR may wait up to the cap befor
 became mergeable by a change outside what bosun reads. A ref that changes is read every tick again
 once bosun has seen the change. To see a PR sooner, delete its entry or the file; to have no
 backoff, set `max` to the tick.
+
+A [triage whose agent failed to start](#order-and-starts) is backed off in the same file: its
+first wait is twice the tick interval, so the next tick leaves it, and being active does not
+shorten it.
 
 ```toml
 [backoff]

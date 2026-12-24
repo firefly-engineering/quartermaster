@@ -354,6 +354,13 @@ func All(d Deps) []Tool {
 				"again, it first closes its previous worker's tab, and refuses while that worker is working or blocked.",
 			Run: d.taskDispatch,
 		},
+		Def[WorkspaceOpenInput, WorkspaceOpenOutput]{
+			Name: "workspace_open", Verb: "workspace",
+			Description: "Open the rex workspace of a project that has none, at its checkout and with the label a send would give it, " +
+				"without focus, and start nothing in it. A project that has one is left as it is. bosun opens a workspace " +
+				"with this a tick before it starts a triage agent there, so the project's shell has time to load.",
+			Run: d.workspaceOpen,
+		},
 		Def[ClaimInput, ClaimOutput]{
 			Name: "claim", Verb: "claim",
 			Description: "Take a work item's lock for work started by hand, not dispatched: a ref (owner/repo#N, a Linear <workspace>/<TEAM>-<N>, beadwork:owner/repo/<task>) or a record id. In one write it creates the record when the ref has none, titled from the tracker, " +

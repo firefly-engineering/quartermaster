@@ -615,31 +615,94 @@ func (s Sender) spawn(ctx context.Context, p Prompt, res channel.Resolved, live 
 	_, repo, _ := strings.Cut(p.Repo, "/")
 	agent := AgentName(repo, res.Suffix(), taken)
 	if p.root != "" {
-		if err := s.client().AgentStart(ctx, agent, res.Harness.Program(), p.root, res.Argv()); err != nil {
-			return rex.Agent{}, fmt.Errorf("%w; workspace %q, created for it, is left in place", err, p.To.Label)
+		if err := agentStart(ctx, s.client(), agent, res.Harness.Program(), p.root, res.Argv()); err != nil {
+			return rex.Agent{}, fmt.Errorf("%w; workspace %q was created for it", err, p.To.Label)
 		}
 		return rex.Agent{Name: agent, Kind: res.Harness.Kind, Workspace: p.To.ID, Pane: p.root, Cwd: p.Checkout}, nil
 	}
 	pane, err := Start(ctx, s.client(), res.Harness, res.Argv(), p.To.ID, p.Checkout, agent)
 	if err != nil {
-		if pane != "" {
-			err = fmt.Errorf("%w; its tab, pane %s, is left in place", err, pane)
-		}
 		return rex.Agent{}, err
 	}
 	return rex.Agent{Name: agent, Kind: res.Harness.Kind, Workspace: p.To.ID, Pane: pane, Cwd: p.Checkout}, nil
 }
 
 // Start starts harness h's agent with args, named name, in a new tab of workspace ws at cwd,
-// labelled name, without taking focus. args are the harness's own followed by its channel's
-// (channel.Resolved.Argv). pane is the tab's pane once created, even when the agent does not
-// start. over is rex.Client.AgentStart's: what on the screen ends the wait early. A session's
-// spawn and a fresh dispatch both start their agents here.
+// labelled name, without taking focus, and returns the tab's pane. args are the harness's own
+// followed by its channel's (channel.Resolved.Argv). over is rex.Client.AgentStart's: what on the
+// screen ends the wait early. A start that is given up on closes the tab it opened, and is a
+// *GivenUp. A session's spawn and a fresh dispatch both start their agents here.
 func Start(ctx context.Context, c rex.Client, h config.Harness, args []string, ws, cwd, name string, over ...func(screen []byte) error) (pane string, err error) {
 	if pane, err = c.TabCreate(ctx, ws, cwd, name); err != nil {
 		return "", err
 	}
-	return pane, c.AgentStart(ctx, name, h.Program(), pane, args, over...)
+	if err := agentStart(ctx, c, name, h.Program(), pane, args, over...); err != nil {
+		return "", err
+	}
+	return pane, nil
+}
+
+// GivenUp is an agent start that was given up on, and what became of the pane opened for it.
+type GivenUp struct {
+	Err  error  // why the agent did not start
+	Pane string // the pane opened for it
+	Left error  // why the pane could not be closed; nil once it is
+}
+
+func (g *GivenUp) Error() string {
+	if g.Left != nil {
+		return fmt.Sprintf("%v; its tab, pane %s, is left in place: %v", g.Err, g.Pane, g.Left)
+	}
+	return fmt.Sprintf("%v; its tab, pane %s, is closed", g.Err, g.Pane)
+}
+
+func (g *GivenUp) Unwrap() error { return g.Err }
+
+// cleanupPatience bounds the closing of a given-up start's pane, which a cancelled send still does.
+const cleanupPatience = 10 * time.Second
+
+// agentStart is rex.Client.AgentStart in pane, which this send or dispatch opened for the agent:
+// a failure closes it, and is a *GivenUp.
+func agentStart(ctx context.Context, c rex.Client, name, program, pane string, args []string, over ...func(screen []byte) error) error {
+	err := c.AgentStart(ctx, name, program, pane, args, over...)
+	if err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupPatience)
+	defer cancel()
+	// What the wait did not see on the screen is read once more, before the screen goes.
+	if len(over) > 0 {
+		if screen, rerr := c.AgentRead(ctx, pane, rex.StartLines); rerr == nil {
+			for _, check := range over {
+				if found := check(screen); found != nil {
+					err = found
+					break
+				}
+			}
+		}
+	}
+	return &GivenUp{Err: err, Pane: pane, Left: closeOpened(ctx, c, pane)}
+}
+
+// closeOpened closes the tab of pane, opened for an agent that did not start. A tab that holds
+// another pane too stays: it is not only ours.
+//
+// shortcut: rex's call to close one pane of a tab is not used; add it to package rex if a tab
+// split while its agent starts ever needs it.
+func closeOpened(ctx context.Context, c rex.Client, pane string) error {
+	tab, panes, err := c.TabOf(ctx, pane)
+	switch {
+	case rex.Code(err) == rex.PaneNotFound:
+		return nil
+	case err != nil:
+		return err
+	case len(panes) != 1:
+		return errors.New("its tab holds other panes")
+	}
+	if err := c.TabClose(ctx, tab); rex.Code(err) != rex.TabNotFound {
+		return err
+	}
+	return nil
 }
 
 // Within reports whether dir is root or under it, both absolute, by whole path components once

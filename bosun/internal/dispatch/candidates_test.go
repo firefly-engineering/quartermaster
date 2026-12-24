@@ -3,13 +3,16 @@ package dispatch
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
@@ -247,13 +250,13 @@ func TestTriageSkipsEpicsAndNeedsInfoWithTheReason(t *testing.T) {
 func TestTriageCaps(t *testing.T) {
 	t.Parallel()
 	gh := triageGH(t, newIssue(2, "ann"), newIssue(1, "ann"), newIssue(3, "ann"))
-	t.Run("oldest first, under the global cap", func(t *testing.T) {
+	t.Run("newest first, under the global cap", func(t *testing.T) {
 		t.Parallel()
 		n := &notes{}
 		if _, err := exec(t, n, gh, nil, triageCfg(2, "o/r")); err != nil {
 			t.Fatal(err)
 		}
-		if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-1 session", "dispatch r-2 session"}) {
+		if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-3 session", "dispatch r-2 session"}) {
 			t.Errorf("dispatched %q", got)
 		}
 	})
@@ -267,7 +270,7 @@ func TestTriageCaps(t *testing.T) {
 		if _, err := exec(t, n, gh, nil, cfg); err != nil {
 			t.Fatal(err)
 		}
-		if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-1 session"}) {
+		if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-3 session"}) {
 			t.Errorf("dispatched %q", got)
 		}
 	})
@@ -397,5 +400,126 @@ func TestTriageMarkedIssueIsNotTheDevelopers(t *testing.T) {
 				t.Errorf("prompt:\n%s", p)
 			}
 		})
+	}
+}
+
+// roomyCfg is triageCfg with room for more triage agents than a tick starts.
+func roomyCfg(repos ...string) config.Config {
+	cfg := triageCfg(10, repos...)
+	for _, repo := range repos {
+		p := cfg.Projects[repo]
+		p.Triage, p.Dispatch = true, &config.Dispatch{Max: 10}
+		cfg.Projects[repo] = p
+	}
+	return cfg
+}
+
+func TestTriageStartsAtMostTwoATick(t *testing.T) {
+	t.Parallel()
+	var issues []tracker.Issue
+	for n := 1; n <= 5; n++ {
+		issues = append(issues, newIssue(n, "ann"))
+	}
+	n := &notes{}
+	if _, err := exec(t, n, triageGH(t, issues...), nil, roomyCfg("o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-5 session", "dispatch r-4 session"}) {
+		t.Errorf("dispatched %q", got)
+	}
+}
+
+// Projects take turns: a new issue is not behind another's backlog, and the round starts with
+// the next project on the next pass.
+func TestTriageTakesProjectsInTurn(t *testing.T) {
+	t.Parallel()
+	var issues []tracker.Issue
+	for n := 1; n <= 10; n++ {
+		is := newIssue(1, "ann")
+		is.Ref.N, is.Created = n, time.Date(2026, 1, n, 0, 0, 0, 0, time.UTC)
+		issues = append(issues, is)
+	}
+	other := newIssue(1, "ann")
+	other.Ref = tracker.Ref{Repo: "o/s", N: 1}
+	gh := triageGH(t, append(issues, other)...)
+	ready := readystate.Open("", time.Now())
+	var first []string
+	for range 3 {
+		n := &notes{}
+		if err := (Pass{Notes: n, GitHub: gh, Ready: ready}).Run(t.Context(), roomyCfg("o/r", "o/s")); err != nil {
+			t.Fatal(err)
+		}
+		got := dispatched(n)
+		if !slices.Contains(got, "dispatch s-1 session") || !slices.Contains(got, "dispatch r-10 session") {
+			t.Errorf("dispatched %q", got)
+		}
+		first = append(first, got[0])
+	}
+	if want := []string{"dispatch r-10 session", "dispatch s-1 session", "dispatch r-10 session"}; !slices.Equal(first, want) {
+		t.Errorf("first of each pass %q, want %q", first, want)
+	}
+}
+
+func TestTriageFailedStartIsBackedOff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	bo, err := backoff.Open(filepath.Join(t.TempDir(), backoff.File), 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bo.Now = func() time.Time { return now }
+	bo.Active = true // an active bosun backs a failed start off all the same
+	gh := triageGH(t, newIssue(1, "ann"), newIssue(2, "ann"))
+	n := &notes{failDisp: map[string]error{"r-2": errors.New("claude did not start")}}
+	s := &sink{raised: map[string]string{}, cleared: map[string]bool{}}
+	pass := func() []string {
+		n.log = nil
+		err := Pass{Notes: n, GitHub: gh, Backoff: bo, Events: s}.Run(t.Context(), triageCfg(1, "o/r"))
+		if (err != nil) != (s.raised[string(events.Triage)+" o/r"] != "") {
+			t.Errorf("err %v, events %q", err, s.raised)
+		}
+		s.raised = map[string]string{}
+		return dispatched(n)
+	}
+	// The one slot the failure leaves free goes to the next candidate.
+	if got := pass(); !slices.Equal(got, []string{"dispatch r-1 session"}) {
+		t.Errorf("first pass dispatched %q", got)
+	}
+	n.failDisp = nil
+	n.day.Items = []worklog.Item{triageRecord(1, "DONE", "")}
+	now = now.Add(5 * time.Minute)
+	s.cleared = map[string]bool{}
+	if got := pass(); got != nil || s.cleared[string(events.Triage)+" o/r"] {
+		t.Errorf("next tick dispatched %q, cleared %v", got, s.cleared)
+	}
+	now = now.Add(5 * time.Minute)
+	if got := pass(); !slices.Equal(got, []string{"dispatch r-2 session"}) {
+		t.Errorf("after the backoff dispatched %q", got)
+	}
+	if bo.Waiting(triageKey("r-2")) {
+		t.Error("a start that succeeded is still backed off")
+	}
+}
+
+func TestTriageOpensAWorkspaceATickAhead(t *testing.T) {
+	t.Parallel()
+	gh := triageGH(t, newIssue(1, "ann"), newIssue(2, "ann"))
+	n := &notes{noWorkspace: map[string]bool{"o/r": true}}
+	changed := false
+	p := Pass{Notes: n, GitHub: gh, Changed: func() { changed = true }}
+	var out bytes.Buffer
+	p.Out = &out
+	if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(n.log, []string{"workspace o/r"}) || !changed || strings.Count(out.String(), "opened its workspace") != 1 {
+		t.Errorf("log %q, changed %v\n%s", n.log, changed, out.String())
+	}
+	n.log = nil
+	if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-2 session", "dispatch r-1 session"}) {
+		t.Errorf("second pass dispatched %q", got)
 	}
 }

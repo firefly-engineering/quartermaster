@@ -230,7 +230,7 @@ func TestPromptSendRefuses(t *testing.T) {
 		{"no prompt, finished", mixed(), "", PromptSendInput{Item: "bare"}, "no prompt block"},
 		{"a spawn's tab not created", []rex.Agent{}, "window new", PromptSendInput{Item: "session-store"}, "window new failed"},
 		{"a spawn's agent not started", []rex.Agent{}, "start", PromptSendInput{Item: "session-store"},
-			"start failed; its tab, pane w1/p9, is left in place"},
+			"start failed; its tab, pane w1/p9, is closed"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
