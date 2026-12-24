@@ -67,6 +67,13 @@ developer's config (the nix module's settings), never in quartermaster's default
 
 ## Consequences
 
+- A status line reading is often missing when nothing runs, so an account may also set
+  `token_command`, in place of `usage_command`: its standard output is the subscription's OAuth
+  token, with which quartermaster reads `/api/oauth/usage`
+  ([#393](https://github.com/firefly-engineering/quartermaster/issues/393)). This revisits the
+  rejection above: quartermaster now holds the token for one request, but still reads no stored
+  credential and keeps none. The endpoint is undocumented and may change: a response it does not
+  understand is a failed read, never a hold.
 - Supersedes ADR 0011's "one harness per kind" and its kind-based agent matching; its tier model
   stands.
 - A Claude reading is as fresh as the last reply of a session on this machine whose status line

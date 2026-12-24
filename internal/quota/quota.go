@@ -1,12 +1,12 @@
 // Package quota reads an account's usage of its agent plan and says whether it is on pace (ADR
 // 0020): used no faster than the plan renews, pro-rated to the time left before each window's
 // reset. The pace is a pure function ([Evaluate]); the readings come from `agy usage --json`
-// ([ParseAgy]), from an optional per-account `usage_command` ([CommandRunner]), and from Claude
-// Code's status line, which `worklog quota record` keeps in the worklog's cache directory
-// ([Record], [Load]). A [Meter] ties them together for bosun and the worklog.
+// ([ParseAgy]), from an optional per-account `usage_command` ([CommandRunner]) or `token_command`
+// with Claude's usage endpoint ([TokenRunner]), and from Claude Code's status line, which
+// `worklog quota record` keeps in the worklog's cache directory ([Record], [Load]). A [Meter] ties them together for bosun and the worklog.
 //
 // The package reads neither the environment nor the cwd: the caller passes the cache directory,
-// the clock and the way to run agy or any configured usage_command.
+// the clock, the way to run agy or a configured command, and the HTTP client and URL.
 package quota
 
 import (
@@ -83,6 +83,7 @@ func Elapsed(w Window, now time.Time) float64 {
 type Budget struct {
 	Verdict
 	Windows []Use   // empty when the usage could not be read
+	Failed  string  // why the last read failed, when the Verdict is from a kept reading
 	Slack   float64 // how far behind pace the worst window is (Slack); meaningless when the Verdict is Unknown
 }
 

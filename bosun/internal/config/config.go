@@ -193,8 +193,8 @@ func (c *Config) ResolveAccounts(accountsFor func(repo string) []string) {
 }
 
 // ResolveAccountKinds checks every [account.<name>] against kinds, the worklog's map of account
-// name to harness kind: every account must be drawn on by a configured harness, and usage_command
-// is valid only for kind claude. When kinds is empty (as with an older worklog that did not
+// name to harness kind: every account must be drawn on by a configured harness, and usage_command and
+// token_command are valid only for kind claude. When kinds is empty (as with an older worklog that did not
 // report it) nothing is checked.
 func (c Config) ResolveAccountKinds(kinds map[string]string) error {
 	if len(kinds) == 0 {
@@ -209,6 +209,9 @@ func (c Config) ResolveAccountKinds(kinds map[string]string) error {
 		}
 		if c.Account[name].UsageCommand != nil && kind != quota.KindClaude {
 			errs = append(errs, fmt.Errorf("account.%q.usage_command is for a claude account: account %q is of kind %q", name, name, kind))
+		}
+		if c.Account[name].TokenCommand != nil && kind != quota.KindClaude {
+			errs = append(errs, fmt.Errorf("account.%q.token_command is for a claude account: account %q is of kind %q", name, name, kind))
 		}
 	}
 	return errors.Join(errs...)

@@ -62,6 +62,19 @@ A project (or `[projects."<owner>/*"]`) may set `accounts = [...]` as its **peri
 `[account.<name>] reserved = true` restricts an account to projects that name it; a reserved
 Claude account's status line pipes into `worklog quota record --account <name>`.
 
+### Quota
+
+Dispatch paces each account's plan by its 5-hour and weekly usage
+([docs/bosun.md](docs/bosun.md#quota)). A Claude account's usage comes from that status line, or,
+with no live session, from one of two keys, not both:
+
+- `[account.<name>] token_command = [...]`: the command prints the subscription's OAuth token and
+  nothing else, and quartermaster reads Claude's usage endpoint with it. The endpoint is
+  **undocumented** and may change without notice.
+- `[account.<name>] usage_command = [...]`: the command prints status-line JSON (`rate_limits`).
+
+bosun has its own `[account.<name>]` in `bosun.toml`: set the two alike.
+
 Each `note` verb runs the MCP tool of the same operation. It takes the tool's input as one
 JSON object argument, `{}` when left out, and prints the tool's output as JSON.
 `worklog note --help` lists the verbs, and `worklog note <verb> --help` a verb's input fields:

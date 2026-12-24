@@ -159,6 +159,10 @@ type Account struct {
 	// (rate_limits) on stdout so quota readings need no live session (ADR 0020, ADR 0025). Never
 	// a shell line; its first word is looked up on PATH.
 	UsageCommand []string `toml:"usage_command"`
+	// TokenCommand, in place of UsageCommand, is an optional argv, for a claude account only,
+	// that prints the subscription's OAuth token, with which the usage endpoint is read
+	// (quota.TokenRunner). Never a shell line; its first word is looked up on PATH.
+	TokenCommand []string `toml:"token_command"`
 	// ModelMinter and GitHubMinter are argvs playpen runs outside the sandbox (ADR 0025): the
 	// first prints the account's model-API token (claude's, or agy's Google access token, which
 	// playpen delivers as the session phantom), the second a read-only GitHub token, each as
@@ -1002,7 +1006,8 @@ func eachProject(p Projects, fn func(key string, pr Project) error) error {
 
 // validateAccounts checks [account.*] and every project's perimeter (ADR 0024): every account
 // named in [account.*] or a project's `accounts` must be drawn on by a configured harness,
-// usage_command is valid only for a claude account with a non-empty program, and every perimeter
+// usage_command and token_command are valid only for a claude account with a non-empty program,
+// one of the two at most, and every perimeter
 // (the default non-reserved set, every `<owner>/*` table and every configured project) must leave
 // no tier without a qualifying model's channel inside it.
 func validateAccounts(cfg Config) error {
@@ -1031,12 +1036,22 @@ func validateAccounts(cfg Config) error {
 		if !ok {
 			return fmt.Errorf("account.%s: no harness draws on account %q", strconv.Quote(name), name)
 		}
-		if cmd := cfg.Account[name].UsageCommand; cmd != nil {
-			if kind != quota.KindClaude {
-				return fmt.Errorf("account.%s.usage_command is for a claude account: account %q is of kind %q", strconv.Quote(name), name, kind)
+		a := cfg.Account[name]
+		if a.UsageCommand != nil && a.TokenCommand != nil {
+			return fmt.Errorf("account.%s: usage_command and token_command are two ways to read the same usage: keep one", strconv.Quote(name))
+		}
+		for _, c := range []struct {
+			key  string
+			argv []string
+		}{{"usage_command", a.UsageCommand}, {"token_command", a.TokenCommand}} {
+			if c.argv == nil {
+				continue
 			}
-			if len(cmd) == 0 || cmd[0] == "" {
-				return fmt.Errorf("account.%s.usage_command: the first word is the program, not empty: leave the key out to use none", strconv.Quote(name))
+			if kind != quota.KindClaude {
+				return fmt.Errorf("account.%s.%s is for a claude account: account %q is of kind %q", strconv.Quote(name), c.key, name, kind)
+			}
+			if len(c.argv) == 0 || c.argv[0] == "" {
+				return fmt.Errorf("account.%s.%s: the first word is the program, not empty: leave the key out to use none", strconv.Quote(name), c.key)
 			}
 		}
 	}

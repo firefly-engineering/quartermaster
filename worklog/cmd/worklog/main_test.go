@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -714,6 +716,37 @@ func TestQuotaMeterUsageCommand(t *testing.T) {
 	r, err := quota.Load(cacheDir(h.getenv, h.home), "claude")
 	if err != nil || len(r.Windows) != 1 || r.Windows[0].Used != 0.2 {
 		t.Errorf("kept reading = %+v, %v", r, err)
+	}
+}
+
+// TestQuotaMeterTokenCommand: a token_command's account is read from the host's usage endpoint.
+func TestQuotaMeterTokenCommand(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":20,"resets_at":null}}`))
+	}))
+	t.Cleanup(srv.Close)
+	h.usage = srv.URL
+	script := filepath.Join(t.TempDir(), "claude-token")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho tok\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.lookPath = func(name string) (string, error) {
+		if name == "claude-token" {
+			return script, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	cfg := config.Defaults()
+	cfg.Account = map[string]config.Account{"claude": {TokenCommand: []string{"claude-token"}}}
+	b := quotaMeter(cfg, h).Budget(t.Context(), quota.Account{Name: "claude", Kind: quota.KindClaude})
+	if b.State != quota.OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.2 {
+		t.Fatalf("budget = %+v", b)
 	}
 }
 

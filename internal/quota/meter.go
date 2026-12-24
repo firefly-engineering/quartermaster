@@ -11,11 +11,11 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 )
 
-// UsageCommandTimeout bounds an account's usage_command when Meter.CommandTimeout is unset.
+// UsageCommandTimeout bounds reading an account's usage_command or token_command when Meter.CommandTimeout is unset.
 const UsageCommandTimeout = 30 * time.Second
 
-// UsageMinAge is how old a claude account's kept reading must be before its usage_command runs
-// again.
+// UsageMinAge is how old a claude account's kept reading must be before its usage_command or
+// token_command runs again.
 const UsageMinAge = time.Minute
 
 // Account is a login a harness draws on: its name, the kind of its harnesses, and for
@@ -30,8 +30,8 @@ type Account struct {
 type Meter struct {
 	Dir            string                                               // the worklog's cache directory, where claude's readings are; "" has none
 	Agy            func(ctx context.Context) ([]byte, error)            // runs `agy usage --json`; nil when agy is not available
-	Claude         map[string]func(ctx context.Context) ([]byte, error) // per claude account, runs its usage_command; nil or absent when none
-	CommandTimeout time.Duration                                        // bounds a Claude usage_command; <= 0 uses UsageCommandTimeout
+	Claude         map[string]func(ctx context.Context) ([]byte, error) // per claude account, reads its status-line JSON (CommandRunner, TokenRunner); nil or absent when none
+	CommandTimeout time.Duration                                        // bounds a Claude runner; <= 0 uses UsageCommandTimeout
 	Margin         float64                                              // [quota] pace_margin
 	Now            func() time.Time                                     // the clock; nil is time.Now
 }
@@ -45,17 +45,7 @@ func CommandRunner(argv []string, lookPath func(string) (string, error), env []s
 		if len(argv) == 0 || argv[0] == "" {
 			return nil, errors.New("usage_command is empty")
 		}
-		path := argv[0]
-		if lookPath != nil {
-			var err error
-			path, err = lookPath(argv[0])
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", argv[0], err)
-			}
-		} else if !filepath.IsAbs(path) {
-			return nil, fmt.Errorf("%s: cannot look up on PATH", argv[0])
-		}
-		out, err := command.Run(ctx, path, "", env, argv[1:])
+		out, err := runArgv(ctx, argv, lookPath, env)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, fmt.Errorf("%s: %w", argv[0], ctx.Err())
@@ -70,6 +60,21 @@ func CommandRunner(argv []string, lookPath func(string) (string, error), env []s
 		}
 		return out, nil
 	}
+}
+
+// runArgv looks argv[0] up through lookPath, or takes it as is when it is absolute and lookPath
+// is nil, and runs it directly.
+func runArgv(ctx context.Context, argv []string, lookPath func(string) (string, error), env []string) ([]byte, error) {
+	path := argv[0]
+	if lookPath != nil {
+		var err error
+		if path, err = lookPath(argv[0]); err != nil {
+			return nil, err
+		}
+	} else if !filepath.IsAbs(path) {
+		return nil, errors.New("cannot look up on PATH")
+	}
+	return command.Run(ctx, path, "", env, argv[1:])
 }
 
 // Pace is the pace of a. Usage that cannot be read is Unknown, with the reason.
@@ -134,9 +139,9 @@ func (m Meter) claudeBudget(ctx context.Context, name string, now func() time.Ti
 
 	var failReason string
 	if cmdErr != nil {
-		failReason = fmt.Sprintf("usage_command failed: %v", cmdErr)
+		failReason = fmt.Sprintf("reading usage failed: %v", cmdErr)
 	} else if ws, ok := ParseStatusline(out); !ok {
-		failReason = "usage_command failed: output has no rate_limits windows"
+		failReason = "reading usage failed: usage_command output has no rate_limits windows"
 	} else {
 		taken := now()
 		if m.Dir != "" {
@@ -153,6 +158,8 @@ func (m Meter) claudeBudget(ctx context.Context, name string, now func() time.Ti
 		b := judge(r.Windows, r.Taken, now())
 		if b.State == Unknown {
 			b.Why = b.Why + "; " + failReason
+		} else {
+			b.Failed = failReason
 		}
 		return b
 	}

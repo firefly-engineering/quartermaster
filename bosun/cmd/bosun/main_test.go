@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1548,6 +1549,69 @@ esac
 	}
 	if !strings.Contains(string(calls), `{"account":"claude","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]}`) {
 		t.Errorf("pulse did not carry usage_command reading:\n%s", calls)
+	}
+}
+
+// TestTickTokenCommand: a tick reads a token_command's account from the host's usage endpoint,
+// once, and the pulse carries it.
+func TestTickTokenCommand(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "calls")
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"five_hour":{"utilization":25,"resets_at":"2026-12-19T14:30:00Z"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	token := script(t, bin, "claude-token", `echo tok
+`)
+	gh := script(t, bin, "gh", `echo '[]'
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  *" projects "*) echo '{"default_accounts":["claude"],"account_kinds":{"claude":"claude"},"projects":[]}' ;;
+  *" rituals "*) echo '{"rituals":[],"models":[{"name":"opus","channels":[{"harness":"claude","quota":{"account":"claude"}}]}],"tier_minimum":{"default":"opus"},"harnesses":{"claude":{"kind":"claude","account":"claude"}}}' ;;
+  *" read "*) echo '{"note":{"objectives":[],"projects":[]},"records":[]}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(t.TempDir(), "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[github]\nbudget_floor = 0\n[dispatch]\nmax = 4\n" +
+		"[account.claude]\ntoken_command = [\"claude-token\"]\n" +
+		"[projects.\"me/app\".dispatch]\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := testHost(home)
+	h.now = func() time.Time { return now }
+	h.usage = srv.URL
+	h.lookPath = func(name string) (string, error) {
+		switch name {
+		case "gh":
+			return gh, nil
+		case "claude-token":
+			return token, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
+		}
+		return "", errors.New("not found: " + name)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+		t.Fatalf("tick = %d: %s", code, errb.String())
+	}
+	if requests.Load() != 1 {
+		t.Errorf("usage requests = %d, want 1", requests.Load())
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), `{"account":"claude","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]}`) {
+		t.Errorf("pulse did not carry the reading:\n%s", calls)
 	}
 }
 

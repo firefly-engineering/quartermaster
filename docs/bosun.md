@@ -627,11 +627,11 @@ pace_margin = 0.05   # let a quota run 5% of a window ahead of the line
 # Optional: read a claude account's usage without a live session (ADR 0020, ADR 0025).
 # Valid for accounts of kind `claude` only; checked against the worklog's harness kinds.
 # [account.claude]
-# usage_command = ["claude-usage"]
+# token_command = ["claude-usage-token"]   # or usage_command, not both
 ```
 
 The worklog resolves a channel by the same pace in its own `worklog.toml`, which has `[quota]
-pace_margin` and `[account.<name>] usage_command` of its own: set the two alike, so a hold and a
+pace_margin` and `[account.<name>] token_command` or `usage_command` of its own: set the two alike, so a hold and a
 send judge a quota the same way.
 
 **Reading usage.** Before it picks, the dispatch pass reads every quota that some model's channel
@@ -640,6 +640,27 @@ draws on, once per quota (an account and its pool):
 - *antigravity*: `agy usage --json`, which makes no model call (`command.data.groups[].buckets[]`:
   `window`, `remaining_fraction`, optional `reset_time`). `agy` is looked up on `PATH`.
 - *claude*:
+  - **Optional token command (`[account.<name>] token_command`).** An argv that prints the
+    subscription's OAuth token on stdout (trimmed; nothing else), never a shell line, its first
+    word looked up on `PATH`. quartermaster runs it and gets
+    `https://api.anthropic.com/api/oauth/usage` with the token (`anthropic-beta:
+    oauth-2025-04-20`), the request Claude Code itself makes: no model call, nothing billed. The
+    endpoint is **undocumented** and may change without notice. `utilization` and `resets_at` of
+    `five_hour` and `seven_day` become the two windows; other fields are ignored. It runs under
+    the rules of `usage_command` below (age, 30s timeout for the command and the request
+    together, cache file, fallback), and the two keys are exclusive. A command that fails, any
+    status but 200 (a redirect is not followed) or a response without the windows falls back to
+    the last kept reading, whatever its age, with the reason in the pulse. The token is never
+    logged, written, put in an error (which names the command and the HTTP status only) or
+    passed to another process. quartermaster never reads Claude Code's Keychain item or
+    credentials file: which command supplies the token is yours to choose. A `claude
+    setup-token` grant answers 403, and a stored login's token may be **expired** until Claude
+    Code refreshes it.
+
+    ```toml
+    [account.claude]
+    token_command = ["claude-usage-token"]   # your own program; quartermaster ships none
+    ```
   - **Optional command (`[account.<name>] usage_command`).** When configured, bosun (and the
     worklog) runs the command outside any sandbox, with a 30s timeout, whenever no kept reading
     exists or the kept reading is at least one minute old. The command prints one JSON object on
@@ -656,7 +677,7 @@ draws on, once per quota (an account and its pool):
     a session's status line, so `worklog quota record --account <name>` keeps what its status line
     passes it, with the time, in the worklog's cache directory (`$XDG_CACHE_HOME`, else
     `~/.cache`, `/quartermaster/worklog`), and bosun reads that. This path stays for accounts with
-    no `usage_command` and as the fallback when a command fails. For a status line that already
+    neither command and as the fallback when a command fails. For a status line that already
     runs a script:
 
   ```sh
@@ -664,41 +685,6 @@ draws on, once per quota (an account and its pool):
   input=$(cat)
   printf '%s' "$input" | worklog quota record --account claude   # prints nothing, exits 0
   printf '%s' "$input" | jq -r '"\(.model.display_name)"'       # your own status line
-  ```
-
-  - **Example `usage_command` script (example only — quartermaster ships no fetcher).** The
-    endpoint below (`GET https://api.anthropic.com/api/oauth/usage`) is **undocumented** and may
-    change without notice; it makes no model call and requires the host login's OAuth token (a
-    `claude setup-token` grant answers 403). An account with no live session may hold an **expired
-    token** until Claude Code refreshes it; on failure the script exits non-zero so quartermaster
-    falls back to the last kept reading or reports the account unknown. Adapt the keystore read
-    for your platform and account:
-
-  ```sh
-  #!/bin/sh
-  # Example only: read the host login's token from macOS Keychain, query Claude's usage endpoint,
-  # and emit the status-line JSON shape (`rate_limits`) expected by `usage_command`.
-  set -eu
-
-  token=$(security find-generic-password -s "Claude Code-credentials" -w \
-    | jq -er '.claudeAiOauth.accessToken')
-
-  curl -fsS \
-    -H "Authorization: Bearer $token" \
-    -H "anthropic-beta: oauth-2025-04-20" \
-    https://api.anthropic.com/api/oauth/usage \
-    | jq '{
-        rate_limits: {
-          five_hour: (.five_hour | if . then {
-            used_percentage: .utilization,
-            resets_at: (if .resets_at then (.resets_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) else null end)
-          } else null end),
-          seven_day: (.seven_day | if . then {
-            used_percentage: .utilization,
-            resets_at: (if .resets_at then (.resets_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) else null end)
-          } else null end)
-        }
-      }'
   ```
 
   Any other kind of harness is not paced.

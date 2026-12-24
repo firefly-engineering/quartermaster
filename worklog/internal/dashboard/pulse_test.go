@@ -343,6 +343,17 @@ func TestRenderUnknownAccountDonut(t *testing.T) {
 	}
 }
 
+func TestRenderKeptReadingSaysWhy(t *testing.T) {
+	t.Parallel()
+	got := Pulse{At: at, Budgets: []Budget{
+		{Account: "claude", Failed: "HTTP 401", Windows: []Use{{Name: "5h", Used: 0.3}}},
+	}}.Render()
+	_, svgs := parseDonuts(t, got)
+	if len(svgs) != 1 || svgs[0].Title != "claude 5h: 30% used (kept reading; HTTP 401)" {
+		t.Errorf("donuts = %+v", svgs)
+	}
+}
+
 func TestRenderEscapesSVGText(t *testing.T) {
 	t.Parallel()
 	got := Pulse{At: at, Budgets: []Budget{

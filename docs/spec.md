@@ -109,6 +109,7 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 #
 # [account.claude]
 # usage_command = ["claude-usage"]  # optional, claude only: prints status-line JSON (rate_limits) on stdout
+# token_command = ["claude-usage-token"]  # or this, not both: prints the OAuth token for the usage endpoint
 #
 # [account.work]
 # reserved = true               # used only by projects whose `accounts` lists it
@@ -306,7 +307,7 @@ After merging, each of these is a load error:
 - `[harness.worker]`: "`[harness.worker]` is gone: name your harnesses, list your models in
   `[[model]]` ...". `worker` is a reserved name;
 - an `[account.<name>]` table or a project's `accounts` entry names an account no harness draws on;
-- an `[account.<name>]` has a `usage_command` and the account is not of kind `claude`, or `usage_command` is empty or has an empty first word;
+- an `[account.<name>]` has a `usage_command` or a `token_command` and the account is not of kind `claude`, or either is empty or has an empty first word, or the account has both;
 - a perimeter (the default non-reserved set, an `<owner>/*` table or a configured project) leaves
   any tier (`default` or any tier in the worklog skill's `## Tiers` table) with no model at or above
   its minimum that has a channel inside it; the error names the project (or default perimeter) and
@@ -328,8 +329,10 @@ which `quota.ParseStatusline` already reads. A valid output is kept in the cache
 one minute. A non-zero exit, timeout or unparsable output keeps nothing, so the last kept reading
 stands (from the command or from a status line), and when the account ends up unknown the failure's
 reason is in the verdict. The status-line path stays: `worklog quota record --account <name>` works
-for accounts with no command and as the fallback. See [`docs/bosun.md`](bosun.md#quota) for an
-example script.
+for accounts with no command and as the fallback. In place of `usage_command`, an account of
+kind `claude` may set `token_command = ["<program>", "<arg>", …]`, which prints the
+subscription's OAuth token: quartermaster then reads Claude's usage endpoint itself, which is
+undocumented and may change ([`docs/bosun.md`](bosun.md#quota)).
 `model_minter` and `github_minter` are argvs playpen runs outside the sandbox, on every launch, to
 mint the account's model-API token (claude's, or the Google access token behind agy's session
 phantom, as playpen's `playpen-minter-agy` reads it from the host's own agy login) and a

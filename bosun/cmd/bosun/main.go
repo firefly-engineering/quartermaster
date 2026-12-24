@@ -46,6 +46,7 @@ type host struct {
 	environ  []string                     // the whole environment, which gh and the worklog run with
 	lookPath func(string) (string, error) // finds an executable on PATH
 	linear   string                       // Linear's GraphQL endpoint
+	usage    string                       // Claude's usage endpoint
 	isDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
 	now      func() time.Time             // the clock; nil is time.Now
 	// ghCache is the ETag cache of gh's REST reads, in the state directory: runTick opens it.
@@ -55,7 +56,7 @@ type host struct {
 
 func osHost() host {
 	home, _ := os.UserHomeDir()
-	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, isDir: isDir, now: time.Now}
+	return host{getenv: os.Getenv, home: home, environ: os.Environ(), lookPath: exec.LookPath, linear: tracker.LinearEndpoint, usage: quota.UsageEndpoint, isDir: isDir, now: time.Now}
 }
 
 func isDir(p string) bool {
@@ -670,7 +671,7 @@ const agyTimeout = 30 * time.Second
 
 // quotaMeter reads each quota's usage for the quota hold (ADR 0020, ADR 0024): claude's from the
 // worklog's cache directory, where `worklog quota record` keeps it (refreshed by an account's
-// usage_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
+// usage_command or token_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
 // [quota] pace_margin is the margin.
 func quotaMeter(cfg config.Config, h host) quota.Meter {
 	m := quota.Meter{Dir: quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
@@ -683,13 +684,19 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 		}
 	}
 	for name, acct := range cfg.Account {
-		if len(acct.UsageCommand) == 0 {
+		var run func(context.Context) ([]byte, error)
+		switch {
+		case len(acct.UsageCommand) > 0:
+			run = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
+		case len(acct.TokenCommand) > 0:
+			run = quota.TokenRunner(acct.TokenCommand, h.lookPath, h.environ, &http.Client{}, h.usage)
+		default:
 			continue
 		}
 		if m.Claude == nil {
 			m.Claude = map[string]func(context.Context) ([]byte, error){}
 		}
-		m.Claude[name] = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
+		m.Claude[name] = run
 	}
 	return m
 }
