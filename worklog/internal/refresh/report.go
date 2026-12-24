@@ -102,7 +102,7 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 	rep.Summary = PlainText(rep.Summary)
 	switch rep.State {
 	case ReportWaiting:
-		if !strings.HasPrefix(rep.Summary, "question:") && !strings.HasPrefix(rep.Summary, "stuck:") {
+		if !isWaitingSummary(rep.Summary) {
 			return Report{}, errors.New("a WAITING summary must start with `question:` or `stuck:`")
 		}
 		if len(rep.Changes) > 0 {
@@ -268,14 +268,43 @@ func urlish(w string) bool {
 }
 
 // reports reports whether rec's worker reports through its checkout's report file: it is in
-// progress, or waiting because that report was refused.
+// progress, waiting because that report was refused, or waiting on a question: or stuck:
+// summary its report gave it.
 func (g *gatherer) reports(rec *record.Record) bool {
 	return rec.WS != "" && g.Harnesses[rec.Harness].Sandbox != "" &&
-		(rec.State == note.InProgress || reportWasRefused(rec))
+		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))
 }
 
 func reportWasRefused(rec *record.Record) bool {
 	return rec.State == note.Waiting && strings.HasPrefix(rec.Summary, ReportRefusedPrefix)
+}
+
+// isWaitingSummary reports whether s starts with a worker's WAITING report prefix.
+func isWaitingSummary(s string) bool {
+	return strings.HasPrefix(s, "question:") || strings.HasPrefix(s, "stuck:")
+}
+
+// reportWaiting reports whether rec is WAITING on a summary its worker's report gave it
+// (`question:` or `stuck:`): rec.Report names the applied report and rec.Publish is empty. A
+// WAITING record whose summary was set by hand, or is `stalled:` or `escalated from`, is not.
+func reportWaiting(rec *record.Record) bool {
+	return rec.State == note.Waiting && rec.Report != "" && rec.Publish == "" && isWaitingSummary(rec.Summary)
+}
+
+// sameWaiting reports whether rep still says WAITING with rec's current summary, so applying it
+// would change nothing.
+func sameWaiting(rec *record.Record, rep Report) bool {
+	return rec.State == note.Waiting && rep.State == ReportWaiting && rep.Summary == rec.Summary
+}
+
+// readNewReport reads rec's checkout report and suppresses a WAITING report whose summary is
+// unchanged from rec's, so Gather and NewReports agree on what would be applied.
+func (g *gatherer) readNewReport(ctx context.Context, rec *record.Record) reportRead {
+	r := g.readReport(ctx, rec.WS, rec.Report)
+	if r.reason == "" && sameWaiting(rec, r.rep) {
+		return reportRead{reason: "its waiting summary is unchanged"}
+	}
+	return r
 }
 
 // NewReports are the hashes, by record id, of the reports of recs that refresh would apply: one
@@ -288,7 +317,7 @@ func (r Reconciler) NewReports(ctx context.Context, recs []*record.Record) map[s
 		if !g.reports(rec) {
 			continue
 		}
-		if read := g.readReport(ctx, rec.WS, rec.Report); read.reason == "" {
+		if read := g.readNewReport(ctx, rec); read.reason == "" {
 			out[rec.ID] = read.rep.Hash
 		}
 	}

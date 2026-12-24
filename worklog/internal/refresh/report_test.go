@@ -494,3 +494,157 @@ func TestRefusedReportReasonFollowsTheFile(t *testing.T) {
 		t.Errorf("record %+v", r)
 	}
 }
+
+// A record WAITING on its worker's question: or stuck: report has its report read again: an
+// unchanged WAITING summary writes nothing, a new question or reason rewrites the summary, and
+// an IN_REVIEW report resumes and marks it awaiting publication.
+func TestWaitingReportIsReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, initial := range []struct{ name, report, summary string }{
+		{"question", waitingReport, "question: which db?"},
+		{"stuck", `{"state":"WAITING","summary":"stuck: missing fixture"}`, "stuck: missing fixture"},
+	} {
+		t.Run(initial.name, func(t *testing.T) {
+			t.Parallel()
+			ws := sandboxedWS(t, initial.report)
+			v := newVault(t)
+			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
+
+			// First refresh applies the worker's WAITING report.
+			applied, skipped := v.run(rec)
+			if len(applied) != 1 || applied[0].To != "WAITING" || len(skipped) != 0 {
+				t.Fatalf("initial: applied %+v, skipped %+v", applied, skipped)
+			}
+			firstHash := v.get("w").Report
+			if firstHash == "" {
+				t.Fatal("expected report hash on record")
+			}
+
+			// Unchanged WAITING report: NewReports is empty and refresh commits nothing.
+			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
+				t.Errorf("NewReports on unchanged file = %v, want empty", got)
+			}
+			before := v.all()
+			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+				t.Errorf("unchanged: applied %+v, vault changed", applied)
+			}
+
+			// Rewritten file with different bytes but the same WAITING summary: still writes nothing.
+			sameSummary := `{ "state": "WAITING", "summary": "` + initial.summary + `" }`
+			if err := os.WriteFile(filepath.Join(ws, ReportFile), []byte(sameSummary), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
+				t.Errorf("NewReports on same WAITING summary = %v, want empty", got)
+			}
+			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+				t.Errorf("same summary: applied %+v, vault changed", applied)
+			}
+
+			// Rewritten file with a different WAITING summary: rewrites summary and hash.
+			nextWaiting := `{"state":"WAITING","summary":"question: postgres or sqlite?"}`
+			if err := os.WriteFile(filepath.Join(ws, ReportFile), []byte(nextWaiting), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("NewReports on new question = %v, want w", got)
+			}
+			applied, skipped = v.run(rec)
+			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" ||
+				applied[0].Summary != "question: postgres or sqlite?" {
+				t.Fatalf("new waiting: applied %+v, skipped %+v", applied, skipped)
+			}
+			r := v.get("w")
+			if r.State != note.Waiting || r.Summary != "question: postgres or sqlite?" || r.Report == firstHash || r.Report == "" {
+				t.Errorf("record after new waiting = %+v", r)
+			}
+
+			// Answered in pane, worker writes IN_REVIEW: resumes to IN_PROGRESS awaiting publication.
+			if err := os.WriteFile(filepath.Join(ws, ReportFile), []byte(reviewReport), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("NewReports on IN_REVIEW = %v, want w", got)
+			}
+			applied, skipped = v.run(rec)
+			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
+				applied[0].Publish != record.PublishAwaiting {
+				t.Fatalf("in review: applied %+v, skipped %+v", applied, skipped)
+			}
+			r = v.get("w")
+			if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Summary != "done, see" || r.Report == "" {
+				t.Errorf("record after IN_REVIEW = %+v", r)
+			}
+		})
+	}
+}
+
+// A WAITING record whose summary did not come from a worker's report (set by hand, stalled:,
+// escalated from, publish refused) or whose checkout is gone is not read.
+func TestWaitingRecordNotFromReportIsNotRead(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	cases := []struct{ name, fm string }{
+		{"summary set by hand", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"waiting on design\"\n"},
+		{"question set by hand without report", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nsummary: \"question: set by hand\"\n"},
+		{"stalled idle", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"stalled: worker idle in pane w1/p1\"\n"},
+		{"escalated from", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"escalated from basic-implementation; stuck: hard\"\n"},
+		{"publish refused", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\npublish: refused\nsummary: \"publish refused: size: too big\"\n"},
+		{"checkout gone", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nreport: oldhash\nsummary: \"question: which db?\"\n"},
+		{"checkout missing on disk", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + filepath.Join(t.TempDir(), "o", "r", "missing") + "\nreport: oldhash\nsummary: \"question: which db?\"\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			v := newVault(t)
+			v.add("w", c.fm)
+			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
+			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
+				t.Errorf("NewReports = %v, want empty", got)
+			}
+			before := v.all()
+			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+				t.Errorf("applied %+v, vault changed:\n%s", applied, v.all())
+			}
+		})
+	}
+}
+
+// An answered WAITING worker that writes a bad report and goes idle surfaces the refusal reason,
+// and keeps having its report read once fixed.
+func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, waitingReport)
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+	})
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+	rec := sandboxedReconciler(t, bookmarks(t))
+	rec.Rex = rx.Client()
+
+	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].To != "WAITING" {
+		t.Fatalf("initial waiting: applied %+v", applied)
+	}
+	// Worker writes an IN_REVIEW report whose bookmark does not exist and is idle.
+	if err := os.WriteFile(filepath.Join(ws, ReportFile), []byte(reviewReport), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped := v.run(rec)
+	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" || len(skipped) != 0 {
+		t.Fatalf("refused: applied %+v, skipped %+v", applied, skipped)
+	}
+	if r := v.get("w"); r.State != note.Waiting || !strings.HasPrefix(r.Summary, ReportRefusedPrefix) ||
+		!strings.Contains(r.Summary, `bookmark "feat"`) {
+		t.Fatalf("record after refusal = %+v", r)
+	}
+	// Once the bookmark exists, the report applies as usual.
+	rec.Git = bookmarks(t, "feat")
+	applied, skipped = v.run(rec)
+	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
+		applied[0].Publish != record.PublishAwaiting {
+		t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
+	}
+}

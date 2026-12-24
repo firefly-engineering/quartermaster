@@ -496,6 +496,11 @@ naming the record. A worker that can't finish moves its record to `WAITING` with
   fact the ticket does not give.
 - `stuck: <what it tried, and where it stopped>` when the work is beyond it.
 
+For a sandboxed worker `WAITING` on its own `question:` or `stuck:` report, answering in the
+worker's pane is enough: you do not need to move the record back to `IN_PROGRESS`, and the next
+`refresh` reads the worker's updated report (a new question or reason rewrites the summary; an
+`IN_REVIEW` report is published).
+
 A `worker exited` summary is `refresh`'s, not the worker's: it only knows the agent is gone.
 Read what the worker left before you treat it as either.
 

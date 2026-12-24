@@ -39,7 +39,8 @@
 //     reviewer judges it (review.go); one that fails a check, or was applied already (its hash is
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
 //     because its report was refused ([ReportRefusedPrefix]) is read too, and moves on once the
-//     report passes.
+//     report passes; so is one WAITING on its worker's own `question:` or `stuck:` report, once
+//     the worker writes another summary or an IN_REVIEW report.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
@@ -226,9 +227,10 @@ type move struct {
 	pane, ws  string        // the marker when read
 	rep       *reportApply  // a sandboxed worker's report applied (report.go); nil for any other move
 	pub       *publishApply // a sandboxed run's changes published or refused (publish.go); nil for any other move
-	// resume is a WAITING record whose report was refused: it goes back to IN_PROGRESS, which
-	// from already names, before the rest of the move applies.
-	resume bool
+	// resumeSummary is the fallback summary for a WAITING record whose report is read again
+	// (refused, or waiting on a worker's question: or stuck:): when non-empty, Apply moves it back
+	// to IN_PROGRESS, which from already names, before the rest of the move applies.
+	resumeSummary string
 	// followups are those of the report applied (followup.go).
 	followups []record.Followup
 }
@@ -411,17 +413,31 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	// which outranks its exiting.
 	if g.reports(rec) {
 		checked = true
-		r := g.readReport(ctx, rec.WS, rec.Report)
+		r := g.readNewReport(ctx, rec)
 		if reportWasRefused(rec) {
 			// Whatever is planned now starts from IN_PROGRESS, as the report's first read did.
 			resumed := m
-			resumed.from, resumed.resume = note.InProgress, true
+			resumed.from, resumed.resumeSummary = note.InProgress, "its report passes now"
 			switch {
 			case r.reason == "":
 				m = resumed
 			case r.refused && refusedSummary(r.reason, rec.Pane) != rec.Summary:
 				p.moves = append(p.moves, resumed.transition(note.Waiting, refusedSummary(r.reason, rec.Pane)))
 				return
+			}
+		} else if reportWaiting(rec) {
+			switch {
+			case r.reason == "":
+				// A worker answered in its pane reports from IN_PROGRESS, as the report's first read did.
+				m.from, m.resumeSummary = note.InProgress, "report received"
+			case r.refused && rec.Pane != "":
+				// An answered worker that idled on a bad report surfaces why, and reportWasRefused keeps reading it.
+				if waiting, _ := g.worker(ctx, rec.Pane, rec.WS); strings.HasPrefix(waiting, StalledPrefix) {
+					resumed := m
+					resumed.from, resumed.resumeSummary = note.InProgress, "report received"
+					p.moves = append(p.moves, resumed.transition(note.Waiting, refusedSummary(r.reason, rec.Pane)))
+					return
+				}
 			}
 		}
 		if r.reason == "" {
@@ -690,7 +706,7 @@ func (m move) apply(tx *record.Tx, date string) error {
 		return err
 	}
 	was := m.from
-	if m.resume {
+	if m.resumeSummary != "" {
 		was = note.Waiting
 	}
 	if r.State != was {
@@ -738,12 +754,12 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.pub != nil && m.pub.pr != "" {
 		r.PR = m.pub.pr // before the moves, which keep the pr out of the links
 	}
-	if m.resume {
+	if m.resumeSummary != "" {
 		if r.Summary != m.summary {
 			return errors.New("its summary changed since refresh read it")
 		}
-		// The summary stands where the move brings none: it must not stay the refusal's.
-		if err := r.Move(note.InProgress, "its report passes now", date); err != nil {
+		// The summary stands where the move brings none: it must not stay the old WAITING one.
+		if err := r.Move(note.InProgress, m.resumeSummary, date); err != nil {
 			return err
 		}
 	}
