@@ -1293,7 +1293,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      A **resumed** session (step 4) is prompted with the instruction alone, or with a line to
      continue when there is none: not the issue, the task, the batch's prompt or the publishing
      paragraph, which it has. The closing line, and a reused clone's note, still follow.
-     A **sandboxed** harness's prompt (ADR 0025) ends instead with `send.ClosingSandboxed`: commit,
+     A **sandboxed** harness's prompt (ADR 0025) holds no such publishing paragraph: in its place,
+     a ref's says only to create the bookmark of that name on the commit, for the report to name (a
+     private task's still says to quote no task text). It ends with `send.ClosingSandboxed`: commit,
      leaving `.quartermaster/` out of every commit, write `.quartermaster/report.json`, and stop. It
      names no worklog tool, for the worker has none inside the boundary, and the worker does not
      move the item. Before the report's format it says (`send.NoPush`, then the report's part):

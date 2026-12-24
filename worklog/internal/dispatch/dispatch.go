@@ -263,13 +263,18 @@ func projectOf(ref note.Ref, rec *record.Record) (string, error) {
 }
 
 // prompt starts a fresh dispatch's work: `/implement <url>`, a private task's text (see
-// privatePrompt), or a batch's own prompt, with instruction after it.
-func (d Dispatcher) prompt(ctx context.Context, j job, instruction string) (string, error) {
+// privatePrompt), or a batch's own prompt, with instruction after it. A sandboxed worker is told
+// to publish nothing (send.ClosingSandboxed ends its prompt), only which bookmark to make.
+func (d Dispatcher) prompt(ctx context.Context, j job, instruction string, sandboxed bool) (string, error) {
 	if j.ref != nil && j.ref.Beadwork() {
-		return d.privatePrompt(ctx, *j.ref, instruction)
+		return d.privatePrompt(ctx, *j.ref, instruction, sandboxed)
 	}
 	if j.ref != nil {
-		return implement(*j.ref, j.publish(*j.ref)+instructionTail(instruction)), nil
+		publish := j.publish(*j.ref)
+		if sandboxed {
+			publish = bookmark(j.name())
+		}
+		return implement(*j.ref, publish+instructionTail(instruction)), nil
 	}
 	p, err := j.rec.Prompt()
 	if err != nil {
@@ -358,7 +363,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
 	}
 	// The prompt is read first: a private task that cannot be read leaves nothing behind.
-	text, err := d.prompt(ctx, j, instruction)
+	text, err := d.prompt(ctx, j, instruction, harness.Sandbox != "")
 	if err != nil {
 		return Result{}, err
 	}
@@ -628,10 +633,16 @@ func publishPrivate(branch string) string {
 		"then move the work item to IN_REVIEW with the pull request's link as its summary.", branch)
 }
 
+// bookmark is what a sandboxed worker is told in publish's place (ADR 0025): the publisher
+// pushes and opens the pull request from the bookmarks the report names.
+func bookmark(branch string) string {
+	return fmt.Sprintf("\n\nWhen the work is committed, create the bookmark `%s` on its commit: your report's change names it.", branch)
+}
+
 // privatePrompt is the prompt of a private task (ADR 0017): its title, description and
 // comments, read through the beadwork tracker, and what the agent must keep out of the pull
 // request, whose text others read while the task stays private.
-func (d Dispatcher) privatePrompt(ctx context.Context, ref note.Ref, instruction string) (string, error) {
+func (d Dispatcher) privatePrompt(ctx context.Context, ref note.Ref, instruction string, sandboxed bool) (string, error) {
 	if d.Beadwork == nil {
 		return "", fmt.Errorf("%s: no private tracker is available: set projects.%q.private", ref, ref.Repo)
 	}
@@ -661,7 +672,11 @@ func (d Dispatcher) privatePrompt(ctx context.Context, ref note.Ref, instruction
 	}
 	b.WriteString("\nThe task is private, and the pull request is not. Write the pull request's title and body and every commit message from the diff, " +
 		"as a reader who has never seen the task would need them. Never quote the task: not its title, its description, its comments, nor its id.")
-	b.WriteString(publishPrivate(name))
+	if sandboxed {
+		b.WriteString(bookmark(name))
+	} else {
+		b.WriteString(publishPrivate(name))
+	}
 	if instruction = strings.TrimSpace(instruction); instruction != "" {
 		b.WriteString("\n\n" + instruction)
 	}

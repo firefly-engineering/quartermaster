@@ -1464,6 +1464,47 @@ func TestFreshSandboxed(t *testing.T) {
 	}
 }
 
+// A sandboxed worker's prompt, up to its closing line, says to publish nothing and names the
+// bookmark its report gives the publisher; a batch's holds the skill's line and no more.
+func TestFreshSandboxedPublishesNothing(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ item, bookmark string }{
+		{"r-11", "issue-11"},
+		{"acme-eng-412", "eng-412"},
+		{"beadwork-bw-a1b2", "bw-a1b2"},
+		{"batch", ""}, // one bookmark per ticket, which the skill names
+	} {
+		t.Run(c.item, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.sandboxed(t)
+			bw := trackertest.New(t)
+			bw.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}, Title: "T", Labels: []string{tracker.Label}})
+			f.d.Beadwork = bw
+			if _, err := f.d.DispatchItem(context.Background(), date, c.item, Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			prompt, _, ok := strings.Cut(f.rex.Writes(), send.ClosingSandboxed)
+			_, prompt, pasted := strings.Cut(prompt, "paste w1/p9 /") // the launch line
+			_, prompt, prompted := strings.Cut(prompt, "w1/p9 ")
+			if !ok || !pasted || !prompted {
+				t.Fatalf("no sandboxed prompt in:\n%s", f.rex.Writes())
+			}
+			for _, not := range []string{"push", "open a pull request", "IN_REVIEW", "publish it"} {
+				if strings.Contains(prompt, not) {
+					t.Errorf("the prompt says %q:\n%s", not, prompt)
+				}
+			}
+			if c.bookmark != "" && !strings.Contains(prompt, "create the bookmark `"+c.bookmark+"` on its commit") {
+				t.Errorf("the prompt does not name the bookmark %q:\n%s", c.bookmark, prompt)
+			}
+			if c.item == "beadwork-bw-a1b2" && !strings.Contains(prompt, "Never quote the task") {
+				t.Errorf("a private task's prompt may quote it:\n%s", prompt)
+			}
+		})
+	}
+}
+
 // A launch playpen refuses fails the dispatch with playpen's line, read from the pane while the
 // start still waits, and the record stays TODO.
 func TestFreshSandboxRefused(t *testing.T) {
