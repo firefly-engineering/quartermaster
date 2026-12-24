@@ -195,6 +195,10 @@ ambiguous. Link every PR, run and commit.
 `Dashboard.md` embeds the views of `Work items.base`, each a filter over `items/`, never a
 second copy:
 
+- ***Waiting on you***, directly under the pulse: one row per agent or publish that waits on
+  the user for something specific, with the ask and how long it has waited: a `WAITING` record
+  asking a `question:`, `stuck:` or `stalled:` or whose publish was refused, and a record whose
+  pane waits at a prompt (`blocked`, which `refresh` keeps).
 - ***Next***: derived, by rank: `IN_REVIEW` records, then a summary that asks (`question:`,
   `stuck:`, `stalled:`), then `decision` and `triage` records, then those pinned with a `next`
   rank (`next_set` pins).
@@ -208,7 +212,8 @@ second copy:
 A record's ▶ is its `run` property, a URL that renders as a link a click opens, so the
 button works in a view. Run `dashboard` once per vault, then open `Dashboard` in Obsidian;
 the views refresh as the records change. The files are the developer's once they edit them:
-a later `dashboard` keeps an edited file unless `force` is given.
+a later `dashboard` keeps an edited file unless `force` is given, only inserting *Waiting on
+you* into a page and base that lack it.
 
 ## The journal
 

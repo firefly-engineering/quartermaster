@@ -82,7 +82,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		out.Warnings = append(out.Warnings, "in-session items are missing: "+err.Error())
 	}
 	for _, a := range agents {
-		if a.Status != rex.Blocked {
+		if !a.IsBlocked() {
 			continue
 		}
 		v := InSessionView{Pane: a.Pane, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}

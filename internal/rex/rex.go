@@ -60,6 +60,10 @@ type Agent struct {
 	Status    string // what the program last reported; "" when it reported nothing
 }
 
+// IsBlocked reports whether the agent waits at a prompt, which attention lists and refresh keeps
+// on its record.
+func (a Agent) IsBlocked() bool { return a.Status == Blocked }
+
 // Workspace is a session: its id, and its label.
 type Workspace struct {
 	ID    string

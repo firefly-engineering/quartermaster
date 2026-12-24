@@ -25,7 +25,7 @@ type DashboardInput struct {
 // DashboardFile is what dashboard did to one file.
 type DashboardFile struct {
 	Path   string `json:"path" jsonschema:"the file's path"`
-	Result string `json:"result" jsonschema:"written (new, or overwritten by force), unchanged (already as generated) or kept (edited by the developer: use force to replace it)"`
+	Result string `json:"result" jsonschema:"written (new, overwritten by force, or given a view it lacked), unchanged (already as generated) or kept (edited by the developer: use force to replace it)"`
 }
 
 // DashboardOutput is dashboard's result.
@@ -37,7 +37,8 @@ type DashboardOutput struct {
 
 // dashboard writes Work items.base, Dashboard.md and Projects.md at the vault's root (ADR 0021), the folder
 // beside the dated notes and `items/`, and the CSS snippet under `.obsidian/snippets/`. A file that exists and differs from what is generated
-// is the developer's, who owns the layout once it is written: it is kept unless force. A file
+// is the developer's, who owns the layout once it is written: it is kept unless force, except
+// that a view added since the page and the base were written is inserted into them. A file
 // already as generated is left alone, so a second run changes nothing.
 func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput, error) {
 	if _, err := d.vault(); err != nil {
@@ -50,11 +51,15 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 		// merge marks a file the developer edits by design: it is never kept nor replaced, only
 		// completed. src is then the file with what it lacks added.
 		merge bool
+		// add, without force, completes an edited file by insertion alone; nil, or nothing to
+		// add, keeps it.
+		add func(cur []byte) []byte
 	}{
-		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base(d.Config) }, false},
+		{dashboard.BaseFile, func([]byte) []byte { return dashboard.Base(d.Config) }, false,
+			func(cur []byte) []byte { return dashboard.AddToBase(cur, d.Config) }},
 		// The page keeps the pulse block bosun wrote, so a regeneration is not a change.
-		{dashboard.PageFile, dashboard.PageKeeping, false},
-		{dashboard.SnippetFile, func([]byte) []byte { return dashboard.Snippet() }, false},
+		{dashboard.PageFile, dashboard.PageKeeping, false, nil},
+		{dashboard.SnippetFile, func([]byte) []byte { return dashboard.Snippet() }, false, nil},
 		// Projects.md holds the developer's choices: a regeneration, forced or not, only adds
 		// the projects it lacks, ticked.
 		{dashboard.ProjectsFile, func(cur []byte) []byte {
@@ -63,9 +68,10 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 				return cur // not properties: the developer's file, kept
 			}
 			return src
-		}, true},
+		}, true, nil},
 	}
 	results := make([]string, len(gen))
+	waitingView := false // the base, written first, has the view the page would embed
 	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "dashboard",
 		func(r engine.Reader) (engine.Plan, error) {
 			plan := engine.Plan{Headline: "write the dashboard"}
@@ -75,10 +81,27 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 					return engine.Plan{}, err
 				}
 				src := g.src(cur)
+				kept := existed && !in.Force && !g.merge && !bytes.Equal(cur, src)
+				add := g.add
+				if g.rel == dashboard.PageFile && waitingView {
+					add = dashboard.AddToPage
+				}
+				if kept && add != nil {
+					if added := add(cur); !bytes.Equal(added, cur) {
+						src, kept = added, false
+					}
+				}
+				if g.rel == dashboard.BaseFile {
+					final := src
+					if kept {
+						final = cur
+					}
+					waitingView = dashboard.HasWaitingView(final)
+				}
 				switch {
 				case existed && bytes.Equal(cur, src):
 					results[i] = DashboardUnchanged
-				case existed && !in.Force && !g.merge:
+				case kept:
 					results[i] = DashboardKept
 				default:
 					results[i] = DashboardWritten

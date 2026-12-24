@@ -11,6 +11,9 @@
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
+//   - rex, for every record with a pane: `blocked` is set while the pane's agent waits at a
+//     prompt and dropped once it does not or is gone, and only a change is written. The pane of a
+//     refused publish whose tab is closed is dropped (panes.go).
 //   - GitHub, for a record with a ref to an issue or PR: a merged PR is
 //     DONE; an issue closed as completed is DONE, with the commit or PR that closed it; one
 //     closed as not planned or as a duplicate is DROPPED. An open one, a PR closed unmerged or
@@ -151,6 +154,7 @@ type Applied struct {
 	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's verdict (publish.review); held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
+	Blocked   string   `json:"blocked,omitempty" jsonschema:"blocked or unblocked: its pane's agent now waits at a prompt, or no longer does"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -175,6 +179,7 @@ type Plan struct {
 	skipped  []Skipped
 	held     []Held
 	warnings []string
+	panes    []paneOp   // what records say of their panes (panes.go), changed after the moves
 	triage   []triageOp // the triage records' changes (triage.go), made after the moves
 }
 
@@ -265,6 +270,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	for _, rec := range batches {
 		g.batch(ctx, &p, rec, members[rec.ID], states)
 	}
+	g.panes(ctx, recs, &p)
 	g.sweepStaleBookmarks(ctx, recs, &p)
 	g.triage(ctx, recs, &p)
 	return p
@@ -615,7 +621,12 @@ func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Sk
 		}
 		applied = append(applied, m.Applied)
 	}
-	a, s, err := p.applyTriage(tx, date)
+	a, s, err := p.applyPanes(tx)
+	applied, skipped = append(applied, a...), append(skipped, s...)
+	if err != nil {
+		return applied, skipped, err
+	}
+	a, s, err = p.applyTriage(tx, date)
 	return append(applied, a...), append(skipped, s...), err
 }
 

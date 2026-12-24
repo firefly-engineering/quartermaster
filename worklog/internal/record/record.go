@@ -47,6 +47,8 @@ const (
 	KeyCreated = "created"
 	KeyClosed  = "closed"
 	KeyDone    = "done"
+	KeyBlocked = "blocked"
+	KeySince   = "waiting_since"
 )
 
 // PublishAwaiting is the value of a record's `publish` key while its worker's reported changes
@@ -136,10 +138,15 @@ type Record struct {
 	Branches []string
 	// Forced are the publisher gates passed by `--force` on the run's last publish, in gate order;
 	// cleared when a later publish passes every gate or when the record closes (spec §9.2).
-	Forced  []string
-	Created string // YYYY-MM-DD
-	Closed  string // YYYY-MM-DD
-	Done    bool   // a manual-action record's checkbox; written when true or when the key exists
+	Forced []string
+	// Blocked is set by refresh while the agent in Pane waits at a prompt.
+	Blocked bool
+	// WaitingSince is when the record started to wait on the developer (see settle), "" while it
+	// does not.
+	WaitingSince string
+	Created      string // YYYY-MM-DD
+	Closed       string // YYYY-MM-DD
+	Done         bool   // a manual-action record's checkbox; written when true or when the key exists
 	// Checkbox is the `done` key's presence, so Done is written even when false. Decode sets it
 	// from the key; a new action record sets it. What makes a record an action is its Kind.
 	Checkbox bool
@@ -231,6 +238,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 			return fmt.Errorf("%s: %q is not a rank, want a positive integer or nothing", KeyNext, s)
 		}
 	}
+	r.WaitingSince = str(KeySince)
+	// Anything but true is not blocked: refresh writes the key, and rewrites it.
+	r.Blocked = str(KeyBlocked) == "true"
 	r.Checkbox = value(m, KeyDone) != nil
 	if s := str(KeyDone); s != "" {
 		if r.Done, err = strconv.ParseBool(s); err != nil {
@@ -323,6 +333,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyPublish, r.Publish, false))
 	set(setList(m, KeyBranch, r.Branches))
 	set(setList(m, KeyForced, r.Forced))
+	set(setBlocked(m, r.Blocked))
+	set(setStr(m, KeySince, r.WaitingSince, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
 	set(setDone(m, r.Done, r.Checkbox))
@@ -372,7 +384,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -537,6 +549,14 @@ func setNext(m *yaml.Node, n int) bool {
 		return true
 	}
 	return setScalar(m, KeyNext, strconv.Itoa(n), "!!int")
+}
+
+// setBlocked writes `blocked: true`, and removes the key when not.
+func setBlocked(m *yaml.Node, blocked bool) bool {
+	if blocked {
+		return setScalar(m, KeyBlocked, "true", "!!bool")
+	}
+	return setStr(m, KeyBlocked, "", false)
 }
 
 // setDone writes the checkbox when true, when the record is a manual action (checkbox) or when

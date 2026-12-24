@@ -28,6 +28,9 @@ func (r *Record) Move(to note.State, summary, date string) error {
 			r.PR = r.SummaryPR()
 		}
 	}
+	if from == note.Waiting && to != note.Waiting && r.Publish == PublishRefused {
+		r.Publish = "" // no longer refused: something else is being done about it
+	}
 	if summary != "" {
 		r.SetSummary(summary)
 	}

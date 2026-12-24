@@ -23,6 +23,7 @@ func TestVerdict(t *testing.T) {
 		{"agents running, queue waiting", Counts{Running: 2, Queue: 3}, VerdictAFK},
 		{"in review only", Counts{Running: 1, InReview: 4, Quick: 4}, VerdictQuick},
 		{"a quick item", Counts{Running: 1, Quick: 1}, VerdictQuick},
+		{"a blocked pane", Counts{Running: 1, OnYou: 1}, VerdictQuick},
 		{"empty pipeline, queue blocked", Counts{Queue: 2}, VerdictQuick},
 		{"empty pipeline, empty queue", Counts{}, VerdictAFK},
 		{"deep beats quick", Counts{Running: 1, Quick: 5, Deep: 1}, VerdictDesign},
@@ -63,8 +64,12 @@ func TestCount(t *testing.T) {
 		rec(note.Todo, record.KindTriage, nil),
 		rec(note.Todo, record.KindEvent, nil),
 		rec(note.Done, record.KindDecision, nil), // finished
+		rec(note.InProgress, record.KindIssue, func(r *record.Record) { r.Blocked, r.Pane = true, "s/b" }),
+		rec(note.Waiting, record.KindIssue, func(r *record.Record) {
+			r.Summary, r.Publish = "publish refused: deny: x", record.PublishRefused
+		}),
 	}
-	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 4, Deep: 2}
+	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 4, Deep: 2, OnYou: 4}
 	if got := Count(rs); got != want {
 		t.Errorf("counts = %+v, want %+v", got, want)
 	}
@@ -153,7 +158,7 @@ func TestRenderSaysEverythingInACalloutOfTheVerdict(t *testing.T) {
 	wantHead := []string{
 		"> [!warning] quick unblock",
 		"> **Pipeline** 2/4 agents running · 3 queued · 1 in review",
-		"> **On you** 2 quick · 0 deep",
+		"> **On you** 0 waiting · 2 quick · 0 deep",
 		"> **Budgets**",
 	}
 	if len(lines) != 6 {

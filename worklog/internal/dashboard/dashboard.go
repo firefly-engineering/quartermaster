@@ -32,6 +32,7 @@ const (
 
 // The views, by name: the headings of the page and the `#` of each embed.
 const (
+	ViewWaiting    = "Waiting on you"
 	ViewNext       = "Next"
 	ViewQuick      = "Quick feedback"
 	ViewDesign     = "Design session"
@@ -42,7 +43,7 @@ const (
 )
 
 // Views lists the views in the order the page shows them.
-var Views = []string{ViewNext, ViewQuick, ViewDesign, ViewInProgress, ViewInReview, ViewQueue, ViewBacklog}
+var Views = []string{ViewWaiting, ViewNext, ViewQuick, ViewDesign, ViewInProgress, ViewInReview, ViewQueue, ViewBacklog}
 
 // nextLimit caps *Next*: the page answers "what first", not "everything".
 const nextLimit = 20
@@ -60,14 +61,22 @@ const (
 	rankFormula   = "rank"
 	prFormula     = "pr"
 	modelFormula  = "model"
-	formulaPrefix = "formula."
-	formulaIcon   = formulaPrefix + iconFormula
-	formulaAction = formulaPrefix + actionFormula
-	formulaRank   = formulaPrefix + rankFormula
-	formulaPR     = formulaPrefix + prFormula
-	formulaModel  = formulaPrefix + modelFormula
-	notePrefix    = "note."
-	sortAsc       = "ASC"
+	ageFormula    = "age"
+	askFormula    = "ask"
+	// waitingActionFormula is the action column of *Waiting on you*: the action under its own
+	// name, so adding the view to an edited base does not depend on that base's `action`.
+	waitingActionFormula = "waiting_action"
+	formulaPrefix        = "formula."
+	formulaIcon          = formulaPrefix + iconFormula
+	formulaAction        = formulaPrefix + actionFormula
+	formulaRank          = formulaPrefix + rankFormula
+	formulaPR            = formulaPrefix + prFormula
+	formulaModel         = formulaPrefix + modelFormula
+	formulaAge           = formulaPrefix + ageFormula
+	formulaAsk           = formulaPrefix + askFormula
+	formulaWait          = formulaPrefix + waitingActionFormula
+	notePrefix           = "note."
+	sortAsc              = "ASC"
 )
 
 // The action labels: the arrow-style text of the link a record's `run` URL is shown as.
@@ -76,6 +85,7 @@ const (
 	labelRoute   = "▶ "
 	labelDiscuss = "💬 discuss"
 	labelPR      = "🔗 PR"
+	labelJump    = "⤴ jump"
 )
 
 type base struct {
@@ -166,10 +176,41 @@ func waiting() []string {
 // action is the formula of the action column: nothing for a finished record or one with no
 // `run`, else the `run` URL as a link whose label says what clicking does.
 func action() string {
-	label := fmt.Sprintf("if(%s, %q, if(%s.isEmpty() == false, %q + %s, %q))",
-		is(record.KeyState, note.InReview), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
+	label := fmt.Sprintf("if(%s, %q, if(%s, %q, if(%s.isEmpty() == false, %q + %s, %q)))",
+		jumps(), labelJump, is(record.KeyState, note.InReview), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
 	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", link(%s, %s))",
 		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), record.KeyRun, label)
+}
+
+// asks and blocked are the two ways a record waits on the developer, the parts of
+// record.WaitsOnDeveloper: by its summary or publish, or by its pane.
+func asks() string {
+	return fmt.Sprintf("((%s && %s) || %s)", is(record.KeyState, note.Waiting),
+		startsWithAny(AskedPrefixes), refused())
+}
+
+func blocked() string { return record.KeyBlocked + " == true" }
+
+func refused() string { return fmt.Sprintf("%s == %q", record.KeyPublish, record.PublishRefused) }
+
+// jumps is the Bases twin of record.JumpsToPane, for an open record.
+func jumps() string {
+	return fmt.Sprintf("(%s.isEmpty() == false && (%s || %s))", record.KeyPane, blocked(), refused())
+}
+
+// askBlocked is what a row asks when only its pane says it waits.
+const askBlocked = "its agent waits at a prompt"
+
+// ask is what a row of *Waiting on you* asks: the summary in full, or askBlocked.
+func ask() string {
+	return fmt.Sprintf("if(%s, %s, %q)", asks(), record.KeySummary, askBlocked)
+}
+
+// age is how long ago a record started to wait. A waiting record or an event written before
+// `waiting_since` existed counts from its file's last change.
+func age() string {
+	return fmt.Sprintf("if(%[1]s.isEmpty() == false, date(%[1]s).relative(), if(%[2]s == %[3]q || %[4]s || %[5]s, file.mtime.relative(), \"\"))",
+		record.KeySince, record.KeyKind, record.KindEvent, is(record.KeyState, note.Waiting), blocked())
 }
 
 // prLink is the formula showing a record's `pr` as a link: Bases renders a text property as a link
@@ -246,14 +287,29 @@ func modelDisplay(cfg config.Config) string {
 	return fmt.Sprintf("if(%s.isEmpty(), \"\", %s)", record.KeyModel, expr)
 }
 
+// waitingView is *Waiting on you*: one row per agent or publish that waits on the developer. It
+// shows the ask, so it has its own columns.
+func waitingView() view {
+	return view{
+		Type: "table", Name: ViewWaiting,
+		Filters: &filter{And: append(open(), fmt.Sprintf("%s != %q", record.KeyKind, record.KindEvent),
+			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
+		Order: []string{formulaWait, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge},
+		ColumnSize: map[string]int{
+			formulaWait: 130, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
+			formulaAsk: 520, formulaAge: 120,
+		},
+	}
+}
+
 func build(cfg config.Config) base {
 	// The summary is plain prose (record.SetSummary): Bases would show a link inside it as raw
 	// Markdown. What it linked to is in the pr and links columns.
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeySummary, formulaPR, record.KeyLinks, formulaModel}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
 	sizes := map[string]int{
 		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
 		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320, formulaPR: 90,
-		notePrefix + record.KeyLinks: 160, formulaModel: 140,
+		notePrefix + record.KeyLinks: 160, formulaModel: 140, formulaAge: 120,
 	}
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}
@@ -272,8 +328,13 @@ func build(cfg config.Config) base {
 			rankFormula:   rank(),
 			prFormula:     prLink(),
 			modelFormula:  modelDisplay(cfg),
+			ageFormula:    age(),
+			askFormula:    ask(),
+
+			waitingActionFormula: action(),
 		},
 		Views: []view{
+			waitingView(),
 			next,
 			table(ViewQuick, append(waiting(), "!"+deep())...),
 			table(ViewDesign, append(waiting(), deep())...),

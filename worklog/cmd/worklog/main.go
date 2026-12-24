@@ -244,7 +244,16 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		// vault, date and record id to send (spec §9.1): its id opens the ritual's tab.
 		return sendRitual(cfg, args, stdout, stderr, h)
 	}
+	var jumped bool
 	if err == nil {
+		// A record that waits in its pane is jumped to, not sent (spec §9.1).
+		var out tools.JumpOutput
+		out, jumped, err = deps(cfg, h).ClickJump(context.Background(), args[0], args[1], args[2])
+		if jumped {
+			_, err = fmt.Fprintf(stdout, "jumped to %s (%s)\n", out.Item, out.Pane)
+		}
+	}
+	if err == nil && !jumped {
 		d := deps(cfg, h)
 		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env, Wrote: d.Wrote}
 		var sent qmsend.Sent

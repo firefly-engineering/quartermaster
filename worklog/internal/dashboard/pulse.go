@@ -29,6 +29,7 @@ type Counts struct {
 	InReview int // records IN_REVIEW
 	Quick    int // records waiting on the developer that are not Deep, a PR in review included
 	Deep     int // records waiting on the developer that are Deep
+	OnYou    int // the rows of *Waiting on you*, which Quick and Deep count too where they ask
 }
 
 // Waiting is the Go twin of the filter *Quick feedback* and *Design session* share: an open
@@ -37,7 +38,7 @@ func Waiting(r *record.Record) bool {
 	if r.State == note.Done || r.State == note.Dropped {
 		return false
 	}
-	if r.State == note.Waiting && asked(r.Summary) {
+	if r.State == note.Waiting && r.Asks() {
 		return true
 	}
 	return slices.Contains(waitingKinds, r.Kind)
@@ -55,6 +56,9 @@ func Count(rs []*record.Record) Counts {
 		case r.State == note.InReview:
 			c.InReview++
 		}
+		if r.WaitsOnDeveloper() {
+			c.OnYou++
+		}
 		if r.State == note.InReview {
 			c.Quick++ // a PR waiting on review is the developer's to look at
 		} else if Waiting(r) {
@@ -68,14 +72,15 @@ func Count(rs []*record.Record) Counts {
 	return c
 }
 
-// Verdict is `design session` when anything is deep, else `quick unblock` when anything is quick
+// Verdict is `design session` when anything is deep, else `quick unblock` when anything is in
+// *Waiting on you* or quick
 // or the pipeline is empty with its queue blocked (nothing runs though work is queued: the
 // pulse is written after the passes, so a queue they could start is not left), else `AFK ok`.
 func (c Counts) Verdict() string {
 	switch {
 	case c.Deep > 0:
 		return VerdictDesign
-	case c.Quick > 0, c.Running == 0 && c.Queue > 0:
+	case c.OnYou > 0, c.Quick > 0, c.Running == 0 && c.Queue > 0:
 		return VerdictQuick
 	}
 	return VerdictAFK
@@ -207,7 +212,7 @@ func (p Pulse) Render() string {
 		cap = fmt.Sprint(p.Cap)
 	}
 	fmt.Fprintf(&b, "> **Pipeline** %d/%s agents running · %d queued · %d in review\n", p.Running, cap, p.Queue, p.InReview)
-	fmt.Fprintf(&b, "> **On you** %d quick · %d deep\n", p.Quick, p.Deep)
+	fmt.Fprintf(&b, "> **On you** %d waiting · %d quick · %d deep\n", p.OnYou, p.Quick, p.Deep)
 	b.WriteString("> **Budgets**")
 	if len(p.Budgets) == 0 {
 		b.WriteString(" none configured\n")
