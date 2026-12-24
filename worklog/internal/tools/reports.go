@@ -15,7 +15,7 @@ func (d Deps) Reports(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	// A record that does not parse is left out; refresh reports it.
-	recs, err := d.records().List(record.InState(note.InProgress))
+	recs, err := d.records().List(record.InState(note.InProgress, note.Waiting))
 	if len(recs) == 0 && err != nil {
 		return nil, err
 	}

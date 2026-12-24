@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -849,5 +850,45 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	got := d.rec(t, "r-7")
 	if len(got.Followups) != 1 || got.Followups[0].URL != "https://github.com/o/r/issues/1" || got.Followups[0].Pending {
 		t.Errorf("record followups: %+v", got.Followups)
+	}
+}
+
+// TestReportsIncludesWaitingRecords: `worklog reports` (bosun's pace probe) reports new reports
+// for WAITING records whose summary came from a worker's report, and skips hand-set WAITING ones.
+func TestReportsIncludesWaitingRecords(t *testing.T) {
+	t.Parallel()
+	ws := func(name, content string) string {
+		dir := filepath.Join(t.TempDir(), "o", "r", name)
+		if err := os.MkdirAll(filepath.Join(dir, ".quartermaster"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, refresh.ReportFile), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	inReview := `{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`
+	d := vaultDeps(t, map[string]string{
+		"r-asked": recordSrc(t, "r-asked",
+			"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\n"+
+				"ws: "+ws("issue-1", inReview)+"\nreport: oldhash\nsummary: \"question: which db?\"\n", "", ""),
+		"r-hand": recordSrc(t, "r-hand",
+			"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\n"+
+				"ws: "+ws("issue-2", inReview)+"\nreport: oldhash\nsummary: \"waiting on Bob\"\n", "", ""),
+	})
+	fakeGit := filepath.Join(t.TempDir(), "git")
+	if err := exectest.WriteScript(fakeGit, "#!/bin/sh\nprintf 'abc\\trefs/heads/feat\\n'\n"); err != nil {
+		t.Fatal(err)
+	}
+	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	d.Config.Projects = config.Projects{Root: "/src"}
+	d.Git = fakeGit
+
+	got, err := d.Reports(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["r-asked"] == "" {
+		t.Errorf("Reports = %v, want only r-asked", got)
 	}
 }

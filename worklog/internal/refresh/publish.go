@@ -377,8 +377,8 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 
 // recordBranches adds names to rec's `branches` (merged with those it has) in one engine
 // mutation before the first push, only while the record still matches what was read: same state,
-// ref, marker, report hash and publish state. If the record changed meanwhile, nothing is written
-// and a *recordChangedError says why.
+// ref, marker, report hash, publish state, and (when WAITING) summary. If the record changed
+// meanwhile, nothing is written and a *recordChangedError says why.
 func (g *gatherer) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
 	_, err := g.Store.Mutate(ctx, g.Date, tool, func(tx *record.Tx) (string, error) {
 		r, err := tx.Get(rec.ID)
@@ -390,6 +390,9 @@ func (g *gatherer) recordBranches(ctx context.Context, rec *record.Record, tool 
 		}
 		if r.State != rec.State {
 			return "", &recordChangedError{fmt.Sprintf("it moved from %s to %s since refresh read it", rec.State, r.State)}
+		}
+		if rec.State == note.Waiting && r.Summary != rec.Summary {
+			return "", &recordChangedError{"its summary changed since refresh read it"}
 		}
 		if rec.Ref != (note.Ref{}) && r.Ref.String() != rec.Ref.String() {
 			return "", &recordChangedError{fmt.Sprintf("its ref changed from %s since refresh read it", rec.Ref)}

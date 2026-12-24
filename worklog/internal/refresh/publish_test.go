@@ -1324,3 +1324,110 @@ func TestPublishRepublishBasePatch(t *testing.T) {
 		}
 	}
 }
+
+// A sandboxed worker that reported WAITING with a question: and was answered in its pane gets its
+// later IN_REVIEW report published on the next refresh, without moving the record by hand.
+func TestPublishAfterWaitingReport(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.reportOf(Report{State: ReportWaiting, Summary: "question: which db?"})
+
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "WAITING" || len(skipped) != 0 {
+		t.Fatalf("initial waiting: applied %+v, skipped %+v", applied, skipped)
+	}
+	if r := e.v.get("r-7"); r.State != note.Waiting || r.Summary != "question: which db?" || r.Report == "" {
+		t.Fatalf("record after waiting = %+v", r)
+	}
+
+	// Unchanged WAITING report: commits nothing.
+	before := e.v.all()
+	if applied, _ := e.v.run(e.rec); len(applied) != 0 || e.v.all() != before {
+		t.Fatalf("unchanged waiting: applied %+v, vault changed", applied)
+	}
+
+	// Developer answered in the worker's pane; worker commits and writes an IN_REVIEW report.
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	if got := e.rec.NewReports(t.Context(), []*record.Record{e.v.get("r-7")}); got["r-7"] == "" {
+		t.Errorf("NewReports = %v, want r-7", got)
+	}
+
+	applied, skipped = e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_REVIEW" ||
+		applied[0].PR != prURL(1) || applied[0].Publish != "published" {
+		t.Fatalf("publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	r := e.v.get("r-7")
+	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != "in review: r#1" ||
+		r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+		t.Errorf("record %+v", r)
+	}
+	if c := e.originHas("feat"); c == "" || !e.signed(c) {
+		t.Errorf("origin feat = %q (signed=%v)", c, c != "" && e.signed(c))
+	}
+}
+
+// A WAITING record whose new IN_REVIEW report fails a publisher gate stays WAITING with publish:
+// refused and the gate's reason, as an IN_PROGRESS record would.
+func TestPublishRefusedAfterWaitingReport(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.pol.Deny = append(slices.Clone(e.pol.Deny), "secret/**")
+	e.reportOf(Report{State: ReportWaiting, Summary: "question: which db?"})
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" {
+		t.Fatalf("initial waiting: applied %+v", applied)
+	}
+
+	e.commit("main", "feat", map[string]string{"secret/key": "x\n"})
+	e.report(Change{Bookmark: "feat", Title: "feat: key", Body: "Adds key."})
+
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" ||
+		applied[0].Publish != record.PublishRefused || len(skipped) != 0 {
+		t.Fatalf("refused: applied %+v, skipped %+v", applied, skipped)
+	}
+	r := e.v.get("r-7")
+	if r.State != note.Waiting || r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, RefusedPrefix) {
+		t.Errorf("record %+v", r)
+	}
+	if e.originHas("feat") != "" {
+		t.Error("denied branch was pushed")
+	}
+}
+
+// If a WAITING record's summary changes concurrently before recordBranches runs, nothing is pushed.
+func TestPublishAfterWaitingConcurrentSummaryChangeSkips(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.reportOf(Report{State: ReportWaiting, Summary: "question: which db?"})
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" {
+		t.Fatalf("initial waiting: applied %+v", applied)
+	}
+
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+
+	origGH := e.rec.GH
+	mutated := false
+	e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+		if !mutated {
+			mutated = true
+			if _, err := e.v.store.Update(ctx, date, "test", "r-7", func(r *record.Record) error {
+				r.Summary = "escalated from basic-implementation; stuck: x"
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return origGH(ctx, args...)
+	}
+
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "summary changed") {
+		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+	}
+	if e.originHas("feat") != "" {
+		t.Error("branch was pushed after concurrent summary change")
+	}
+}
