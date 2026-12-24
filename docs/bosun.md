@@ -898,16 +898,25 @@ An item is unblocked when all of these hold:
   marker's pane, before it calls GitHub, and skips such an item without a word, so it is no
   action. The worklog refuses the dispatch of a running worker too, and that guard is the one
   that holds when rex is not on bosun's `PATH`;
-- its PR is open: the PR whose head branch is the checkout's directory name (`issue-<N>`, a
-  Linear identifier, a batch's item id), from the repo itself, not a fork. A `fresh` dispatch of
-  a ref tells its worker to create that PR: push the bookmark of that name, open the PR with
-  `Fixes #<N>`, move the item to `IN_REVIEW` (spec §9.2, step 5);
-- the PR has evidence bosun has not handled (below).
+- it has an open PR, from the repo itself, not a fork. Its PRs are those whose head branches its
+  record holds in `branches`, which the publisher writes. With none recorded, a batch's are those
+  on its members' branches (`issue-<N>`, a Linear identifier), and any other item's is the one on
+  the branch its checkout is named for. A `fresh` dispatch of a ref tells its worker to create
+  that PR: push the bookmark of that name, open the PR with `Fixes #<N>`, move the item to
+  `IN_REVIEW` (spec §9.2, step 5);
+- one of its PRs has evidence bosun has not handled (below).
 
 The item is then dispatched `fresh` (`dispatch` with `"mode": "fresh"` and an `instruction`).
 The worklog reuses the checkout, closes the previous agent's tab under its guards, and moves the
 item to `IN_PROGRESS`. The instruction names the PR, then what to fix: the failing checks, and
 how to read them, the links of the new review comments, and a conflict with its base.
+
+A record with several open PRs, a batch's stack, has one dispatch for all of them. The evidence
+is gathered per PR, and the instruction lists each PR that needs work with what it needs, bottom
+of the stack first. For a conflict it says to rebase that branch and every branch of the record
+stacked on it, and the approval to rewrite covers those branches, for that rebase only. The
+worker moves the item back to `IN_REVIEW` once every one of its PRs is published again. The
+handled lines, the daily cap and the [backoff](#backoff) are per record, and cover all its PRs.
 
 For a conflict the worker is told to rebase the branch onto the base's current head (jj:
 `jj rebase` onto `<base>@origin`, never a merge of the base into the branch), resolve each
@@ -994,7 +1003,8 @@ Most watched PRs sit unchanged for hours. bosun re-checks one less often while i
 the unblock step (each `IN_REVIEW` item's PR, its head, checks, comments and mergeability) and the merge pass
 (each stack's PRs and the gates' reads of them).
 
-Per watched ref bosun keeps, in `backoff.json` in its state directory, what the last check read,
+For an unblock the watched ref is the record, whose check reads all its PRs: a change on any of
+them is a change. Per watched ref bosun keeps, in `backoff.json` in its state directory, what the last check read,
 the interval, and the time of the next check. A ref with no entry is checked at once. After a
 check:
 

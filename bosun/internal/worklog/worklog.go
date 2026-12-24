@@ -77,6 +77,7 @@ type recordView struct {
 		Pane string `json:"pane"`
 		Ws   string `json:"ws"`
 	} `json:"dispatch"`
+	Branches []string `json:"branches"`
 }
 
 // Watch is one open record of a project the merge pass watches: a record whose work has a PR
@@ -171,7 +172,7 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 			dispatched = true
 			if r.Ref != "" {
 				p.Batches[b] = append(p.Batches[b], r.Ref)
-				if br := refBranch(r.Ref, repo); br != "" {
+				if br := RefBranch(r.Ref, repo); br != "" {
 					w.Branch = br
 					p.Branches[br] = true
 					if p.Refs[br] == "" {
@@ -196,10 +197,10 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	return p, nil
 }
 
-// refBranch is the dispatch branch name for rawRef in repo (spec §9.2): `issue-<N>`, a Linear
+// RefBranch is the dispatch branch name for rawRef in repo (spec §9.2): `issue-<N>`, a Linear
 // issue's lowercased identifier (`eng-412`), or a private task's lowercased id (`bw-a1b2`).
 // Returns "" for a ref that does not belong to repo or fails to parse.
-func refBranch(rawRef, repo string) string {
+func RefBranch(rawRef, repo string) string {
 	ref, err := tracker.ParseRef(rawRef, "")
 	if err != nil {
 		return ""
@@ -289,6 +290,10 @@ type Item struct {
 	Summary string
 	Pane    string // its dispatch marker's pane, "" for none
 	Ws      string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
+	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
+	// first and space-separated (a git ref name holds no space, and Item stays comparable);
+	// empty for a run whose worker pushes itself.
+	Branches string
 }
 
 // Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
@@ -338,7 +343,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 // item is r as bosun's Item.
 func (r recordView) item() Item {
 	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness,
-		Summary: r.Summary}
+		Summary: r.Summary, Branches: strings.Join(r.Branches, " ")}
 	if r.Dispatch != nil {
 		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}

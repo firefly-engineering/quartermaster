@@ -192,11 +192,55 @@ func (e evidence) lines(id string) []string {
 	return out
 }
 
+// prWork is one of a record's PRs that lacks something: the evidence, and the branches of the
+// record's PRs stacked on it, lowest first.
+type prWork struct {
+	pr      automerge.Open
+	ev      evidence
+	stacked []string
+}
+
 // instruction is what the re-dispatched agent is told, after the item's own prompt: the PR, then
 // what to fix.
 func (e evidence) instruction(prURL string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your pull request %s needs more work, in this checkout, on its branch.", prURL)
+	e.needs(&b)
+	if e.conflict != "" {
+		e.rebase(&b, "its branch", "the rewritten branch", "this PR's branch")
+	}
+	b.WriteString("\n\nWhen the PR is green, merges cleanly and the comments are answered, move the item back to IN_REVIEW.")
+	return b.String()
+}
+
+// stackInstruction is instruction for a record with several open PRs: each PR that needs work
+// with what it needs, in the order of works, bottom of the stack first.
+func stackInstruction(works []prWork) string {
+	var b strings.Builder
+	b.WriteString("Your pull requests below need more work, in this checkout, each on its own branch. They are listed bottom of the stack first.")
+	for _, w := range works {
+		fmt.Fprintf(&b, "\n\n## %s (branch `%s`)", w.pr.URL, w.pr.Head)
+		w.ev.needs(&b)
+		if w.ev.conflict == "" {
+			continue
+		}
+		branch := "its branch `" + w.pr.Head + "`"
+		approved := "the branch `" + w.pr.Head + "`"
+		if len(w.stacked) > 0 {
+			above := "`" + strings.Join(w.stacked, "`, `") + "`"
+			branch += ", and every branch stacked on it (" + above + "),"
+			approved = "these branches (`" + w.pr.Head + "`, " + above + ")"
+		}
+		w.ev.rebase(&b, branch, "what you rewrote", approved)
+	}
+	b.WriteString("\n\nWhen every PR is green, merges cleanly, has its comments answered and is published again, " +
+		"move the item back to IN_REVIEW. In a run told below to write a report, list one change for each of " +
+		"your branches, bottom of the stack first, not only the ones named here.")
+	return b.String()
+}
+
+// needs writes the failing checks and the new comments of e.
+func (e evidence) needs(b *strings.Builder) {
 	if len(e.checks) > 0 {
 		b.WriteString("\n\nThese checks are failing on its head " + e.sha + ": ")
 		for i, n := range e.checks {
@@ -210,19 +254,20 @@ func (e evidence) instruction(prURL string) string {
 	if len(e.comments) > 0 {
 		b.WriteString("\n\nThese review comments are new:\n")
 		for _, c := range e.comments {
-			fmt.Fprintf(&b, "\n- %s (%s, by %s)", c.URL, c.Kind, c.By)
+			fmt.Fprintf(b, "\n- %s (%s, by %s)", c.URL, c.Kind, c.By)
 		}
 		b.WriteString("\n\nAddress each one and push. Answer in its thread: do not leave a new comment of your own on the PR's conversation.")
 	}
-	if e.conflict != "" {
-		fmt.Fprintf(&b, "\n\nIt conflicts with its base `%s`. Rebase its branch onto the base's current head "+
-			"(jj: `jj rebase` onto `%s@origin`), never a merge of the base into the branch. "+
-			"Resolve each conflict keeping both sides' intent, and say in the PR when two intents contradict. "+
-			"Then run the project's gates and push the rewritten branch, or, in a run told below to write a report, commit it: the publisher pushes. "+
-			"This is the developer's approval to rewrite this PR's branch, for this rebase only.", e.conflict, e.conflict)
-	}
-	b.WriteString("\n\nWhen the PR is green, merges cleanly and the comments are answered, move the item back to IN_REVIEW.")
-	return b.String()
+}
+
+// rebase writes what to do about e's conflict: branch names what to rebase, rewritten what to
+// push, and approved what the developer's approval to rewrite covers.
+func (e evidence) rebase(b *strings.Builder, branch, rewritten, approved string) {
+	fmt.Fprintf(b, "\n\nIt conflicts with its base `%s`. Rebase %s onto the base's current head "+
+		"(jj: `jj rebase` onto `%s@origin`), never a merge of the base into the branch. "+
+		"Resolve each conflict keeping both sides' intent, and say in the PR when two intents contradict. "+
+		"Then run the project's gates and push %s, or, in a run told below to write a report, commit it: the publisher pushes. "+
+		"This is the developer's approval to rewrite %s, for this rebase only.", e.conflict, branch, e.conflict, rewritten, approved)
 }
 
 // recorder keeps one project's Part of handled evidence, as the note has it and as this pass
@@ -291,8 +336,8 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 }
 
 // unblock is step 2 of ADR 0015, before any pick: it re-dispatches `fresh`, into its own
-// checkout, each `IN_REVIEW` item of the opted-in projects whose PR has a red check or a review
-// comment the Part of handled evidence does not hold. It takes and returns the slots, so what it
+// checkout, each `IN_REVIEW` item of the opted-in projects with a PR that has a red check, a
+// review comment or a conflict the Part of handled evidence does not hold. It takes and returns the slots, so what it
 // leaves is what the picks share.
 //
 // An `IN_REVIEW` item holds no slot: its idle agent is not running. An unblock moves it to
@@ -394,43 +439,24 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			}
 			loaded = true
 		}
-		// The checkout's directory is the branch of its PR (spec §9.2).
-		branch := filepath.Base(it.Ws)
-		i := slices.IndexFunc(opens, func(o automerge.Open) bool { return o.Head == branch && !o.Fork })
-		if i < 0 {
+		prs := recordPRs(r.day.Items, repo, it, opens)
+		if len(prs) == 0 {
 			r.Backoff.Observe(key, backoff.Fingerprint("no open PR"))
-			continue // no open PR yet, or it is merged or closed
+			continue // no open PR yet, or they are merged or closed
 		}
-		pr := opens[i]
-		checks, err := r.Reviews.Checks(ctx, repo, pr.HeadSHA)
+		works, fingerprint, wait, err := r.lacking(ctx, repo, it.ID, opens, prs, merge, handled)
 		if err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
 			continue
 		}
-		comments, err := r.Reviews.Comments(ctx, repo, pr.Number)
-		if err != nil {
-			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
-			continue
-		}
-		under, err := r.mergeability(ctx, repo, opens, pr, merge)
-		if err != nil {
-			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: %w", repo, it.ID, err))
-			continue
-		}
-		conflict, wait := conflicts(pr, under, merge)
-		base := ""
-		if conflict {
-			base = pr.Base
-		}
-		ev := newEvidence(it.ID, pr.HeadSHA, checks, comments, base, handled)
-		if ev.none() {
+		if len(works) == 0 {
 			if !wait { // a mergeability not computed yet is read again next tick
-				r.Backoff.Observe(key, readFingerprint(pr, checks, comments, merge[pr.Number]))
+				r.Backoff.Observe(key, fingerprint)
 			}
 			continue
 		}
 		// What follows acts on the evidence, or fails and leaves the item due next tick.
-		r.Backoff.Observe(key, readFingerprint(pr, checks, comments, merge[pr.Number]))
+		r.Backoff.Observe(key, fingerprint)
 		r.Backoff.Forget(key)
 		done := unblocksToday(handled, it.ID)
 		if done >= MaxUnblocksPerDay {
@@ -450,7 +476,13 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		}
 		left.global--
 		left.project[repo]--
-		if err := r.Notes.DispatchWith(ctx, it.ID, worklog.Fresh, ev.instruction(pr.URL)); err != nil {
+		var instruction string
+		if len(prs) == 1 {
+			instruction = works[0].ev.instruction(works[0].pr.URL)
+		} else {
+			instruction = stackInstruction(works)
+		}
+		if err := r.Notes.DispatchWith(ctx, it.ID, worklog.Fresh, instruction); err != nil {
 			if errors.Is(err, worklog.ErrClaimed) {
 				// The record moved since the read (merged, dropped, taken): not bosun's to unblock.
 				if err := r.say(fmt.Sprintf("dispatch: %s: unblock ^%s skipped: it was claimed or finished meanwhile", repo, it.ID)); err != nil {
@@ -464,10 +496,15 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		it.State = "IN_PROGRESS"
 		r.byID[it.ID] = it
 		r.changed()
-		if err := r.say(fmt.Sprintf("dispatch: %s: unblocked ^%s: %s", repo, it.ID, ev.describe(pr.URL))); err != nil {
+		lines := []string{dispatchLine(it.ID, done+1)}
+		said := make([]string, len(works))
+		for i, w := range works {
+			lines = append(lines, w.ev.lines(it.ID)...)
+			said[i] = w.ev.describe(w.pr.URL)
+		}
+		if err := r.say(fmt.Sprintf("dispatch: %s: unblocked ^%s: %s", repo, it.ID, strings.Join(said, " | "))); err != nil {
 			r.report(err)
 		}
-		lines := append([]string{dispatchLine(it.ID, done+1)}, ev.lines(it.ID)...)
 		if err := rec.add(ctx, r.Notes, repo, lines); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: ^%s was unblocked but the note has no record of it, so the next pass may unblock it again: %w", repo, it.ID, err))
 			continue
@@ -476,6 +513,73 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			handled[l] = true
 		}
 	}
+}
+
+// recordPRs are the open PRs, of the repo itself, of item it: those on the branches its record
+// holds (the publisher's), bottom of the stack first. With none recorded, a batch's are on its
+// members' branches, and any other item's on the branch its checkout is named for (spec §9.2).
+func recordPRs(items []worklog.Item, repo string, it worklog.Item, opens []automerge.Open) []automerge.Open {
+	branches := strings.Fields(it.Branches)
+	if len(branches) == 0 && it.Kind == worklog.KindBatch {
+		for _, m := range items {
+			if m.Batch == it.ID && m.Repo == repo {
+				if b := worklog.RefBranch(m.Ref, repo); b != "" {
+					branches = append(branches, b)
+				}
+			}
+		}
+	}
+	if len(branches) == 0 {
+		branches = []string{filepath.Base(it.Ws)}
+	}
+	var prs []automerge.Open
+	for _, b := range branches {
+		if i := slices.IndexFunc(opens, func(o automerge.Open) bool { return o.Head == b && !o.Fork }); i >= 0 {
+			prs = append(prs, opens[i])
+		}
+	}
+	slices.SortStableFunc(prs, func(a, b automerge.Open) int { return len(below(opens, a)) - len(below(opens, b)) })
+	return prs
+}
+
+// lacking reads each of prs, the open PRs of item id. It returns those with evidence not handled,
+// what was read of all of them as one backoff fingerprint, and whether a mergeability not
+// computed yet would decide one of them.
+func (r *run) lacking(ctx context.Context, repo, id string, opens, prs []automerge.Open, merge map[int]*bool, handled map[string]bool) (works []prWork, fingerprint string, wait bool, err error) {
+	var read []string
+	for _, pr := range prs {
+		checks, err := r.Reviews.Checks(ctx, repo, pr.HeadSHA)
+		if err != nil {
+			return nil, "", false, err
+		}
+		comments, err := r.Reviews.Comments(ctx, repo, pr.Number)
+		if err != nil {
+			return nil, "", false, err
+		}
+		under, err := r.mergeability(ctx, repo, opens, pr, merge)
+		if err != nil {
+			return nil, "", false, err
+		}
+		conflict, waiting := conflicts(pr, under, merge)
+		wait = wait || waiting
+		base := ""
+		if conflict {
+			base = pr.Base
+		}
+		read = append(read, readFingerprint(pr, checks, comments, merge[pr.Number]))
+		ev := newEvidence(id, pr.HeadSHA, checks, comments, base, handled)
+		if ev.none() {
+			continue
+		}
+		w := prWork{pr: pr, ev: ev}
+		for _, o := range prs {
+			if slices.ContainsFunc(below(opens, o), func(u automerge.Open) bool { return u.Number == pr.Number }) {
+				w.stacked = append(w.stacked, o.Head)
+			}
+		}
+		works = append(works, w)
+	}
+	return works, backoff.Fingerprint(read...), wait, nil
 }
 
 // mergeability reads into merge the mergeability of pr and, when pr conflicts, of the PRs under
