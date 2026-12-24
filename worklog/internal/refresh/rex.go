@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
 
 // StalledPrefix starts the WAITING summary of an IN_PROGRESS item whose fresh worker went idle
 // without moving it. attention lists it, as it lists question: and stuck:.
-const StalledPrefix = "stalled:"
+const StalledPrefix = claim.StalledPrefix
 
 // ReportRefusedPrefix starts the WAITING summary of a sandboxed run whose worker went idle
 // leaving a report that fails a check. refresh keeps reading that record's report.

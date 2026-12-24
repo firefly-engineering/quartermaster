@@ -60,3 +60,34 @@ func TestClaimTakesASettledTriage(t *testing.T) {
 		t.Errorf("record:\n%s", got)
 	}
 }
+
+// A triage whose agent stalled is reopened in one step; one that asks something is not.
+func TestItemUpsertReopensAStalledTriage(t *testing.T) {
+	t.Parallel()
+	d := recordDeps(t)
+	ctx := t.Context()
+	up := func(in string) (ItemUpsertOutput, error) { return d.itemUpsert(ctx, upsertJSON(t, in)) }
+	if _, err := up(`{"ref":"acme/web#9","title":"flaky","kind":"triage","tier":"design","route":"/triage","prompt":{"to":"acme/web","text":"triage it"}}`); err != nil {
+		t.Fatal(err)
+	}
+	move := func(to, summary string) {
+		t.Helper()
+		if _, err := d.itemTransition(ctx, ItemTransitionInput{Item: "web-9", To: to, Summary: summary}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move("IN_PROGRESS", "dispatched")
+	move("WAITING", "question: which colour?")
+	if _, err := up(`{"ref":"acme/web#9","reopen":true}`); err == nil || !strings.Contains(err.Error(), "stalled:") {
+		t.Errorf("a question: %v", err)
+	}
+	move("WAITING", "stalled: triage agent idle in pane s/p")
+	out, err := up(`{"ref":"acme/web#9","reopen":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := out.Record
+	if r.State != "TODO" || r.Kind != "triage" || r.Summary != "" || r.Tier != "" || r.Route != "" || r.Prompt != nil || r.Dispatch != nil {
+		t.Errorf("record %+v", r)
+	}
+}

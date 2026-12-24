@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
@@ -74,6 +75,9 @@ type Pass struct {
 	// Stale keeps since when each ready issue has been skipped for the same unexpected reason
 	// (package stale); nil raises no event for one.
 	Stale *stale.Store
+	// Breaker stops the triage of a project whose triage agents keep stalling (package breaker);
+	// nil stops none.
+	Breaker *breaker.Store
 	// Off is the projects with a dispatch table that the developer switched off, which cfg no
 	// longer holds: their issues are skipped as expected, so what is kept of them and their events
 	// go.

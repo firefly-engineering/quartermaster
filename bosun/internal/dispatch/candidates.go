@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
@@ -55,20 +57,21 @@ func (r *run) triaging(ctx context.Context, it worklog.Item) bool {
 
 // stalledTriage moves a triage whose agent is no longer at work, and left its record IN_PROGRESS,
 // to WAITING, where the developer sees it: a session's pane, unlike a fresh dispatch's, is one
-// refresh never reads. Without rex nothing is known, and nothing moves.
-func (r *run) stalledTriage(ctx context.Context, it worklog.Item) error {
+// refresh never reads. Without rex nothing is known, and nothing moves. It reports whether it moved
+// the record.
+func (r *run) stalledTriage(ctx context.Context, it worklog.Item) (bool, error) {
 	if r.Agents == nil || it.Pane == "" {
-		return nil
+		return false, nil
 	}
 	busy, err := r.running(ctx, it.Pane)
 	if err != nil || busy {
-		return err
+		return false, err
 	}
-	summary := "stalled: triage agent idle in pane " + it.Pane
+	summary := claim.StalledPrefix + " triage agent idle in pane " + it.Pane
 	if err := r.Notes.Transition(ctx, it.ID, "WAITING", summary); err != nil {
-		return fmt.Errorf("^%s stays IN_PROGRESS: %w", it.ID, err)
+		return false, fmt.Errorf("^%s stays IN_PROGRESS: %w", it.ID, err)
 	}
-	return r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", it.Ref, it.ID, summary))
+	return true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", it.Ref, it.ID, summary))
 }
 
 // triageCandidate is one issue the triage pass is to dispatch.
@@ -83,6 +86,7 @@ type triageCandidate struct {
 	answers              []tracker.Comment // the developer's comments since the last triage comment
 	others               []tracker.Comment // anyone else's since then
 	answer               string            // the developer's answer on the record
+	comments             int               // the triage comments the issue has
 }
 
 // follows reports whether this triage answers an earlier one.
@@ -134,6 +138,10 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 		if r.triageHeld(repo) {
 			r.triageOpen[repo] = true
 			continue
+		}
+		// Before the listing, so that a stall it finds holds this pass's dispatches.
+		if err := r.breakerState(ctx, reader, repo, trusted); err != nil {
+			r.fail(repo, fmt.Errorf("triage: %s: %w", repo, err))
 		}
 		issues, err := reader.TriageCandidates(ctx, repo)
 		if err != nil {
@@ -200,6 +208,10 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 		var model, harness string
 		if u.record != nil {
 			id, model, harness = u.record.ID, u.record.Model, u.record.Harness
+		}
+		if p := r.Breaker.Project(u.repo); p != nil && p.Holds() {
+			r.triageOpen[u.repo] = true
+			continue
 		}
 		key := triageKey(id)
 		if r.preflightHolds(u.repo, triageTier, model, harness) || left.global <= 0 || left.project[u.repo] <= 0 ||
@@ -305,7 +317,8 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 		case rec.State == "TODO" && rec.Marked():
 			return u, false, nil // the developer sent it somewhere
 		case rec.State == "IN_PROGRESS":
-			return u, false, r.stalledTriage(ctx, *rec)
+			_, err := r.stalledTriage(ctx, *rec)
+			return u, false, err
 		case rec.State != "TODO" && !u.follows():
 			return u, false, nil
 		}
@@ -325,12 +338,10 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	if err != nil {
 		return u, false, err
 	}
-	agents := func(c tracker.Comment) bool {
-		return trusted(c.Author) && strings.HasPrefix(strings.TrimSpace(c.Text), tracker.TriageDisclaimer)
-	}
+	u.comments = triageComments(comments, trusted)
 	last := -1 // the last triage comment: what follows it is new
 	for i, c := range comments {
-		if agents(c) {
+		if triageComment(c, trusted) {
 			last = i
 		}
 		u.outsider = u.outsider || !trusted(c.Author)
@@ -392,6 +403,9 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool,
 		return true, fmt.Errorf("triage: %s: ^%s was not dispatched: %w", ref, it.ID, err)
 	}
 	r.changed()
+	if p := r.Breaker.Project(u.repo); p != nil {
+		p.Start(breaker.Triage{ID: it.ID, Ref: u.issue.Ref, Comments: u.comments})
+	}
 	if err := r.say(fmt.Sprintf("triage: %s: dispatched a triage agent ^%s", ref, it.ID)); err != nil {
 		r.report(err)
 	}

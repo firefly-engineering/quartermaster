@@ -25,6 +25,8 @@ write access. It reads issue text that anyone may have written. So (decided with
   ([ADR 0021](0021-work-items-are-records-and-the-day-is-a-journal.md)), so a `DONE` record of
   kind `triage` reopens: as the issue's work for the dispatch pass and `claim`, or for another
   triage.
+- **A stalled triage reopens too**, by hand only. Two in a row in a project that end stalled with
+  no comment stop its triage, so that an agent that cannot work is not fed the backlog.
 
 ## Consequences
 

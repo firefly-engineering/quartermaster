@@ -39,7 +39,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
-| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a `DONE` `triage` record back to `TODO` |
+| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a `triage` record that is `DONE`, or `WAITING` with `stalled:`, back to `TODO` |
 | `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
 | `item_transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
 | `part_write` | create or rewrite one Part whole: project, number, kind, title, icon and body |
@@ -297,7 +297,9 @@ A human session that turns open questions into agent-ready work.
 1. Build the **decision list**: every HITL ticket in scope (`ready-for-human`,
    `needs-info`, open questions in tickets). Order it by what each
    decision unblocks. An issue only needing triage (`needs-triage`, or no label) is a record
-   of kind `triage`, which `refresh` keeps and `attention` lists. Write each decision with
+   of kind `triage`, which `refresh` keeps and `attention` lists.
+   A `stalled:` one is bosun's triage whose agent stopped without moving it: `item_upsert` it with
+   `reopen` to have it triaged again. Write each decision with
    `item_upsert`, kind `decision`: a one-line question, its [route](#routes) and its
    [tier](#tiers), with its ticket as `ref` when it has one. One that goes through a button
    gets a prompt. Open the session's *Part N — Human session* with `part_write`, 🔄, at the

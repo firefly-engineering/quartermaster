@@ -395,6 +395,26 @@ func (h Harness) Prompt(text string) string {
 	return "/skill:" + rest
 }
 
+// UnattendedPrompt is Prompt for a send nobody chose. A pasted prompt is not relied on to run a
+// command: claude reads one of several lines as pasted text, and cannot then load a skill that
+// only a user may invoke. A leading `/<name>` becomes a sentence naming the skill and saying to
+// read its file. Kind antigravity, where the fault is not shown, is left as Prompt has it.
+func (h Harness) UnattendedPrompt(text string) string {
+	rest, ok := strings.CutPrefix(text, "/")
+	name, args := rest, ""
+	if end := strings.IndexFunc(rest, unicode.IsSpace); end >= 0 {
+		name, args = rest[:end], strings.TrimSpace(rest[end:])
+	}
+	if h.Kind == quota.KindAntigravity || !ok || name == "" || strings.Contains(name, "/") {
+		return h.Prompt(text)
+	}
+	s := "Follow the `" + name + "` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written."
+	if args != "" {
+		s += " What it is given follows.\n\n" + args
+	}
+	return s
+}
+
 // DefaultTier is the [tier_minimum] key every tier it does not list, and every item with no
 // tier, uses.
 const DefaultTier = "default"

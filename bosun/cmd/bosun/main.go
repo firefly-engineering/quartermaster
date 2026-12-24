@@ -23,6 +23,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
@@ -623,6 +624,11 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 			return fmt.Errorf("dispatch: %w", err)
 		}
 	}
+	if dir != "" {
+		if p.Breaker, err = breaker.Open(filepath.Join(dir, breaker.File)); err != nil {
+			return fmt.Errorf("dispatch: %w", err)
+		}
+	}
 	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
 	// check that cannot run holds back everything.
 	p.Rituals, p.RitualsErr = wl.Rituals(ctx)
@@ -654,7 +660,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		// Losing the state only costs the next pass a full list: say so, and do not fail the tick.
 		_, _ = fmt.Fprintf(stdout, "dispatch: %v; the next pass lists in full\n", serr)
 	}
-	return errors.Join(err, p.Stale.Save())
+	return errors.Join(err, p.Stale.Save(), p.Breaker.Save())
 }
 
 // agyTimeout bounds `agy usage --json`, which makes no model call.

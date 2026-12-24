@@ -866,7 +866,9 @@ A triage whose pane rex no longer shows `working` or `blocked` while its record 
 `refresh` reads no session pane.
 
 Each pick upserts the record with tier `design`, route `/triage` and its prompt, and dispatches
-it in `session` mode ([order and starts](#order-and-starts)). Like every dispatch of bosun's it is `unattended`: it is typed only into an
+it in `session` mode ([order and starts](#order-and-starts)). Like every dispatch of bosun's it is `unattended`: the agent is told to
+follow the `triage` skill, or to read its `SKILL.md`, not sent the `/triage` command
+([spec §9.2](spec.md#92-task_dispatch); the record's prompt, and so its ▶, keeps the command), and it is typed only into an
 agent a send or dispatch started and nobody renamed, else into a new one, never into one the
 developer started ([spec §9.2](spec.md#92-task_dispatch)). It takes one slot of the global [cap](#caps) and one of its project's, and
 while it runs (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds them. A due
@@ -892,6 +894,19 @@ A project with no rex workspace has it opened (`worklog note workspace`, at the 
 the label a send would use), says so once, and gets no agent on that tick: its shell may first
 have to build the devshell. A later tick finds the workspace and starts the agent in a new tab. A
 workspace is opened once: the next tick finds it, shell ready or not.
+
+### The circuit breaker
+
+An agent that cannot run its prompt goes idle without a word, frees its slot and would be given
+the next candidate. So bosun counts, per project, the triages of this pass that ended in a row
+`WAITING` with `stalled:` and with no new triage comment on their issue; a triage that ends any
+other way resets the count (those that end between two ticks are counted in the order they were
+started). At 2 it starts no more triages in that project, says so once and
+raises the `stalls` [event](#events). The event is closed when a triage of the project still
+running ends otherwise, or when you close it, which lets the pass try one candidate and, once
+that one has ended, count anew. The state is `breaker.json` in bosun's state directory. A
+[stalled record](#once-per-state) is not retried: `item_upsert`'s `reopen` takes it back to
+`TODO`.
 
 ### Whose issue it is
 
@@ -928,7 +943,8 @@ triage comment (the last one by a trusted login that starts with the disclaimer)
 - on a `WAITING` record, a summary starting `answer:` (`item_transition` it to `WAITING` with that
   summary, or edit the property): the developer's answer, quoted too.
 
-With no triage comment on the issue, comments change nothing. A `DONE` record is reopened
+With no triage comment on the issue, comments change nothing. A `DONE` record, or a `WAITING`
+one with a `stalled:` summary, is reopened
 (`item_upsert`'s `reopen`). The record is also a normal one: resolving it by hand, from its ▶ or
 otherwise, needs nothing from bosun.
 
@@ -1342,6 +1358,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `preflight-<harness>` | `bosun-preflight-<harness>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, which belongs to no project: its record has no repo. `<harness>` is sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
+| `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
