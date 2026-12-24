@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1842,6 +1843,51 @@ func TestSandboxArgs(t *testing.T) {
 			t.Errorf("agy resume rex writes:\n%s\nwant the line:\n%s --continue", w, line)
 		}
 	})
+}
+
+// sandbox_command is the program of a sandboxed launch alone: command stays what every
+// unsandboxed one runs, and serves both when sandbox_command is absent.
+func TestSandboxCommand(t *testing.T) {
+	t.Parallel()
+
+	for _, both := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sandbox_command set %v", both), func(t *testing.T) {
+			t.Parallel()
+			for _, mode := range []string{Fresh, Session} {
+				f := newFixture(t)
+				playpen, claude, _ := f.sandboxed(t)
+				h := f.d.Config.Harness["glm"]
+				h.Command = claude
+				if both {
+					h.Command, h.SandboxCommand = "claude-wrapped", claude
+				}
+				f.d.Config.Harness["glm"] = h
+
+				res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), mode, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := "paste w1/p9 " + h.Command + " --model "
+				if mode == Fresh {
+					want = " --agent claude -- " + claude + " --model opus --session-id "
+				}
+				if w := f.rex.Writes(); !strings.Contains(w, want) {
+					t.Errorf("%v rex writes:\n%s\nwant: %s", mode, w, want)
+				}
+				if mode != Fresh {
+					continue
+				}
+				pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("diff\n")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := f.rex.Writes()
+				if !strings.Contains(w, "paste "+pane+" "+playpen+" run ") || !strings.Contains(w, "-review --agent claude -- "+claude+" --model opus\n") {
+					t.Errorf("reviewer rex writes:\n%s\nwant it to launch %s", w, claude)
+				}
+			}
+		})
+	}
 }
 
 func assertBypassSeeded(t *testing.T, path string) {

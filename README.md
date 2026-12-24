@@ -190,7 +190,7 @@ A harness with `sandbox = "playpen"` starts its `fresh` dispatches inside
 ([spec §9.2](docs/spec.md#92-task_dispatch)). Whatever process dispatches needs these on its own
 `PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:
 
-- the harness's program. It may be a wrapper script, such as Homebrew's for `agy`, only if what
+- the harness's program, `sandbox_command` when set, else `command`. It may be a wrapper script, such as Homebrew's for `agy`, only if what
   the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch;
 - `nix`, which builds the project's devshell closure;
 - playpen (`playpen.command`);

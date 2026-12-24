@@ -305,3 +305,12 @@ boundary ([#527](https://github.com/firefly-engineering/quartermaster/issues/527
 worker still has no write access. Their text is hostile, under the PR body's rules, and a filed
 one carries a marker label that bosun's triage reads as not the developer's, though the
 developer's login filed it, so only the developer's answer makes it `ready-for-agent`.
+
+## Amendment: the sandboxed program (2026-12-24)
+
+A harness may name the program of its sandboxed launches apart, `sandbox_command`
+([#532](https://github.com/firefly-engineering/quartermaster/issues/532), spec §3). playpen
+grants a sandboxed run its program and not what a wrapper execs, so a developer had to set
+`command` to the bare binary, which also stripped every unsandboxed agent of the plugins their
+wrapper loads, the worklog's MCP tools among them. `command` is what runs unsandboxed; absent
+`sandbox_command`, it runs in both.
