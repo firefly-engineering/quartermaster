@@ -233,9 +233,15 @@ func urlish(w string) bool {
 	return strings.Contains(l, "://") || strings.HasPrefix(l, "www.") || strings.Contains(l, "mailto:")
 }
 
-// reports reports whether rec's worker reports through its checkout's report file.
+// reports reports whether rec's worker reports through its checkout's report file: it is in
+// progress, or waiting because that report was refused.
 func (g *gatherer) reports(rec *record.Record) bool {
-	return rec.WS != "" && rec.State == note.InProgress && g.Harnesses[rec.Harness].Sandbox != ""
+	return rec.WS != "" && g.Harnesses[rec.Harness].Sandbox != "" &&
+		(rec.State == note.InProgress || reportWasRefused(rec))
+}
+
+func reportWasRefused(rec *record.Record) bool {
+	return rec.State == note.Waiting && strings.HasPrefix(rec.Summary, ReportRefusedPrefix)
 }
 
 // NewReports are the hashes, by record id, of the reports of recs that refresh would apply: one
@@ -261,6 +267,8 @@ type reportRead struct {
 	// reason is why there is nothing to apply: no report yet, one that failed a check, or one
 	// applied already. "" with a report.
 	reason string
+	// refused says the report is there and failed a check.
+	refused bool
 }
 
 // readReport reads and checks the report in checkout ws, from its working directory: never from a
@@ -272,11 +280,11 @@ func (g *gatherer) readReport(ctx context.Context, ws, applied string) reportRea
 	case errors.Is(err, fs.ErrNotExist):
 		return reportRead{reason: "no report yet"}
 	case err != nil:
-		return reportRead{reason: "report skipped: " + err.Error()}
+		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
 	}
 	rep, err := ParseReport(data, func(name string) error { return g.bookmarkOf(ctx, ws, name) })
 	if err != nil {
-		return reportRead{reason: "report skipped: " + err.Error()}
+		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
 	}
 	if rep.Hash == applied {
 		return reportRead{reason: "its report was applied already"}

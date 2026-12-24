@@ -497,6 +497,11 @@ naming the record. A worker that can't finish moves its record to `WAITING` with
 A `worker exited` summary is `refresh`'s, not the worker's: it only knows the agent is gone.
 Read what the worker left before you treat it as either.
 
+A `stalled: report skipped: <why>; worker idle in pane <pane>` summary is a sandboxed run whose
+report `refresh` refused, and it is still reading it: fix what `<why>` names in the worker's
+checkout or have the worker fix it (create the bookmark, rewrite the file), and the next `refresh`
+applies the report. Do not publish it by hand.
+
 A `stalled: worker idle in pane <pane>` summary is `refresh`'s too: the worker's agent went
 idle while its record was still `IN_PROGRESS`, so it stopped without saying why (it may have
 finished and not published). `attention` lists it with the pane. Read the pane (the

@@ -14,6 +14,16 @@ import (
 // without moving it. attention lists it, as it lists question: and stuck:.
 const StalledPrefix = "stalled:"
 
+// ReportRefusedPrefix starts the WAITING summary of a sandboxed run whose worker went idle
+// leaving a report that fails a check. refresh keeps reading that record's report.
+const ReportRefusedPrefix = StalledPrefix + " report skipped:"
+
+// refusedSummary is that summary, for reason, a reportRead's, and the worker's pane. The reason
+// quotes the report, which the worker wrote, so it is cut to plain text as a summary is.
+func refusedSummary(reason, pane string) string {
+	return StalledPrefix + " " + PlainText(reason) + "; worker idle in pane " + pane
+}
+
 // worker asks rex about the pane a dispatched item's agent was started in. A pane that is
 // gone, or that no agent occupies any more, is a worker that exited; one whose agent is idle or
 // done while still bearing the name the dispatch in workspace ws gave it is a worker that
