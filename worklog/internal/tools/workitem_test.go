@@ -256,7 +256,7 @@ func TestItemTransition(t *testing.T) {
 	}
 	// Restating rewrites the summary only.
 	out, err = d.itemTransition(ctx, ItemTransitionInput{Item: "web-9", To: "IN_REVIEW", Summary: "PR up: https://github.com/acme/web/pull/20"})
-	if err != nil || out.Item.Summary != "PR up: https://github.com/acme/web/pull/20" {
+	if err != nil || out.Item.Summary != "PR up: web#20" || out.Item.PR != "https://github.com/acme/web/pull/20" {
 		t.Fatalf("%v %+v", err, out)
 	}
 	out, err = d.itemTransition(ctx, ItemTransitionInput{Item: "web-9", To: "IN_REVIEW", Summary: "CI green"})

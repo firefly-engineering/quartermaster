@@ -257,8 +257,9 @@ func (c *candidate) find(tx *record.Tx) (*record.Record, error) {
 func (c *candidate) record(created string) (*record.Record, error) {
 	r := &record.Record{
 		State: c.state, Kind: c.kind, Title: c.title, Repo: c.repo, Ref: c.ref, Tier: c.tier, Route: c.route,
-		Summary: c.summary, Next: c.rank, Created: created,
+		Next: c.rank, Created: created,
 	}
+	r.SetSummary(c.summary)
 	if !c.hasRef() {
 		r.ID = c.id
 	}

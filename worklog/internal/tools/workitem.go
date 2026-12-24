@@ -359,7 +359,7 @@ type ItemTransitionInput struct {
 	Date    string `json:"date,omitempty" jsonschema:"the journal's date, YYYY-MM-DD, which names the commit, a close date and the journal part files into; today (UTC) when absent"`
 	Item    string `json:"item" jsonschema:"the record's id"`
 	To      string `json:"to" jsonschema:"the state to move it to: TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED; its own state, in any state, rewrites only its summary"`
-	Summary string `json:"summary,omitempty" jsonschema:"one line: the PR URL, commit, evidence or reason; needed to wait, to drop, to complete from IN_PROGRESS or WAITING, and to move to its own state; the last one stays when absent. A manual action has none"`
+	Summary string `json:"summary,omitempty" jsonschema:"one line: the PR URL, commit, evidence or reason; needed to wait, to drop, to complete from IN_PROGRESS or WAITING, and to move to its own state; the last one stays when absent. Stored as plain prose, its URLs moved to pr and links. A manual action has none"`
 	Part    int    `json:"part,omitempty" jsonschema:"the Part N of the record's project in the journal of date, which gets a line linking the record, [[items/<id>|label]], in the same commit; the Part must exist (part_write writes it); a Part that links the record already is left as it is"`
 }
 
@@ -459,7 +459,7 @@ func transition(r *record.Record, to note.State, summary string, filing bool, da
 		// A restated finish links the record only: it has nothing to rewrite.
 		r.State = to
 		if summary != "" {
-			r.Summary = summary
+			r.SetSummary(summary)
 		}
 		if r.Closed == "" {
 			r.Closed = date

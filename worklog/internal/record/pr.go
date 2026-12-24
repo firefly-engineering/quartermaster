@@ -2,6 +2,7 @@ package record
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/yuin/goldmark"
@@ -41,6 +42,15 @@ func PRIn(summary string) string {
 		return ast.WalkSkipChildren, nil
 	})
 	return found
+}
+
+// SummaryPR is the first pull request r's summary links: in its links, or, written before the
+// summary was prose, in the summary itself. "" when it links none.
+func (r *Record) SummaryPR() string {
+	if i := slices.IndexFunc(r.Links, pullURL); i >= 0 {
+		return r.Links[i]
+	}
+	return PRIn(r.Summary)
 }
 
 // pullURL reports whether u is a GitHub pull request's page, not an issue's or a run's.

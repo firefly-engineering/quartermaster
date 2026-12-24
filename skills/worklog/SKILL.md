@@ -121,7 +121,7 @@ shows, the `qm-prompt` block and free notes. The ones you set:
 | `title`, `repo`, `ref` | the work, its project `owner/repo`, and its issue |
 | `tier`, `route` | who does the work, and the next skill that moves it ([Routes](#routes), [Tiers](#tiers)) |
 | `labels` | the issue's own labels; a kind is never a label |
-| `summary`, `pr` | the last transition's evidence, and the PR |
+| `summary`, `pr`, `links` | the last transition's evidence in plain prose, the PR, and the other URLs the summary linked |
 | `next` | its rank in *Next*, absent when it is not in it |
 | `run` | its ▶ URL |
 
@@ -166,6 +166,10 @@ bosun never picks its issue, and nothing else should. Creating a record is not a
 to `IN_PROGRESS` before any work starts, so a second dispatch or an overnight bosun pass
 finds the claim. Nothing is mirrored to the tracker. A work item with no record is
 invisible to bosun's claim check: give every ticket you work a record before you start it.
+
+A record's `summary` is plain prose: write refs as `<repo>#<n>`. A link or URL you give in one is
+moved on write, a pull request to `pr` when the record has none as it goes to `IN_REVIEW`, the
+rest to `links`; the link's text, or the URL's short ref, stays in the prose.
 
 `item_transition` refuses a move the state model forbids
 ([spec §4.3](https://github.com/firefly-engineering/quartermaster/blob/main/docs/spec.md#43-transitions)).

@@ -55,7 +55,7 @@ func TestSnippetGolden(t *testing.T) {
 // property Bases gives every note. Keep it in step with the record package's keys.
 var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
-	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyNext, record.KeyRun, record.KeyPane,
+	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
 	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPublish, record.KeyBranch, record.KeyCreated, record.KeyClosed, record.KeyDone,
 }
 

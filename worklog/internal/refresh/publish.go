@@ -115,7 +115,7 @@ func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, 
 		m.pub.publish, m.Publish = record.PublishAwaiting, record.PublishAwaiting
 		return m, "publish: " + err.Error() + "; retried next refresh"
 	}
-	m = m.transition(note.InReview, res.prs[0])
+	m = m.transition(note.InReview, "in review: "+res.prs[0])
 	m.PR, m.pub.pr = res.prs[0], res.prs[0]
 	m.Publish = "published"
 	m.Branches = res.branches

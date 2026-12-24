@@ -257,7 +257,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 	}
 	res.Pane = d.Pane
 	if _, err := store.Update(ctx, date, tool, r.ID, func(r *record.Record) error {
-		r.Summary = summary
+		r.SetSummary(summary)
 		return nil
 	}); err != nil {
 		return res, fmt.Errorf("a fresh agent has the comments in pane %s, but the summary of %s is not updated: %w", d.Pane, r.ID, err)

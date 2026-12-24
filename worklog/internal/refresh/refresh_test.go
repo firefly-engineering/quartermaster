@@ -368,18 +368,18 @@ func TestGatherAndApply(t *testing.T) {
 		summary string
 		closed  string
 	}{
-		"by-pr":        {note.Done, "closed by https://github.com/o/r/pull/31", date},
-		"not-planned":  {note.Dropped, "closed as not planned: https://github.com/o/r/issues/0", date},
+		"by-pr":        {note.Done, "closed by r#31", date},
+		"not-planned":  {note.Dropped, "closed as not planned: github.com", date},
 		"gone":         {note.Waiting, "worker exited: pane w1/p7 is gone", ""},
 		"open":         {note.Todo, "", ""},
 		"working":      {note.InProgress, "", ""},
 		"done":         {note.Done, "", "2026-10-01"},
 		"waits":        {note.Waiting, "on review", ""},
-		"port":         {note.Waiting, "acked: https://github.com/o/infra/pull/77, https://github.com/o/infra/actions/runs/9", ""},
-		"third":        {note.Done, "closed by https://github.com/o/r/pull/31", date},
+		"port":         {note.Waiting, "acked: infra#77, github.com", ""},
+		"third":        {note.Done, "closed by r#31", date},
 		"rotate":       {note.Todo, "", ""},
-		"closed-gone":  {note.Done, "closed as completed: https://github.com/o/r/issues/0", date},
-		"waits-closed": {note.Done, "closed by https://github.com/o/r/pull/31", date},
+		"closed-gone":  {note.Done, "closed as completed: github.com", date},
+		"waits-closed": {note.Done, "closed by r#31", date},
 	} {
 		r := v.get(id)
 		if r.State != want.state || r.Summary != want.summary || r.Closed != want.closed {
@@ -574,10 +574,10 @@ func TestReplyRoutes(t *testing.T) {
 	if want := []Skipped{{Item: "old", Reason: "not sent yet"}}; !slices.Equal(skipped, want) {
 		t.Errorf("skipped %+v, want %+v", skipped, want)
 	}
-	if r := v.get("port"); r.Summary != "acked: https://github.com/o/infra/pull/5" || r.State != note.Waiting {
+	if r := v.get("port"); r.Summary != "acked: infra#5" || !slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/5"}) || r.State != note.Waiting {
 		t.Errorf("port %+v", r)
 	}
-	if r := v.get("key"); r.Summary != "acked: https://github.com/o/infra/pull/1, https://github.com/o/infra/pull/2" {
+	if r := v.get("key"); r.Summary != "acked: infra#1, infra#2" || !slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/1", "https://github.com/o/infra/pull/2"}) {
 		t.Errorf("key %+v", r)
 	}
 }

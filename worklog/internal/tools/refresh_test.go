@@ -105,7 +105,7 @@ func TestRefreshMoves(t *testing.T) {
 		t.Errorf("out %+v", out)
 	}
 	r := d.rec(t, "login-stack")
-	if r.State != note.Done || r.Closed != fixtureDate || r.Summary != "merged https://github.com/acme/web/pull/12" {
+	if r.State != note.Done || r.Closed != fixtureDate || r.Summary != "merged web#12" || !slices.Equal(r.Links, []string{"https://github.com/acme/web/pull/12"}) {
 		t.Errorf("record %+v", r)
 	}
 	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,

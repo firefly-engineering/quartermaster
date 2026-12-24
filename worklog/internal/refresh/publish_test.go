@@ -265,7 +265,7 @@ func TestPublishOneChange(t *testing.T) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != prURL(1) || r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != "in review: r#1" || len(r.Links) != 0 || r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
 		t.Errorf("record %+v", r)
 	}
 	for id, was := range before {
