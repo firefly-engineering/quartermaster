@@ -597,6 +597,7 @@ no view shows. Code: `worklog/internal/record`.
 | `run` | URL | the record's action link, which runs `worklog send` for it ([§9.1]); every open record has one on a vault with Shell commands ([ADR 0022]) |
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
 | `model`, `harness` | string | what ran the record's last worker ([ADR 0024]): the model's name in `[[model]]` and the harness's in `[harness]`, written with `pane` in the same write; `tier` says what the task needs and is never rewritten for them. An unblock or a re-dispatch reuses them while the quota is available (§9.1) |
+| `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account it was started on, written by the claim; absent for a harness of another kind. A later dispatch resumes it ([§9.2]) |
 | `report`, `publish` | string | a sandboxed worker's report ([§9.2]): `report` is the content hash (hex SHA-256) of the last report `refresh` applied; `publish: awaiting` marks an `IN_REVIEW` report whose changes wait to be published from outside the sandbox, which the publisher clears when it moves the record; `publish: review` marks one whose changes passed the publisher's own gates and wait on the reviewer's verdict (`publish.review`), its `pane` the reviewer's; `publish: refused` marks a run the publisher refused, `WAITING`, which `worklog publish` may try again |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `created`, `closed` | `YYYY-MM-DD` | written as plain YAML dates |
@@ -1177,6 +1178,21 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      two agents then share it. The checkout's directory, jj workspace name and git branch
      stay `issue-<N>`, or a Linear ref's lowercased identifier, or a private task's lowercased id. A batch's are its item id:
      `<workspace_root>/<owner>/<repo>/<item-id>`, `git worktree add -b <item-id>`.
+     **Sessions.** On a harness of kind `claude`, the program is told which session it runs, by
+     flags after all its other arguments (after `sandbox_args` and the channel's): `--session-id
+     <uuid>`, a new uuid, which the claim writes on the record as `session`, with `account`. A
+     later dispatch of the record (an unblock, review comments, an escalation's re-dispatch, one
+     by hand) passes `--resume <session>` instead when all hold: the record has a `session`; the
+     channel resolved now has the record's `harness`, `model` and `account`; and the checkout is
+     the record's `ws` and existed already, since claude finds a session by the directory it ran
+     in. Otherwise it starts a new session, replaces `session`, and, when the record had a fresh
+     worker, its summary says why: `fresh agent: the model changed` (or `the harness changed`,
+     `the account changed`, `the checkout changed`, `the checkout was recreated`, `no session to
+     resume`). A resumed agent that does not start (it exits, or reports no status within the
+     start patience) has its tab closed and is replaced, once, by a new agent with a new session
+     and the full prompt (`fresh agent: the session could not be resumed`); a playpen refusal is
+     not retried. A harness of another kind gets no flag, and the claim drops `session`. How
+     often a session is resumed is not limited here.
      A harness with `sandbox = "playpen"` ([ADR 0025]) starts its agent through playpen instead.
      Its `preflight` (§6) runs first, as soon as the channel is known: a failing one refuses the
      dispatch with its lines, before any tab is closed or checkout made.
@@ -1274,6 +1290,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      default branch whose body carries `Fixes #<N>` (a Linear ref's names the Linear issue
      instead; a private task's holds none of the task), and move the work item to `IN_REVIEW`
      with the PR's link as its summary. A session's prompt and a batch's own are unchanged.
+     A **resumed** session (step 4) is prompted with the instruction alone, or with a line to
+     continue when there is none: not the issue, the task, the batch's prompt or the publishing
+     paragraph, which it has. The closing line, and a reused clone's note, still follow.
      A **sandboxed** harness's prompt (ADR 0025) ends instead with `send.ClosingSandboxed`: commit,
      leaving `.quartermaster/` out of every commit, write `.quartermaster/report.json`, and stop. It
      names no worklog tool, for the worker has none inside the boundary, and the worker does not

@@ -62,8 +62,8 @@ type State struct {
 	// for a sandbox supervisor whose foreground is not the agent it runs: `playpen` to
 	// `claude-code`. A word it lacks reports no app.
 	Apps map[string]string
-	// Exits maps a program word typed into a shell to the screen it leaves as it exits at once, as
-	// a refused launch does: the pane keeps its shell. Set before a start's Fail, as rex sees one.
+	// Exits maps a word of a command line typed into a shell, its program or a flag, to the screen
+	// the program leaves as it exits at once, as a refused launch does: the pane keeps its shell. Set before a start's Fail, as rex sees one.
 	Exits map[string]string
 	// OnStart is written when a paste starts an agent: a change the test makes while it starts.
 	OnStart *File
@@ -439,8 +439,8 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		return []byte(`{"revision":1}`), nil
 	case "paste":
 		if b.Kind == "" {
-			if fields := strings.Fields(c.text); len(fields) > 0 {
-				if screen, ok := s.Exits[fields[0]]; ok {
+			for _, word := range strings.Fields(c.text) {
+				if screen, ok := s.Exits[word]; ok {
 					b.Screen += screen
 					return nil, fail("start")
 				}

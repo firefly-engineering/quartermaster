@@ -1437,7 +1437,7 @@ func TestFreshSandboxed(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
-	want := "paste w1/p9 " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " + claude + " --model opus\n"
+	want := "paste w1/p9 " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " + claude + " --model opus --session-id " + f.rec(t, "r-11").Session + "\n"
 	if !strings.Contains(f.rex.Writes(), want) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
 	}
@@ -1488,6 +1488,27 @@ func TestFreshSandboxRefused(t *testing.T) {
 	}
 	if f.records(t) != f.initial {
 		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}
+
+// A resumed launch playpen refuses is not retried with a new session: its tab stays.
+func TestFreshSandboxedResumeRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	line := "playpen: refusal.cwd.ungranted: cwd /x is outside every granted root — run 01J9"
+	f.rex.Edit(func(s *rextest.State) { s.Exits = map[string]string{"--resume": line + "\n"} })
+	f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: more" })
+	f.rex.ClearCalls()
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "playpen refused the run: "+line) {
+		t.Fatalf("err %v, want playpen's line", err)
+	}
+	if writes := f.rex.Writes(); strings.Contains(writes, "--session-id") {
+		t.Errorf("a new session was started:\n%s", writes)
 	}
 }
 
@@ -1725,7 +1746,7 @@ func TestSandboxArgs(t *testing.T) {
 		}
 		policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
 		want := "paste w1/p9 " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " +
-			claude + " --verbose --dangerously-skip-permissions --model opus\n"
+			claude + " --verbose --dangerously-skip-permissions --model opus --session-id " + f.rec(t, "r-11").Session + "\n"
 		if !strings.Contains(f.rex.Writes(), want) {
 			t.Errorf("worker rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
 		}

@@ -23,4 +23,8 @@ func (d Dispatcher) agentNames(ctx context.Context) ([]string, error) {
 
 // client is the client dispatch calls rex through. Its errors are rex.ExitError's, as send's
 // and refresh's are.
-func (d Dispatcher) client() rex.Client { return rex.New(d.Rex, d.Env) }
+func (d Dispatcher) client() rex.Client {
+	c := rex.New(d.Rex, d.Env)
+	c.Patience = d.patience
+	return c
+}

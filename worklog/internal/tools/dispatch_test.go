@@ -64,8 +64,8 @@ func TestTaskDispatchFreshRoutesByTier(t *testing.T) {
 		ref, id, tier, start string
 	}{
 		{"acme/web#20", "web-20", "refactoring", start("w1/p9", "web-20", "omp --model glm-5")},
-		{"acme/web#21", "web-21", "", start("w1/p9", "web-21", "claude")},
-		{"acme/web#22", "web-22", "research", start("w1/p9", "web-22", "claude")},
+		{"acme/web#21", "web-21", "", "label w1/p9 web-21\npaste w1/p9 claude --session-id "},
+		{"acme/web#22", "web-22", "research", "label w1/p9 web-22\npaste w1/p9 claude --session-id "},
 	} {
 		t.Run(c.ref, func(t *testing.T) {
 			t.Parallel()
