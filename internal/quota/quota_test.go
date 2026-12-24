@@ -34,27 +34,34 @@ func TestEvaluate(t *testing.T) {
 		taken   time.Time
 		margin  float64
 		want    State
+		grace   float64
 	}{
-		{"no window", nil, now, 0, OnPace},
-		{"used exactly the elapsed share", []Window{win("5h", 0.5, 150*time.Minute)}, now, 0, OnPace},
-		{"just over", []Window{win("5h", 0.51, 150*time.Minute)}, now, 0, Over},
-		{"just over, within the margin", []Window{win("5h", 0.51, 150*time.Minute)}, now, 0.02, OnPace},
-		{"at the margin", []Window{win("5h", 0.6, 150*time.Minute)}, now, 0.1, OnPace},
-		{"no reset time", []Window{{Name: "5h", Used: 0.99, Len: 5 * time.Hour}}, now, 0, OnPace},
-		{"just reset", []Window{win("5h", 0.01, 5*time.Hour)}, now, 0, Over},
-		{"just reset and unused", []Window{win("5h", 0, 5*time.Hour)}, now, 0, OnPace},
-		{"several windows, all on pace", []Window{win("5h", 0.4, 150*time.Minute), win("weekly", 0.1, 6*24*time.Hour)}, now, 0, OnPace},
-		{"several windows, the weekly over", []Window{win("5h", 0.4, 150*time.Minute), win("weekly", 0.5, 6*24*time.Hour)}, now, 0, Over},
-		{"several windows, the 5h over", []Window{win("5h", 0.9, 150*time.Minute), win("weekly", 0.1, 3*24*time.Hour)}, now, 0, Over},
-		{"a reading from before the reset", []Window{win("5h", 0.9, -time.Minute)}, now.Add(-time.Hour), 0, Unknown},
-		{"before the reset, but another window is over", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.9, 3*24*time.Hour)}, now.Add(-time.Hour), 0, Over},
-		{"before the reset, the other on pace", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.1, 3*24*time.Hour)}, now.Add(-time.Hour), 0, Unknown},
-		{"taken after the reset", []Window{win("5h", 0.9, -time.Minute)}, now, 0, OnPace},
+		{"no window", nil, now, 0, OnPace, 0},
+		{"used exactly the elapsed share", []Window{win("5h", 0.5, 150*time.Minute)}, now, 0, OnPace, 0},
+		{"just over", []Window{win("5h", 0.51, 150*time.Minute)}, now, 0, Over, 0},
+		{"just over, within the margin", []Window{win("5h", 0.51, 150*time.Minute)}, now, 0.02, OnPace, 0},
+		{"at the margin", []Window{win("5h", 0.6, 150*time.Minute)}, now, 0.1, OnPace, 0},
+		{"no reset time", []Window{{Name: "5h", Used: 0.99, Len: 5 * time.Hour}}, now, 0, OnPace, 0},
+		{"just reset", []Window{win("5h", 0.01, 5*time.Hour)}, now, 0, Over, 0},
+		{"just reset and unused", []Window{win("5h", 0, 5*time.Hour)}, now, 0, OnPace, 0},
+		{"several windows, all on pace", []Window{win("5h", 0.4, 150*time.Minute), win("weekly", 0.1, 6*24*time.Hour)}, now, 0, OnPace, 0},
+		{"several windows, the weekly over", []Window{win("5h", 0.4, 150*time.Minute), win("weekly", 0.5, 6*24*time.Hour)}, now, 0, Over, 0},
+		{"several windows, the 5h over", []Window{win("5h", 0.9, 150*time.Minute), win("weekly", 0.1, 3*24*time.Hour)}, now, 0, Over, 0},
+		{"a reading from before the reset", []Window{win("5h", 0.9, -time.Minute)}, now.Add(-time.Hour), 0, Unknown, 0},
+		{"before the reset, but another window is over", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.9, 3*24*time.Hour)}, now.Add(-time.Hour), 0, Over, 0},
+		{"before the reset, the other on pace", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.1, 3*24*time.Hour)}, now.Add(-time.Hour), 0, Unknown, 0},
+		{"taken after the reset", []Window{win("5h", 0.9, -time.Minute)}, now, 0, OnPace, 0},
+		{"under the floor, nothing elapsed", []Window{win("5h", 0.01, 5*time.Hour)}, now, 0, OnPace, 0.05},
+		{"at the floor", []Window{win("5h", 0.05, 5*time.Hour)}, now, 0, OnPace, 0.05},
+		{"over the floor, nothing elapsed", []Window{win("5h", 0.06, 5*time.Hour)}, now, 0, Over, 0.05},
+		{"the floor does not add to the margin", []Window{win("5h", 0.08, 5*time.Hour)}, now, 0.05, Over, 0.05},
+		{"past the floor, on the line", []Window{win("5h", 0.5, 150*time.Minute)}, now, 0, OnPace, 0.05},
+		{"past the floor, just over", []Window{win("5h", 0.51, 150*time.Minute)}, now, 0, Over, 0.05},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := Evaluate(tt.windows, tt.taken, now, tt.margin); got.State != tt.want {
+			if got := Evaluate(tt.windows, tt.taken, now, tt.margin, tt.grace); got.State != tt.want {
 				t.Errorf("Evaluate = %v (%s), want %v", got.State, got.Why, tt.want)
 			}
 		})
@@ -63,7 +70,7 @@ func TestEvaluate(t *testing.T) {
 
 func TestEvaluateWhyNamesTheWindow(t *testing.T) {
 	t.Parallel()
-	got := Evaluate([]Window{win("weekly", 0.5, 6*24*time.Hour)}, now, now, 0)
+	got := Evaluate([]Window{win("weekly", 0.5, 6*24*time.Hour)}, now, now, 0, 0)
 	if got.State != Over || !strings.Contains(got.Why, "weekly") || !strings.Contains(got.Why, "50% used") {
 		t.Errorf("Evaluate = %+v", got)
 	}

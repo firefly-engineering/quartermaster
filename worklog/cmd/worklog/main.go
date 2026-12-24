@@ -672,9 +672,9 @@ const agyTimeout = 30 * time.Second
 // quotaMeter reads the quotas a send resolves a tier's channel by (ADR 0024): claude's from the
 // worklog's cache directory, where `worklog quota record` keeps it (refreshed by an account's
 // usage_command or token_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
-// [quota] pace_margin is the margin, as bosun's.
+// [quota] pace_margin is the margin, and grace the floor, as bosun's.
 func quotaMeter(cfg config.Config, h host) quota.Meter {
-	m := quota.Meter{Dir: cacheDir(h.getenv, h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
+	m := quota.Meter{Dir: cacheDir(h.getenv, h.home), Margin: cfg.Quota.PaceMargin, Grace: cfg.Quota.Grace, Now: h.now}
 	if agy := h.path("agy"); agy != "" {
 		m.Agy = func(ctx context.Context) ([]byte, error) {
 			ctx, cancel := context.WithTimeout(ctx, agyTimeout)

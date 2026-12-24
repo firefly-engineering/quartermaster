@@ -261,7 +261,9 @@ type Options struct {
 }
 
 // Defaults returns the built-in configuration.
-func Defaults() Config { return Config{ProjectsRoot: projects.DefaultRoot} }
+func Defaults() Config {
+	return Config{ProjectsRoot: projects.DefaultRoot, Quota: Quota{Grace: quota.DefaultGrace}}
+}
 
 // Checkout is the main checkout of repo, an owner/repo: <projects.root>/<owner>/<repo>.
 func (c Config) Checkout(repo string) string { return projects.Checkout(c.ProjectsRoot, repo) }

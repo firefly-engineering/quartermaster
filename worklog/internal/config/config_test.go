@@ -35,6 +35,7 @@ func wantDefaults() Config {
 		},
 		Models:      []Model{{Name: "default", Channels: []Channel{{Harness: "claude"}}}},
 		TierMinimum: map[string]string{"default": "default"},
+		Quota:       Quota{Grace: quota.DefaultGrace},
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{"me"}},
@@ -80,6 +81,7 @@ research = "kimi-k"
 
 [quota]
 pace_margin = 0.05
+grace = 0.1
 
 [projects]
 root = "~/code"
@@ -123,6 +125,7 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 				}
 				c.TierMinimum = map[string]string{"default": "opus-high", "research": "kimi-k"}
 				c.Quota.PaceMargin = 0.05
+				c.Quota.Grace = 0.1
 				c.Projects = Projects{Root: "/home/u/code", Repos: map[string]Project{
 					"arbora-partners/trunk": {Path: "/home/u/src/github.com/arbora-partners/trunk", Workspace: "trunk"},
 					"arbora-partners/IaC":   {Path: "/abs/IaC", Workspace: "IaC"},
@@ -526,6 +529,16 @@ func TestLoadErrors(t *testing.T) {
 			name: "a pace margin outside 0 to 1",
 			file: "[quota]\npace_margin = 2\n",
 			want: []string{"quota.pace_margin", "fraction"},
+		},
+		{
+			name: "a grace outside 0 to 1",
+			file: "[quota]\ngrace = -0.5\n",
+			want: []string{"quota.grace", "fraction"},
+		},
+		{
+			name: "a grace that is not a number",
+			file: "[quota]\ngrace = nan\n",
+			want: []string{"quota.grace", "fraction"},
 		},
 		{
 			name: "built-in model naming a harness the user's set dropped",

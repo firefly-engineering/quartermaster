@@ -41,6 +41,15 @@ func Length(name string) (time.Duration, bool) {
 	return 0, false
 }
 
+// DefaultGrace is `[quota] grace` when a config does not set it.
+const DefaultGrace = 0.05
+
+// line is the most of w's allowance that may be spent at now and still be on pace: the pro-rated
+// share plus margin, and never under grace.
+func line(w Window, now time.Time, margin, grace float64) float64 {
+	return max(Elapsed(w, now)+margin, grace)
+}
+
 // Window is the usage of one renewal window.
 type Window struct {
 	Name  string        `json:"name"`            // Window5h or WindowWeekly
@@ -119,10 +128,10 @@ func Uses(windows []Window, taken, now time.Time) []Use {
 }
 
 // Evaluate is the pace of windows, read at taken and judged at now: a window is on pace when
-// `used <= (length - (reset - now)) / length + margin`, with no reset time on pace, and a window
-// whose reset has passed since taken unknown, as its reading is of the window before. Any window
-// over makes the account Over; else any unknown makes it Unknown.
-func Evaluate(windows []Window, taken, now time.Time, margin float64) Verdict {
+// `used <= max((length - (reset - now)) / length + margin, grace)`, with no reset time on pace, and
+// a window whose reset has passed since taken unknown, as its reading is of the window before. Any
+// window over makes the account Over; else any unknown makes it Unknown.
+func Evaluate(windows []Window, taken, now time.Time, margin, grace float64) Verdict {
 	var over, unknown []string
 	for _, w := range windows {
 		if w.Reset.IsZero() {
@@ -132,10 +141,9 @@ func Evaluate(windows []Window, taken, now time.Time, margin float64) Verdict {
 			unknown = append(unknown, fmt.Sprintf("%s window reset at %s, after the reading", w.Name, w.Reset.UTC().Format(time.RFC3339)))
 			continue
 		}
-		elapsed := Elapsed(w, now)
-		if w.Used > elapsed+margin {
+		if w.Used > line(w, now, margin, grace) {
 			over = append(over, fmt.Sprintf("%s window %.0f%% used, %.0f%% elapsed, resets %s",
-				w.Name, w.Used*100, elapsed*100, w.Reset.UTC().Format(time.RFC3339)))
+				w.Name, w.Used*100, Elapsed(w, now)*100, w.Reset.UTC().Format(time.RFC3339)))
 		}
 	}
 	switch {

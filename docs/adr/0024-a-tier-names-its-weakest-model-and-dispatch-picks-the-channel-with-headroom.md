@@ -42,8 +42,8 @@ basic-implementation = "gemini-carbon"
 
 1. Take the qualifying models in rank order, weakest first.
 2. For each, find its available channels. A channel is available when its quota's **slack** is
-   0 or more. Slack is `elapsed / length + pace_margin - used`, taken over the quota's worst
-   window. A window with no reset time does not limit it.
+   0 or more. Slack is `max(elapsed / length + pace_margin, grace) - used`, taken over the
+   quota's worst window. A window with no reset time does not limit it.
 3. The first model with an available channel wins. Among that model's channels, the one with
    the largest slack wins. A channel whose quota reading is unknown is available, but ranks
    after every channel with a known reading. A tie goes to the channel listed first.

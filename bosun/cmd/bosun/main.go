@@ -659,9 +659,9 @@ const agyTimeout = 30 * time.Second
 // quotaMeter reads each quota's usage for the quota hold (ADR 0020, ADR 0024): claude's from the
 // worklog's cache directory, where `worklog quota record` keeps it (refreshed by an account's
 // usage_command or token_command when configured), antigravity's from `agy usage --json` when agy is on PATH.
-// [quota] pace_margin is the margin.
+// [quota] pace_margin is the margin, and grace the floor.
 func quotaMeter(cfg config.Config, h host) quota.Meter {
-	m := quota.Meter{Dir: quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), Margin: cfg.Quota.PaceMargin, Now: h.now}
+	m := quota.Meter{Dir: quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), Margin: cfg.Quota.PaceMargin, Grace: cfg.Quota.Grace, Now: h.now}
 	if agy, err := h.lookPath("agy"); err == nil {
 		run := runner(agy, h.environ)
 		m.Agy = func(ctx context.Context) ([]byte, error) {

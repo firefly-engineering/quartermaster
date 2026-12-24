@@ -645,17 +645,22 @@ The pace, per window the CLI reports (`5h`, `weekly`), is a line from 0 at the w
 at its reset:
 
 ```
-used <= (length - (reset - now)) / length + pace_margin
+used <= max((length - (reset - now)) / length + pace_margin, grace)
 ```
 
 A quota is **on pace** when every window is. A window with no reset time (unused, or just
 reset) is on pace. Its **slack** is how far its worst window is behind the line,
-`elapsed / length + pace_margin - used`: 0 or more on pace, negative ahead of it. `[quota]
-pace_margin`, a fraction from 0 to 1, is neutral by default (0):
+`max(elapsed / length + pace_margin, grace) - used`: 0 or more on pace, negative ahead of it.
+
+`[quota] pace_margin`, a fraction from 0 to 1, is neutral by default (0). `[quota] grace`, also a
+fraction from 0 to 1, is a floor under the line (default 0.05): usage up to it never holds,
+however little of the window has gone by, so a window that has only just reset raises no event.
+Past the floor the line is unchanged, and 0 turns the floor off:
 
 ```toml
 [quota]
 pace_margin = 0.05   # let a quota run 5% of a window ahead of the line
+grace = 0.05         # never hold a window that is at most 5% used (the default)
 
 # Optional: read a claude account's usage without a live session (ADR 0020, ADR 0025).
 # Valid for accounts of kind `claude` only; checked against the worklog's harness kinds.
@@ -664,8 +669,8 @@ pace_margin = 0.05   # let a quota run 5% of a window ahead of the line
 ```
 
 The worklog resolves a channel by the same pace in its own `worklog.toml`, which has `[quota]
-pace_margin` and `[account.<name>] token_command` or `usage_command` of its own: set the two alike, so a hold and a
-send judge a quota the same way.
+pace_margin`, `grace` and `[account.<name>] token_command` or `usage_command` of its own: set the two alike, so a
+hold and a send judge a quota the same way.
 
 **Reading usage.** Before it picks, the dispatch pass reads every quota that some model's channel
 draws on, once per quota (an account and its pool):
