@@ -42,3 +42,22 @@ func TestGitHubFile(t *testing.T) {
 		t.Fatalf("url %q, err %v, posts %q", url, err, posts)
 	}
 }
+
+// A failed list returns the error without creating labels or the issue.
+func TestGitHubFileListErrorCreatesNothing(t *testing.T) {
+	t.Parallel()
+	const marker = "<!-- m -->"
+	is := NewIssue{Title: "t", Body: "intro\n" + marker + "\n\ntext", Labels: []string{LabelTriage, LabelFromAgent}, Marker: marker}
+	var posts []string
+	gh := NewGitHub(func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) > 1 && args[1] == "--method" {
+			posts = append(posts, strings.Join(args, " "))
+			return nil, errors.New("should not post")
+		}
+		return nil, errors.New("HTTP 503")
+	})
+	url, err := gh.File(t.Context(), "o/r", is)
+	if err == nil || url != "" || len(posts) != 0 {
+		t.Fatalf("url %q, err %v, posts %q", url, err, posts)
+	}
+}

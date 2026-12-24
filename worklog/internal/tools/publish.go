@@ -25,6 +25,11 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 		return refresh.Applied{}, err
 	}
 	s := d.records()
+	unlock, err := s.Engine.LockRefresh(ctx)
+	if err != nil {
+		return refresh.Applied{}, err
+	}
+	defer unlock()
 	if rc.Store == nil {
 		rc.Store = s
 	}

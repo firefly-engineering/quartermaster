@@ -132,3 +132,26 @@ func TestRefreshFollowupsOfAWaitingReport(t *testing.T) {
 		}
 	}
 }
+
+// Two gatherers over the same unwritten record and report file one issue and both keep its URL.
+func TestRefreshTwoGatherersFileFollowupOnce(t *testing.T) {
+	t.Parallel()
+	e, f := followupEnv(t)
+	e.reportOf(Report{State: ReportWaiting, Summary: "question: x?",
+		Followups: []Followup{{Title: "found bug", Body: "details"}}})
+	recs, err := e.v.store.List(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := e.rec.Gather(t.Context(), recs)
+	p2 := e.rec.Gather(t.Context(), recs)
+	got := f.Filed()
+	if len(got) != 1 {
+		t.Fatalf("filed %d issues, want 1: %+v", len(got), got)
+	}
+	for i, p := range []Plan{p1, p2} {
+		if len(p.moves) != 1 || len(p.moves[0].followups) != 1 || p.moves[0].followups[0].URL != got[0].URL {
+			t.Errorf("plan %d: moves %+v, want URL %q", i+1, p.moves, got[0].URL)
+		}
+	}
+}

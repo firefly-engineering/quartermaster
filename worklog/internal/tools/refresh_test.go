@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -746,5 +748,106 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	}
 	if head2 := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id"); head2 != head1 {
 		t.Errorf("second refresh made a vault commit: %s -> %s", head1, head2)
+	}
+}
+
+// blockingFiler pauses its first File call until released, never deduplicating on its own so any
+// overlapping refresh would file a second issue.
+type blockingFiler struct {
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingFiler) File(_ context.Context, project string, _ tracker.NewIssue) (string, error) {
+	n := f.calls.Add(1)
+	if n == 1 {
+		close(f.entered)
+		<-f.release
+	}
+	return fmt.Sprintf("https://github.com/%s/issues/%d", project, n), nil
+}
+
+// TestRefreshSerializesConcurrentFollowups: two refreshes running at once over the same report
+// serialize on refresh.lock, so the second waits until the first commits and files no second
+// follow-up, while another vault mutation proceeds without waiting on refresh.lock.
+func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
+	t.Parallel()
+	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
+	reportBytes := []byte(`{"state":"WAITING","summary":"question: which one?","followups":[{"title":"found bug","body":"details"}]}`)
+	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, refresh.ReportFile), reportBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d := vaultDeps(t, map[string]string{
+		"r-7": recordSrc(t, "r-7",
+			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\n"+
+				"ws: "+ws+"\nrun: "+runOf("r-7")+"\n", "", ""),
+	})
+	filer := &blockingFiler{entered: make(chan struct{}), release: make(chan struct{})}
+	rec := refresh.Reconciler{
+		Tracker:   tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
+		Rex:       rex.Client{Run: noRun(t)},
+		Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
+		Projects:  config.Projects{Repos: map[string]config.Project{"o/r": {}}},
+		Filer:     filer,
+	}
+
+	type res struct {
+		out RefreshOutput
+		err error
+	}
+	first := make(chan res, 1)
+	go func() {
+		out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+		first <- res{out, err}
+	}()
+	<-filer.entered
+
+	// Another vault mutation takes vault.lock without waiting for refresh.lock.
+	if _, err := d.actionUpsert(t.Context(), ActionUpsertInput{Date: fixtureDate, ID: "other", Text: "unrelated"}); err != nil {
+		t.Fatalf("vault mutation blocked by refresh: %v", err)
+	}
+
+	// Start a second refresh while the first is mid-Gather; a timed probe confirms refresh.lock
+	// is held and gives an unlocked second refresh time to race into File.
+	second := make(chan res, 1)
+	go func() {
+		out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+		second <- res{out, err}
+	}()
+	pctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	if _, err := d.refreshWith(pctx, RefreshInput{Date: fixtureDate}, rec); !errors.Is(err, context.DeadlineExceeded) {
+		close(filer.release)
+		t.Fatalf("concurrent probe refresh got %v, want context.DeadlineExceeded", err)
+	}
+	if got := filer.calls.Load(); got != 1 {
+		close(filer.release)
+		t.Fatalf("File called %d times while first refresh still in flight, want 1", got)
+	}
+
+	close(filer.release)
+	r1, r2 := <-first, <-second
+	if r1.err != nil {
+		t.Fatalf("first refresh: %v", r1.err)
+	}
+	if r2.err != nil {
+		t.Fatalf("second refresh: %v", r2.err)
+	}
+	if got := filer.calls.Load(); got != 1 {
+		t.Errorf("File called %d times total, want 1", got)
+	}
+	if !r1.out.Changed || len(r1.out.Applied) != 1 || !slices.Equal(r1.out.Applied[0].Followups, []string{"https://github.com/o/r/issues/1"}) {
+		t.Errorf("first refresh: %+v", r1.out)
+	}
+	if r2.out.Changed || len(r2.out.Applied) != 0 {
+		t.Errorf("second refresh should see committed state and change nothing: %+v", r2.out)
+	}
+	got := d.rec(t, "r-7")
+	if len(got.Followups) != 1 || got.Followups[0].URL != "https://github.com/o/r/issues/1" || got.Followups[0].Pending {
+		t.Errorf("record followups: %+v", got.Followups)
 	}
 }

@@ -753,3 +753,64 @@ func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
 	}
 	unlock()
 }
+
+// TestEngineLockRefresh serializes callers on refresh.lock without blocking vault.lock, honours
+// context cancellation, and ignores .quartermaster/ on a jj vault first.
+func TestEngineLockRefresh(t *testing.T) {
+	t.Parallel()
+	v := newVault(t, fixture, true)
+
+	// An already-cancelled context does not acquire even an uncontended lock.
+	dead, cancelDead := context.WithCancel(t.Context())
+	cancelDead()
+	if _, err := v.LockRefresh(dead); !errors.Is(err, context.Canceled) {
+		t.Fatalf("already-cancelled LockRefresh got %v, want Canceled", err)
+	}
+
+	unlock, err := v.LockRefresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// .quartermaster/ is ignored before the lock file exists, so jj never tracks it.
+	if b, err := os.ReadFile(filepath.Join(v.Repo, ".gitignore")); err != nil || !strings.Contains(string(b), ignoreEntry) {
+		t.Fatalf(".gitignore = %q, %v; want %q", b, err, ignoreEntry)
+	}
+	if files := v.jj(t, "file", "list"); strings.Contains(files, ".quartermaster") {
+		t.Errorf("jj tracks .quartermaster:\n%s", files)
+	}
+
+	// Holding refresh.lock does not block vault.lock: a normal mutation still succeeds.
+	if _, err := v.Mutate(t.Context(), date, "t", tick("renew")); err != nil {
+		t.Fatalf("Mutate while refresh lock held: %v", err)
+	}
+
+	// A second caller cancels promptly when its context ends.
+	cctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := v.LockRefresh(cctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancelled LockRefresh got %v, want DeadlineExceeded", err)
+	}
+
+	// A waiting caller acquires the lock once the first releases it.
+	waiting := make(chan struct{})
+	second := *v.Engine
+	second.onLockWait = func() { close(waiting) }
+	acquired := make(chan func(), 1)
+	go func() {
+		u, err := second.LockRefresh(t.Context())
+		if err != nil {
+			t.Errorf("second LockRefresh: %v", err)
+			return
+		}
+		acquired <- u
+	}()
+	<-waiting
+	select {
+	case <-acquired:
+		t.Fatal("second acquired the lock before first released")
+	default:
+	}
+	unlock()
+	u2 := <-acquired
+	u2()
+}

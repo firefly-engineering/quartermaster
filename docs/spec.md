@@ -950,6 +950,13 @@ Step 5 narrows but cannot close the race with Obsidian, which writes without a l
 window is the time between 5 and 6. Section-scoped splicing ([§4]) keeps a lost race
 cheap to merge by hand, and the jj history keeps every version.
 
+`refresh` and `worklog publish` take `<vault>/.quartermaster/worklog/locks/refresh.lock`
+(`flock(LOCK_EX)`, waiting until it is free or the context ends) before reading the records and
+hold it past their mutation, so two refreshes (bosun's and one by hand, say) or a refresh and a
+publish never gather, file a follow-up or publish the same report at once. It is separate from
+`vault.lock`, so other tools still mutate the vault while a refresh gathers; the lock order is
+always `refresh.lock` then `vault.lock`.
+
 ### 7.1 GitHub's ETag cache
 
 `refresh` reads each GitHub issue and PR with one REST call, `gh api repos/<repo>/issues/<n>`
@@ -1434,8 +1441,12 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      a PR body's text is, with no issue a closing keyword may name. The body starts with a line
      naming the run's record and linking its ticket, then a hidden marker (the report's hash and the
      follow-up's place), by which a retry finds the issue already filed among the repository's
-     newest 100. The issue is labelled `needs-triage` and `followup_label` (§3), each created when
-     missing. A follow-up the record holds already, by repository and title, is not filed again. A
+     newest 100 (a list that fails creates nothing and leaves the follow-up pending). Each
+     follow-up is filed once per run: `refresh.lock` ([§7]) serialises concurrent refreshes and
+     publishes so two never race on the same report, the marker deduplicates a retry after a
+     crash before the record was written, and a follow-up the record holds already, by repository
+     and title, is not filed again. The issue is labelled `needs-triage` and `followup_label` (§3),
+     each created when missing. A
      filing that fails is a `warnings` line, kept on the record's `followups` with its text and
      retried by later `refresh`es; it holds nothing back. The bottom PR's body has a "Follow-ups"
      section listing the issues' links (a title where there is none yet), which the next publish, or
