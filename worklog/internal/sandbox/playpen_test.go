@@ -190,6 +190,24 @@ func TestPolicyRoots(t *testing.T) {
 		}
 		return b.String()
 	}
+	// A store's root, with write taken back from each of excluded, relative to it.
+	store := func(path string, excluded ...string) string {
+		out := rw(path) + "        exclude:\n"
+		for _, x := range excluded {
+			out += "          - path: " + filepath.Join(path, x) + "\n            classes: [write]\n"
+		}
+		return out
+	}
+	for _, f := range []string{filepath.Join(colocated, ".git", "worktrees", "issue-1"), filepath.Join(colocated, ".git", "modules", "lib", "a"), filepath.Join(jjOnly, ".jj", "repo", "store", "git")} {
+		if err := os.MkdirAll(f, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(colocated, ".git", "modules", "lib", "a", "HEAD"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jjStore := []string{"config.toml", "store/git_target"}
+	gitDir := []string{"config", "hooks", "config.worktree", "commondir"}
 	for _, c := range []struct {
 		name string
 		r    Run
@@ -197,9 +215,13 @@ func TestPolicyRoots(t *testing.T) {
 	}{
 		{"clone", Run{Project: colocated, Checkout: "/ws/o/r/issue-1"}, rw("/ws/o/r/issue-1")},
 		{"workspace, colocated", Run{Project: colocated, Checkout: "/ws/o/r/issue-1", Shared: true},
-			rw("/ws/o/r/issue-1", filepath.Join(colocated, ".jj", "repo"), filepath.Join(colocated, ".git"))},
+			rw("/ws/o/r/issue-1") + store(filepath.Join(colocated, ".jj", "repo"), jjStore...) +
+				store(filepath.Join(colocated, ".git"), append(slices.Clone(gitDir),
+					"worktrees/issue-1/config.worktree", "worktrees/issue-1/commondir",
+					"modules/lib/a/config", "modules/lib/a/hooks", "modules/lib/a/config.worktree", "modules/lib/a/commondir")...)},
 		{"workspace, jj only", Run{Project: jjOnly, Checkout: "/ws/o/r/issue-1", Shared: true},
-			rw("/ws/o/r/issue-1", filepath.Join(jjOnly, ".jj", "repo"))},
+			rw("/ws/o/r/issue-1") + store(filepath.Join(jjOnly, ".jj", "repo"), append(slices.Clone(jjStore),
+				"store/git/config", "store/git/hooks", "store/git/config.worktree", "store/git/commondir")...)},
 	} {
 		c.r.Repo = "o/r"
 		got, err := policy(Profile(c.r.Repo), c.r, closureOf{}, "/bin/claude", "", "/jj.toml", "")

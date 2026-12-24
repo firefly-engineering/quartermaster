@@ -52,7 +52,9 @@ So (settled with the developer on 2026-12-21, epic
     main checkout before it removes the clone.
   - `workspace`: a jj workspace of the main checkout, as an unsandboxed dispatch makes. The
     policy grants the workspace and the main checkout's store (`.jj/repo`, and `.git` when
-    colocated), never its working copy. `refresh` forgets it with no fetch. jj only.
+    colocated), never its working copy, with write excluded on what git and jj run programs
+    from. `refresh` forgets it with no fetch. jj only, and macOS only
+    ([#424](https://github.com/firefly-engineering/quartermaster/issues/424)).
 - **Seeded state.** quartermaster seeds the project's claude state so a first run reaches its
   prompt unattended: the onboarding flag, and the bypass-permissions consent when the
   harness's own arguments ask for that mode.
@@ -93,12 +95,11 @@ On this repo, playpen `64077b9`, macOS 27:
 - **A jj workspace of the main checkout.** First rejected, then kept as an opt-in for a
   repository the developer trusts (#422): a workspace needs the main repository's store, so the
   sandboxed worker can move or delete any bookmark, abandon any commit, rewrite the operation
-  log every session shares, and read every unpushed branch of that repository. It can also
-  write that store's config and hooks (`.git/config`, `.git/hooks`, `.jj/repo/config.toml`),
-  which git and jj run commands from (an fsmonitor, a hook, a pager, a signing program) on the
-  developer's next command in the main checkout, outside the boundary. Other repositories and
-  the rest of the machine stay out of the worker's own reach, but that path leads out, so the
-  mode is for a repository whose agents are trusted as the developer's own shell is.
+  log every session shares, rewrite the commits of the other workspaces, and read every
+  unpushed branch of that repository. The mode is for a repository whose agents are trusted
+  with its history. That store's config and hooks, which git and jj run commands from on the
+  developer's next command outside the boundary, are kept read-only (see the amendment on the
+  shared store).
 - **A network clone per run.** Superseded by the local clone (#422): on this repo a network
   clone took 1.9s and `git clone --local` 0.1s. A local clone holds every object of the main
   store, unpushed ones too, where a network clone held only what was pushed; and its objects are
@@ -243,3 +244,39 @@ enters a boundary.
 - **The kept login goes outright**, not kept as a fallback: `worklog sandbox login`, the copy at
   seeding and the "no login, no dispatch" refusal. A login left in `qm-login-<account>` is
   removed at the account's next agy dispatch.
+
+## Amendment: the shared store (2026-12-24)
+
+Decided with the developer for
+[#424](https://github.com/firefly-engineering/quartermaster/issues/424): in `workspace` mode the
+files of the main store that git and jj run programs from are read-only to the worker, by
+playpen's write exclusions (its spec §8.4), and where the sandbox cannot say that, the mode is
+refused.
+
+- **Excluded** (`worklog/internal/sandbox/store.go` lists each with its source): in the git
+  directory, `config`, `config.worktree`, `hooks` and `commondir`, the last two files of each
+  linked worktree, and the same of each submodule; in `.jj/repo`, `config.toml` and
+  `store/git_target`. The dispatch first creates what is missing, outside the sandbox, so
+  `commondir` appears in the git directory, holding `.`. It stays after the run, and git then
+  ignores that directory's `core.bare` and `core.worktree`: a repository that is not colocated
+  no longer reads as bare to git run on `store/git`, and `git --git-dir` on a submodule's takes
+  the current directory as its working tree. jj, and git inside a working tree, are unaffected.
+- **`.jj/repo/config.toml` still counts.** jj 0.46 keeps the repository config under the
+  developer's `~/.config/jj`, but moves a `.jj/repo/config.toml` there, and applies it, when
+  `.jj/repo/config-id` is gone. A worker can delete `config-id`, which its own jj must be able
+  to write.
+- **macOS only.** Landlock cannot subtract a path from a grant
+  ([playpen#127](https://github.com/firefly-engineering/playpen/issues/127)), so on Linux a
+  `workspace` dispatch is refused before a checkout is made. `config check` accepts the value,
+  as one config may serve several machines.
+- **Limits.** An exclusion denies writes to a path, not a rename of the directories above it.
+  Whether Seatbelt lets a worker move aside a directory between the granted root and an
+  excluded file, and put its own in place, is not checked: it would reach `store/git_target`, a
+  worktree's or submodule's files, and the whole git directory of a repository that is not
+  colocated. A linked worktree or submodule added during a run is not covered, nor is a file
+  of the store that the developer's own config points git to (`core.hooksPath`,
+  `include.path`), nor the `exec` lines of a paused rebase's todo, which git runs on
+  `rebase --continue` and which the worker can write. And the run's
+  own workspace stays writable, its `.jj` and `.git` with it: a config planted there applies to
+  a jj or git run in it outside the boundary, `refresh`'s own before it forgets the workspace
+  included.

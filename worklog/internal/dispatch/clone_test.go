@@ -162,6 +162,20 @@ func TestFreshSandboxedWorkspace(t *testing.T) {
 	_, _, dir := f.sandboxed(t)
 	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
+
+	// On Linux playpen has no exclusions: refused before a checkout is made.
+	f.d.Sandbox.System = "x86_64-linux"
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "only keep them read-only on macOS") {
+		t.Fatalf("linux: %v", err)
+	}
+	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "--ignore-working-copy", "workspace", "list"); strings.Contains(got, "issue-11") {
+		t.Errorf("linux: a workspace was added:\n%s", got)
+	}
+	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("linux: %s was made: %v", ws, err)
+	}
+	f.d.Sandbox.System = "aarch64-darwin"
 	for range 2 {
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 		if err != nil {
@@ -186,6 +200,15 @@ func TestFreshSandboxedWorkspace(t *testing.T) {
 	policy, err := os.ReadFile(filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml"))
 	if err != nil || !strings.Contains(string(policy), "path: "+filepath.Join(f.jjRepo, ".jj", "repo")+"\n        mode: readwrite") {
 		t.Errorf("policy %s, %v: want the project's store granted", policy, err)
+	}
+	for _, x := range []string{".jj/repo/config.toml", ".jj/repo/store/git_target", ".git/config", ".git/hooks"} {
+		path := filepath.Join(f.jjRepo, x)
+		if !strings.Contains(string(policy), "- path: "+path+"\n            classes: [write]") {
+			t.Errorf("policy does not exclude %s:\n%s", x, policy)
+		}
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("excluded %s does not exist: %v", x, err)
+		}
 	}
 
 	_, err = f.d.workspace(context.Background(), "o/g", f.gitRepo, filepath.Join(f.root, "o", "g", "issue-5"), "issue-5", config.CheckoutWorkspace)
