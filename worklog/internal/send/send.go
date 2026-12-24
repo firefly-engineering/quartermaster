@@ -612,12 +612,13 @@ func (s Sender) spawn(ctx context.Context, p Prompt, res channel.Resolved, live 
 // Start starts harness h's agent with args, named name, in a new tab of workspace ws at cwd,
 // labelled name, without taking focus. args are the harness's own followed by its channel's
 // (channel.Resolved.Argv). pane is the tab's pane once created, even when the agent does not
-// start. A session's spawn and a fresh dispatch both start their agents here.
-func Start(ctx context.Context, c rex.Client, h config.Harness, args []string, ws, cwd, name string) (pane string, err error) {
+// start. over is rex.Client.AgentStart's: what on the screen ends the wait early. A session's
+// spawn and a fresh dispatch both start their agents here.
+func Start(ctx context.Context, c rex.Client, h config.Harness, args []string, ws, cwd, name string, over ...func(screen []byte) error) (pane string, err error) {
 	if pane, err = c.TabCreate(ctx, ws, cwd, name); err != nil {
 		return "", err
 	}
-	return pane, c.AgentStart(ctx, name, h.Program(), pane, args)
+	return pane, c.AgentStart(ctx, name, h.Program(), pane, args, over...)
 }
 
 // Within reports whether dir is root or under it, both absolute, by whole path components once

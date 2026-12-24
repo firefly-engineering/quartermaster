@@ -1432,20 +1432,27 @@ func TestFreshSandboxed(t *testing.T) {
 	}
 }
 
-// A launch playpen refuses fails the dispatch with playpen's line, read from the pane, and the
-// record stays TODO.
+// A launch playpen refuses fails the dispatch with playpen's line, read from the pane while the
+// start still waits, and the record stays TODO.
 func TestFreshSandboxRefused(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	playpen, _, _ := f.sandboxed(t)
 	line := "playpen: refusal.cwd.ungranted: cwd /x is outside every granted root — run 01J9"
-	f.rex.Edit(func(s *rextest.State) {
-		s.Exits = map[string]string{playpen: line + "\n"}
-		s.Fail = map[string]string{"start": "did not start"}
-	})
+	f.rex.Edit(func(s *rextest.State) { s.Exits = map[string]string{playpen: line + "\n"} })
 	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err == nil || !strings.Contains(err.Error(), "playpen refused the run: "+line) || strings.Contains(err.Error(), "did not start") {
 		t.Fatalf("err %v, want playpen's line", err)
+	}
+	// The wait ended within two looks at the new pane, not at its patience.
+	looks := 0
+	for _, c := range f.rex.Calls() {
+		if c == "process w1/p9" {
+			looks++
+		}
+	}
+	if looks < 1 || looks > 2 {
+		t.Errorf("%d looks at the pane, want one or two", looks)
 	}
 	if f.records(t) != f.initial {
 		t.Errorf("the records changed:\n%s", f.records(t))
