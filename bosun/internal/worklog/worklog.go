@@ -490,9 +490,16 @@ func (c *Client) Transition(ctx context.Context, id, to, summary string) error {
 	return err
 }
 
+// Held is one sandboxed run whose publish `refresh` held for the signing agent.
+type Held struct {
+	Item   string `json:"item"`
+	Reason string `json:"reason"`
+}
+
 // Refreshed is what bosun reads of a `refresh`'s result.
 type Refreshed struct {
 	Applied  int      // the changes the evidence proved and refresh wrote: a merged PR's DONE, a closed tab
+	Held     []Held   // the sandboxed runs whose publish refresh held, and why
 	Warnings []string // one line each, as the worklog says them
 }
 
@@ -507,12 +514,13 @@ func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
 	}
 	var v struct {
 		Applied  []json.RawMessage `json:"applied"`
+		Held     []Held            `json:"held"`
 		Warnings []string          `json:"warnings"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Refreshed{}, fmt.Errorf("worklog note refresh: %w", err)
 	}
-	return Refreshed{Applied: len(v.Applied), Warnings: v.Warnings}, nil
+	return Refreshed{Applied: len(v.Applied), Held: v.Held, Warnings: v.Warnings}, nil
 }
 
 func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, error) {

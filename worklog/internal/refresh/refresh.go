@@ -74,6 +74,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -147,7 +148,7 @@ type Applied struct {
 	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
 	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's verdict (publish.review); published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
+	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's verdict (publish.review); held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 }
 
@@ -158,13 +159,34 @@ type Skipped struct {
 	Reason string `json:"reason" jsonschema:"why it was left as it is: what each check found"`
 }
 
+// Held is a sandboxed run whose publish refresh held for the signing agent (spec §9.2): nothing
+// was pushed and the next refresh tries again.
+type Held struct {
+	Item   string `json:"item" jsonschema:"the record's id"`
+	Ref    string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
+	Reason string `json:"reason" jsonschema:"why the publish was held: the signing agent's own line"`
+}
+
 // Plan is the evidence gathered from one read of the records: the changes it proves, and the
 // records it proves nothing about.
 type Plan struct {
 	moves    []move
 	skipped  []Skipped
+	held     []Held
 	warnings []string
 	triage   []triageOp // the triage records' changes (triage.go), made after the moves
+}
+
+// Held returns the sandboxed runs whose publish Gather held for the signing agent, in record-id
+// order.
+func (p Plan) Held() []Held {
+	return slices.Clone(p.held)
+}
+
+func (p *Plan) recordHeld(m move) {
+	if m.pub != nil && m.pub.held != "" {
+		p.held = append(p.held, Held{Item: m.Item, Ref: m.Ref, Reason: m.pub.held})
+	}
 }
 
 // Warnings returns the findings Gather made that are not about one record's move, one line each:
@@ -374,6 +396,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 			if r.rep.State == ReportInReview && g.Publish != nil {
 				var reason string
 				if m, reason = g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false); reason != "" {
+					p.recordHeld(m)
 					p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
 					if m.pub.stale {
 						return
@@ -394,7 +417,8 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 				reasons = append(reasons, "not published: the report changed since it was applied")
 			} else {
 				pm, reason := g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false)
-				if !pm.pub.stale && pm.pub.publish != rec.Publish {
+				p.recordHeld(pm)
+				if !pm.pub.stale && (pm.pub.publish != rec.Publish || (pm.pub.summary != "" && pm.pub.summary != rec.Summary)) {
 					p.moves = append(p.moves, pm)
 				}
 				if reason == "" {
@@ -688,6 +712,9 @@ func (m move) apply(tx *record.Tx, date string) error {
 		}
 		if m.pub.pane != "" {
 			r.Pane = m.pub.pane
+		}
+		if m.pub.summary != "" {
+			r.Summary = m.pub.summary
 		}
 	}
 	return tx.Update(r)

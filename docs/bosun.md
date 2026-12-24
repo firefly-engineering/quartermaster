@@ -916,7 +916,9 @@ jj -R <vault repo> config set --repo signing.behavior drop
 ```
 
 This covers the vault only. A sandboxed run's publish is never pushed unsigned: it is held, and
-tried again at each refresh until the agent signs ([spec §9.2](spec.md#92-task_dispatch)).
+tried again at each refresh until the agent signs ([spec §9.2](spec.md#92-task_dispatch)); each
+tick's log prints one line per held publish (`bosun: refresh: <id>: publish held: …`), and the
+record's summary says the same, written once.
 
 `PATH` is the module's: setting `environment.PATH` fails evaluation with an assertion; use
 `extraPath`.

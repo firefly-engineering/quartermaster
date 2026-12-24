@@ -85,14 +85,34 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 			fail := e.fakeSigner(c.behavior)
 			e.write(fail, c.line+"\n")
 
-			for range 2 {
-				_, skipped := e.v.run(e.rec)
-				if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "publish held: signing failed: "+c.line) {
-					t.Fatalf("skipped %+v", skipped)
+			wantReason := "signing failed: " + c.line
+			wantSummary := HeldPrefix + " " + wantReason
+			wantHeld := []Held{{Item: "r-7", Ref: "o/r#7", Reason: wantReason}}
+			for i := range 2 {
+				before := e.v.all()
+				plan := e.v.gather(e.rec)
+				if !slices.Equal(plan.Held(), wantHeld) {
+					t.Fatalf("refresh %d: held %+v, want %+v", i+1, plan.Held(), wantHeld)
+				}
+				applied, skipped, res, err := e.v.applyResult(plan)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, wantSummary) {
+					t.Fatalf("refresh %d: skipped %+v", i+1, skipped)
+				}
+				if i == 0 {
+					if len(applied) != 1 || !res.Changed {
+						t.Fatalf("first refresh: applied %+v, changed %v", applied, res.Changed)
+					}
+				} else {
+					if len(applied) != 0 || res.Changed || e.v.all() != before {
+						t.Fatalf("second refresh: applied %+v, changed %v", applied, res.Changed)
+					}
 				}
 				r := e.v.get("r-7")
-				if r.State != note.InProgress || r.Publish != record.PublishAwaiting || len(r.Branches) != 0 {
-					t.Fatalf("record %+v", r)
+				if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Summary != wantSummary || len(r.Branches) != 0 {
+					t.Fatalf("refresh %d: record %+v", i+1, r)
 				}
 				if e.originHas("feat") != "" || len(e.gh.prs) != 0 {
 					t.Fatal("a held run was pushed")
@@ -106,9 +126,19 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 			if err := os.Remove(fail); err != nil {
 				t.Fatal(err)
 			}
-			applied, skipped := e.v.run(e.rec)
+			plan := e.v.gather(e.rec)
+			if len(plan.Held()) != 0 {
+				t.Fatalf("after unlock: held %+v", plan.Held())
+			}
+			applied, skipped, err := e.v.apply(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+			}
+			if r := e.v.get("r-7"); r.Summary != prURL(1) {
+				t.Errorf("summary after publish = %q, want %q", r.Summary, prURL(1))
 			}
 			if got := e.originHas("feat"); got == "" || !e.signed(got) {
 				t.Errorf("origin's feat %q is missing or unsigned", got)
@@ -147,5 +177,82 @@ func TestPublishRefusesAMissingKey(t *testing.T) {
 	}
 	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, "publish refused: sign: ") {
 		t.Errorf("record %+v", r)
+	}
+}
+
+// An already-awaiting record gets its summary updated once when held, updated again if the hold
+// reason changes, left untouched on a repeat with the same reason, and replaced on refusal.
+func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+
+	// Apply the report first with no publisher configured so the record is already awaiting with
+	// the worker's summary ("done").
+	noPub := e.rec
+	noPub.Publish = nil
+	if applied, _ := e.v.run(noPub); len(applied) != 1 || e.v.get("r-7").Summary != "done" {
+		t.Fatalf("seed awaiting: applied %+v, record %+v", applied, e.v.get("r-7"))
+	}
+
+	fail := e.fakeSigner("drop")
+	e.write(fail, agentRefuses+"\n")
+
+	// First held refresh: writes the hold summary.
+	plan := e.v.gather(e.rec)
+	if want := []Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentRefuses}}; !slices.Equal(plan.Held(), want) {
+		t.Fatalf("held %+v, want %+v", plan.Held(), want)
+	}
+	applied, _, res, err := e.v.applyResult(plan)
+	if err != nil || len(applied) != 1 || applied[0].Publish != "held" || !res.Changed {
+		t.Fatalf("first hold: applied %+v, changed %v, err %v", applied, res.Changed, err)
+	}
+	if got, want := e.v.get("r-7").Summary, HeldPrefix+" signing failed: "+agentRefuses; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+
+	// Second held refresh with the same reason: nothing changes in the vault, still reported held.
+	before := e.v.all()
+	plan = e.v.gather(e.rec)
+	if len(plan.Held()) != 1 {
+		t.Fatalf("second hold: held %+v", plan.Held())
+	}
+	applied, _, res, err = e.v.applyResult(plan)
+	if err != nil || len(applied) != 0 || res.Changed || e.v.all() != before {
+		t.Fatalf("second hold: applied %+v, changed %v, err %v", applied, res.Changed, err)
+	}
+
+	// Different signing failure reason: summary updates once, repeat writes nothing.
+	e.write(fail, agentLost+"\n")
+	plan = e.v.gather(e.rec)
+	applied, _, res, err = e.v.applyResult(plan)
+	if err != nil || len(applied) != 1 || !res.Changed {
+		t.Fatalf("new reason: applied %+v, changed %v, err %v", applied, res.Changed, err)
+	}
+	if got, want := e.v.get("r-7").Summary, HeldPrefix+" signing failed: "+agentLost; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+	plan = e.v.gather(e.rec)
+	applied, _, res, err = e.v.applyResult(plan)
+	if err != nil || len(applied) != 0 || res.Changed {
+		t.Fatalf("repeat new reason: applied %+v, changed %v, err %v", applied, res.Changed, err)
+	}
+
+	// Refusal replaces the held summary and clears Held.
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	e.editJJConfig("key = \"", "key = \"/nonexistent")
+	plan = e.v.gather(e.rec)
+	if len(plan.Held()) != 0 {
+		t.Fatalf("after refusal: held %+v", plan.Held())
+	}
+	applied, _, err = e.v.apply(plan)
+	if err != nil || len(applied) != 1 || applied[0].To != "WAITING" {
+		t.Fatalf("refusal: applied %+v, err %v", applied, err)
+	}
+	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, RefusedPrefix+" sign: ") {
+		t.Errorf("record after refusal %+v", r)
 	}
 }

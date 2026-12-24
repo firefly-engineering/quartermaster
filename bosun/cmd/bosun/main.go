@@ -272,6 +272,9 @@ func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h hos
 	if r.Applied > 0 {
 		_, _ = fmt.Fprintf(stdout, "bosun: refreshed the note: %d change(s)\n", r.Applied)
 	}
+	for _, held := range r.Held {
+		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s: publish held: %s\n", held.Item, held.Reason)
+	}
 	for _, w := range r.Warnings {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s\n", w)
 	}

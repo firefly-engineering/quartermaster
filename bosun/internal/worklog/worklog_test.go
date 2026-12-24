@@ -279,3 +279,18 @@ func TestUpsertBatch(t *testing.T) {
 		t.Errorf("refused: %v", err)
 	}
 }
+
+func TestRefresh(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return []byte(`{"applied":[{"item":"a"}],"held":[{"item":"quartermaster-486","ref":"o/r#486","reason":"signing failed: agent refused operation"}],"warnings":["w"]}`), nil
+	}, "")
+	r, err := c.Refresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHeld := []Held{{Item: "quartermaster-486", Reason: "signing failed: agent refused operation"}}
+	if r.Applied != 1 || !slices.Equal(r.Held, wantHeld) || !slices.Equal(r.Warnings, []string{"w"}) {
+		t.Errorf("refresh = %+v", r)
+	}
+}

@@ -31,6 +31,9 @@ import (
 // RefusedPrefix starts the summary of a record whose run the publisher refused; attention lists it.
 const RefusedPrefix = "publish refused:"
 
+// HeldPrefix starts the summary of a record whose run's publish was held for the signing agent.
+const HeldPrefix = "publish held:"
+
 // The gates the publisher refuses at outside publish.Check's.
 const (
 	gateProject = "project"
@@ -53,6 +56,8 @@ type publishApply struct {
 	branches []string
 	pr       string
 	publish  string
+	held     string // why the publish was held (the signing agent's failure); "" when not held
+	summary  string // the summary to write without a transition (a held publish); "" for none
 	stale    bool   // the record changed before its branch names were recorded; skip Apply
 	pane     string // a reviewer dispatched: its pane, the record's from then
 }
@@ -94,12 +99,18 @@ func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, 
 		m.pub.stale = true
 		return m, "publish: " + changed.Error() + "; retried next refresh"
 	case err != nil && signing.Unavailable(err.Error()):
-		// Held: the record stays as it was, or awaiting when this move applies its report.
+		// Held: the record stays as it was, or awaiting when this move applies its report,
+		// with its summary naming the hold.
+		held := "signing failed: " + signing.Line(err.Error())
+		summary := HeldPrefix + " " + held
+		m.To, m.state = m.from.String(), m.from
+		m.Summary, m.Publish = summary, "held"
 		m.pub.publish = rec.Publish
 		if m.rep != nil {
 			m.pub.publish = record.PublishAwaiting
 		}
-		return m, "publish held: signing failed: " + signing.Line(err.Error()) + "; retried next refresh"
+		m.pub.held, m.pub.summary = held, summary
+		return m, summary + "; retried next refresh"
 	case err != nil:
 		m.pub.publish, m.Publish = record.PublishAwaiting, record.PublishAwaiting
 		return m, "publish: " + err.Error() + "; retried next refresh"

@@ -674,3 +674,77 @@ func TestRefreshUntrustsCheckout(t *testing.T) {
 		t.Errorf("trust files %q", got)
 	}
 }
+
+// TestRefreshHeldPublishCommitsOnce: a held publish is returned in RefreshOutput.Held on every
+// refresh, writes its summary to the record on the first, and makes no vault commit on a second
+// refresh held for the same reason.
+func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
+	t.Parallel()
+	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
+	reportBytes := []byte(`{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`)
+	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, refresh.ReportFile), reportBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := vaultDeps(t, map[string]string{
+		"r-7": recordSrc(t, "r-7",
+			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\n"+
+				"ws: "+ws+"\nrun: "+runOf("r-7")+"\n", "", ""),
+	})
+	const agentLine = "Couldn't sign message (signer): agent refused operation"
+	rec := refresh.Reconciler{
+		Tracker:   tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
+		Rex:       rex.Client{Run: noRun(t)},
+		Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
+		Projects:  config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
+		Publish:   func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
+		GH: func(_ context.Context, args ...string) ([]byte, error) {
+			if slices.Equal(args, []string{"api", "rate_limit"}) {
+				return []byte(`{"resources":{"core":{"limit":5000,"remaining":4000,"reset":1800000000},"graphql":{"limit":5000,"remaining":4000,"reset":1800000000}}}`), nil
+			}
+			if slices.Equal(args, []string{"api", "repos/o/r"}) {
+				return []byte(`{"default_branch":"main"}`), nil
+			}
+			return noRun(t)(context.Background(), args...)
+		},
+		Git: func(_ context.Context, args ...string) ([]byte, error) {
+			if len(args) >= 4 && args[2] == "ls-remote" {
+				return []byte("abc\trefs/heads/feat\n"), nil
+			}
+			return noRun(t)(context.Background(), args...)
+		},
+		JJ: func(_ context.Context, _ ...string) ([]byte, error) {
+			return nil, errors.New("Signing error\n" + agentLine)
+		},
+	}
+
+	wantHeld := []refresh.Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentLine}}
+	out1, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out1.Changed || !out1.Committed || !slices.Equal(out1.Held, wantHeld) {
+		t.Fatalf("first refresh: %+v", out1)
+	}
+	if got, want := d.rec(t, "r-7").Summary, refresh.HeldPrefix+" signing failed: "+agentLine; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+	head1 := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+
+	out2, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2.Changed || out2.Committed || len(out2.Applied) != 0 || !slices.Equal(out2.Held, wantHeld) {
+		t.Fatalf("second refresh: %+v", out2)
+	}
+	if head2 := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id"); head2 != head1 {
+		t.Errorf("second refresh made a vault commit: %s -> %s", head1, head2)
+	}
+}
