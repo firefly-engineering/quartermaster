@@ -33,6 +33,7 @@ type Meter struct {
 	Claude         map[string]func(ctx context.Context) ([]byte, error) // per claude account, reads its status-line JSON (CommandRunner, TokenRunner); nil or absent when none
 	CommandTimeout time.Duration                                        // bounds a Claude runner; <= 0 uses UsageCommandTimeout
 	Margin         float64                                              // [quota] pace_margin
+	Grace          float64                                              // [quota] grace
 	Now            func() time.Time                                     // the clock; nil is time.Now
 }
 
@@ -89,8 +90,8 @@ func (m Meter) Budget(ctx context.Context, a Account) Budget {
 	}
 	unknown := func(why string) Budget { return Budget{Verdict: Verdict{Unknown, why}} }
 	judge := func(ws []Window, taken, at time.Time) Budget {
-		slack, _ := Slack(ws, taken, at, m.Margin)
-		return Budget{Verdict: Evaluate(ws, taken, at, m.Margin), Windows: Uses(ws, taken, at), Slack: slack}
+		slack, _ := Slack(ws, taken, at, m.Margin, m.Grace)
+		return Budget{Verdict: Evaluate(ws, taken, at, m.Margin, m.Grace), Windows: Uses(ws, taken, at), Slack: slack}
 	}
 	switch a.Kind {
 	case KindAntigravity:

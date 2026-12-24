@@ -169,6 +169,7 @@ refactoring = "gemini-carbon"
 
 [quota]
 pace_margin = 0.05              # optional: how far a quota may be ahead of pace and still have headroom; set as bosun's
+grace = 0.05                    # optional: usage up to this always has headroom (the default); set as bosun's
 
 [projects]
 root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<repo>
@@ -260,7 +261,9 @@ pool; no pool is derived from `agy usage`'s prose. `[tier_minimum]` maps a work 
 name of the weakest model that may run it, and any model ranked at or above it qualifies; a tier
 it does not list, and an item with no tier, go to `default`. `[quota] pace_margin` is the
 fraction of a window's allowance a quota may be ahead of the pro-rated line and still have
-headroom; 0 is the line itself. The built-in defaults are one harness, `claude` (kind `claude`, no
+headroom; 0 is the line itself. `[quota] grace` is a fraction, 0 to 1, default 0.05: usage up to it
+always has headroom, however little of the window has gone by; 0 turns it off. The built-in
+defaults are one harness, `claude` (kind `claude`, no
 args), one model, `default`, with one channel on `claude` and no args, and `[tier_minimum]` naming
 only `default = "default"`: with no user harness, model or tier table, every tier runs on claude.
 A user file's `[harness.*]` replaces the whole built-in harness set, its `[[model]]` the built-in
@@ -280,7 +283,7 @@ After merging, each of these is a load error:
 - a channel has a `pool` and its harness is not of kind `antigravity`;
 - a harness and a model that, joined as `<harness>-<model>`, name an agent another channel's
   harness and model name too;
-- `quota.pace_margin` is not a fraction, 0 to 1;
+- `quota.pace_margin` or `quota.grace` is not a fraction, 0 to 1;
 - a harness has no `kind`;
 - a harness has a `trust_file` and is not of kind `antigravity`;
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude` or `antigravity`;
@@ -995,7 +998,7 @@ alone, not `prompt_send`'s. Then, in one switch:
    perimeter binds sends the developer starts as well as bosun's. Models are taken weakest
    first from the minimum up (skipping models with no channel inside the perimeter), and a model's
    channel is **available** when its quota's slack is 0 or more, where slack is
-   `elapsed / length + pace_margin - used` over the quota's worst window (a window with no reset
+   `max(elapsed / length + pace_margin, grace) - used` over the quota's worst window (a window with no reset
    time limits nothing; `internal/quota`'s `Slack`). The first model with an available channel
    wins, and among its channels the largest slack: a channel whose quota cannot be read is
    available but ranks after every channel with a reading, and a tie goes to the channel listed

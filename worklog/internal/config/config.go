@@ -177,6 +177,9 @@ type Quota struct {
 	// line and still be available: 0.05 lets it spend 5% of the window more than has elapsed. 0,
 	// the default, is the line itself. Set it as bosun's, so both judge a quota alike.
 	PaceMargin float64 `toml:"pace_margin"`
+	// Grace is the fraction of a window's allowance a quota may spend and still be available,
+	// however little of the window has elapsed. quota.DefaultGrace by default. Set it as bosun's.
+	Grace float64 `toml:"grace"`
 }
 
 // Model is a model at an effort, by a name the developer chooses (ADR 0024), and the channels
@@ -653,6 +656,7 @@ type Options struct {
 // Defaults returns the built-in configuration, before `~` expansion.
 func Defaults() Config {
 	return Config{
+		Quota:    Quota{Grace: quota.DefaultGrace},
 		Vault:    Vault{Dir: "worklog", Name: "worklog"},
 		Dispatch: Dispatch{WorkspaceRoot: "~/.local/share/quartermaster/worklog/workspaces"},
 		Harness: map[string]Harness{
@@ -934,6 +938,9 @@ func validateModels(cfg Config) error {
 	}
 	if m := cfg.Quota.PaceMargin; math.IsNaN(m) || m < 0 || m > 1 {
 		return fmt.Errorf("quota.pace_margin: %v is not a fraction, want 0 to 1", m)
+	}
+	if g := cfg.Quota.Grace; math.IsNaN(g) || g < 0 || g > 1 {
+		return fmt.Errorf("quota.grace: %v is not a fraction, want 0 to 1", g)
 	}
 	return nil
 }

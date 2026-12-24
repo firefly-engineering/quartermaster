@@ -15,21 +15,25 @@ func TestSlack(t *testing.T) {
 		margin  float64
 		want    float64
 		known   bool
+		grace   float64
 	}{
-		{"no window", nil, now, 0.1, 1.1, true},
-		{"half elapsed, a fifth used", []Window{win("5h", 0.2, 150*time.Minute)}, now, 0, 0.3, true},
-		{"the margin adds", []Window{win("5h", 0.2, 150*time.Minute)}, now, 0.1, 0.4, true},
-		{"over pace is negative", []Window{win("5h", 0.7, 150*time.Minute)}, now, 0, -0.2, true},
-		{"no reset time limits nothing", []Window{{Name: "5h", Used: 0.99, Len: 5 * time.Hour}}, now, 0, 1, true},
-		{"the worst window", []Window{win("5h", 0.4, 150*time.Minute), win("weekly", 0.5, 6*24*time.Hour)}, now, 0, 1.0/7 - 0.5, true},
-		{"a reading from before the reset", []Window{win("5h", 0.9, -time.Minute)}, now.Add(-time.Hour), 0, 0, false},
-		{"before the reset, another window over", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.9, 3*24*time.Hour)}, now.Add(-time.Hour), 0, 4.0/7 - 0.9, true},
-		{"before the reset, the other on pace", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.1, 3*24*time.Hour)}, now.Add(-time.Hour), 0, 0, false},
+		{"no window", nil, now, 0.1, 1.1, true, 0},
+		{"half elapsed, a fifth used", []Window{win("5h", 0.2, 150*time.Minute)}, now, 0, 0.3, true, 0},
+		{"the margin adds", []Window{win("5h", 0.2, 150*time.Minute)}, now, 0.1, 0.4, true, 0},
+		{"over pace is negative", []Window{win("5h", 0.7, 150*time.Minute)}, now, 0, -0.2, true, 0},
+		{"no reset time limits nothing", []Window{{Name: "5h", Used: 0.99, Len: 5 * time.Hour}}, now, 0, 1, true, 0},
+		{"the worst window", []Window{win("5h", 0.4, 150*time.Minute), win("weekly", 0.5, 6*24*time.Hour)}, now, 0, 1.0/7 - 0.5, true, 0},
+		{"a reading from before the reset", []Window{win("5h", 0.9, -time.Minute)}, now.Add(-time.Hour), 0, 0, false, 0},
+		{"before the reset, another window over", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.9, 3*24*time.Hour)}, now.Add(-time.Hour), 0, 4.0/7 - 0.9, true, 0},
+		{"before the reset, the other on pace", []Window{win("5h", 0.9, -time.Minute), win("weekly", 0.1, 3*24*time.Hour)}, now.Add(-time.Hour), 0, 0, false, 0},
+		{"under the floor, nothing elapsed", []Window{win("5h", 0.01, 5*time.Hour)}, now, 0, 0.04, true, 0.05},
+		{"over the floor, nothing elapsed", []Window{win("5h", 0.06, 5*time.Hour)}, now, 0, -0.01, true, 0.05},
+		{"past the floor", []Window{win("5h", 0.2, 150*time.Minute)}, now, 0.1, 0.4, true, 0.05},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got, known := Slack(tt.windows, tt.taken, now, tt.margin)
+			got, known := Slack(tt.windows, tt.taken, now, tt.margin, tt.grace)
 			if known != tt.known || (known && math.Abs(got-tt.want) > 1e-9) {
 				t.Errorf("Slack = %v, %v; want %v, %v", got, known, tt.want, tt.known)
 			}
@@ -40,14 +44,16 @@ func TestSlack(t *testing.T) {
 // The slack is negative exactly when Evaluate says over, and unknown exactly when it says unknown.
 func TestSlackAgreesWithEvaluate(t *testing.T) {
 	t.Parallel()
-	for _, used := range []float64{0, 0.3, 0.5, 0.51, 0.9} {
+	for _, used := range []float64{0, 0.01, 0.06, 0.3, 0.5, 0.51, 0.9} {
 		for _, margin := range []float64{0, 0.02, 0.1} {
-			for _, taken := range []time.Time{now, now.Add(-time.Hour)} {
-				ws := []Window{win("5h", used, 150*time.Minute), win("weekly", 0.4, -time.Minute)}
-				v := Evaluate(ws, taken, now, margin)
-				s, known := Slack(ws, taken, now, margin)
-				if v.State == Unknown == known || (v.State == Over) != (known && s < 0) {
-					t.Errorf("used %v margin %v taken %v: Evaluate %v, Slack %v %v", used, margin, taken, v.State, s, known)
+			for _, grace := range []float64{0, DefaultGrace, 0.6} {
+				for _, taken := range []time.Time{now, now.Add(-time.Hour)} {
+					ws := []Window{win("5h", used, 150*time.Minute), win("weekly", 0.4, -time.Minute)}
+					v := Evaluate(ws, taken, now, margin, grace)
+					s, known := Slack(ws, taken, now, margin, grace)
+					if v.State == Unknown == known || (v.State == Over) != (known && s < 0) {
+						t.Errorf("used %v margin %v grace %v taken %v: Evaluate %v, Slack %v %v", used, margin, grace, taken, v.State, s, known)
+					}
 				}
 			}
 		}

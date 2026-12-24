@@ -23,9 +23,11 @@ anything stop unattended dispatch from spending a plan's quota faster than it re
   so every claude harness shares one quota. An antigravity account has separate pools ("Gemini
   Models", "Claude and GPT models"); a harness may name the one it draws on as `pool`.
 - **Pacing.** An account is on pace when, for every window its CLI reports,
-  `used ≤ elapsed / length + pace_margin`, where `elapsed` is the time since the window's start
-  (its reset minus its length). `pace_margin` is neutral (0) by default. A window with no reset
-  time, unused or just reset, is on pace. While an account is ahead of pace, bosun picks nothing
+  `used ≤ max(elapsed / length + pace_margin, grace)`, where `elapsed` is the time since the
+  window's start (its reset minus its length). `pace_margin` is neutral (0) by default. `grace`
+  (0.05 by default) is a floor, so that a window that has only just reset is not ahead of pace. A
+  window with no reset time, unused or just reset, is on pace. While an account is ahead of pace,
+  bosun picks nothing
   whose tier routes to it: one event in `## Bosun`, cleared once it is back on pace. Running
   agents are never stopped, and what the developer starts by hand is never held; `attention`
   shows the account as ahead of pace.

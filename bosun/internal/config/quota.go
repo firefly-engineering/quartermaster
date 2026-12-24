@@ -12,11 +12,17 @@ type Quota struct {
 	// pro-rated line before bosun holds its picks: 0.05 lets it spend 5% of the window more than
 	// has elapsed. 0, the default, is the line itself.
 	PaceMargin float64 `toml:"pace_margin"`
+	// Grace is the fraction of a window's allowance an account may spend and never be held,
+	// however little of the window has elapsed. quota.DefaultGrace by default.
+	Grace float64 `toml:"grace"`
 }
 
 func (q Quota) validate() error {
 	if m := q.PaceMargin; math.IsNaN(m) || m < 0 || m > 1 {
 		return fmt.Errorf("pace_margin: %v is not a fraction, want 0 to 1", m)
+	}
+	if g := q.Grace; math.IsNaN(g) || g < 0 || g > 1 {
+		return fmt.Errorf("grace: %v is not a fraction, want 0 to 1", g)
 	}
 	return nil
 }

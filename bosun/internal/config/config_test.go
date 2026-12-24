@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
@@ -542,6 +543,37 @@ func TestLoadQuotaPaceMargin(t *testing.T) {
 			}
 			if err != nil || cfg.Quota.PaceMargin != tt.want {
 				t.Fatalf("margin = %v, %v; want %v", cfg.Quota.PaceMargin, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadQuotaGrace(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, toml string
+		want       float64
+		wantErr    string
+	}{
+		{"default", "", quota.DefaultGrace, ""},
+		{"default beside another key", "[quota]\npace_margin = 0.1\n", quota.DefaultGrace, ""},
+		{"set", "[quota]\ngrace = 0.2\n", 0.2, ""},
+		{"off", "[quota]\ngrace = 0\n", 0, ""},
+		{"over 1", "[quota]\ngrace = 1.5\n", 0, "quota.grace"},
+		{"negative", "[quota]\ngrace = -0.1\n", 0, "quota.grace"},
+		{"nan", "[quota]\ngrace = nan\n", 0, "quota.grace"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || cfg.Quota.Grace != tt.want {
+				t.Fatalf("grace = %v, %v; want %v", cfg.Quota.Grace, err, tt.want)
 			}
 		})
 	}
