@@ -359,6 +359,16 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if lacks, _ := sandbox.Preflight(d.Config, d.Sandbox.Env, on.HarnessName); len(lacks) > 0 {
 		return Result{}, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", rec.ID, strings.Join(lacks, "\n"))
 	}
+	sandboxCheckout := ""
+	if harness.Sandbox != "" {
+		sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
+	}
+	// Refused here, before anything is closed or made.
+	if sandboxCheckout == config.CheckoutWorkspace {
+		if err := d.Sandbox.CheckShared(); err != nil {
+			return Result{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+		}
+	}
 	wsName := j.name()
 	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName)
 	// The marker must be writable before anything is made that it would record.
@@ -404,10 +414,6 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	agentName := send.AgentName(repo, j.suffix(), taken)
-	sandboxCheckout := ""
-	if harness.Sandbox != "" {
-		sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
-	}
 	if res.Reused, err = d.workspace(ctx, j.repo, checkout, ws, wsName, sandboxCheckout); err != nil {
 		return Result{}, err
 	}
@@ -438,7 +444,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	defer func() { release() }()
 	if harness.Sandbox != "" {
 		run := sandbox.Run{
-			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName, Shared: sandboxCheckout == config.CheckoutWorkspace,
+			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName,
+			// A clone kept from before the project's mode changed shares nothing.
+			Shared:  sandboxCheckout == config.CheckoutWorkspace && !IsClone(ws),
 			Program: harness.Program(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
 			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 			Devshells: d.Config.DevshellRefs(j.repo), Library: d.Config.SandboxDevshell,

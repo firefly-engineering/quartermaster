@@ -127,6 +127,9 @@ func RunDir(dir, repo, name string) string {
 // that has none is not an error.
 func Remove(dir, repo, name string) error { return os.RemoveAll(RunDir(dir, repo, name)) }
 
+// shared reports whether r is granted the main checkout's store: a worker's run in a workspace.
+func (r Run) shared() bool { return r.Shared && r.Review == "" }
+
 // agy reports whether r runs agy, under playpen's agy kind; any other kind runs claude.
 func (r Run) agy() bool { return r.Kind == quota.KindAntigravity }
 
@@ -153,6 +156,11 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	}
 	if p.Dir == "" || p.Agents == "" {
 		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+	}
+	if r.shared() {
+		if err := p.CheckShared(); err != nil {
+			return nil, err
+		}
 	}
 	agy := r.agy()
 	if agy {
@@ -229,6 +237,11 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, err
 		}
 		wrapDir = wrapperDir(run)
+	}
+	if r.shared() {
+		if err := p.protect(ctx, r); err != nil {
+			return nil, err
+		}
 	}
 	doc, err := policy(profile, r, cl, exe, wrapDir, jjConfig, gitConfig)
 	if err != nil {
@@ -386,10 +399,7 @@ func missingTool(path string, tools []string) string {
 // revision it resolved to, when it has one (a rev or a narHash).
 func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root string) (closureOf, error) {
 	nix := func(args ...string) (string, error) { return p.run(ctx, "nix", p.Nix, p.Dir, args...) }
-	system := p.System
-	if system == "" {
-		system = hostSystem()
-	}
+	system := p.system()
 	var flake, cache string
 	if sh.ref == "" {
 		sum := sha256.Sum256(sh.lock)
@@ -545,8 +555,13 @@ type (
 		Areas map[string]area `yaml:"areas,omitempty"`
 	}
 	root struct {
-		Path string `yaml:"path"`
-		Mode string `yaml:"mode,omitempty"`
+		Path    string      `yaml:"path"`
+		Mode    string      `yaml:"mode,omitempty"`
+		Exclude []exclusion `yaml:"exclude,omitempty"`
+	}
+	exclusion struct {
+		Path    string   `yaml:"path"`
+		Classes []string `yaml:"classes,flow"`
 	}
 	area struct {
 		Lifetime    string `yaml:"lifetime"`
@@ -590,19 +605,28 @@ const (
 const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // roots are the directories r's policy grants, read-write: its checkout, and for a workspace
-// the store it shares with the main checkout. A reviewer's are its checkout, read-only, and its
+// the store it shares with the main checkout, less what git and jj run programs from
+// (gitExclusions, jjExclusions). A reviewer's are its checkout, read-only, and its
 // own directory.
 func (r Run) roots() []root {
 	if r.Review != "" {
 		return []root{{Path: r.Checkout, Mode: "read"}, {Path: r.Review, Mode: "readwrite"}}
 	}
 	roots := []root{{Path: r.Checkout, Mode: "readwrite"}}
-	if !r.Shared {
+	if !r.shared() {
 		return roots
 	}
-	roots = append(roots, root{Path: filepath.Join(r.Project, ".jj", "repo"), Mode: "readwrite"})
-	if fi, err := os.Stat(filepath.Join(r.Project, ".git")); err == nil && fi.IsDir() {
-		roots = append(roots, root{Path: filepath.Join(r.Project, ".git"), Mode: "readwrite"})
+	store := func(path string, excluded []string) {
+		s := root{Path: path, Mode: "readwrite"}
+		for _, x := range excluded {
+			s.Exclude = append(s.Exclude, exclusion{Path: x, Classes: []string{"write"}})
+		}
+		roots = append(roots, s)
+	}
+	repo := filepath.Join(r.Project, ".jj", "repo")
+	store(repo, jjExclusions(repo))
+	if git := filepath.Join(r.Project, ".git"); isDir(git) {
+		store(git, gitExclusions(git))
 	}
 	return roots
 }

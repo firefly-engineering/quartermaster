@@ -176,7 +176,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # Optional: an owner table applies to every repo of that owner; a repo's own entry overrides it key by key.
 # [projects."arbora-partners/*"]
 # accounts = ["work"]           # perimeter: only these accounts may run this owner's work (ADR 0024)
-# sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj only (ADR 0025)
+# sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj and macOS only (ADR 0025)
 # publish = { review = true }   # a reviewer agent's verdict before a sandboxed run is published (§9.2); off by default
 # sandbox_devshell = ["go"]     # a sandboxed run's devshells: [sandbox_devshell] names or flake references, over its own flake
 
@@ -367,7 +367,8 @@ and every other key is either an `<owner>/*` table applying to every repo of tha
 project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
 account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout ([ADR 0025],
 [§9.2]): `clone`, the default, a local clone of the main checkout with its objects hardlinked; or
-`workspace`, a jj workspace of the main checkout, whose store the run then shares. It has no
+`workspace`, a jj workspace of the main checkout, whose store the run then shares, on macOS
+only: elsewhere its dispatch is refused, and config check still accepts it. It has no
 effect on an unsandboxed harness. `root`, like every path here, expands a leading `~`.
 
 A sandboxed run's devshells ([§9.2]), first match:
@@ -1263,7 +1264,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      which `playpen check` must accept. The policy's profile and workspace are
      `qm-<owner>-<repo>`, with the run's checkout as a `readwrite` root (with `sandbox_checkout
      = "workspace"`, the main checkout's store too: `<main>/.jj/repo`, and `<main>/.git` when
-     colocated, never its working copy), the closure, the
+     colocated, never its working copy, each with a `write` exclusion for what git and jj run
+     programs from, which the dispatch first creates when missing; off macOS such a dispatch is
+     refused before anything is made, [ADR 0025]), the closure, the
      harness's program (by absolute path) and the generated config files as its toolchain, a persistent shared
      area `home`, and the environment `PATH` (the devshell's, then
      `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
