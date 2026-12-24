@@ -2,8 +2,8 @@
 name: mass-implement
 description: >-
   Implement a batch of ready-for-agent tickets that form a dependency DAG, on one
-  harness (claude or omp). Fans out a fresh sub-agent per ticket (each applies the
-  `implement` skill + `/code-review` in its own checkout, taught the shared spec as global
+  harness (claude or omp). Fans out a fresh sub-agent per ticket (each implements its
+  ticket with `/tdd` + `/code-review` in its own checkout, taught the shared spec as global
   context), stacks each change on its dependencies, then LINEARIZES the whole DAG into one
   clean, conflict-resolved, mergeable PR stack before pushing. Use when asked to "tackle all
   the ready-for-agent tickets", "implement this stack/epic of tickets", run a batch work
@@ -57,10 +57,11 @@ For each ticket, spawn a **fresh** sub-agent with the harness's sub-agent tool (
   authoritative source for shared decisions; points at the specific design doc(s).
 - Names its checkout's absolute path (see *Isolation*) and points at the dependency code it
   builds on, already present there.
-- Instructs it to invoke the **`implement`** skill (TDD at seams → typecheck + single-file
-  tests often → full test suite once → **`/code-review`** → set the change description with a
-  Conventional Commit message). If a repo test harness/fake exists, tell it to test against
-  that, offline.
+- Instructs it to implement the ticket in this order: TDD at the agreed seams using
+  **`/tdd`** where possible → typecheck and run single test files often → run the full test
+  suite once at the end → review the work with **`/code-review`** → set the change
+  description with a Conventional Commit message. If a repo test harness/fake exists, tell it
+  to test against that, offline.
 - **Locks down VCS**: the agent describes its change and nothing else; it must NOT create
   branches/bookmarks, push, merge, or touch any other worktree, and fixes forward (never
   `jj undo`/`jj op restore`: the op log is shared with every sibling). It writes its PR title
