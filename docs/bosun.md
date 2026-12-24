@@ -382,6 +382,7 @@ when no project has one.
 max = 4                          # the most agents running at once in all, 1 or more
 max_in_review = 3                # optional, no limit when unset: hold the picks at this many IN_REVIEW items waiting on you, 1 or more
 batch_max = 4                    # optional, no cap when unset: the most issues in one batch, 2 or more (ADR 0023)
+stale_after = "30m"              # optional, no check when unset: raise an event for a ready issue skipped this long for an unexpected reason (below)
 
 [projects."acme/web".dispatch]
 tier = "basic-implementation"    # optional: a fallback tier for the project's items, from the worklog skill's tier table
@@ -525,6 +526,30 @@ issue today, which a lookup of today's note alone missed. The dispatch of a reco
 checkout from an earlier dispatch finds that agent in rex by the name it is about to use. It
 refuses, naming the pane, while that agent is working or blocked, and the issue is not started
 twice; a finished agent's tab is closed first ([§9.2](spec.md)).
+
+### Stale skips
+
+A ready issue that does not start, tick after tick, is otherwise only a line in the log. With
+`[dispatch] stale_after` set (a positive Go duration; no default), each ready issue the pass
+skips has a reason that is one of two kinds, decided where the skip is made:
+
+- **expected**: a cap is full, a [quota](#quota) or a [preflight](#preflight) holds the harness,
+  the issue has an open [blocker](#blocked-issues), its record is claimed (`IN_PROGRESS`,
+  `IN_REVIEW`, `WAITING`), its project is switched off, or a [ritual](#rituals) is due;
+- **unexpected**: everything else, among them a `TODO` record of another kind than `issue`, a
+  `DONE` or `DROPPED` record of an issue that is open and ready, a `TODO` record with a pane or a
+  checkout, a `TODO` batch of yours that holds the issue, a Linear issue no project resolves whose
+  triage record is finished, a dispatch that fails, and a record or blocker that cannot be read.
+
+In `stale.json` in its state directory bosun keeps, per ready issue, since when it has been
+skipped for the same unexpected reason. A dispatch, an expected reason, or the issue leaving the
+ready list clears it, and another reason starts the clock over. A tick that does not list a
+project's issues (a full cap, a `max_in_review` hold, a due ritual, a listing that failed) says
+nothing of them: the clock and the event stay. Once the reason has held for longer than
+`stale_after`, the tick raises a `stale-<id>` [event](#events), one per issue, closed by the
+first tick that finds the issue dispatched, no longer ready or no longer skipped for that
+reason. The skip lines of the output are the same with the check on or off. With `stale_after`
+unset no state is kept, no event is raised and an open one is closed.
 
 ### Order
 
@@ -1282,6 +1307,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `preflight-<harness>` | `bosun-preflight-<harness>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, which belongs to no project: its record has no repo. `<harness>` is sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
+| `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

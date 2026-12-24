@@ -37,6 +37,7 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 			var err error
 			if open, err = r.openBlockers(ctx, m.issue, in); err != nil {
 				r.fail(repo, err) // it is held, and what depends on it with it
+				r.skipped(m.issue.Ref, repo, "its blockers could not be read")
 				continue
 			}
 		}
@@ -97,6 +98,9 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		return candidate{}, false
 	}
 	c := best
+	for _, m := range ms {
+		c.members = append(c.members, m.issue)
+	}
 	c.run = func(ctx context.Context) error {
 		b := worklog.NewBatch{Repo: repo, Title: fmt.Sprintf("Batch of %d: %s", len(ms), list), Tier: tier, Prompt: batchPrompt(repo, list, ms)}
 		for _, m := range ms {

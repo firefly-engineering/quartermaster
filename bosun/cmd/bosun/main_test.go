@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/stale"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -549,6 +551,9 @@ esac
 	}
 	if !slices.Equal(auth, []string{"lin_key_for_test"}) {
 		t.Errorf("Linear saw Authorization %q, want the key the command printed, once", auth)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir(home), stale.File)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale state with no stale_after: %v", err)
 	}
 	if strings.Contains(withoutActiveCall(string(calls)), "off") || strings.Contains(out.String()+errb.String(), "lin_key_for_test") {
 		t.Errorf("an unopted project was touched, or the key was printed:\n%s\n%s%s", calls, &out, &errb)
@@ -1096,7 +1101,7 @@ esac
 	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
 		h.now = func() time.Time { return now }
 		var out bytes.Buffer
-		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil, func() {}); err != nil {
+		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil, nil, func() {}); err != nil {
 			t.Fatalf("%v\n%s", err, &out)
 		}
 	}

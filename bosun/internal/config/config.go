@@ -118,6 +118,9 @@ func (c Config) validate() error {
 		func(p Project) bool { return p.Dispatch != nil }) {
 		errs = append(errs, errors.New("dispatch.max is required, the global cap, once a project has a dispatch table"))
 	}
+	if c.Dispatch != nil && c.Dispatch.StaleAfter != "" && c.Dispatch.Stale() <= 0 {
+		errs = append(errs, fmt.Errorf("dispatch.stale_after %q: want a positive duration such as \"30m\"", c.Dispatch.StaleAfter))
+	}
 	for _, ws := range slices.Sorted(maps.Keys(c.Linear)) {
 		if err := c.Linear[ws].validate(); err != nil {
 			errs = append(errs, fmt.Errorf("linear.%q.%w", ws, err))

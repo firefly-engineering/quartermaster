@@ -29,6 +29,15 @@ type candidate struct {
 	objective bool          // an unsettled objective of today's note names it
 	weight    int           // its project's weight
 	run       func(ctx context.Context) error
+	members   []tracker.Issue // a batch's issues; none for one issue's candidate
+}
+
+// starts are the issues c starts.
+func (c candidate) starts() []tracker.Issue {
+	if len(c.members) > 0 {
+		return c.members
+	}
+	return []tracker.Issue{c.issue}
 }
 
 // noPriority sorts after the lowest real priority: Linear's priority 0 means none.

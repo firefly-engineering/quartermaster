@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
@@ -55,6 +56,31 @@ func QuotaKind(account, pool string) Kind {
 // PreflightKind is the kind of the event of a sandboxed harness failing its preflight:
 // `preflight-<harness>`, sanitised as [Project] does, with no repo.
 func PreflightKind(harness string) Kind { return Kind("preflight-" + Project(harness)) }
+
+// stalePrefix starts the kind of the event of a ready issue that stays skipped.
+const stalePrefix = "stale-"
+
+// StaleKind is the kind of the event of the ready issue whose records have the id id being
+// skipped for an unexpected reason for too long: `stale-<id>`, sanitised as [Project] does. Each
+// issue has its own event.
+func StaleKind(id string) Kind { return Kind(stalePrefix + Project(id)) }
+
+// OpenStale is the kinds of the open events of [StaleKind] of project repo, among the open records
+// items: what a pass that looked at repo clears when it raises them no more.
+func OpenStale(items []worklog.Item, repo string) []Kind {
+	var kinds []Kind
+	for _, i := range items {
+		rest, ok := strings.CutPrefix(i.ID, "bosun-")
+		if !ok || i.Repo != repo || i.Kind != worklog.KindEvent || !strings.HasPrefix(rest, stalePrefix) {
+			continue
+		}
+		rest, _, _ = strings.Cut(rest, again)
+		if kind, ok := strings.CutSuffix(rest, "-"+Project(repo)); ok {
+			kinds = append(kinds, Kind(kind))
+		}
+	}
+	return kinds
+}
 
 // Event is a condition that holds: for the project named by Repo, or for no project at all when
 // Repo is empty, one event for the whole tick whose record has no repo.
@@ -292,6 +318,9 @@ func summary(kind Kind) string {
 	if strings.HasPrefix(string(kind), "preflight-") {
 		return "cleared: the preflight passes"
 	}
+	if strings.HasPrefix(string(kind), stalePrefix) {
+		return "cleared: the issue is no longer skipped for that reason"
+	}
 	return summaries[kind]
 }
 
@@ -369,6 +398,13 @@ func PreflightFailed(harness string, failures []string) Event {
 	}
 	return Event{Kind: PreflightKind(harness), Title: fmt.Sprintf("bosun holds dispatches to harness %s, its preflight fails: %s; fix it, the next tick checks again",
 		line(harness, 60), line(strings.Join(why, "; "), 200))}
+}
+
+// Stale is the event of the ready issue ref of project repo, whose records have the id id, being
+// skipped since since for reason.
+func Stale(repo, id, ref, reason string, since time.Time) Event {
+	return Event{Kind: StaleKind(id), Repo: repo, Title: fmt.Sprintf("bosun has skipped %s since %s: %s; fix the cause, or start the issue yourself",
+		ref, since.UTC().Format("2006-01-02 15:04 UTC"), line(reason, 160))}
 }
 
 // QuotaOver is the event of a quota, an account and its pool ("" for none), being ahead of pace:

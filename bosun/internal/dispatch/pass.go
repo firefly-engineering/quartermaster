@@ -24,6 +24,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/stale"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -67,6 +68,13 @@ type Pass struct {
 	// Backoff is the state that spaces out re-checking an unchanged PR (package backoff); nil
 	// checks every one every pass.
 	Backoff *backoff.Store
+	// Stale keeps since when each ready issue has been skipped for the same unexpected reason
+	// (package stale); nil raises no event for one.
+	Stale *stale.Store
+	// Off is the projects with a dispatch table that the developer switched off, which cfg no
+	// longer holds: their issues are skipped as expected, so what is kept of them and their events
+	// go.
+	Off     []string
 	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
 	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone
 	Out     io.Writer // what the pass did, a line each
@@ -123,7 +131,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 			repos = append(repos, repo)
 		}
 	}
-	if len(repos) == 0 {
+	if len(repos) == 0 && len(p.Off) == 0 {
 		return nil
 	}
 	slices.Sort(repos)
@@ -140,7 +148,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
 		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
-		triageRan: map[string]bool{}, triageOpen: map[string]bool{}}
+		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
 		return r.say(r.gate.sayGlobal())
@@ -172,6 +180,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		r.pick(ctx, r.unheld(repos), left)
 	}
 	r.settle(repos, !held)
+	r.settleStale(repos)
 	return errors.Join(r.errs...)
 }
 
@@ -251,8 +260,37 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 			r.triaged[c.repo] = triageFailed
 			r.Events.Raise(events.TriageFailed(c.repo, c.issue.Ref.String(), err))
 			r.errs = append(r.errs, err)
+			r.skipped(c.issue.Ref, c.repo, "the dispatch of its triage failed")
 		case err != nil:
 			r.fail(c.repo, err)
+			for _, is := range c.starts() {
+				r.skipped(is.Ref, c.repo, "its dispatch failed")
+			}
+		}
+	}
+}
+
+// skipped keeps that the ready issue ref of project repo was skipped for reason, which is
+// unexpected. Every skip that is not said here is an expected one: a cap, a quota, a preflight,
+// an open blocker, a claimed record, a ritual, or its project switched off.
+func (r *run) skipped(ref tracker.Ref, repo, reason string) {
+	r.skips = append(r.skips, stale.Skip{Ref: ref.String(), ID: itemID(ref), Repo: repo, Reason: reason})
+}
+
+// settleStale raises an event for each issue overdue among the skipped ones, and clears the open
+// ones of the others, in the projects the pass looked at or that are switched off.
+func (r *run) settleStale(repos []string) {
+	looked := func(repo string) bool { return r.looked[repo] || slices.Contains(r.Off, repo) }
+	for _, o := range r.Stale.Update(r.skips, looked) {
+		r.Events.Raise(events.Stale(o.Repo, o.ID, o.Ref, o.Reason, o.Since))
+	}
+	// A raise wins over a clear.
+	for _, repo := range slices.Concat(repos, r.Off) {
+		if !looked(repo) {
+			continue
+		}
+		for _, kind := range events.OpenStale(r.day.Items, repo) {
+			r.Events.Clear(kind, repo)
 		}
 	}
 }
@@ -318,6 +356,10 @@ type run struct {
 	// triageRan holds the projects the triage pass started a triage in, and triageOpen those it
 	// left one in: held, capped or failed.
 	triageRan, triageOpen map[string]bool
+	// skips are the ready issues skipped for an unexpected reason, and looked the projects whose
+	// ready issues were all listed (settleStale).
+	skips  []stale.Skip
+	looked map[string]bool
 	// statuses are rex's agents' statuses by pane, read once when the unblock step first needs them.
 	statuses map[string]string
 	// budgets is each quota's budget as read this tick, and tierHolds each tier's quota hold
@@ -464,6 +506,7 @@ func (r *run) userName(ctx context.Context, dir string) (string, error) {
 func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	var cs []candidate
 	issues, err := r.issues(ctx, repo)
+	listed := err == nil
 	if err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
 		r.unlisted[repo] = true
@@ -492,6 +535,7 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	}
 	cs = append(cs, r.grouped(ctx, repo, ms)...)
 	tasks, err := r.privateIssues(ctx, repo)
+	r.looked[repo] = listed && err == nil
 	if err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
 		r.unlisted[repo] = true
@@ -516,6 +560,7 @@ func (r *run) waits(ctx context.Context, repo string, is tracker.Issue) bool {
 	on, err := r.openBlockers(ctx, is, nil)
 	if err != nil {
 		r.fail(repo, err)
+		r.skipped(is.Ref, repo, "its blockers could not be read")
 		return true
 	}
 	if len(on) == 0 {
@@ -626,11 +671,12 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		switch {
 		case err != nil:
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
+			r.skipped(is.Ref, repo, "its record could not be read")
 			return member{}, false
 		case closed != nil && closed.Kind == worklog.KindTriage && closed.State == "DONE":
 			m.reopen = true // the triage is finished, not the issue's work (ADR 0027)
 		case closed != nil:
-			r.skipClaimed(ref, *closed)
+			r.skipClaimed(repo, is.Ref, *closed)
 			return member{}, false
 		}
 	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Kind == worklog.KindIssue:
@@ -641,6 +687,9 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 				// Someone else's plan, or a batch that has started: the issue is its to run.
 				if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is in the batch ^%s, which is %s", ref, it.ID, b.ID, b.State)); err != nil {
 					r.report(err)
+				}
+				if !b.Claimed() { // a batch of the developer's, which nothing has started
+					r.skipped(is.Ref, repo, fmt.Sprintf("^%s is in the batch ^%s, which is %s and not bosun's to start", it.ID, b.ID, b.State))
 				}
 				return member{}, false
 			}
@@ -656,13 +705,26 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s %s", ref, items[0].ID, why)); err != nil {
 			r.report(err)
 		}
+		r.skipped(is.Ref, repo, fmt.Sprintf("^%s is a TODO %s record, not an issue", items[0].ID, items[0].Kind))
 		return member{}, false
 	default:
-		r.skipClaimed(ref, items[0]) // a record past TODO, or a dispatch, is no new work
+		// A record past TODO, or a dispatch, is no new work. Of several, one that an agent or the
+		// developer works is the one that says why.
+		it := items[0]
+		if i := slices.IndexFunc(items, claimed); i >= 0 {
+			it = items[i]
+		}
+		r.skipClaimed(repo, is.Ref, it)
 		m.running = slices.ContainsFunc(items, r.runsAlone)
 		return m, m.running
 	}
 	return m, true
+}
+
+// claimed reports whether an agent or the developer works record it, which is why an issue that
+// has it is expected to be left alone.
+func claimed(it worklog.Item) bool {
+	return it.State == "IN_PROGRESS" || it.State == "IN_REVIEW" || it.State == "WAITING"
 }
 
 // runsAlone reports whether an agent works item it on its own, not as a member of a started batch.
@@ -741,7 +803,7 @@ func (r *run) ensureRecord(ctx context.Context, m member) (string, error) {
 		return "", fmt.Errorf("dispatch: %s: %w", ref, err)
 	}
 	if it.Claimed() {
-		r.skipClaimed(ref, it)
+		r.skipClaimed(m.repo, m.issue.Ref, it)
 		return "", nil
 	}
 	return it.ID, nil
@@ -757,8 +819,9 @@ func (r *run) recordOf(ctx context.Context, by worklog.RecordBy) (*worklog.Item,
 	return &it, nil
 }
 
-// skipClaimed says that the issue ref is left alone because its record is claimed, marked or finished.
-func (r *run) skipClaimed(ref string, it worklog.Item) {
+// skipClaimed says that the issue ref of project repo is left alone because its record is
+// claimed, marked or finished. Only the first is expected.
+func (r *run) skipClaimed(repo string, ref tracker.Ref, it worklog.Item) {
 	why := it.State
 	if it.State == "TODO" {
 		switch {
@@ -770,6 +833,9 @@ func (r *run) skipClaimed(ref string, it worklog.Item) {
 	}
 	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, why)); err != nil {
 		r.report(err)
+	}
+	if !claimed(it) {
+		r.skipped(ref, repo, fmt.Sprintf("^%s is %s", it.ID, why))
 	}
 }
 
@@ -843,15 +909,22 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		// A closed triage record is not listed: the question is settled, or the developer dropped it.
 		if closed, err := r.recordOf(ctx, worklog.RecordBy{ID: id}); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", is.Ref, err))
+			r.skipped(is.Ref, repo, "its triage record could not be read")
 			return candidate{}, false
 		} else if closed != nil {
+			if !claimed(*closed) {
+				r.skipped(is.Ref, repo, fmt.Sprintf("no project resolves it, and its triage ^%s is %s", closed.ID, closed.State))
+			}
 			return candidate{}, false
 		}
 	}
 	needsInfo := slices.Contains(is.Labels, LabelNeedsInfo)
 	ident := is.Ref.Team + "-" + strconv.Itoa(is.Ref.N)
 	switch {
-	case have && (worklog.Terminal(t.State) || t.State == "WAITING"):
+	case have && worklog.Terminal(t.State):
+		r.skipped(is.Ref, repo, fmt.Sprintf("no project resolves it, and its triage ^%s is %s", t.ID, t.State))
+		return candidate{}, false
+	case have && t.State == "WAITING":
 		return candidate{}, false
 	case needsInfo:
 		r.ask(ctx, repo, id, ident, is, have)
@@ -899,11 +972,13 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 			Title: ident + ": " + title(is.Title, ident) + " (" + is.URL + ")"}
 		if _, err := r.Notes.UpsertItem(ctx, it); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
+			r.skipped(is.Ref, repo, "no project resolves it, and the question could not be asked")
 			return
 		}
 	}
 	if err := r.Notes.Transition(ctx, id, "WAITING", Question); err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: ^%s stays as it was: %w", ref, id, err))
+		r.skipped(is.Ref, repo, "no project resolves it, and the question could not be asked")
 		return
 	}
 	r.byID[id] = worklog.Item{Repo: repo, ID: id, State: "WAITING"}
