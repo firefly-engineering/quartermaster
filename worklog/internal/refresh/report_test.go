@@ -399,3 +399,25 @@ func TestBookmarkCheckNeverRunsTheCloneConfig(t *testing.T) {
 		t.Error("the clone's fsmonitor ran")
 	}
 }
+
+// TestNewReports: what bosun's probe is told is what refresh would apply.
+func TestNewReports(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
+	v.add("p", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: plain\nws: "+sandboxedWS(t, waitingReport)+"\n")
+	v.add("bad", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, `{"state":"DONE"}`)+"\n")
+	rec := sandboxedReconciler(t, bookmarks(t, "feat"))
+	news := func() map[string]string {
+		return rec.NewReports(t.Context(), []*record.Record{v.get("w"), v.get("p"), v.get("bad")})
+	}
+	got := news()
+	if len(got) != 1 || got["w"] == "" {
+		t.Fatalf("NewReports = %v, want w alone", got)
+	}
+	v.run(rec)
+	if after := news(); len(after) != 0 {
+		t.Errorf("NewReports once applied = %v", after)
+	}
+}

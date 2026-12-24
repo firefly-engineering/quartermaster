@@ -45,7 +45,11 @@ type Store struct {
 	path      string
 	base, max time.Duration
 	// Now is the clock, replaced by tests.
-	Now     func() time.Time
+	Now func() time.Time
+	// Active makes every ref due, and leaves the schedule of an unchanged one as it was, so it
+	// resumes when Active is off again (docs/bosun.md, "Pace").
+	Active  bool
+	changed bool
 	entries map[string]entry
 }
 
@@ -74,7 +78,7 @@ func (s *Store) slack() time.Duration { return s.base / 2 }
 
 // Due reports whether key is to be checked now: it has no state, or its time has come.
 func (s *Store) Due(key string) bool {
-	if s == nil {
+	if s == nil || s.Active {
 		return true
 	}
 	e, ok := s.entries[key]
@@ -89,11 +93,22 @@ func (s *Store) Observe(key, fingerprint string) {
 		return
 	}
 	iv := s.base
-	if e, ok := s.entries[key]; ok && e.Fingerprint == fingerprint {
-		iv = min(e.Interval*2, s.max)
+	if e, ok := s.entries[key]; ok {
+		switch {
+		case e.Fingerprint != fingerprint:
+			s.changed = true
+		case s.Active:
+			return
+		default:
+			iv = min(e.Interval*2, s.max)
+		}
 	}
 	s.entries[key] = entry{Fingerprint: fingerprint, Interval: iv, Next: s.Now().Add(iv)}
 }
+
+// Changed reports whether an Observe of this Store found a known ref different from its last
+// check.
+func (s *Store) Changed() bool { return s != nil && s.changed }
 
 // Forget drops key: its next check is due at once.
 func (s *Store) Forget(key string) {

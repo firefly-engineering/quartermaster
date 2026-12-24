@@ -34,9 +34,9 @@ esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml active "*) `+activeAnswer(inactive)+` ;;
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
-  "note --config /w/worklog.toml projects {}") echo '{"projects":[]}' ;;
+  "note --no-wake --config /w/worklog.toml active "*) `+activeAnswer(inactive)+` ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --no-wake --config /w/worklog.toml projects {}") echo '{"projects":[]}' ;;
   *) echo '{}' ;;
 esac
 `)

@@ -22,7 +22,7 @@ func TestPulse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"note", "--config", "/w/worklog.toml", "pulse",
+	want := []string{"note", "--no-wake", "--config", "/w/worklog.toml", "pulse",
 		`{"cap":3,"budgets":[{"account":"work","windows":[{"name":"5h","used":0.4,"elapsed":0.5,"reset":"2026-12-20T14:00:00Z"}]},{"account":"home","unknown":"no reading"}]}`}
 	if !slices.Equal(got, want) {
 		t.Errorf("args %q, want %q", got, want)

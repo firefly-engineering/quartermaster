@@ -135,6 +135,9 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # model_minter = ["playpen-minter-agy", "--agy", "/opt/homebrew/bin/agy"]  # argv: reads the host's own agy login
 # github_minter = ["mint-gh-read-only"]
 #
+# [bosun]                       # optional: the bosun a verb run by hand wakes (bosun.md, "Pace")
+# wake = "~/.local/share/quartermaster/bosun/wake"
+#
 # [playpen]
 # command = "playpen"           # the executable, a path or a name on PATH; "playpen" when absent
 #
@@ -221,6 +224,11 @@ flag of its own. `sandbox_toolchain`, optional with `sandbox` only, is a list of
 every policy generated for the harness grants read-only as toolchain roots, beside its program:
 for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has no default. `[playpen] command` is the playpen executable, a path or a name looked up on `PATH`,
 `playpen` when absent.
+
+`[bosun] wake`, optional, is an absolute path (`~` expanded): a verb the developer runs by hand
+that changes a record or publishes writes that file, which starts [bosun](bosun.md#pace)'s next
+tick at once. `--no-wake` turns it off for one call, which bosun's own calls pass. The MCP
+server's tools never write it.
 
 `[publish]` holds the **publisher**'s gates (§9.2) for every project: `deny`, path globs no
 published change may touch (`internal/glob`: `path.Match` per segment, `**` spans directories);
@@ -855,6 +863,10 @@ returns at once and waits on nothing: the tab's own process learns the action ex
 click. The tab stays open after the program ends, to read its output. A sentence action, or a name no
 `[[rituals]]` entry has, opens nothing and is an error. `ritual` is a CLI command only, not a tool: an agent
 never runs an action, and quartermaster runs one only for a click.
+
+`worklog reports` prints `{"reports": {<record id>: <hash>}}`: the sandboxed runs' report files `refresh` would
+apply and has not ([§9.2]), for [bosun](bosun.md#pace)'s probe. It reads the records and the checkouts, calls no
+network and writes nothing. It is a CLI command only, not a tool.
 
 `worklog quota record --account <name>` keeps the usage of an account ([ADR 0020]): it reads on stdin the JSON
 Claude Code passes a status line ([statusline](https://code.claude.com/docs/en/statusline)): `rate_limits.five_hour`

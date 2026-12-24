@@ -114,6 +114,43 @@ let
       interval = 300;
     };
   };
+  pace = {
+    probeInterval = 30;
+    activeInterval = 60;
+    idleInterval = 300;
+    activeHold = 900;
+  };
+  pacedHome = homeWith {
+    programs.quartermaster.worklog = {
+      enable = true;
+      settings.vault.repo = "/vault";
+    };
+    programs.quartermaster.bosun = pace // {
+      enable = true;
+    };
+  };
+  halfPaced = homeWith {
+    programs.quartermaster.bosun = {
+      enable = true;
+      interval = 300;
+      probeInterval = 30;
+    };
+  };
+  refusesHalfPace = !(builtins.tryEval halfPaced.activationPackage.drvPath).success;
+  # The pace is launchd's: it replaces the interval there, and Linux refuses it without one.
+  paceTimer =
+    if pkgs.stdenv.hostPlatform.isDarwin then
+      let
+        job = pacedHome.config.launchd.agents.bosun.config;
+      in
+      job.StartInterval == 30
+      && job.WatchPaths == [ "/Users/check/.local/share/quartermaster/bosun/wake" ]
+      && boundTick pacedHome == "300s"
+      # A config with only `interval` yields the job it did before.
+      && config.launchd.agents.bosun.config.WatchPaths == null
+      && !(config.programs.quartermaster.bosun.settings ? pace)
+    else
+      !(builtins.tryEval pacedHome.activationPackage.drvPath).success;
   overridden = homeWith {
     programs.quartermaster.worklog.enable = true;
     programs.quartermaster.bosun = {
@@ -206,6 +243,8 @@ assert envExtra;
 assert refusesEnvPath;
 assert workCommand;
 assert backoffTick;
+assert refusesHalfPace;
+assert paceTimer;
 {
   package = qm.worklog;
   bosun = qm.bosun;
@@ -239,6 +278,14 @@ assert backoffTick;
       grep -qFx 'command = "${pkgs.lib.getExe qm.worklog}"' ${bosunToml}
       grep -qFx '[backoff]' ${bosunToml}
       grep -qFx 'tick = "300s"' ${bosunToml}
+      ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+        paced=${pacedHome.config.xdg.configFile."quartermaster/bosun.toml".source}
+        grep -qFx '[pace]' "$paced"
+        grep -qFx 'active = "60s"' "$paced"
+        grep -qFx 'hold = "900s"' "$paced"
+        grep -qFx 'wake = "/Users/check/.local/share/quartermaster/bosun/wake"' \
+          ${pacedHome.config.xdg.configFile."quartermaster/worklog.toml".source}
+      ''}
       grep -qF 'unknown key bogus' ${refusedBosun}/testBuildFailure.log
       test "$(cat ${refusedBosun}/testBuildFailure.exit)" = 1
       ${pkgs.lib.optionalString (!pkgs.stdenv.hostPlatform.isDarwin) ''

@@ -55,6 +55,49 @@ type host struct {
 	now      func() time.Time
 	exe      string    // this executable's path, which a ritual's tab runs; "" when unknown
 	stdin    io.Reader // what `quota record` reads; nil reads nothing
+	wake     *waker    // run sets it: what a verb run by hand does to wake bosun
+}
+
+// waker writes bosun's wake file once a verb run by hand has changed a record or published
+// (docs/bosun.md, "Pace"). The file is written when the verb is done, so bosun reads what it
+// left. A nil *waker, or one with no path, wakes none.
+type waker struct {
+	path  string // [bosun] wake; "" for no bosun
+	off   bool   // --no-wake: bosun is the caller
+	dirty bool
+}
+
+// mark records that there is something to wake bosun for.
+func (w *waker) mark() {
+	if w != nil {
+		w.dirty = true
+	}
+}
+
+// wrote marks a change to a record.
+func (w *waker) wrote(rel string) {
+	if strings.HasPrefix(rel, record.Dir+"/") {
+		w.mark()
+	}
+}
+
+// flush writes the wake file when marked; a failure is said on stderr and fails nothing, as
+// bosun's own pace serves the change later.
+func (w *waker) flush(stderr io.Writer, now func() time.Time) {
+	if w == nil || !w.dirty || w.off || w.path == "" {
+		return
+	}
+	if now == nil {
+		now = time.Now
+	}
+	err := os.MkdirAll(filepath.Dir(w.path), 0o755)
+	if err == nil {
+		// New content, not only a new time: launchd watches the file.
+		err = os.WriteFile(w.path, []byte(now().UTC().Format(time.RFC3339Nano)+"\n"), 0o644)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog: waking bosun:", err)
+	}
 }
 
 func osHost() host {
@@ -86,11 +129,14 @@ func usage(stderr io.Writer) int {
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog config check [--config <file>]\n"+
 		"       worklog preflight [--config <file>]\n"+
+		"       worklog reports [--config <file>] [--vault <repo>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
 
 func run(args []string, stdout, stderr io.Writer, h host) int {
+	h.wake = &waker{}
+	defer h.wake.flush(stderr, h.now)
 	if len(args) == 0 {
 		return usage(stderr)
 	}
@@ -121,6 +167,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return publishVerb(args[1:], stdout, stderr, h)
 	case "config":
 		return configVerb(args[1:], stderr, h)
+	case "reports":
+		return reportsVerb(args[1:], stdout, stderr, h)
 	case "preflight":
 		return preflightVerb(args[1:], stdout, stderr, h)
 	case "quota":
@@ -188,6 +236,9 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		err = verifyPrivate(context.Background(), &cfg, h, stderr)
 	}
+	if err == nil && h.wake != nil {
+		h.wake.path = cfg.Bosun.Wake
+	}
 	if err == nil && strings.HasPrefix(args[2], qmnote.RitualPrefix) {
 		// A ritual record's ▶ button shares the prompt buttons' one Shell command, which hands its
 		// vault, date and record id to send (spec §9.1): its id opens the ritual's tab.
@@ -195,7 +246,7 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err == nil {
 		d := deps(cfg, h)
-		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env}
+		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env, Wrote: d.Wrote}
 		var sent qmsend.Sent
 		sent, err = qmsend.Sender{Config: cfg, Meter: d.Meter, Engine: e, Rex: d.Rex, Env: d.Env, Exe: d.Exe}.
 			Send(context.Background(), args[0], args[1], args[2])
@@ -295,6 +346,7 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		var res review.Result
 		if res, err = deps(cfg, h).Review(context.Background(), date, rest[0], h.stdin, stdout); err == nil {
+			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, res)
 		}
 	}
@@ -321,6 +373,7 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		var a refresh.Applied
 		if a, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force); err == nil {
+			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, a.Item, a.To, a.Summary)
 		}
 	}
@@ -385,6 +438,28 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		}
 	}
 	return code
+}
+
+// reportsVerb is `worklog reports`: the sandboxed runs' report files no record has applied, as
+// JSON, `{"reports": {<record id>: <hash>}}`, for bosun's probe. It reads local state only.
+func reportsVerb(args []string, stdout, stderr io.Writer, h host) int {
+	cfg, rest, err := configFlags("reports", args, stderr, h)
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
+		return usage(stderr)
+	}
+	if err == nil {
+		var out struct {
+			Reports map[string]string `json:"reports"`
+		}
+		if out.Reports, err = deps(cfg, h).Reports(context.Background()); err == nil {
+			err = json.NewEncoder(stdout).Encode(out)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog reports:", err)
+		return 1
+	}
+	return 0
 }
 
 // quotaVerb is `worklog quota record --account <name>` (ADR 0020): it keeps the status line JSON
@@ -472,6 +547,7 @@ func newConfigFlags(name string, stderr io.Writer) (fs *flag.FlagSet, cfgFile, v
 	fs.SetOutput(stderr)
 	cfgFile = fs.String("config", "", "the config file, instead of the default one")
 	vault = fs.String("vault", "", "the repo holding the vault, overriding vault.repo")
+	fs.Bool("no-wake", false, "wake no bosun: the caller is bosun itself")
 	return fs, cfgFile, vault
 }
 
@@ -491,6 +567,9 @@ func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra
 	})
 	if err == nil {
 		err = verifyPrivate(context.Background(), &cfg, h, stderr)
+	}
+	if err == nil && h.wake != nil {
+		h.wake.path, h.wake.off = cfg.Bosun.Wake, fs.Lookup("no-wake").Value.String() == "true"
 	}
 	return cfg, fs.Args(), err
 }
@@ -614,7 +693,11 @@ func deps(cfg config.Config, h host) tools.Deps {
 	git, _ := h.lookPath("git")
 	gh, _ := h.lookPath("gh")
 	rex, _ := h.lookPath("rex")
-	return tools.Deps{Config: cfg, Meter: quotaMeter(cfg, h), Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
+	var wrote func(string)
+	if h.wake != nil {
+		wrote = h.wake.wrote
+	}
+	return tools.Deps{Wrote: wrote, Config: cfg, Meter: quotaMeter(cfg, h), Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
 		GHCache: ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		Ritual:  ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
@@ -772,6 +855,7 @@ func serve(args []string, stderr io.Writer, h host) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	h.wake = nil // the server's tools are the agents', not the developer's
 	s, err := server.New(version, tools.All(deps(cfg, h))...)
 	if err == nil {
 		err = s.Run(ctx, &mcp.StdioTransport{})

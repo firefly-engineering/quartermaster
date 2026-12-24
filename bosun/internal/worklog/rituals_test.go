@@ -25,7 +25,7 @@ func TestRituals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"note", "--config", "/w/worklog.toml", "rituals", "{}"}; !slices.Equal(got, want) {
+	if want := []string{"note", "--no-wake", "--config", "/w/worklog.toml", "rituals", "{}"}; !slices.Equal(got, want) {
 		t.Errorf("args %q, want %q", got, want)
 	}
 	if len(r.States) != 3 || !r.States[0].Global() || r.States[0].Harness() != "" || r.States[0].Project() != "" {

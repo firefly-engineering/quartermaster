@@ -1,6 +1,8 @@
 # programs.quartermaster.bosun for home-manager (docs/bosun.md): the bosun binary, `settings`
 # projected into quartermaster/bosun.toml, and a timer running `bosun tick` every `interval`
-# seconds: a launchd agent on darwin, a systemd user service and timer on Linux.
+# seconds: a launchd agent on darwin, a systemd user service and timer on Linux. On darwin the
+# pace options replace `interval`: the agent fires every `probeInterval`, and when the worklog
+# writes the wake file.
 { packages }:
 {
   config,
@@ -13,8 +15,35 @@ let
   worklogCfg = config.programs.quartermaster.worklog;
   toml = pkgs.formats.toml { };
   inherit (pkgs.stdenv.hostPlatform) isDarwin;
-  scheduled = cfg.enable && cfg.interval != null;
+  paceOptions = [
+    cfg.probeInterval
+    cfg.activeInterval
+    cfg.idleInterval
+    cfg.activeHold
+  ];
+  paceStated = lib.any (v: v != null) paceOptions;
+  paceComplete = lib.all (v: v != null) paceOptions;
+  # launchd only, for now: Linux keeps the single interval.
+  paced = isDarwin && paceComplete;
+  scheduled = cfg.enable && (cfg.interval != null || paced);
+  # bosun's state directory, which also holds its log.
   logDir = "${config.home.homeDirectory}/.local/share/quartermaster/bosun";
+  wakeFile = "${logDir}/wake";
+  seconds = n: "${toString n}s";
+  paceOption =
+    example: description:
+    lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      inherit example;
+      description = ''
+        ${description}
+
+        In seconds. No default. State all of `probeInterval`, `activeInterval`, `idleInterval`
+        and `activeHold`, or none. launchd only for now: Linux ignores them and needs
+        `interval`.
+      '';
+    };
   # The timer runs with a bare PATH from launchd or systemd: the profile's bin first, so the
   # tools home-manager installs resolve, then the extra entries, then the system defaults.
   timerPath = lib.concatStringsSep ":" (
@@ -77,6 +106,17 @@ in
       '';
     };
 
+    probeInterval = paceOption 30 ''
+      How often the timer fires. A firing reads local state only and runs a full tick when one
+      is due (docs/bosun.md, "Pace").
+    '';
+
+    activeInterval = paceOption 60 "Seconds between full ticks while things are changing.";
+
+    idleInterval = paceOption 300 "Seconds between full ticks otherwise.";
+
+    activeHold = paceOption 900 "How long after the last change bosun stays active.";
+
     settings = lib.mkOption {
       inherit (toml) type;
       default = { };
@@ -90,8 +130,12 @@ in
       {
         assertions = [
           {
-            assertion = cfg.interval != null;
-            message = "programs.quartermaster.bosun.interval is not set: state, in seconds, how often `bosun tick` runs; bosun has no default.";
+            assertion = cfg.interval != null || paced;
+            message = "programs.quartermaster.bosun.interval is not set: state, in seconds, how often `bosun tick` runs; bosun has no default. (On darwin the four pace options may replace it.)";
+          }
+          {
+            assertion = paceStated -> paceComplete;
+            message = "programs.quartermaster.bosun: state all of probeInterval, activeInterval, idleInterval and activeHold, or none.";
           }
           {
             assertion = !(cfg.environment ? PATH);
@@ -106,9 +150,16 @@ in
         );
         # The backoff's tick is the timer's interval, which bosun cannot see: derive it, never state
         # it twice. A value the developer sets in `settings` wins.
-        programs.quartermaster.bosun.settings.backoff.tick = lib.mkIf (cfg.interval != null) (
-          lib.mkDefault "${toString cfg.interval}s"
+        # When paced, the wait after a change is the idle one.
+        programs.quartermaster.bosun.settings.backoff.tick = lib.mkIf (cfg.interval != null || paced) (
+          lib.mkDefault (seconds (if paced then cfg.idleInterval else cfg.interval))
         );
+        programs.quartermaster.bosun.settings.pace = lib.mkIf paced {
+          active = lib.mkDefault (seconds cfg.activeInterval);
+          idle = lib.mkDefault (seconds cfg.idleInterval);
+          hold = lib.mkDefault (seconds cfg.activeHold);
+        };
+        programs.quartermaster.worklog.wakeFile = lib.mkIf paced wakeFile;
         xdg.configFile."quartermaster/bosun.toml" = lib.mkIf (cfg.settings != { }) {
           source =
             let
@@ -135,11 +186,12 @@ in
             EnvironmentVariables = cfg.environment // {
               PATH = timerPath;
             };
-            StartInterval = cfg.interval;
+            StartInterval = if paced then cfg.probeInterval else cfg.interval;
             ProcessType = "Background";
             StandardOutPath = "${logDir}/tick.log";
             StandardErrorPath = "${logDir}/tick.log";
-          };
+          }
+          // lib.optionalAttrs paced { WatchPaths = [ wakeFile ]; };
         };
       })
 

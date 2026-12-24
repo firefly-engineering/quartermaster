@@ -32,7 +32,7 @@ func TestProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"note", "--config", "/c/worklog.toml", "read", "{}"}; !slices.Equal(got[0], want) {
+	if want := []string{"note", "--no-wake", "--config", "/c/worklog.toml", "read", "{}"}; !slices.Equal(got[0], want) {
 		t.Errorf("args = %q, want %q", got[0], want)
 	}
 	if len(p.Branches) != 2 || !p.Branches["bw-a1b2-1"] || !p.Branches["ENG-4"] || p.NextPart != 4 {
@@ -49,7 +49,7 @@ func TestProject(t *testing.T) {
 	if p, err := New(run, "").Project(t.Context(), "o/none"); err != nil || p.Section || len(p.Branches) != 0 {
 		t.Errorf("project with no section = %+v, %v", p, err)
 	}
-	if got[1][1] != "read" {
+	if got[1][2] != "read" {
 		t.Errorf("without a config, args = %q", got[1])
 	}
 }
@@ -163,7 +163,7 @@ func TestWritePart(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"repo":"o/r","n":2,"kind":"Land","title":"Auto-merged","icon":"✅","body":"- x"}`
-	if got[1] != "part" || got[2] != want {
+	if got[2] != "part" || got[3] != want {
 		t.Errorf("args = %q, want part %s", got, want)
 	}
 }
@@ -184,7 +184,7 @@ func TestUpsertItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"repo":"o/r","ref":"acme/ENG-412","title":"T","tier":"design","kind":"issue"}`; got[0][1] != "item" || got[0][2] != want {
+	if want := `{"repo":"o/r","ref":"acme/ENG-412","title":"T","tier":"design","kind":"issue"}`; got[0][2] != "item" || got[0][3] != want {
 		t.Errorf("args = %q, want item %s", got[0], want)
 	}
 	if it.ID != "acme-eng-412" || it.Claimed() || it.Kind != KindIssue {
@@ -196,10 +196,10 @@ func TestUpsertItem(t *testing.T) {
 	if err := c.Transition(t.Context(), it.ID, "WAITING", "question: x"); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"item":"acme-eng-412","mode":"fresh"}`; got[1][1] != "dispatch" || got[1][2] != want {
+	if want := `{"item":"acme-eng-412","mode":"fresh"}`; got[1][2] != "dispatch" || got[1][3] != want {
 		t.Errorf("dispatch args = %q, want %s", got[1], want)
 	}
-	if !strings.Contains(got[2][2], `"item":"acme-eng-412"`) {
+	if !strings.Contains(got[2][3], `"item":"acme-eng-412"`) {
 		t.Errorf("transition args = %q", got[2])
 	}
 
@@ -207,13 +207,13 @@ func TestUpsertItem(t *testing.T) {
 	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-error-o-r", Repo: "o/r", Kind: KindEvent, Title: "E"}); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"id":"bosun-error-o-r","repo":"o/r","title":"E","kind":"event"}`; got[3][2] != want {
+	if want := `{"id":"bosun-error-o-r","repo":"o/r","title":"E","kind":"event"}`; got[3][3] != want {
 		t.Errorf("event args = %q, want %s", got[3], want)
 	}
 	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-budget", Kind: KindEvent, Title: "B"}); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"id":"bosun-budget","title":"B","kind":"event"}`; got[4][2] != want {
+	if want := `{"id":"bosun-budget","title":"B","kind":"event"}`; got[4][3] != want {
 		t.Errorf("event of no project, args = %q, want %s", got[4], want)
 	}
 }
@@ -229,11 +229,11 @@ func TestRecord(t *testing.T) {
 	if err != nil || !ok || it.ID != "web-9" || it.State != "DONE" || !it.Claimed() {
 		t.Fatalf("%+v %v %v", it, ok, err)
 	}
-	if got[1] != "record" || got[2] != `{"ref":"o/web#9"}` {
+	if got[2] != "record" || got[3] != `{"ref":"o/web#9"}` {
 		t.Errorf("args = %q", got)
 	}
 	reply = `{"record":null}`
-	if _, ok, err := c.Record(t.Context(), RecordBy{ID: "x"}); ok || err != nil || got[2] != `{"id":"x"}` {
+	if _, ok, err := c.Record(t.Context(), RecordBy{ID: "x"}); ok || err != nil || got[3] != `{"id":"x"}` {
 		t.Errorf("none: %v %v %q", ok, err, got)
 	}
 }
@@ -269,7 +269,7 @@ func TestUpsertBatch(t *testing.T) {
 		t.Fatalf("%+v, %v", it, err)
 	}
 	want := `{"id":"wave-1","repo":"o/r","title":"T","tier":"design","prompt":"/mass-implement o/r #1 #2","members":["r-1","r-2"]}`
-	if got[1] != "batch" || got[2] != want {
+	if got[2] != "batch" || got[3] != want {
 		t.Errorf("args = %q, want batch %s", got, want)
 	}
 	c = New(func(context.Context, ...string) ([]byte, error) {

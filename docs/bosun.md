@@ -13,8 +13,10 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 | Command | Does |
 |---|---|
 | `bosun version` | prints the version |
-| `bosun tick [--config <file>]` | runs one pass |
+| `bosun tick [--config <file>]` | runs one pass; with a [`[pace]`](#pace) table, only when one is due |
 | `bosun config check [--config <file>]` | loads the config and exits 0 when valid, touching no state directory or network (the home-manager module runs it when building `bosun.toml`); it checks the file only, not what a launch needs ([preflight](#preflight)) |
+
+With a [`[pace]`](#pace) table, `tick` first probes whether a pass is due, and exits when not.
 
 `tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
@@ -52,6 +54,69 @@ the developer invoked it: a `warnings` line when a resource is below 10%, and it
 prints `bosun: another pass is running; nothing to do` and exits 0, since the timer fires
 again. The lock is the open descriptor's, so the OS frees it when its holder dies. The
 worklog's lock (spec §7) waits up to a timeout; bosun's never waits, so the two share no code.
+
+## Pace
+
+A tick every 5 minutes is slow while the developer is reviewing what it produces, and a full
+tick every minute all day is wasted. With a `[pace]` table the timer fires often, and each
+firing decides from local state whether to run a full tick
+([ADR 0026](adr/0026-bosun-probes-often-and-ticks-at-a-pace.md)):
+
+```toml
+[pace]
+active = "60s"   # between full ticks while things are changing
+idle = "5m"      # between full ticks otherwise; at least active
+hold = "15m"     # how long after the last change bosun stays active
+```
+
+The three keys are Go durations, have no default and are stated together. Without the table
+every firing is a full tick and there is no wake. The home-manager module writes the table from
+its [pace options](#packaging).
+
+### The probe
+
+The probe reads bosun's state directory and, through `worklog reports`, the records and the
+runs' directories. It calls no network and takes no pass lock. When no full tick is due the
+process exits 0 having printed nothing. A full tick is due, in this order:
+
+| `reason` | when |
+|---|---|
+| `wake` | the wake file is there |
+| `report` | an `IN_PROGRESS` sandboxed run has a report `refresh` would apply that no full tick has started with |
+| `active`, `idle` | the pace's interval has passed since the last full tick ended (2 s early counts) |
+
+`worklog reports` answers with what `refresh` compares: the reports that pass its checks and
+differ from the hash on their record ([spec §9.2](spec.md#92-task_dispatch)). A worklog that
+cannot answer has none, and the next tick due by the clock reports why.
+
+### The wake
+
+The wake is the file `wake` in the state directory. The worklog writes it
+(`[bosun] wake`, [spec §3](spec.md#3-configuration)) once a verb the developer ran by hand is
+done and has changed a record or published: `review`, `publish`, `claim`, `ritual`, a `send`
+from a ▶ button, and any `note` verb that changes a record. bosun's own calls pass `--no-wake`,
+and the MCP server's tools, which are the agents', write none. A full tick clears the wake as it
+starts, under the pass lock, so one written while it runs is served by the next firing.
+
+### Active and idle
+
+bosun is **active** until `hold` after its last **change**, kept with the end of the last full
+tick in `pace.json` in the state directory. A change is a full tick that:
+
+- served a wake;
+- saw a watched PR differ from its last check: merged, closed, a new head, label, comment or
+  review (one with a body, or requesting changes), or a changed check or mergeability;
+- saw the worklog's `refresh` apply something;
+- saw an issue or private task ready that was not at the project's last listing;
+- dispatched, unblocked, published or merged.
+
+A tick that sees nothing leaves the time alone.
+
+While active, a watched PR's [backoff](#backoff) is not consulted: every one is re-checked at
+each full tick. An unchanged one keeps its schedule, which resumes when bosun goes idle.
+
+A tick that finds GitHub's budget under [`budget_floor`](#the-rate-limit-budget) leaves the pace
+idle, whatever the activity, until a tick finds it above. A wake and a report are still served.
 
 ## The ETag cache
 
@@ -857,6 +922,8 @@ check:
   the next tick.
 - A check that failed, or never ran for want of a call, leaves the entry as it was.
 
+While bosun is [active](#active-and-idle) every ref is due, and an unchanged one keeps its schedule.
+
 A ref that is not due is skipped without a call to GitHub: so with a 5 minute tick an unchanged
 PR is read after 5, 10, 20, 40, 80 minutes, then every 120. An entry is dropped when its ref is no
 longer watched: its item is not `IN_REVIEW`, its stack is gone or its project has no policy. A tick
@@ -878,7 +945,7 @@ tick = "5m"  # the interval of the timer running `bosun tick`, the wait after a 
 `tick` is bosun's belief of the timer's `interval` (the home-manager module's, in seconds), which
 it cannot see. The home-manager module sets it for you: `settings.backoff.tick` is
 `"<interval>s"` (`mkDefault`, so a `tick` in `settings` wins), written to `bosun.toml`, so the two
-cannot drift. Run `bosun tick` from some other timer and you set it to that timer's interval
+cannot drift. With the pace options it is `idleInterval`. Run `bosun tick` from some other timer and you set it to that timer's interval
 yourself. Neither value is a preference: they are timing defaults.
 
 ## Packaging
@@ -893,7 +960,9 @@ stays the default package. Both come from `nix/package.nix`, which builds the on
 programs.quartermaster.bosun = {
   enable = true;
   package = …;       # default: this flake's
-  interval = 300;    # seconds between passes; required, no default
+  interval = 300;    # seconds between passes; no default
+  # or, on darwin, in place of `interval` (see Pace):
+  # probeInterval = 30; activeInterval = 60; idleInterval = 300; activeHold = 900;
   settings = { };    # → quartermaster/bosun.toml
   extraPath = [ ];   # directories added to the timer's PATH; empty by default
   environment = { }; # extra environment variables for the timer; empty by default
@@ -951,16 +1020,27 @@ a launchd agent running `bosun tick` every `interval` seconds, logging to
 `~/.local/share/quartermaster/bosun/tick.log`; on Linux, a systemd user service (`Type=oneshot`)
 and a timer (`OnBootSec` and `OnUnitActiveSec` of `interval`).
 
+`probeInterval`, `activeInterval`, `idleInterval` and `activeHold`, in seconds, set the [pace](#pace).
+State all four or none; none has a default. On darwin they replace `interval`: the agent's
+`StartInterval` is `probeInterval`, its `WatchPaths` is the wake file, so a wake starts it
+without waiting, `settings.pace` and `backoff.tick` (the idle interval) are written for you, and
+with the worklog module's `settings` set, so is `[bosun] wake` in `worklog.toml`. A
+`worklog.toml` you keep by hand needs that key itself. Linux ignores the four and still needs
+`interval`: they are launchd-only for now.
+
 ### The log
 
 Every `bosun tick` frames its output with two lines on stdout, on every path out (a clean tick, a
 failed pass, and `another pass is running`):
 
 ```
-tick-start 2026-12-23T08:00:00Z pid=12345
+tick-start 2026-12-23T08:00:00Z pid=12345 reason=active
 …
 tick-end 2026-12-23T08:00:04Z duration=4s exit=0
 ```
+
+`reason` is there only with a [`[pace]`](#pace) table: `wake`, `report`, `active` or `idle`, why the
+tick ran. A firing that runs no tick prints nothing.
 
 Times are RFC 3339 in UTC, `duration` is how long the tick ran, and `exit` is the process's exit
 status. The lines between them are unchanged; any `bosun tick:` error on stderr is written before

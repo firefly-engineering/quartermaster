@@ -44,6 +44,10 @@ type Engine struct {
 	Env         []string      // jj's environment
 	LockTimeout time.Duration // 0 is DefaultLockTimeout
 
+	// Wrote, when set, is told of each file a mutation changed, by its path in the vault, once
+	// the change stands.
+	Wrote func(rel string)
+
 	// beforeCheck, when set, runs after the temp file is written and before the note is
 	// re-hashed, with the 0-based attempt: the tests' stand-in for Obsidian writing.
 	beforeCheck func(attempt int)
@@ -164,6 +168,16 @@ type FilesResult struct {
 	Changed   bool         // some file was written
 	Committed bool         // the files were committed as one jj change
 	Skipped   string       // why they were not committed, when they changed but were not
+}
+
+// wrote tells Wrote of the files changed.
+func (e *Engine) wrote(changed []fileState) {
+	if e.Wrote == nil {
+		return
+	}
+	for _, st := range changed {
+		e.Wrote(filepath.ToSlash(st.rel))
+	}
 }
 
 // MutateFiles is the one write path (ADR 0006, ADR 0021). Under the vault-wide lock it runs tx,
@@ -321,6 +335,7 @@ func (e *Engine) MutateFiles(ctx context.Context, date, tool string, tx Tx) (Fil
 	}
 
 	if !isJJ {
+		e.wrote(changed)
 		res.Skipped = e.Repo + " is not a jj repo"
 		return res, nil
 	}
@@ -336,6 +351,7 @@ func (e *Engine) MutateFiles(ctx context.Context, date, tool string, tx Tx) (Fil
 		}
 		return FilesResult{Files: unchanged(res.Files)}, err
 	}
+	e.wrote(changed)
 	res.Committed = true
 	return res, nil
 }

@@ -272,3 +272,14 @@ and whether the developer can step out, owes quick feedback, or needs a design s
 
 History: the open items of the previous note, each given a **verdict**: keep, defer or drop. Only in
 notes before **records**, which need none. _Avoid_ in new text.
+
+## Pace
+
+How often bosun runs a full tick when its timer fires more often than that: the **active**
+interval while it has lately seen or made a change, the **idle** one otherwise
+([ADR 0026](docs/adr/0026-bosun-probes-often-and-ticks-at-a-pace.md)).
+
+## Wake
+
+The file the worklog writes after a verb the developer ran by hand, which makes bosun tick at
+once. Only the developer's own actions write it, never bosun's or an agent's tools.

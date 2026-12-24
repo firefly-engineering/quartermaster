@@ -11,6 +11,10 @@
 let
   cfg = config.programs.quartermaster.worklog;
   toml = pkgs.formats.toml { };
+  # The wake file of a paced bosun beside this worklog; a value set in `settings` wins.
+  settings = lib.recursiveUpdate (lib.optionalAttrs (cfg.wakeFile != null) {
+    bosun.wake = cfg.wakeFile;
+  }) cfg.settings;
 in
 {
   options.programs.quartermaster.worklog = {
@@ -36,6 +40,13 @@ in
       '';
       description = "worklog.toml, key for key (spec §3).";
     };
+
+    wakeFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      internal = true;
+      description = "`[bosun] wake`, set by bosun's module when it is paced.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -43,7 +54,7 @@ in
     xdg.configFile."quartermaster/worklog.toml" = lib.mkIf (cfg.settings != { }) {
       source =
         let
-          raw = toml.generate "worklog.toml" cfg.settings;
+          raw = toml.generate "worklog.toml" settings;
         in
         pkgs.runCommand "worklog.toml" { } ''
           # Give the loader a home directory so `~` in paths expands as on the host.
