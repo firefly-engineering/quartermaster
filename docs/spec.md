@@ -1566,17 +1566,24 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      bookmark `qm/<name>/<bookmark>` for each fetched bookmark whose name does not start with
      `qm/`, then `jj git remote remove`; git: `git fetch <ws> '+refs/heads/*:refs/heads/qm/<name>/*'
      '^refs/heads/qm/*'`), so fetch-back never nests `qm/` bookmarks and never touches a bookmark
-     of the project's own. On removal, `refresh` fetches the clone's commits into the project's
-     store (leaving any commit only they kept to jj as abandoned work, or git's object store),
-     removes every `qm/<name>/…` bookmark for that run (and in a git project's publisher
-     repository, when present), and deletes the directory. So only work the
-     worker committed and bookmarked (git: put on a branch) is carried; uncommitted edits and
-     unbookmarked commits go with the directory. A fetch or bookmark removal that fails keeps the
-     clone and `ws=`, a skipped item the next `refresh` retries. `refresh` also sweeps any stale
+     of the project's own. On removal, the record being closed, `refresh` fetches the clone's
+     commits into the project's store, abandons those only the run keeps, removes every
+     `qm/<name>/…` bookmark for that run (a git project: deletes its `refs/heads/qm/<name>/`
+     branches, and does both in its publisher repository, when present), and deletes the
+     directory. Only the run keeps a commit of `qm/<name>/…` that is no ancestor of an immutable
+     commit (trunk among them), another bookmark (`origin`'s included, so an open PR's branch), a
+     tag or a workspace's working copy, and has no descendant but such commits: what was
+     published and merged, what the developer bookmarked or checked out, and what they built on,
+     stay. So no rewritten or pre-publish version of the run is left visible. Every fetch of the
+     run's commits, publishing's too, first abandons in the same way what an earlier one left.
+     Only work the worker committed and bookmarked (git: put on a branch) is carried, and an
+     abandoned commit is hidden, to be had by its id until the store is collected; uncommitted
+     edits and unbookmarked commits go with the directory. A fetch, abandon or bookmark removal
+     that fails keeps the clone and `ws=`, a skipped item the next `refresh` retries. `refresh` also sweeps any stale
      `qm/…` bookmarks (including nested ones) left in any project it meets when no live run of
      that name remains.
-     The branch (`issue-<N>`, `<team>-<n>`, the task id or the item id) is never deleted, merged or not: committed work stays
-     recoverable.
+     The branch (`issue-<N>`, `<team>-<n>`, the task id or the item id) of a workspace or worktree is never deleted, merged or not: committed work stays
+     recoverable. A clone's run is abandoned as above.
   9. A worker that can't finish moves its item to `WAITING` with its summary
      `question: …` (only a human can answer) or `stuck: …` (the work is beyond it). The
      claude agent reading the note escalates a `stuck:` item from a non-claude tier: it raises

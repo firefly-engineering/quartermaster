@@ -73,7 +73,8 @@ func (g *gatherer) signingJJ(ctx context.Context, args ...string) (out []byte, e
 // (jjFetch). A git project's are fetched with git into the store under refs/heads/qm/<name>/, as
 // on removal, imported, and each local bookmark set to its branch's commit: the publisher's
 // repository never exports, so a branch the publisher signed and the worker then moved would be
-// a conflict on import.
+// a conflict on import. Either way, what an earlier fetch of the run left is abandoned first
+// (abandonRun).
 func (g *gatherer) fetchRun(ctx context.Context, project, pub, ws, name string) error {
 	if pub == project {
 		return g.jjFetch(ctx, project, ws, name)
@@ -81,6 +82,9 @@ func (g *gatherer) fetchRun(ctx context.Context, project, pub, ws, name string) 
 	jj := func(args ...string) (string, error) {
 		out, err := g.signingJJ(ctx, append([]string{"-R", pub, "--ignore-working-copy"}, args...)...)
 		return string(out), err
+	}
+	if err := g.abandonRun(ctx, pub, name); err != nil {
+		return err
 	}
 	gitDir, err := jj("git", "root")
 	if err != nil {

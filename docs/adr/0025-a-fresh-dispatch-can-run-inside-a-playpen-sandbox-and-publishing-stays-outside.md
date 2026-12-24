@@ -280,3 +280,20 @@ refused.
   own workspace stays writable, its `.jj` and `.git` with it: a config planted there applies to
   a jj or git run in it outside the boundary, `refresh`'s own before it forgets the workspace
   included.
+
+## Amendment: a closed run's commits are abandoned (2026-12-24)
+
+[#524](https://github.com/firefly-engineering/quartermaster/issues/524): the fetch before a
+clone's removal left every commit it brought visible, so each published run left its unsigned
+originals, divergent with what was merged, and a dropped one left its commits.
+
+- **Removing a clone abandons what only its run keeps** (spec §9.2), in the project's repository,
+  or in the publisher's for a git project: after the fetch, the commits of `qm/<name>/…` that are
+  no ancestor of trunk, another bookmark (`origin`'s included), a tag or a working copy, and have
+  no descendant outside them. A record still open, `IN_REVIEW` too, keeps its checkout and so its
+  commits.
+- **Each fetch of a run first abandons what the last one left**: the publisher's unpushed
+  rewrites, and the versions the worker replaced.
+- **The fetch stays**, so the work of a closed run can still be had by commit id.
+- **A `workspace` run is not covered**: its commits are made in the project's store under the
+  worker's own bookmarks, which are never deleted.
