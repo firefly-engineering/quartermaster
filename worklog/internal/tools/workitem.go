@@ -41,6 +41,7 @@ type ItemUpsertInput struct {
 	Prompt *PromptInput `json:"prompt,omitempty" jsonschema:"the prompt its ▶ link sends, written as its qm-prompt block; sets run when the vault has a Shell commands id. null drops the prompt and run"`
 	Body   string       `json:"body,omitempty" jsonschema:"its free notes: the body outside the prompt block, replacing what it held; unchanged when absent"`
 	State  string       `json:"state,omitempty" jsonschema:"a new record's state, TODO when absent; item_transition moves an existing one"`
+	Reopen bool         `json:"reopen,omitempty" jsonschema:"bring a DONE record of kind triage back to TODO, without its summary, tier, route, prompt and marker: its issue is to be implemented, or triaged again. Refused for any other record"`
 
 	// null holds the fields given as an explicit JSON null, which decodes as an absent one does.
 	null struct{ prompt, ref, tier, route bool }
@@ -131,6 +132,11 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 		} else if r.Kind == record.KindAction {
 			return "", fmt.Errorf("%s is a manual action: action_upsert writes it", r.ID)
 		}
+		if in.Reopen {
+			if err := reopenTriage(r, out.Created); err != nil {
+				return "", err
+			}
+		}
 		if err := applyFields(r, in, ref); err != nil {
 			return "", err
 		}
@@ -165,6 +171,19 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 	}
 	out.RecordWritten = recordWritten(s.Path(id), res)
 	return out, nil
+}
+
+// reopenTriage brings the DONE triage record r back to TODO, dropping what its triage left on it.
+// Its issue is then free: to implement, when the triage settled it, or to triage again. It is the
+// one way a finished record reopens by a tool; refresh reopens the ones it closed itself.
+func reopenTriage(r *record.Record, created bool) error {
+	if created || r.Kind != record.KindTriage || r.State != note.Done {
+		return fmt.Errorf("%s: reopen is for a DONE record of kind triage, not a %s %s one", r.ID, r.State, r.Kind)
+	}
+	r.State, r.Summary, r.Closed = note.Todo, "", ""
+	r.Tier, r.Route, r.Pane, r.Model, r.Harness = "", "", "", "", ""
+	_, err := r.DropPrompt()
+	return err
 }
 
 // findForUpsert is the record the input names, nil when it has none yet.

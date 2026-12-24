@@ -121,8 +121,11 @@ func recordLine(id, key string) string { return "- " + id + " " + key }
 func dispatchLine(id string, n int) string { return "- " + id + " unblock " + strconv.Itoa(n) }
 
 // unblocksToday is how many times item id was unblocked, by the dispatch lines of handled.
-func unblocksToday(handled map[string]bool, id string) int {
-	prefix := "- " + id + " unblock "
+func unblocksToday(handled map[string]bool, id string) int { return countLines(handled, id, "unblock") }
+
+// countLines is how many dispatch lines of verb handled holds for item id.
+func countLines(handled map[string]bool, id, verb string) int {
+	prefix := "- " + id + " " + verb + " "
 	n := 0
 	for l := range handled {
 		if rest, ok := strings.CutPrefix(l, prefix); ok {
@@ -134,12 +137,12 @@ func unblocksToday(handled map[string]bool, id string) int {
 	return n
 }
 
-// handledLines is the set of record lines in the bodies of the Parts holding the unblocks of
-// repo.
-func handledLines(parts []worklog.Part, repo string) map[string]bool {
+// handledLines is the set of record lines in the bodies of the Parts titled title that hold what
+// was handled for repo.
+func handledLines(parts []worklog.Part, repo, title string) map[string]bool {
 	h := map[string]bool{}
 	for _, p := range parts {
-		if p.Repo != repo || p.Kind != PartKind || p.Title != PartTitle {
+		if p.Repo != repo || p.Kind != PartKind || p.Title != title {
 			continue
 		}
 		for _, l := range strings.Split(p.Body, "\n") {
@@ -225,25 +228,26 @@ func (e evidence) instruction(prURL string) string {
 // recorder keeps one project's Part of handled evidence, as the note has it and as this pass
 // has grown it.
 type recorder struct {
+	title   string
 	n       int // the Part's number
 	body    string
 	written bool // the note has the Part: a write rewrites it
 }
 
-// recorderFor is the record of repo's unblocks: its Part when the note has one, else the first
-// number no Part of the project takes.
-func recorderFor(parts []worklog.Part, repo string) *recorder {
-	rec := &recorder{n: 1}
+// recorderFor is repo's Part titled title: the note's when it has one, else one opening with
+// header under the first number no Part of the project takes.
+func recorderFor(parts []worklog.Part, repo, title, header string) *recorder {
+	rec := &recorder{title: title, n: 1}
 	for _, p := range parts {
 		if p.Repo != repo {
 			continue
 		}
-		if p.Kind == PartKind && p.Title == PartTitle {
-			return &recorder{n: p.N, body: p.Body, written: true}
+		if p.Kind == PartKind && p.Title == title {
+			return &recorder{title: title, n: p.N, body: p.Body, written: true}
 		}
 		rec.n = max(rec.n, p.N+1)
 	}
-	rec.body = partHeader + "\n"
+	rec.body = header + "\n"
 	return rec
 }
 
@@ -254,12 +258,18 @@ func (rec *recorder) add(ctx context.Context, notes Notes, repo string, lines []
 		body += "\n"
 	}
 	body += "\n" + strings.Join(lines, "\n")
-	err := notes.WritePart(ctx, worklog.Part{Repo: repo, N: rec.n, Kind: PartKind, Title: PartTitle, Icon: PartIcon, Body: body})
-	if err != nil {
+	next := *rec
+	next.body, next.written = body, true
+	if err := notes.WritePart(ctx, next.part(repo)); err != nil {
 		return err
 	}
-	rec.body, rec.written = body, true
+	*rec = next
 	return nil
+}
+
+// part is the Part as rec holds it, in repo's section.
+func (rec *recorder) part(repo string) worklog.Part {
+	return worklog.Part{Repo: repo, N: rec.n, Kind: PartKind, Title: rec.title, Icon: PartIcon, Body: rec.body}
 }
 
 // running reports whether the agent in pane is working or blocked: the states spec §9.2 never
@@ -361,8 +371,8 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 	var opens []automerge.Open
 	var loaded bool
 	merge := map[int]*bool{} // by PR number, as read this pass
-	handled := handledLines(r.day.Parts, repo)
-	rec := recorderFor(r.day.Parts, repo)
+	handled := handledLines(r.day.Parts, repo, PartTitle)
+	rec := recorderFor(r.day.Parts, repo, PartTitle, partHeader)
 	for _, it := range items {
 		key := watchKey(repo, it.ID)
 		if !r.Backoff.Due(key) {

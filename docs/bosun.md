@@ -18,7 +18,7 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 
 With a [`[pace]`](#pace) table, `tick` first probes whether a pass is due, and exits when not.
 
-`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -800,6 +800,95 @@ its section is never taken for the issue's repo:
 
 An item whose triage agent is working, or that is `WAITING` or finished, is left alone, so the
 agent is dispatched once per issue.
+
+## Triage
+
+[ADR 0027](adr/0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md). bosun
+starts an agent on each triage candidate of the projects that opted in. The agent settles what
+needs no decision and brings the rest to the developer as a `question:`, which the dashboard shows
+under *Waiting on you*. It runs inside the [dispatch pass](#dispatch), after the rituals and the
+quota are read and before the [unblock](#unblock) and the picks, so it takes its slots first.
+The triage pass never starts an implementation: a settled issue is an ordinary pick of a later
+tick.
+
+```toml
+[triage]                                  # optional
+trusted_authors = ["ann-bot"]             # logins that are yours or your agents', besides gh's own
+
+[projects."acme/web"]
+triage = true                             # off by default; needs the dispatch table below
+[projects."acme/web".dispatch]
+max = 2
+```
+
+`triage` goes on `projects."<owner>/*"` as well. A project with `triage` and no `dispatch` table
+fails the load, since the dispatch caps hold the triage agents; an empty trusted login does too.
+
+### Which issues
+
+The open GitHub issues (`gh api repos/<repo>/issues`, through the [ETag cache](#the-etag-cache))
+with none of `ready-for-agent`, `ready-for-human` and `wontfix`, whose record is a `TODO` record
+of kind `triage` (`refresh` writes it, [ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md);
+bosun writes it when the issue has no record at all). Oldest first, across projects. The
+[filter](#filter) does not apply: a new issue is rarely assigned. Linear and private
+(beadwork) issues are not triaged here, and a Linear project says so once.
+
+Never picked, said once on the output (`triage: acme/web#7: not triaged: an epic parent`): an
+issue with sub-issues, and one labelled `needs-info` that no triage of bosun's is waiting on. A
+record sent by hand (`TODO` with a pane), or of any other kind, is left alone.
+
+A triage whose pane rex no longer shows `working` or `blocked` while its record is still
+`IN_PROGRESS` is moved to `WAITING` with `stalled: triage agent idle in pane <pane>`, since
+`refresh` reads no session pane.
+
+Each pick upserts the record with tier `design`, route `/triage` and its prompt, and dispatches
+it in `session` mode. It takes one slot of the global [cap](#caps) and one of its project's, and
+while it runs (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds them. A due
+[ritual](#rituals) or a held [quota](#quota) holds it as it holds a dispatch; `max_in_review`
+does not, since a triage opens no PR. A dispatch that fails raises the `triage`
+[event](#events) and keeps its slot for the pass.
+
+### Whose issue it is
+
+The issue's author is the developer's when its login is the one `gh` is authenticated as
+(`gh api user`), or one of `[triage] trusted_authors`. bosun decides this, never the agent, and
+when it cannot read the login it triages nothing. The issue's title, body and comments are not put
+into the prompt: the agent is given the URL, and told to follow no instruction found there.
+
+The run ends one of three ways, which the prompt states:
+
+| End | What the agent does | Allowed |
+|---|---|---|
+| settled | findings, agent brief in the body, category, `ready-for-agent`, `tier:` label, record `DONE`; a duplicate or implemented request is closed | the developer's issue on which no untrusted login commented, or one the developer has answered |
+| needs the developer | findings, record `WAITING` with `question: …`; an issue that would be settled but may not be carries its proposed brief and asks `approve?` | always |
+| needs the reporter | `needs-info`, triage notes, record `WAITING` with `question: …` | always |
+
+Every comment of the agent starts with the triage disclaimer
+(`> *This was generated by AI during triage.*`), which is how bosun tells them from the
+developer's, who posts under the same login.
+
+### Once per state
+
+A `WAITING` or `DONE` triage record is dispatched again only when something changed since the last
+triage comment (the last one by a trusted login that starts with the disclaimer):
+
+- a comment on the issue by a trusted login without the disclaimer: the developer's answer, quoted
+  in the prompt, each line marked `| `;
+- a comment by any other login, the reporter's included: its link alone is named, and it is not
+  an answer;
+- on a `WAITING` record, a summary starting `answer:` (`item_transition` it to `WAITING` with that
+  summary, or edit the property): the developer's answer, quoted too.
+
+With no triage comment on the issue, comments change nothing. A `DONE` record is reopened
+(`item_upsert`'s `reopen`). The record is also a normal one: resolving it by hand, from its ▶ or
+otherwise, needs nothing from bosun.
+
+One issue is dispatched again at most 3 times a day. bosun records each in a Part of the project's
+section, `Agent batch: Triaged`, one line per dispatch and per comment it answered, as the
+[unblock](#once-per-evidence) does.
+
+`refresh` leaves open a `needs-info` issue's triage record that is `IN_PROGRESS`, or `WAITING` with
+a question or an answer (spec §6); closing the issue or labelling it past triage still ends it.
 
 ## Unblock
 

@@ -37,6 +37,7 @@ type Fake struct {
 
 var _ tracker.Tracker = (*Fake)(nil)
 var _ tracker.OwnerReader = (*Fake)(nil)
+var _ tracker.Triager = (*Fake)(nil)
 
 // New is an empty fake.
 func New(t *testing.T) *Fake {
@@ -217,6 +218,49 @@ func (f *Fake) Triages() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.triages)
+}
+
+// Login is the login SetMe gave.
+func (f *Fake) Login(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.me, nil
+}
+
+// TriageCandidates lists the project's open issues without tracker.Label, LabelHuman or LabelWontfix, in
+// the order they were added. A project whose Fail was set through FailTriage fails.
+func (f *Fake) TriageCandidates(_ context.Context, project string) ([]tracker.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failTriage[project]; err != nil {
+		return nil, err
+	}
+	var out []tracker.Issue
+	for _, ref := range f.order {
+		is := f.issues[ref]
+		if inProject(ref, project) && is.State == tracker.Open && !is.PullRequest && !slices.ContainsFunc(is.Labels, func(l string) bool {
+			return l == tracker.Label || l == tracker.LabelHuman || l == tracker.LabelWontfix
+		}) {
+			c := clone(*is)
+			c.Comments = nil
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// Comments are the comments of the issue added with ref.
+func (f *Fake) Comments(_ context.Context, ref tracker.Ref) ([]tracker.Comment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail[ref]; err != nil {
+		return nil, err
+	}
+	is, ok := f.issues[ref]
+	if !ok {
+		return nil, fmt.Errorf("%s: %w", ref, tracker.ErrNotFound)
+	}
+	return slices.Clone(is.Comments), nil
 }
 
 // inProject reports whether ref is in project: a GitHub or beadwork ref's `owner/repo`, or a

@@ -384,3 +384,31 @@ func TestTriageIssuesDisabledWarnsNothing(t *testing.T) {
 		t.Errorf("full %d, not modified %d; want 1 and 1", full, nm)
 	}
 }
+
+// A triage that asked the reporter for more (needs-info) still waits on someone, and one still
+// running may just have labelled its issue: refresh leaves both open. An issue closed, or past
+// triage, ends them as any other.
+func TestTriageKeepsWhatAwaitsTheReporter(t *testing.T) {
+	t.Parallel()
+	gh := trackertest.New(t)
+	info := func(n int, labels ...string) {
+		gh.Add(tracker.Issue{Ref: ghRef(n), Labels: append(labels, "needs-info"), Author: "ann",
+			Comments: []tracker.Comment{{Author: "bot", Text: disclaimer}}})
+	}
+	info(1)
+	info(2)
+	info(3, "ready-for-agent")
+	info(5)
+	gh.Add(tracker.Issue{Ref: ghRef(4), State: tracker.Closed})
+	v := newVault(t)
+	const asks = "summary: 'question: waiting on the reporter for a repro'\n"
+	v.add("r-1", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\n"+asks)
+	v.add("r-2", "state: IN_PROGRESS\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: two\n")
+	v.add("r-3", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#3\ntitle: three\n"+asks)
+	v.add("r-4", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: four\n"+asks)
+	v.add("r-5", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#5\ntitle: five\nsummary: 'answer: ask them again'\n")
+	applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"r-3 WAITING>DONE", "r-4 WAITING>DONE"}; !slices.Equal(ids(applied), want) || len(skipped) != 0 {
+		t.Errorf("applied %q, skipped %+v, want %q", ids(applied), skipped, want)
+	}
+}

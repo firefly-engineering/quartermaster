@@ -64,6 +64,12 @@ func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item,
 		}
 		n.prompts[it.ID] = it.Prompt.Text
 	}
+	if it.Route != "" {
+		extra = " route=" + it.Route + extra
+	}
+	if it.Reopen {
+		extra = " reopen" + extra
+	}
 	n.log = append(n.log, fmt.Sprintf("item %s repo=%s kind=%q ref=%s tier=%s title=%q%s", it.ID, it.Repo, it.Kind, it.Ref, it.Tier, it.Title, extra))
 	return worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO", Ref: it.Ref, Tier: it.Tier}, nil
 }

@@ -39,7 +39,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
-| `item_upsert` | create or rewrite a record: title, repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt |
+| `item_upsert` | create or rewrite a record: title, repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a `DONE` `triage` record back to `TODO` |
 | `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
 | `item_transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
 | `part_write` | create or rewrite one Part whole: project, number, kind, title, icon and body |
@@ -144,7 +144,7 @@ Linear fails or its workspace has no key.
 | `issue` | a ticket to work | *Agent queue* while `TODO` with a route, then *In progress*, *In review* |
 | `batch` | several tickets run by one agent, with no ref; written with `batch_upsert`, which sets `batch` on each ticket's record | as `issue` |
 | `decision` | a question for the user, or a process change to make or keep | *Quick feedback* or *Design session* |
-| `triage` | an issue that needs triage; `refresh` writes these | *Quick feedback* or *Design session* |
+| `triage` | an issue that needs triage; `refresh` writes these, and bosun may triage them (answer its `question:` on the issue, or with a summary starting `answer:`) | *Quick feedback* or *Design session* |
 | `action` | a manual action only the user can do: a checkbox they tick; written with `action_upsert` | *Quick feedback* or *Design session* |
 | `ritual` | a due ritual; `rituals` writes these | *Quick feedback* or *Design session* |
 | `event` | one of bosun's events, such as a project's failure; bosun writes these | *Quick feedback* or *Design session* |
