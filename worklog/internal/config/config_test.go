@@ -1437,3 +1437,19 @@ func TestSandboxDevshell(t *testing.T) {
 		})
 	}
 }
+
+func TestUnattendedPrompt(t *testing.T) {
+	t.Parallel()
+	const lead = "Follow the `triage` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written."
+	for _, c := range []struct{ kind, in, want string }{
+		{"claude", "/triage u\n\nmore", lead + " What it is given follows.\n\nu\n\nmore"},
+		{"omp", "/triage", lead},
+		{"antigravity", "/triage u", "/triage u"},
+		{"claude", "/src/x is broken", "/src/x is broken"},
+		{"claude", "triage it", "triage it"},
+	} {
+		if got := (Harness{Kind: c.kind}).UnattendedPrompt(c.in); got != c.want {
+			t.Errorf("%s %q: %q, want %q", c.kind, c.in, got, c.want)
+		}
+	}
+}

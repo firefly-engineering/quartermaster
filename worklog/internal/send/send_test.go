@@ -875,3 +875,23 @@ func TestSendClaimRenamesTabAndSkipsOnPromptFailure(t *testing.T) {
 		}
 	})
 }
+
+// An unattended send types no command: it names the skill and says to read its file. One the
+// developer chose sends the route as written.
+func TestSendUnattendedNamesTheSkill(t *testing.T) {
+	t.Parallel()
+	for unattended, want := range map[bool]string{
+		false: "/mass-implement arbora-partners/trunk",
+		true:  "Follow the `mass-implement` skill: invoke it if you can, and otherwise read its `SKILL.md`",
+	} {
+		vault, s, f := setup(t, "idle")
+		s.Unattended = unattended
+		if _, err := s.Send(context.Background(), vault, date, "batch-c"); err != nil {
+			t.Fatal(err)
+		}
+		_, text, _ := strings.Cut(sent(t, f), "\n")
+		if !strings.HasPrefix(text, want) || !strings.Contains(text, "arbora-partners/trunk #871 #819") {
+			t.Errorf("unattended %v: sent %q", unattended, text)
+		}
+	}
+}

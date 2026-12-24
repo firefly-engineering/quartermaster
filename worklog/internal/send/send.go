@@ -410,7 +410,11 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 		}
 		undo = func() error { return s.store().Unclaim(ctx, p.Date, tool, prev) }
 	}
-	if err := s.client().AgentPrompt(ctx, a.Pane, res.Harness.Prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
+	prompt := res.Harness.Prompt
+	if s.Unattended {
+		prompt = res.Harness.UnattendedPrompt
+	}
+	if err := s.client().AgentPrompt(ctx, a.Pane, prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
 		if undo != nil {
 			if uerr := undo(); uerr != nil {
 				err = fmt.Errorf("%w; %s is still claimed: %v", err, p.Item, uerr)

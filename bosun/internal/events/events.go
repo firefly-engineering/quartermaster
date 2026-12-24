@@ -35,6 +35,7 @@ const (
 	Error  Kind = "error"  // a project's pass failed
 	Hold   Kind = "hold"   // `max_in_review` held back the picks
 	Triage Kind = "triage" // a triage dispatch failed
+	Stalls Kind = "stalls" // a project's triage stopped: its agents keep stalling
 	Budget Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
 	// Refresh is the worklog's refresh failing at the start of the tick; it belongs to no project.
 	Refresh Kind = "refresh"
@@ -208,9 +209,23 @@ func open(day worklog.Day, kind Kind, repo string) (n int, it worklog.Item) {
 	return n, it
 }
 
+// Records reads one record; *worklog.Client is one.
+type Records interface {
+	Record(ctx context.Context, by worklog.RecordBy) (worklog.Item, bool, error)
+}
+
+// Occurrence is the number of the event kind for repo that a Raise this tick writes: the open
+// one's, else that of the first with no record.
+func Occurrence(ctx context.Context, notes Records, day worklog.Day, kind Kind, repo string) (int, error) {
+	if n, _ := open(day, kind, repo); n > 0 {
+		return n, nil
+	}
+	return next(ctx, notes, kind, repo)
+}
+
 // next is the number of the first occurrence of the event kind for repo that has no record, in
 // any state: the one a re-raised event takes after its earlier ones were cleared.
-func next(ctx context.Context, notes Notes, kind Kind, repo string) (int, error) {
+func next(ctx context.Context, notes Records, kind Kind, repo string) (int, error) {
 	for n := 1; ; n++ {
 		_, ok, err := notes.Record(ctx, worklog.RecordBy{ID: ID(kind, repo, n)})
 		if err != nil {
@@ -307,6 +322,7 @@ var summaries = map[Kind]string{
 	Error:  "cleared: the pass ran without failing",
 	Hold:   "cleared: fewer items wait in review than max_in_review",
 	Triage: "cleared: no triage dispatch failed",
+	Stalls: "cleared: a later triage of the project did not stall",
 	Budget: "cleared: GitHub's rate-limit budget recovered",
 }
 
@@ -371,6 +387,13 @@ func CandidateTriageFailed(repo, ref string, err error) Event {
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	return Event{Kind: Triage, Repo: repo, Title: fmt.Sprintf("bosun could not dispatch the triage of %s: %s; triage it yourself, or fix the cause and the next tick retries",
 		ref, line(first, 160))}
+}
+
+// TriageStopped is the event of project repo's triage being stopped after n triages in a row ended
+// stalled with no comment on their issue.
+func TriageStopped(repo string, n int) Event {
+	return Event{Kind: Stalls, Repo: repo, Title: fmt.Sprintf("bosun stopped triaging %s, %d triages in a row stalled with no comment; see what their agents say, then close this to try one again",
+		repo, n)}
 }
 
 // BudgetLow is the event of the passes being held for GitHub's rate-limit budget: low says which
