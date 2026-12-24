@@ -13,7 +13,7 @@ import (
 	"syscall"
 )
 
-// WriteExecutable writes content to path with mode 0o755 while no other goroutine is forking.
+// WriteExecutable writes content to path with mode 0o755, less the umask, while no other goroutine is forking.
 func WriteExecutable(path string, content []byte) error {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()

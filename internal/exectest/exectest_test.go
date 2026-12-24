@@ -43,7 +43,7 @@ func TestWriteThenRunUnderForks(t *testing.T) {
 			t.Fatalf("run %d: %v", i, err)
 		}
 	}
-	if fi, err := os.Stat(filepath.Join(dir, "fakeaa")); err != nil || fi.Mode().Perm() != 0o755 {
+	if fi, err := os.Stat(filepath.Join(dir, "fakeaa")); err != nil || fi.Mode().Perm()&0o700 != 0o700 { // the umask may strip the rest
 		t.Fatalf("mode = %v, %v", fi, err)
 	}
 }

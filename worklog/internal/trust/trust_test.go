@@ -17,6 +17,10 @@ func settings(t *testing.T, body string) string {
 	if err := os.WriteFile(path, []byte(body), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	// The umask may have stripped the group bit TestAddRemove expects to be kept.
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }
 
