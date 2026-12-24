@@ -42,6 +42,9 @@ const Question = "question: which repo?"
 
 // Notes is the worklog's CLI as the pass uses it; *worklog.Client is one.
 type Notes interface {
+	// OpenWorkspace opens the rex workspace of project repo when it has none, and reports whether
+	// it did.
+	OpenWorkspace(ctx context.Context, repo string) (opened bool, err error)
 	Day(ctx context.Context) (worklog.Day, error)
 	UpsertItem(ctx context.Context, it worklog.NewItem) (worklog.Item, error)
 	UpsertBatch(ctx context.Context, b worklog.NewBatch) (worklog.Item, error)

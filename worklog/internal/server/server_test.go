@@ -108,7 +108,7 @@ func TestListTools(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"action_upsert", "attention", "batch_upsert", "carryover_verdict", "claim", "dashboard", "day_open", "day_read", "item_transition",
 		"item_upsert", "migrate", "next_set", "objective_set", "part_write", "preflight", "private_task", "process_set", "projects_active", "projects_read", "prompt_send", "pulse", "record_read", "refresh", "rituals",
-		"status_set", "task_dispatch"}) {
+		"status_set", "task_dispatch", "workspace_open"}) {
 		t.Fatalf("tools %v", names)
 	}
 }

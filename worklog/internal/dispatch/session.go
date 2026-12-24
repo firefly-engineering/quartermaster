@@ -1,14 +1,12 @@
 package dispatch
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"uuid"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
-	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -135,16 +133,4 @@ func (d Dispatcher) followUp(j job, instruction string) (string, error) {
 		text += "\n\n" + instruction
 	}
 	return text, nil
-}
-
-// closePane closes the tab of pane, one gone already counting as closed.
-func closePane(ctx context.Context, c rex.Client, pane string) error {
-	p, err := c.PaneGet(ctx, pane)
-	if err == nil {
-		err = c.TabClose(ctx, p.Tab)
-	}
-	if code := rex.Code(err); code == rex.PaneNotFound || code == rex.TabNotFound {
-		return nil
-	}
-	return err
 }

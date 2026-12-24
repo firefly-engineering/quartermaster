@@ -454,7 +454,7 @@ func (c Client) AgentStart(ctx context.Context, name, command, pane string, args
 		}
 		if time.Now().After(deadline) {
 			if running {
-				return fmt.Errorf("rex: %s in pane %s reported no status, or is waiting on a question, within %s: answer what its screen asks, as a folder-trust question, or check that it reports OSC 7501", command, pane, patience)
+				return fmt.Errorf("rex: %s in pane %s reported no status, or is waiting on a question, within %s: if its screen asks a question, as a folder-trust one, start it there by hand to answer it, else check that it reports OSC 7501", command, pane, patience)
 			}
 			return fmt.Errorf("rex: %s did not start in pane %s within %s", command, pane, patience)
 		}

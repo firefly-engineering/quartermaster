@@ -58,6 +58,7 @@ type Store struct {
 	entries map[string]entry
 	waiting map[string]bool // the refs whose wait on a blocker the pass has announced
 	seen    map[string][]string
+	turn    string
 }
 
 // file is ready.json.
@@ -68,6 +69,8 @@ type file struct {
 	Waiting []string `json:"waiting,omitempty"`
 	// Seen is, by listing, the refs that were ready when it was last made (New).
 	Seen map[string][]string `json:"seen,omitempty"`
+	// Turn is the project the last round of triage candidates started with (Turn).
+	Turn string `json:"turn,omitempty"`
 }
 
 // Open reads the state at path for a pass that started at now. A file that is missing or does
@@ -91,6 +94,7 @@ func Open(path string, now time.Time) *Store {
 		if f.Seen != nil {
 			s.seen = f.Seen
 		}
+		s.turn = f.Turn
 	}
 	return s
 }
@@ -192,6 +196,20 @@ func (s *Store) Release(ref string) {
 	delete(s.waiting, ref)
 }
 
+// Turn is the project of repos, sorted and not empty, that this pass's round starts with: the one
+// after the last pass's, wrapping round, so that none is always first. A nil Store keeps no turn,
+// and starts with the first.
+func (s *Store) Turn(repos []string) string {
+	if s == nil {
+		return repos[0]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(repos, func(r string) bool { return r > s.turn })
+	s.turn = repos[max(i, 0)]
+	return s.turn
+}
+
 func (s *Store) set(key string, e entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -205,7 +223,7 @@ func (s *Store) Save() error {
 		return nil
 	}
 	s.mu.Lock()
-	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen}
+	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen, Turn: s.turn}
 	b, err := json.MarshalIndent(f, "", "  ")
 	s.mu.Unlock()
 	if err != nil {

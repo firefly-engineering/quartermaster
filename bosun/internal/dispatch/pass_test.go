@@ -33,6 +33,21 @@ type notes struct {
 	instructions []string       // the instruction of each dispatch that had one
 	parts        []worklog.Part // every Part written
 	failPart     error          // a Part write fails with it
+
+	noWorkspace map[string]bool  // by repo: it has none until OpenWorkspace opens it
+	failOpen    map[string]error // by repo: opening its workspace fails
+}
+
+func (n *notes) OpenWorkspace(_ context.Context, repo string) (bool, error) {
+	if err := n.failOpen[repo]; err != nil {
+		return false, err
+	}
+	if !n.noWorkspace[repo] {
+		return false, nil
+	}
+	delete(n.noWorkspace, repo)
+	n.log = append(n.log, "workspace "+repo)
+	return true, nil
 }
 
 func (n *notes) Day(context.Context) (worklog.Day, error) { return n.day, n.dayErr }
@@ -713,6 +728,7 @@ func (f *flushNotes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.
 func (f *flushNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bool, error) {
 	return worklog.Item{}, false, nil
 }
+func (f *flushNotes) OpenWorkspace(context.Context, string) (bool, error)      { return false, nil }
 func (f *flushNotes) Transition(context.Context, string, string, string) error { return nil }
 
 // A quiet pass prints nothing.

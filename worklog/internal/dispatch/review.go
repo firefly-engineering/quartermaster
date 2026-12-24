@@ -110,9 +110,6 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	pane, err := send.Start(ctx, c, harness, argv[1:], ws.ID, dir, agent, refused)
 	release()
 	if err != nil {
-		if pane != "" {
-			return "", fmt.Errorf("%w; its tab, pane %s, is left in place", err, pane)
-		}
 		return "", err
 	}
 	if err := c.AgentPrompt(ctx, pane, harness.Prompt(r.Prompt+"\n\n"+ClosingReviewer)); err != nil {

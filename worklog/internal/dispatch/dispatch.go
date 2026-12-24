@@ -45,7 +45,6 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
-	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -475,35 +474,19 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		over = append(over, refused)
 	}
 	start := func() (string, error) {
-		pane, err := send.Start(ctx, c, harness, s.argv(args), project.ID, ws, agentName, over...)
-		// A refusal the wait did not see is read once more.
-		if err != nil && harness.Sandbox != "" && pane != "" {
-			if screen, rerr := c.AgentRead(ctx, pane, rex.StartLines); rerr == nil {
-				if r := refused(screen); r != nil {
-					err = r
-				}
-			}
-		}
-		return pane, err
+		return send.Start(ctx, c, harness, s.argv(args), project.ID, ws, agentName, over...)
 	}
 	pane, err := start()
 	// A session that cannot be resumed gets a new agent, once, in its place; a refused launch
-	// would be refused again. Its tab closes first, so two agents never write in one checkout.
-	if err != nil && s.resume && pane != "" && !errors.Is(err, errRefused) && ctx.Err() == nil {
-		if cerr := closePane(ctx, c, pane); cerr != nil {
-			return Result{}, fmt.Errorf("%w; its tab could not be closed: %w; workspace %s is left in place, with its tab, pane %s, and %s is not moved",
-				err, cerr, ws, pane, rec.ID)
-		}
+	// would be refused again. Its tab is closed first, so two agents never write in one checkout.
+	var gave *send.GivenUp
+	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, errRefused) && ctx.Err() == nil {
 		s = s.lost()
 		pane, err = start()
 	}
 	release()
 	if err != nil {
-		left := "workspace " + ws + " is left in place"
-		if pane != "" {
-			left += ", with its tab, pane " + pane
-		}
-		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", err, left, rec.ID)
+		return Result{}, fmt.Errorf("%w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
 	}
 	res.To, res.Pane = project.Label, pane
 

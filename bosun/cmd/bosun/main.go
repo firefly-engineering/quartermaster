@@ -518,6 +518,9 @@ func (n noNotes) UpsertItem(context.Context, worklog.NewItem) (worklog.Item, err
 func (n noNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bool, error) {
 	return worklog.Item{}, false, n.why
 }
+func (n noNotes) OpenWorkspace(context.Context, string) (bool, error) {
+	return false, n.why
+}
 func (n noNotes) Transition(context.Context, string, string, string) error {
 	return n.why
 }

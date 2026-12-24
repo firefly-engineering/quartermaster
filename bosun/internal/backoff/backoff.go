@@ -106,6 +106,30 @@ func (s *Store) Observe(key, fingerprint string) {
 	s.entries[key] = entry{Fingerprint: fingerprint, Interval: iv, Next: s.Now().Add(iv)}
 }
 
+// Fail records that a try of key failed: it waits twice base, then twice as long after each
+// failure that follows, up to the cap, until Forget. Twice base is so that the next tick does
+// not try it again. Active does not shorten the wait, and a failure is no change.
+func (s *Store) Fail(key string) {
+	if s == nil {
+		return
+	}
+	iv := 2 * s.base
+	if e, ok := s.entries[key]; ok {
+		iv = e.Interval * 2
+	}
+	iv = min(iv, s.max)
+	s.entries[key] = entry{Interval: iv, Next: s.Now().Add(iv)}
+}
+
+// Waiting reports whether key, which failed, is still to be left alone, Active or not.
+func (s *Store) Waiting(key string) bool {
+	if s == nil {
+		return false
+	}
+	e, ok := s.entries[key]
+	return ok && s.Now().Add(s.slack()).Before(e.Next)
+}
+
 // Changed reports whether an Observe of this Store found a known ref different from its last
 // check.
 func (s *Store) Changed() bool { return s != nil && s.changed }

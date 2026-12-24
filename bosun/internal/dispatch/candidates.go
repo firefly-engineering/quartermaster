@@ -28,6 +28,10 @@ const (
 	// first: the unblock's cap, for the same reason.
 	MaxTriagesPerDay = 3
 
+	// MaxTriageStarts caps the triage agents one tick starts, a workspace it opens for one and a
+	// start that fails included, so that triage never blocks the tick.
+	MaxTriageStarts = 2
+
 	// TriagePartTitle is the title of the Part that records what each repeated triage answered.
 	TriagePartTitle = "Triaged"
 )
@@ -93,8 +97,9 @@ func (u triageCandidate) answered() bool { return len(u.answers) > 0 || u.answer
 // developer's own, with nobody else's text in its comments, or the developer has answered.
 func (u triageCandidate) maySettle() bool { return u.developers && !u.outsider || u.answered() }
 
-// triageCandidates dispatches, oldest first, the triage of each triage candidate of the projects of
-// repos that opted in, while left's slots last, and returns the slots it did not take.
+// triageTriageCandidates dispatches, a project at a time and each project's newest first, the
+// triage of the candidates of the projects of repos that opted in, while left's slots and the
+// tick's starts last, and returns the slots it did not take.
 func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left slots) slots {
 	opted := slices.DeleteFunc(slices.Clone(repos), func(repo string) bool { return !r.cfg.Projects[repo].Triage })
 	if len(opted) == 0 {
@@ -146,31 +151,100 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 			}
 		}
 	}
+	r.startTriages(ctx, r.inTurn(us), &left)
+	return left
+}
+
+// inTurn orders us one project at a time, in turn, each project's newest issue first. The project
+// the round starts with moves on from pass to pass.
+func (r *run) inTurn(us []triageCandidate) []triageCandidate {
+	if len(us) == 0 {
+		return nil
+	}
 	slices.SortStableFunc(us, func(a, b triageCandidate) int {
-		return cmp.Or(a.issue.Created.Compare(b.issue.Created), strings.Compare(a.repo, b.repo), cmp.Compare(a.issue.Ref.N, b.issue.Ref.N))
+		return cmp.Or(strings.Compare(a.repo, b.repo), b.issue.Created.Compare(a.issue.Created), cmp.Compare(b.issue.Ref.N, a.issue.Ref.N))
 	})
+	var repos []string
+	byRepo := map[string][]triageCandidate{}
 	for _, u := range us {
+		if len(byRepo[u.repo]) == 0 {
+			repos = append(repos, u.repo)
+		}
+		byRepo[u.repo] = append(byRepo[u.repo], u)
+	}
+	first := slices.Index(repos, r.Ready.Turn(repos))
+	repos = slices.Concat(repos[first:], repos[:first])
+	ordered := make([]triageCandidate, 0, len(us))
+	for round := 0; len(ordered) < len(us); round++ {
+		for _, repo := range repos {
+			if round < len(byRepo[repo]) {
+				ordered = append(ordered, byRepo[repo][round])
+			}
+		}
+	}
+	return ordered
+}
+
+// triageKey names the triage of record id in the backoff state.
+func triageKey(id string) string { return "triage " + id }
+
+// startTriages starts the agents of us, in order. A start takes a slot; one that fails takes
+// none, and its record is backed off. A project with no workspace gets it opened, and no agent
+// until a later tick, when its shell has had time to load.
+func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slots) {
+	starts := 0
+	later := map[string]bool{} // the projects nothing more is started in this pass
+	for _, u := range us {
+		id := itemID(u.issue.Ref)
 		// A record triaged before reuses its last channel, so that is the one preflighted.
 		var model, harness string
 		if u.record != nil {
-			model, harness = u.record.Model, u.record.Harness
+			id, model, harness = u.record.ID, u.record.Model, u.record.Harness
 		}
-		if r.preflightHolds(u.repo, triageTier, model, harness) || left.global <= 0 || left.project[u.repo] <= 0 {
+		key := triageKey(id)
+		if r.preflightHolds(u.repo, triageTier, model, harness) || left.global <= 0 || left.project[u.repo] <= 0 ||
+			starts >= MaxTriageStarts || later[u.repo] || r.Backoff.Waiting(key) {
 			r.triageOpen[u.repo] = true
 			continue
 		}
-		// A failed dispatch takes its slot too, as a fresh one does.
-		left.global--
-		left.project[u.repo]--
-		if err := r.startTriage(ctx, u); err != nil {
+		failed := func(err error) {
+			r.triageOpen[u.repo] = true
+			r.Backoff.Fail(key)
+			r.Events.Raise(events.CandidateTriageFailed(u.repo, u.issue.Ref.String(), err))
+			r.report(err)
+		}
+		opened, err := r.Notes.OpenWorkspace(ctx, u.repo)
+		if err != nil {
+			later[u.repo] = true
+			failed(fmt.Errorf("triage: %s: %w", u.issue.Ref, err))
+			continue
+		}
+		if opened {
+			starts++
+			later[u.repo], r.triageOpen[u.repo] = true, true
+			r.changed() // so the next tick is a full one, and starts the agent
+			if err := r.say(fmt.Sprintf("triage: %s: opened its workspace; its agent starts on a later tick", u.repo)); err != nil {
+				r.report(err)
+			}
+			continue
+		}
+		started, err := r.startTriage(ctx, u)
+		switch {
+		case err != nil && started:
+			starts++
+			failed(err)
+		case err != nil:
 			r.triageOpen[u.repo] = true
 			r.Events.Raise(events.CandidateTriageFailed(u.repo, u.issue.Ref.String(), err))
 			r.report(err)
-			continue
+		case started:
+			starts++
+			left.global--
+			left.project[u.repo]--
+			r.Backoff.Forget(key)
+			r.triageRan[u.repo] = true
 		}
-		r.triageRan[u.repo] = true
 	}
-	return left
 }
 
 // triageHeld reports whether a due ritual or the quota holds a triage in repo, saying so.
@@ -295,8 +369,9 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 }
 
 // startTriage writes u's record with its prompt and dispatches it to the project's session, and,
-// for a repeated triage, records what it answers.
-func (r *run) startTriage(ctx context.Context, u triageCandidate) error {
+// for a repeated triage, records what it answers. started is whether a dispatch was tried that
+// no one else's claim refused: with an error, its agent did not start.
+func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool, err error) {
 	ref := u.issue.Ref.String()
 	id := itemID(u.issue.Ref)
 	if u.record != nil {
@@ -308,25 +383,25 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) error {
 		Prompt: &worklog.Prompt{To: u.repo, Text: candidatePrompt(u, id)},
 	})
 	if err != nil {
-		return fmt.Errorf("triage: %s: %w", ref, err)
+		return false, fmt.Errorf("triage: %s: %w", ref, err)
 	}
 	if err := r.Notes.Dispatch(ctx, it.ID, worklog.Session); err != nil {
 		if errors.Is(err, worklog.ErrClaimed) {
-			return r.say(fmt.Sprintf("triage: %s: skipped: ^%s was claimed meanwhile", ref, it.ID))
+			return false, r.say(fmt.Sprintf("triage: %s: skipped: ^%s was claimed meanwhile", ref, it.ID))
 		}
-		return fmt.Errorf("triage: %s: ^%s was not dispatched: %w", ref, it.ID, err)
+		return true, fmt.Errorf("triage: %s: ^%s was not dispatched: %w", ref, it.ID, err)
 	}
 	r.changed()
 	if err := r.say(fmt.Sprintf("triage: %s: dispatched a triage agent ^%s", ref, it.ID)); err != nil {
 		r.report(err)
 	}
 	if !u.follows() {
-		return nil
+		return true, nil
 	}
 	if err := r.recordTriage(ctx, u, it.ID); err != nil {
 		r.fail(u.repo, fmt.Errorf("triage: %s: ^%s was dispatched but the note has no record of it, so it may be dispatched again: %w", ref, it.ID, err))
 	}
-	return nil
+	return true, nil
 }
 
 // recordTriage adds to repo's Part the repeated triage of record id and the comments it answers,
