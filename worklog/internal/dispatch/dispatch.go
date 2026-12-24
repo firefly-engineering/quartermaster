@@ -422,7 +422,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 	}
 
-	// A claude worker's session is resumed, or given a new id to resume it by later.
+	// A claude or antigravity worker's session is resumed, or a new one started to resume later.
 	s := newSession(rec, on, ws, res.Reused)
 
 	// A sandboxed harness starts through playpen, its program and arguments after playpen's. Its
@@ -509,7 +509,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	// A resumed session has the work already.
 	if s.resume {
-		text = followUp(instruction)
+		if text, err = d.followUp(j, instruction); err != nil {
+			return Result{}, err
+		}
 	}
 	if bundled {
 		text += "\n\n" + BundleNote

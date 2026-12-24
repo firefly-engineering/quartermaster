@@ -118,9 +118,12 @@ type Record struct {
 	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
 	Harness string // the harness it runs through, by its config name
 	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
-	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind.
+	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
+	// antigravity too.
 	Session string
-	Account string // the account Session was started on; "" with no Session
+	// Account is the account that session was started on, "" for none. An antigravity worker has one
+	// and no Session: it marks that the checkout has a conversation to continue.
+	Account string
 	// Report is the hex SHA-256 of the last report file refresh applied from a sandboxed worker
 	// (ADR 0025), so the same file is not applied twice.
 	Report string
