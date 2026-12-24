@@ -194,17 +194,9 @@ func (e *Engine) MutateFiles(ctx context.Context, date, tool string, tx Tx) (Fil
 	if !oneLine(tool) || strings.ContainsAny(tool, " \t") {
 		return FilesResult{}, fmt.Errorf("not a tool name: %q", tool)
 	}
-	if !filepath.IsAbs(e.Repo) {
-		return FilesResult{}, fmt.Errorf("vault repo %q is not an absolute path", e.Repo)
-	}
-	vault := filepath.Join(e.Repo, e.Dir)
-	isJJ := isDir(filepath.Join(e.Repo, ".jj"))
-	if isJJ && e.JJ == "" {
-		return FilesResult{}, fmt.Errorf("%s is a jj repo, but jj was not found", e.Repo)
-	}
-	timeout := e.LockTimeout
-	if timeout == 0 {
-		timeout = DefaultLockTimeout
+	vault, isJJ, timeout, err := e.prep()
+	if err != nil {
+		return FilesResult{}, err
 	}
 
 	// The lock directory must be ignored before it exists, or a jj snapshot would track it.

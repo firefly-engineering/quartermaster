@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -80,5 +82,22 @@ func TestHeadlineForced(t *testing.T) {
 	two.Forced = []string{"deny", "size"}
 	if got, want := headline([]refresh.Applied{two}), "quartermaster-485 WAITING to IN_REVIEW pr set published forced past deny, size"; got != want {
 		t.Errorf("two gates: got %q, want %q", got, want)
+	}
+}
+
+// TestPublishWaitsForRefresh: publishWith takes refresh.lock before reading the record, so a
+// running refresh and `worklog publish` never publish the same run at once.
+func TestPublishWaitsForRefresh(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, nil)
+	unlock, err := d.engine().LockRefresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := d.publishWith(ctx, fixtureDate, "r-7", false, refresh.Reconciler{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("publishWith while refresh lock held: got %v, want context.DeadlineExceeded", err)
 	}
 }
