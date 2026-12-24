@@ -70,6 +70,8 @@ type recordView struct {
 	Tier     string `json:"tier"`
 	Kind     string `json:"kind"`
 	PR       string `json:"pr"`
+	Model    string `json:"model"`
+	Harness  string `json:"harness"`
 	Dispatch *struct {
 		Pane string `json:"pane"`
 		Ws   string `json:"ws"`
@@ -276,8 +278,12 @@ type Item struct {
 	Ref   string // the issue or PR it is about, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
 	Batch string // the id of the batch it is a member of, "" for none
 	Tier  string
-	Pane  string // its dispatch marker's pane, "" for none
-	Ws    string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
+	// Model and Harness are the channel the record's last worker ran on, "" for none, which a
+	// dispatch again reuses while it can (ADR 0024).
+	Model   string
+	Harness string
+	Pane    string // its dispatch marker's pane, "" for none
+	Ws      string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
 }
 
 // Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
@@ -326,7 +332,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 
 // item is r as bosun's Item.
 func (r recordView) item() Item {
-	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier}
+	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness}
 	if r.Dispatch != nil {
 		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}
@@ -529,6 +535,29 @@ func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, erro
 		return nil, fmt.Errorf("worklog note %s: %w", verb, err)
 	}
 	return out, nil
+}
+
+// Preflight is what each harness's sandboxed launch lacks on the worklog's PATH, which is
+// bosun's (`preflight`): every configured harness by name, with one line per thing missing.
+func (c *Client) Preflight(ctx context.Context) (map[string][]string, error) {
+	out, err := c.call(ctx, "preflight", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Harnesses []struct {
+			Harness  string   `json:"harness"`
+			Failures []string `json:"failures"`
+		} `json:"harnesses"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, fmt.Errorf("worklog note preflight: %w", err)
+	}
+	hm := make(map[string][]string, len(v.Harnesses))
+	for _, h := range v.Harnesses {
+		hm[h.Harness] = h.Failures
+	}
+	return hm, nil
 }
 
 // Ritual is one ritual's state, as `rituals` gives it (ADR 0019).

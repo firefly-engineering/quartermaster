@@ -817,13 +817,7 @@ func lookPath(name string, env []string) (string, error) {
 	if strings.ContainsRune(name, '/') {
 		return name, nil
 	}
-	var path string
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			path = v
-		}
-	}
-	for _, dir := range filepath.SplitList(path) {
+	for _, dir := range filepath.SplitList(pathOf(env)) {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
@@ -833,6 +827,17 @@ func lookPath(name string, env []string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s not found on PATH: a sandboxed run names its program by its absolute path", name)
+}
+
+// pathOf is env's PATH, the last one set.
+func pathOf(env []string) string {
+	var path string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	return path
 }
 
 // writeFile writes b to path through a temporary file renamed into place, with mode perm, so a

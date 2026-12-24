@@ -81,6 +81,9 @@ type Pass struct {
 	// Quota paces each quota (ADR 0020, ADR 0024): a pick, batch or unblock is held back when no
 	// channel that may run its tier has headroom. Nil paces none.
 	Quota Quota
+	// Preflight is the harnesses whose sandboxed launch lacks something this tick, each with what
+	// it lacks: work that would resolve to one is held back (preflight.go).
+	Preflight map[string][]string
 	// Ready keeps the ready issues of each GitHub project between passes, so a pass asks GitHub
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
 	// caller saves it after Run.
@@ -277,8 +280,10 @@ type run struct {
 	liveAll int
 	owners  map[string]*ownerList // each wildcard owner's one search of the pass
 	errs    []error
-	failed  map[string]error       // the first failure of each project, which the error event names
-	triaged map[string]triageState // what the pass found of each project's triage dispatch
+	// saidPreflight holds the failing harnesses whose hold the report has said.
+	saidPreflight map[string]bool
+	failed        map[string]error       // the first failure of each project, which the error event names
+	triaged       map[string]triageState // what the pass found of each project's triage dispatch
 	// unlisted holds the projects whose issues the pass could not list: it cannot tell their
 	// triage is clear.
 	unlisted map[string]bool
@@ -648,7 +653,13 @@ func (r *run) holds(repo, tier, what string) bool {
 func (r *run) implement(m member) (candidate, bool) {
 	ref := m.issue.Ref.String()
 	tier, _, _, _ := tierOf(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier)
-	if r.holds(m.repo, tier, ref) {
+	// The preflight is asked of the channel the record itself resolves to: its own tier, and the
+	// one it last ran on.
+	prev, own := r.byID[m.id], m.tier
+	if m.id != "" {
+		own = prev.Tier
+	}
+	if r.holds(m.repo, tier, ref) || r.preflightHolds(m.repo, own, prev.Model, prev.Harness) {
 		return candidate{}, false
 	}
 	c := m.candidate
@@ -807,6 +818,10 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	}
 	if _, held := r.quotaHolds(repo, pr.Dispatch.Tier); held {
 		return candidate{}, false // the triage agent has no channel with headroom
+	}
+	if r.preflightHolds(repo, pr.Dispatch.Tier, t.Model, t.Harness) {
+		r.triaged[repo] = triagePending // still due: its event, if any, stays
+		return candidate{}, false
 	}
 	c := candidate{kind: triage, repo: repo, issue: is, weight: pr.Dispatch.Weight}
 	c.run = func(ctx context.Context) error {

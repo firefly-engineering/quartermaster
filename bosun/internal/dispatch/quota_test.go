@@ -389,3 +389,22 @@ func TestQuotaPerimeter(t *testing.T) {
 		}
 	})
 }
+
+// An unblock is held by the preflight of the channel the record last ran on, which a dispatch
+// again reuses, and not by that of the channel a new pick would take.
+func TestPreflightHoldsTheResolvedHarness(t *testing.T) {
+	t.Parallel()
+	r := &run{Pass: Pass{Rituals: quotaRituals, Preflight: map[string][]string{"agy": {"harness agy: x"}}}}
+	for _, tt := range []struct {
+		tier, model, harness string
+		held                 bool
+	}{
+		{tier: tier, held: true},                         // gemini-carbon, on agy
+		{tier: "", held: false},                          // opus-high, claude listed first
+		{model: "opus-high", harness: "agy", held: true}, // it ran on agy
+	} {
+		if got := r.preflightHolds("o/r", tt.tier, tt.model, tt.harness); got != tt.held {
+			t.Errorf("%+v: held %v", tt, got)
+		}
+	}
+}

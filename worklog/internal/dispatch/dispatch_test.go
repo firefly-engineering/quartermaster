@@ -1375,7 +1375,6 @@ func (f *fixture) sandboxed(t *testing.T) (playpen, claude, dir string) {
 		filepath.Join(f.shellBin, "jj"):  "exit 0\n",
 		filepath.Join(f.shellBin, "git"): "exit 0\n",
 		playpen:                          "exit 0\n",
-		claude:                           "exit 0\n",
 		nix: `case "$1" in
 build) case "$*" in *--print-out-paths*) echo /nix/store/aaa-shell-env ;; esac ;;
 path-info) echo /nix/store/aaa-shell-env ;;
@@ -1387,12 +1386,45 @@ esac
 			t.Fatal(err)
 		}
 	}
+	// The preflight refuses a script as the harness's program.
+	binary(t, claude)
+	binary(t, filepath.Join(bin, "mint"))
+	f.d.Config.Playpen.Command = playpen
 	env := append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg, "PATH="+bin)
 	dir = t.TempDir()
 	f.d.Sandbox = sandbox.Playpen{Exe: playpen, Nix: nix, JJ: f.jjBin, Git: f.gitBin, Env: env, Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}
 	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--model", "opus"}}}
 	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint", "model"}, GitHubMinter: []string{"mint", "gh"}}}
 	return playpen, claude, dir
+}
+
+// binary writes a stand-in for a compiled program at path: an executable that is no script.
+func binary(t *testing.T, path string) {
+	t.Helper()
+	if err := exectest.WriteExecutable(path, []byte("\x7fELF")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A dispatch by hand on a harness whose preflight fails is refused before any checkout exists,
+// and nothing starts.
+func TestFreshSandboxPreflight(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, _, _ := f.sandboxed(t)
+	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") {
+		t.Fatalf("err %v, want the preflight's line", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "o", "r", "issue-11")); !os.IsNotExist(err) {
+		t.Errorf("a checkout exists: %v", err)
+	}
+	if strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
+		t.Errorf("started:\n%s", f.rex.Writes())
+	}
 }
 
 // A sandboxed harness's fresh agent is typed as playpen's run of the harness's program, by its
@@ -1589,9 +1621,7 @@ func (f *fixture) sandboxedAgy(t *testing.T, host string) (old string) {
 	h.Kind, h.TrustFile, h.Account = "antigravity", host, "pro"
 	f.d.Config.Harness["glm"] = h
 	f.d.Config.Account = map[string]config.Account{"pro": f.d.Config.Account["claude"]}
-	if err := exectest.WriteScript(filepath.Join(filepath.Dir(f.d.Sandbox.Exe), "antigravity"), "exit 0\n"); err != nil {
-		t.Fatal(err)
-	}
+	binary(t, filepath.Join(filepath.Dir(f.d.Sandbox.Exe), "antigravity"))
 	old = filepath.Join(f.d.Sandbox.Agents, "qm-login-pro")
 	write(t, filepath.Join(old, "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), "SECRET-TOKEN")
 	return old

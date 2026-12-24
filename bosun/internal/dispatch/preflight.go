@@ -1,0 +1,68 @@
+package dispatch
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/internal/quota"
+)
+
+// preflightHolds reports whether work of tier in project repo would resolve to a harness that
+// fails its preflight, saying so once per harness and tick. prevModel and prevHarness are the
+// channel the work's last agent ran on, "" for none. It resolves as the worklog's dispatch does
+// (ADR 0024) and looks no further: the failing harness's siblings are not tried in its place.
+func (r *run) preflightHolds(repo, tier, prevModel, prevHarness string) bool {
+	if len(r.Preflight) == 0 {
+		return false
+	}
+	harness := r.resolvedHarness(repo, tier, prevModel, prevHarness)
+	lacks := r.Preflight[harness]
+	if len(lacks) == 0 {
+		return false
+	}
+	if !r.saidPreflight[harness] {
+		if r.saidPreflight == nil {
+			r.saidPreflight = map[string]bool{}
+		}
+		r.saidPreflight[harness] = true
+		if err := r.say(fmt.Sprintf("dispatch: held back work for harness %s, its preflight fails: %s", harness, strings.Join(lacks, "; "))); err != nil {
+			r.report(err)
+		}
+	}
+	return true
+}
+
+// resolvedHarness is the harness a dispatch of tier in repo would start its agent on, "" when the
+// tier resolves to no channel, which the dispatch then reports.
+func (r *run) resolvedHarness(repo, tier, prevModel, prevHarness string) string {
+	minimum := r.Rituals.TierMinimum[tier]
+	if minimum == "" {
+		minimum = r.Rituals.TierMinimum["default"]
+	}
+	ms := r.Rituals.Models
+	models := make([]quota.Model, len(ms))
+	for i, m := range ms {
+		models[i].Name = m.Name
+		for _, ch := range m.Channels {
+			models[i].Quotas = append(models[i].Quotas, quotaOf(ch))
+		}
+	}
+	if !slices.ContainsFunc(models, func(m quota.Model) bool { return m.Name == minimum }) {
+		return ""
+	}
+	allowed := r.allowedAccounts(repo)
+	if prevModel != "" {
+		_, ok := quota.Reuse(models, minimum, prevModel, func(model, channel int) bool {
+			return ms[model].Channels[channel].Harness == prevHarness
+		}, allowed, r.headroom)
+		if ok {
+			return prevHarness
+		}
+	}
+	c, err := quota.Resolve(models, minimum, allowed, r.headroom)
+	if err != nil {
+		return ""
+	}
+	return ms[c.Model].Channels[c.Channel].Harness
+}

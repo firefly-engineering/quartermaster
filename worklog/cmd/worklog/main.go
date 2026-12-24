@@ -85,6 +85,7 @@ func usage(stderr io.Writer) int {
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog config check [--config <file>]\n"+
+		"       worklog preflight [--config <file>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
@@ -120,6 +121,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return publishVerb(args[1:], stdout, stderr, h)
 	case "config":
 		return configVerb(args[1:], stderr, h)
+	case "preflight":
+		return preflightVerb(args[1:], stdout, stderr, h)
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
@@ -351,6 +354,37 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 		return 1
 	}
 	return 0
+}
+
+// preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
+// that each sandboxed harness can be launched (sandbox.Preflight), prints one line per thing
+// missing and exits 1, or prints nothing and exits 0. Like `config check` it touches no vault,
+// state directory or checkout.
+func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
+	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgFile := fs.String("config", "", "the config file, instead of the default one")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	cfg, err := config.Load(config.Options{
+		Home:        h.home,
+		DefaultPath: defaultConfigPath(h.getenv, h.home),
+		Config:      absolute(*cfgFile, h.cwd),
+		NoCheckouts: true,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog preflight:", err)
+		return 1
+	}
+	code := 0
+	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
+		for _, line := range sandbox.Preflight(cfg, h.environ, name) {
+			_, _ = fmt.Fprintln(stdout, line)
+			code = 1
+		}
+	}
+	return code
 }
 
 // quotaVerb is `worklog quota record --account <name>` (ADR 0020): it keeps the status line JSON

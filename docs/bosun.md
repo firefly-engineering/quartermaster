@@ -14,9 +14,9 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 |---|---|
 | `bosun version` | prints the version |
 | `bosun tick [--config <file>]` | runs one pass |
-| `bosun config check [--config <file>]` | loads the config and exits 0 when valid, touching no state directory or network (the home-manager module runs it when building `bosun.toml`) |
+| `bosun config check [--config <file>]` | loads the config and exits 0 when valid, touching no state directory or network (the home-manager module runs it when building `bosun.toml`); it checks the file only, not what a launch needs ([preflight](#preflight)) |
 
-`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
@@ -281,6 +281,23 @@ issue's Linear project. `tracker.Issue` carries no Linear project, so the caller
 Otherwise the issue is unresolved, with its candidates. `bosun/internal/resolve` does this
 as a pure function; the dispatch pass (below) triages an unresolved issue, then asks the
 developer.
+
+## Preflight
+
+A config with a `dispatch` table runs `worklog note preflight` once at the start of every tick,
+before any pass, so the check sees the timer's own `PATH` and environment
+([spec §6](spec.md)). Its result is not kept across ticks. A sandboxed harness that lacks
+something (its program, a binary; `nix`; playpen; a minter's program):
+
+- raises one `preflight-<harness>` [event](#events), closed by the first tick whose check passes;
+- holds back the work that would resolve to it: picks, batches, triage and unblocks, each tier
+  resolved as the worklog's dispatch resolves it ([quota](#quota)), a record's last channel
+  included. The pass says so once per tick. The harness's siblings are not tried in its place,
+  and work that resolves to another harness goes on.
+
+A preflight that cannot run fails the tick and holds nothing: a `fresh` dispatch runs the same
+check itself and is refused before any checkout. `worklog preflight` runs it by hand, with your
+shell's `PATH`.
 
 ## Dispatch
 
@@ -890,11 +907,10 @@ bare one. The module gives it `PATH` as the home-manager profile's `bin`
 Homebrew's `/opt/homebrew/bin`, is found only if its directory is in `extraPath`. Whatever bosun
 runs, a ritual check ([rituals](rituals.md)) included, runs with this `PATH`.
 
-A harness that sets `sandbox` needs `nix` on this `PATH` as well: the worklog bosun starts builds
-the project's devshell closure with it ([ADR 0025](adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
-Where nix is in no profile directory, add its own, such as `/nix/var/nix/profiles/default/bin`.
-Without it every sandboxed dispatch fails with `the devshell's closure: nix not found on PATH`,
-though the same dispatch works from a login shell.
+A harness that sets `sandbox` needs more on this `PATH`
+([sandboxed harnesses](../README.md#sandboxed-harnesses)). Where nix is in no profile directory,
+add its own, such as `/nix/var/nix/profiles/default/bin`. The tick's [preflight](#preflight) says
+what is missing, which a dispatch from a login shell would not show.
 
 The timer does not inherit the rest of your shell's environment either. `environment` adds
 variables to the launchd agent's `EnvironmentVariables` and the systemd service's `Environment`.
@@ -1090,6 +1106,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `budget` | `bosun-budget` | GitHub's [rate-limit budget](#the-rate-limit-budget) is below the floor and the passes that use it are skipped; one for the tick, which belongs to no project: its record is of kind `event` with no repo, not a project's | `bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes` |
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
+| `preflight-<harness>` | `bosun-preflight-<harness>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, which belongs to no project: its record has no repo. `<harness>` is sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned
