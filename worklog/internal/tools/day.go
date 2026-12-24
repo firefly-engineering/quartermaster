@@ -8,11 +8,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // shellCommandsData is the Shell commands plugin's settings, relative to the vault.
@@ -324,6 +326,7 @@ func shellCommandID(vault string) (string, error) {
 // DayReadInput is day_read's input.
 type DayReadInput struct {
 	Date string `json:"date,omitempty" jsonschema:"the note's date, YYYY-MM-DD; today (UTC) when absent"`
+	Repo string `json:"repo,omitempty" jsonschema:"filter to one project, owner/repo: only its open records and journal section; status and objectives stay, bosun, carry_over and process are dropped"`
 }
 
 // DayReadOutput is day_read's result.
@@ -340,6 +343,9 @@ type DayReadOutput struct {
 // journal: today's missing one is a null note, not an error (ADR 0021); a missing journal of a
 // date asked for by name is an error.
 func (d Deps) dayRead(_ context.Context, in DayReadInput) (DayReadOutput, error) {
+	if in.Repo != "" && !note.ValidRepo(in.Repo) {
+		return DayReadOutput{}, fmt.Errorf("repo %q: want owner/repo", in.Repo)
+	}
 	out := DayReadOutput{Errors: []ParseErrorView{}, Records: []RecordView{}}
 	path, src, err := d.readDay(in.Date)
 	switch {
@@ -350,11 +356,19 @@ func (d Deps) dayRead(_ context.Context, in DayReadInput) (DayReadOutput, error)
 	default:
 		n, perr := note.Parse(src)
 		v := view(n, src)
+		if in.Repo != "" {
+			filterNoteView(&v, in.Repo)
+		}
 		out.Path, out.Note, out.Errors = path, &v, parseErrors(perr)
 	}
 	rs, err := openRecords(d.records())
 	if err != nil {
 		out.Warnings = append(out.Warnings, "records skipped: "+err.Error())
+	}
+	if in.Repo != "" {
+		rs = slices.DeleteFunc(rs, func(r *record.Record) bool {
+			return !strings.EqualFold(r.Repo, in.Repo)
+		})
 	}
 	if out.Records, err = recordViews(rs); err != nil {
 		return DayReadOutput{}, err

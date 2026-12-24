@@ -161,7 +161,9 @@ func All(d Deps) []Tool {
 			Name: "day_read", Verb: "read", ReadOnly: true,
 			Description: "Return the day's journal as structured data (status, objectives, Parts, parse errors) and the open " +
 				"records: those in Next first, by rank, then by project and id, each with its state, ref, tier, route, " +
-				"summary, rank, ▶ link, prompt and dispatch marker. A date reads an older note, of the old layout " +
+				"summary, rank, ▶ link, prompt and dispatch marker. Optional repo (owner/repo) filters records to that " +
+				"project and the journal to status, objectives and that project's section, dropping bosun, carry_over and " +
+				"process. A date reads an older note, of the old layout " +
 				"too, for history; the records are always the open ones now. Today's journal need not exist: with none, \"note\" is " +
 				"null and the records are still listed (a date asked for by name with no note is an error).",
 			Run: d.dayRead,
@@ -185,7 +187,8 @@ func All(d Deps) []Tool {
 		},
 		Def[ItemUpsertInput, ItemUpsertOutput]{
 			Name: "item_upsert", Verb: "item",
-			Description: "Create a work item, a record items/<id>.md, or update one: title, repo, ref (owner/repo#N, " +
+			Description: "Create a work item, a record items/<id>.md, or update one: title (a leading link to the record's " +
+				"own ref and its : or — separator are dropped; a title left empty is refused), repo, ref (owner/repo#N, " +
 				"<workspace>/<TEAM>-<N> for Linear, or beadwork:owner/repo/<task>; it names the record), tier, route, " +
 				"labels, free notes, and a prompt for its ▶ link. The id is derived from the ref; a record with no ref " +
 				"names its own. There is no bucket. An update changes only the fields given and keeps the state, summary " +

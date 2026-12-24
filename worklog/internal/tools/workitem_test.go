@@ -219,6 +219,87 @@ func TestItemUpsertTwoOwners(t *testing.T) {
 	}
 }
 
+func TestItemUpsertTitleCleanup(t *testing.T) {
+	t.Parallel()
+	d := recordDeps(t)
+	ctx := t.Context()
+
+	// Create strips a leading link to the record's own ref and its `: ` separator.
+	out, err := d.itemUpsert(ctx, upsertJSON(t, `{"ref":"o/r#768","title":"[#768](https://github.com/o/r/issues/768): fix x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Record.Title != "fix x" {
+		t.Fatalf("create with : separator: got title %q, want %q", out.Record.Title, "fix x")
+	}
+
+	// Update by id (without resending ref) strips a case-insensitive self-link with ` — `.
+	out, err = d.itemUpsert(ctx, upsertJSON(t, `{"id":"r-768","title":"[r#768](https://github.com/O/R/issues/768) — fix y"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Record.Title != "fix y" {
+		t.Fatalf("update with — separator: got title %q, want %q", out.Record.Title, "fix y")
+	}
+
+	// A leading link to a different issue is kept verbatim.
+	const other = "[#769](https://github.com/o/r/issues/769): fix x"
+	out, err = d.itemUpsert(ctx, upsertJSON(t, `{"ref":"o/r#768","title":"`+other+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Record.Title != other {
+		t.Fatalf("other issue link: got %q, want %q", out.Record.Title, other)
+	}
+
+	// Linear and beadwork refs strip their own leading link too.
+	lin, err := d.itemUpsert(ctx, upsertJSON(t, `{"ref":"acme/ENG-412","title":"[ENG-412](https://linear.app/acme/issue/ENG-412/slug): linear fix"}`))
+	if err != nil || lin.Record.Title != "linear fix" {
+		t.Fatalf("linear: %v %+v", err, lin)
+	}
+	bw, err := d.itemUpsert(ctx, upsertJSON(t, `{"ref":"beadwork:o/r/bw-a1b2","title":"[bw-a1b2](beadwork:o/r/bw-a1b2): private fix"}`))
+	if err != nil || bw.Record.Title != "private fix" {
+		t.Fatalf("beadwork: %v %+v", err, bw)
+	}
+
+	// Clearing ref in the same update means the link no longer points to the record's ref.
+	const keptAfterNull = "[#768](https://github.com/o/r/issues/768): keep me"
+	cleared, err := d.itemUpsert(ctx, upsertJSON(t, `{"id":"r-768","ref":null,"title":"`+keptAfterNull+`"}`))
+	if err != nil || cleared.Record.Title != keptAfterNull {
+		t.Fatalf("ref null: %v %+v", err, cleared)
+	}
+
+	// A title that would be left empty is refused on both create and update.
+	for _, title := range []string{
+		"[#770](https://github.com/o/r/issues/770)",
+		"[#770](https://github.com/o/r/issues/770): ",
+		"[#770](https://github.com/o/r/issues/770) — ",
+	} {
+		if _, err := d.itemUpsert(ctx, ItemUpsertInput{Ref: str("o/r#770"), Title: title}); err == nil {
+			t.Errorf("create with empty-after-strip title %q succeeded, want error", title)
+		}
+	}
+	if d.hasRecord("r-770") {
+		t.Error("a refused create wrote a record")
+	}
+
+	if _, err := d.itemUpsert(ctx, upsertJSON(t, `{"ref":"o/r#771","title":"original"}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{
+		"[#771](https://github.com/o/r/issues/771)",
+		"[#771](https://github.com/o/r/issues/771): ",
+		"[#771](https://github.com/o/r/issues/771) — ",
+	} {
+		if _, err := d.itemUpsert(ctx, ItemUpsertInput{ID: "r-771", Title: title}); err == nil {
+			t.Errorf("update with empty-after-strip title %q succeeded, want error", title)
+		}
+	}
+	if r, err := d.records().Get("r-771"); err != nil || r.Title != "original" {
+		t.Fatalf("refused update changed title: %v %+v", err, r)
+	}
+}
+
 func TestItemTransition(t *testing.T) {
 	t.Parallel()
 	d := recordDeps(t)

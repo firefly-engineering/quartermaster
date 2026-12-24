@@ -218,6 +218,17 @@ func view(n *note.Note, src []byte) NoteView {
 	return v
 }
 
+// filterNoteView narrows v to one project: it keeps the status, objectives and only that
+// project's entry in projects, and drops bosun, carry_over and process.
+func filterNoteView(v *NoteView, repo string) {
+	v.Projects = slices.DeleteFunc(v.Projects, func(p ProjectView) bool {
+		return !strings.EqualFold(p.Repo, repo)
+	})
+	v.Bosun = []ItemView{}
+	v.CarryOver = []CarryOverView{}
+	v.Process = []EntryView{}
+}
+
 // carryOverViews are the note's carry-over rows, empty when it has none.
 func carryOverViews(n *note.Note) []CarryOverView {
 	out := []CarryOverView{}

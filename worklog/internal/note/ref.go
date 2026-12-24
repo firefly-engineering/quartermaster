@@ -49,8 +49,8 @@ func appendByRef(out, items []*Item, r Ref) []*Item {
 }
 
 // titleRef reads the ref of the link opening title, as the renderer writes it (refLink), and
-// rest, the title after the link and its `: `; rest is "" when no text follows the link, as
-// goldmark gives no other inline's start.
+// rest, the title after the link and its `: ` or ` — ` separator; rest is "" when no text
+// follows the link, as goldmark gives no other inline's start.
 func titleRef(title string) (ref Ref, rest string, ok bool) {
 	src := []byte(title)
 	doc := md.Parser().Parse(text.NewReader(src))
@@ -67,12 +67,18 @@ func titleRef(title string) (ref Ref, rest string, ok bool) {
 		return Ref{}, "", false
 	}
 	if next, ok := l.NextSibling().(*ast.Text); ok {
-		rest = strings.TrimSpace(strings.TrimPrefix(title[next.Segment.Start:], ":"))
+		s := strings.TrimSpace(title[next.Segment.Start:])
+		if after, ok := strings.CutPrefix(s, ":"); ok {
+			s = after
+		} else if after, ok := strings.CutPrefix(s, "—"); ok {
+			s = after
+		}
+		rest = strings.TrimSpace(s)
 	}
 	return f, rest, true
 }
 
 // TitleRef reads the ref of the link that opens title, a work item's title as the renderer
-// writes it, and the title after the link and its `: `, "" when no text follows. ok is false
-// for a title that does not open with a link to an issue or a PR.
+// writes it, and the title after the link and its `: ` or ` — ` separator, "" when no text
+// follows. ok is false for a title that does not open with a link to an issue or a PR.
 func TitleRef(title string) (ref Ref, rest string, ok bool) { return titleRef(title) }

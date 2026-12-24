@@ -175,3 +175,29 @@ func TestItemFieldsOldForm(t *testing.T) {
 		t.Errorf("ref %q cost %q route %q", it.Ref, it.Cost, it.Route)
 	}
 }
+
+func TestTitleRef(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		title string
+		ref   string
+		rest  string
+		ok    bool
+	}{
+		{"[#768](https://github.com/o/r/issues/768): fix x", "o/r#768", "fix x", true},
+		{"[#768](https://github.com/o/r/issues/768) — fix x", "o/r#768", "fix x", true},
+		{"[#768](https://github.com/o/r/issues/768): `code` fix", "o/r#768", "`code` fix", true},
+		{"[#768](https://github.com/o/r/issues/768)", "o/r#768", "", true},
+		{"[#768](https://github.com/o/r/issues/768): ", "o/r#768", "", true},
+		{"[#768](https://github.com/o/r/issues/768) — ", "o/r#768", "", true},
+		{"[ENG-412](https://linear.app/acme/issue/ENG-412/slug): linear fix", "acme/ENG-412", "linear fix", true},
+		{"[bw-a1b2](beadwork:o/r/bw-a1b2) — private fix", "beadwork:o/r/bw-a1b2", "private fix", true},
+		{"plain title", "", "", false},
+		{"[docs](https://example.com): not a ref", "", "", false},
+	} {
+		got, rest, ok := TitleRef(c.title)
+		if ok != c.ok || (ok && got.String() != c.ref) || rest != c.rest {
+			t.Errorf("TitleRef(%q) = (%v, %q, %v), want (%q, %q, %v)", c.title, got, rest, ok, c.ref, c.rest, c.ok)
+		}
+	}
+}
