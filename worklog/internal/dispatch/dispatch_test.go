@@ -269,7 +269,7 @@ func TestFreshJJ(t *testing.T) {
 	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "issue-11"); !same(t, strings.TrimSpace(got), ws) {
 		t.Errorf("workspace issue-11 at %s, want %s", got, ws)
 	}
-	prompt := "/skill:implement https://github.com/o/r/issues/11\n\n" +
+	prompt := "Follow the `implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\nhttps://github.com/o/r/issues/11\n\n" +
 		"When the work is committed, publish it: create the bookmark `issue-11` on its commit, push it with `jj git push -b issue-11`, " +
 		"open a pull request from `issue-11` on the default branch whose body carries a line `Fixes #11`, " +
 		"then move the work item to IN_REVIEW with the pull request's link as its summary.\n\nKeep it small.\n\nWhen this is done, update the worklog with the " +
@@ -308,7 +308,7 @@ func TestFreshLinear(t *testing.T) {
 			if got := f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "root", "--name", "eng-412"); !same(t, strings.TrimSpace(got), ws) {
 				t.Errorf("workspace eng-412 at %s, want %s", got, ws)
 			}
-			prompt := "/skill:implement https://linear.app/acme/issue/ENG-412\n\n" +
+			prompt := "Follow the `implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\nhttps://linear.app/acme/issue/ENG-412\n\n" +
 				"When the work is committed, publish it: create the bookmark `eng-412` on its commit, push it with `jj git push -b eng-412`, " +
 				"open a pull request from `eng-412` on the default branch whose body carries the Linear issue eng-412 (https://linear.app/acme/issue/ENG-412), " +
 				"then move the work item to IN_REVIEW with the pull request's link as its summary.\n\nWhen this is done, update the worklog with the " +
@@ -372,7 +372,7 @@ func TestFreshBeadwork(t *testing.T) {
 					t.Errorf("rex writes lack %q:\n%s", want, w)
 				}
 			}
-			if strings.Contains(w, "/implement") || strings.Contains(w, "/skill:implement") {
+			if strings.Contains(w, "/implement") || strings.Contains(w, "/skill:implement") || strings.Contains(w, "Follow the `implement` skill:") {
 				t.Errorf("a private task has no URL to implement:\n%s", w)
 			}
 			if r := f.rec(t, "beadwork-bw-a1b2"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws {
@@ -610,7 +610,7 @@ func TestFreshClaimFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "w1/p9") || !strings.Contains(err.Error(), "not claimed") {
 		t.Fatalf("err %v, want the pane", err)
 	}
-	if strings.Contains(f.rex.Writes(), "/skill:implement") {
+	if strings.Contains(f.rex.Writes(), "Follow the `implement` skill:") || strings.Contains(f.rex.Writes(), "https://github.com/o/r/issues/11") {
 		t.Errorf("the agent was prompted:\n%s", f.rex.Writes())
 	}
 }
@@ -1162,7 +1162,8 @@ func TestFreshBatch(t *testing.T) {
 	if res.Workspace != ws || res.Item != "batch" || res.Ref != "" || res.Path != f.path("batch") {
 		t.Errorf("result %+v", res)
 	}
-	prompt := "/skill:mass-implement o/r #1 #2\n\nSkip #2.\n\nWhen this is done, update the worklog with the worklog skill: work item batch in " +
+	prompt := "Follow the `mass-implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\n" +
+		"o/r #1 #2\n\nSkip #2.\n\nWhen this is done, update the worklog with the worklog skill: work item batch in " +
 		f.path("batch") + ". Record the outcome and refresh Next."
 	if got, want := f.rex.Writes(), freshCallsNamed("r-batch", ws, prompt); got != want {
 		t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
@@ -1946,6 +1947,118 @@ func TestUnsandboxedNeverGetsSandboxArgs(t *testing.T) {
 		}
 		if strings.Contains(w, "--dangerously-skip-permissions") {
 			t.Errorf("unsandboxed fresh dispatch carried sandbox_args:\n%s", w)
+		}
+	})
+}
+
+// A fresh dispatch sends its prompt through Harness.UnattendedPrompt, whether started by bosun or
+// by hand: on claude, a leading /<skill> becomes the sentence naming the skill (never starting
+// with /), while a prompt starting with no command is sent as written, and antigravity keeps the
+// slash command as written.
+func TestFreshNamesTheSkill(t *testing.T) {
+	t.Parallel()
+
+	pastedPrompt := func(t *testing.T, writes string) string {
+		t.Helper()
+		// The first paste starts the agent; the second is its prompt.
+		_, rest, ok := strings.Cut(writes, "send-key w1/p9 enter\npaste w1/p9 ")
+		if !ok {
+			t.Fatalf("no prompt paste in rex writes:\n%s", writes)
+		}
+		got, _, ok := strings.Cut(rest, "\nsend-key w1/p9 enter")
+		if !ok {
+			t.Fatalf("unterminated prompt paste in rex writes:\n%s", writes)
+		}
+		return got
+	}
+
+	t.Run("github ref on claude, attended and unattended", func(t *testing.T) {
+		t.Parallel()
+		for _, unattended := range []bool{false, true} {
+			f := newFixture(t)
+			f.claude()
+			f.d.Unattended = unattended
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "Keep it small."); err != nil {
+				t.Fatal(err)
+			}
+			got := pastedPrompt(t, f.rex.Writes())
+			wantLead := "Follow the `implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\nhttps://github.com/o/r/issues/11\n\n"
+			if strings.HasPrefix(got, "/") || !strings.HasPrefix(got, wantLead) {
+				t.Errorf("unattended=%v: prompt:\n%s\nwant prefix:\n%s", unattended, got, wantLead)
+			}
+			if !strings.Contains(got, "\n\nKeep it small.\n\nWhen this is done, update the worklog") {
+				t.Errorf("unattended=%v: prompt lacks instruction or closing:\n%s", unattended, got)
+			}
+		}
+	})
+
+	t.Run("batch starting with /mass-implement on claude", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.claude()
+		if _, err := f.d.DispatchItem(context.Background(), date, "batch", Fresh, "Skip #2."); err != nil {
+			t.Fatal(err)
+		}
+		got := pastedPrompt(t, f.rex.Writes())
+		want := "Follow the `mass-implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\n" +
+			"o/r #1 #2\n\nSkip #2.\n\nWhen this is done, update the worklog with the worklog skill: work item batch in " +
+			f.path("batch") + ". Record the outcome and refresh Next."
+		if got != want {
+			t.Errorf("prompt:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("batch starting with a bare /<skill> keeps closing separate", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.claude()
+		f.set(t, "batch", func(r *record.Record) {
+			if err := r.SetPrompt("r", "/mass-implement"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if _, err := f.d.DispatchItem(context.Background(), date, "batch", Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		got := pastedPrompt(t, f.rex.Writes())
+		want := "Follow the `mass-implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written.\n\n" +
+			"When this is done, update the worklog with the worklog skill: work item batch in " +
+			f.path("batch") + ". Record the outcome and refresh Next."
+		if got != want {
+			t.Errorf("prompt:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("batch starting with no command is sent as written", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.claude()
+		f.set(t, "batch", func(r *record.Record) {
+			if err := r.SetPrompt("r", "Implement #1 and #2 in order."); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if _, err := f.d.DispatchItem(context.Background(), date, "batch", Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		got := pastedPrompt(t, f.rex.Writes())
+		want := "Implement #1 and #2 in order.\n\nWhen this is done, update the worklog with the worklog skill: work item batch in " +
+			f.path("batch") + ". Record the outcome and refresh Next."
+		if got != want {
+			t.Errorf("prompt:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("antigravity keeps /implement as written", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.antigravity(t, "{}")
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		got := pastedPrompt(t, f.rex.Writes())
+		if !strings.HasPrefix(got, "/implement https://github.com/o/r/issues/11\n\n") {
+			t.Errorf("antigravity prompt:\n%s", got)
 		}
 	})
 }

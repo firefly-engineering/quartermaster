@@ -354,7 +354,7 @@ func TestTaskDispatchBatchFresh(t *testing.T) {
 			for _, want := range []string{
 				"window new w1 web-wave-2 " + ws + "\n",
 				start("w1/p9", "web-wave-2", "omp --model glm-5"),
-				"paste w1/p9 /skill:mass-implement acme/web #20 #21\n\nKeep it small.\n\n",
+				"paste w1/p9 Follow the `mass-implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\nacme/web #20 #21\n\nKeep it small.\n\n",
 			} {
 				if !strings.Contains(calls, want) {
 					t.Errorf("rex writes:\n%s\nlack %s", calls, want)
