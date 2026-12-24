@@ -336,6 +336,19 @@ func TestSettledTriageIsAPickOfTheDispatchPass(t *testing.T) {
 	}
 }
 
+// A ready issue whose triage record is still TODO is not started, and the pass says it is a fault.
+func TestReadyIssueWithAnUnclosedTriageRecord(t *testing.T) {
+	t.Parallel()
+	n := &notes{day: worklog.Day{Items: []worklog.Item{triageRecord(1, "TODO", "")}}}
+	out, err := exec(t, n, triageGH(t, ready("o/r", 1)), nil, ghCfg(4, "o/r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 0 || !strings.Contains(out, "its triage record was not closed") {
+		t.Errorf("log %q, said %q", n.log, out)
+	}
+}
+
 // The triage is held, as every other dispatch is, when its harness fails the preflight, and one
 // that starts keeps bosun active.
 func TestTriagePreflightAndPace(t *testing.T) {
