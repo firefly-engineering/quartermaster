@@ -1704,7 +1704,7 @@ esac
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
   "note --no-wake preflight {}")
-    if [ -f `+passing+` ]; then echo '{"harnesses":[{"harness":"boxed"},{"harness":"plain"}]}'
+    if [ -f `+passing+` ]; then echo '{"harnesses":[{"harness":"boxed","warnings":["harness boxed: a script"]},{"harness":"plain"}]}'
     else echo '{"harnesses":[{"harness":"boxed","failures":["harness boxed: tool nix not found on PATH (1 entries)"]},{"harness":"plain"}]}'; fi ;;
   "note --no-wake rituals {}") echo '{"models":[{"name":"weak","channels":[{"harness":"boxed","quota":{"account":"a"}}]},{"name":"strong","channels":[{"harness":"plain","quota":{"account":"b"}}]}],"tier_minimum":{"default":"weak","`+tiers[1]+`":"strong"},"harnesses":{"boxed":{"kind":"claude","account":"a"},"plain":{"kind":"claude","account":"b"}}}' ;;
   "note --no-wake read {}")
@@ -1721,9 +1721,11 @@ esac
 	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	home, now := t.TempDir(), time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
 	tickOnce := func() (string, string) {
 		t.Helper()
-		h := testHost(t.TempDir())
+		h := testHost(home)
+		h.now = func() time.Time { return now }
 		h.lookPath = func(name string) (string, error) {
 			switch {
 			case name == "gh":
@@ -1764,8 +1766,23 @@ esac
 	if err := os.WriteFile(passing, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, calls = tickOnce()
+	out, calls = tickOnce()
 	if !strings.Contains(calls, `transition {"item":"bosun-preflight-boxed","summary":"cleared: the preflight passes","to":"DONE"}`) {
 		t.Errorf("want the event closed:\n%s", calls)
+	}
+	// boxed now only warns: its work goes, and nothing is raised.
+	if strings.Contains(out, "held back work") || strings.Contains(calls, `item {"id":"bosun-preflight-boxed"`) || !strings.Contains(calls, `"ref":"o/web#5"`) {
+		t.Errorf("want a warning to hold and raise nothing:\n%s\n%s", out, calls)
+	}
+	const warning = "bosun: preflight warning: harness boxed: a script\n"
+	if !strings.Contains(out, warning) {
+		t.Errorf("want the warning:\n%s", out)
+	}
+	if out, _ = tickOnce(); strings.Contains(out, warning) {
+		t.Errorf("want the warning once a day:\n%s", out)
+	}
+	now = now.AddDate(0, 0, 1)
+	if out, _ = tickOnce(); !strings.Contains(out, warning) {
+		t.Errorf("want the warning again the next day:\n%s", out)
 	}
 }

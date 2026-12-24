@@ -302,8 +302,8 @@ func All(d Deps) []Tool {
 		Def[PreflightInput, PreflightOutput]{
 			Name: "preflight", Verb: "preflight", ReadOnly: true,
 			Description: "Check, on this process's PATH, that each sandboxed harness can be launched: its program " +
-				"(no script), nix, playpen.command and its account's minters. It only reads files. Returns every " +
-				"harness with one line per thing missing. bosun runs it at the start of every tick.",
+				"nix, playpen.command and its account's minters. It only reads files. Returns every " +
+				"harness with one line per thing missing, and a warning when its program is a script. bosun runs it at the start of every tick.",
 			Run: d.preflight,
 		},
 		Def[RecordReadInput, RecordReadOutput]{

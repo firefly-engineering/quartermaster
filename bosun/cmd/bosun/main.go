@@ -314,7 +314,7 @@ func runTick(cfg config.Config, stdout io.Writer, h host) (err error) {
 	bo.Active = active && !low
 	// What the sandboxed harnesses lack is checked once, before any pass (docs/bosun.md,
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
-	failing, preflightErr := preflight(ctx, cfg, h, rec)
+	failing, preflightErr := preflight(ctx, cfg, stdout, h, rec, dir)
 	refreshErr := skippable(held, "refresh", func() error { return refreshNote(ctx, cfg, stdout, h, rec, mark) })
 	err = errors.Join(expErr, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo, mark) }),
@@ -323,35 +323,6 @@ func runTick(cfg config.Config, stdout io.Writer, h host) (err error) {
 	err = errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
 	// The pulse comes last, so it counts what this tick wrote.
 	return errors.Join(err, pulseStep(ctx, cfg, stdout, h))
-}
-
-// preflight asks the worklog, which runs with this tick's environment, what each sandboxed
-// harness lacks, raising one event per failing harness and clearing the others'. It returns the
-// failing ones with their lines. A config with no dispatch table dispatches nothing and checks
-// nothing. A check that cannot run changes no event and holds nothing: a fresh dispatch runs it
-// again itself.
-func preflight(ctx context.Context, cfg config.Config, h host, ev events.Sink) (map[string][]string, error) {
-	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
-		return nil, nil
-	}
-	wl, err := worklogClient(cfg, h)
-	var all map[string][]string
-	if err == nil {
-		all, err = wl.Preflight(ctx)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("preflight: %w", err)
-	}
-	failing := map[string][]string{}
-	for _, name := range slices.Sorted(maps.Keys(all)) {
-		if len(all[name]) == 0 {
-			ev.Clear(events.PreflightKind(name), "")
-			continue
-		}
-		failing[name] = all[name]
-		ev.Raise(events.PreflightFailed(name, all[name]))
-	}
-	return failing, nil
 }
 
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that

@@ -356,7 +356,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		res.Warnings = []string{w}
 	}
 	// What the launch lacks is said before anything is closed or made.
-	if lacks := sandbox.Preflight(d.Config, d.Sandbox.Env, on.HarnessName); len(lacks) > 0 {
+	if lacks, _ := sandbox.Preflight(d.Config, d.Sandbox.Env, on.HarnessName); len(lacks) > 0 {
 		return Result{}, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", rec.ID, strings.Join(lacks, "\n"))
 	}
 	wsName := j.name()

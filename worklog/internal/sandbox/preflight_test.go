@@ -26,6 +26,10 @@ func TestPreflight(t *testing.T) {
 	if err := os.Symlink(script, link); err != nil {
 		t.Fatal(err)
 	}
+	plain := filepath.Join(bin, "plain")
+	if err := os.WriteFile(plain, []byte("\x7fELF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg := func(command, minter string) config.Config {
 		return config.Config{
 			Playpen: config.Playpen{Command: "playpen"},
@@ -43,27 +47,30 @@ func TestPreflight(t *testing.T) {
 		env     []string
 		harness string
 		want    []string
+		warns   []string
 	}{
-		{"all present", cfg("", "mint"), env, "glm", nil},
-		{"unsandboxed", cfg("", "mint"), nil, "bare", nil},
+		{"all present", cfg("", "mint"), env, "glm", nil, nil},
+		{"unsandboxed", cfg("", "mint"), nil, "bare", nil, nil},
 		{"nothing on PATH", cfg("", "mint"), []string{"PATH=/nowhere:/none"}, "glm", []string{
 			"harness glm: program claude not found on PATH (2 entries)",
 			"harness glm: tool nix not found on PATH (2 entries)",
 			"harness glm: playpen.command playpen not found on PATH (2 entries)",
 			"harness glm: model_minter mint not found on PATH (2 entries)",
 			"harness glm: github_minter mint not found on PATH (2 entries)",
+		}, nil},
+		{"a script", cfg("wrapper", "mint"), env, "glm", nil, []string{
+			"harness glm: program " + script + " is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused",
 		}},
-		{"a script", cfg("wrapper", "mint"), env, "glm", []string{
-			"harness glm: program " + script + " is a script, which playpen cannot run: name a binary",
+		{"a symlink to a script", cfg(link, "mint"), env, "glm", nil, []string{
+			"harness glm: program " + link + " is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused",
 		}},
-		{"a symlink to a script", cfg(link, "mint"), env, "glm", []string{
-			"harness glm: program " + link + " is a script, which playpen cannot run: name a binary",
-		}},
-		{"an absent path", cfg("", "/no/mint"), env, "glm", []string{"harness glm: model_minter /no/mint does not exist"}},
-		{"a script as minter", cfg("", script), env, "glm", nil},
+		{"an absent path", cfg("", "/no/mint"), env, "glm", []string{"harness glm: model_minter /no/mint does not exist"}, nil},
+		{"a script as minter", cfg("", script), env, "glm", nil, nil},
+		{"not executable", cfg(plain, "mint"), env, "glm", []string{"harness glm: program " + plain + " is not an executable file"}, nil},
 	} {
-		if got := Preflight(c.cfg, c.env, c.harness); !slices.Equal(got, c.want) {
-			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		got, warns := Preflight(c.cfg, c.env, c.harness)
+		if !slices.Equal(got, c.want) || !slices.Equal(warns, c.warns) {
+			t.Errorf("%s: got %q and %q, want %q and %q", c.name, got, warns, c.want, c.warns)
 		}
 	}
 }
