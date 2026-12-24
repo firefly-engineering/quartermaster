@@ -1479,7 +1479,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      agent that is not running at all, which ssh-keygen words as a key it cannot find. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still matches what was read (state, ref, marker, report hash and publish state); if the record changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
      from the project's store, under the name the worker reported (`--force-with-lease` on a branch
      the run published before), and gets one PR through `gh api`: opened, or updated (title, body,
-     base) when the branch has an open one, each on the one below and the bottom on trunk; several
+     and base when it changed) when the branch has an open one, each on the one below and the bottom on trunk; several
      make one native stack (when the bottom one is in a stack already that holds a prefix of
      them, the rest are added on top of it; any other stack is an error). The title is the report's with every `@name` in a code span; the body is
      the report's, parsed with goldmark and spliced: a first line saying a sandboxed agent wrote

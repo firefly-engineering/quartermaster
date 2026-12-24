@@ -820,20 +820,28 @@ func firstLine(s string) string {
 type pull struct {
 	Number int    `json:"number"`
 	URL    string `json:"html_url"`
+	Base   struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
 }
 
-// upsertPR opens the PR of head on base, or updates the open one head has: its title, body and
-// base. Every value is passed as a raw field (-f), never read from a file.
+// upsertPR opens the PR of head on base, or updates the open one head has: its title and body,
+// and its base only when it differs (PATCHing an unchanged base makes GitHub start a second
+// pull_request CI run alongside the push's synchronize run). Every value is passed as a raw
+// field (-f), never read from a file.
 func upsertPR(ctx context.Context, api *ghstack.API, repo, owner, head, base, title, body string) (pull, error) {
 	open, err := ghstack.List[pull](ctx, api, "repos/"+repo+"/pulls?state=open&head="+url.QueryEscape(owner+":"+head))
 	if err != nil {
 		return pull{}, err
 	}
-	args := []string{"api", "--method", "POST", "repos/" + repo + "/pulls", "-f", "head=" + head}
+	args := []string{"api", "--method", "POST", "repos/" + repo + "/pulls", "-f", "head=" + head, "-f", "base=" + base}
 	if len(open) > 0 {
 		args = []string{"api", "--method", "PATCH", "repos/" + repo + "/pulls/" + strconv.Itoa(open[0].Number)}
+		if open[0].Base.Ref != base {
+			args = append(args, "-f", "base="+base)
+		}
 	}
-	b, err := api.Run(ctx, append(args, "-f", "base="+base, "-f", "title="+title, "-f", "body="+body)...)
+	b, err := api.Run(ctx, append(args, "-f", "title="+title, "-f", "body="+body)...)
 	if err != nil {
 		return pull{}, fmt.Errorf("the PR of %s: %w", head, err)
 	}

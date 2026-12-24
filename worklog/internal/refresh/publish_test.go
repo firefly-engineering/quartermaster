@@ -25,11 +25,17 @@ import (
 // refuses with a 422 when a PR is already in one, listing them, and adding PRs to one. Stack n
 // is stacks[n-1].
 type fakeGH struct {
-	t      *testing.T
-	mu     sync.Mutex
-	prs    []ghPR
-	stacks [][]int
-	users  int // reads of the developer's login
+	t       *testing.T
+	mu      sync.Mutex
+	prs     []ghPR
+	patches []ghPatch
+	stacks  [][]int
+	users   int // reads of the developer's login
+}
+
+type ghPatch struct {
+	number int
+	fields map[string]string
 }
 
 // stacked reports whether PR n is in a stack.
@@ -57,7 +63,11 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 		var out []map[string]any
 		for _, p := range f.prs {
 			if p.head == head {
-				out = append(out, map[string]any{"number": p.number, "html_url": prURL(p.number)})
+				out = append(out, map[string]any{
+					"number":   p.number,
+					"html_url": prURL(p.number),
+					"base":     map[string]any{"ref": p.base},
+				})
 			}
 		}
 		return json.Marshal(out)
@@ -103,7 +113,16 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 		case method == "PATCH" && strings.HasPrefix(ep, "repos/o/r/pulls/"):
 			n, _ := strconv.Atoi(strings.TrimPrefix(ep, "repos/o/r/pulls/"))
 			p := &f.prs[n-1]
-			p.base, p.title, p.body = fields["base"], fields["title"], fields["body"]
+			if v, ok := fields["base"]; ok {
+				p.base = v
+			}
+			if v, ok := fields["title"]; ok {
+				p.title = v
+			}
+			if v, ok := fields["body"]; ok {
+				p.body = v
+			}
+			f.patches = append(f.patches, ghPatch{number: n, fields: fields})
 			return json.Marshal(map[string]any{"number": n, "html_url": prURL(n)})
 		}
 	}
@@ -1225,5 +1244,83 @@ func TestPublishMultiCommitBranchReuse(t *testing.T) {
 	}
 	if parent := e.originParent(newS1); parent != oldC1a {
 		t.Errorf("reworked c1b's parent is %s, want unchanged c1a %s", parent, oldC1a)
+	}
+}
+
+// Re-publishing a PR whose base is unchanged omits `base` from the PATCH (sending an unchanged
+// base makes GitHub start a second pull_request CI run), while keeping `title` and `body`; a PR
+// whose base moved still sends `base`.
+func TestPublishRepublishBasePatch(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "s2", map[string]string{"2.txt": "2\n"})
+	e.report(Change{"s2", "two", "body 2"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.patches) != 0 {
+		t.Fatalf("first publish sent PATCHes: %+v", e.gh.patches)
+	}
+
+	// Re-publish onto the same base (main): PATCH sends title and body, no base.
+	e.rerun()
+	e.do(e.jj, "", "-R", e.ws, "edit", "s2")
+	e.write(filepath.Join(e.ws, "2.txt"), "2 reworked\n")
+	e.do(e.jj, "", "-R", e.ws, "status")
+	e.do(e.jj, "", "-R", e.ws, "new", "s2")
+	e.report(Change{"s2", "two, reworked", "body 2 reworked"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("same-base republish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.patches) != 1 || e.gh.patches[0].number != 1 {
+		t.Fatalf("same-base republish patches = %+v, want 1 patch on PR #1", e.gh.patches)
+	}
+	if _, sentBase := e.gh.patches[0].fields["base"]; sentBase {
+		t.Errorf("same-base PATCH sent base=%q, want omitted", e.gh.patches[0].fields["base"])
+	}
+	if e.gh.patches[0].fields["title"] != "two, reworked" || !strings.Contains(e.gh.patches[0].fields["body"], "body 2 reworked") {
+		t.Errorf("same-base PATCH fields = %+v, want updated title and body", e.gh.patches[0].fields)
+	}
+	if e.gh.prs[0].base != "main" {
+		t.Errorf("PR #1 base = %q, want main", e.gh.prs[0].base)
+	}
+
+	// Insert s1 beneath s2: s2's base moves from main to s1, so its PATCH sends base=s1.
+	e.gh.patches = nil
+	e.rerun()
+	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
+	e.do(e.jj, "", "-R", e.ws, "rebase", "-r", "s2", "-o", "s1")
+	e.do(e.jj, "", "-R", e.ws, "new", "s2")
+	e.report(Change{"s1", "one", "body 1"}, Change{"s2", "two, stacked", "body 2 stacked"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("moved-base republish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.patches) != 1 || e.gh.patches[0].number != 1 {
+		t.Fatalf("moved-base republish patches = %+v, want 1 patch on PR #1", e.gh.patches)
+	}
+	if got := e.gh.patches[0].fields["base"]; got != "s1" {
+		t.Errorf("moved-base PATCH base = %q, want s1", got)
+	}
+	if e.gh.patches[0].fields["title"] != "two, stacked" || !strings.Contains(e.gh.patches[0].fields["body"], "body 2 stacked") {
+		t.Errorf("moved-base PATCH fields = %+v, want updated title and body", e.gh.patches[0].fields)
+	}
+	if e.gh.prs[0].base != "s1" || e.gh.prs[1].base != "main" {
+		t.Errorf("PR bases after stack = %+v, want #1->s1 and #2->main", e.gh.prs)
+	}
+
+	// Re-publishing the stack with bases unchanged omits base on every PR.
+	e.gh.patches = nil
+	e.rerun()
+	e.report(Change{"s1", "one, v2", "body 1 v2"}, Change{"s2", "two, v2", "body 2 v2"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("stack same-base republish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if len(e.gh.patches) != 2 {
+		t.Fatalf("stack same-base republish patches = %+v, want 2", e.gh.patches)
+	}
+	for _, p := range e.gh.patches {
+		if _, sentBase := p.fields["base"]; sentBase {
+			t.Errorf("stack same-base PATCH on PR #%d sent base=%q, want omitted", p.number, p.fields["base"])
+		}
 	}
 }
