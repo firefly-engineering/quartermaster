@@ -256,17 +256,21 @@ func applyFields(r *record.Record, in ItemUpsertInput, ref tracker.Ref) error {
 		}
 		r.Repo = in.Repo
 	}
-	if t := strings.TrimSpace(in.Title); t != "" {
-		if strings.ContainsAny(t, "\r\n") {
-			return fmt.Errorf("title %q: want one line", t)
-		}
-		r.Title = t
-	}
 	switch {
 	case in.null.ref:
 		r.Ref = tracker.Ref{}
 	case ref != (tracker.Ref{}) && r.Ref != (tracker.Ref{}) && !strings.EqualFold(ref.String(), r.Ref.String()):
 		return fmt.Errorf("%s: its ref is %s: a ref names the record and cannot change", r.ID, r.Ref)
+	}
+	if t := strings.TrimSpace(in.Title); t != "" {
+		if strings.ContainsAny(t, "\r\n") {
+			return fmt.Errorf("title %q: want one line", t)
+		}
+		cleaned, err := cleanTitle(t, r.Ref)
+		if err != nil {
+			return err
+		}
+		r.Title = cleaned
 	}
 	if in.null.tier {
 		r.Tier = ""
@@ -290,6 +294,22 @@ func applyFields(r *record.Record, in ItemUpsertInput, ref tracker.Ref) error {
 		}
 	}
 	return nil
+}
+
+// cleanTitle removes a leading link pointing to ref (and its `: ` / ` — ` separator) from title,
+// refusing a title that would be left empty.
+func cleanTitle(title string, ref tracker.Ref) (string, error) {
+	if ref == (tracker.Ref{}) {
+		return title, nil
+	}
+	linkRef, rest, ok := note.TitleRef(title)
+	if !ok || !strings.EqualFold(linkRef.String(), ref.String()) {
+		return title, nil
+	}
+	if rest == "" {
+		return "", fmt.Errorf("title %q: empty after dropping the leading link to %s", title, ref)
+	}
+	return rest, nil
 }
 
 // applyPrompt writes the prompt in gives onto r, or drops it.

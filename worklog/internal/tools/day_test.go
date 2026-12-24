@@ -475,6 +475,79 @@ func TestDayReadNoJournalToday(t *testing.T) {
 	}
 }
 
+// TestDayReadRepo filters the journal and open records to one project, keeping status and
+// objectives, dropping bosun, carry_over and process, and refusing a malformed repo.
+func TestDayReadRepo(t *testing.T) {
+	t.Parallel()
+	const noteWithBosun = "\n## Bosun\n\n- ⬜ budget low ^bosun-budget\n"
+	d := newDeps(t, monday, map[string]string{
+		"2026-10-16.md":    string(readFixture(t)) + noteWithBosun,
+		"items/web-1.md":   "---\nstate: TODO\nkind: issue\ntitle: one\nrepo: acme/web\nnext: 2\n---\n",
+		"items/web-2.md":   "---\nstate: IN_PROGRESS\nkind: issue\ntitle: two\nrepo: Acme/Web\nnext: 1\n---\n",
+		"items/web-3.md":   "---\nstate: TODO\nkind: issue\ntitle: three\nrepo: acme/web\n---\n",
+		"items/infra-1.md": "---\nstate: TODO\nkind: issue\ntitle: infra\nrepo: acme/infra\n---\n",
+		"items/global.md":  "---\nstate: TODO\nkind: ritual\ntitle: login\n---\n",
+	}, false)
+
+	out, err := d.dayRead(t.Context(), DayReadInput{Date: "2026-10-16", Repo: "acme/web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := out.Note
+	if v == nil || v.Status == nil || v.Status.Label != "close" || len(v.Objectives) != 4 {
+		t.Fatalf("status/objectives not kept: %+v", v)
+	}
+	if len(v.Projects) != 1 || v.Projects[0].Repo != "acme/web" || len(v.Projects[0].Parts) != 1 {
+		t.Fatalf("projects = %+v, want only acme/web", v.Projects)
+	}
+	if v.Bosun == nil || len(v.Bosun) != 0 || v.CarryOver == nil || len(v.CarryOver) != 0 || v.Process == nil || len(v.Process) != 0 {
+		t.Fatalf("expected bosun/carry_over/process empty non-nil slices: bosun=%#v carry_over=%#v process=%#v", v.Bosun, v.CarryOver, v.Process)
+	}
+	if got, want := ids(out.Records), []string{"web-2", "web-1", "web-3"}; !slices.Equal(got, want) {
+		t.Fatalf("records = %v, want %v", got, want)
+	}
+
+	// A repo absent from the journal and records yields empty slices, not nil.
+	empty, err := d.dayRead(t.Context(), DayReadInput{Date: "2026-10-16", Repo: "acme/other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Note == nil || empty.Note.Projects == nil || len(empty.Note.Projects) != 0 || empty.Records == nil || len(empty.Records) != 0 {
+		t.Fatalf("absent repo: %+v", empty)
+	}
+
+	// Today without a journal still filters open records by repo.
+	noNote, err := d.dayRead(t.Context(), DayReadInput{Repo: "acme/infra"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noNote.Note != nil || !slices.Equal(ids(noNote.Records), []string{"infra-1"}) {
+		t.Fatalf("no journal today with repo: %+v", noNote)
+	}
+
+	// The `worklog note read` CLI verb accepts repo the same way.
+	var buf bytes.Buffer
+	if err := RunVerb(t.Context(), All(d), "read", []byte(`{"date":"2026-10-16","repo":"acme/web"}`), &buf); err != nil {
+		t.Fatal(err)
+	}
+	var verbOut DayReadOutput
+	if err := json.Unmarshal(buf.Bytes(), &verbOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(verbOut.Note.Projects) != 1 || verbOut.Note.Projects[0].Repo != "acme/web" ||
+		len(verbOut.Note.Bosun) != 0 || len(verbOut.Note.CarryOver) != 0 || len(verbOut.Note.Process) != 0 ||
+		!slices.Equal(ids(verbOut.Records), []string{"web-2", "web-1", "web-3"}) {
+		t.Fatalf("verb read with repo: %+v", verbOut)
+	}
+
+	// A malformed repo is refused with an error naming it.
+	for _, bad := range []string{"nope", "a/b/c", "/repo", "owner/"} {
+		if _, err := d.dayRead(t.Context(), DayReadInput{Repo: bad}); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("repo %q: err = %v, want error naming %q", bad, err, bad)
+		}
+	}
+}
+
 // TestMCP lists the tools and calls some over MCP, as a client does.
 func TestMCP(t *testing.T) {
 	t.Parallel()
