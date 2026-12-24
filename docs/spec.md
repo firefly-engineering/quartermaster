@@ -605,7 +605,7 @@ no view shows. Code: `worklog/internal/record`.
 | `run` | URL | the record's action link, which runs `worklog send` for it ([§9.1]); every open record has one on a vault with Shell commands ([ADR 0022]) |
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
 | `model`, `harness` | string | what ran the record's last worker ([ADR 0024]): the model's name in `[[model]]` and the harness's in `[harness]`, written with `pane` in the same write; `tier` says what the task needs and is never rewritten for them. An unblock or a re-dispatch reuses them while the quota is available (§9.1) |
-| `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account it was started on, written by the claim; absent for a harness of another kind. A later dispatch resumes it ([§9.2]) |
+| `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account the worker's claude session or antigravity conversation was started on, written by the claim. An antigravity record has `account` alone, and a harness of another kind neither. A later dispatch resumes it ([§9.2]) |
 | `report`, `publish` | string | a sandboxed worker's report ([§9.2]): `report` is the content hash (hex SHA-256) of the last report `refresh` applied; `publish: awaiting` marks an `IN_REVIEW` report whose changes wait to be published from outside the sandbox, which the publisher clears when it moves the record; `publish: review` marks one whose changes passed the publisher's own gates and wait on the reviewer's verdict (`publish.review`), its `pane` the reviewer's; `publish: refused` marks a run the publisher refused, `WAITING`, which `worklog publish` may try again |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `forced` | list | the publisher gates passed by `--force` on the run's last publish; cleared when a later publish passes every gate or when the record closes ([§9.2]) |
@@ -1204,8 +1204,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      resume`). A resumed agent that does not start (it exits, or reports no status within the
      start patience) has its tab closed and is replaced, once, by a new agent with a new session
      and the full prompt (`fresh agent: the session could not be resumed`); a playpen refusal is
-     not retried. A harness of another kind gets no flag, and the claim drops `session`. How
-     often a session is resumed is not limited here.
+     not retried. A harness of another kind than these two gets no flag, and the claim drops
+     `session` and `account`. How often a session is resumed is not limited here.
+     On a harness of kind `antigravity` there is no id: the claim writes `account` alone, which
+     marks that the checkout has a conversation, and drops `session`. The same rule decides
+     whether to resume, with `account` in `session`'s place, and a resume passes `--continue`,
+     after all other arguments, which continues the latest conversation of the directory agy
+     runs in. A first start passes nothing. agy starts a new conversation, without failing,
+     when the directory has none, so the resumed prompt stands on its own. A publisher's
+     reviewer runs from its own directory, never the checkout, so its conversation is not the
+     one continued.
      A harness with `sandbox = "playpen"` ([ADR 0025]) starts its agent through playpen instead.
      Its `preflight` (§6) runs first, as soon as the channel is known: a failing one refuses the
      dispatch with its lines, before any tab is closed or checkout made.
@@ -1303,9 +1311,12 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      default branch whose body carries `Fixes #<N>` (a Linear ref's names the Linear issue
      instead; a private task's holds none of the task), and move the work item to `IN_REVIEW`
      with the PR's link as its summary. A session's prompt and a batch's own are unchanged.
-     A **resumed** session (step 4) is prompted with the instruction alone, or with a line to
-     continue when there is none: not the issue, the task, the batch's prompt or the publishing
-     paragraph, which it has. The closing line, and a reused clone's note, still follow.
+     A **resumed** session (step 4) is prompted with a short line naming the work item and its
+     ref, saying this continues earlier work in this checkout and to read the issue (a batch's:
+     each member's) if that work is not in its context, then the instruction: not the issue's or
+     task's text, the batch's prompt or the publishing paragraph. A private task's line also says
+     its text never goes into a commit message or a pull request. The closing line, and a reused
+     clone's note, still follow.
      A **sandboxed** harness's prompt (ADR 0025) holds no such publishing paragraph: in its place,
      a ref's says only to create the bookmark of that name on the commit, for the report to name (a
      private task's still says to quote no task text). It ends with `send.ClosingSandboxed`: commit,

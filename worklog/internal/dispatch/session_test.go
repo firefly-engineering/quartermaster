@@ -15,6 +15,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
+// followUpLine starts the prompt of a resumed session of o/r#11.
+const followUpLine = "The work item r-11 (o/r#11) is dispatched to you again: continue the earlier work in this checkout. " +
+	"If that work is not in your context, read https://github.com/o/r/issues/11 first."
+
 // claude makes the fixture's one harness a claude one.
 func (f *fixture) claude() {
 	f.d.Config.Harness["glm"] = config.Harness{Kind: "claude"}
@@ -60,7 +64,7 @@ func TestFreshResumes(t *testing.T) {
 	if want := " claude --resume " + session + "\n"; !strings.Contains(writes, want) {
 		t.Errorf("rex writes:\n%s\nwant %q", writes, want)
 	}
-	if !strings.Contains(writes, "paste w1/p10 The check is red.\n\nWhen this is done") || strings.Contains(writes, "/implement") {
+	if !strings.Contains(writes, "paste w1/p10 "+followUpLine+"\n\nThe check is red.\n\nWhen this is done") || strings.Contains(writes, "/implement") {
 		t.Errorf("the prompt of a resumed session:\n%s", writes)
 	}
 	if r := f.rec(t, "r-11"); r.Session != session || r.Summary != freshSummary {
@@ -135,5 +139,57 @@ func TestFreshOtherKindHasNoSession(t *testing.T) {
 	writes := f.again(t, "")
 	if r := f.rec(t, "r-11"); r.Session != "" || r.Account != "" || r.Summary != freshSummary || strings.Contains(writes, "--session-id") {
 		t.Errorf("record %+v, rex writes:\n%s", r, writes)
+	}
+}
+
+// An antigravity record keeps no id: the next dispatch in its checkout passes --continue, and a
+// changed model, account or checkout starts agy without it, with the whole prompt.
+func TestFreshContinuesAntigravity(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		why    string // "" resumes
+		change func(t *testing.T, f *fixture)
+	}{
+		{"", func(*testing.T, *fixture) {}},
+		{"the model changed", func(_ *testing.T, f *fixture) {
+			f.d.Config.Models[0].Name = "other"
+			f.d.Config.TierMinimum[config.DefaultTier] = "other"
+		}},
+		{"the account changed", func(_ *testing.T, f *fixture) {
+			h := f.d.Config.Harness["glm"]
+			h.Account = "work"
+			f.d.Config.Harness["glm"] = h
+		}},
+		{"the checkout was recreated", func(t *testing.T, f *fixture) {
+			f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "forget", "issue-11")
+			if err := os.RemoveAll(filepath.Join(f.root, "o", "r", "issue-11")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.antigravity(t, "{}")
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			if r := f.rec(t, "r-11"); r.Session != "" || r.Account != "antigravity" || strings.Contains(f.rex.Writes(), "--continue") {
+				t.Fatalf("record %+v, rex writes:\n%s", r, f.rex.Writes())
+			}
+			c.change(t, f)
+			writes := f.again(t, "")
+			r := f.rec(t, "r-11")
+			full := strings.Contains(writes, "/implement https://github.com/o/r/issues/11")
+			if c.why == "" {
+				if !strings.Contains(writes, " agy --continue\n") || full || !strings.Contains(writes, followUpLine) || r.Summary != freshSummary {
+					t.Errorf("summary %q, rex writes:\n%s", r.Summary, writes)
+				}
+				return
+			}
+			if strings.Contains(writes, "--continue") || !full || r.Summary != "fresh agent: "+c.why {
+				t.Errorf("summary %q, rex writes:\n%s", r.Summary, writes)
+			}
+		})
 	}
 }

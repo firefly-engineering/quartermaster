@@ -1817,14 +1817,29 @@ func TestSandboxArgs(t *testing.T) {
 		f.d.Config.Harness["glm"] = h
 		f.d.Config.Models[0].Channels[0].Args = []string{"--model", "gemini"}
 
-		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
 			t.Fatal(err)
 		}
 		run := filepath.Join(dir, "runs", "o", "r", "issue-11")
-		want := "paste w1/p9 " + playpen + " run --policy " + filepath.Join(run, "policy.yaml") + " --profile qm-o-r-agy --agent agy -- " +
-			filepath.Join(run, "bin", "agy-phantom") + " --verbose --boxed --model gemini\n"
-		if !strings.Contains(f.rex.Writes(), want) {
+		line := playpen + " run --policy " + filepath.Join(run, "policy.yaml") + " --profile qm-o-r-agy --agent agy -- " +
+			filepath.Join(run, "bin", "agy-phantom") + " --verbose --boxed --model gemini"
+		if want := "paste w1/p9 " + line + "\n"; !strings.Contains(f.rex.Writes(), want) {
 			t.Errorf("agy rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
+		}
+
+		// The reviewer starts outside the checkout, so --continue there never finds its conversation.
+		f.rex.ClearCalls()
+		if _, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("diff\n")}); err != nil {
+			t.Fatal(err)
+		}
+		review := sandbox.ReviewDir(dir, "o/r", "issue-11")
+		if w := f.rex.Writes(); !strings.Contains(w, "window new w1 r-11 "+review+"\n") || send.Within(res.Workspace, review) {
+			t.Errorf("the reviewer's directory %s, checkout %s, rex writes:\n%s", review, res.Workspace, w)
+		}
+
+		if w := f.again(t, ""); !strings.Contains(w, line+" --continue\n") {
+			t.Errorf("agy resume rex writes:\n%s\nwant the line:\n%s --continue", w, line)
 		}
 	})
 }
