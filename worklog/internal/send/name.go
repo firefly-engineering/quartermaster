@@ -4,9 +4,55 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
+
+// MaxTabLabel is the longest label send gives a tab: concise in rex's tab bar and well within
+// rex's 128-character limit on session.set_window_label.
+const MaxTabLabel = 64
+
+// TabLabel is the tab label for record r: its id, then its title, led by its route when the
+// route is not an implementation (/implement, /mass-implement), collapsed to one line with no
+// control characters and cut to MaxTabLabel runes.
+func TabLabel(r *record.Record) string {
+	var parts []string
+	if route := leadRoute(r.Route); route != "" {
+		parts = append(parts, route)
+	}
+	if id := cleanLabel(r.ID); id != "" {
+		parts = append(parts, id)
+	}
+	if title := cleanLabel(r.Title); title != "" {
+		parts = append(parts, title)
+	}
+	s := strings.Join(parts, " ")
+	if runes := []rune(s); len(runes) > MaxTabLabel {
+		s = strings.TrimRight(string(runes[:MaxTabLabel-1]), " ") + "…"
+	}
+	return s
+}
+
+func leadRoute(route string) string {
+	r := strings.TrimPrefix(cleanLabel(route), "/")
+	switch r {
+	case "", "implement", "mass-implement":
+		return ""
+	}
+	return r
+}
+
+func cleanLabel(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // AgentName is the agent name for repo, the repo part of owner/repo, with suffix: the first of
 // `<repo>-<suffix>`, then with `-2`, `-3`, … appended, that is not in taken, the names of the

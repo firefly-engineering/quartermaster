@@ -252,6 +252,61 @@ func TestSupervised(t *testing.T) {
 	}
 }
 
+// TestTabRename checks TabRename and TabOf against the fake, in process and through its
+// executable: renaming a tab updates its label, a gone tab or session is TabNotFound, and
+// TabOf lists every pane in the same tab.
+func TestTabRename(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		client func(*Fake) rex.Client
+	}{
+		{"in process", (*Fake).Client},
+		{"on disk", func(f *Fake) rex.Client { return rex.New(f.Bin, nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			f := New(t)
+			f.Edit(func(s *State) {
+				s.Workspace("w1", "web")
+				s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"})
+				s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2"})
+				s.Pane(rex.Pane{ID: "w1/p3", Workspace: "w1", Tab: "w1/t2"})
+			})
+			r := c.client(f)
+
+			if tab, panes, err := r.TabOf(ctx, "w1/p1"); err != nil || tab != "w1/t1" || !slices.Equal(panes, []string{"w1/p1"}) {
+				t.Errorf("TabOf(w1/p1) = %q, %q, %v", tab, panes, err)
+			}
+			if tab, panes, err := r.TabOf(ctx, "w1/p2"); err != nil || tab != "w1/t2" || !slices.Equal(panes, []string{"w1/p2", "w1/p3"}) {
+				t.Errorf("TabOf(w1/p2) = %q, %q, %v", tab, panes, err)
+			}
+			if _, _, err := r.TabOf(ctx, "w1/p9"); rex.Code(err) != rex.PaneNotFound {
+				t.Errorf("TabOf(w1/p9) = %v, want PaneNotFound", err)
+			}
+
+			if err := r.TabRename(ctx, "w1/t1", "web-42 fix bug"); err != nil {
+				t.Fatal(err)
+			}
+			var gotLabel string
+			f.Edit(func(s *State) { gotLabel = s.TabLabel("w1/t1") })
+			if gotLabel != "web-42 fix bug" {
+				t.Errorf("TabLabel(w1/t1) = %q, want %q", gotLabel, "web-42 fix bug")
+			}
+			if err := r.TabRename(ctx, "w1/t9", "x"); rex.Code(err) != rex.TabNotFound {
+				t.Errorf("TabRename(w1/t9) = %v, want TabNotFound", err)
+			}
+			if err := r.TabRename(ctx, "w9/t1", "x"); rex.Code(err) != rex.TabNotFound {
+				t.Errorf("TabRename(w9/t1) = %v, want TabNotFound", err)
+			}
+			if want := "tab-label w1/t1 web-42 fix bug\ntab-label w1/t9 x\ntab-label w9/t1 x\n"; f.Writes() != want {
+				t.Errorf("writes:\n%s\nwant:\n%s", f.Writes(), want)
+			}
+		})
+	}
+}
+
 // TestStartOver checks AgentStart's checks: with none the pane is never read, and with one a
 // program that exited ends the wait with the check's error at the first look.
 func TestStartOver(t *testing.T) {

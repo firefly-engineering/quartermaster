@@ -105,7 +105,7 @@ type Result struct {
 	Model     string // the model of the channel the agent runs on (ADR 0024), by its config name
 	Harness   string // the harness of that channel
 	// Warnings are one line each: a quota ahead of pace that the dispatch used anyway, as no
-	// qualifying channel had headroom.
+	// qualifying channel had headroom, or a session tab rename that failed.
 	Warnings []string
 	Note     engine.FilesResult
 }

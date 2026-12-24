@@ -61,7 +61,7 @@ type Sent struct {
 	Review       bool               // Pane is the tab of `worklog review`, not an agent's
 	Model        string             // the model the agent runs, by its config name; "" for a review
 	Harness      string             // the harness it runs through
-	Warnings     []string           // one line each: a quota ahead of pace that the send used anyway
+	Warnings     []string           // one line each: a quota ahead of pace, or a tab rename that failed
 	Path         string             // the record the closing line names
 	Note         engine.FilesResult // the recording of Pane on the record; zero for a ref with none
 }
@@ -359,6 +359,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	}
 	// A record that ran before keeps its channel while it has headroom. One that does not read
 	// is no bar to a send, except to a claim, which needs it.
+	var rec *record.Record
 	var prev channel.Previous
 	if p.Item != "" {
 		switch r, err := s.store().Get(p.Item); {
@@ -368,6 +369,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 					return Sent{}, err
 				}
 			}
+			rec = r
 			prev = channel.Previous{Model: r.Model, Harness: r.Harness}
 		case p.Claim != "":
 			return Sent{}, err
@@ -415,6 +417,11 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 			}
 		}
 		return Sent{}, err
+	}
+	if rec != nil {
+		if w := s.relabelTab(ctx, p.Repo, a, rec); w != "" {
+			sent.Warnings = append(sent.Warnings, w)
+		}
 	}
 	if p.Item == "" || p.Claim != "" {
 		return sent, nil
@@ -668,3 +675,27 @@ func SameDir(a, b string) bool {
 
 // client is the rex client the send calls rex through.
 func (s Sender) client() rex.Client { return rex.New(s.Rex, s.Env) }
+
+// relabelTab renames a's tab to rec when a is an agent quartermaster spawned (ChannelOf named)
+// and its tab holds no other pane. A failure is returned as a warning line, never as an error:
+// the prompt is already delivered, and nothing reads the tab's label back.
+func (s Sender) relabelTab(ctx context.Context, repo string, a rex.Agent, rec *record.Record) string {
+	if _, _, named := ChannelOf(s.Config, repo, a); !named {
+		return ""
+	}
+	label := TabLabel(rec)
+	if label == "" {
+		return ""
+	}
+	tab, panes, err := s.client().TabOf(ctx, a.Pane)
+	if err != nil {
+		return fmt.Sprintf("renaming tab of %s: %v", a.Pane, err)
+	}
+	if tab == "" || len(panes) != 1 {
+		return ""
+	}
+	if err := s.client().TabRename(ctx, tab, label); err != nil {
+		return fmt.Sprintf("renaming tab %s: %v", tab, err)
+	}
+	return ""
+}

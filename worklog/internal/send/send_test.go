@@ -729,3 +729,149 @@ func TestSendPerimeter(t *testing.T) {
 		t.Errorf("record harness/model = %s/%s, want claude-work/opus", r.Harness, r.Model)
 	}
 }
+
+// TestSendRenamesSpawnedTab: sending to a spawned agent renames its tab to the record while
+// keeping the pane's channel label; ChannelOf still finds it, and a second send reuses the
+// agent and relabels the tab.
+func TestSendRenamesSpawnedTab(t *testing.T) {
+	t.Parallel()
+	vault, s, f := twoClaudes(t)
+	writeRecord(t, vault, "trunk-518", "state: TODO\nkind: issue\ntitle: a re-publish starts two CI runs\nrepo: o/trunk\nroute: /implement\n", "trunk", "/implement https://github.com/o/trunk/issues/518")
+	writeRecord(t, vault, "trunk-520", "state: TODO\nkind: triage\ntitle: check flaky test\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/520")
+
+	first, err := s.Send(context.Background(), vault, date, "trunk-518")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Warnings) != 0 {
+		t.Errorf("first send warnings = %q", first.Warnings)
+	}
+	var tabLabel, paneLabel string
+	f.Edit(func(st *rextest.State) {
+		b := st.Block(first.Pane)
+		paneLabel = b.Label
+		tabLabel = st.TabLabel("wZ/" + b.Window)
+	})
+	if paneLabel != "trunk-claude-haiku" {
+		t.Errorf("pane label = %q, want trunk-claude-haiku", paneLabel)
+	}
+	if tabLabel != "trunk-518 a re-publish starts two CI runs" {
+		t.Errorf("tab label = %q, want %q", tabLabel, "trunk-518 a re-publish starts two CI runs")
+	}
+
+	// ChannelOf still reads the channel back from the live agent.
+	agents, err := rex.New(s.Rex, s.Env).AgentList(context.Background())
+	if err != nil || len(agents) != 1 {
+		t.Fatalf("AgentList = %+v, %v", agents, err)
+	}
+	if h, m, named := ChannelOf(s.Config, "o/trunk", agents[0]); !named || h != "claude" || m != "haiku" {
+		t.Errorf("ChannelOf = %q, %q, %v; want claude, haiku, true", h, m, named)
+	}
+
+	// Second send reuses the agent and relabels the tab with the triage route leading.
+	second, err := s.Send(context.Background(), vault, date, "trunk-520")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Pane != first.Pane {
+		t.Fatalf("second send went to %s, want reused %s", second.Pane, first.Pane)
+	}
+	f.Edit(func(st *rextest.State) {
+		b := st.Block(second.Pane)
+		paneLabel = b.Label
+		tabLabel = st.TabLabel("wZ/" + b.Window)
+	})
+	if paneLabel != "trunk-claude-haiku" {
+		t.Errorf("pane label after reuse = %q, want trunk-claude-haiku", paneLabel)
+	}
+	if tabLabel != "triage trunk-520 check flaky test" {
+		t.Errorf("tab label after reuse = %q, want %q", tabLabel, "triage trunk-520 check flaky test")
+	}
+}
+
+// TestSendSkipsTabRenameWhenSharedOrManual: a tab holding more than one pane, or an agent
+// started by hand rather than spawned by quartermaster, is never renamed.
+func TestSendSkipsTabRenameWhenSharedOrManual(t *testing.T) {
+	t.Parallel()
+	t.Run("tab with two panes", func(t *testing.T) {
+		t.Parallel()
+		idle := rex.Agent{Kind: "claude", Name: "trunk-claude-haiku", Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle}
+		vault, s, f := twoClaudes(t, idle)
+		f.Edit(func(st *rextest.State) {
+			st.Pane(rex.Pane{ID: "wZ/p7", Workspace: "wZ", Tab: "wZ/t6", Cwd: "/src/trunk"})
+		})
+		writeRecord(t, vault, "trunk-518", "state: TODO\nkind: issue\ntitle: fix it\nrepo: o/trunk\n", "trunk", "Go.")
+		got, err := s.Send(context.Background(), vault, date, "trunk-518")
+		if err != nil || got.Pane != "wZ/p6" || len(got.Warnings) != 0 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if w := f.Writes(); strings.Contains(w, "tab-label") {
+			t.Errorf("renamed a tab holding two panes:\n%s", w)
+		}
+	})
+	t.Run("developer-arranged agent", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := setup(t, rex.Idle)
+		got, err := s.Send(context.Background(), vault, date, "batch-c")
+		if err != nil || got.Pane != "wZ/p6" || len(got.Warnings) != 0 {
+			t.Fatalf("got %+v, %v", got, err)
+		}
+		if w := f.Writes(); strings.Contains(w, "tab-label") {
+			t.Errorf("renamed a developer-started agent's tab:\n%s", w)
+		}
+	})
+}
+
+// TestSendTabRenameFailureWarns: a failed tab rename is a warning on Sent, never a failed send,
+// and the pane is still recorded on the record.
+func TestSendTabRenameFailureWarns(t *testing.T) {
+	t.Parallel()
+	vault, s, f := twoClaudes(t)
+	writeRecord(t, vault, "trunk-518", "state: TODO\nkind: issue\ntitle: fix it\nrepo: o/trunk\n", "trunk", "Go.")
+	f.Edit(func(st *rextest.State) { st.Fail = map[string]string{"tab-label": "boom"} })
+
+	got, err := s.Send(context.Background(), vault, date, "trunk-518")
+	if err != nil {
+		t.Fatalf("send failed on tab rename error: %v", err)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "boom") {
+		t.Errorf("warnings = %q, want one mentioning boom", got.Warnings)
+	}
+	if r := getRecord(t, vault, "trunk-518"); r.Pane != got.Pane {
+		t.Errorf("record pane = %q, want %q", r.Pane, got.Pane)
+	}
+}
+
+// TestSendClaimRenamesTabAndSkipsOnPromptFailure: Claim renames the tab once the prompt is
+// taken, and does not rename it when the prompt fails.
+func TestSendClaimRenamesTabAndSkipsOnPromptFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("claim renames spawned tab", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := twoClaudes(t)
+		writeRecord(t, vault, "trunk-518", "state: TODO\nkind: triage\ntitle: triage me\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/518")
+		got, err := s.Claim(context.Background(), vault, date, "trunk-518", "", "dispatched to the project's session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tabLabel string
+		f.Edit(func(st *rextest.State) {
+			tabLabel = st.TabLabel("wZ/" + st.Block(got.Pane).Window)
+		})
+		if tabLabel != "triage trunk-518 triage me" {
+			t.Errorf("tab label = %q, want %q", tabLabel, "triage trunk-518 triage me")
+		}
+	})
+	t.Run("failed prompt does not rename tab", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := twoClaudes(t)
+		writeRecord(t, vault, "trunk-518", "state: TODO\nkind: issue\ntitle: fix it\nrepo: o/trunk\n", "trunk", "Go.")
+		f.Edit(func(st *rextest.State) { st.Fail = map[string]string{"prompt": "eaten"} })
+		if _, err := s.Claim(context.Background(), vault, date, "trunk-518", "", "dispatched"); err == nil {
+			t.Fatal("expected prompt failure")
+		}
+		if w := f.Writes(); strings.Contains(w, "tab-label") {
+			t.Errorf("renamed tab after failed prompt:\n%s", w)
+		}
+	})
+}
