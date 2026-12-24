@@ -41,6 +41,13 @@ func TestPreflight(t *testing.T) {
 		}
 	}
 	env := []string{"PATH=" + bin}
+	sandboxed := func(command, sandboxCommand string) config.Config {
+		c := cfg(command, "mint")
+		h := c.Harness["glm"]
+		h.SandboxCommand = sandboxCommand
+		c.Harness["glm"] = h
+		return c
+	}
 	for _, c := range []struct {
 		name    string
 		cfg     config.Config
@@ -66,6 +73,11 @@ func TestPreflight(t *testing.T) {
 		}},
 		{"an absent path", cfg("", "/no/mint"), env, "glm", []string{"harness glm: model_minter /no/mint does not exist"}, nil},
 		{"a script as minter", cfg("", script), env, "glm", nil, nil},
+		// command is only what runs unsandboxed: the launch's program is sandbox_command.
+		{"sandbox_command over command", sandboxed("absent", script), env, "glm", nil, []string{
+			"harness glm: program " + script + " is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused",
+		}},
+		{"an absent sandbox_command", sandboxed("claude", "/no/claude"), env, "glm", []string{"harness glm: program /no/claude does not exist"}, nil},
 		{"not executable", cfg(plain, "mint"), env, "glm", []string{"harness glm: program " + plain + " is not an executable file"}, nil},
 	} {
 		got, warns := Preflight(c.cfg, c.env, c.harness)

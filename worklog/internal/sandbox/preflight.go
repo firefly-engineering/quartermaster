@@ -31,7 +31,7 @@ func Preflight(cfg config.Config, env []string, harness string) (failures, warni
 		}
 		return path, true
 	}
-	if exe, ok := need("program", h.Program()); ok {
+	if exe, ok := need("program", h.SandboxProgram()); ok {
 		switch script, err := isScript(exe); {
 		case err != nil:
 			failures = append(failures, fmt.Sprintf("harness %s: program %s cannot be read: %v", harness, exe, err))

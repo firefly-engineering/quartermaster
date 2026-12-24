@@ -352,7 +352,7 @@ developer.
 A config with a `dispatch` table runs `worklog note preflight` once at the start of every tick,
 before any pass, so the check sees the timer's own `PATH` and environment
 ([spec §6](spec.md)). Its result is not kept across ticks. A sandboxed harness that lacks
-something (its program, an executable file; `nix`; playpen; a minter's program):
+something (its sandboxed program, `sandbox_command` or else `command`, an executable file; `nix`; playpen; a minter's program):
 
 - raises one `preflight-<harness>` [event](#events), closed by the first tick whose check passes;
 - holds back the work that would resolve to it: picks, batches, triage and unblocks, each tier

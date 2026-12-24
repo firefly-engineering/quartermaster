@@ -596,6 +596,16 @@ func TestLoadErrors(t *testing.T) {
 			want: []string{"harness.claude.sandbox_args", "set sandbox"},
 		},
 		{
+			name: "sandbox_command on an unsandboxed harness",
+			file: "[harness.claude]\nkind = \"claude\"\nsandbox_command = \"/opt/claude\"\n",
+			want: []string{"harness.claude.sandbox_command", "set sandbox"},
+		},
+		{
+			name: "sandbox_command of two words",
+			file: "[harness.claude]\nkind = \"claude\"\nsandbox = \"playpen\"\nsandbox_command = \"claude -p\"\n",
+			want: []string{"harness.claude.sandbox_command", "one word"},
+		},
+		{
 			name: "a relative sandbox_toolchain",
 			file: "[harness.claude]\nkind = \"claude\"\n[harness.agy]\nkind = \"antigravity\"\nsandbox = \"playpen\"\nsandbox_toolchain = [\"opt/agy\"]\n[account.antigravity]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n",
 			want: []string{"harness.agy.sandbox_toolchain", `"opt/agy" is not an absolute path`},
@@ -745,6 +755,18 @@ func TestHarnessPrompt(t *testing.T) {
 		if got := tc.h.Prompt(tc.text); got != tc.want {
 			t.Errorf("%s %q: %q, want %q", tc.h.Kind, tc.text, got, tc.want)
 		}
+	}
+}
+
+func TestHarnessSandboxProgram(t *testing.T) {
+	t.Parallel()
+	h := Harness{Kind: "claude", Command: "wrapped"}
+	if got := h.SandboxProgram(); got != "wrapped" {
+		t.Errorf("no sandbox_command: %q, want command", got)
+	}
+	h.SandboxCommand = "/opt/claude"
+	if got, want := [2]string{h.SandboxProgram(), h.Program()}, [2]string{"/opt/claude", "wrapped"}; got != want {
+		t.Errorf("sandboxed and unsandboxed programs = %q, want %q", got, want)
 	}
 }
 

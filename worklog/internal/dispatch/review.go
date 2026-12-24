@@ -82,7 +82,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	}
 	run := sandbox.Run{
 		Repo: r.Repo, Project: project, Checkout: r.WS, Name: name, Review: dir,
-		Program: harness.Program(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
+		Program: harness.SandboxProgram(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
 		Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
 		Devshells: d.Config.DevshellRefs(r.Repo), Library: d.Config.SandboxDevshell,
 	}

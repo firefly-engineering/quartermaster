@@ -314,6 +314,9 @@ type Harness struct {
 	Kind    string   `toml:"kind"`
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`    // the arguments every model of the harness shares; a channel's follow
+	// SandboxCommand is the program of a sandboxed launch (a worker's or a reviewer's), one word
+	// as Command is; empty means Program. Only with Sandbox.
+	SandboxCommand string `toml:"sandbox_command"`
 	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
 	// empty means Kind, so every harness of a kind shares one quota. Harnesses of one account
 	// share a kind.
@@ -363,6 +366,15 @@ func (h Harness) Program() string {
 		return h.Command
 	}
 	return h.Kind
+}
+
+// SandboxProgram is the program a sandboxed launch of h runs: SandboxCommand, or Program when
+// SandboxCommand is empty.
+func (h Harness) SandboxProgram() string {
+	if h.SandboxCommand != "" {
+		return h.SandboxCommand
+	}
+	return h.Program()
 }
 
 // Prompt is text as h's harness runs it. The note writes a route's command as `/<name>`,
@@ -862,6 +874,13 @@ func validateHarnesses(cfg Config) error {
 		}
 		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
+		}
+		sc := cfg.Harness[name].SandboxCommand
+		if strings.ContainsFunc(sc, unicode.IsSpace) {
+			return fmt.Errorf("harness.%s.sandbox_command %q has whitespace: it is one word, and its arguments go in sandbox_args", name, sc)
+		}
+		if sc != "" && cfg.Harness[name].Sandbox == "" {
+			return fmt.Errorf("harness.%s.sandbox_command is for a sandboxed harness: set sandbox", name)
 		}
 		if f := cfg.Harness[name].TrustFile; f != "" && kind != quota.KindAntigravity {
 			return fmt.Errorf("harness.%s.trust_file is for an antigravity harness: kind %q has none", name, kind)
