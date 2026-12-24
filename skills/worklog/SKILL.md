@@ -52,7 +52,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `task_dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
 | `dashboard` | write `Work items.base` and `Dashboard.md`, once per vault |
 | `migrate` | a one-off: turn the open work of a note of the old layout into records |
-| `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing |
+| `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing, and a warning for a program that is a script |
 | `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
 | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 

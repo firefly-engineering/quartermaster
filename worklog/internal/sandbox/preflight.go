@@ -13,19 +13,20 @@ import (
 )
 
 // Preflight is what a sandboxed launch of harness lacks on env's PATH, one line each, none when
-// it lacks nothing or the harness is not sandboxed: the harness's program (which must be no
-// script, as playpen cannot exec one), nix, the configured playpen command and the program of
-// each minter of its account. It only reads files: nothing is started, minted or fetched.
-func Preflight(cfg config.Config, env []string, harness string) []string {
+// it lacks nothing or the harness is not sandboxed: the harness's program, nix, the configured
+// playpen command and the program of each minter of its account. A program that is a `#!` script
+// is a warning, not a failure: a wrapper launches when what it runs lies under the harness's
+// sandbox_toolchain, which the script is not read to find out. It only reads files: nothing is
+// started, minted or fetched.
+func Preflight(cfg config.Config, env []string, harness string) (failures, warnings []string) {
 	h := cfg.Harness[harness]
 	if h.Sandbox == "" {
-		return nil
+		return nil, nil
 	}
-	var out []string
 	need := func(what, name string) (string, bool) {
 		path, err := resolve(name, env)
 		if err != nil {
-			out = append(out, fmt.Sprintf("harness %s: %s %v", harness, what, err))
+			failures = append(failures, fmt.Sprintf("harness %s: %s %v", harness, what, err))
 			return "", false
 		}
 		return path, true
@@ -33,9 +34,9 @@ func Preflight(cfg config.Config, env []string, harness string) []string {
 	if exe, ok := need("program", h.Program()); ok {
 		switch script, err := isScript(exe); {
 		case err != nil:
-			out = append(out, fmt.Sprintf("harness %s: program %s cannot be read: %v", harness, exe, err))
+			failures = append(failures, fmt.Sprintf("harness %s: program %s cannot be read: %v", harness, exe, err))
 		case script:
-			out = append(out, fmt.Sprintf("harness %s: program %s is a script, which playpen cannot run: name a binary", harness, exe))
+			warnings = append(warnings, fmt.Sprintf("harness %s: program %s is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused", harness, exe))
 		}
 	}
 	need("tool", "nix")
@@ -49,7 +50,7 @@ func Preflight(cfg config.Config, env []string, harness string) []string {
 			need(m.what, m.argv[0])
 		}
 	}
-	return out
+	return failures, warnings
 }
 
 // resolve is the executable name names: itself when it is an absolute path to one, else the

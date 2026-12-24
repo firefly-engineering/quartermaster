@@ -190,15 +190,15 @@ A harness with `sandbox = "playpen"` starts its `fresh` dispatches inside
 ([spec §9.2](docs/spec.md#92-task_dispatch)). Whatever process dispatches needs these on its own
 `PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:
 
-- the harness's program, a binary: playpen cannot run a script, such as the shell wrapper a
-  home-manager profile may put in front of `claude` (a symlink to a binary is fine);
+- the harness's program. It may be a wrapper script, such as Homebrew's for `agy`, only if what
+  the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch;
 - `nix`, which builds the project's devshell closure;
 - playpen (`playpen.command`);
 - the program of the account's `model_minter` and `github_minter`.
 
 A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it
-with your `PATH`: it prints nothing and exits 0, or prints one line per thing missing and exits 1.
-It only reads files, so it checks no login, no minter's output and no network. A `fresh` dispatch
+with your `PATH`: it prints one line per thing missing and exits 1, else exits 0. A program that is
+a script gets a `warning:` line, which fails nothing: the check does not read what it runs. It only reads files, so it checks no login, no minter's output and no network. A `fresh` dispatch
 runs the same check before it makes a checkout, and bosun runs it at the start of every tick
 ([preflight](docs/bosun.md#preflight)).
 

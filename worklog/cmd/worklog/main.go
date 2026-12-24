@@ -421,7 +421,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 
 // preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
 // that each sandboxed harness can be launched (sandbox.Preflight), prints one line per thing
-// missing and exits 1, or prints nothing and exits 0. Like `config check` it touches no vault,
+// missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault,
 // state directory or checkout.
 func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
@@ -442,9 +442,13 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	code := 0
 	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
-		for _, line := range sandbox.Preflight(cfg, h.environ, name) {
+		failures, warnings := sandbox.Preflight(cfg, h.environ, name)
+		for _, line := range failures {
 			_, _ = fmt.Fprintln(stdout, line)
 			code = 1
+		}
+		for _, line := range warnings {
+			_, _ = fmt.Fprintln(stdout, "warning:", line)
 		}
 	}
 	return code

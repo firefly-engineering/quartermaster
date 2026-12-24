@@ -577,25 +577,32 @@ func (c *Client) Reports(ctx context.Context) (map[string]string, error) {
 	return v.Reports, nil
 }
 
+// Preflight is one harness's answer to [Client.Preflight], one line each: what its sandboxed
+// launch lacks, and what may get it refused.
+type Preflight struct {
+	Failures []string `json:"failures"`
+	Warnings []string `json:"warnings"`
+}
+
 // Preflight is what each harness's sandboxed launch lacks on the worklog's PATH, which is
-// bosun's (`preflight`): every configured harness by name, with one line per thing missing.
-func (c *Client) Preflight(ctx context.Context) (map[string][]string, error) {
+// bosun's (`preflight`): every configured harness by name.
+func (c *Client) Preflight(ctx context.Context) (map[string]Preflight, error) {
 	out, err := c.call(ctx, "preflight", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
 	var v struct {
 		Harnesses []struct {
-			Harness  string   `json:"harness"`
-			Failures []string `json:"failures"`
+			Harness string `json:"harness"`
+			Preflight
 		} `json:"harnesses"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return nil, fmt.Errorf("worklog note preflight: %w", err)
 	}
-	hm := make(map[string][]string, len(v.Harnesses))
+	hm := make(map[string]Preflight, len(v.Harnesses))
 	for _, h := range v.Harnesses {
-		hm[h.Harness] = h.Failures
+		hm[h.Harness] = h.Preflight
 	}
 	return hm, nil
 }

@@ -352,13 +352,19 @@ developer.
 A config with a `dispatch` table runs `worklog note preflight` once at the start of every tick,
 before any pass, so the check sees the timer's own `PATH` and environment
 ([spec §6](spec.md)). Its result is not kept across ticks. A sandboxed harness that lacks
-something (its program, a binary; `nix`; playpen; a minter's program):
+something (its program, an executable file; `nix`; playpen; a minter's program):
 
 - raises one `preflight-<harness>` [event](#events), closed by the first tick whose check passes;
 - holds back the work that would resolve to it: picks, batches, triage and unblocks, each tier
   resolved as the worklog's dispatch resolves it ([quota](#quota)), a record's last channel
   included. The pass says so once per tick. The harness's siblings are not tried in its place,
   and work that resolves to another harness goes on.
+
+A program that is a `#!` script is a warning, not a failure: it raises no event and holds
+nothing, and the tick prints it at most once a day per harness (`preflight-warned.json` in the
+state directory keeps the day). playpen launches a wrapper script, such as Homebrew's for `agy`,
+when what it runs lies under the harness's `sandbox_toolchain`, and refuses the launch otherwise;
+the script is not read to find out which.
 
 A preflight that cannot run fails the tick and holds nothing: a `fresh` dispatch runs the same
 check itself and is refused before any checkout. `worklog preflight` runs it by hand, with your
