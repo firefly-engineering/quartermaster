@@ -673,3 +673,81 @@ func TestUnblockConflictNotYet(t *testing.T) {
 		t.Errorf("log %q", n.log)
 	}
 }
+
+// batchItem is an IN_REVIEW batch whose checkout names no branch, with its PRs' branches.
+func batchItem(branches ...string) worklog.Item {
+	return worklog.Item{Repo: "o/r", ID: "b-1", State: "IN_REVIEW", Ws: "/w/o/r/bosun-batch-r-4", Pane: "s/b-1",
+		Kind: worklog.KindBatch, Branches: strings.Join(branches, " ")}
+}
+
+// TestUnblockBatch has a batch of the stack main <- #4 <- #5: one dispatch for the record, naming
+// each PR that needs work, once per piece of evidence.
+func TestUnblockBatch(t *testing.T) {
+	t.Parallel()
+	stack := func() []automerge.Open { return []automerge.Open{stackPR(5, "issue-4"), stackPR(4, "main")} }
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": stack()}, merge: map[int]*bool{4: &no, 5: &no}}
+	day := worklog.Day{Items: []worklog.Item{batchItem("issue-4", "issue-5")}}
+	pass := func() *notes {
+		t.Helper()
+		n := &notes{day: day}
+		if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.parts) > 0 {
+			day.Parts = n.parts
+		}
+		return n
+	}
+
+	n := pass()
+	if len(n.instructions) != 1 {
+		t.Fatalf("log %q", n.log)
+	}
+	got := n.instructions[0]
+	for _, want := range []string{"pull/4 (branch `issue-4`)", "its base `main`", "every branch stacked on it (`issue-5`)",
+		"rewrite these branches (`issue-4`, `issue-5`), for this rebase only"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("instruction lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "pull/5") {
+		t.Errorf("the PR over the conflicting one is named as needing work:\n%s", got)
+	}
+	if n := pass(); len(n.log) != 0 {
+		t.Fatalf("the same evidence again: %q", n.log)
+	}
+
+	rv.merge = nil
+	rv.checks = map[string][]automerge.Check{"sha5": {red("lint")}}
+	n = pass()
+	if len(n.instructions) != 1 || !strings.Contains(n.instructions[0], "pull/5") || strings.Contains(n.instructions[0], "pull/4") {
+		t.Fatalf("a red check on the top PR: %q %q", n.log, n.instructions)
+	}
+
+	for i, sha := range []string{"new4", "new5"} { // a new commit on either PR
+		prs := []automerge.Open{stackPR(4, "main"), stackPR(5, "issue-4")}
+		prs[i].HeadSHA = sha
+		rv.prs["o/r"] = prs
+		rv.checks = map[string][]automerge.Check{sha: {red("lint")}}
+		if n := pass(); len(n.instructions) != 1 || !strings.Contains(n.instructions[0], "pull/"+itoa(4+i)) {
+			t.Errorf("a new commit %s: %q", sha, n.log)
+		}
+		day.Parts = nil // lift the daily cap
+	}
+}
+
+// TestUnblockBatchByMembers finds the PRs of a batch with no recorded branches, whose worker
+// pushes itself, by its members' branches.
+func TestUnblockBatchByMembers(t *testing.T) {
+	t.Parallel()
+	member := worklog.Item{Repo: "o/r", ID: "r-4", State: "IN_REVIEW", Batch: "b-1", Ref: "o/r#4", Kind: worklog.KindIssue}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{batchItem(), member}}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(4, "sha4")}},
+		checks: map[string][]automerge.Check{"sha4": {red("lint")}}}
+	if _, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.instructions) != 1 {
+		t.Errorf("log %q", n.log)
+	}
+}
