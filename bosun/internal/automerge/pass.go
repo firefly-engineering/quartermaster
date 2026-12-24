@@ -52,6 +52,8 @@ type Pass struct {
 	// Backoff spaces out re-reading a stack that stayed unchanged (package backoff); nil reads
 	// every stack every pass.
 	Backoff *backoff.Store
+	// Changed, when set, is told of a merge, which keeps bosun active (docs/bosun.md, "Pace").
+	Changed func()
 }
 
 // watchPrefix starts the key of a stack in the backoff state, followed by its repo and name.
@@ -136,6 +138,7 @@ func (p Pass) project(ctx context.Context, repo string, pol config.AutoMerge, pr
 			p.say("%s: %s held: %s", repo, stackName(s), strings.Join(Held(vs), "; "))
 			continue
 		}
+		p.Backoff.Observe(key, fingerprint(s, vs))
 		p.Backoff.Forget(key)
 		if err := p.merge(ctx, repo, note, s, vs); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", stackName(s), err))
@@ -219,6 +222,9 @@ func (p Pass) merge(ctx context.Context, repo string, note worklog.Project, s St
 		return err
 	}
 	p.say("%s: merged %s", repo, stackName(s))
+	if p.Changed != nil {
+		p.Changed()
+	}
 	where := "the note has no Part"
 	if !note.Section {
 		where = "the records say nothing of it"

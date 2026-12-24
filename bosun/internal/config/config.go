@@ -46,6 +46,7 @@ type Config struct {
 	Worklog    Worklog           `toml:"worklog"`
 	Backoff    Backoff           `toml:"backoff"`
 	Dispatch   *Limits           `toml:"dispatch"` // the global cap; required once a project has a dispatch table
+	Pace       *Pace             `toml:"pace"`     // nil runs a full tick at every firing
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
 	Linear  map[string]LinearWorkspace `toml:"linear"`
 	GitHub  GitHub                     `toml:"github"`
@@ -116,6 +117,11 @@ func (c Config) validate() error {
 	for _, ws := range slices.Sorted(maps.Keys(c.Linear)) {
 		if err := c.Linear[ws].validate(); err != nil {
 			errs = append(errs, fmt.Errorf("linear.%q.%w", ws, err))
+		}
+	}
+	if c.Pace != nil {
+		if err := c.Pace.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("pace.%w", err))
 		}
 	}
 	if err := c.Backoff.validate(); err != nil {
@@ -288,7 +294,8 @@ func load(opts Options) (Config, error) {
 		GitHub   *GitHub                     `toml:"github"`
 		Quota    *Quota                      `toml:"quota"`
 		Account  *map[string]Account         `toml:"account"`
-	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account}
+		Pace     **Pace                      `toml:"pace"`
+	}{Filter: &cfg.Filter, Worklog: &cfg.Worklog, Backoff: &cfg.Backoff, Dispatch: &cfg.Dispatch, Linear: &cfg.Linear, GitHub: &cfg.GitHub, Quota: &cfg.Quota, Account: &cfg.Account, Pace: &cfg.Pace}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)

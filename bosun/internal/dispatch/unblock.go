@@ -420,6 +420,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			continue
 		}
 		// What follows acts on the evidence, or fails and leaves the item due next tick.
+		r.Backoff.Observe(key, readFingerprint(pr, checks, comments, merge[pr.Number]))
 		r.Backoff.Forget(key)
 		done := unblocksToday(handled, it.ID)
 		if done >= MaxUnblocksPerDay {
@@ -452,6 +453,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		}
 		it.State = "IN_PROGRESS"
 		r.byID[it.ID] = it
+		r.changed()
 		if err := r.say(fmt.Sprintf("dispatch: %s: unblocked ^%s: %s", repo, it.ID, ev.describe(pr.URL))); err != nil {
 			r.report(err)
 		}

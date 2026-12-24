@@ -50,6 +50,7 @@ type Config struct {
 	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
 	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
 	Publish     Publish            `toml:"publish"` // the publisher's gates for every project (spec §9.2); a project's own add to them
+	Bosun       Bosun              `toml:"bosun"`   // the bosun a verb run by hand wakes; none by default
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
 	// run of a project with no flake of its own picks from (spec §3). None by default.
 	SandboxDevshell map[string]Devshell `toml:"sandbox_devshell"`
@@ -198,6 +199,13 @@ type Review struct {
 	// and the rest are arguments put before tuicr's own (`pr <url>`, `review comments ...`).
 	// Empty until set, which `worklog review` reports.
 	Command []string `toml:"command"`
+}
+
+// Bosun is what the worklog knows of the bosun that runs beside it (docs/bosun.md, "Pace").
+type Bosun struct {
+	// Wake is the file a verb the developer runs by hand writes, so bosun ticks at once: the
+	// `wake` file of bosun's state directory. Empty wakes none.
+	Wake string `toml:"wake"`
 }
 
 // Vault locates the worklog vault.
@@ -744,7 +752,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Playpen  *Playpen                  `toml:"playpen"`
 		Publish  *Publish                  `toml:"publish"`
 		Devshell map[string]Devshell       `toml:"sandbox_devshell"`
-	}{Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+		Bosun    *Bosun                    `toml:"bosun"`
+	}{Bosun: &cfg.Bosun, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -1292,6 +1301,7 @@ func expandPaths(cfg *Config, home string) error {
 		{"vault.repo", &cfg.Vault.Repo},
 		{"dispatch.workspace_root", &cfg.Dispatch.WorkspaceRoot},
 		{"projects.root", &cfg.Projects.Root},
+		{"bosun.wake", &cfg.Bosun.Wake},
 	}
 	// A bare name is looked up on PATH, so only a path is expanded.
 	if c := cfg.Playpen.Command; strings.ContainsRune(c, '/') || c == "~" {
@@ -1306,6 +1316,9 @@ func expandPaths(cfg *Config, home string) error {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
 		*f.p = v
+	}
+	if w := cfg.Bosun.Wake; w != "" && !filepath.IsAbs(w) {
+		return fmt.Errorf("bosun.wake %q is not an absolute path", w)
 	}
 	for name, h := range cfg.Harness {
 		v, err := expand(h.TrustFile, home)

@@ -57,6 +57,7 @@ type Store struct {
 	mu      sync.Mutex
 	entries map[string]entry
 	waiting map[string]bool // the refs whose wait on a blocker the pass has announced
+	seen    map[string][]string
 }
 
 // file is ready.json.
@@ -65,13 +66,15 @@ type file struct {
 	// Waiting is the refs of the issues held back by an open blocker that a pass has said so of, so
 	// that it says it once (Announce).
 	Waiting []string `json:"waiting,omitempty"`
+	// Seen is, by listing, the refs that were ready when it was last made (New).
+	Seen map[string][]string `json:"seen,omitempty"`
 }
 
 // Open reads the state at path for a pass that started at now. A file that is missing or does
 // not parse is no state: every listing is then full, and the pass goes on. An empty path keeps
 // nothing on disk, so every listing is full.
 func Open(path string, now time.Time) *Store {
-	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}}
+	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}, seen: map[string][]string{}}
 	if path == "" {
 		return s
 	}
@@ -84,6 +87,9 @@ func Open(path string, now time.Time) *Store {
 		s.entries = f.Listings
 		for _, ref := range f.Waiting {
 			s.waiting[ref] = true
+		}
+		if f.Seen != nil {
+			s.seen = f.Seen
 		}
 	}
 	return s
@@ -156,6 +162,16 @@ func ready(is tracker.Issue) bool {
 	return slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.Label) })
 }
 
+// New reports whether refs, what the listing key found ready, holds one its last call did not.
+// The first call of a key reports none: there is nothing to compare with.
+func (s *Store) New(key string, refs []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.seen[key]
+	s.seen[key] = slices.Clone(refs)
+	return ok && slices.ContainsFunc(refs, func(r string) bool { return !slices.Contains(old, r) })
+}
+
 // Announce reports whether ref has not been announced as waiting on a blocker since it was last
 // released, and records that it now is: the first pass that holds an issue back says so, the
 // passes after it do not. The record is kept by Save.
@@ -189,7 +205,7 @@ func (s *Store) Save() error {
 		return nil
 	}
 	s.mu.Lock()
-	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting))}
+	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen}
 	b, err := json.MarshalIndent(f, "", "  ")
 	s.mu.Unlock()
 	if err != nil {

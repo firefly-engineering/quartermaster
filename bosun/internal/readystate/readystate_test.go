@@ -238,3 +238,23 @@ func TestAnnounce(t *testing.T) {
 		t.Error("a released ref is not announced again")
 	}
 }
+
+func TestNew(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), File)
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	s := Open(path, now)
+	if s.New("o/r", []string{"o/r#1"}) {
+		t.Error("the first listing reported a new issue")
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(path, now)
+	if s.New("o/r", []string{"o/r#1"}) || s.New("o/r", nil) {
+		t.Error("nothing was added")
+	}
+	if !s.New("o/r", []string{"o/r#1"}) {
+		t.Error("an issue ready again is not reported")
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/pace"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
@@ -156,8 +157,9 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	return 0
 }
 
-// tick runs one pass. It takes the pass lock first: a pass that finds another running says so
-// and exits 0, since the timer will fire again. Every tick writes a tick-start line first and a
+// tick runs one pass. With a [pace] table it first probes whether one is due (probe), and
+// exits 0 having printed nothing when not. It takes the pass lock first: a pass that finds
+// another running says so and exits 0, since the timer will fire again. Every tick writes a tick-start line first and a
 // tick-end line last on stdout, on every path out (docs/bosun.md).
 func tick(args []string, stdout, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("tick", flag.ContinueOnError)
@@ -170,9 +172,21 @@ func tick(args []string, stdout, stderr io.Writer, h host) int {
 		return usage(stderr)
 	}
 	start := h.nowTime()
-	_, _ = fmt.Fprintf(stdout, "tick-start %s pid=%d\n", start.UTC().Format(time.RFC3339), os.Getpid())
+	cfg, err := loadConfig(*cfgFile, h)
+	why := ""
+	if dir := stateDir(h.home); err == nil && cfg.Pace != nil && dir != "" {
+		reason := probe(context.Background(), cfg, h, dir, start)
+		if reason == "" {
+			return 0
+		}
+		why = " reason=" + reason
+	}
+	_, _ = fmt.Fprintf(stdout, "tick-start %s pid=%d%s\n", start.UTC().Format(time.RFC3339), os.Getpid(), why)
 	code := 0
-	if err := runTick(*cfgFile, stdout, h); err != nil {
+	if err == nil {
+		err = runTick(cfg, stdout, h)
+	}
+	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "bosun tick:", err)
 		code = 1
 	}
@@ -181,11 +195,38 @@ func tick(args []string, stdout, stderr io.Writer, h host) int {
 	return code
 }
 
-func runTick(cfgFile string, stdout io.Writer, h host) error {
-	cfg, err := loadConfig(cfgFile, h)
-	if err != nil {
-		return err
+// probe is why a full tick is due at now, or "" when none is (docs/bosun.md, "Pace"). It
+// reads local state only: bosun's state directory and, through `worklog reports`, the records
+// and the runs' directories. It takes no lock.
+func probe(ctx context.Context, cfg config.Config, h host, dir string, now time.Time) string {
+	if pace.Pending(filepath.Join(dir, pace.WakeFile)) {
+		return pace.Wake
 	}
+	st := pace.Load(filepath.Join(dir, pace.File))
+	for id, hash := range pendingReports(ctx, cfg, h) {
+		if st.Reports[id] != hash {
+			return pace.Report
+		}
+	}
+	active, idle, hold := cfg.Pace.Durations()
+	return st.Due(now, active, idle, hold)
+}
+
+// pendingReports are the hashes of the reports no record has applied, by record id. A worklog
+// that cannot say has none: the next tick due by the clock runs its refresh, which reports why.
+func pendingReports(ctx context.Context, cfg config.Config, h host) map[string]string {
+	wl, err := worklogClient(cfg, h)
+	if err != nil {
+		return nil
+	}
+	reports, err := wl.Reports(ctx)
+	if err != nil {
+		return nil
+	}
+	return reports
+}
+
+func runTick(cfg config.Config, stdout io.Writer, h host) (err error) {
 	dir := stateDir(h.home)
 	if dir == "" {
 		return errors.New("no home directory: cannot place the state directory")
@@ -199,8 +240,34 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 		return err
 	}
 	defer release()
-	h.ghCache = ghcache.Open(dir, ghcache.DefaultMaxAge, nil)
 	ctx := context.Background()
+	// What the tick sees or makes change keeps bosun active. With a [pace] table the state is
+	// read and written under the lock, and the wake is served: one written from here on is the
+	// next firing's.
+	var changed, low, active bool
+	mark := func() { changed = true }
+	if cfg.Pace != nil {
+		path := filepath.Join(dir, pace.File)
+		st := pace.Load(path)
+		st.Low = false
+		woke, werr := pace.Take(filepath.Join(dir, pace.WakeFile))
+		if werr != nil {
+			return werr
+		}
+		changed = woke
+		_, _, hold := cfg.Pace.Durations()
+		active = woke || st.IsActive(h.nowTime(), hold)
+		st.Reports = pendingReports(ctx, cfg, h)
+		defer func() {
+			st.Ended = h.nowTime()
+			st.Low = low
+			if changed {
+				st.Changed = st.Ended
+			}
+			err = errors.Join(err, st.Save(path))
+		}()
+	}
+	h.ghCache = ghcache.Open(dir, ghcache.DefaultMaxAge, nil)
 	rec := events.New(stdout)
 	// The wildcards are listed once, under the lock, before any pass: every pass then reads the
 	// same projects. A failed listing is that owner's failure, the others still run.
@@ -243,13 +310,16 @@ func runTick(cfgFile string, stdout io.Writer, h host) error {
 	// A pass whose GitHub rate-limit budget is low is held, the refresh too, since it reads
 	// GitHub; the others still run.
 	held := holdForBudget(ctx, cfg, stdout, h, rec)
+	low = len(held) > 0
+	bo.Active = active && !low
 	// What the sandboxed harnesses lack is checked once, before any pass (docs/bosun.md,
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := preflight(ctx, cfg, h, rec)
-	refreshErr := skippable(held, "refresh", func() error { return refreshNote(ctx, cfg, stdout, h, rec) })
+	refreshErr := skippable(held, "refresh", func() error { return refreshNote(ctx, cfg, stdout, h, rec, mark) })
 	err = errors.Join(expErr, preflightErr, refreshErr,
-		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo) }),
-		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo, failing) }))
+		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo, mark) }),
+		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo, failing, mark) }))
+	changed = changed || bo.Changed()
 	err = errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
 	// The pulse comes last, so it counts what this tick wrote.
 	return errors.Join(err, pulseStep(ctx, cfg, stdout, h))
@@ -287,7 +357,7 @@ func preflight(ctx context.Context, cfg config.Config, h host, ev events.Sink) (
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
 // reads the records, which needs no journal. What the worklog's guards leave for
 // later is no failure. Its failure is raised as an event and returned; success clears the event.
-func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink) error {
+func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, changed func()) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil }) {
 		return nil
 	}
@@ -302,6 +372,7 @@ func refreshNote(ctx context.Context, cfg config.Config, stdout io.Writer, h hos
 	}
 	ev.Clear(events.Refresh, "")
 	if r.Applied > 0 {
+		changed()
 		_, _ = fmt.Fprintf(stdout, "bosun: refreshed the note: %d change(s)\n", r.Applied)
 	}
 	for _, held := range r.Held {
@@ -486,7 +557,7 @@ func failAll(ev events.Sink, pass string, repos []string, err error) {
 // looks up neither gh nor the worklog. A Linear workspace in cfg gives it Linear access, to read
 // the issue of a Linear-dispatched PR; a project with a private tracker gives it beadwork's, to
 // read the task of a PR dispatched from one.
-func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, bo *backoff.Store) error {
+func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, bo *backoff.Store, changed func()) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
 		return nil
 	}
@@ -507,6 +578,7 @@ func mergePass(ctx context.Context, cfg config.Config, stdout io.Writer, h host,
 		Out:     stdout,
 		Events:  ev,
 		Backoff: bo,
+		Changed: changed,
 	}
 	if len(cfg.Linear) > 0 {
 		p.Linear = tracker.NewLinear(&http.Client{Timeout: time.Minute}, h.linear, linearKeys(cfg, h))
@@ -549,7 +621,7 @@ func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table. With
 // none, it looks up neither gh, the worklog nor Linear. A GitHub project's issues need gh on
 // PATH; with it missing the pass reports each such project and still serves the Linear ones.
-func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store, failing map[string][]string) error {
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store, failing map[string][]string, changed func()) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
@@ -558,7 +630,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h), Preflight: failing}
+	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h), Preflight: failing, Changed: changed}
 	// The rituals are checked first (ADR 0019): a due one holds back what its scope covers, and a
 	// check that cannot run holds back everything.
 	p.Rituals, p.RitualsErr = wl.Rituals(ctx)

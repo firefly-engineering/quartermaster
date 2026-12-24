@@ -534,7 +534,7 @@ func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	args := []string{"note"}
+	args := []string{"note", "--no-wake"} // bosun's own calls wake no bosun
 	if c.config != "" {
 		args = append(args, "--config", c.config)
 	}
@@ -543,6 +543,26 @@ func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, erro
 		return nil, fmt.Errorf("worklog note %s: %w", verb, err)
 	}
 	return out, nil
+}
+
+// Reports are the hashes of the sandboxed runs' report files that no record has applied, by
+// record id (`worklog reports`). It reads local state only.
+func (c *Client) Reports(ctx context.Context) (map[string]string, error) {
+	args := []string{"reports"}
+	if c.config != "" {
+		args = append(args, "--config", c.config)
+	}
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return nil, fmt.Errorf("worklog reports: %w", err)
+	}
+	var v struct {
+		Reports map[string]string `json:"reports"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, fmt.Errorf("worklog reports: %w", err)
+	}
+	return v.Reports, nil
 }
 
 // Preflight is what each harness's sandboxed launch lacks on the worklog's PATH, which is

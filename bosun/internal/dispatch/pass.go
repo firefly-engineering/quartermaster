@@ -88,6 +88,30 @@ type Pass struct {
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
 	// caller saves it after Run.
 	Ready *readystate.Store
+	// Changed, when set, is told of what the pass saw or did that keeps bosun active
+	// (docs/bosun.md, "Pace"): an issue newly ready, a dispatch, an unblock.
+	Changed func()
+}
+
+// changed tells Changed.
+func (p Pass) changed() {
+	if p.Changed != nil {
+		p.Changed()
+	}
+}
+
+// noteReady keeps what the listing key found ready, and reports a new one to Changed.
+func (r *run) noteReady(key string, issues []tracker.Issue) {
+	if r.Ready == nil {
+		return
+	}
+	refs := make([]string, len(issues))
+	for i, is := range issues {
+		refs[i] = is.Ref.String()
+	}
+	if r.Ready.New(key, refs) {
+		r.changed()
+	}
 }
 
 // Run runs the pass over the projects of cfg that have a dispatch table. A failure on one
@@ -436,6 +460,8 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	if err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
 		r.unlisted[repo] = true
+	} else {
+		r.noteReady(repo, issues)
 	}
 	var ms []member
 	for _, is := range issues {
@@ -462,6 +488,8 @@ func (r *run) candidates(ctx context.Context, repo string) []candidate {
 	if err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: %w", repo, err))
 		r.unlisted[repo] = true
+	} else if r.cfg.Projects[repo].Private != nil {
+		r.noteReady("private "+repo, tasks)
 	}
 	for _, is := range tasks {
 		if slices.Contains(is.Labels, tracker.LabelHuman) {
@@ -678,6 +706,7 @@ func (r *run) implement(m member) (candidate, bool) {
 			}
 			return fmt.Errorf("dispatch: %s: ^%s stays TODO: %w", ref, id, err)
 		}
+		r.changed()
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, m.repo))
 	}
 	return c, true
@@ -841,6 +870,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 			}
 			return fmt.Errorf("dispatch: %s: triage ^%s stays TODO: %w", ref, id, err)
 		}
+		r.changed()
 		return r.say(fmt.Sprintf("dispatch: %s: no repo; dispatched a triage agent ^%s via %s", ref, id, repo))
 	}
 	return c, true

@@ -257,7 +257,7 @@ func TestTickLinearFromWorklogFails(t *testing.T) {
 	t.Parallel()
 	bin := t.TempDir()
 	wl := script(t, bin, "worklog", `case "$*" in
-  "note projects {}") echo 'unknown verb' >&2; exit 1 ;;
+  "note --no-wake projects {}") echo 'unknown verb' >&2; exit 1 ;;
   *) echo '{}' ;;
 esac
 `)
@@ -299,7 +299,7 @@ func TestDefaultConfigPath(t *testing.T) {
 func withoutActiveCall(calls string) string {
 	var keep []string
 	for _, l := range strings.Split(calls, "\n") {
-		if !strings.Contains(l, " note --config /w/worklog.toml active ") {
+		if !strings.Contains(l, " note --no-wake --config /w/worklog.toml active ") {
 			keep = append(keep, l)
 		}
 	}
@@ -362,7 +362,7 @@ echo '{"note":{"projects":[{"repo":"o/r","parts":[],"remains":null}]}}'
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"worklog note --config /w/worklog.toml read {}", "gh api repos/o/r\n"} {
+	for _, want := range []string{"worklog note --no-wake --config /w/worklog.toml read {}", "gh api repos/o/r\n"} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
 		}
@@ -488,11 +488,11 @@ esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
-  "note --config /w/worklog.toml projects {}") echo '{"projects":[{"repo":"o/web"},{"repo":"o/lin","linear":{"team":"acme/ENG"}},{"repo":"o/off"}]}' ;;
-  "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
-  "note --config /w/worklog.toml item "*'"ref":"o/web#5"'*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
-  "note --config /w/worklog.toml item "*'"ref":"acme/ENG-3"'*) echo '{"record":{"id":"acme-eng-3","state":"TODO","kind":"issue"}}' ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --no-wake --config /w/worklog.toml projects {}") echo '{"projects":[{"repo":"o/web"},{"repo":"o/lin","linear":{"team":"acme/ENG"}},{"repo":"o/off"}]}' ;;
+  "note --no-wake --config /w/worklog.toml record "*) echo '{"record":null}' ;;
+  "note --no-wake --config /w/worklog.toml item "*'"ref":"o/web#5"'*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
+  "note --no-wake --config /w/worklog.toml item "*'"ref":"acme/ENG-3"'*) echo '{"record":{"id":"acme-eng-3","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -538,8 +538,8 @@ esac
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"worklog note --config /w/worklog.toml item ", `"ref":"o/web#5"`,
-		"worklog note --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\"}",
+		"worklog note --no-wake --config /w/worklog.toml item ", `"ref":"o/web#5"`,
+		"worklog note --no-wake --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\"}",
 		`"ref":"acme/ENG-3"`, "dispatch {\"item\":\"acme-eng-3\",\"mode\":\"fresh\"}",
 	} {
 		if !strings.Contains(string(calls), want) {
@@ -597,7 +597,7 @@ esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/web","parts":[{"n":1,"kind":"Human session","title":"x","icon":"✅","body":""}]}]},"records":[{"id":"web-5","kind":"issue","repo":"o/web","state":"IN_REVIEW","ref":"o/web#5","dispatch":{"pane":"s/b","ws":"/w/o/web/issue-5"}}]}' ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/web","parts":[{"n":1,"kind":"Human session","title":"x","icon":"✅","body":""}]}]},"records":[{"id":"web-5","kind":"issue","repo":"o/web","state":"IN_REVIEW","ref":"o/web#5","dispatch":{"pane":"s/b","ws":"/w/o/web/issue-5"}}]}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -672,10 +672,10 @@ esac
 `)
 			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml rituals {}") `+tt.rituals+` ;;
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
-  "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
-  "note --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
+  "note --no-wake --config /w/worklog.toml rituals {}") `+tt.rituals+` ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
+  "note --no-wake --config /w/worklog.toml record "*) echo '{"record":null}' ;;
+  "note --no-wake --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -745,7 +745,7 @@ func TestTickMergePassReadsLinearIssue(t *testing.T) {
 esac
 `)
 	wl := script(t, bin, "worklog", `case "$*" in
-  "note projects {}") echo '{"projects":[{"repo":"o/r","linear":{"team":"acme/ENG"}}]}' ;;
+  "note --no-wake projects {}") echo '{"projects":[{"repo":"o/r","linear":{"team":"acme/ENG"}}]}' ;;
   *) echo '{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"eng-5","repo":"o/r","dispatch":{"ws":"/w/eng-5"}}]}' ;;
 esac
 `)
@@ -976,7 +976,7 @@ esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+calls+`
 case "$*" in
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1070,7 +1070,7 @@ case "$*" in
 esac
 `)
 	wl := script(t, bin, "worklog", `case "$*" in
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1095,7 +1095,7 @@ esac
 	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
 		h.now = func() time.Time { return now }
 		var out bytes.Buffer
-		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil); err != nil {
+		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil, func() {}); err != nil {
 			t.Fatalf("%v\n%s", err, &out)
 		}
 	}
@@ -1243,8 +1243,8 @@ esac
 `)
 			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml refresh {}") `+tt.refresh+` ;;
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
+  "note --no-wake --config /w/worklog.toml refresh {}") `+tt.refresh+` ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[{"repo":"o/m","parts":[],"remains":null}]}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1319,10 +1319,10 @@ echo '`+usage(tt.remaining)+`'
 `)
 			wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"models":[{"name":"m","channels":[{"harness":"agy","quota":{"account":"antigravity","pool":"Gemini Models"}}]}],"tier_minimum":{"default":"m"},"harnesses":{"agy":{"kind":"antigravity","account":"antigravity"}}}' ;;
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
-  "note --config /w/worklog.toml record "*) echo '{"record":null}' ;;
-  "note --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
+  "note --no-wake --config /w/worklog.toml rituals {}") echo '{"rituals":[],"models":[{"name":"m","channels":[{"harness":"agy","quota":{"account":"antigravity","pool":"Gemini Models"}}]}],"tier_minimum":{"default":"m"},"harnesses":{"agy":{"kind":"antigravity","account":"antigravity"}}}' ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --no-wake --config /w/worklog.toml record "*) echo '{"record":null}' ;;
+  "note --no-wake --config /w/worklog.toml item "*) echo '{"record":{"id":"web-5","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1380,8 +1380,8 @@ func TestTickWritesThePulse(t *testing.T) {
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note --config /w/worklog.toml rituals {}") echo '{"rituals":[],"models":[{"name":"m","channels":[{"harness":"agy","quota":{"account":"gem","pool":"Gemini Models"}},{"harness":"claude","quota":{"account":"work"}}]}],"tier_minimum":{"default":"m"},"harnesses":{"agy":{"kind":"antigravity","account":"gem"},"claude":{"kind":"claude","account":"work"}}}' ;;
-  "note --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
+  "note --no-wake --config /w/worklog.toml rituals {}") echo '{"rituals":[],"models":[{"name":"m","channels":[{"harness":"agy","quota":{"account":"gem","pool":"Gemini Models"}},{"harness":"claude","quota":{"account":"work"}}]}],"tier_minimum":{"default":"m"},"harnesses":{"agy":{"kind":"antigravity","account":"gem"},"claude":{"kind":"claude","account":"work"}}}' ;;
+  "note --no-wake --config /w/worklog.toml read {}") echo '{"note":{"objectives":[],"projects":[]}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1415,7 +1415,7 @@ esac
 	}
 	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
 	last := lines[len(lines)-1]
-	const want = `worklog note --config /w/worklog.toml pulse {"cap":4,"budgets":[` +
+	const want = `worklog note --no-wake --config /w/worklog.toml pulse {"cap":4,"budgets":[` +
 		`{"account":"gem","pool":"Gemini Models","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]},` +
 		`{"account":"work","unknown":"no reading kept: pipe the status line into ` + "`worklog quota record --account work`" + `"}]}`
 	if last != want {
@@ -1703,14 +1703,14 @@ esac
 `)
 	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
 case "$*" in
-  "note preflight {}")
+  "note --no-wake preflight {}")
     if [ -f `+passing+` ]; then echo '{"harnesses":[{"harness":"boxed"},{"harness":"plain"}]}'
     else echo '{"harnesses":[{"harness":"boxed","failures":["harness boxed: tool nix not found on PATH (1 entries)"]},{"harness":"plain"}]}'; fi ;;
-  "note rituals {}") echo '{"models":[{"name":"weak","channels":[{"harness":"boxed","quota":{"account":"a"}}]},{"name":"strong","channels":[{"harness":"plain","quota":{"account":"b"}}]}],"tier_minimum":{"default":"weak","`+tiers[1]+`":"strong"},"harnesses":{"boxed":{"kind":"claude","account":"a"},"plain":{"kind":"claude","account":"b"}}}' ;;
-  "note read {}")
+  "note --no-wake rituals {}") echo '{"models":[{"name":"weak","channels":[{"harness":"boxed","quota":{"account":"a"}}]},{"name":"strong","channels":[{"harness":"plain","quota":{"account":"b"}}]}],"tier_minimum":{"default":"weak","`+tiers[1]+`":"strong"},"harnesses":{"boxed":{"kind":"claude","account":"a"},"plain":{"kind":"claude","account":"b"}}}' ;;
+  "note --no-wake read {}")
     if [ -f `+passing+` ]; then echo '{"records":[{"id":"bosun-preflight-boxed","kind":"event","state":"TODO","title":"x"}]}'; else echo '{}'; fi ;;
-  "note record "*) echo '{"record":null}' ;;
-  "note item "*'"ref":"o/api#7"'*) echo '{"record":{"id":"api-7","state":"TODO","kind":"issue"}}' ;;
+  "note --no-wake record "*) echo '{"record":null}' ;;
+  "note --no-wake item "*'"ref":"o/api#7"'*) echo '{"record":{"id":"api-7","state":"TODO","kind":"issue"}}' ;;
   *) echo '{}' ;;
 esac
 `)
@@ -1748,7 +1748,7 @@ esac
 	}
 
 	out, calls := tickOnce()
-	if n := strings.Count(calls, `note item {"id":"bosun-preflight-boxed"`); n != 1 || strings.Contains(calls, "bosun-preflight-plain") {
+	if n := strings.Count(calls, `note --no-wake item {"id":"bosun-preflight-boxed"`); n != 1 || strings.Contains(calls, "bosun-preflight-plain") {
 		t.Errorf("want one event, for boxed:\n%s", calls)
 	}
 	if !strings.Contains(calls, `dispatch {"item":"api-7","mode":"fresh"}`) || strings.Contains(calls, "o/web#5\",") {
@@ -1757,7 +1757,7 @@ esac
 	if n := strings.Count(out, "held back work for harness boxed"); n != 1 {
 		t.Errorf("want the hold said once:\n%s", out)
 	}
-	if strings.Index(calls, "note preflight") > strings.Index(calls, "note refresh") {
+	if strings.Index(calls, "note --no-wake preflight") > strings.Index(calls, "note --no-wake refresh") {
 		t.Errorf("want the preflight before any pass:\n%s", calls)
 	}
 

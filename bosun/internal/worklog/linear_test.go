@@ -21,7 +21,7 @@ func TestProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"note", "--config", "/w/worklog.toml", "projects", "{}"}; !slices.Equal(got, want) {
+	if want := []string{"note", "--no-wake", "--config", "/w/worklog.toml", "projects", "{}"}; !slices.Equal(got, want) {
 		t.Errorf("args %q, want %q", got, want)
 	}
 	if got, want := pcs.AccountsFor("acme/api"), []string{"work"}; !slices.Equal(got, want) {

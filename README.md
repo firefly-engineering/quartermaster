@@ -242,6 +242,22 @@ under `projects."owner/repo"` overrides the `path`, the `workspace` label, or bo
 
 `package` defaults to this flake's build.
 
+`programs.quartermaster.bosun` installs [bosun](docs/bosun.md#packaging) and its timer. State how
+often it runs: `interval`, in seconds, or on macOS the four [pace](docs/bosun.md#pace) options,
+which make it react to your own actions at once and run faster while things change:
+
+```nix
+programs.quartermaster.bosun = {
+  enable = true;
+  probeInterval = 30;    # how often the timer looks at local state
+  activeInterval = 60;   # between ticks while things are changing
+  idleInterval = 300;    # between ticks otherwise
+  activeHold = 900;      # how long after a change it stays active
+};
+```
+
+None has a default. Linux takes `interval` only.
+
 ### The skills
 
 The `skills` package holds `.claude-plugin/plugin.json`, `skills/worklog`, and

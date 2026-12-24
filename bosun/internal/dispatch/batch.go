@@ -127,6 +127,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		case err != nil:
 			return fmt.Errorf("dispatch: %s: ^%s is not started: %w", what, b.ID, err)
 		}
+		r.changed()
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", what, b.ID, repo))
 	}
 	return c, true

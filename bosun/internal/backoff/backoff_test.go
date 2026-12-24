@@ -148,3 +148,37 @@ func equal(a, b []int) bool {
 	}
 	return true
 }
+
+// TestActive: while active every ref is due and an unchanged one keeps its schedule, which
+// resumes afterwards; a changed one resets and is reported.
+func TestActive(t *testing.T) {
+	t.Parallel()
+	s, err := Open(filepath.Join(t.TempDir(), File), 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	s.Observe("k", "a")
+	s.Observe("k", "a") // next check in 10 minutes
+	before := s.entries["k"]
+	if s.Due("k") || s.Changed() {
+		t.Fatalf("Due = %v, Changed = %v after two equal checks", s.Due("k"), s.Changed())
+	}
+	s.Active = true
+	if !s.Due("k") {
+		t.Error("not due while active")
+	}
+	s.Observe("k", "a")
+	if s.entries["k"] != before || s.Changed() {
+		t.Errorf("an unchanged check while active left %+v, want %+v", s.entries["k"], before)
+	}
+	s.Active = false
+	if s.Due("k") {
+		t.Error("due once idle again")
+	}
+	s.Observe("k", "b")
+	if !s.Changed() || s.entries["k"].Interval != 5*time.Minute {
+		t.Errorf("a changed check: Changed = %v, %+v", s.Changed(), s.entries["k"])
+	}
+}

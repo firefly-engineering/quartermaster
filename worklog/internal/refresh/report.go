@@ -233,6 +233,28 @@ func urlish(w string) bool {
 	return strings.Contains(l, "://") || strings.HasPrefix(l, "www.") || strings.Contains(l, "mailto:")
 }
 
+// reports reports whether rec's worker reports through its checkout's report file.
+func (g *gatherer) reports(rec *record.Record) bool {
+	return rec.WS != "" && rec.State == note.InProgress && g.Harnesses[rec.Harness].Sandbox != ""
+}
+
+// NewReports are the hashes, by record id, of the reports of recs that refresh would apply: one
+// that passes its checks and was not applied already. It reads the records' checkouts and
+// writes nothing.
+func (r Reconciler) NewReports(ctx context.Context, recs []*record.Record) map[string]string {
+	g := &gatherer{Reconciler: r}
+	out := map[string]string{}
+	for _, rec := range recs {
+		if !g.reports(rec) {
+			continue
+		}
+		if read := g.readReport(ctx, rec.WS, rec.Report); read.reason == "" {
+			out[rec.ID] = read.rep.Hash
+		}
+	}
+	return out
+}
+
 // reportRead is what reading a checkout's report file found.
 type reportRead struct {
 	rep Report

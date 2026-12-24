@@ -389,7 +389,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	awaiting := false
 	// A sandboxed worker has no worklog tool: it says it is done, or stuck, in its report file,
 	// which outranks its exiting.
-	if rec.WS != "" && from == note.InProgress && g.Harnesses[rec.Harness].Sandbox != "" {
+	if g.reports(rec) {
 		checked = true
 		r := g.readReport(ctx, rec.WS, rec.Report)
 		if r.reason == "" {

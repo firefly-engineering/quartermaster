@@ -38,6 +38,8 @@ import (
 
 // Deps are what the tools need from outside, all resolved by main.
 type Deps struct {
+	// Wrote is told of each vault file a tool changes (engine.Engine.Wrote); nil for none.
+	Wrote  func(rel string)
 	Config config.Config
 	// Meter reads the quotas a send resolves a tier's channel by (ADR 0024); the zero Meter reads
 	// none, so every quota is unknown and the first channel of the tier's minimum model wins.
@@ -413,7 +415,7 @@ func (d Deps) vault() (string, error) {
 
 // engine is the note's only writer, for this configuration.
 func (d Deps) engine() *engine.Engine {
-	return &engine.Engine{Repo: d.Config.Vault.Repo, Dir: d.Config.Vault.Dir, JJ: d.JJ, Env: d.Env}
+	return &engine.Engine{Repo: d.Config.Vault.Repo, Dir: d.Config.Vault.Dir, JJ: d.JJ, Env: d.Env, Wrote: d.Wrote}
 }
 
 // today is the clock's date, in UTC.

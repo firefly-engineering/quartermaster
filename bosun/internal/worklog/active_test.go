@@ -18,7 +18,7 @@ func TestActive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"note", "--config", "/w/worklog.toml", "active", `{"known":["acme/api","acme/cli"]}`}; !slices.Equal(got, want) {
+	if want := []string{"note", "--no-wake", "--config", "/w/worklog.toml", "active", `{"known":["acme/api","acme/cli"]}`}; !slices.Equal(got, want) {
 		t.Errorf("args %q, want %q", got, want)
 	}
 	if !slices.Equal(inactive, []string{"acme/api", "acme/web"}) {
