@@ -121,3 +121,24 @@ func beats(a, b Headroom) bool {
 	}
 	return a.Slack > b.Slack
 }
+
+// Reuse is the channel a dispatch again takes over from the last one (ADR 0024): one of model
+// prev that offers takes, while prev is ranked at minimum or above, the channel is inside allowed
+// (as Resolve) and its quota is available; the first listed wins. ok is false when there is none,
+// and the caller resolves afresh.
+func Reuse(models []Model, minimum, prev string, offers func(model, channel int) bool, allowed map[string]bool, read func(Quota) Headroom) (Choice, bool) {
+	from := slices.IndexFunc(models, func(m Model) bool { return m.Name == minimum })
+	i := slices.IndexFunc(models, func(m Model) bool { return m.Name == prev })
+	if from < 0 || i < from {
+		return Choice{}, false
+	}
+	for j, q := range models[i].Quotas {
+		if !offers(i, j) || allowed != nil && !allowed[q.Account] {
+			continue
+		}
+		if h := read(q); h.Available() {
+			return Choice{Model: i, Channel: j, Headroom: h}, true
+		}
+	}
+	return Choice{}, false
+}

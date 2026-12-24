@@ -46,6 +46,7 @@ Built today:
 worklog serve [--config <file>] [--vault <repo>]
 worklog note [--config <file>] [--vault <repo>] <verb> [<json input>]
 worklog config check [--config <file>]
+worklog preflight [--config <file>]
 ```
 
 The config file defaults to `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, else
@@ -76,6 +77,7 @@ worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in 
 | `open` | `day_open` | creates today's journal, with the previous note's unmet objectives |
 | `read` | `day_read` | returns a journal as structured data, and the open records |
 | `record` | `record_read` | returns one record by id or ref, in any state |
+| `preflight` | `preflight` | checks, on the process's `PATH`, that each sandboxed harness can be launched |
 | `attention` | `attention` | lists what waits on the user: blocked agent panes and open questions and decisions |
 | `objective` | `objective_set` | adds, refines, progresses or settles an objective |
 | `item` | `item_upsert` | creates or rewrites a work item, a record, with its kind and prompt |
@@ -167,6 +169,25 @@ for the ref. It then starts the agent of the channel the record's tier resolves 
 has none) in a new tab of the project's workspace, prompts it, and records the `pane`, `ws`, `model` and `harness`
 on the record. If rex fails, the checkout stays and the record is put back; if the record
 cannot be written, the error names the agent's pane.
+
+## Sandboxed harnesses
+
+A harness with `sandbox = "playpen"` starts its `fresh` dispatches inside
+[playpen](docs/adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)
+([spec §9.2](docs/spec.md#92-task_dispatch)). Whatever process dispatches needs these on its own
+`PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:
+
+- the harness's program, a binary: playpen cannot run a script, such as the shell wrapper a
+  home-manager profile may put in front of `claude` (a symlink to a binary is fine);
+- `nix`, which builds the project's devshell closure;
+- playpen (`playpen.command`);
+- the program of the account's `model_minter` and `github_minter`.
+
+A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it
+with your `PATH`: it prints nothing and exits 0, or prints one line per thing missing and exits 1.
+It only reads files, so it checks no login, no minter's output and no network. A `fresh` dispatch
+runs the same check before it makes a checkout, and bosun runs it at the start of every tick
+([preflight](docs/bosun.md#preflight)).
 
 ## Install
 

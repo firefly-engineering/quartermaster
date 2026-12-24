@@ -304,6 +304,9 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 					r.sayQuotaItem(repo, it, why)
 					continue // no channel that may run its tier has headroom
 				}
+				if r.preflightHolds(repo, it.Tier, it.Model, it.Harness) {
+					continue // its agent could not be launched
+				}
 				items = append(items, it)
 			}
 		}

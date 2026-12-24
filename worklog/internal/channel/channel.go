@@ -140,27 +140,9 @@ func (r Resolver) Tier(ctx context.Context, repo, tier string, prev Previous) (R
 // reuse is prev's channel when it is still one the tier may use inside allowed and its quota has
 // headroom.
 func (r Resolver) reuse(models []quota.Model, minimum string, allowed map[string]bool, prev Previous, read func(quota.Quota) quota.Headroom) (quota.Choice, bool) {
-	from := slices.IndexFunc(models, func(m quota.Model) bool { return m.Name == minimum })
-	i := slices.IndexFunc(models, func(m quota.Model) bool { return m.Name == prev.Model })
-	if from < 0 || i < from {
-		return quota.Choice{}, false
-	}
-	var best quota.Choice
-	found := false
-	for j, ch := range r.Config.Models[i].Channels {
-		if ch.Harness != prev.Harness {
-			continue
-		}
-		if allowed != nil && !allowed[models[i].Quotas[j].Account] {
-			continue
-		}
-		// The first channel of the harness with headroom, as listed.
-		if h := read(models[i].Quotas[j]); h.Available() {
-			best, found = quota.Choice{Model: i, Channel: j, Headroom: h}, true
-			break
-		}
-	}
-	return best, found
+	return quota.Reuse(models, minimum, prev.Model, func(model, channel int) bool {
+		return r.Config.Models[model].Channels[channel].Harness == prev.Harness
+	}, allowed, read)
 }
 
 // Nominal is the channel tier names for repo before any quota is read: the first channel at or

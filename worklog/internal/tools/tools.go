@@ -297,6 +297,13 @@ func All(d Deps) []Tool {
 				"scope, due and why. With no ritual configured it writes nothing.",
 			Run: d.rituals,
 		},
+		Def[PreflightInput, PreflightOutput]{
+			Name: "preflight", Verb: "preflight", ReadOnly: true,
+			Description: "Check, on this process's PATH, that each sandboxed harness can be launched: its program " +
+				"(no script), nix, playpen.command and its account's minters. It only reads files. Returns every " +
+				"harness with one line per thing missing. bosun runs it at the start of every tick.",
+			Run: d.preflight,
+		},
 		Def[RecordReadInput, RecordReadOutput]{
 			Name: "record_read", Verb: "record", ReadOnly: true,
 			Description: "Read one record by id or by ref, in whatever state: DONE and DROPPED included, which day_read " +

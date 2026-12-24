@@ -52,10 +52,11 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `task_dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
 | `dashboard` | write `Work items.base` and `Dashboard.md`, once per vault |
 | `migrate` | a one-off: turn the open work of a note of the old layout into records |
+| `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing |
 | `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
 | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 
-`attention`, `day_read` and `record_read` write nothing, so they commit nothing. The user
+`attention`, `day_read`, `record_read` and `preflight` write nothing, so they commit nothing. The user
 reaches a pane `attention` lists with `worklog jump <record-id | pane-id>` (`--back`
 returns); `jump` is a command for the user, not a tool.
 
@@ -67,7 +68,7 @@ command, for the user, not a tool.
 
 `prompt_send` is the tool form of the ▶'s `worklog send`: see [Buttons](#buttons). The server
 lists each tool's input schema. Most take an optional `date`, today (UTC) by default: it
-names the journal, the commit and a close date. `day_open`, `dashboard`, `record_read` and
+names the journal, the commit and a close date. `day_open`, `dashboard`, `record_read`, `preflight` and
 `private_task` take none. Records are not dated: a record is found by its id or ref, whatever the
 date.
 

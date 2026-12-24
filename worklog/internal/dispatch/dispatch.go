@@ -338,6 +338,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if w := on.Warning(); w != "" {
 		res.Warnings = []string{w}
 	}
+	// What the launch lacks is said before anything is closed or made.
+	if lacks := sandbox.Preflight(d.Config, d.Sandbox.Env, on.HarnessName); len(lacks) > 0 {
+		return Result{}, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", rec.ID, strings.Join(lacks, "\n"))
+	}
 	wsName := j.name()
 	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName)
 	// The marker must be writable before anything is made that it would record.

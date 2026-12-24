@@ -52,6 +52,10 @@ func QuotaKind(account, pool string) Kind {
 	return Kind(k)
 }
 
+// PreflightKind is the kind of the event of a sandboxed harness failing its preflight:
+// `preflight-<harness>`, sanitised as [Project] does, with no repo.
+func PreflightKind(harness string) Kind { return Kind("preflight-" + Project(harness)) }
+
 // Event is a condition that holds: for the project named by Repo, or for no project at all when
 // Repo is empty, one event for the whole tick whose record has no repo.
 type Event struct {
@@ -285,6 +289,9 @@ func summary(kind Kind) string {
 	if strings.HasPrefix(string(kind), "quota-") {
 		return "cleared: the quota is back on pace"
 	}
+	if strings.HasPrefix(string(kind), "preflight-") {
+		return "cleared: the preflight passes"
+	}
 	return summaries[kind]
 }
 
@@ -343,6 +350,17 @@ func RefreshFailed(err error) Event {
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	return Event{Kind: Refresh, Title: fmt.Sprintf("bosun could not refresh the note: %s; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries",
 		line(first, 160))}
+}
+
+// PreflightFailed is the event of harness failing its preflight with the lines failures. It
+// belongs to no project: its record has no repo, `bosun-preflight-<harness>`.
+func PreflightFailed(harness string, failures []string) Event {
+	why := make([]string, len(failures))
+	for i, f := range failures {
+		why[i] = strings.TrimPrefix(f, "harness "+harness+": ")
+	}
+	return Event{Kind: PreflightKind(harness), Title: fmt.Sprintf("bosun holds dispatches to harness %s, its preflight fails: %s; fix it, the next tick checks again",
+		line(harness, 60), line(strings.Join(why, "; "), 200))}
 }
 
 // QuotaOver is the event of a quota, an account and its pool ("" for none), being ahead of pace:

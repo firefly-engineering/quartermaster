@@ -1095,7 +1095,7 @@ esac
 	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
 		h.now = func() time.Time { return now }
 		var out bytes.Buffer
-		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil); err != nil {
+		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil); err != nil {
 			t.Fatalf("%v\n%s", err, &out)
 		}
 	}
@@ -1682,5 +1682,90 @@ func TestConfigCheckUsage(t *testing.T) {
 		if code := run(args, &out, &errb, testHost("")); code != 2 || errb.Len() == 0 {
 			t.Errorf("%q: code %d, stderr %q", args, code, errb.String())
 		}
+	}
+}
+
+// TestTickPreflight: a harness whose preflight fails raises one event and takes no work, work on
+// another harness is dispatched, and the next passing tick closes the event.
+func TestTickPreflight(t *testing.T) {
+	t.Parallel()
+	bin, state := t.TempDir(), t.TempDir()
+	log, passing := filepath.Join(state, "calls"), filepath.Join(state, "passing")
+	tiers, err := skills.Tiers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gh := script(t, bin, "gh", `case "$*" in
+  "issue list -R o/web "*) echo '[{"number":5,"title":"Web","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}]}]' ;;
+  "issue list -R o/api "*) echo '[{"number":7,"title":"Api","url":"https://github.com/o/api/issues/7","labels":[{"name":"ready-for-agent"}]}]' ;;
+  *) exit 1 ;;
+esac
+`)
+	wl := script(t, bin, "worklog", `echo "worklog $*" >> `+log+`
+case "$*" in
+  "note preflight {}")
+    if [ -f `+passing+` ]; then echo '{"harnesses":[{"harness":"boxed"},{"harness":"plain"}]}'
+    else echo '{"harnesses":[{"harness":"boxed","failures":["harness boxed: tool nix not found on PATH (1 entries)"]},{"harness":"plain"}]}'; fi ;;
+  "note rituals {}") echo '{"models":[{"name":"weak","channels":[{"harness":"boxed","quota":{"account":"a"}}]},{"name":"strong","channels":[{"harness":"plain","quota":{"account":"b"}}]}],"tier_minimum":{"default":"weak","`+tiers[1]+`":"strong"},"harnesses":{"boxed":{"kind":"claude","account":"a"},"plain":{"kind":"claude","account":"b"}}}' ;;
+  "note read {}")
+    if [ -f `+passing+` ]; then echo '{"records":[{"id":"bosun-preflight-boxed","kind":"event","state":"TODO","title":"x"}]}'; else echo '{}'; fi ;;
+  "note record "*) echo '{"record":null}' ;;
+  "note item "*'"ref":"o/api#7"'*) echo '{"record":{"id":"api-7","state":"TODO","kind":"issue"}}' ;;
+  *) echo '{}' ;;
+esac
+`)
+	cfgFile := filepath.Join(state, "bosun.toml")
+	toml := "[worklog]\ncommand = \"" + wl + "\"\n[dispatch]\nmax = 4\n" +
+		"[projects.\"o/web\".dispatch]\ntier = \"" + tiers[0] + "\"\nmax = 2\n" +
+		"[projects.\"o/api\".dispatch]\ntier = \"" + tiers[1] + "\"\nmax = 2\n"
+	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tickOnce := func() (string, string) {
+		t.Helper()
+		h := testHost(t.TempDir())
+		h.lookPath = func(name string) (string, error) {
+			switch {
+			case name == "gh":
+				return gh, nil
+			case filepath.IsAbs(name):
+				return name, nil
+			}
+			return "", errors.New("not found: " + name)
+		}
+		if err := os.WriteFile(log, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"tick", "--config", cfgFile}, &out, &errb, h); code != 0 {
+			t.Fatalf("tick = %d: %s", code, errb.String())
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), string(calls)
+	}
+
+	out, calls := tickOnce()
+	if n := strings.Count(calls, `note item {"id":"bosun-preflight-boxed"`); n != 1 || strings.Contains(calls, "bosun-preflight-plain") {
+		t.Errorf("want one event, for boxed:\n%s", calls)
+	}
+	if !strings.Contains(calls, `dispatch {"item":"api-7","mode":"fresh"}`) || strings.Contains(calls, "o/web#5\",") {
+		t.Errorf("want api-7 dispatched and nothing for o/web:\n%s", calls)
+	}
+	if n := strings.Count(out, "held back work for harness boxed"); n != 1 {
+		t.Errorf("want the hold said once:\n%s", out)
+	}
+	if strings.Index(calls, "note preflight") > strings.Index(calls, "note refresh") {
+		t.Errorf("want the preflight before any pass:\n%s", calls)
+	}
+
+	if err := os.WriteFile(passing, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, calls = tickOnce()
+	if !strings.Contains(calls, `transition {"item":"bosun-preflight-boxed","summary":"cleared: the preflight passes","to":"DONE"}`) {
+		t.Errorf("want the event closed:\n%s", calls)
 	}
 }
