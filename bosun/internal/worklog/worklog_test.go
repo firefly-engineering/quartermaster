@@ -196,7 +196,7 @@ func TestUpsertItem(t *testing.T) {
 	if err := c.Transition(t.Context(), it.ID, "WAITING", "question: x"); err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"item":"acme-eng-412","mode":"fresh"}`; got[1][2] != "dispatch" || got[1][3] != want {
+	if want := `{"item":"acme-eng-412","mode":"fresh","unattended":true}`; got[1][2] != "dispatch" || got[1][3] != want {
 		t.Errorf("dispatch args = %q, want %s", got[1], want)
 	}
 	if !strings.Contains(got[2][3], `"item":"acme-eng-412"`) {

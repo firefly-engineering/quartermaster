@@ -84,6 +84,9 @@ type Dispatcher struct {
 	Beadwork tracker.Tracker
 	// Sandbox prepares the fresh dispatch of a harness with sandbox = "playpen" (ADR 0025).
 	Sandbox sandbox.Playpen
+	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
+	// (send.Sender.Unattended). A fresh dispatch starts its own agent either way.
+	Unattended bool
 	// patience is how long a fresh dispatch waits for its agent to start; zero is rex's own.
 	patience time.Duration
 }
@@ -299,7 +302,7 @@ func (d Dispatcher) prompt(ctx context.Context, j job, instruction string, sandb
 // the second.
 func (d Dispatcher) session(ctx context.Context, date string, j job, instruction string, res Result) (Result, error) {
 	ref, rec := j.ref, j.rec
-	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Rex: d.Rex, Env: d.Env}
+	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Rex: d.Rex, Env: d.Env, Unattended: d.Unattended}
 	var sent send.Sent
 	var err error
 	p := (*note.Prompt)(nil)

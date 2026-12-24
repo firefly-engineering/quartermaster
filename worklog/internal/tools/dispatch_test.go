@@ -287,6 +287,33 @@ func TestTaskDispatchBatchSession(t *testing.T) {
 	}
 }
 
+// TestTaskDispatchUnattended dispatches in a session as bosun does: an idle agent of the tier's
+// harness that a send started is reused, and one started by hand is left alone for a new one.
+func TestTaskDispatchUnattended(t *testing.T) {
+	t.Parallel()
+	for name, reused := range map[string]bool{"web-glm-glm": true, "mine": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			agents := mixed()
+			agents[1].Name = name
+			h := newFakeRex(t, agents...)
+			d := sendDeps(t, map[string]string{"wave-2": batchRecord(t, "wave-2")}, h)
+
+			var out bytes.Buffer
+			in := `{"item":"wave-2","unattended":true,"date":"` + fixtureDate + `"}`
+			if err := RunVerb(t.Context(), All(d), "dispatch", []byte(in), &out); err != nil {
+				t.Fatal(err)
+			}
+			if calls := h.Writes(); strings.Contains(calls, "paste w1/p2 ") != reused {
+				t.Errorf("rex writes:\n%s\nreuse of pane w1/p2: want %t", calls, reused)
+			}
+			if r := d.rec(t, "wave-2"); r.State != note.InProgress || (r.Pane == "w1/p2") != reused {
+				t.Errorf("record %+v", r)
+			}
+		})
+	}
+}
+
 // TestTaskDispatchBatchFresh dispatches a batch fresh, in a jj project and in a git one: its
 // checkout directory, jj workspace or git branch, and agent are named after its id, and
 // its agent gets the batch's prompt.
