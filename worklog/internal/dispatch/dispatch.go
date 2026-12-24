@@ -513,11 +513,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return Result{}, err
 		}
 	}
+	// Every fresh dispatch pastes into a new agent nobody types into.
+	prompt := harness.UnattendedPrompt(text)
 	if bundled {
-		text += "\n\n" + BundleNote
+		prompt += "\n\n" + BundleNote
 	}
-	prompt := text + "\n\n" + closing
-	if err := c.AgentPrompt(ctx, pane, harness.Prompt(prompt)); err != nil {
+	prompt += "\n\n" + closing
+	if err := c.AgentPrompt(ctx, pane, prompt); err != nil {
 		left := "workspace " + ws + " is left in place, with its tab, pane " + pane
 		if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
 			return Result{}, fmt.Errorf("%w; %s, and %s is still claimed: %v", err, left, rec.ID, uerr)

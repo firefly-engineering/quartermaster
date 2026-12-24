@@ -1364,7 +1364,13 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      a second dispatch on the same profile waits for it. The phantom and a token file's content
      are never printed, logged or put in an error.
   5. Prompt it as §9.1 step 5 does, with `/implement <url>`, or a batch's prompt, and the
-     instruction. A private task's prompt is not `/implement`: it holds the task's title,
+     instruction, always through `Harness.UnattendedPrompt` — whether started by bosun or by hand,
+     it goes to a new agent nobody types into. A prompt that starts `/<skill>` therefore opens with
+     the sentence naming the skill and saying to invoke it if the agent can, else to read its
+     `SKILL.md` from its skills directories and follow it, with the URL or arguments, instruction
+     and closing paragraph unchanged (kind `antigravity` is sent as written); a prompt that starts
+     with no command is sent as written. A private task's prompt is not `/implement`: it holds the
+     task's title,
      description and comments, names the branch (the task id, not to be renamed), and tells the
      agent to write the PR's title and body and every commit message from the diff, never
      quoting the task, as the PR is public and the task is not.

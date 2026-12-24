@@ -19,6 +19,9 @@ import (
 const followUpLine = "The work item r-11 (o/r#11) is dispatched to you again: continue the earlier work in this checkout. " +
 	"If that work is not in your context, read https://github.com/o/r/issues/11 first."
 
+// freshImplementLead starts the full prompt of a fresh dispatch of o/r#11 on claude.
+const freshImplementLead = "Follow the `implement` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. What it is given follows.\n\nhttps://github.com/o/r/issues/11"
+
 // claude makes the fixture's one harness a claude one.
 func (f *fixture) claude() {
 	f.d.Config.Harness["glm"] = config.Harness{Kind: "claude"}
@@ -64,7 +67,8 @@ func TestFreshResumes(t *testing.T) {
 	if want := " claude --resume " + session + "\n"; !strings.Contains(writes, want) {
 		t.Errorf("rex writes:\n%s\nwant %q", writes, want)
 	}
-	if !strings.Contains(writes, "paste w1/p10 "+followUpLine+"\n\nThe check is red.\n\nWhen this is done") || strings.Contains(writes, "/implement") {
+	if !strings.Contains(writes, "paste w1/p10 "+followUpLine+"\n\nThe check is red.\n\nWhen this is done") ||
+		strings.Contains(writes, "/implement") || strings.Contains(writes, freshImplementLead) {
 		t.Errorf("the prompt of a resumed session:\n%s", writes)
 	}
 	if r := f.rec(t, "r-11"); r.Session != session || r.Summary != freshSummary {
@@ -104,7 +108,7 @@ func TestFreshStartsANewSession(t *testing.T) {
 			if r.Session == session || !strings.Contains(writes, " claude --session-id "+r.Session+"\n") {
 				t.Errorf("session %q after %q, rex writes:\n%s", r.Session, session, writes)
 			}
-			if r.Summary != "fresh agent: "+c.why || !strings.Contains(writes, "/implement https://github.com/o/r/issues/11") {
+			if r.Summary != "fresh agent: "+c.why || !strings.Contains(writes, freshImplementLead) {
 				t.Errorf("summary %q, rex writes:\n%s", r.Summary, writes)
 			}
 		})
@@ -126,7 +130,7 @@ func TestFreshResumeFails(t *testing.T) {
 	if r.Session == session || r.State != note.InProgress || r.Pane != "w1/p11" || r.Summary != "fresh agent: the session could not be resumed" {
 		t.Errorf("record %+v", r)
 	}
-	if !strings.Contains(writes, "/implement https://github.com/o/r/issues/11") {
+	if !strings.Contains(writes, freshImplementLead) {
 		t.Errorf("the new agent's prompt is not the full one:\n%s", writes)
 	}
 }
