@@ -19,6 +19,7 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -40,6 +41,7 @@ const (
 	MaxTitle       = 200 // runes
 	MaxChangeBody  = 32 << 10
 	maxBookmarkLen = 200
+	MaxFollowups   = 3
 )
 
 // The states a report may ask for.
@@ -55,11 +57,20 @@ type Change struct {
 	Body     string `json:"body"`
 }
 
+// Followup is an issue the worker found beside its ticket and asks to have filed.
+type Followup struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+	Repo  string `json:"repo"` // owner/repo; "" is the run's project
+}
+
 // Report is a worker's report as read from the file: Parse has checked it.
 type Report struct {
 	State   string   `json:"state"`
 	Summary string   `json:"summary"` // plain text with no link, after Parse
 	Changes []Change `json:"changes"` // bottom of the stack first
+	// Followups are filed whatever becomes of the changes.
+	Followups []Followup `json:"followups"`
 	// Hash is the hex SHA-256 of the file as read. Parse sets it; it is not in the file.
 	Hash string `json:"-"`
 }
@@ -119,15 +130,38 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 				return Report{}, fmt.Errorf("change %d: bookmark %q: %w", i+1, c.Bookmark, err)
 			}
 		}
-		if t := strings.TrimSpace(c.Title); t == "" || len([]rune(t)) > MaxTitle || strings.ContainsFunc(t, unicode.IsControl) {
-			return Report{}, fmt.Errorf("change %d: the title must be one line of 1 to %d characters", i+1, MaxTitle)
+		title, err := checkText(c.Title, c.Body)
+		if err != nil {
+			return Report{}, fmt.Errorf("change %d: %w", i+1, err)
 		}
-		rep.Changes[i].Title = strings.TrimSpace(c.Title)
-		if len(c.Body) > MaxChangeBody || strings.ContainsRune(c.Body, 0) {
-			return Report{}, fmt.Errorf("change %d: the body is over %d bytes or holds a NUL", i+1, MaxChangeBody)
+		rep.Changes[i].Title = title
+	}
+	if len(rep.Followups) > MaxFollowups {
+		return Report{}, fmt.Errorf("%d followups, at most %d", len(rep.Followups), MaxFollowups)
+	}
+	for i, f := range rep.Followups {
+		title, err := checkText(f.Title, f.Body)
+		if err != nil {
+			return Report{}, fmt.Errorf("followup %d: %w", i+1, err)
+		}
+		rep.Followups[i].Title = title
+		if f.Repo != "" && !tracker.ValidRepo(f.Repo) {
+			return Report{}, fmt.Errorf("followup %d: the repo is not an owner/repo", i+1)
 		}
 	}
 	return rep, nil
+}
+
+// checkText checks a change's or a follow-up's title and body, and returns the title trimmed.
+func checkText(title, body string) (string, error) {
+	t := strings.TrimSpace(title)
+	if t == "" || len([]rune(t)) > MaxTitle || strings.ContainsFunc(t, unicode.IsControl) {
+		return "", fmt.Errorf("the title must be one line of 1 to %d characters", MaxTitle)
+	}
+	if len(body) > MaxChangeBody || strings.ContainsRune(body, 0) {
+		return "", fmt.Errorf("the body is over %d bytes or holds a NUL", MaxChangeBody)
+	}
+	return t, nil
 }
 
 // decodeReason names a decode failure without the content it failed on.

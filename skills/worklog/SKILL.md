@@ -556,6 +556,9 @@ boundary:
   [spec §9.2](https://github.com/firefly-engineering/quartermaster/blob/main/docs/spec.md#92-task_dispatch)
   step 5, then stops. `.quartermaster/` is excluded from tracking: it stays out of every
   commit.
+- What it finds beside its ticket and that deserves its own issue goes in the report's
+  `followups` (at most three, each a `title`, a `body` and an optional `repo`): the publisher
+  files them, `needs-triage`. A part of the ticket left undone is no follow-up.
 - It escalates through the report: `state` `WAITING`, no changes, and the summary in an
   [Escalation](#escalation) form, `question: …` or `stuck: …`.
 - The summary is one line of plain text, cut to 500 characters, its links removed.

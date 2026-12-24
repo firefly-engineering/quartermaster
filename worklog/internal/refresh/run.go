@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
 // Runner runs one external command, as gh, with args and returns its standard output.
@@ -39,4 +40,12 @@ func Command(name, path string, env []string) Runner {
 		}
 		return out, nil
 	}
+}
+
+// tracker is r as the tracker's runner, nil when r is.
+func (r Runner) tracker() tracker.Runner {
+	if r == nil {
+		return nil
+	}
+	return tracker.Runner(r)
 }

@@ -149,6 +149,7 @@ trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity:
 # max_lines = 2000              # the most lines they may add and remove
 # coauthors = ["pal@example.com"] # addresses a published commit's Co-authored-by: may name; none by default
 # mentions = ["me", "pal"]      # logins a published commit's message may @mention; ["me"] by default
+# followup_label = "from-agent" # marks the issues filed from a worker's follow-ups (§9.2); "from-agent" by default
 
 [[model]]                       # weakest first: the order is the rank (ADR 0024)
 name = "gemini-carbon"
@@ -239,7 +240,9 @@ remove, 0 or absent for no limit; `coauthors`, the addresses a published commit'
 `Co-authored-by:` trailer may name, none by default (the publisher drops any other, §9.2);
 `mentions`, the GitHub logins a published commit's message may `@mention`, `me` for the
 developer's own (read with `gh api user` when a message holds a mention), `["me"]` by default
-(the publisher removes any other `@name`, §9.2).
+(the publisher removes any other `@name`, §9.2); `followup_label`, `[publish]` only, the label of the
+issues filed from a worker's follow-ups, `from-agent` by default, which may not be a triage state
+label (bosun reads it through `worklog note projects`).
 `.github/workflows/**` is denied whatever the config says: a
 workflow runs with the repository's secrets. A project's own `publish` table adds its `deny`
 globs, `coauthors` and `mentions` to these, overrides the limits it sets, and may name `format`, the project's formatter: an
@@ -615,6 +618,7 @@ no view shows. Code: `worklog/internal/record`.
 | `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account the worker's claude session or antigravity conversation was started on, written by the claim. An antigravity record has `account` alone, and a harness of another kind neither. A later dispatch resumes it ([§9.2]) |
 | `report`, `publish` | string | a sandboxed worker's report ([§9.2]): `report` is the content hash (hex SHA-256) of the last report `refresh` applied; `publish: awaiting` marks an `IN_REVIEW` report whose changes wait to be published from outside the sandbox, which the publisher clears when it moves the record; `publish: review` marks one whose changes passed the publisher's own gates and wait on the reviewer's verdict (`publish.review`), its `pane` the reviewer's; `publish: refused` marks a run the publisher refused, `WAITING`, which `worklog publish` may try again |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
+| `followups` | list | the issues a sandboxed worker's reports suggested ([§9.2]): each one's `key` (report hash and place), `repo`, `title` as filed and `url` once filed; `body` until it is filed, and `pending` while the filing, or its link in the PR, is owed |
 | `forced` | list | the publisher gates passed by `--force` on the run's last publish; cleared when a later publish passes every gate or when the record closes ([§9.2]) |
 | `blocked` | boolean | `true` while the agent in `pane` waits at a prompt: `refresh` sets and removes it; no record without a pane, and no finished one, has it |
 | `waiting_since` | `YYYY-MM-DD HH:mm:ss`, local time | when the record started to wait on the developer (*Waiting on you*, [§4.6]), or, for an open `event`, was first written: every write of a record sets it when missing (an event raised on an earlier day takes `created`) and removes it once the record no longer waits |
@@ -1354,7 +1358,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      token here only reads. This overrides any instruction to push or open a pull request, above,
      in a skill or in the developer's rules. Once your report is written, your work is published from
      outside."
-     **The report** is `.quartermaster/report.json` at the checkout's root:
+     **The report** is `.quartermaster/report.json` at the checkout's root (with optional
+     `followups`, below):
      `{"state": "IN_REVIEW" | "WAITING", "summary": "<text>", "changes": [{"bookmark": "<name>",
      "title": "<line>", "body": "<markdown>"}]}`, `changes` bottom of the stack first. `WAITING`
      has no changes and a summary starting `question:` or `stuck:`; `IN_REVIEW` has at least one
@@ -1379,6 +1384,25 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      record's `publish: awaiting` and the summary, for the publisher, which moves it with the PR
      it opens. A report whose SHA-256 is the record's `report` is not applied twice. A record awaiting
      publication is not stalled when its worker idles or exits: it stopped on purpose.
+     **Follow-ups.** Either report may carry `followups`, at most three, each `{"title": "<line>",
+     "body": "<markdown>", "repo": "<owner/repo>"}`, `repo` optional: something the worker found
+     beside its ticket that deserves its own issue, not a part of the ticket left undone. A fourth,
+     a title or body over a change's limits, or a `repo` that is no `owner/repo` refuses the report,
+     the reason echoing none of it. `refresh` files each when it applies the report, whatever becomes
+     of the changes. The target is the run's project, or `repo` when the config reaches it (its own
+     entry, or an `<owner>/*` table with a checkout) and its issues are GitHub's; any other `repo`
+     is filed in the run's project, the body naming the one meant. Title and body are neutralised as
+     a PR body's text is, with no issue a closing keyword may name. The body starts with a line
+     naming the run's record and linking its ticket, then a hidden marker (the report's hash and the
+     follow-up's place), by which a retry finds the issue already filed among the repository's
+     newest 100. The issue is labelled `needs-triage` and `followup_label` (§3), each created when
+     missing. A follow-up the record holds already, by repository and title, is not filed again. A
+     filing that fails is a `warnings` line, kept on the record's `followups` with its text and
+     retried by later `refresh`es; it holds nothing back. The bottom PR's body has a "Follow-ups"
+     section listing the issues' links (a title where there is none yet), which the next publish, or
+     the retry that files one, rewrites. A project whose issues are Linear's, and a run whose ticket
+     is a Linear issue or a private task, files nothing: its follow-ups are listed on the record and
+     in the PR body.
      **The publisher** then publishes a record awaiting publication, in the same `refresh` or a
      later one, or for one record with `worklog publish [--force] <id>`, a command and not a tool,
      since forcing is the developer's call. No model runs in it, and nothing of the worker's runs:

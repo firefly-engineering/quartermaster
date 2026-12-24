@@ -44,6 +44,9 @@ func TestParseReport(t *testing.T) {
 		{"duplicate bookmark", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":"t","body":""},{"bookmark":"a","title":"t","body":""}]}`, "twice"},
 		{"multiline title", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":"t\nu","body":""}]}`, "title"},
 		{"no title", `{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":" ","body":""}]}`, "title"},
+		{"a fourth follow-up", `{"state":"WAITING","summary":"stuck: x","followups":[{"title":"a"},{"title":"b"},{"title":"c"},{"title":"d"}]}`, "at most 3"},
+		{"follow-up without title", `{"state":"WAITING","summary":"stuck: x","followups":[{"body":"b"}]}`, "followup 1: the title"},
+		{"follow-up repo", `{"state":"WAITING","summary":"stuck: x","followups":[{"title":"t","repo":"o/r/../x"}]}`, "not an owner/repo"},
 	}
 	for _, c := range refuse {
 		t.Run(c.name, func(t *testing.T) {

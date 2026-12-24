@@ -742,6 +742,7 @@ type ProjectConfigs struct {
 	AccountKinds    map[string]string      // account name to harness kind; nil when omitted (older worklog)
 	Repos           map[string]ProjectInfo // by owner/repo
 	Wildcards       map[string]ProjectInfo // by owner, from `<owner>/*`
+	FollowupLabel   string                 // the label of filed follow-ups; "" from an older worklog
 }
 
 // LinearFor returns the effective Linear mapping of repo: its explicit entry, else its owner's
@@ -799,6 +800,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 			Linear   *Linear  `json:"linear"`
 			Accounts []string `json:"accounts"`
 		} `json:"projects"`
+		FollowupLabel string `json:"followup_label"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return ProjectConfigs{}, fmt.Errorf("worklog note projects: %w", err)
@@ -808,6 +810,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		AccountKinds:    v.AccountKinds,
 		Repos:           map[string]ProjectInfo{},
 		Wildcards:       map[string]ProjectInfo{},
+		FollowupLabel:   v.FollowupLabel,
 	}
 	for _, p := range v.Projects {
 		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts}

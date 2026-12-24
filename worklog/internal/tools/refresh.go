@@ -197,6 +197,9 @@ func headline(applied []refresh.Applied) string {
 		if a.Publish != "" {
 			part += " " + a.Publish
 		}
+		if len(a.Followups) > 0 {
+			part += " follow-ups filed"
+		}
 		if len(a.Forced) > 0 {
 			part += " forced past " + strings.Join(a.Forced, ", ")
 		}

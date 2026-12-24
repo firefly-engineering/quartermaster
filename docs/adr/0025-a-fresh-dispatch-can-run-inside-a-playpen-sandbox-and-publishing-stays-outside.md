@@ -297,3 +297,11 @@ originals, divergent with what was merged, and a dropped one left its commits.
 - **The fetch stays**, so the work of a closed run can still be had by commit id.
 - **A `workspace` run is not covered**: its commits are made in the project's store under the
   worker's own bookmarks, which are never deleted.
+
+## Amendment: follow-ups (2026-12-24)
+
+A worker's report may suggest up to three follow-up issues, which `refresh` files from outside the
+boundary ([#527](https://github.com/firefly-engineering/quartermaster/issues/527), spec §9.2): the
+worker still has no write access. Their text is hostile, under the PR body's rules, and a filed
+one carries a marker label that bosun's triage reads as not the developer's, though the
+developer's login filed it, so only the developer's answer makes it `ready-for-agent`.

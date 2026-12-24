@@ -376,6 +376,7 @@ func resolveProjects(ctx context.Context, cfg *config.Config, h host) error {
 		return err
 	}
 	cfg.ResolveAccounts(pcs.AccountsFor)
+	cfg.Triage.FollowupLabel = pcs.FollowupLabel
 	byRepo := map[string]config.LinearSource{}
 	for repo := range cfg.Projects {
 		if l, ok := pcs.LinearFor(repo); ok {

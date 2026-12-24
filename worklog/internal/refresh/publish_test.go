@@ -107,6 +107,10 @@ func (f *fakeGH) run(_ context.Context, args ...string) ([]byte, error) {
 			return json.Marshal(map[string]any{"number": n, "html_url": prURL(n)})
 		}
 	}
+	if len(args) == 2 && args[0] == "api" && strings.HasPrefix(args[1], "repos/o/r/pulls/") {
+		n, _ := strconv.Atoi(strings.TrimPrefix(args[1], "repos/o/r/pulls/"))
+		return json.Marshal(map[string]any{"body": f.prs[n-1].body})
+	}
 	f.t.Errorf("gh %q: not faked", args)
 	return nil, fmt.Errorf("not faked")
 }

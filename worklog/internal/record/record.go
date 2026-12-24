@@ -44,6 +44,7 @@ const (
 	KeyPublish = "publish"
 	KeyBranch  = "branches"
 	KeyForced  = "forced"
+	KeyFollow  = "followups"
 	KeyCreated = "created"
 	KeyClosed  = "closed"
 	KeyDone    = "done"
@@ -139,6 +140,9 @@ type Record struct {
 	// Forced are the publisher gates passed by `--force` on the run's last publish, in gate order;
 	// cleared when a later publish passes every gate or when the record closes (spec §9.2).
 	Forced []string
+	// Followups are the issues a sandboxed worker's reports suggested beside its ticket, as
+	// the publisher filed them or has yet to (spec §9.2).
+	Followups []Followup
 	// Blocked is set by refresh while the agent in Pane waits at a prompt.
 	Blocked bool
 	// WaitingSince is when the record started to wait on the developer (see settle), "" while it
@@ -256,7 +260,10 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Branches, err = list(m, KeyBranch); err != nil {
 		return err
 	}
-	r.Forced, err = list(m, KeyForced)
+	if r.Forced, err = list(m, KeyForced); err != nil {
+		return err
+	}
+	r.Followups, err = followups(m)
 	return err
 }
 
@@ -333,6 +340,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyPublish, r.Publish, false))
 	set(setList(m, KeyBranch, r.Branches))
 	set(setList(m, KeyForced, r.Forced))
+	set(setFollowups(m, r.Followups))
 	set(setBlocked(m, r.Blocked))
 	set(setStr(m, KeySince, r.WaitingSince, false))
 	set(setStr(m, KeyCreated, r.Created, true))
@@ -384,7 +392,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -453,6 +461,7 @@ func (r *Record) Clone() *Record {
 	c.Links = slices.Clone(r.Links)
 	c.Branches = slices.Clone(r.Branches)
 	c.Forced = slices.Clone(r.Forced)
+	c.Followups = slices.Clone(r.Followups)
 	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)
@@ -620,4 +629,63 @@ func lineEnd(src []byte, off int) int {
 		return off + i + 1
 	}
 	return len(src)
+}
+
+// Followup is one issue a sandboxed worker's report suggested (spec §9.2). Its Title is as
+// filed, the publisher's text rules applied.
+type Followup struct {
+	// Key names the report and the follow-up's place in it.
+	Key   string `yaml:"key"`
+	Repo  string `yaml:"repo"`
+	Title string `yaml:"title"`
+	URL   string `yaml:"url,omitempty"` // the issue, once filed
+	// Body is the issue's, kept until it is filed; "" for one that is never filed.
+	Body string `yaml:"body,omitempty"`
+	// Pending says the filing, or its link in the record's PR, is still owed.
+	Pending bool `yaml:"pending,omitempty"`
+}
+
+func followups(m *yaml.Node) ([]Followup, error) {
+	v := value(m, KeyFollow)
+	if v == nil || isNull(v) {
+		return nil, nil
+	}
+	var out []Followup
+	if err := v.Decode(&out); err != nil {
+		return nil, fmt.Errorf("%s: want a list of follow-ups", KeyFollow)
+	}
+	return out, nil
+}
+
+// setFollowups writes key followups, removing it when vals is empty; false when it is so already.
+// Every text is double-quoted: it is a worker's, and yaml's block scalars do not take all of it.
+func setFollowups(m *yaml.Node, vals []Followup) bool {
+	i := keyIndex(m, KeyFollow)
+	if old, err := followups(m); err == nil && slices.Equal(old, vals) {
+		return false
+	}
+	if len(vals) == 0 {
+		if i < 0 {
+			return false
+		}
+		remove(m, i)
+		return true
+	}
+	var seq yaml.Node
+	if err := seq.Encode(vals); err != nil {
+		return false // a slice of plain structs always encodes
+	}
+	for _, item := range seq.Content {
+		for k := 1; k < len(item.Content); k += 2 {
+			if item.Content[k].Tag == "!!str" {
+				item.Content[k].Style = yaml.DoubleQuotedStyle
+			}
+		}
+	}
+	if i < 0 {
+		appendKey(m, KeyFollow, &seq)
+	} else {
+		m.Content[i+1] = &seq
+	}
+	return true
 }

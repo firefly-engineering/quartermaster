@@ -376,3 +376,26 @@ func TestTriagePreflightAndPace(t *testing.T) {
 		})
 	}
 }
+
+// An issue filed from a sandboxed agent's follow-up is under the developer's login and is not
+// the developer's: only their answer lets it be settled.
+func TestTriageMarkedIssueIsNotTheDevelopers(t *testing.T) {
+	t.Parallel()
+	for name, label := range map[string]string{"default": tracker.LabelFromAgent, "configured": "bot"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := triageCfg(4, "o/r")
+			if label != tracker.LabelFromAgent {
+				cfg.Triage.FollowupLabel = label
+			}
+			n := &notes{}
+			if _, err := exec(t, n, triageGH(t, newIssue(1, "ann", tracker.LabelTriage, label)), nil, cfg); err != nil {
+				t.Fatal(err)
+			}
+			p := n.prompts["r-1"]
+			if strings.Contains(p, "*settled*") || !strings.Contains(p, "follow-up") || !strings.Contains(p, "Do not add `ready-for-agent`") {
+				t.Errorf("prompt:\n%s", p)
+			}
+		})
+	}
+}

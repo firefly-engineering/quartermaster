@@ -11,6 +11,9 @@ type Triage struct {
 	// one gh is authenticated as: only their issues may be settled by a triage agent, and only
 	// their comments are taken as the developer's answer (ADR 0027).
 	TrustedAuthors []string `toml:"trusted_authors"`
+	// FollowupLabel marks an issue filed from a sandboxed agent's follow-up, which is never the
+	// developer's: main takes it from `worklog note projects`, not from a file.
+	FollowupLabel string `toml:"-"`
 }
 
 // validate reports why t is not a triage table.

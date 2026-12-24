@@ -136,6 +136,9 @@ type Reconciler struct {
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
 	// that is not available.
 	Sources tracker.Router
+	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
+	// on GitHub through GH.
+	Filer tracker.Filer
 }
 
 // Applied is one change refresh made to the note.
@@ -158,6 +161,7 @@ type Applied struct {
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
 	Blocked   string   `json:"blocked,omitempty" jsonschema:"blocked or unblocked: its pane's agent now waits at a prompt, or no longer does"`
+	Followups []string `json:"followups,omitempty" jsonschema:"a sandboxed worker's follow-ups filed as issues: their URLs"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -184,6 +188,7 @@ type Plan struct {
 	warnings []string
 	panes    []paneOp   // what records say of their panes (panes.go), changed after the moves
 	triage   []triageOp // the triage records' changes (triage.go), made after the moves
+	followed []followOp // follow-ups retried (followup.go), made after the moves
 }
 
 // Held returns the sandboxed runs whose publish Gather held for the signing agent, in record-id
@@ -224,6 +229,8 @@ type move struct {
 	// resume is a WAITING record whose report was refused: it goes back to IN_PROGRESS, which
 	// from already names, before the rest of the move applies.
 	resume bool
+	// followups are those of the report applied (followup.go).
+	followups []record.Followup
 }
 
 // gatherer is one Gather's state: what it asked once and reuses.
@@ -245,6 +252,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	members := map[string][]*record.Record{}
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
 	p := Plan{}
+	recs = g.retryFollowups(ctx, &p, recs)
 	var batches []*record.Record
 	for _, rec := range recs {
 		if rec.Batch != "" {
@@ -418,6 +426,12 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		}
 		if r.reason == "" {
 			m = reportMove(m, rec, r.rep)
+			if len(r.rep.Followups) > 0 {
+				m.followups = g.followUps(ctx, p, rec, r.rep)
+				with := rec.Clone()
+				with.Followups = mergeFollowups(rec.Followups, m.followups)
+				rec = with
+			}
 			if r.rep.State == ReportInReview && g.Publish != nil {
 				var reason string
 				if m, reason = g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false); reason != "" {
@@ -644,9 +658,20 @@ func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Sk
 			skipped = append(skipped, Skipped{Item: m.Item, Ref: m.Ref, Reason: err.Error()})
 			continue
 		}
-		applied = append(applied, m.Applied)
+		a := m.Applied
+		for _, f := range m.followups {
+			if f.URL != "" {
+				a.Followups = append(a.Followups, f.URL)
+			}
+		}
+		applied = append(applied, a)
 	}
 	a, s, err := p.applyPanes(tx)
+	applied, skipped = append(applied, a...), append(skipped, s...)
+	if err != nil {
+		return applied, skipped, err
+	}
+	a, s, err = p.applyFollowups(tx)
 	applied, skipped = append(applied, a...), append(skipped, s...)
 	if err != nil {
 		return applied, skipped, err
@@ -778,5 +803,6 @@ func (m move) apply(tx *record.Tx, date string) error {
 			r.Forced = m.pub.forced
 		}
 	}
+	r.Followups = mergeFollowups(r.Followups, m.followups)
 	return tx.Update(r)
 }

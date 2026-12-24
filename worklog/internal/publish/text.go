@@ -124,6 +124,19 @@ func neutralise(s string, refs Refs) (string, bool) {
 			}
 		}
 	}
+	// A backtick the parser left as text closes no span where it is, but would pair with one the
+	// edits add, and leave a mention bare: it is escaped, which shows it the same.
+	literal := func(start, stop int) {
+		for i := start; i < stop; i++ {
+			slashes := 0
+			for j := i - 1; j >= 0 && src[j] == '\\'; j-- {
+				slashes++
+			}
+			if src[i] == '`' && slashes%2 == 0 {
+				c.edits = append(c.edits, edit{i, i, "\\"})
+			}
+		}
+	}
 	_ = ast.Walk(root, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -132,11 +145,13 @@ func neutralise(s string, refs Refs) (string, bool) {
 		case *ast.CodeSpan, *ast.FencedCodeBlock, *ast.CodeBlock, *ast.AutoLink:
 			return ast.WalkSkipChildren, nil
 		case *ast.Text:
+			literal(n.Segment.Start, n.Segment.Stop)
 			scan(n, n.Segment.Start, n.Segment.Stop)
 		case *ast.RawHTML:
 			for i := 0; i < n.Segments.Len(); i++ {
 				s := n.Segments.At(i)
 				escape(s.Start, s.Stop)
+				literal(s.Start, s.Stop)
 				scan(n, s.Start, s.Stop)
 			}
 		case *ast.HTMLBlock:
@@ -144,11 +159,13 @@ func neutralise(s string, refs Refs) (string, bool) {
 			for i := 0; i < lines.Len(); i++ {
 				s := lines.At(i)
 				escape(s.Start, s.Stop)
+				literal(s.Start, s.Stop)
 				scan(n, s.Start, s.Stop)
 			}
 			if n.HasClosure() {
 				s := n.ClosureLine
 				escape(s.Start, s.Stop)
+				literal(s.Start, s.Stop)
 				scan(n, s.Start, s.Stop)
 			}
 		}

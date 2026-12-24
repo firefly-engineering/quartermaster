@@ -304,3 +304,29 @@ func TestHasMention(t *testing.T) {
 		}
 	}
 }
+
+func TestWithFollowupsReplacesItsSection(t *testing.T) {
+	t.Parallel()
+	body := WithFollowups("text\n\nFixes o/r#1\n", []Followup{{Title: "a"}})
+	got := WithFollowups(body+"\nmine\n", []Followup{{URL: "https://github.com/o/r/issues/2"}})
+	if strings.Count(got, "## Follow-ups") != 1 || strings.Contains(got, "(not filed)") ||
+		!strings.Contains(got, "Fixes o/r#1") || !strings.HasSuffix(got, "mine\n") {
+		t.Errorf("body:\n%s", got)
+	}
+}
+
+// A lone backtick does not pair with the span put round a mention and leave it bare.
+func TestLoneBacktickHidesNoMention(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"a ` @bob":   "a \\` `@bob`",
+		"a `@bob":    "a \\``@bob`",
+		"<p> ` @bob": "&lt;p> \\` `@bob`",
+		"a \\` @bob": "a \\` `@bob`",
+		"`x` @bob":   "`x` `@bob`",
+	} {
+		if got, _ := neutralise(in, Refs{}); got != want {
+			t.Errorf("neutralise(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
