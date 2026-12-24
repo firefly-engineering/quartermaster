@@ -137,8 +137,8 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 			if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 			}
-			if r := e.v.get("r-7"); r.Summary != prURL(1) {
-				t.Errorf("summary after publish = %q, want %q", r.Summary, prURL(1))
+			if r := e.v.get("r-7"); r.PR != prURL(1) || r.Summary != "in review: r#1" {
+				t.Errorf("after publish: pr %q, summary %q", r.PR, r.Summary)
 			}
 			if got := e.originHas("feat"); got == "" || !e.signed(got) {
 				t.Errorf("origin's feat %q is missing or unsigned", got)
