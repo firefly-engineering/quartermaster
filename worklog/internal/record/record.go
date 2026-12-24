@@ -38,6 +38,8 @@ const (
 	KeyWS      = "ws"
 	KeyModel   = "model"
 	KeyHarness = "harness"
+	KeySession = "session"
+	KeyAccount = "account"
 	KeyReport  = "report"
 	KeyPublish = "publish"
 	KeyBranch  = "branches"
@@ -114,6 +116,10 @@ type Record struct {
 	WS      string // the dispatch marker: a fresh dispatch's workspace
 	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
 	Harness string // the harness it runs through, by its config name
+	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
+	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind.
+	Session string
+	Account string // the account Session was started on; "" with no Session
 	// Report is the hex SHA-256 of the last report file refresh applied from a sandboxed worker
 	// (ADR 0025), so the same file is not applied twice.
 	Report string
@@ -205,6 +211,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
 	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
 	r.Model, r.Harness = str(KeyModel), str(KeyHarness)
+	r.Session, r.Account = str(KeySession), str(KeyAccount)
 	r.Report, r.Publish = str(KeyReport), str(KeyPublish)
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	if s := str(KeyRef); s != "" {
@@ -300,6 +307,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyWS, r.WS, false))
 	set(setStr(m, KeyModel, r.Model, false))
 	set(setStr(m, KeyHarness, r.Harness, false))
+	set(setStr(m, KeySession, r.Session, false))
+	set(setStr(m, KeyAccount, r.Account, false))
 	set(setStr(m, KeyReport, r.Report, false))
 	set(setStr(m, KeyPublish, r.Publish, false))
 	set(setList(m, KeyBranch, r.Branches))
@@ -352,7 +361,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyReport, KeyPublish, KeyBranch, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

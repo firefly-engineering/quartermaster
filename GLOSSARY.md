@@ -93,6 +93,12 @@ picked for each prompt rather than fixed. Its workspace may be created on demand
 tool never closes it ([ADR 0011](docs/adr/0011-a-work-items-tier-routes-it-to-a-harness.md)).
 Not rex's session, which is a workspace.
 
+## Agent session
+
+The conversation a claude agent keeps on disk, under an id a `fresh` **dispatch** chooses and
+the **record** keeps as `session`. A later dispatch on the same **harness**, **model**,
+**account** and checkout resumes it. Not a **Session**, which is a live agent.
+
 ## Workspace
 
 A rex session: the **tabs** a project's agents run in

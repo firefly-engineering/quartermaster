@@ -20,6 +20,9 @@
 // IN_PROGRESS (record.Record.CheckClaim). A batch is claimed with its members, the records whose
 // `batch` names it: one that someone else has refuses the whole dispatch (record.Tx.Claim).
 //
+// A fresh dispatch on a harness of kind claude names its agent's session, and a later one of the
+// same record resumes it (session.go).
+//
 // The order is the failure contract: workspace, then agent, then claim, then prompt. A
 // workspace that fails partway is removed, never one that was there before. A rex failure
 // leaves the workspace in place and the record as it was; a claim that cannot be written after
@@ -39,6 +42,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -80,6 +84,8 @@ type Dispatcher struct {
 	Beadwork tracker.Tracker
 	// Sandbox prepares the fresh dispatch of a harness with sandbox = "playpen" (ADR 0025).
 	Sandbox sandbox.Playpen
+	// patience is how long a fresh dispatch waits for its agent to start; zero is rex's own.
+	patience time.Duration
 }
 
 // Result is a dispatch's outcome.
@@ -411,6 +417,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 	}
 
+	// A claude worker's session is resumed, or given a new id to resume it by later.
+	s := newSession(rec, on, ws, res.Reused)
+
 	// A sandboxed harness starts through playpen, its program and arguments after playpen's. Its
 	// profile's launch lock is held until the agent has reported its first status.
 	args := on.Argv()
@@ -443,17 +452,31 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if harness.Sandbox != "" {
 		over = append(over, refused)
 	}
-	pane, err := send.Start(ctx, c, harness, args, project.ID, ws, agentName, over...)
-	release()
-	if err != nil {
+	start := func() (string, error) {
+		pane, err := send.Start(ctx, c, harness, s.argv(args), project.ID, ws, agentName, over...)
 		// A refusal the wait did not see is read once more.
-		if harness.Sandbox != "" && pane != "" {
+		if err != nil && harness.Sandbox != "" && pane != "" {
 			if screen, rerr := c.AgentRead(ctx, pane, rex.StartLines); rerr == nil {
 				if r := refused(screen); r != nil {
 					err = r
 				}
 			}
 		}
+		return pane, err
+	}
+	pane, err := start()
+	// A session that cannot be resumed gets a new agent, once, in its place; a refused launch
+	// would be refused again. Its tab closes first, so two agents never write in one checkout.
+	if err != nil && s.resume && pane != "" && !errors.Is(err, errRefused) && ctx.Err() == nil {
+		if cerr := closePane(ctx, c, pane); cerr != nil {
+			return Result{}, fmt.Errorf("%w; its tab could not be closed: %w; workspace %s is left in place, with its tab, pane %s, and %s is not moved",
+				err, cerr, ws, pane, rec.ID)
+		}
+		s = s.lost()
+		pane, err = start()
+	}
+	release()
+	if err != nil {
 		left := "workspace " + ws + " is left in place"
 		if pane != "" {
 			left += ", with its tab, pane " + pane
@@ -464,7 +487,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 	var prev []*record.Record
 	res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
-		prev, err = tx.Claim(rec.ID, freshSummary, date, func(r *record.Record) { r.Pane, r.WS, r.Model, r.Harness = pane, ws, on.Model, on.HarnessName })
+		prev, err = tx.Claim(rec.ID, s.summary(), date, func(r *record.Record) {
+			r.Pane, r.WS, r.Model, r.Harness = pane, ws, on.Model, on.HarnessName
+			r.Session, r.Account = s.id, s.account
+		})
 		return "claim " + rec.ID + " for pane " + pane, err
 	})
 	if err != nil {
@@ -475,6 +501,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	closing := send.Closing(send.Item(rec.ID), res.Path)
 	if harness.Sandbox != "" {
 		closing = send.ClosingSandboxed // no worklog tool inside the boundary
+	}
+	// A resumed session has the work already.
+	if s.resume {
+		text = followUp(instruction)
 	}
 	if bundled {
 		text += "\n\n" + BundleNote
@@ -490,11 +520,14 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	return res, nil
 }
 
+// errRefused is a launch playpen refused.
+var errRefused = errors.New("playpen refused the run")
+
 // refused is playpen's refusal on screen as an error, nil when it shows none. The command line
 // typed into the pane is never one: a refusal's line starts `playpen: refusal.`.
 func refused(screen []byte) error {
 	if line := sandbox.Refusal(screen); line != "" {
-		return fmt.Errorf("playpen refused the run: %s", line)
+		return fmt.Errorf("%w: %s", errRefused, line)
 	}
 	return nil
 }
