@@ -32,8 +32,17 @@ fmt-check:
 lint:
     golangci-lint run ./...
 
+# CLAUDE.md stays a symlink to AGENTS.md, so agent instructions have one source.
+agents-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -L CLAUDE.md ] || [ "$(readlink CLAUDE.md)" != "AGENTS.md" ] || [ ! -f AGENTS.md ]; then
+        echo "CLAUDE.md must be a symlink to AGENTS.md" >&2
+        exit 1
+    fi
+
 # What CI runs, minus `nix flake check`.
-check: fmt-check lint test
+check: fmt-check lint agents-check test
 
 flake-check:
     nix flake check --quiet
