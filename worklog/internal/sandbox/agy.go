@@ -50,12 +50,15 @@ set -eu
 phantom=${AGY_TOKEN:?the session phantom is not delivered in AGY_TOKEN}
 dir="$HOME/.gemini/antigravity-cli"
 login="$dir/antigravity-oauth-token-unified"
-umask 077
-mkdir -p "$dir"
-printf '{"token":{"access_token":"%s","token_type":"Bearer","refresh_token":"%s","expiry":"%s"},"auth_method":"consumer","unified":true}\n' \
-  "$phantom" "$phantom" "2999-01-01T00:00:00Z" >"$login"
-: >"$login-session"
-chmod 600 "$login" "$login-session"
+# In a subshell: the files are private, and agy keeps the caller's umask.
+(
+  umask 077
+  mkdir -p "$dir"
+  printf '{"token":{"access_token":"%s","token_type":"Bearer","refresh_token":"%s","expiry":"%s"},"auth_method":"consumer","unified":true}\n' \
+    "$phantom" "$phantom" "2999-01-01T00:00:00Z" >"$login"
+  : >"$login-session"
+  chmod 600 "$login" "$login-session"
+)
 export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 exec ` + shellQuote(exe) + ` "$@"
 `)
