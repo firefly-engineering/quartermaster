@@ -31,6 +31,7 @@ const (
 	KeyLabels  = "labels"
 	KeySummary = "summary"
 	KeyPR      = "pr"
+	KeyLinks   = "links"
 	KeyNext    = "next"
 	KeyRun     = "run"
 	KeyPane    = "pane"
@@ -103,8 +104,10 @@ type Record struct {
 	Tier    string
 	Route   string
 	Labels  []string
-	Summary string
+	Summary string // plain prose: SetSummary writes it
 	PR      string // the PR's URL or `owner/repo#N`, as written
+	// Links are the other URLs the summary linked, in the order they appeared.
+	Links   []string
 	Next    int    // the rank in *Next*; 0 is not ranked
 	Run     string // the ▶ URL
 	Pane    string // the dispatch marker: the pane last sent to
@@ -223,6 +226,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Labels, err = list(m, KeyLabels); err != nil {
 		return err
 	}
+	if r.Links, err = list(m, KeyLinks); err != nil {
+		return err
+	}
 	r.Branches, err = list(m, KeyBranch)
 	return err
 }
@@ -287,6 +293,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setList(m, KeyLabels, r.Labels))
 	set(setStr(m, KeySummary, r.Summary, false))
 	set(setStr(m, KeyPR, r.PR, false))
+	set(setList(m, KeyLinks, r.Links))
 	set(setNext(m, r.Next))
 	set(setStr(m, KeyRun, r.Run, false))
 	set(setStr(m, KeyPane, r.Pane, false))
@@ -344,7 +351,7 @@ type property struct{ key, val string }
 // way, the id a record had in the old note. A known key is refused: its field sets it.
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
-	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR,
+	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
 		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeyReport, KeyPublish, KeyBranch, KeyCreated, KeyClosed, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
@@ -411,6 +418,7 @@ func (r *Record) Claimed() bool { return r.State != note.Todo }
 func (r *Record) Clone() *Record {
 	c := *r
 	c.Labels = slices.Clone(r.Labels)
+	c.Links = slices.Clone(r.Links)
 	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)

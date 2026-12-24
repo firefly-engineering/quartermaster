@@ -247,12 +247,13 @@ func modelDisplay(cfg config.Config) string {
 }
 
 func build(cfg config.Config) base {
-	// No summary column: Bases shows a text property with a link inside it as raw Markdown. The
-	// summary is on the record's page; its PR is the pr column.
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, formulaPR, formulaModel}
+	// The summary is plain prose (record.SetSummary): Bases would show a link inside it as raw
+	// Markdown. What it linked to is in the pr and links columns.
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeySummary, formulaPR, record.KeyLinks, formulaModel}
 	sizes := map[string]int{
-		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 520,
-		notePrefix + record.KeyRepo: 200, formulaPR: 90, formulaModel: 140,
+		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
+		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320, formulaPR: 90,
+		notePrefix + record.KeyLinks: 160, formulaModel: 140,
 	}
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}

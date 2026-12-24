@@ -163,7 +163,8 @@ func Apply(tx *record.Tx, date string, rs []config.Ritual, states []State, runUR
 			} else if settled {
 				r.State, r.Closed = note.Todo, ""
 			}
-			r.Title, r.Summary = title, st.Why
+			r.Title = title
+			r.SetSummary(st.Why)
 			r.Run = ""
 			if len(rs[i].Action.Argv) > 0 && runURL != nil {
 				r.Run = runURL(id)

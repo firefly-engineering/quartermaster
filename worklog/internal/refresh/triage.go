@@ -259,7 +259,8 @@ func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err
 	r.Title = o.title
 	summary := "retitled: " + o.title
 	if reopen {
-		r.State, r.Summary, r.Closed = note.Todo, "", ""
+		r.State, r.Closed = note.Todo, ""
+		r.SetSummary("")
 		summary = "needs triage again: " + o.title
 	}
 	if err := tx.Update(r); err != nil {

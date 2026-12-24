@@ -22,14 +22,16 @@ views:
       - property: next
         direction: ASC
     limit: 20
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420
   - type: table
     name: Quick feedback
     filters:
@@ -38,14 +40,16 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - '!(tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))'
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420
   - type: table
     name: Design session
     filters:
@@ -54,40 +58,46 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - (tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420
   - type: table
     name: In progress
     filters:
       and:
         - state == "IN_PROGRESS"
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420
   - type: table
     name: In review
     filters:
       and:
         - state == "IN_REVIEW"
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420
   - type: table
     name: Agent queue
     filters:
@@ -95,14 +105,16 @@ views:
         - (kind == "issue" || kind == "batch")
         - state == "TODO"
         - route.isEmpty() == false
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420
   - type: table
     name: Backlog
     filters:
@@ -112,11 +124,13 @@ views:
     groupBy:
       property: repo
       direction: ASC
-    order: [formula.icon, formula.action, title, repo, batch, formula.pr, formula.model]
+    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model]
     columnSize:
       formula.action: 130
       formula.icon: 40
       formula.model: 140
       formula.pr: 90
+      note.links: 160
       note.repo: 200
-      note.title: 520
+      note.summary: 320
+      note.title: 420

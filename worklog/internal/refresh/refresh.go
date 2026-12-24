@@ -74,6 +74,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -137,7 +138,7 @@ type Applied struct {
 	Ref     string   `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
 	From    string   `json:"from" jsonschema:"the state it was in"`
 	To      string   `json:"to" jsonschema:"the state it is in; the same as from for a reply"`
-	Summary string   `json:"summary,omitempty" jsonschema:"the evidence, written as its summary"`
+	Summary string   `json:"summary,omitempty" jsonschema:"the evidence, written as its summary, its URLs moved to pr and links"`
 	Status  string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
 	Links   []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
 	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
@@ -338,7 +339,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	if from == note.InReview && rec.PR == "" {
 		// The worker linked its PR in the summary only: any change refresh makes sets it as the
 		// record's pr, and a record it leaves gets a change of its own.
-		m.PR = record.PRIn(rec.Summary)
+		m.PR = rec.SummaryPR()
 	}
 	reasons := append([]string(nil), extraReasons...)
 	checked := len(extraReasons) > 0
@@ -447,7 +448,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		switch status {
 		case statusSent, statusAcked:
 			// The links the record has already, in its summary or as its own issue, are not news.
-			had := rec.Summary
+			had := strings.Join(append([]string{rec.Summary}, rec.Links...), " ")
 			if rec.Ref != (note.Ref{}) {
 				had += " " + rec.Ref.URL()
 			}
@@ -645,6 +646,9 @@ func (m move) apply(tx *record.Tx, date string) error {
 			return errors.New("its publish state changed since refresh read it")
 		}
 	}
+	if m.pub != nil && m.pub.pr != "" {
+		r.PR = m.pub.pr // before the moves, which keep the pr out of the links
+	}
 	if m.pub != nil && m.from == note.Waiting && m.state == note.InReview {
 		// A refused run the developer published: unblocked, then in review.
 		if err := r.Move(note.InProgress, m.Summary, date); err != nil {
@@ -657,7 +661,15 @@ func (m move) apply(tx *record.Tx, date string) error {
 		}
 	}
 	if m.ack != "" {
-		r.Summary = m.ack
+		// A reply adds to what the record linked already.
+		had := r.Links
+		r.SetSummary(m.ack)
+		for _, l := range r.Links {
+			if !slices.Contains(had, l) {
+				had = append(had, l)
+			}
+		}
+		r.Links = had
 	}
 	if m.Workspace != "" {
 		r.WS = ""
@@ -674,7 +686,7 @@ func (m move) apply(tx *record.Tx, date string) error {
 		if m.rep.awaiting {
 			r.Publish = record.PublishAwaiting
 			if m.Summary != "" {
-				r.Summary = m.Summary
+				r.SetSummary(m.Summary)
 			}
 		}
 	}
@@ -682,9 +694,6 @@ func (m move) apply(tx *record.Tx, date string) error {
 		r.Publish = m.pub.publish
 		if len(m.pub.branches) > 0 {
 			r.Branches = mergeBranches(r.Branches, m.pub.branches)
-		}
-		if m.pub.pr != "" {
-			r.PR = m.pub.pr
 		}
 		if m.pub.pane != "" {
 			r.Pane = m.pub.pane

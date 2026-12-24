@@ -32,8 +32,9 @@ type RecordView struct {
 	Tier     string        `json:"tier,omitempty"`
 	Route    string        `json:"route,omitempty"`
 	Labels   []string      `json:"labels,omitempty"`
-	Summary  string        `json:"summary,omitempty" jsonschema:"the PR, commit, evidence or reason of its last transition"`
+	Summary  string        `json:"summary,omitempty" jsonschema:"the PR, commit, evidence or reason of its last transition, plain prose: its URLs are pr and links"`
 	PR       string        `json:"pr,omitempty"`
+	Links    []string      `json:"links,omitempty" jsonschema:"the other URLs its summary linked, in order"`
 	Next     int           `json:"next,omitempty" jsonschema:"its rank in Next, 1 first; absent when it is not in Next"`
 	Run      string        `json:"run,omitempty" jsonschema:"its ▶ URL; absent without a prompt, or on a vault with no Shell commands id"`
 	Kind     string        `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, action, ritual, event or send"`
@@ -62,7 +63,7 @@ func recordView(r *record.Record) (RecordView, error) {
 	v := RecordView{
 		ID: r.ID, Path: record.Dir + "/" + r.ID + ".md", Link: recordLink(r), State: r.State.String(), Title: r.Title,
 		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
-		PR: r.PR, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed,
+		PR: r.PR, Links: r.Links, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed,
 	}
 	if r.Pane != "" || r.WS != "" || r.Model != "" || r.Harness != "" {
 		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS, Model: r.Model, Harness: r.Harness}

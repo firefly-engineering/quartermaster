@@ -255,6 +255,9 @@ func DiscussionText(r *record.Record) string {
 	if r.PR != "" {
 		b.WriteString("PR: " + r.PR + "\n")
 	}
+	if len(r.Links) > 0 {
+		b.WriteString("Links: " + strings.Join(r.Links, " ") + "\n")
+	}
 	if body := strings.TrimSpace(r.Body); body != "" {
 		b.WriteString("\nNotes:\n" + body + "\n")
 	}

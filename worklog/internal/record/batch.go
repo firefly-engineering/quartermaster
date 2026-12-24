@@ -63,6 +63,7 @@ func (s *Store) Unclaim(ctx context.Context, date, tool string, prev []*Record) 
 			if err != nil {
 				return "", err
 			}
+			r.Links = p.Links
 			r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = p.State, p.Summary, p.Closed, p.Next, p.Pane, p.WS
 			r.Model, r.Harness = p.Model, p.Harness
 			if err := tx.Update(r); err != nil {
