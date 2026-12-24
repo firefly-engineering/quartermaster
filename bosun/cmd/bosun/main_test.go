@@ -542,8 +542,8 @@ esac
 	}
 	for _, want := range []string{
 		"worklog note --no-wake --config /w/worklog.toml item ", `"ref":"o/web#5"`,
-		"worklog note --no-wake --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\"}",
-		`"ref":"acme/ENG-3"`, "dispatch {\"item\":\"acme-eng-3\",\"mode\":\"fresh\"}",
+		"worklog note --no-wake --config /w/worklog.toml dispatch {\"item\":\"web-5\",\"mode\":\"fresh\",\"unattended\":true}",
+		`"ref":"acme/ENG-3"`, "dispatch {\"item\":\"acme-eng-3\",\"mode\":\"fresh\",\"unattended\":true}",
 	} {
 		if !strings.Contains(string(calls), want) {
 			t.Errorf("calls lack %q:\n%s", want, calls)
@@ -1822,7 +1822,7 @@ esac
 	if n := strings.Count(calls, `note --no-wake item {"id":"bosun-preflight-boxed"`); n != 1 || strings.Contains(calls, "bosun-preflight-plain") {
 		t.Errorf("want one event, for boxed:\n%s", calls)
 	}
-	if !strings.Contains(calls, `dispatch {"item":"api-7","mode":"fresh"}`) || strings.Contains(calls, "o/web#5\",") {
+	if !strings.Contains(calls, `dispatch {"item":"api-7","mode":"fresh","unattended":true}`) || strings.Contains(calls, "o/web#5\",") {
 		t.Errorf("want api-7 dispatched and nothing for o/web:\n%s", calls)
 	}
 	if n := strings.Count(out, "held back work for harness boxed"); n != 1 {

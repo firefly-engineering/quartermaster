@@ -475,7 +475,8 @@ const (
 var ErrClaimed = errors.New(claim.Refused)
 
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
-// leaves the item as it was. A batch's members are claimed with it, and one that someone else
+// leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
+// into an agent the developer started. A batch's members are claimed with it, and one that someone else
 // has refuses the dispatch, as ErrClaimed.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
@@ -485,7 +486,7 @@ func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 // item's own (task_dispatch's `instruction`). A fresh dispatch of an item that has a checkout
 // reuses it, once the previous worker's tab closes under the worklog's guards.
 func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string) error {
-	in := map[string]string{"item": id, "mode": mode}
+	in := map[string]any{"item": id, "mode": mode, "unattended": true}
 	if instruction != "" {
 		in["instruction"] = instruction
 	}

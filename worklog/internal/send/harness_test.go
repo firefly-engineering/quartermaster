@@ -128,6 +128,37 @@ func TestSendUnnamedAgentNeedsAChannelWithNoArgs(t *testing.T) {
 	}
 }
 
+// An unattended send never types into an agent started or renamed by hand, even on a channel any
+// agent of the kind may serve: it reuses one a send named, else starts one.
+func TestSendUnattendedSkipsAgentsStartedByHand(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		agent  string
+		reused bool
+	}{
+		{"", false},
+		{"mine", false},
+		{"trunk-claude-haiku", true},
+		{"trunk-claude-haiku-2", true},
+	} {
+		idle := rex.Agent{Kind: "claude", Name: c.agent, Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/trunk", Status: rex.Idle}
+		_, s, f := twoClaudes(t, idle)
+		s.Config.Models[1].Channels[0].Args = nil
+		s.Unattended = true
+		if got := deliver(t, s, ""); (got.Pane == "wZ/p6") != c.reused {
+			t.Errorf("agent %q: sent to pane %s, reused want %t", c.agent, got.Pane, c.reused)
+		}
+		if !c.reused && strings.Contains(strings.Join(f.Calls(), "\n"), "paste wZ/p6 ") {
+			t.Errorf("agent %q: its pane was typed into", c.agent)
+		}
+		// The developer's own send still takes it.
+		s.Unattended = false
+		if got := deliver(t, s, ""); got.Pane != "wZ/p6" {
+			t.Errorf("agent %q: an attended send went to pane %s", c.agent, got.Pane)
+		}
+	}
+}
+
 // The harness and model are read from the agent's name, so a later send, in a new process, finds
 // the agent it spawned for them and no other's.
 func TestSendFindsItsSpawnedAgentAgain(t *testing.T) {

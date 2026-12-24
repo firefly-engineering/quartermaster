@@ -49,6 +49,10 @@ type Sender struct {
 	Rex    string         // the path of rex's executable; "" when it was not found
 	Env    []string       // its environment
 	Exe    string         // this worklog executable's path, which a review's tab runs; "" when unknown
+	// Unattended says nobody chose this send, as for bosun's dispatch: it goes only to an agent
+	// still bearing the name a send gave it, never to one started or renamed by hand, whose
+	// prompt box may hold what the developer is typing.
+	Unattended bool
 }
 
 // Sent is a prompt delivered to a pane, or a review's tab opened.
@@ -573,7 +577,8 @@ func (s Sender) channel() channel.Resolver {
 // agent is the agent p goes to on channel res: the first in `agent list` order in p's workspace,
 // of res's harness and model (Matches), idle or done, whose cwd is p's checkout or under it. A
 // fresh dispatch's agent works in a checkout of its own, so it is never picked. With none
-// available, busy ones of the channel included, it spawns one.
+// available, busy ones of the channel included, it spawns one. An Unattended send takes only an
+// agent named for the channel (ChannelOf), never one started by hand.
 func (s Sender) agent(ctx context.Context, p Prompt, res channel.Resolved) (rex.Agent, error) {
 	agents, err := s.client().AgentList(ctx)
 	if err != nil {
@@ -581,6 +586,9 @@ func (s Sender) agent(ctx context.Context, p Prompt, res channel.Resolved) (rex.
 	}
 	for _, a := range agents {
 		if a.Workspace == p.To.ID && Matches(s.Config, p.Repo, a, res) && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd) {
+			if _, _, named := ChannelOf(s.Config, p.Repo, a); s.Unattended && !named {
+				continue
+			}
 			return a, nil
 		}
 	}

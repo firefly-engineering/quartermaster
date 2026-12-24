@@ -866,7 +866,9 @@ A triage whose pane rex no longer shows `working` or `blocked` while its record 
 `refresh` reads no session pane.
 
 Each pick upserts the record with tier `design`, route `/triage` and its prompt, and dispatches
-it in `session` mode. It takes one slot of the global [cap](#caps) and one of its project's, and
+it in `session` mode. Like every dispatch of bosun's it is `unattended`: it is typed only into an
+agent a send or dispatch started and nobody renamed, else into a new one, never into one the
+developer started ([spec §9.2](spec.md#92-task_dispatch)). It takes one slot of the global [cap](#caps) and one of its project's, and
 while it runs (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds them. A due
 [ritual](#rituals) or a held [quota](#quota) holds it as it holds a dispatch; `max_in_review`
 does not, since a triage opens no PR. A dispatch that fails raises the `triage`
