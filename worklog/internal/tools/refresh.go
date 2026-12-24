@@ -25,6 +25,7 @@ type RefreshOutput struct {
 	Written
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in record-id order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the records refresh checked and left as they were, and why"`
+	Held         []refresh.Held    `json:"held,omitempty" jsonschema:"the sandboxed runs whose publish was held for the signing agent, and why"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
 	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed; none when all is well"`
 }
@@ -142,7 +143,7 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	}
 	w := recordWritten(filepath.Join(vault, record.Dir), res)
 	return RefreshOutput{Written: Written(w),
-		Applied: applied, SkippedItems: skipped, Rituals: rituals, Warnings: warnings}, nil
+		Applied: applied, SkippedItems: skipped, Held: plan.Held(), Rituals: rituals, Warnings: warnings}, nil
 }
 
 // ritualRunURL is the function that gives a ritual record's ▶ URL (note.RunURL): the vault's

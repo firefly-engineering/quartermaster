@@ -1224,6 +1224,8 @@ func TestTickRefreshes(t *testing.T) {
 	}{
 		{"a refresh that changes things", `echo '{"applied":[{"id":"a"},{"id":"b"}],"skipped_items":[],"warnings":["a tab waits on its guard"]}'`,
 			0, "refreshed the note: 2 change(s)", "", false},
+		{"a refresh that holds a publish", `echo '{"applied":[],"skipped_items":[{"item":"quartermaster-486","reason":"publish held: signing failed: Couldn'\''t sign message (signer): agent refused operation; retried next refresh"}],"held":[{"item":"quartermaster-486","ref":"o/m#486","reason":"signing failed: Couldn'\''t sign message (signer): agent refused operation"}]}'`,
+			0, "bosun: refresh: quartermaster-486: publish held: signing failed: Couldn't sign message (signer): agent refused operation\n", "", false},
 		{"a refresh that changes nothing", `echo '{"applied":[],"skipped_items":[{"id":"a"}]}'`, 0, "", "", false},
 		{"a failing refresh", `echo "gh exploded" >&2; exit 1`, 1, "", "refresh: worklog note refresh", true},
 	}

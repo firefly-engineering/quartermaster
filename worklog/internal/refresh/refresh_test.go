@@ -215,12 +215,19 @@ func (v *vault) gather(rec Reconciler) Plan {
 // apply applies plan in one mutation.
 func (v *vault) apply(plan Plan) (applied []Applied, skipped []Skipped, err error) {
 	v.t.Helper()
-	_, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
+	applied, skipped, _, err = v.applyResult(plan)
+	return applied, skipped, err
+}
+
+// applyResult applies plan in one mutation and returns the engine's FilesResult too.
+func (v *vault) applyResult(plan Plan) (applied []Applied, skipped []Skipped, res engine.FilesResult, err error) {
+	v.t.Helper()
+	res, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
 		var err error
 		applied, skipped, err = plan.Apply(tx, date)
 		return "refresh", err
 	})
-	return applied, skipped, err
+	return applied, skipped, res, err
 }
 
 // run gathers and applies.
