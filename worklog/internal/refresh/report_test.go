@@ -421,3 +421,73 @@ func TestNewReports(t *testing.T) {
 		t.Errorf("NewReports once applied = %v", after)
 	}
 }
+
+// A worker that idles on a report naming a bookmark it never made waits with that reason, and
+// the report is read until it passes.
+func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, refused, fixed, why string
+		state                     note.State
+		publish, summary          string
+	}{
+		{"missing bookmark", reviewReport, reviewReport, `bookmark "feat": the clone has no such bookmark`,
+			note.InProgress, record.PublishAwaiting, "done, see"},
+		{"report with no summary", reviewReport, `{"state":"IN_REVIEW","changes":[{"bookmark":"feat","title":"T"}]}`,
+			"no such bookmark", note.InProgress, record.PublishAwaiting, "its report passes now"},
+		{"rewritten to a question", `{"state":"WAITING","summary":"which db?"}`, waitingReport, "must start with question:",
+			note.Waiting, "", "question: which db?"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ws := sandboxedWS(t, c.refused)
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+			})
+			v := newVault(t)
+			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+			rec := sandboxedReconciler(t, bookmarks(t))
+			rec.Rex = rx.Client()
+
+			v.run(rec)
+			r := v.get("w")
+			if r.State != note.Waiting || !strings.HasPrefix(r.Summary, ReportRefusedPrefix) ||
+				!strings.Contains(r.Summary, c.why) || !r.Asks() {
+				t.Fatalf("record %+v", r)
+			}
+			// Still refused for the same reason: nothing to write.
+			before := v.all()
+			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+				t.Errorf("applied %+v", applied)
+			}
+
+			if err := os.WriteFile(filepath.Join(ws, ReportFile), []byte(c.fixed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rec.Git = bookmarks(t, "feat")
+			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("NewReports = %v, want w", got)
+			}
+			applied, skipped := v.run(rec)
+			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != c.state.String() {
+				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+			}
+			if r = v.get("w"); r.State != c.state || string(r.Publish) != c.publish || r.Summary != c.summary || r.Report == "" {
+				t.Errorf("record %+v", r)
+			}
+		})
+	}
+}
+
+// A refused record whose report now fails another check says the new reason.
+func TestRefusedReportReasonFollowsTheFile(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \"stalled: report skipped: old; worker idle in pane w1/p1\"\n")
+	v.run(sandboxedReconciler(t, bookmarks(t)))
+	if r := v.get("w"); r.State != note.Waiting || !strings.Contains(r.Summary, `bookmark "feat"`) {
+		t.Errorf("record %+v", r)
+	}
+}

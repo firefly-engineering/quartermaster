@@ -330,6 +330,7 @@ const ClosingSandboxed = "When this is done, commit your work, leaving `.quarter
 	"{\"state\": \"IN_REVIEW\" or \"WAITING\", \"summary\": \"<plain text, no links>\", " +
 	"\"changes\": [{\"bookmark\": \"<name>\", \"title\": \"<one line>\", \"body\": \"<markdown>\"}]}. " +
 	"IN_REVIEW: the work is ready to be published, with one change per bookmark of your commits, bottom of the stack first. " +
+	"Create each bookmark you name on its commit before you write the report: a report naming a bookmark that does not exist is refused. " +
 	"WAITING: you cannot go on, and the summary starts with `question:` or `stuck:`, with no changes. " +
 	"Then stop."
 

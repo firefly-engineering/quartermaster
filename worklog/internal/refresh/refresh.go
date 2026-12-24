@@ -37,12 +37,15 @@
 //     input (report.go). A WAITING report moves the record with its sanitised summary; an IN_REVIEW
 //     one marks it `publish: awaiting` for the publisher, or `publish: review` while a project's
 //     reviewer judges it (review.go); one that fails a check, or was applied already (its hash is
-//     the record's `report`), is skipped with why. It outranks the rex check.
+//     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
+//     because its report was refused ([ReportRefusedPrefix]) is read too, and moves on once the
+//     report passes.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
 //     the name the dispatch gave it stopped without moving its item: it goes to WAITING with
-//     [StalledPrefix], for attention to list. A working or renamed agent, and a session's, move nothing.
+//     [StalledPrefix], for attention to list, naming why its report was refused when it left one
+//     that failed a check. A working or renamed agent, and a session's, move nothing.
 //   - rex, for a TODO record with a pane and no ws (from a send): its pane gone from rex drops
 //     `pane` while keeping the record TODO, so bosun can pick it. A pane rex still lists is kept
 //     whatever its agent's status; a rex read failure leaves it too, with a skipped reason.
@@ -218,6 +221,9 @@ type move struct {
 	pane, ws  string        // the marker when read
 	rep       *reportApply  // a sandboxed worker's report applied (report.go); nil for any other move
 	pub       *publishApply // a sandboxed run's changes published or refused (publish.go); nil for any other move
+	// resume is a WAITING record whose report was refused: it goes back to IN_PROGRESS, which
+	// from already names, before the rest of the move applies.
+	resume bool
 }
 
 // gatherer is one Gather's state: what it asked once and reuses.
@@ -392,12 +398,24 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		}
 		reasons = append(reasons, e.reason)
 	}
-	awaiting := false
+	awaiting, refused := false, ""
 	// A sandboxed worker has no worklog tool: it says it is done, or stuck, in its report file,
 	// which outranks its exiting.
 	if g.reports(rec) {
 		checked = true
 		r := g.readReport(ctx, rec.WS, rec.Report)
+		if reportWasRefused(rec) {
+			// Whatever is planned now starts from IN_PROGRESS, as the report's first read did.
+			resumed := m
+			resumed.from, resumed.resume = note.InProgress, true
+			switch {
+			case r.reason == "":
+				m = resumed
+			case r.refused && refusedSummary(r.reason, rec.Pane) != rec.Summary:
+				p.moves = append(p.moves, resumed.transition(note.Waiting, refusedSummary(r.reason, rec.Pane)))
+				return
+			}
+		}
 		if r.reason == "" {
 			m = reportMove(m, rec, r.rep)
 			if r.rep.State == ReportInReview && g.Publish != nil {
@@ -414,6 +432,9 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 			return
 		}
 		reasons = append(reasons, r.reason)
+		if r.refused {
+			refused = r.reason
+		}
 		// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
 		awaiting = rec.AwaitsPublisher()
 		if awaiting && g.Publish != nil {
@@ -441,6 +462,10 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		checked = true
 		waiting, reason := g.worker(ctx, rec.Pane, rec.WS)
 		if waiting != "" {
+			// An idle worker that left a refused report is not silent: say why it was refused.
+			if refused != "" && strings.HasPrefix(waiting, StalledPrefix) {
+				waiting = refusedSummary(refused, rec.Pane)
+			}
 			p.moves = append(p.moves, m.transition(note.Waiting, waiting))
 			return
 		}
@@ -639,8 +664,12 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if err != nil {
 		return err
 	}
-	if r.State != m.from {
-		return fmt.Errorf("it moved from %s to %s since refresh read it", m.from, r.State)
+	was := m.from
+	if m.resume {
+		was = note.Waiting
+	}
+	if r.State != was {
+		return fmt.Errorf("it moved from %s to %s since refresh read it", was, r.State)
 	}
 	if m.Ref != "" && r.Ref.String() != m.Ref {
 		return fmt.Errorf("its ref changed from %s since refresh read it", m.Ref)
@@ -683,6 +712,15 @@ func (m move) apply(tx *record.Tx, date string) error {
 	}
 	if m.pub != nil && m.pub.pr != "" {
 		r.PR = m.pub.pr // before the moves, which keep the pr out of the links
+	}
+	if m.resume {
+		if r.Summary != m.summary {
+			return errors.New("its summary changed since refresh read it")
+		}
+		// The summary stands where the move brings none: it must not stay the refusal's.
+		if err := r.Move(note.InProgress, "its report passes now", date); err != nil {
+			return err
+		}
 	}
 	if m.pub != nil && m.from == note.Waiting && m.state == note.InReview {
 		// A refused run the developer published: unblocked, then in review.
