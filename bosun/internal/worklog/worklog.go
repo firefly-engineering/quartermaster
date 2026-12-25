@@ -78,6 +78,8 @@ type recordView struct {
 		Ws   string `json:"ws"`
 	} `json:"dispatch"`
 	Branches []string `json:"branches"`
+	Closed   string   `json:"closed"`
+	Reopened string   `json:"reopened"`
 }
 
 // Watch is one open record of a project the merge pass watches: a record whose work has a PR
@@ -294,6 +296,8 @@ type Item struct {
 	// first and space-separated (a git ref name holds no space, and Item stays comparable);
 	// empty for a run whose worker pushes itself.
 	Branches string
+	Closed   string // the day it finished, YYYY-MM-DD, "" for an open one
+	Reopened string // the tracker's reopening bosun last reopened it for, RFC 3339, "" for none
 }
 
 // Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
@@ -343,7 +347,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 // item is r as bosun's Item.
 func (r recordView) item() Item {
 	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness,
-		Summary: r.Summary, Branches: strings.Join(r.Branches, " ")}
+		Summary: r.Summary, Branches: strings.Join(r.Branches, " "), Closed: r.Closed, Reopened: r.Reopened}
 	if r.Dispatch != nil {
 		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}
@@ -396,8 +400,12 @@ type NewItem struct {
 	Tier   string
 	Route  string // the next skill, as `/triage`; "" keeps the record's
 	Prompt *Prompt
-	// Reopen brings a DONE triage record back to TODO before the rest is written.
+	// Reopen brings a DONE triage or issue record back to TODO before the rest is written.
 	Reopen bool
+	// Unattended says the reopen is bosun's, and Reopened when the issue was reopened on its
+	// tracker, RFC 3339, "" for a triage record.
+	Unattended bool
+	Reopened   string
 }
 
 // itemInput is item_upsert's input as bosun writes it.
@@ -411,6 +419,9 @@ type itemInput struct {
 	Route  string  `json:"route,omitempty"`
 	Prompt *Prompt `json:"prompt,omitempty"`
 	Reopen bool    `json:"reopen,omitempty"`
+
+	Unattended bool   `json:"unattended,omitempty"`
+	Reopened   string `json:"reopened,omitempty"`
 }
 
 // UpsertItem creates the work item it as a record (item_upsert), or updates the one that its
@@ -418,7 +429,7 @@ type itemInput struct {
 // whose id is the one to dispatch and transition by: a ref's, which differs from it.ID.
 func (c *Client) UpsertItem(ctx context.Context, it NewItem) (Item, error) {
 	in := itemInput{Repo: it.Repo, Ref: it.Ref, Title: it.Title, Tier: it.Tier, Prompt: it.Prompt, Kind: it.Kind,
-		Route: it.Route, Reopen: it.Reopen}
+		Route: it.Route, Reopen: it.Reopen, Unattended: it.Unattended, Reopened: it.Reopened}
 	if it.Ref == "" {
 		in.ID = it.ID // a record with a ref takes the id its ref gives
 	}

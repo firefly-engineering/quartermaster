@@ -126,7 +126,7 @@ const passed = "check passed"
 // Apply writes states, the result of CheckAll(rs), into tx as records, one per ritual
 // (ADR 0021): kind `ritual`, id `ritual-<name>`, titled `<name> (<scope>): <action>`. A due
 // ritual with no record gets a `TODO` one, with its reason as the summary and `run`, the ▶ URL,
-// when its action is an argv; a due one whose record is done or dropped reopens it; an open
+// when its action is an argv; a due one whose record is done reopens it (a dropped one is the developer's to reopen); an open
 // record of a due ritual keeps its state and takes the new reason. A ritual whose check passed
 // moves its open record to `DONE`, and one with no record, or a settled one, writes nothing. A
 // record of a ritual no longer configured stays as it is. runURL gives the ▶ URL of a ritual
@@ -161,7 +161,12 @@ func Apply(tx *record.Tx, date string, rs []config.Ritual, states []State, runUR
 			if r == nil {
 				r = &record.Record{ID: id, Kind: record.KindRitual, State: note.Todo, Created: date}
 			} else if settled {
-				r.State, r.Closed = note.Todo, ""
+				if r.State == note.Dropped {
+					continue // the developer's to reopen
+				}
+				if err := r.Reopen(record.ByRituals, false); err != nil {
+					return nil, fmt.Errorf("%s: %w", id, err)
+				}
 			}
 			r.Title = title
 			r.SetSummary(st.Why)

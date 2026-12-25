@@ -15,7 +15,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
 // PromptInput is a work item's prompt block.
@@ -28,7 +27,8 @@ type PromptInput struct {
 // record's id is derived from its ref when it has one; a record with no ref names its own.
 // Creating needs a title. An update changes only the fields given: a field left out stays, and
 // an explicit null clears a ref, tier, route or prompt (a labels list of [] clears the labels).
-// It never moves the record's state (item_transition does) or its rank (next_set does).
+// It never moves the record's state (item_transition does, and reopen for a finished one) or its
+// rank (next_set does).
 type ItemUpsertInput struct {
 	Date   string       `json:"date,omitempty" jsonschema:"the journal's date, YYYY-MM-DD, which names the commit and a new record's created date; today (UTC) when absent"`
 	ID     string       `json:"id,omitempty" jsonschema:"the record's id: lowercase letters, digits and -, a slug. Needed for a record with no ref; with a ref it is derived (quartermaster-268), and when given must be that one"`
@@ -37,12 +37,15 @@ type ItemUpsertInput struct {
 	Title  string       `json:"title,omitempty" jsonschema:"one line; needed to create"`
 	Tier   *string      `json:"tier,omitempty" jsonschema:"the class of its work, from the worklog skill's tier table, as: design; picks the harness its prompts go to. null clears it"`
 	Route  *string      `json:"route,omitempty" jsonschema:"the next skill that moves it, as: /implement. null clears it"`
-	Kind   string       `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, ritual, event or send (a manual action is action_upsert's). A new record with a ref is an issue when absent; one with no ref needs it. Unchanged when absent on update"`
+	Kind   string       `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, ritual, event or send (a manual action is action_upsert's). A new record with a ref is an issue when absent; one with no ref needs it. Unchanged when absent on update, and refused on a record that is not TODO"`
 	Labels []string     `json:"labels,omitempty" jsonschema:"the issue's own labels, replacing them; [] clears them"`
 	Prompt *PromptInput `json:"prompt,omitempty" jsonschema:"the prompt its ▶ link sends, written as its qm-prompt block; sets run when the vault has a Shell commands id. null drops the prompt and run"`
 	Body   string       `json:"body,omitempty" jsonschema:"its free notes: the body outside the prompt block, replacing what it held; unchanged when absent"`
 	State  string       `json:"state,omitempty" jsonschema:"a new record's state, TODO when absent; item_transition moves an existing one"`
-	Reopen bool         `json:"reopen,omitempty" jsonschema:"bring a record of kind triage that is DONE, or WAITING with a stalled: summary, back to TODO, without its summary, tier, route, prompt and marker: its issue is to be implemented, or triaged again. Refused for any other record"`
+	Reopen bool         `json:"reopen,omitempty" jsonschema:"bring a finished record (DONE or DROPPED, not a manual action), or a triage one WAITING with a stalled: summary, back to TODO with nothing of its last run: no summary, closed date, marker, report or publish state; pr and branches stay only while the PR is open; a triage record also drops its tier, route and prompt. Refused for any other record"`
+
+	Unattended bool   `json:"unattended,omitempty" jsonschema:"reopen is bosun's, not the developer's: only a DONE issue or triage record; never set it by hand"`
+	Reopened   string `json:"reopened,omitempty" jsonschema:"with unattended reopen: when the issue was reopened on its tracker, RFC 3339, kept on the record; never set it by hand"`
 
 	// null holds the fields given as an explicit JSON null, which decodes as an absent one does.
 	null struct{ prompt, ref, tier, route bool }
@@ -76,6 +79,11 @@ type ItemUpsertOutput struct {
 
 // itemUpsert creates a record, or updates the one the ref or id names.
 func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOutput, error) {
+	return d.itemUpsertWith(ctx, in, d.router())
+}
+
+// itemUpsertWith is itemUpsert reading a reopened record's PR from trk, which tests stand a fake in.
+func (d Deps) itemUpsertWith(ctx context.Context, in ItemUpsertInput, trk tracker.Tracker) (ItemUpsertOutput, error) {
 	date, err := d.dayOf(in.Date)
 	if err != nil {
 		return ItemUpsertOutput{}, err
@@ -114,7 +122,22 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 	}
 	s := d.records()
 	var out ItemUpsertOutput
-	var id string
+	var id, pr string
+	var prOpen bool
+	by := record.ByDeveloper
+	if in.Unattended {
+		by = record.ByBosun
+	}
+	if in.Reopened != "" {
+		if _, err := time.Parse(time.RFC3339, in.Reopened); err != nil || !in.Reopen || !in.Unattended {
+			return ItemUpsertOutput{}, fmt.Errorf("reopened %q: want an RFC 3339 time, with reopen and unattended", in.Reopened)
+		}
+	}
+	if in.Reopen {
+		if pr, prOpen, err = reopenPR(ctx, s, in, ref, by, trk); err != nil {
+			return ItemUpsertOutput{}, err
+		}
+	}
 	res, err := s.Mutate(ctx, date, "item_upsert", func(tx *record.Tx) (string, error) {
 		out = ItemUpsertOutput{}
 		r, err := findForUpsert(tx, in, ref)
@@ -134,8 +157,20 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 			return "", fmt.Errorf("%s is a manual action: action_upsert writes it", r.ID)
 		}
 		if in.Reopen {
-			if err := reopenTriage(r, out.Created); err != nil {
+			if out.Created {
+				return "", errors.New("reopen: there is no such record yet")
+			}
+			if err := r.CheckReopen(by); err != nil {
 				return "", err
+			}
+			if r.PR != "" && r.PR != pr {
+				return "", fmt.Errorf("%s: its pr changed meanwhile: reopen it again", r.ID)
+			}
+			if err := r.Reopen(by, prOpen); err != nil {
+				return "", err
+			}
+			if in.Reopened != "" {
+				r.Reopened = in.Reopened
 			}
 		}
 		if err := applyFields(r, in, ref); err != nil {
@@ -174,20 +209,36 @@ func (d Deps) itemUpsert(ctx context.Context, in ItemUpsertInput) (ItemUpsertOut
 	return out, nil
 }
 
-// reopenTriage brings a triage record that is DONE, or WAITING because its agent stalled, back to
-// TODO, dropping what its triage left on it. Its issue is then free: to implement, when the triage
-// settled it, or to triage again. It is the one way a finished record reopens by a tool; refresh
-// reopens the ones it closed itself.
-func reopenTriage(r *record.Record, created bool) error {
-	stalled := r.State == note.Waiting && strings.HasPrefix(r.Summary, refresh.StalledPrefix)
-	if created || r.Kind != record.KindTriage || r.State != note.Done && !stalled {
-		return fmt.Errorf("%s: reopen is for a record of kind triage that is DONE, or WAITING with a %s summary, not a %s %s one", r.ID, refresh.StalledPrefix, r.State, r.Kind)
+// reopenPR reads the record a reopen names, before the vault's lock, and whether its pr is still
+// open, which decides if the reopened record keeps it. pr is "" for a record with none, or one
+// that names no pull request, or that by cannot reopen, which the mutation refuses.
+func reopenPR(ctx context.Context, s *record.Store, in ItemUpsertInput, ref tracker.Ref, by record.Requester, trk tracker.Tracker) (pr string, open bool, err error) {
+	var r *record.Record
+	if ref != (tracker.Ref{}) {
+		r, err = s.ByRef(ref)
+	} else {
+		r, err = s.Get(in.ID)
 	}
-	r.State, r.Summary, r.Closed = note.Todo, "", ""
-	r.Tier, r.Route, r.Pane, r.Model, r.Harness = "", "", "", "", ""
-	r.Blocked = false
-	_, err := r.DropPrompt()
-	return err
+	if errors.Is(err, record.ErrNotFound) {
+		return "", false, nil // the mutation says so
+	}
+	if err != nil || r.PR == "" || r.CheckReopen(by) != nil {
+		return "", false, err
+	}
+	p, ok := tracker.RefFromURL(r.PR)
+	if !ok {
+		if p, err = note.ParseRef(r.PR, r.Repo); err != nil {
+			return r.PR, false, nil
+		}
+	}
+	is, err := trk.Issue(ctx, p)
+	switch {
+	case errors.Is(err, tracker.ErrNotFound):
+		return r.PR, false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("%s: not reopened: whether its pr %s is still open cannot be read: %w", r.ID, r.PR, err)
+	}
+	return r.PR, is.State == tracker.Open, nil
 }
 
 // findForUpsert is the record the input names, nil when it has none yet.
@@ -287,6 +338,13 @@ func applyFields(r *record.Record, in ItemUpsertInput, ref tracker.Ref) error {
 		r.Route = *in.Route
 	}
 	if in.Kind != "" {
+		if r.Kind != "" && r.Kind != record.Kind(in.Kind) && r.State != note.Todo {
+			fix := "its kind changes only while it is TODO"
+			if !r.Open() {
+				fix += ": reopen it (reopen: true) in the same call or first"
+			}
+			return fmt.Errorf("%s is a %s %s record: %s", r.ID, r.State, r.Kind, fix)
+		}
 		r.Kind = record.Kind(in.Kind)
 	}
 	if in.Labels != nil {
@@ -493,14 +551,12 @@ func transition(r *record.Record, to note.State, summary string, filing bool, da
 		case r.Done:
 			return fmt.Errorf("%w: DONE to DONE, a ticked box has no summary to rewrite", note.ErrIllegalTransition)
 		}
-		r.Done, r.State = true, note.Done
-		r.Closed, r.Next = date, 0
+		r.Tick(date)
 		return nil
 	}
 	from := r.State
 	if filing && from == to && (to == note.Done || to == note.Dropped) {
 		// A restated finish links the record only: it has nothing to rewrite.
-		r.State = to
 		if summary != "" {
 			r.SetSummary(summary)
 		}

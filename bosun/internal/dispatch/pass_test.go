@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
@@ -794,6 +795,48 @@ func TestClaimedRecordIsNotPicked(t *testing.T) {
 			}
 			if len(tt.n.log) != 0 || !strings.Contains(out, tt.want) {
 				t.Errorf("log %q, out %q, want no writes and %q", tt.n.log, out, tt.want)
+			}
+		})
+	}
+}
+
+// A DONE issue record is reopened and dispatched when its issue was reopened on its tracker since
+// it finished, once, and skipped otherwise.
+func TestDoneRecordOfAReopenedIssue(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		reopened   time.Time
+		answered   string
+		dispatched bool
+	}{
+		"never reopened":            {},
+		"reopened since":            {reopened: at, dispatched: true},
+		"reopened again":            {reopened: at, answered: "2026-10-04T09:00:00Z", dispatched: true},
+		"reopened before it closed": {reopened: at.AddDate(0, 0, -10)},
+		"reopening answered":        {reopened: at, answered: at.Format(time.RFC3339)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/r", 1))
+			if !c.reopened.IsZero() {
+				f.SetReopened(tracker.Ref{Repo: "o/r", N: 1}, c.reopened)
+			}
+			n := &notes{closed: map[string]worklog.Item{"r-1": {Repo: "o/r", Kind: "issue", ID: "r-1", State: "DONE",
+				Ref: "o/r#1", Closed: "2026-10-01", Reopened: c.answered}}}
+			out, err := exec(t, n, f, nil, ghCfg(3, "o/r"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.dispatched {
+				if len(n.log) != 0 || !strings.Contains(out, `worklog note item '{"id":"r-1","reopen":true,"kind":"issue"}'`) {
+					t.Errorf("log %q, out %q", n.log, out)
+				}
+				return
+			}
+			if len(n.log) != 2 || !strings.Contains(n.log[0], "reopen") || n.log[1] != "dispatch r-1 fresh" {
+				t.Errorf("log %q", n.log)
 			}
 		})
 	}

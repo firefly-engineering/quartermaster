@@ -430,9 +430,10 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool,
 	if u.record != nil {
 		id = u.record.ID
 	}
+	done := u.record != nil && u.record.State == "DONE"
 	it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
 		Repo: u.repo, Kind: worklog.KindTriage, Title: title(u.issue.Title, ref), Ref: ref,
-		Tier: triageTier, Route: triageRoute, Reopen: u.record != nil && u.record.State == "DONE",
+		Tier: triageTier, Route: triageRoute, Reopen: done, Unattended: done,
 		Prompt: &worklog.Prompt{To: u.repo, Text: candidatePrompt(u, id)},
 	})
 	if err != nil {

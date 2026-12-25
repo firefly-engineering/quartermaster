@@ -106,7 +106,7 @@ func (d Deps) claimWith(ctx context.Context, in ClaimInput, trk tracker.Tracker)
 		// A finished triage is no claim on its issue (ADR 0027): working it by hand makes the record
 		// the issue's.
 		if r.Kind == record.KindTriage && r.State == note.Done {
-			if err := reopenTriage(r, false); err != nil {
+			if err := r.Reopen(record.ByClaim, false); err != nil {
 				return "", err
 			}
 			r.Kind = record.KindIssue

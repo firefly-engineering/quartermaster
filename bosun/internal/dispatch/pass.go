@@ -666,8 +666,12 @@ type member struct {
 	id        string // its TODO record, "" for none
 	tier      string // its record's tier, else the one its label or project gives
 	batch     string // a batch of bosun's its record is in that was never started, "" for none
-	reopen    bool   // its record is a finished triage, to reopen as the issue's (ADR 0027)
-	running   bool   // an agent works it alone: it is not to start, but holds its group (ADR 0023)
+	reopen    bool   // its record is finished, to reopen as the issue's: a triage one (ADR 0027), or its own
+	// reopened is when the issue was reopened on its tracker, zero for a triage record; keepTier
+	// keeps the reopened record's own tier.
+	reopened time.Time
+	keepTier bool
+	running  bool // an agent works it alone: it is not to start, but holds its group (ADR 0023)
 }
 
 // member is the claim check (ADR 0021) of issue is, in project repo: the record of its ref,
@@ -686,7 +690,8 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 	switch items := r.byRef[ref]; {
 	case len(items) == 0:
 		// day_read lists the open records only: a closed one for the ref, DONE or DROPPED, is
-		// the issue's work finished or given up, and a ready label left on it does not reopen it.
+		// the issue's work finished or given up, and a ready label left on it does not reopen it:
+		// only a finished triage, or an issue reopened on its tracker, is work again.
 		closed, err := r.recordOf(ctx, worklog.RecordBy{Ref: ref})
 		switch {
 		case err != nil:
@@ -695,6 +700,20 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			return member{}, false
 		case closed != nil && closed.Kind == worklog.KindTriage && closed.State == "DONE":
 			m.reopen = true // the triage is finished, not the issue's work (ADR 0027)
+		case closed != nil && closed.Kind == worklog.KindIssue && closed.State == "DONE":
+			// Its work is finished, unless the issue was reopened since (spec §4.3).
+			at, err := r.reopenedSince(ctx, is.Ref, *closed)
+			if err != nil {
+				r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
+				r.skipped(is.Ref, repo, "whether it was reopened could not be read")
+				return member{}, false
+			}
+			if at.IsZero() {
+				r.skipClaimed(repo, is.Ref, *closed)
+				return member{}, false
+			}
+			m.reopen, m.reopened = true, at
+			m.tier, m.keepTier = cmp.Or(closed.Tier, m.tier), closed.Tier != ""
 		case closed != nil:
 			r.skipClaimed(repo, is.Ref, *closed)
 			return member{}, false
@@ -739,6 +758,32 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		return m, m.running
 	}
 	return m, true
+}
+
+// reopenedSince is when issue ref was reopened on its tracker, when that is a reopening that the
+// finished record it has not answered: on or after the day it closed, and later than the one bosun
+// last reopened it for, so that work that finishes and leaves its issue open is not started again.
+// Zero otherwise, and for a tracker that does not tell.
+func (r *run) reopenedSince(ctx context.Context, ref tracker.Ref, it worklog.Item) (time.Time, error) {
+	trk := r.GitHub
+	switch {
+	case ref.Linear():
+		trk = r.Linear
+	case ref.Beadwork():
+		trk = r.Beadwork
+	}
+	reader, ok := trk.(tracker.ReopenReader)
+	if !ok {
+		return time.Time{}, nil
+	}
+	at, err := reader.ReopenedAt(ctx, ref)
+	if err != nil || at.IsZero() || at.UTC().Format(time.DateOnly) < it.Closed {
+		return time.Time{}, err
+	}
+	if last, err := time.Parse(time.RFC3339, it.Reopened); err == nil && !at.After(last) {
+		return time.Time{}, nil
+	}
+	return at, nil
 }
 
 // claimed reports whether an agent or the developer works record it, which is why an issue that
@@ -815,10 +860,17 @@ func (r *run) ensureRecord(ctx context.Context, m member) (string, error) {
 		return m.id, nil
 	}
 	ref := m.issue.Ref.String()
-	it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
+	n := worklog.NewItem{
 		Repo: m.repo, Kind: worklog.KindIssue, Title: title(m.issue.Title, ref), Ref: ref,
-		Tier: r.tier(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier), Reopen: m.reopen,
-	})
+		Reopen: m.reopen, Unattended: m.reopen,
+	}
+	if !m.keepTier {
+		n.Tier = r.tier(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier)
+	}
+	if !m.reopened.IsZero() {
+		n.Reopened = m.reopened.UTC().Format(time.RFC3339Nano)
+	}
+	it, err := r.Notes.UpsertItem(ctx, n)
 	if err != nil {
 		return "", fmt.Errorf("dispatch: %s: %w", ref, err)
 	}
@@ -850,6 +902,9 @@ func (r *run) skipClaimed(repo string, ref tracker.Ref, it worklog.Item) {
 		case it.Pane != "":
 			why += " with pane " + it.Pane + " from a send"
 		}
+	}
+	if worklog.Terminal(it.State) {
+		why += fmt.Sprintf(" (to start it: worklog note item '{\"id\":\"%s\",\"reopen\":true,\"kind\":\"issue\"}')", it.ID)
 	}
 	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, why)); err != nil {
 		r.report(err)

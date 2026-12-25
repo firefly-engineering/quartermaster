@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,15 @@ func TestApply(t *testing.T) {
 	v.apply(rs, both)
 	if g := v.get("ritual-gcloud"); g.State != note.Todo || g.Closed != "" {
 		t.Errorf("not reopened: %+v", g)
+	}
+	// A DROPPED one is the developer's to reopen.
+	if _, err := v.store.Update(t.Context(), date, "test", "ritual-gcloud", func(r *record.Record) error {
+		return r.Move(note.Dropped, "not mine", date)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ch := v.apply(rs, both); v.get("ritual-gcloud").State != note.Dropped || slices.ContainsFunc(ch, func(c string) bool { return strings.HasPrefix(c, "ritual-gcloud") }) {
+		t.Errorf("a dropped record was reopened: %v", ch)
 	}
 }
 

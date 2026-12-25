@@ -506,7 +506,15 @@ An issue is never picked when:
   but `TODO`, whatever the day it was made. One an agent or the developer works (`IN_PROGRESS`,
   `IN_REVIEW`, `WAITING`) and one that is finished (`DONE`, `DROPPED`) is not new work. `read`
   lists only the open records, so a ref with none open is looked up by ref (`record`) to see a
-  closed one: the issue is skipped, and the pass says so (`skipped: ^id is DONE`). A `TODO` record
+  closed one: the issue is skipped, and the pass says so, with the command that starts it
+  (`skipped: ^id is DONE (to start it: worklog note item '{"id":"id","reopen":true,"kind":"issue"}')`).
+  The exceptions are a `DONE` triage record, which finished the triage and not the work, and a
+  `DONE` issue record whose issue was **reopened on its tracker** since: bosun reopens the record
+  ([spec §4.3](spec.md#43-transitions)) and dispatches it. That is a GitHub `reopened` event, or a
+  Linear move from a closed workflow state to an open one, dated on or after the day the record
+  closed and later than the one bosun last reopened it for (the record's `reopened`), so that work
+  that finishes and leaves its issue open and ready is not started again. A `DROPPED` record is
+  the developer's to reopen. A `TODO` record
   is the backlog: it is dispatched as it is, with no second record and its own tier, whether a
   failed pass left it or the developer filed it, as long as it is of kind `issue`; a `TODO`
   record of another kind (a triage, a decision) is not work to start, and the issue is skipped
@@ -1409,7 +1417,7 @@ each as it lists the others, `why` `event`. A record an older bosun filed under 
   record to `DONE` (`transition`) with a summary starting `cleared:`. A pass that did not check it
   (the hold's count when the dispatch pass failed before it, a triage the caps left for the next
   pass, a project whose issues could not be listed) leaves the record as it is.
-- **Again after `DONE`**: a record is never reopened ([spec §4.3](spec.md)), so an event that
+- **Again after `DONE`**: bosun never reopens an event's record ([spec §4.3](spec.md)), so one that
   holds again after its clear is a new record, whatever the day, and the first record keeps its
   history: `bosun-<kind>-<project>-again-2` (`bosun-<kind>-again-2` for an event of no project),
   then `-again-3`. `read` lists open records only, so bosun finds the number by reading the ids

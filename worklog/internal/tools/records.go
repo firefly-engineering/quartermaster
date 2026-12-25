@@ -42,6 +42,7 @@ type RecordView struct {
 	Done     bool          `json:"done,omitempty" jsonschema:"a manual action's checkbox is ticked"`
 	Created  string        `json:"created,omitempty"`
 	Closed   string        `json:"closed,omitempty"`
+	Reopened string        `json:"reopened,omitempty" jsonschema:"when its issue was reopened on the tracker, as bosun last answered by reopening it"`
 	Prompt   *PromptView   `json:"prompt,omitempty" jsonschema:"its qm-prompt block"`
 	Dispatch *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
 	Branches []string      `json:"branches,omitempty" jsonschema:"a sandboxed run's branches the publisher pushed, bottom of the stack first"`
@@ -64,7 +65,7 @@ func recordView(r *record.Record) (RecordView, error) {
 	v := RecordView{
 		ID: r.ID, Path: record.Dir + "/" + r.ID + ".md", Link: recordLink(r), State: r.State.String(), Title: r.Title,
 		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
-		PR: r.PR, Links: r.Links, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed,
+		PR: r.PR, Links: r.Links, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed, Reopened: r.Reopened,
 		Branches: r.Branches,
 	}
 	if r.Pane != "" || r.WS != "" || r.Model != "" || r.Harness != "" {
