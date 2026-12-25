@@ -85,13 +85,9 @@ type file struct {
 }
 
 // Open reads the state at path for a pass that started at now. A file that is missing or does
-// not parse is no state: every listing is then full, and the pass goes on. An empty path keeps
-// nothing on disk, so every listing is full.
+// not parse is no state: every listing is then full, and the pass goes on.
 func Open(path string, now time.Time) *Store {
 	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}, seen: map[string][]string{}, threads: map[string]thread{}}
-	if path == "" {
-		return s
-	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return s
@@ -262,10 +258,10 @@ func (s *Store) set(key string, e entry) {
 	s.entries[key] = e
 }
 
-// Save writes the state, by a rename so a crash leaves the old file whole. With no path it does
+// Save writes the state, by a rename so a crash leaves the old file whole. A nil Store writes
 // nothing.
 func (s *Store) Save() error {
-	if s.path == "" {
+	if s == nil {
 		return nil
 	}
 	s.mu.Lock()

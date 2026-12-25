@@ -324,7 +324,7 @@ does ([ADR 0013](adr/0013-linear-is-a-second-tracker.md)):
 api_key_command = ["security", "find-generic-password", "-s", "acme-linear", "-w"]
 ```
 
-`api_key_command` is an argv that prints the workspace's personal API key; `main` runs it at most
+`api_key_command` is an argv that prints the workspace's personal API key; `bosun` runs it at most
 once, when a Linear call first needs it, and the key is never written in config. A failing
 command's error carries its standard error only. The command is required (empty or missing fails
 the load), and a project that has a `dispatch` table or an `auto_merge` table and a Linear team

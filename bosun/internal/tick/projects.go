@@ -1,0 +1,198 @@
+package tick
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+)
+
+// ProjectReader is what the worklog says about projects; *worklog.Client is one.
+type ProjectReader interface {
+	// Active is which of the projects in known, or that the vault has, the developer switched off.
+	Active(ctx context.Context, known []string) (inactive []string, err error)
+	// Projects is what the worklog's config declares of each project.
+	Projects(ctx context.Context) (worklog.ProjectConfigs, error)
+}
+
+// Sources is what [Projects] asks, besides the config. Each is asked only when a project needs it.
+type Sources struct {
+	Repos       tracker.RepoLister            // lists the repos of an <owner>/* table's owner
+	HasCheckout func(dir string) bool         // whether a listed repo is checked out
+	Git         func() private.Git            // git, for the private remotes
+	Worklog     func() (ProjectReader, error) // the worklog
+}
+
+// Set is the projects one tick works on.
+type Set struct {
+	// Config is the loaded config with its projects made effective.
+	Config config.Config
+	// Off is the sorted projects with a dispatch table that the developer switched off, which
+	// Config no longer holds.
+	Off []string
+	// Unlisted is the owners whose listing failed, whose repos Config lacks: the passes still run,
+	// and the tick fails with it.
+	Unlisted error
+}
+
+// Projects is the projects a tick works on, made from cfg, which is left as it was, in this
+// order, each step reading what the one before made:
+//
+//  1. each <owner>/* table becomes one project per listed repo;
+//  2. a private tracker whose remote the checkout lacks is turned off, and one with origin's URL
+//     is refused;
+//  3. the projects the developer switched off in Projects.md are left out, of every pass, the
+//     refresh excepted (it reconciles records, whatever their project);
+//  4. each gets its Linear team and accounts perimeter from the worklog's config, so an expanded
+//     project does too.
+//
+// What it leaves out is said on out. A project's failure is raised on ev. The error is one that
+// stops the tick before any pass, joined with the listing failures met before it.
+func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer, ev events.Sink) (Set, error) {
+	cfg.Projects = maps.Clone(cfg.Projects) // verifyPrivate and resolve change it in place
+	cfg, unlisted := expand(ctx, cfg, src, out, ev)
+	if err := verifyPrivate(ctx, &cfg, src, out); err != nil {
+		return Set{}, errors.Join(unlisted, err)
+	}
+	// stop raises err as the failure of every pass of every project of c, and returns it.
+	stop := func(c config.Config, err error) (Set, error) {
+		err = fmt.Errorf("projects: %w", err)
+		failAll(ev, "auto-merge", projectsWith(c, func(p config.Project) bool { return p.AutoMerge != nil }), err)
+		failAll(ev, "dispatch", projectsWith(c, func(p config.Project) bool { return p.Dispatch != nil }), err)
+		return Set{}, errors.Join(unlisted, err)
+	}
+	all := cfg
+	cfg, err := withoutInactive(ctx, cfg, src, out)
+	if err != nil {
+		return stop(all, err)
+	}
+	off := slices.DeleteFunc(projectsWith(all, func(p config.Project) bool { return p.Dispatch != nil }),
+		func(repo string) bool { _, on := cfg.Projects[repo]; return on })
+	if err := resolve(ctx, &cfg, src); err != nil {
+		return stop(cfg, err)
+	}
+	return Set{Config: cfg, Off: off, Unlisted: unlisted}, nil
+}
+
+// hasPass reports whether a project of cfg has a dispatch or an auto_merge table: with none, no
+// pass runs, and the worklog is not asked about projects.
+func hasPass(cfg config.Config) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil })
+}
+
+// expand is cfg with its <owner>/* tables turned into projects, listed live
+// (config.Config.Expand): the repos left out for want of a checkout are said on out, and an owner
+// whose listing fails is raised as the failure of its `<owner>/*` project and is in the error
+// returned beside the config, which has the other owners' repos.
+func expand(ctx context.Context, cfg config.Config, src Sources, out io.Writer, ev events.Sink) (config.Config, error) {
+	if len(cfg.Wildcards) == 0 {
+		return cfg, nil
+	}
+	cfg, ex := cfg.Expand(ctx, src.Repos, src.HasCheckout)
+	var errs []error
+	for _, line := range ex.Skipped {
+		if _, err := fmt.Fprintf(out, "bosun: %s\n", line); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, f := range ex.Failed {
+		ev.Raise(events.PassFailed("repo listing", f.Key(), f.Err))
+		errs = append(errs, fmt.Errorf("projects.%q: %w", f.Key(), f.Err))
+	}
+	return cfg, errors.Join(errs...)
+}
+
+// verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks
+// the remote's name and reads no repo, so the URLs, which `git remote get-url` reads in the
+// project's checkout, are compared here, once per pass and only for projects that have a private
+// tracker. A remote that is not one of the checkout's is no failure: the project's private
+// config is dropped from cfg before any tracker is built, so its tasks are neither picked, read
+// nor written, and the pass says so on out, as it does its other per-project reports.
+func verifyPrivate(ctx context.Context, cfg *config.Config, src Sources, out io.Writer) error {
+	var errs []error
+	var git private.Git // looked up at the first private project: a config with none needs no git
+	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects)) {
+		p := cfg.Projects[repo].Private
+		if p == nil {
+			continue
+		}
+		if git == nil {
+			git = src.Git()
+		}
+		err := private.Verify(ctx, git, cfg.Checkout(repo), p.Remote)
+		if private.Off(err) {
+			pr := cfg.Projects[repo]
+			pr.Private = nil
+			cfg.Projects[repo] = pr
+			if cfg.PrivateOff == nil {
+				cfg.PrivateOff = map[string]string{}
+			}
+			cfg.PrivateOff[repo] = err.Error()
+			if _, werr := fmt.Fprintf(out, "bosun: %s: %v\n", repo, err); werr != nil {
+				errs = append(errs, werr)
+			}
+		} else if err != nil {
+			errs = append(errs, fmt.Errorf("projects.%q.private: %w", repo, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// withoutInactive is cfg without the projects the developer switched off in the vault's
+// Projects.md (docs/bosun.md, Active projects), so no pass dispatches, unblocks or merges
+// for them. It asks the worklog, through `worklog note active`, which also adds the projects
+// cfg declares that Projects.md lacks, ticked. Each project it leaves out is said once on out.
+// bosun.toml stays the allow-list: a project cfg does not declare is never added.
+func withoutInactive(ctx context.Context, cfg config.Config, src Sources, out io.Writer) (config.Config, error) {
+	if !hasPass(cfg) {
+		return cfg, nil
+	}
+	wl, err := src.Worklog()
+	if err != nil {
+		return cfg, err
+	}
+	inactive, err := wl.Active(ctx, slices.Sorted(maps.Keys(cfg.Projects)))
+	if err != nil {
+		return cfg, err
+	}
+	cfg, dropped := cfg.Without(inactive)
+	for _, repo := range dropped {
+		if _, err := fmt.Fprintf(out, "bosun: %s is inactive in Projects.md: skipped\n", repo); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
+}
+
+// resolve sets each project's Linear source and accounts perimeter in cfg from the worklog's
+// config (spec §3, ADR 0024), through `worklog note projects`.
+func resolve(ctx context.Context, cfg *config.Config, src Sources) error {
+	if !hasPass(*cfg) {
+		return nil
+	}
+	wl, err := src.Worklog()
+	if err != nil {
+		return err
+	}
+	pcs, err := wl.Projects(ctx)
+	if err != nil {
+		return err
+	}
+	cfg.ResolveAccounts(pcs.AccountsFor)
+	cfg.Triage.FollowupLabel = pcs.FollowupLabel
+	byRepo := map[string]config.LinearSource{}
+	for repo := range cfg.Projects {
+		if l, ok := pcs.LinearFor(repo); ok {
+			byRepo[repo] = config.LinearSource{Team: l.Team, Project: l.Project}
+		}
+	}
+	return errors.Join(cfg.ResolveLinear(byRepo), cfg.ResolveAccountKinds(pcs.AccountKinds))
+}

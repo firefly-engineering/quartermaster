@@ -1,27 +1,24 @@
-package main
+package tick
 
 import (
 	"context"
-	"io"
-	"maps"
-	"slices"
 
-	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pulse"
 )
 
 // pulseStep is the tick's last step (docs/bosun.md, The pulse): after the passes and their
 // events are written, it has the worklog rewrite the dashboard's pulse block. With no project
 // that has a pass, no pass ran and there is no worklog to look up.
-func pulseStep(ctx context.Context, cfg config.Config, stdout io.Writer, h host, budgets pulse.Budgets) error {
-	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil || p.AutoMerge != nil }) {
+func (r *run) pulseStep(ctx context.Context, budgets pulse.Budgets) error {
+	cfg := r.cfg
+	if !hasPass(cfg) {
 		return nil
 	}
-	wl, err := worklogClient(cfg, h)
+	wl, err := r.worklog()
 	if err != nil {
 		return err
 	}
-	p := pulse.Pass{Notes: wl, Budgets: budgets, Out: stdout}
+	p := pulse.Pass{Notes: wl, Budgets: budgets, Out: r.out}
 	if cfg.Dispatch != nil {
 		p.Cap = cfg.Dispatch.Max
 	}

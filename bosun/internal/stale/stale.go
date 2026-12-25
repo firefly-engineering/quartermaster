@@ -3,7 +3,7 @@
 // dispatch pass says why it skipped each one; a reason held longer than the configured time is
 // overdue, and the pass raises an event for it.
 //
-// The package reads neither the environment nor the cwd: main passes the file's path.
+// The package reads neither the environment nor the cwd: the caller passes the file's path.
 package stale
 
 import (

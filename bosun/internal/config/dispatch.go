@@ -58,7 +58,7 @@ func (l *Limits) Stale() time.Duration {
 }
 
 // LinearWorkspace is one Linear workspace bosun reaches, as the worklog's [linear.<workspace>]
-// does: the command that prints its personal API key, as an argv (ADR 0013). main runs it at
+// does: the command that prints its personal API key, as an argv (ADR 0013). bosun runs it at
 // most once, when a Linear call first needs the key; the key is never written in config.
 type LinearWorkspace struct {
 	APIKeyCommand []string `toml:"api_key_command"`
