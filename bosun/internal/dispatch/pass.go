@@ -155,7 +155,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		p.Events = events.Discard
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
+		live: map[string][]string{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
 		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
@@ -168,17 +168,16 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
 		}
 		if it.State == vocab.InProgress && (agentRunning(it) || r.triaging(ctx, it)) { // the agents running now
-			r.live[it.Repo]++
-			r.liveAll++
+			r.addLive(it.Repo, it.ID)
 		}
 	}
 
 	// The slots are shared: unblocking (ADR 0015 step 2) goes first and hands what it leaves to
 	// the picks (step 3). A threshold on the items waiting in review (step 4) stops the picks
 	// only, and goes in front of pick.
-	left := slots{global: cfg.Dispatch.Max - r.liveAll, project: map[string]int{}}
+	left := slots{global: cfg.Dispatch.Max - len(r.liveAll), project: map[string]int{}}
 	for _, repo := range repos {
-		left.project[repo] = cfg.Projects[repo].Dispatch.Max - r.live[repo]
+		left.project[repo] = cfg.Projects[repo].Dispatch.Max - len(r.live[repo])
 	}
 	r.announceHeld(repos)
 	left = r.triageTriageCandidates(ctx, repos, left) // before the dispatch pass (ADR 0027)
@@ -254,7 +253,8 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 	var cs []candidate
 	for _, repo := range repos {
 		pr := r.cfg.Projects[repo]
-		if pr.Linear == nil && (pr.Dispatch.Max <= r.live[repo] || r.cfg.Dispatch.Max <= r.liveAll) {
+		capped := r.atCap(repo, left)
+		if capped && pr.Linear == nil {
 			continue // at a cap, with no `question:` to write: no need to list its issues
 		}
 		cs = append(cs, r.candidates(ctx, repo)...)
@@ -339,6 +339,48 @@ func (r *run) settle(repos []string, picked bool) {
 	}
 }
 
+// addLive records that id holds a running agent slot in project repo and globally.
+func (r *run) addLive(repo, id string) {
+	r.live[repo] = append(r.live[repo], id)
+	r.liveAll = append(r.liveAll, id)
+}
+
+// takeSlot consumes one slot of left (global and project) and records id as holding it.
+func (r *run) takeSlot(left *slots, repo, id string) {
+	left.global--
+	left.project[repo]--
+	r.addLive(repo, id)
+}
+
+// atCap reports whether project repo is at the global cap or its own cap, and writes one line
+// naming the project, which cap, the count against it, and the ids of the records holding the slots.
+func (r *run) atCap(repo string, left slots) bool {
+	var which string
+	var limit int
+	var ids []string
+	switch {
+	case left.global <= 0:
+		which, limit, ids = "global", r.cfg.Dispatch.Max, r.liveAll
+	case left.project[repo] <= 0:
+		which, limit, ids = "project", r.cfg.Projects[repo].Dispatch.Max, r.live[repo]
+	default:
+		return false
+	}
+	held := slices.Clone(ids)
+	slices.Sort(held)
+	for i, id := range held {
+		held[i] = "^" + id
+	}
+	line := fmt.Sprintf("dispatch: %s: at %s cap (%d/%d)", repo, which, len(held), limit)
+	if len(held) > 0 {
+		line += ": " + strings.Join(held, ", ")
+	}
+	if err := r.say(line); err != nil {
+		r.report(err)
+	}
+	return true
+}
+
 // say writes a line of the pass's report.
 func (p Pass) say(line string) error {
 	if p.Out == nil {
@@ -355,9 +397,9 @@ type run struct {
 	day     worklog.Day
 	byRef   map[string][]worklog.Item // the open records by ref
 	byID    map[string]worklog.Item
-	live    map[string]int // running fresh dispatches (IN_PROGRESS) by project
-	gate    gate           // what the due rituals hold back
-	liveAll int
+	live    map[string][]string   // ids of running agents (IN_PROGRESS) by project
+	gate    gate                  // what the due rituals hold back
+	liveAll []string              // ids of all running agents (IN_PROGRESS)
 	owners  map[string]*ownerList // each wildcard owner's one search of the pass
 	// candidateOwners is each wildcard owner's one listing of triage candidates of the pass.
 	candidateOwners map[string]*ownerList

@@ -282,7 +282,7 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 			}
 			continue
 		}
-		started, err := r.startTriage(ctx, u)
+		triagedID, started, err := r.startTriage(ctx, u)
 		switch {
 		case err != nil && started:
 			starts++
@@ -293,8 +293,7 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 			r.report(err)
 		case started:
 			starts++
-			left.global--
-			left.project[u.repo]--
+			r.takeSlot(left, u.repo, triagedID)
 			r.Backoff.Forget(key)
 			r.triageRan[u.repo] = true
 		}
@@ -427,7 +426,7 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 // startTriage writes u's record with its prompt and dispatches it to the project's session, and,
 // for a repeated triage, records what it answers. started is whether a dispatch was tried that
 // no one else's claim refused: with an error, its agent did not start.
-func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool, err error) {
+func (r *run) startTriage(ctx context.Context, u triageCandidate) (dispatchedID string, started bool, err error) {
 	ref := u.issue.Ref.String()
 	id := vocab.RecordID(u.issue.Ref)
 	if u.record != nil {
@@ -447,13 +446,13 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool,
 		it, err = r.Notes.UpsertItem(ctx, item)
 	}
 	if err != nil {
-		return false, fmt.Errorf("triage: %s: %w", ref, err)
+		return "", false, fmt.Errorf("triage: %s: %w", ref, err)
 	}
 	if err := r.Notes.Dispatch(ctx, it.ID, worklog.Session); err != nil {
 		if errors.Is(err, worklog.ErrClaimed) {
-			return false, r.say(fmt.Sprintf("triage: %s: skipped: ^%s was claimed meanwhile", ref, it.ID))
+			return "", false, r.say(fmt.Sprintf("triage: %s: skipped: ^%s was claimed meanwhile", ref, it.ID))
 		}
-		return true, fmt.Errorf("triage: %s: ^%s was not dispatched: %w", ref, it.ID, err)
+		return "", true, fmt.Errorf("triage: %s: ^%s was not dispatched: %w", ref, it.ID, err)
 	}
 	r.changed()
 	if p := r.Breaker.Project(u.repo); p != nil {
@@ -463,12 +462,12 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool,
 		r.report(err)
 	}
 	if !u.follows() {
-		return true, nil
+		return it.ID, true, nil
 	}
 	if err := r.recordTriage(ctx, u, it.ID); err != nil {
 		r.fail(u.repo, fmt.Errorf("triage: %s: ^%s was dispatched but the note has no record of it, so it may be dispatched again: %w", ref, it.ID, err))
 	}
-	return true, nil
+	return it.ID, true, nil
 }
 
 // recordTriage adds to repo's Part the repeated triage of record id and the comments it answers,
