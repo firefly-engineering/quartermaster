@@ -25,9 +25,9 @@ import (
 //   - a candidate whose ref no record has is added as a TODO record of kind `triage` with the
 //     issue's ref and title, its id derived from the ref as every record's is (vocab.RecordID), so the
 //     record keeps its place when the issue is later picked; a triage record already there is only
-//     retitled when the issue was renamed, and one that refresh itself moved to DONE (its summary
-//     starts [triagedPrefix]) is reopened when its issue needs triage again, as a reporter's reply
-//     puts a needs-info issue back;
+//     retitled when the issue was renamed, and one that refresh itself moved to DONE (its
+//     `left_triage` key is set) is reopened when its issue needs triage again, as a reporter's
+//     reply puts a needs-info issue back;
 //   - a triage record whose ref is one of the project's trackers' and that is not DONE or
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
 //     closed, or labelled into a state past triage. A needs-info one stays while its triage
@@ -44,10 +44,6 @@ import (
 //
 // A Reconciler with no Sources lists nothing. A tracker that cannot be listed is a warning naming the project; the other project's and the
 // other tracker's candidates are still written, and no record of the failed tracker is closed.
-
-// triagedPrefix starts the summary of a record refresh moved to DONE, and so marks it as refresh's
-// to reopen.
-const triagedPrefix = "left triage: "
 
 // triageOp is one change to a project's triage records.
 type triageOp struct {
@@ -275,16 +271,16 @@ func needingTriage(ctx context.Context, gh ownerLister, project string, candidat
 func left(is tracker.Issue, rec *record.Record) string {
 	switch {
 	case is.State == tracker.Merged:
-		return triagedPrefix + "merged"
+		return record.LeftTriagePrefix + "merged"
 	case is.State == tracker.Closed && is.Reason != "":
-		return triagedPrefix + "closed as " + strings.ReplaceAll(string(is.Reason), "_", " ")
+		return record.LeftTriagePrefix + "closed as " + strings.ReplaceAll(string(is.Reason), "_", " ")
 	case is.State == tracker.Closed:
-		return triagedPrefix + "closed"
+		return record.LeftTriagePrefix + "closed"
 	}
 	for _, l := range is.Labels {
 		if slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) }) &&
 			!strings.EqualFold(l, tracker.LabelTriage) && !strings.EqualFold(l, tracker.LabelNeedsInfo) {
-			return triagedPrefix + "labelled " + l
+			return record.LeftTriagePrefix + "labelled " + l
 		}
 	}
 	if slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) }) {
@@ -292,9 +288,9 @@ func left(is tracker.Issue, rec *record.Record) string {
 		if rec.State == note.InProgress || rec.State == note.Waiting && (rec.Asks() || answered) {
 			return ""
 		}
-		return triagedPrefix + "waiting on the reporter (needs-info)"
+		return record.LeftTriagePrefix + "waiting on the reporter (needs-info)"
 	}
-	return triagedPrefix + "no longer awaits triage"
+	return record.LeftTriagePrefix + "no longer awaits triage"
 }
 
 // oneLine is title as the one line an item's title is: whitespace collapsed, and the separators
@@ -360,7 +356,7 @@ func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err
 	case note.Dropped:
 		return nil, "", nil
 	case note.Done:
-		if !strings.HasPrefix(r.Summary, triagedPrefix) {
+		if !r.LeftTriage {
 			return nil, "", nil // the user's to reopen
 		}
 		reopen = true
@@ -393,6 +389,7 @@ func (o triageOp) closeRecord(tx *record.Tx, r *record.Record, date string) (a *
 	if err := r.Move(note.Done, o.summary, date); err != nil {
 		return nil, err.Error(), nil
 	}
+	r.LeftTriage = true
 	if err := tx.Update(r); err != nil {
 		return nil, err.Error(), nil
 	}

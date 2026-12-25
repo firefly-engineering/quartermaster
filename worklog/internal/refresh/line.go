@@ -13,13 +13,9 @@ import (
 const (
 	statusToSend = "to send" // no send has recorded a pane yet
 	statusSent   = "sent"    // prompted, no reply read yet
-	statusAcked  = "acked"   // a reply's links are in the summary
+	statusAcked  = "acked"   // a reply was read (`acked: true`)
 	statusDone   = "done"    // GitHub proved the work done: the record is DONE
 )
-
-// ackedPrefix starts the summary of a `send` record whose reply was read: the links follow, as
-// the note's line once ended in them.
-const ackedPrefix = "acked: "
 
 // githubPrefix starts every link a reply is read for.
 const githubPrefix = "https://github.com/"

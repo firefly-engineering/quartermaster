@@ -72,7 +72,7 @@ func TestReopen(t *testing.T) {
 	finished := func() *Record {
 		return &Record{ID: "x", Kind: KindIssue, State: note.Done, Tier: "design", Summary: "s", Links: []string{"u"},
 			Closed: "2026-10-01", Pane: "p", WS: "w", Model: "m", Harness: "h", Session: "se", Account: "a", Report: "r",
-			Phase: PhaseRefused, Gate: "size", ReviewerStopped: "why", Forced: []string{"size"}, Blocked: true, PR: "o/r#2", Branches: []string{"issue-1"}}
+			Phase: PhaseRefused, Gate: "size", ReviewerStopped: "why", Forced: []string{"size"}, Blocked: true, LeftTriage: true, Acked: true, PR: "o/r#2", Branches: []string{"issue-1"}}
 	}
 	for _, open := range []bool{true, false} {
 		r := finished()
@@ -80,7 +80,7 @@ func TestReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		if r.State != note.Todo || r.Summary+r.Closed+r.Pane+r.WS+r.Model+r.Harness+r.Session+r.Account+r.Report+string(r.Phase)+r.Gate+r.ReviewerStopped != "" ||
-			r.Links != nil || r.Forced != nil || r.Blocked || r.Tier != "design" {
+			r.Links != nil || r.Forced != nil || r.Blocked || r.LeftTriage || r.Acked || r.Tier != "design" {
 			t.Errorf("open=%v: %+v", open, r)
 		}
 		if kept := r.PR != "" && r.Branches != nil; kept != open {

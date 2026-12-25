@@ -52,11 +52,12 @@
 //   - rex, for a TODO record with a pane and no ws (from a send): its pane gone from rex drops
 //     `pane` while keeping the record TODO, so bosun can pick it. A pane rex still lists is kept
 //     whatever its agent's status; a rex read failure leaves it too, with a skipped reason.
-//   - rex, for a record of kind `send` with a pane, whose summary does not say it is acked: the
+//   - rex, for a record of kind `send` with a pane: the
 //     agent it was sent to, once settled, has replied when its output after the record's
-//     prompt holds GitHub links; the summary becomes `acked: <links>`, and later links are
-//     added to it. Its state stays: only GitHub proves the work done, and when it does, the
-//     record is DONE and its status **done**. A `send` record with no pane is not sent yet.
+//     prompt holds GitHub links; the record is marked `acked: true`, its summary becomes
+//     `acked: <links>`, and later links are added to it. Its state stays: only GitHub proves the
+//     work done, and when it does, the record is DONE and its status **done**. A `send` record
+//     with no pane is not sent yet.
 //
 // A further step reads no record's ref but each configured project's trackers: records of kind
 // `triage` keep the project's triage candidates (ADR 0018), and move to DONE once their issue
@@ -359,12 +360,13 @@ func batchOutcome(ms []*record.Record, stateOf func(*record.Record) note.State) 
 }
 
 // sentStatus is the status of a `send` record (spec §4.5): to send until a send records its
-// pane, then sent, then acked once a reply's links are in its summary; "" for any other kind.
+// pane, then sent, then acked once refresh has read a reply (`acked: true`); "" for any other
+// kind.
 func sentStatus(r *record.Record) string {
 	switch {
 	case r.Kind != record.KindSend:
 		return ""
-	case strings.HasPrefix(r.Summary, ackedPrefix):
+	case r.Acked:
 		return statusAcked
 	case r.Pane == "":
 		return statusToSend
@@ -479,8 +481,8 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 			if len(links) > 0 {
 				m = m.transition(from, "")
 				m.wasStatus, m.Status, m.Links = status, statusAcked, links
-				m.ack = ackedPrefix + strings.Join(links, ", ")
-				if status == statusAcked {
+				m.ack = record.AckedPrefix + strings.Join(links, ", ")
+				if status == statusAcked && rec.Summary != "" {
 					m.ack = rec.Summary + ", " + strings.Join(links, ", ")
 				}
 				p.moves = append(p.moves, m)
@@ -723,7 +725,8 @@ func (m move) apply(tx *record.Tx, date string) error {
 		}
 	}
 	if m.ack != "" {
-		// A reply adds to what the record linked already.
+		// A reply marks the record acked and adds to what it linked already.
+		r.Acked = true
 		had := r.Links
 		r.SetSummary(m.ack)
 		for _, l := range r.Links {
