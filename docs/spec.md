@@ -88,6 +88,7 @@ name = "worklog"                          # Obsidian vault name, for obsidian://
 
 [dispatch]
 workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<owner>/<repo>/issue-<n>, <team>-<n> for a Linear issue, or <item-id> for a batch
+# unattended_label_prefix = "🤖"  # optional: prefix on tabs an unattended dispatch spawns (§9.1, §9.2); "" turns it off
 
 [review]                        # optional: `worklog review`; no default, a reviewer is the developer's choice (§9.1)
 # command = ["tuicr"]           # tuicr's argv, never a shell line; its first word is looked up on PATH
@@ -237,6 +238,10 @@ every policy generated for the harness grants read-only as toolchain roots, besi
 for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has no default. `[playpen] command` is the playpen executable, a path or a name looked up on `PATH`,
 `playpen` when absent.
 
+`[dispatch] unattended_label_prefix`, optional, is the prefix put before a space on the label of
+any tab an unattended dispatch spawns ([§9.1], [§9.2]). Absent, it is `"🤖"`; set to `""`, there
+is no prefix.
+
 `[bosun] wake`, optional, is an absolute path (`~` expanded): a verb the developer runs by hand
 that changes a record or publishes writes that file, which starts [bosun](bosun.md#pace)'s next
 tick at once. `--no-wake` turns it off for one call, which bosun's own calls pass. The MCP
@@ -303,6 +308,7 @@ After merging, each of these is a load error:
 - a harness has `sandbox_args` and no `sandbox`;
 - a harness has `sandbox_command` and no `sandbox`, or it has whitespace;
 - a harness has `sandbox_toolchain` and no `sandbox`, or a path in it is not absolute;
+- `dispatch.unattended_label_prefix` holds a control character or a newline;
 - `playpen.command` is empty;
 - a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
   has an empty item or names (lowercase letters, digits and `-`) no entry;
@@ -1088,7 +1094,10 @@ alone, not `prompt_send`'s. Then, in one switch:
    `<repo>-<harness>-<model>[-<k>]`) and its tab holds only that pane, send renames the tab
    (`session.set_window_label`) to the record: `<id> <title>`, led by its route (without `/`)
    when the route is not an implementation (`/implement`, `/mass-implement`), cut to 64
-   characters (`send.TabLabel`). A tab the developer arranged, or one with several panes, is
+   characters (`send.TabLabel`). On an unattended dispatch (`unattended: true`), when
+   `dispatch.unattended_label_prefix` is non-empty (`"🤖"` by default), both a newly spawned
+   tab and a tab renamed for the record lead with `<prefix> `, cut to 64 characters
+   (`send.PrefixTabLabel`), while the pane's label stays `<repo>-<harness>-<model>[-<k>]`. A tab the developer arranged, or one with several panes, is
    left alone; a second record sent to the same agent relabels its tab; a rename that fails is
    a `warnings` line and never fails the send; nothing reads the tab's label back.
 6. Record the pane on the record, through the engine ([§7]): its `pane` becomes the agent's,
@@ -1241,7 +1250,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      the dispatch refuses, "an agent of the name this dispatch uses is still running", naming its pane,
      while it is `working` or `blocked`. Nothing is created or written on a refusal.
   3. A new tab (`rex window new --focus=false`) in the project's workspace, cwd at the new
-     checkout, labelled with the agent's name (step 4). Before it, when the harness has a
+     checkout, labelled with the agent's name (step 4), led by `<unattended_label_prefix> `
+     (`send.PrefixTabLabel`, `"🤖 "` by default, none when `""`) when the dispatch is
+     `unattended: true`; the pane's label stays the agent's name. Before it, when the harness has a
      `trust_file` (§3) and no `sandbox`, the checkout's path is added to the array `trustedWorkspaces` of that JSON
      file, unless it is there: agy asks about every folder it does not know, and a trusted parent
      does not cover it. Every other key and entry is kept, the file is replaced atomically, and

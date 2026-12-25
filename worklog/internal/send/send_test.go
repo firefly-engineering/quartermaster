@@ -466,7 +466,7 @@ func TestStartTypesCommand(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, s, f := setup(t, rex.Idle)
-			if _, err := Start(t.Context(), s.client(), tc.h, tc.h.Args, "wZ", "/src/trunk", "trunk-x"); err != nil {
+			if _, err := Start(t.Context(), s.client(), tc.h, tc.h.Args, "wZ", "/src/trunk", "trunk-x", "trunk-x"); err != nil {
 				t.Fatal(err)
 			}
 			if got := sent(t, f); !strings.HasSuffix(got, "\n"+tc.want) {
@@ -894,4 +894,101 @@ func TestSendUnattendedNamesTheSkill(t *testing.T) {
 			t.Errorf("unattended %v: sent %q", unattended, text)
 		}
 	}
+}
+
+func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		prefix     string
+		unattended bool
+		wantTab    string
+	}{
+		{"prefix and unattended", "🤖", true, "🤖 triage trunk-518 triage me"},
+		{"prefix and by hand", "🤖", false, "triage trunk-518 triage me"},
+		{"no prefix and unattended", "", true, "triage trunk-518 triage me"},
+		{"no prefix and by hand", "", false, "triage trunk-518 triage me"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			vault, s, f := twoClaudes(t)
+			s.Config.Dispatch.UnattendedLabelPrefix = c.prefix
+			s.Unattended = c.unattended
+			writeRecord(t, vault, "trunk-518", "state: TODO\nkind: triage\ntitle: triage me\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/518")
+
+			got, err := s.Claim(context.Background(), vault, date, "trunk-518", "", "dispatched to the project's session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var tabLabel, paneLabel string
+			f.Edit(func(st *rextest.State) {
+				b := st.Block(got.Pane)
+				paneLabel = b.Label
+				tabLabel = st.TabLabel("wZ/" + b.Window)
+			})
+			if tabLabel != c.wantTab {
+				t.Errorf("tab label = %q, want %q", tabLabel, c.wantTab)
+			}
+			if paneLabel != "trunk-claude-haiku" {
+				t.Errorf("pane label = %q, want trunk-claude-haiku", paneLabel)
+			}
+			agents, err := rex.New(s.Rex, s.Env).AgentList(context.Background())
+			if err != nil || len(agents) != 1 {
+				t.Fatalf("AgentList = %+v, %v", agents, err)
+			}
+			if h, m, named := ChannelOf(s.Config, "o/trunk", agents[0]); !named || h != "claude" || m != "haiku" {
+				t.Errorf("ChannelOf = %q, %q, %v; want claude, haiku, true", h, m, named)
+			}
+		})
+	}
+
+	t.Run("developer-started tab is not touched; spawned tab gets prefix and keeps it on reuse", func(t *testing.T) {
+		t.Parallel()
+		manual := rex.Agent{Kind: "claude", Name: "mine", Workspace: "wZ", Tab: "wZ/t1", Pane: "wZ/p1", Cwd: "/src/trunk", Status: rex.Idle}
+		vault, s, f := twoClaudes(t, manual)
+		f.Edit(func(st *rextest.State) { st.Sessions[0].WindowLabels = map[string]string{"t1": "my tab"} })
+		s.Config.Dispatch.UnattendedLabelPrefix = "🤖"
+		s.Unattended = true
+		writeRecord(t, vault, "trunk-518", "state: TODO\nkind: triage\ntitle: first\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/518")
+		writeRecord(t, vault, "trunk-519", "state: TODO\nkind: triage\ntitle: second\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/519")
+
+		first, err := s.Claim(context.Background(), vault, date, "trunk-518", "", "dispatched")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.Pane == manual.Pane {
+			t.Fatalf("unattended send took developer's pane %s", manual.Pane)
+		}
+		var manualTab, firstTab, firstPane string
+		f.Edit(func(st *rextest.State) {
+			manualTab = st.TabLabel("wZ/t1")
+			b := st.Block(first.Pane)
+			firstPane = b.Label
+			firstTab = st.TabLabel("wZ/" + b.Window)
+		})
+		if manualTab != "my tab" {
+			t.Errorf("developer's tab label = %q, want %q", manualTab, "my tab")
+		}
+		if firstTab != "🤖 triage trunk-518 first" || firstPane != "trunk-claude-haiku" {
+			t.Errorf("first tab=%q pane=%q, want %q / trunk-claude-haiku", firstTab, firstPane, "🤖 triage trunk-518 first")
+		}
+
+		// Reusing the spawned agent for a second unattended triage keeps the prefix and updates the record.
+		second, err := s.Claim(context.Background(), vault, date, "trunk-519", "", "dispatched")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if second.Pane != first.Pane {
+			t.Fatalf("second unattended send went to %s, want reused %s", second.Pane, first.Pane)
+		}
+		var secondTab, secondPane string
+		f.Edit(func(st *rextest.State) {
+			b := st.Block(second.Pane)
+			secondPane = b.Label
+			secondTab = st.TabLabel("wZ/" + b.Window)
+		})
+		if secondTab != "🤖 triage trunk-519 second" || secondPane != "trunk-claude-haiku" {
+			t.Errorf("second tab=%q pane=%q, want %q / trunk-claude-haiku", secondTab, secondPane, "🤖 triage trunk-519 second")
+		}
+	})
 }

@@ -28,8 +28,11 @@ func write(t *testing.T, body string) string {
 
 func wantDefaults() Config {
 	return Config{
-		Vault:    Vault{Dir: "worklog", Name: "worklog"},
-		Dispatch: Dispatch{WorkspaceRoot: "/home/u/.local/share/quartermaster/worklog/workspaces"},
+		Vault: Vault{Dir: "worklog", Name: "worklog"},
+		Dispatch: Dispatch{
+			WorkspaceRoot:         "/home/u/.local/share/quartermaster/worklog/workspaces",
+			UnattendedLabelPrefix: DefaultUnattendedLabelPrefix,
+		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
 		},
@@ -1451,5 +1454,70 @@ func TestUnattendedPrompt(t *testing.T) {
 		if got := (Harness{Kind: c.kind}).UnattendedPrompt(c.in); got != c.want {
 			t.Errorf("%s %q: %q, want %q", c.kind, c.in, got, c.want)
 		}
+	}
+}
+
+func TestUnattendedLabelPrefix(t *testing.T) {
+	t.Parallel()
+	if got := Defaults().Dispatch.UnattendedLabelPrefix; got != DefaultUnattendedLabelPrefix {
+		t.Fatalf("default UnattendedLabelPrefix = %q, want %q", got, DefaultUnattendedLabelPrefix)
+	}
+	// Absent key (no file, empty file, or [dispatch] without the key) keeps the built-in default.
+	if cfg, err := Load(Options{Home: home, NoCheckouts: true}); err != nil {
+		t.Fatalf("Load(no file): %v", err)
+	} else if cfg.Dispatch.UnattendedLabelPrefix != DefaultUnattendedLabelPrefix {
+		t.Errorf("Load(no file): UnattendedLabelPrefix = %q, want %q", cfg.Dispatch.UnattendedLabelPrefix, DefaultUnattendedLabelPrefix)
+	}
+	for _, body := range []string{"\n", "[dispatch]\nworkspace_root = \"/ws\"\n"} {
+		cfg, err := Load(Options{Home: home, Config: write(t, body), NoCheckouts: true})
+		if err != nil {
+			t.Fatalf("Load(%q): %v", body, err)
+		}
+		if cfg.Dispatch.UnattendedLabelPrefix != DefaultUnattendedLabelPrefix {
+			t.Errorf("Load(%q): UnattendedLabelPrefix = %q, want %q", body, cfg.Dispatch.UnattendedLabelPrefix, DefaultUnattendedLabelPrefix)
+		}
+	}
+	// Setting an empty string turns the prefix off while keeping the default workspace_root.
+	cfg, err := Load(Options{Home: home, Config: write(t, "[dispatch]\nunattended_label_prefix = \"\"\n"), NoCheckouts: true})
+	if err != nil {
+		t.Fatalf("Load empty prefix: %v", err)
+	}
+	if cfg.Dispatch.UnattendedLabelPrefix != "" {
+		t.Errorf("UnattendedLabelPrefix = %q, want empty", cfg.Dispatch.UnattendedLabelPrefix)
+	}
+	if want := "/home/u/.local/share/quartermaster/worklog/workspaces"; cfg.Dispatch.WorkspaceRoot != want {
+		t.Errorf("WorkspaceRoot = %q, want default %q", cfg.Dispatch.WorkspaceRoot, want)
+	}
+	// Another value replaces the default.
+	cfg, err = Load(Options{Home: home, Config: write(t, "[dispatch]\nunattended_label_prefix = \"[bot]\"\n"), NoCheckouts: true})
+	if err != nil {
+		t.Fatalf("Load custom prefix: %v", err)
+	}
+	if cfg.Dispatch.UnattendedLabelPrefix != "[bot]" {
+		t.Errorf("UnattendedLabelPrefix = %q, want [bot]", cfg.Dispatch.UnattendedLabelPrefix)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"newline", `"\n"`},
+		{"inline newline", `"bot\n"`},
+		{"carriage return", `"bot\r"`},
+		{"tab", `"bot\t"`},
+		{"bell", `"bot\u0007"`},
+		{"escape", `"\u001b[31m"`},
+		{"del", `"bot\u007f"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Load(Options{
+				Home:        home,
+				Config:      write(t, "[dispatch]\nunattended_label_prefix = "+tc.raw+"\n"),
+				NoCheckouts: true,
+			})
+			if err == nil || !strings.Contains(err.Error(), "dispatch.unattended_label_prefix") {
+				t.Errorf("Load(%s) = %v, want error naming dispatch.unattended_label_prefix", tc.name, err)
+			}
+		})
 	}
 }

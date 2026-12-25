@@ -51,7 +51,8 @@ type Sender struct {
 	Exe    string         // this worklog executable's path, which a review's tab runs; "" when unknown
 	// Unattended says nobody chose this send, as for bosun's dispatch: it goes only to an agent
 	// still bearing the name a send gave it, never to one started or renamed by hand, whose
-	// prompt box may hold what the developer is typing.
+	// prompt box may hold what the developer is typing, and labels its tab with
+	// Config.Dispatch.UnattendedLabelPrefix before the label.
 	Unattended bool
 }
 
@@ -624,7 +625,7 @@ func (s Sender) spawn(ctx context.Context, p Prompt, res channel.Resolved, live 
 		}
 		return rex.Agent{Name: agent, Kind: res.Harness.Kind, Workspace: p.To.ID, Pane: p.root, Cwd: p.Checkout}, nil
 	}
-	pane, err := Start(ctx, s.client(), res.Harness, res.Argv(), p.To.ID, p.Checkout, agent)
+	pane, err := Start(ctx, s.client(), res.Harness, res.Argv(), p.To.ID, p.Checkout, agent, s.tabLabel(agent))
 	if err != nil {
 		return rex.Agent{}, err
 	}
@@ -632,12 +633,12 @@ func (s Sender) spawn(ctx context.Context, p Prompt, res channel.Resolved, live 
 }
 
 // Start starts harness h's agent with args, named name, in a new tab of workspace ws at cwd,
-// labelled name, without taking focus, and returns the tab's pane. args are the harness's own
-// followed by its channel's (channel.Resolved.Argv). over is rex.Client.AgentStart's: what on the
-// screen ends the wait early. A start that is given up on closes the tab it opened, and is a
-// *GivenUp. A session's spawn and a fresh dispatch both start their agents here.
-func Start(ctx context.Context, c rex.Client, h config.Harness, args []string, ws, cwd, name string, over ...func(screen []byte) error) (pane string, err error) {
-	if pane, err = c.TabCreate(ctx, ws, cwd, name); err != nil {
+// labelled tabLabel, without taking focus, and returns the tab's pane. args are the harness's
+// own followed by its channel's (channel.Resolved.Argv). over is rex.Client.AgentStart's: what
+// on the screen ends the wait early. A start that is given up on closes the tab it opened, and
+// is a *GivenUp. A session's spawn and a fresh dispatch both start their agents here.
+func Start(ctx context.Context, c rex.Client, h config.Harness, args []string, ws, cwd, name, tabLabel string, over ...func(screen []byte) error) (pane string, err error) {
+	if pane, err = c.TabCreate(ctx, ws, cwd, tabLabel); err != nil {
 		return "", err
 	}
 	if err := agentStart(ctx, c, name, h.Program(), pane, args, over...); err != nil {
@@ -743,6 +744,14 @@ func SameDir(a, b string) bool {
 // client is the rex client the send calls rex through.
 func (s Sender) client() rex.Client { return rex.New(s.Rex, s.Env) }
 
+// tabLabel applies Config.Dispatch.UnattendedLabelPrefix to label when s is Unattended.
+func (s Sender) tabLabel(label string) string {
+	if !s.Unattended {
+		return label
+	}
+	return PrefixTabLabel(s.Config.Dispatch.UnattendedLabelPrefix, label)
+}
+
 // relabelTab renames a's tab to rec when a is an agent quartermaster spawned (ChannelOf named)
 // and its tab holds no other pane. A failure is returned as a warning line, never as an error:
 // the prompt is already delivered, and nothing reads the tab's label back.
@@ -750,7 +759,7 @@ func (s Sender) relabelTab(ctx context.Context, repo string, a rex.Agent, rec *r
 	if _, _, named := ChannelOf(s.Config, repo, a); !named {
 		return ""
 	}
-	label := TabLabel(rec)
+	label := s.tabLabel(TabLabel(rec))
 	if label == "" {
 		return ""
 	}

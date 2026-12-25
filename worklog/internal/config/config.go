@@ -225,9 +225,17 @@ type Vault struct {
 	Name string `toml:"name"` // Obsidian vault name, for obsidian:// URIs
 }
 
+// DefaultUnattendedLabelPrefix is the built-in prefix on the label of a tab an unattended
+// dispatch spawns (spec §3, §9.1, §9.2); setting unattended_label_prefix = "" turns it off.
+const DefaultUnattendedLabelPrefix = "🤖"
+
 // Dispatch configures task dispatch.
 type Dispatch struct {
 	WorkspaceRoot string `toml:"workspace_root"` // <root>/<owner>/<repo>/issue-<n>, or <item-id> for a batch
+	// UnattendedLabelPrefix, when non-empty, leads the label of a tab an unattended dispatch
+	// spawns, followed by a space (spec §3, §9.1, §9.2). DefaultUnattendedLabelPrefix when
+	// absent; "" turns it off.
+	UnattendedLabelPrefix string `toml:"unattended_label_prefix"`
 }
 
 // Linear is one Linear workspace: the command that prints its personal API key, as an argv
@@ -705,9 +713,12 @@ type Options struct {
 // Defaults returns the built-in configuration, before `~` expansion.
 func Defaults() Config {
 	return Config{
-		Quota:    Quota{Grace: quota.DefaultGrace},
-		Vault:    Vault{Dir: "worklog", Name: "worklog"},
-		Dispatch: Dispatch{WorkspaceRoot: "~/.local/share/quartermaster/worklog/workspaces"},
+		Quota: Quota{Grace: quota.DefaultGrace},
+		Vault: Vault{Dir: "worklog", Name: "worklog"},
+		Dispatch: Dispatch{
+			WorkspaceRoot:         "~/.local/share/quartermaster/worklog/workspaces",
+			UnattendedLabelPrefix: DefaultUnattendedLabelPrefix,
+		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
 		},
@@ -770,6 +781,9 @@ func Load(opts Options) (Config, error) {
 	}
 	if err := validateRituals(&cfg); err != nil {
 		return Config{}, err
+	}
+	if strings.ContainsFunc(cfg.Dispatch.UnattendedLabelPrefix, unicode.IsControl) {
+		return Config{}, fmt.Errorf("dispatch.unattended_label_prefix: %q must not hold a control character or a newline", cfg.Dispatch.UnattendedLabelPrefix)
 	}
 	if c := cfg.Review.Command; c != nil && (len(c) == 0 || c[0] == "") {
 		return Config{}, errors.New("review.command: the first word is the program, not empty: leave the key out to run no review")

@@ -29,8 +29,21 @@ func TabLabel(r *record.Record) string {
 		parts = append(parts, title)
 	}
 	s := strings.Join(parts, " ")
+	return cutLabel(s)
+}
+
+// PrefixTabLabel puts prefix and a space before label, cut to MaxTabLabel runes. An empty
+// prefix or an empty label returns label unchanged.
+func PrefixTabLabel(prefix, label string) string {
+	if prefix == "" || label == "" {
+		return label
+	}
+	return cutLabel(prefix + " " + label)
+}
+
+func cutLabel(s string) string {
 	if runes := []rune(s); len(runes) > MaxTabLabel {
-		s = strings.TrimRight(string(runes[:MaxTabLabel-1]), " ") + "…"
+		return strings.TrimRight(string(runes[:MaxTabLabel-1]), " ") + "…"
 	}
 	return s
 }

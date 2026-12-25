@@ -886,6 +886,34 @@ func TestFinishingRefreshClosesTabAndCheckout(t *testing.T) {
 			t.Errorf("git calls %q, want the checkout removed", git.calls)
 		}
 	})
+	t.Run("unattended prefixed tab: moved, tab closed, checkout removed", func(t *testing.T) {
+		t.Parallel()
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Agent(rex.Agent{Kind: "claude", Name: "r-5", Workspace: "w5", Tab: "w5/t1", Pane: "w5/p1", Status: rex.Idle})
+			s.Sessions[0].WindowLabels = map[string]string{"t1": "🤖 r-5"}
+		})
+		v := newVault(t)
+		v.add("i5", "state: IN_PROGRESS\nkind: issue\nref: o/r#5\npane: w5/p1\nws: "+ws+"5\n")
+		git := &gitCalls{}
+		gh := &fake{t: t, keyOf: ghKey(t), replies: merged("5")}
+		applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(gh.run), Rex: rx.Client(), Git: git.run, Projects: projects})
+		if len(applied) != 1 || applied[0].To != "DONE" || applied[0].Pane != "w5/p1" || applied[0].Tab != "w5/t1" || applied[0].Workspace != ws+"5" {
+			t.Errorf("applied %+v", applied)
+		}
+		if len(skipped) != 0 {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if w := rx.Writes(); w != "close w5/t1\n" {
+			t.Errorf("rex writes %q", w)
+		}
+		if r := v.get("i5"); r.State != note.Done || r.Pane != "" || r.WS != "" {
+			t.Errorf("i5 %+v", r)
+		}
+		if len(git.calls) != 1 {
+			t.Errorf("git calls %q, want the checkout removed", git.calls)
+		}
+	})
 	t.Run("working agent: moved, tab and checkout kept", func(t *testing.T) {
 		t.Parallel()
 		rx := rextest.New(t)
