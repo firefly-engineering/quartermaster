@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 func ghRef(n int) tracker.Ref { return tracker.Ref{Repo: "o/r", N: n} }
@@ -224,6 +225,7 @@ func TestTriageReopensItsOwnRecords(t *testing.T) {
 	v.add("r-4", "state: DROPPED\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: dropped by the user\nsummary: not now\nclosed: 2026-10-01\n")
 	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	want := []Applied{
+		{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "DONE"}, // the finished triage's pane, gone from rex
 		{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "TODO", Summary: "needs triage again: needs triage again"},
 		{Item: "r-3", Ref: "o/r#3", From: "TODO", To: "TODO", Summary: "retitled: renamed"},
 	}
@@ -637,9 +639,74 @@ func TestTriageTodoDeadSendPane(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []Applied{{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"}}
-		if !slices.EqualFunc(applied, want, equalApplied) || len(skipped) != 0 {
+		want := []Applied{
+			{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO"}, // the pane of an agent not the triage's own
+			{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"},
+		}
+		if !slices.EqualFunc(applied, want, equalApplied) || len(skipped) != 0 || rx.Writes() != "" {
 			t.Errorf("applied %+v, skipped %+v, want %+v", applied, skipped, want)
 		}
 	})
+}
+
+// A triage's own agent's tab is closed once the triage is over, never while its agent works, the
+// tab holds another pane, or the record waits; another agent in the pane keeps its tab and the
+// record only drops the pane.
+func TestTriageClosesItsAgentsTab(t *testing.T) {
+	t.Parallel()
+	const own = "r-triage-claude-default"
+	for name, c := range map[string]struct {
+		state, labels, agent, status string
+		shared                       bool
+		closed, dropped, skipped     bool
+	}{
+		"done":            {state: "DONE", agent: own, status: rex.Idle, closed: true, dropped: true},
+		"dropped":         {state: "DROPPED", agent: own, status: rex.Done, closed: true, dropped: true},
+		"left triage":     {state: "TODO", labels: "ready-for-agent", agent: own, status: rex.Idle, closed: true, dropped: true},
+		"working":         {state: "DONE", agent: own, status: rex.Working, skipped: true},
+		"blocked":         {state: "DONE", agent: own, status: rex.Blocked, skipped: true},
+		"split tab":       {state: "DONE", agent: own, status: rex.Idle, shared: true, skipped: true},
+		"waiting":         {state: "WAITING", agent: own, status: rex.Idle},
+		"a session agent": {state: "DONE", agent: "r-claude-default", status: rex.Idle, dropped: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gh := trackertest.New(t)
+			is := tracker.Issue{Ref: ghRef(1), Title: "one"}
+			if c.labels != "" {
+				is.Labels = []string{c.labels}
+			}
+			gh.Add(is)
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Name: c.agent, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: c.status})
+				if c.shared {
+					s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t1"})
+				}
+			})
+			v := newVault(t)
+			fm := "state: " + c.state + "\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p1\n"
+			if c.state == "WAITING" {
+				fm += "summary: 'question: which?'\n"
+			}
+			v.add("r-1", fm)
+			router := tracker.Router{GitHub: gh}
+			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos(),
+				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
+				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+			_, skipped, err := v.apply(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(rx.Writes(), "close w1/t1"); got != c.closed {
+				t.Errorf("closed %t, want %t:\n%s", got, c.closed, rx.Writes())
+			}
+			if got := v.get("r-1").Pane == ""; got != c.dropped {
+				t.Errorf("pane dropped %t, want %t", got, c.dropped)
+			}
+			if got := len(skipped) > 0; got != c.skipped {
+				t.Errorf("skipped %+v, want one %t", skipped, c.skipped)
+			}
+		})
+	}
 }

@@ -908,8 +908,10 @@ Each pick upserts the record with tier `design`, route `/triage` and its prompt,
 it in `session` mode ([order and starts](#order-and-starts)). Like every dispatch of bosun's it is `unattended`: the agent is told to
 follow the `triage` skill, or to read its `SKILL.md`, not sent the `/triage` command
 ([spec §9.2](spec.md#92-task_dispatch); the record's prompt, and so its ▶, keeps the command), and it is typed only into an
-agent a send or dispatch started and nobody renamed, else into a new one, never into one the
-developer started ([spec §9.2](spec.md#92-task_dispatch)). It takes one slot of the global [cap](#caps) and one of its project's, and
+agent of its own: a new one for each triage, never an idle one, and the record's again when a
+`WAITING` record is dispatched with an answer
+([spec §9.1](spec.md#91-the-button-and-worklog-send)). `refresh` closes its tab once the record is
+`DONE` or `DROPPED`, or the issue left triage. It takes one slot of the global [cap](#caps) and one of its project's, and
 while it runs (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds them. A due
 [ritual](#rituals) or a held [quota](#quota) holds it as it holds a dispatch; `max_in_review`
 does not, since a triage opens no PR. A dispatch that fails raises the `triage`
