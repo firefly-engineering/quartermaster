@@ -33,9 +33,10 @@ type OwnerReadyQuery struct {
 // where Tracker.Ready is one list per repo.
 type OwnerReader interface {
 	// ReadyInOwner lists the owner's open issues labelled Label that pass the filter, each with
-	// its Ref.Repo, in the search's order. Issues of archived repos are not listed. A result the
-	// search cannot complete (it fills its limit) is an error, wrapping ErrTruncated for a
-	// changes listing (q.Since set).
+	// its Ref.Repo, in the search's order. Issues of archived repos are not listed. A result that
+	// fills the search's limit is an error, wrapping ErrTruncated for a changes listing (q.Since
+	// set); a search GitHub marked incomplete is an error too, wrapping errIncomplete (not
+	// ErrTruncated).
 	ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, error)
 }
 
@@ -143,7 +144,7 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	case s != "":
 		terms = append(terms, narrowed(s))
 	}
-	rows, total, _, err := g.search(ctx, strings.Join(terms, " "))
+	rows, total, err := g.search(ctx, strings.Join(terms, " "))
 	if err != nil {
 		return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
 	}

@@ -217,6 +217,63 @@ func TestTruncatedChangesListFallsBackToFull(t *testing.T) {
 	}
 }
 
+// TestIncompleteChangesListKeepsWatermarkAndIssues: a changes listing whose GitHub search reports
+// incomplete_results fails without falling back to a full listing, leaving the watermark, last
+// full-list time and kept issues unchanged.
+func TestIncompleteChangesListKeepsWatermarkAndIssues(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), File)
+	var out string
+	g := tracker.NewGitHub(func(context.Context, ...string) ([]byte, error) {
+		return []byte(out), nil
+	})
+	var sinces []time.Time
+	list := func(since time.Time) ([]tracker.Issue, error) {
+		sinces = append(sinces, since)
+		return g.ReadyInOwner(t.Context(), tracker.OwnerReadyQuery{Owner: "o", Since: since})
+	}
+
+	// Pass 1: full listing keeps #1.
+	out = `{"total_count":1,"items":[{"number":1,"title":"a","html_url":"https://github.com/o/r/issues/1","state":"open","labels":[{"name":"ready-for-agent"}],"repository_url":"https://api.github.com/repos/o/r"}]}`
+	s := Open(path, t0)
+	got, err := s.List("o/*", "", list)
+	if err != nil || !slices.Equal(refs(got), []int{1}) {
+		t.Fatalf("pass 1: %v %v", refs(got), err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 2: incomplete changes listing fails and does not fall back to a full list.
+	sinces = nil
+	out = `{"total_count":1,"incomplete_results":true,"items":[{"number":1,"title":"a","html_url":"https://github.com/o/r/issues/1","state":"closed","labels":[],"repository_url":"https://api.github.com/repos/o/r"}]}`
+	s = Open(path, t0.Add(10*time.Minute))
+	if _, err := s.List("o/*", "", list); err == nil {
+		t.Fatal("pass 2: incomplete changes listing succeeded")
+	}
+	if len(sinces) != 1 || sinces[0].IsZero() {
+		t.Errorf("pass 2 asked since %v, want one changes listing only", sinces)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass 3: next pass asks from pass 1's watermark and still holds #1, with pass 1's full time.
+	sinces = nil
+	out = `{"total_count":0,"items":[]}`
+	s = Open(path, t0.Add(20*time.Minute))
+	got, err = s.List("o/*", "", list)
+	if err != nil || !slices.Equal(refs(got), []int{1}) {
+		t.Fatalf("pass 3: %v %v, want kept [#1]", refs(got), err)
+	}
+	if want := t0.Add(-Overlap); len(sinces) != 1 || !sinces[0].Equal(want) {
+		t.Errorf("pass 3 asked since %v, want [%v]", sinces, want)
+	}
+	if e := s.entries["o/*"]; !e.Full.Equal(t0) {
+		t.Errorf("full listing time = %v, want %v", e.Full, t0)
+	}
+}
+
 // TestAnnounce: a ref is announced once until it is released, and the record survives Save and Open.
 func TestAnnounce(t *testing.T) {
 	t.Parallel()

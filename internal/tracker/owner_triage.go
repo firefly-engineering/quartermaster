@@ -45,10 +45,7 @@ func (g *GitHub) TriageCandidatesInOwner(ctx context.Context, owner string, sinc
 	} else {
 		q += " state:open -label:" + strings.Join(pastTriage, " -label:")
 	}
-	rows, total, incomplete, err := g.search(ctx, q)
-	if err == nil && incomplete {
-		err = errIncomplete
-	}
+	rows, total, err := g.search(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("triage candidates of %s: %w", owner, err)
 	}
