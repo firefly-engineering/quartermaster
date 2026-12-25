@@ -321,14 +321,16 @@ func runTick(cfg config.Config, stdout io.Writer, h host) (err error) {
 	// What the sandboxed harnesses lack is checked once, before any pass (docs/bosun.md,
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := preflight(ctx, cfg, stdout, h, rec, dir)
+	qm := newQuotaLog(func() quota.Meter { return quotaMeter(cfg, h) })
 	refreshErr := skippable(held, "refresh", func() error { return refreshNote(ctx, cfg, stdout, h, rec, mark) })
 	err = errors.Join(expErr, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return mergePass(ctx, cfg, stdout, h, rec, bo, mark) }),
-		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo, failing, off, mark) }))
+		skippable(held, "dispatch", func() error { return dispatchPass(ctx, cfg, stdout, h, rec, dir, bo, failing, off, mark, qm) }))
 	changed = changed || bo.Changed()
 	err = errors.Join(err, bo.Save(), flushEvents(ctx, cfg, h, rec))
 	// The pulse comes last, so it counts what this tick wrote.
-	return errors.Join(err, pulseStep(ctx, cfg, stdout, h))
+	err = errors.Join(err, pulseStep(ctx, cfg, stdout, h, qm))
+	return errors.Join(err, qm.write(stdout))
 }
 
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
@@ -602,7 +604,7 @@ func worklogClient(cfg config.Config, h host) (*worklog.Client, error) {
 // dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; off is
 // those that have one and are switched off. With neither, it looks up neither gh, the worklog nor
 // Linear. A GitHub project's issues need gh on PATH; with it missing the pass reports each such project and still serves the Linear ones.
-func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store, failing map[string][]string, off []string, changed func()) error {
+func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h host, ev events.Sink, dir string, bo *backoff.Store, failing map[string][]string, off []string, changed func(), q dispatch.Quota) error {
 	if len(off) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
@@ -611,7 +613,7 @@ func dispatchPass(ctx context.Context, cfg config.Config, stdout io.Writer, h ho
 		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: quotaMeter(cfg, h), Preflight: failing, Off: off, Changed: changed}
+	p := dispatch.Pass{Notes: wl, Out: stdout, Events: ev, Backoff: bo, Quota: q, Preflight: failing, Off: off, Changed: changed}
 	// With no stale_after the check is off: no state is kept, and none is left to age.
 	if dir != "" {
 		path := filepath.Join(dir, stale.File)
@@ -673,15 +675,14 @@ const agyTimeout = 30 * time.Second
 func quotaMeter(cfg config.Config, h host) quota.Meter {
 	m := quota.Meter{Dir: quota.CacheDir(h.getenv("XDG_CACHE_HOME"), h.home), Margin: cfg.Quota.PaceMargin, Grace: cfg.Quota.Grace, Now: h.now}
 	if agy, err := h.lookPath("agy"); err == nil {
-		run := runner(agy, h.environ)
 		m.Agy = func(ctx context.Context) ([]byte, error) {
 			ctx, cancel := context.WithTimeout(ctx, agyTimeout)
 			defer cancel()
-			return run(ctx, "usage", "--json")
+			return command.Run(ctx, agy, "", h.environ, []string{"usage", "--json"})
 		}
 	}
 	for name, acct := range cfg.Account {
-		var run func(context.Context) ([]byte, error)
+		var run quota.Runner
 		switch {
 		case len(acct.UsageCommand) > 0:
 			run = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
@@ -691,7 +692,7 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 			continue
 		}
 		if m.Claude == nil {
-			m.Claude = map[string]func(context.Context) ([]byte, error){}
+			m.Claude = map[string]quota.Runner{}
 		}
 		m.Claude[name] = run
 	}

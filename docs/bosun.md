@@ -732,6 +732,14 @@ kept, or a reading taken before a window's reset (it describes the window before
 one line per quota per tick: `dispatch: quota of claude unknown, holding nothing: no
 reading kept: pipe the status line into ...`.
 
+Once per full tick, for each account bosun judges (during dispatch or the pulse), the tick's output
+writes one line naming the account and the source of the reading it used: `bosun: quota <account>:
+token_command`, `usage_command`, `agy usage`, `kept reading (<age> old)`, or `unknown; <reason>`.
+When a command or the usage endpoint failed and a kept reading stood in, the same line carries the
+failure's reason after a semicolon, as the pulse does (`bosun: quota claude: kept reading (5m0s
+old); reading usage failed: …`). The line never holds a token, a command's output, or a response
+body.
+
 **The hold.** For a pick, a batch (by the batch's tier) or an unblock, the pass takes the models
 that qualify for its tier, weakest first, and resolves them with the worklog's resolver
 (`internal/quota`) restricted to the project's effective **perimeter** (`accounts` from `worklog
@@ -1211,11 +1219,12 @@ tick-end 2026-12-23T08:00:04Z duration=4s exit=0
 tick ran. A firing that runs no tick prints nothing.
 
 Times are RFC 3339 in UTC, `duration` is how long the tick ran, and `exit` is the process's exit
-status. The lines between them are unchanged; any `bosun tick:` error on stderr is written before
-`tick-end`, so `tick-end` is always the tick's last line in `tick.log`. Both lines start with a
-fixed word (`tick-start` and `tick-end`) so a reader can tell one tick from the next. An agent
-waiting on a tick watches the file for the `tick-end` line (a `Monitor` on `tick.log`) and does
-not sleep.
+status. The lines between them are unchanged, plus one `bosun: quota <account>: …` line per account
+bosun judged in the tick (see [Quota](#quota)); a probe that runs no full tick prints nothing. Any
+`bosun tick:` error on stderr is written before `tick-end`, so `tick-end` is always the tick's last
+line in `tick.log`. Both lines start with a fixed word (`tick-start` and `tick-end`) so a reader can
+tell one tick from the next. An agent waiting on a tick watches the file for the `tick-end` line (a
+`Monitor` on `tick.log`) and does not sleep.
 
 ## Auto-merge
 

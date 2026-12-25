@@ -1,7 +1,6 @@
 package quota
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,7 +36,7 @@ func usageMeter(t *testing.T, argv []string, timeout time.Duration, handler http
 		Dir:            t.TempDir(),
 		Now:            func() time.Time { return now },
 		CommandTimeout: timeout,
-		Claude:         map[string]func(context.Context) ([]byte, error){"claude": TokenRunner(argv, nil, nil, srv.Client(), srv.URL)},
+		Claude:         map[string]Runner{"claude": TokenRunner(argv, nil, nil, srv.Client(), srv.URL)},
 	}, &requests
 }
 
@@ -54,7 +53,7 @@ func TestTokenRunnerReads(t *testing.T) {
 	})
 	a := Account{Name: "claude", Kind: KindClaude}
 	b := m.Budget(t.Context(), a)
-	if b.State != Over || b.Failed != "" || len(b.Windows) != 2 ||
+	if b.State != Over || b.Failed != "" || b.Source != SourceTokenCommand || b.Age != 0 || len(b.Windows) != 2 ||
 		b.Windows[0].Name != Window5h || b.Windows[0].Used != 0.8 || !b.Windows[0].Reset.Equal(five) ||
 		b.Windows[1].Name != WindowWeekly || b.Windows[1].Used != 0.255 || !b.Windows[1].Reset.Equal(week) {
 		t.Fatalf("budget = %+v", b)
@@ -62,9 +61,9 @@ func TestTokenRunnerReads(t *testing.T) {
 	if r, err := Load(m.Dir, "claude"); err != nil || len(r.Windows) != 2 {
 		t.Errorf("kept reading = %+v, %v", r, err)
 	}
-	// The reading is fresh: no second request.
-	if m.Budget(t.Context(), a); requests.Load() != 1 {
-		t.Errorf("requests = %d, want 1", requests.Load())
+	// The reading is fresh: no second request, and the reading came from the cache.
+	if b2 := m.Budget(t.Context(), a); requests.Load() != 1 || b2.Source != SourceKept || b2.Age != 0 {
+		t.Errorf("requests = %d, budget = %+v, want 1 and SourceKept", requests.Load(), b2)
 	}
 	files, _ := filepath.Glob(filepath.Join(m.Dir, "*"))
 	for _, f := range files {
@@ -118,7 +117,7 @@ func TestTokenRunnerFails(t *testing.T) {
 				}
 			}
 			b := m.Budget(t.Context(), a)
-			if b.State != Unknown {
+			if b.State != Unknown || b.Source != "" {
 				t.Fatalf("with no kept reading: %+v", b)
 			}
 			check(b.Why)
@@ -129,7 +128,7 @@ func TestTokenRunnerFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			b = m.Budget(t.Context(), a)
-			if b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.1 {
+			if b.State != OnPace || b.Source != SourceKept || b.Age != 3*time.Hour || len(b.Windows) != 1 || b.Windows[0].Used != 0.1 {
 				t.Fatalf("with a kept reading: %+v", b)
 			}
 			check(b.Failed)

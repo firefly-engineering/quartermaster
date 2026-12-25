@@ -226,20 +226,28 @@ func TestMeterBudget(t *testing.T) {
 	}
 	m := Meter{Dir: dir, Now: func() time.Time { return now }}
 	b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-	if b.State != OnPace || len(b.Windows) != 1 {
+	if b.State != OnPace || len(b.Windows) != 1 || b.Source != SourceKept || b.Age != 0 {
 		t.Fatalf("budget = %+v", b)
 	}
 	u := b.Windows[0]
 	if u.Name != Window5h || u.Used != 0.4 || u.Elapsed != 0.5 || !u.Reset.Equal(now.Add(150*time.Minute)) {
 		t.Errorf("use = %+v", u)
 	}
-	if b := (Meter{Dir: t.TempDir(), Now: m.Now}).Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 {
+	if b := (Meter{Dir: t.TempDir(), Now: m.Now}).Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 || b.Source != "" {
 		t.Errorf("unreadable budget = %+v", b)
 	}
-	// A reading of the window before its reset is no use of this one.
+	// A reading of the window before its reset is no use of this one, though its source and age are still known.
 	later := Meter{Dir: dir, Now: func() time.Time { return now.Add(3 * time.Hour) }}
-	if b := later.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 {
+	if b := later.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude}); b.State != Unknown || len(b.Windows) != 0 || b.Source != SourceKept || b.Age != 3*time.Hour {
 		t.Errorf("stale budget = %+v", b)
+	}
+	// agy usage reports SourceAgy and zero age when it succeeds, and empty source when it fails.
+	agyOut, _ := fixtures.ReadFile("testdata/agy-usage.json")
+	if b := (Meter{Agy: func(context.Context) ([]byte, error) { return agyOut, nil }, Now: m.Now}).Budget(t.Context(), Account{Name: "antigravity", Kind: KindAntigravity, Pool: "Gemini Models"}); b.State != OnPace || b.Source != SourceAgy || b.Age != 0 {
+		t.Errorf("agy budget = %+v", b)
+	}
+	if b := (Meter{Agy: func(context.Context) ([]byte, error) { return nil, errors.New("boom") }, Now: m.Now}).Budget(t.Context(), Account{Name: "antigravity", Kind: KindAntigravity}); b.State != Unknown || b.Source != "" {
+		t.Errorf("failing agy budget = %+v", b)
 	}
 }
 
@@ -258,15 +266,15 @@ func TestMeterUsageCommand(t *testing.T) {
 		m := Meter{
 			Dir: dir,
 			Now: func() time.Time { return now },
-			Claude: map[string]func(context.Context) ([]byte, error){
-				"claude": func(context.Context) ([]byte, error) {
+			Claude: map[string]Runner{
+				"claude": {Source: SourceUsageCommand, Run: func(context.Context) ([]byte, error) {
 					calls++
 					return statusJSON(25, reset), nil
-				},
+				}},
 			},
 		}
 		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-		if calls != 1 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.25 {
+		if calls != 1 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.25 || b.Source != SourceUsageCommand || b.Age != 0 {
 			t.Fatalf("calls=%d budget=%+v", calls, b)
 		}
 		r, err := Load(dir, "claude")
@@ -295,10 +303,10 @@ func TestMeterUsageCommand(t *testing.T) {
 				m := Meter{
 					Dir:    dir,
 					Now:    func() time.Time { return now },
-					Claude: map[string]func(context.Context) ([]byte, error){"claude": tc.run},
+					Claude: map[string]Runner{"claude": {Source: SourceUsageCommand, Run: tc.run}},
 				}
 				b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-				if b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.8 {
+				if b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.8 || b.Source != SourceKept || b.Age != 5*time.Minute || b.Failed == "" {
 					t.Fatalf("budget = %+v, want Over from kept reading", b)
 				}
 				if r, err := Load(dir, "claude"); err != nil || !r.Taken.Equal(taken) {
@@ -342,10 +350,10 @@ func TestMeterUsageCommand(t *testing.T) {
 					Dir:            t.TempDir(),
 					Now:            func() time.Time { return now },
 					CommandTimeout: tc.timeout,
-					Claude:         map[string]func(context.Context) ([]byte, error){"claude": tc.run},
+					Claude:         map[string]Runner{"claude": {Source: SourceUsageCommand, Run: tc.run}},
 				}
 				b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-				if b.State != Unknown || len(b.Windows) != 0 || !strings.Contains(b.Why, tc.wantWhy) {
+				if b.State != Unknown || len(b.Windows) != 0 || b.Source != "" || !strings.Contains(b.Why, tc.wantWhy) {
 					t.Errorf("budget = %+v, want Unknown containing %q", b, tc.wantWhy)
 				}
 			})
@@ -361,12 +369,12 @@ func TestMeterUsageCommand(t *testing.T) {
 		m := Meter{
 			Dir: dir,
 			Now: func() time.Time { return now },
-			Claude: map[string]func(context.Context) ([]byte, error){
-				"claude": func(context.Context) ([]byte, error) { return nil, errors.New("token expired") },
+			Claude: map[string]Runner{
+				"claude": {Source: SourceUsageCommand, Run: func(context.Context) ([]byte, error) { return nil, errors.New("token expired") }},
 			},
 		}
 		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-		if b.State != Unknown || !strings.Contains(b.Why, "token expired") {
+		if b.State != Unknown || b.Source != SourceKept || b.Age != time.Hour || !strings.Contains(b.Why, "token expired") {
 			t.Errorf("budget = %+v, want Unknown mentioning token expired", b)
 		}
 	})
@@ -381,22 +389,22 @@ func TestMeterUsageCommand(t *testing.T) {
 		m := Meter{
 			Dir: dir,
 			Now: func() time.Time { return now },
-			Claude: map[string]func(context.Context) ([]byte, error){
-				"claude": func(context.Context) ([]byte, error) {
+			Claude: map[string]Runner{
+				"claude": {Source: SourceUsageCommand, Run: func(context.Context) ([]byte, error) {
 					calls++
 					return statusJSON(90, reset), nil
-				},
+				}},
 			},
 		}
 		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-		if calls != 0 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.3 {
+		if calls != 0 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.3 || b.Source != SourceKept || b.Age != 30*time.Second {
 			t.Fatalf("calls=%d budget=%+v, want command skipped and 30%% kept", calls, b)
 		}
 
 		// At one minute old, the command runs and replaces the kept reading.
 		m.Now = func() time.Time { return now.Add(30 * time.Second) }
 		b = m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-		if calls != 1 || b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.9 {
+		if calls != 1 || b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.9 || b.Source != SourceUsageCommand || b.Age != 0 {
 			t.Fatalf("at 1m: calls=%d budget=%+v, want command run and 90%%", calls, b)
 		}
 	})
@@ -408,11 +416,11 @@ func TestMeterUsageCommand(t *testing.T) {
 		m := Meter{
 			Dir: dir,
 			Now: func() time.Time { return now },
-			Claude: map[string]func(context.Context) ([]byte, error){
-				"other": func(context.Context) ([]byte, error) {
+			Claude: map[string]Runner{
+				"other": {Source: SourceUsageCommand, Run: func(context.Context) ([]byte, error) {
 					calls++
 					return statusJSON(10, reset), nil
-				},
+				}},
 			},
 		}
 		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
@@ -442,19 +450,44 @@ func TestCommandRunner(t *testing.T) {
 		return "", errors.New("not found: " + name)
 	}
 
-	out, err := CommandRunner([]string{okScript}, look, nil)(t.Context())
+	r := CommandRunner([]string{okScript}, look, nil)
+	if r.Source != SourceUsageCommand {
+		t.Fatalf("source = %q, want %q", r.Source, SourceUsageCommand)
+	}
+	out, err := r.Run(t.Context())
 	if err != nil || !strings.Contains(string(out), `"used_percentage":11`) {
 		t.Fatalf("ok: out=%q err=%v", out, err)
 	}
-	if _, err := CommandRunner([]string{failScript}, look, nil)(t.Context()); err == nil || !strings.Contains(err.Error(), "token expired") {
+	if _, err := CommandRunner([]string{failScript}, look, nil).Run(t.Context()); err == nil || !strings.Contains(err.Error(), "token expired") {
 		t.Errorf("fail: err=%v, want token expired", err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := CommandRunner([]string{slowScript}, look, nil)(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := CommandRunner([]string{slowScript}, look, nil).Run(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("slow: err=%v, want DeadlineExceeded", err)
 	}
-	if _, err := CommandRunner([]string{"missing"}, look, nil)(t.Context()); err == nil || !strings.Contains(err.Error(), "not found") {
+	if _, err := CommandRunner([]string{"missing"}, look, nil).Run(t.Context()); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("missing: err=%v", err)
+	}
+
+	// Budget.Origin omits command stderr/stdout from failing usage_command while Failed keeps it for the pulse.
+	cacheDir := t.TempDir()
+	reset := now.Add(150 * time.Minute)
+	kept := `{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":` + itoa(reset.Unix()) + `}}}`
+	if err := Record(cacheDir, "claude", []byte(kept), now.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	m := Meter{
+		Dir:    cacheDir,
+		Now:    func() time.Time { return now },
+		Claude: map[string]Runner{"claude": CommandRunner([]string{failScript}, look, nil)},
+	}
+	b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
+	if !strings.Contains(b.Failed, "token expired") {
+		t.Errorf("Failed = %q, want stderr for pulse", b.Failed)
+	}
+	if got := b.Origin(); !strings.HasPrefix(got, "kept reading (5m0s old); reading usage failed: ") ||
+		!strings.Contains(got, "exited non-zero") || strings.Contains(got, "token expired") {
+		t.Errorf("Origin() = %q, want safe failure without stderr", got)
 	}
 }

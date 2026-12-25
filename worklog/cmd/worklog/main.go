@@ -687,7 +687,7 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 		}
 	}
 	for name, acct := range cfg.Account {
-		var run func(context.Context) ([]byte, error)
+		var run quota.Runner
 		switch {
 		case len(acct.UsageCommand) > 0:
 			run = quota.CommandRunner(acct.UsageCommand, h.lookPath, h.environ)
@@ -697,7 +697,7 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 			continue
 		}
 		if m.Claude == nil {
-			m.Claude = map[string]func(context.Context) ([]byte, error){}
+			m.Claude = map[string]quota.Runner{}
 		}
 		m.Claude[name] = run
 	}
