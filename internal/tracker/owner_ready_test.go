@@ -303,3 +303,41 @@ func TestChangesListThatFillsItsLimitIsTruncated(t *testing.T) {
 		t.Errorf("owner in full at the limit: err = %v, want a plain error", err)
 	}
 }
+
+// TestReadyInOwnerIncompleteResults: a search GitHub marked incomplete_results fails for both a
+// full listing and a changes listing, returns no issues, wraps errIncomplete, and does not wrap
+// ErrTruncated (so readystate does not fall back to a full listing in the same pass).
+func TestReadyInOwnerIncompleteResults(t *testing.T) {
+	t.Parallel()
+	const item = `{"number":1,"title":"a","html_url":"https://github.com/acme/web/issues/1","state":"open","labels":[{"name":"ready-for-agent"}],"repository_url":"https://api.github.com/repos/acme/web"}`
+	onePage := `{"total_count":1,"incomplete_results":true,"items":[` + item + `]}`
+	secondPageIncomplete := `{"total_count":2,"incomplete_results":false,"items":[` + item + `]}` +
+		`{"total_count":2,"incomplete_results":true,"items":[]}`
+	since := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name  string
+		out   string
+		since time.Time
+	}{
+		{"full", onePage, time.Time{}},
+		{"since", onePage, since},
+		{"later page full", secondPageIncomplete, time.Time{}},
+		{"later page since", secondPageIncomplete, since},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewGitHub((&ownerGH{search: tc.out}).run)
+			got, err := g.ReadyInOwner(t.Context(), OwnerReadyQuery{Owner: "acme", Since: tc.since})
+			if !errors.Is(err, errIncomplete) {
+				t.Errorf("err = %v, want wrapping errIncomplete", err)
+			}
+			if errors.Is(err, ErrTruncated) {
+				t.Errorf("err = %v, must not wrap ErrTruncated", err)
+			}
+			if len(got) != 0 {
+				t.Errorf("got %+v, want no issues", got)
+			}
+		})
+	}
+}

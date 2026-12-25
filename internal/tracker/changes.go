@@ -35,10 +35,7 @@ func (g *GitHub) UpdatedInOwner(ctx context.Context, owner string, since time.Ti
 		return nil, fmt.Errorf("changes: %q is not a GitHub owner", owner)
 	}
 	q := "user:" + owner + " (is:issue OR is:pull-request) " + sinceQuery("", since)
-	rows, total, incomplete, err := g.search(ctx, q)
-	if err == nil && incomplete {
-		err = errIncomplete
-	}
+	rows, total, err := g.search(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("changes of %s: %w", owner, err)
 	}
@@ -54,17 +51,21 @@ func (g *GitHub) UpdatedInOwner(ctx context.Context, owner string, since time.Ti
 	return refs, nil
 }
 
-// search runs one paginated REST search of issues and PRs.
-func (g *GitHub) search(ctx context.Context, query string) (items []restSearchItem, total int, incomplete bool, err error) {
+// search runs one paginated REST search of issues and PRs. A search GitHub gave up on part way
+// (`incomplete_results: true` on any page) returns errIncomplete.
+func (g *GitHub) search(ctx context.Context, query string) (items []restSearchItem, total int, err error) {
 	out, err := g.gh(ctx, "api", "--paginate", "search/issues?advanced_search=true&per_page=100&q="+url.QueryEscape(query))
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, err
 	}
-	items, total, incomplete, err = decodeSearchPages(out)
+	items, total, incomplete, err := decodeSearchPages(out)
 	if err != nil {
-		return nil, 0, false, fmt.Errorf("parse gh's answer: %w", err)
+		return nil, 0, fmt.Errorf("parse gh's answer: %w", err)
 	}
-	return items, total, incomplete, nil
+	if incomplete {
+		return nil, 0, errIncomplete
+	}
+	return items, total, nil
 }
 
 // batchSize is the most issues one GraphQL query of Issues asks for.
