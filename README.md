@@ -238,6 +238,8 @@ MCP server ([spec §10.1](docs/spec.md#101-home-manager-module)); the sections b
       vault.repo = "~/src/github.com/sigma/worklog";
       # The default; every project's checkout is <root>/<owner>/<repo>.
       projects.root = "~/src/github.com";
+      # Default prefix on tabs an unattended dispatch starts; "" turns it off.
+      # dispatch.unattended_label_prefix = "🤖";
       # Optional, only for a project that breaks the convention.
       projects."arbora-partners/IaC" = {
         path = "~/work/IaC";

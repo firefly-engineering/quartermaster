@@ -109,3 +109,32 @@ func TestTabLabel(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefixTabLabel(t *testing.T) {
+	t.Parallel()
+	long := TabLabel(&record.Record{
+		ID:    "quartermaster-518",
+		Title: "A re-publish starts two CI runs for one head, and the cancelled one makes the PR read as stuck",
+	})
+	for _, c := range []struct {
+		name, prefix, label, want string
+	}{
+		{"empty prefix", "", "r-11", "r-11"},
+		{"empty label", "🤖", "", ""},
+		{"fresh label", "🤖", "r-11", "🤖 r-11"},
+		{"session label", "🤖", "triage quartermaster-518 fix CI", "🤖 triage quartermaster-518 fix CI"},
+		{"long label cut to MaxTabLabel", "🤖", long, "🤖 quartermaster-518 A re-publish starts two CI runs for one hea…"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := PrefixTabLabel(c.prefix, c.label)
+			if got != c.want {
+				t.Errorf("PrefixTabLabel(%q, %q) = %q (%d runes), want %q (%d runes)",
+					c.prefix, c.label, got, utf8.RuneCountInString(got), c.want, utf8.RuneCountInString(c.want))
+			}
+			if utf8.RuneCountInString(got) > MaxTabLabel {
+				t.Errorf("PrefixTabLabel exceeds MaxTabLabel (%d): %q", MaxTabLabel, got)
+			}
+		})
+	}
+}

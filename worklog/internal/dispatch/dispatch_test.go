@@ -2062,3 +2062,101 @@ func TestFreshNamesTheSkill(t *testing.T) {
 		}
 	})
 }
+
+// TestUnattendedPrefixesTabLabel checks that dispatch.unattended_label_prefix prefixes the
+// spawned tab's label on unattended dispatches (fresh unsandboxed, fresh sandboxed, and
+// session), leaves dispatches by hand and configs with no prefix unchanged, and never alters
+// the agent's pane label.
+func TestUnattendedPrefixesTabLabel(t *testing.T) {
+	t.Parallel()
+	readLabels := func(f *fixture, pane string) (tabLabel, paneLabel string) {
+		f.rex.Edit(func(st *rextest.State) {
+			b := st.Block(pane)
+			paneLabel = b.Label
+			tabLabel = st.TabLabel("w1/" + b.Window)
+		})
+		return tabLabel, paneLabel
+	}
+
+	for _, tc := range []struct {
+		name       string
+		prefix     string
+		unattended bool
+		wantTab    string
+	}{
+		{"fresh default prefix unattended", config.Defaults().Dispatch.UnattendedLabelPrefix, true, "🤖 r-11"},
+		{"fresh default prefix by hand", config.Defaults().Dispatch.UnattendedLabelPrefix, false, "r-11"},
+		{"fresh empty prefix unattended", "", true, "r-11"},
+		{"fresh empty prefix by hand", "", false, "r-11"},
+		{"fresh custom prefix unattended", "[bot]", true, "[bot] r-11"},
+		{"fresh custom prefix by hand", "[bot]", false, "r-11"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.d.Config.Dispatch.UnattendedLabelPrefix = tc.prefix
+			f.d.Unattended = tc.unattended
+			res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tabLabel, paneLabel := readLabels(f, res.Pane)
+			if tabLabel != tc.wantTab {
+				t.Errorf("tab label = %q, want %q", tabLabel, tc.wantTab)
+			}
+			if paneLabel != "r-11" {
+				t.Errorf("pane label = %q, want r-11", paneLabel)
+			}
+		})
+	}
+
+	t.Run("fresh sandboxed unattended", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		f.d.Config.Dispatch.UnattendedLabelPrefix = config.Defaults().Dispatch.UnattendedLabelPrefix
+		f.d.Unattended = true
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tabLabel, paneLabel := readLabels(f, res.Pane)
+		if tabLabel != "🤖 r-11" {
+			t.Errorf("sandboxed tab label = %q, want %q", tabLabel, "🤖 r-11")
+		}
+		if paneLabel != "r-11" {
+			t.Errorf("sandboxed pane label = %q, want r-11", paneLabel)
+		}
+	})
+
+	t.Run("session unattended vs by hand", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			unattended bool
+			wantTab    string
+		}{
+			{"unattended", true, "🤖 r-11 dispatch"},
+			{"by hand", false, "r-11 dispatch"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newFixture(t)
+				f.agents() // no idle agents so both modes spawn a tab
+				f.d.Config.Dispatch.UnattendedLabelPrefix = config.Defaults().Dispatch.UnattendedLabelPrefix
+				f.d.Unattended = tc.unattended
+				res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Session, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				tabLabel, paneLabel := readLabels(f, res.Pane)
+				if tabLabel != tc.wantTab {
+					t.Errorf("session tab label = %q, want %q", tabLabel, tc.wantTab)
+				}
+				if paneLabel != "r-glm-glm-5" {
+					t.Errorf("session pane label = %q, want r-glm-glm-5", paneLabel)
+				}
+			})
+		}
+	})
+}
