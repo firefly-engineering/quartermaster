@@ -74,7 +74,10 @@ func (d Dispatcher) jjWorkspace(ctx context.Context, project, ws, name string) (
 	if err := free(ws); err != nil {
 		return false, err
 	}
-	if _, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "workspace", "add", "--name", name, ws); err != nil {
+	// Adding a workspace writes an empty working-copy commit; dropping signing keeps a fresh
+	// dispatch from asking a locked signing agent. Sandboxed work is signed by the publisher, and
+	// an unsandboxed worker's commits are signed when described and pushed.
+	if _, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "workspace", "add", "--config", "signing.behavior=drop", "--name", name, ws); err != nil {
 		return false, errors.Join(err, d.jjCleanup(ctx, project, ws, name))
 	}
 	return false, nil

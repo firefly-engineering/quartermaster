@@ -1200,7 +1200,13 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      unsandboxed one is, with `.quartermaster/` added once to the main checkout's store's
      `info/exclude` (`<jj git root>/info/exclude`), which jj honours in every workspace. A git
      project with `workspace` is refused: config refuses it for an `owner/repo` entry whose
-     checkout is there, and the dispatch for a repo an `<owner>/*` table covers. A clone is told from a
+     checkout is there, and the dispatch for a repo an `<owner>/*` table covers. Every jj command
+     that makes the checkout (`jj git init --colocate` for a clone, and `jj workspace add` for a
+     workspace, sandboxed or not) passes `--config signing.behavior=drop`, whatever the
+     developer's jj config says: making a checkout writes an empty working-copy commit whose
+     signature nothing needs (a sandboxed run's commits are signed by the publisher, and an
+     unsandboxed one's when they are described and pushed), so a locked signing agent never blocks
+     a dispatch from starting. A clone is told from a
      workspace by the checkout (`dispatch.IsClone`: its `.jj/repo` is a directory, or with no `.jj`
      its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
      found at the path is reused as it is, and so is a workspace or worktree there, whatever the

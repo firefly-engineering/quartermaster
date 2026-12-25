@@ -84,7 +84,9 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 	}
 	if isJJ {
 		steps = append(steps, func() error {
-			_, err := d.run(ctx, "jj", d.JJ, ws, "git", "init", "--colocate", ws)
+			// Making the clone writes an empty working-copy commit; dropping signing keeps it
+			// from asking a locked signing agent. The publisher signs what it publishes.
+			_, err := d.run(ctx, "jj", d.JJ, ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
 			return err
 		})
 	} else {
