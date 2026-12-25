@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"context"
@@ -49,7 +49,7 @@ type published struct {
 	reviewer string   // the pane of the reviewer dispatched as the verdict gate waits (publish.review)
 }
 
-// publishApply is a publishing's part of a move: the branches it pushed, the bottom PR, and the
+// publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
 // record's publish value after it ("" published, awaiting or refused).
 type publishApply struct {
 	was      string // the record's publish value when read
@@ -61,7 +61,7 @@ type publishApply struct {
 	summary  string   // the summary to write without a transition (a held publish); "" for none
 	ok       bool     // true when this publish succeeded, so forced replaces r.Forced (nil clears it)
 	forced   []string // gates passed by `--force`; nil when none
-	stale    bool     // the record changed before its branch names were recorded; skip Apply
+	stale    bool     // the record changed before its branch names were recorded; apply nothing
 	pane     string   // a reviewer dispatched: its pane, the record's from then
 }
 
@@ -71,109 +71,98 @@ type recordChangedError struct{ reason string }
 
 func (e *recordChangedError) Error() string { return e.reason }
 
-// publishMove publishes changes, a report's, for rec and plans the record's change: IN_REVIEW
+// publishUpdate publishes changes, a report's, for rec and plans the record's change: IN_REVIEW
 // with the bottom PR once published, WAITING with the refusal when a gate refuses. A failure
 // that is no refusal (a fetch, a record that changed before its branches were recorded, a push,
-// GitHub) leaves the record awaiting for the next refresh; reason says why, and m.pub.stale is
-// true when the record changed before recording so Apply skips it without touching the record.
+// GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
+// true when the record changed before recording, so nothing is applied to the record.
 // A signing agent that would not sign holds the publish: the record's publish value stays.
-// m is the move so far: the report's, or none.
-// A report applied in this move (m.rep) has had no reviewer yet: publishRun judges its run as
+// u is the update so far: the report's, or none. members are a batch's.
+// A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever publish state an earlier report left.
-func (g *gatherer) publishMove(ctx context.Context, m move, rec *record.Record, changes []Change, tool string, force bool) (move, string) {
-	res, err := g.publishRun(ctx, rec, m.rep != nil, changes, tool, force)
-	m.pub = &publishApply{was: rec.Publish, report: rec.Report, branches: res.branches}
+func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []Change, tool string, force bool) (Update, string) {
+	res, err := d.publishRun(ctx, rec, members, u.rep != nil, changes, tool, force)
+	u.pub = &publishApply{was: rec.Publish, report: rec.Report, branches: res.branches}
 	var refusal *publish.Refusal
 	var changed *recordChangedError
 	switch {
 	case errors.As(err, &refusal) && refusal.Pending:
 		// The verdict gate waits: on the reviewer dispatched now, or on the one the report has.
-		m.pub.publish, m.Publish = record.PublishReview, record.PublishReview
+		u.pub.publish, u.Publish = record.PublishReview, record.PublishReview
 		if res.reviewer == "" {
-			return m, refusal.Reason
+			return u, refusal.Reason
 		}
-		m.pub.pane = res.reviewer
-		return m, ""
+		u.pub.pane = res.reviewer
+		return u, ""
 	case errors.As(err, &refusal):
-		m = m.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
-		m.pub.publish, m.Publish = record.PublishRefused, record.PublishRefused
-		return m, ""
+		u = u.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
+		u.pub.publish, u.Publish = record.PublishRefused, record.PublishRefused
+		return u, ""
 	case errors.As(err, &changed):
-		m.pub.stale = true
-		return m, "publish: " + changed.Error() + "; retried next refresh"
+		u.pub.stale = true
+		return u, "publish: " + changed.Error() + "; retried next refresh"
 	case err != nil && signing.Unavailable(err.Error()):
 		// Held: the record stays as it was, or awaiting when this move applies its report,
 		// with its summary naming the hold.
 		held := "signing failed: " + signing.Line(err.Error())
 		summary := HeldPrefix + " " + held
-		m.To, m.state = m.from.String(), m.from
-		m.Summary, m.Publish = summary, "held"
-		m.pub.publish = rec.Publish
-		if m.rep != nil {
-			m.pub.publish = record.PublishAwaiting
+		u.To = u.From
+		u.Summary, u.Publish = summary, "held"
+		u.pub.publish = rec.Publish
+		if u.rep != nil {
+			u.pub.publish = record.PublishAwaiting
 		}
-		m.pub.held, m.pub.summary = held, summary
-		return m, summary + "; retried next refresh"
+		u.pub.held, u.pub.summary = held, summary
+		return u, summary + "; retried next refresh"
 	case err != nil:
-		m.pub.publish, m.Publish = record.PublishAwaiting, record.PublishAwaiting
-		return m, "publish: " + err.Error() + "; retried next refresh"
+		u.pub.publish, u.Publish = record.PublishAwaiting, record.PublishAwaiting
+		return u, "publish: " + err.Error() + "; retried next refresh"
 	}
-	m = m.transition(note.InReview, "in review: "+res.prs[0])
-	m.PR, m.pub.pr = res.prs[0], res.prs[0]
-	m.Publish = "published"
-	m.Branches = res.branches
-	m.Forced = res.forced
-	m.pub.ok = true
-	m.pub.forced = res.forced
-	return m, ""
-}
-
-// mergeBranches is had with every branch of pushed it lacks, in order.
-func mergeBranches(had, pushed []string) []string {
-	out := append([]string(nil), had...)
-	for _, b := range pushed {
-		if !slices.Contains(out, b) {
-			out = append(out, b)
-		}
-	}
-	return out
+	u = u.transition(note.InReview, "in review: "+res.prs[0])
+	u.PR, u.pub.pr = res.prs[0], res.prs[0]
+	u.Publish = "published"
+	u.Branches = res.branches
+	u.Forced = res.forced
+	u.pub.ok = true
+	u.pub.forced = res.forced
+	return u, ""
 }
 
 // publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
-// fresh says the report was applied in this move: the verdict gate then judges the run as
+// fresh says the report was applied in this update: the verdict gate then judges the run as
 // awaiting, whatever publish state an earlier report left on rec.
-func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh bool, changes []Change, tool string, force bool) (published, error) {
+func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, changes []Change, tool string, force bool) (published, error) {
 	var out published
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	repo := owner + "/" + name
-	project := g.Projects.Project(repo).Path
+	project := d.Projects.Project(repo).Path
 	switch {
 	case project == "":
 		return out, errors.New("the project's checkout is not known")
-	case g.GH == nil || g.JJ == nil || g.Git == nil:
+	case d.GH == nil || d.JJ == nil || d.Git == nil:
 		return out, errors.New("jj, git and gh are needed to publish")
-	case g.Store == nil || g.Date == "":
+	case d.Store == nil || d.Date == "":
 		return out, errors.New("a record store and date are needed to publish")
 	}
 	// Every jj command below runs in the publisher's repository: a git project's own (publisher.go).
 	checkout := project
-	project, err := g.publisherRepo(ctx, repo, checkout)
+	project, err := d.PublisherRepo(ctx, repo, checkout)
 	if err != nil {
 		return out, err
 	}
 	jj := func(args ...string) (string, error) {
-		b, err := g.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		b, err := d.SigningJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
 	// A clone's bookmarks are fetched under qm/<run>/; a workspace's are the worker's own names.
 	prefix := ""
 	if dispatch.IsClone(rec.WS) {
-		if err := g.fetchRun(ctx, checkout, project, rec.WS, run); err != nil {
+		if err := d.FetchRun(ctx, checkout, project, rec.WS, run); err != nil {
 			return out, fmt.Errorf("fetching the run's commits: %w", err)
 		}
 		prefix = "qm/" + run + "/"
 	}
-	api := ghstack.New(g.GH)
+	api := ghstack.New(d.GH)
 	trunk, err := api.DefaultBranch(ctx, repo)
 	if err != nil {
 		return out, err
@@ -233,11 +222,11 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		if facts.Merges, err = holds(jj, "merges() & ("+facts.Fork+".."+below+")"); err != nil {
 			return out, err
 		}
-		if facts.Paths, facts.Lines, err = g.diffStat(ctx, gitDir, facts.Fork, below); err != nil {
+		if facts.Paths, facts.Lines, err = d.diffStat(ctx, gitDir, facts.Fork, below); err != nil {
 			return out, err
 		}
 	}
-	pol := g.Publish(repo)
+	pol := d.Publish(repo)
 	judged := rec // the record as the verdict gate sees it
 	if fresh {
 		r := *rec
@@ -245,14 +234,14 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		judged = &r
 	}
 	if pol.Review && complete {
-		if err := g.verdictFacts(ctx, &facts, judged, repo, run); err != nil {
+		if err := d.verdictFacts(ctx, &facts, judged, repo, run); err != nil {
 			return out, err
 		}
 	}
 	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force})
 	if r != nil {
 		if r.Pending {
-			if out.reviewer, err = g.review(ctx, judged, repo, jj, gitDir, base, below, changes, facts.Commits); err != nil {
+			if out.reviewer, err = d.review(ctx, judged, repo, jj, gitDir, base, below, changes, facts.Commits); err != nil {
 				return out, err
 			}
 		}
@@ -272,21 +261,21 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		}
 	}
 	if pol.Format != nil {
-		if err := g.format(ctx, project, rec.WS, pol.Format, base, prefix, changes); err != nil {
+		if err := d.format(ctx, project, rec.WS, pol.Format, base, prefix, changes); err != nil {
 			return out, err
 		}
 		if local, err = headsOf(jj, false); err != nil {
 			return out, err
 		}
 	}
-	refs := g.allowedRefs(rec)
+	refs := allowedRefs(rec, members)
 	keep := publish.Keep{Refs: refs, Mentions: pol.Mentions, Coauthors: pol.Coauthors}
 	// A later report is not rebased: when trunk moved, its commits still sit on the fork point.
 	on := base
 	if len(facts.Taken) != 0 {
 		on = facts.Fork
 	}
-	moved, err := g.reusePublished(ctx, jj, gitDir, on, prefix, changes, local, remote, &keep)
+	moved, err := d.reusePublished(ctx, jj, gitDir, on, prefix, changes, local, remote, &keep)
 	if err != nil {
 		return out, err
 	}
@@ -311,7 +300,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	if hasUnpub, err := holds(jj, unpublished()); err != nil {
 		return out, err
 	} else if hasUnpub {
-		if err := g.rewrite(ctx, jj, unpublished(), &keep); err != nil {
+		if err := d.rewrite(ctx, jj, unpublished(), &keep); err != nil {
 			return out, err
 		}
 		if local, err = headsOf(jj, false); err != nil {
@@ -332,7 +321,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 	for i, c := range changes {
 		names[i] = c.Bookmark
 	}
-	if err := g.recordBranches(ctx, rec, tool, names); err != nil {
+	if err := d.recordBranches(ctx, rec, tool, names); err != nil {
 		return out, err
 	}
 
@@ -346,7 +335,7 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 		if old, ok := remote[c.Bookmark]; ok {
 			args = append(args, "--force-with-lease=refs/heads/"+c.Bookmark+":"+old)
 		}
-		if _, err := g.Git(ctx, append(args, head+":refs/heads/"+c.Bookmark)...); err != nil {
+		if _, err := d.Git(ctx, append(args, head+":refs/heads/"+c.Bookmark)...); err != nil {
 			return out, fmt.Errorf("pushing %s: %w", c.Bookmark, err)
 		}
 		out.branches = append(out.branches, c.Bookmark)
@@ -379,8 +368,8 @@ func (g *gatherer) publishRun(ctx context.Context, rec *record.Record, fresh boo
 // mutation before the first push, only while the record still matches what was read: same state,
 // ref, marker, report hash, publish state, and (when WAITING) summary. If the record changed
 // meanwhile, nothing is written and a *recordChangedError says why.
-func (g *gatherer) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
-	_, err := g.Store.Mutate(ctx, g.Date, tool, func(tx *record.Tx) (string, error) {
+func (d Deps) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
+	_, err := d.Store.Mutate(ctx, d.Date, tool, func(tx *record.Tx) (string, error) {
 		r, err := tx.Get(rec.ID)
 		if errors.Is(err, record.ErrNotFound) {
 			return "", &recordChangedError{"it is gone since refresh read it"}
@@ -419,9 +408,9 @@ func (g *gatherer) recordBranches(ctx context.Context, rec *record.Record, tool 
 }
 
 // allowedRefs is the issues rec's run may close: its own ref and, for a batch, its members'.
-func (g *gatherer) allowedRefs(rec *record.Record) publish.Refs {
+func allowedRefs(rec *record.Record, members []*record.Record) publish.Refs {
 	refs := publish.Refs{Own: rec.Ref}
-	for _, m := range g.members[rec.ID] {
+	for _, m := range members {
 		refs.Members = append(refs.Members, m.Ref)
 	}
 	return refs
@@ -433,7 +422,7 @@ func (g *gatherer) allowedRefs(rec *record.Record) publish.Refs {
 // changes. Any remaining commits are rebased onto the last matched published commit, and each
 // bookmark sitting on a matched commit moves to its published counterpart. It updates keep with
 // any resolved tracker.Me and reports whether any commit or bookmark moved.
-func (g *gatherer) reusePublished(ctx context.Context, jj func(...string) (string, error), gitDir, base, prefix string,
+func (d Deps) reusePublished(ctx context.Context, jj func(...string) (string, error), gitDir, base, prefix string,
 	changes []Change, local, remote map[string]string, keep *publish.Keep) (bool, error) {
 	workerBelow, pubBelow := base, base
 	var lastWorker, lastPub string
@@ -472,7 +461,7 @@ func (g *gatherer) reusePublished(ctx context.Context, jj func(...string) (strin
 		expectedParent := pubBelow
 		for matched < len(wCommits) && matched < len(pCommits) {
 			wID, pID := wCommits[matched], pCommits[matched]
-			ok, err := g.samePublished(ctx, jj, gitDir, wID, pID, expectedParent, keep)
+			ok, err := d.samePublished(ctx, jj, gitDir, wID, pID, expectedParent, keep)
 			if err != nil {
 				return false, err
 			}
@@ -512,8 +501,8 @@ func (g *gatherer) reusePublished(ctx context.Context, jj func(...string) (strin
 // samePublished reports whether worker commit wID matches origin's commit pID: pID is a single-
 // parent commit on expectedParent, and wID has the same commit id, or the same tree and the same
 // description once filtered by publish.Message.
-func (g *gatherer) samePublished(ctx context.Context, jj func(...string) (string, error), gitDir, wID, pID, expectedParent string, keep *publish.Keep) (bool, error) {
-	pTree, pParents, err := g.commitTreeParents(ctx, gitDir, pID)
+func (d Deps) samePublished(ctx context.Context, jj func(...string) (string, error), gitDir, wID, pID, expectedParent string, keep *publish.Keep) (bool, error) {
+	pTree, pParents, err := d.commitTreeParents(ctx, gitDir, pID)
 	if err != nil {
 		return false, err
 	}
@@ -523,7 +512,7 @@ func (g *gatherer) samePublished(ctx context.Context, jj func(...string) (string
 	if wID == pID {
 		return true, nil
 	}
-	wTree, _, err := g.commitTreeParents(ctx, gitDir, wID)
+	wTree, _, err := d.commitTreeParents(ctx, gitDir, wID)
 	if err != nil {
 		return false, err
 	}
@@ -538,7 +527,7 @@ func (g *gatherer) samePublished(ctx context.Context, jj func(...string) (string
 	if err != nil {
 		return false, fmt.Errorf("reading commit %s: %w", pID, err)
 	}
-	filtered, err := g.filterMessage(ctx, wDesc, keep)
+	filtered, err := d.filterMessage(ctx, wDesc, keep)
 	if err != nil {
 		return false, err
 	}
@@ -547,10 +536,10 @@ func (g *gatherer) samePublished(ctx context.Context, jj func(...string) (string
 
 // filterMessage filters desc with publish.Message, resolving tracker.Me in keep.Mentions once
 // when desc holds a mention.
-func (g *gatherer) filterMessage(ctx context.Context, desc string, keep *publish.Keep) (string, error) {
+func (d Deps) filterMessage(ctx context.Context, desc string, keep *publish.Keep) (string, error) {
 	if publish.HasMention(desc) {
 		var err error
-		if keep.Mentions, err = g.resolveMe(ctx, keep.Mentions); err != nil {
+		if keep.Mentions, err = d.resolveMe(ctx, keep.Mentions); err != nil {
 			return "", err
 		}
 	}
@@ -558,8 +547,8 @@ func (g *gatherer) filterMessage(ctx context.Context, desc string, keep *publish
 }
 
 // commitTreeParents returns commit id's git tree id and parent commit ids from gitDir.
-func (g *gatherer) commitTreeParents(ctx context.Context, gitDir, id string) (string, []string, error) {
-	b, err := g.Git(ctx, "--git-dir", gitDir, "log", "-n", "1", "--format=%T%n%P", id)
+func (d Deps) commitTreeParents(ctx context.Context, gitDir, id string) (string, []string, error) {
+	b, err := d.Git(ctx, "--git-dir", gitDir, "log", "-n", "1", "--format=%T%n%P", id)
 	if err != nil {
 		return "", nil, fmt.Errorf("reading commit %s: %w", id, err)
 	}
@@ -582,7 +571,7 @@ func commitsIn(jj func(...string) (string, error), from, to string) ([]string, e
 // lists them, so a rewrite only rebases commits already done and every id read stays valid.
 // keep's mentions may name tracker.Me: it is resolved to the developer's login through gh, once,
 // and only when a message holds a mention.
-func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep *publish.Keep) error {
+func (d Deps) rewrite(ctx context.Context, jj func(...string) (string, error), revs string, keep *publish.Keep) error {
 	name, nerr := jj("config", "get", "user.name")
 	email, eerr := jj("config", "get", "user.email")
 	name, email = strings.TrimSpace(name), strings.TrimSpace(email)
@@ -608,7 +597,7 @@ func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, erro
 		if parts[0] != name || parts[1] != email {
 			args = append(args, "--update-author")
 		}
-		msg, err := g.filterMessage(ctx, parts[2], keep)
+		msg, err := d.filterMessage(ctx, parts[2], keep)
 		if err != nil {
 			return err
 		}
@@ -626,12 +615,12 @@ func (g *gatherer) rewrite(ctx context.Context, jj func(...string) (string, erro
 }
 
 // resolveMe is logins with each tracker.Me, in any case, replaced by the developer's GitHub login.
-func (g *gatherer) resolveMe(ctx context.Context, logins []string) ([]string, error) {
+func (d Deps) resolveMe(ctx context.Context, logins []string) ([]string, error) {
 	me := func(l string) bool { return strings.EqualFold(l, tracker.Me) }
 	if !slices.ContainsFunc(logins, me) {
 		return logins, nil
 	}
-	b, err := g.GH(ctx, "api", "user", "--jq", ".login")
+	b, err := d.GH(ctx, "api", "user", "--jq", ".login")
 	if err != nil {
 		return nil, fmt.Errorf("reading the developer's GitHub login: %w", err)
 	}
@@ -702,8 +691,8 @@ func rebase(jj func(...string) (string, error), fork, base, top, bookmark string
 // fork point with trunk, to top, with git's numstat on the project's store: NUL-separated and with
 // renames split into a deletion and an addition, so a path moved out of a denied directory
 // counts too. No external diff or textconv runs.
-func (g *gatherer) diffStat(ctx context.Context, gitDir, fork, top string) ([]string, int, error) {
-	b, err := g.Git(ctx, "--git-dir", gitDir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z",
+func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]string, int, error) {
+	b, err := d.Git(ctx, "--git-dir", gitDir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z",
 		fork, top)
 	if err != nil {
 		return nil, 0, err
@@ -733,8 +722,8 @@ func (g *gatherer) diffStat(ctx context.Context, gitDir, fork, top string) ([]st
 // workspace of the change made beside the run's checkout, and squashes its edits into the change.
 // `{trunk}` in a word is a scratch workspace of trunk, so the formatter is configured from merged
 // code, never from the change. A formatter that fails is a refusal.
-func (g *gatherer) format(ctx context.Context, project, ws string, argv []string, base, prefix string, changes []Change) error {
-	if g.Format == nil {
+func (d Deps) format(ctx context.Context, project, ws string, argv []string, base, prefix string, changes []Change) error {
+	if d.Format == nil {
 		return &publish.Refusal{Gate: gateFormat, Reason: "no formatter runner"}
 	}
 	_, _, run := dispatch.SplitCheckout(ws)
@@ -744,7 +733,7 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	jj := func(args ...string) (string, error) {
-		b, err := g.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		b, err := d.SigningJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
 	// checkout adds a workspace named qm-publish-<run>-<what> at rev, and returns its directory
@@ -758,7 +747,7 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 			if err := os.RemoveAll(dir); err != nil {
 				return err
 			}
-			_, err := g.JJ(ctx, "-R", project, "workspace", "add", "--name", wsName, "-r", rev, dir)
+			_, err := d.JJ(ctx, "-R", project, "workspace", "add", "--name", wsName, "-r", rev, dir)
 			return err
 		}); err != nil {
 			return "", nil, err
@@ -795,11 +784,11 @@ func (g *gatherer) format(ctx context.Context, project, ws string, argv []string
 		if err != nil {
 			return err
 		}
-		if err := g.Format(ctx, dir, words); err != nil {
+		if err := d.Format(ctx, dir, words); err != nil {
 			done()
 			return &publish.Refusal{Gate: gateFormat, Reason: fmt.Sprintf("%s: %s", c.Bookmark, firstLine(err.Error()))}
 		}
-		_, err = g.signingJJ(ctx, "-R", dir, "squash", "--use-destination-message")
+		_, err = d.SigningJJ(ctx, "-R", dir, "squash", "--use-destination-message")
 		done()
 		if err != nil {
 			return err
@@ -855,36 +844,33 @@ func upsertPR(ctx context.Context, api *ghstack.API, repo, owner, head, base, ti
 	return p, nil
 }
 
-// PublishOne publishes the run of rec, awaiting publication, a review or refused, as refresh
+// PublishOne publishes the run of rec, awaiting publication, a review or refused, as a refresh
 // would, and past the deny, size and verdict gates when force is set: `worklog publish` (spec
 // §9.2). Its report is read again from the checkout and must be the one applied. members are a
-// batch's, whose refs its text may close too. The plan holds the record's change; a failure that
-// is no refusal is an error, and changes nothing but what it pushed.
-func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {
+// batch's, whose refs its text may close too. The update holds the record's change. An error
+// before the publisher ran has no update; one with an update is a failure that is no refusal,
+// and changes nothing but what it pushed.
+func (d Deps) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (*Update, error) {
 	switch {
-	case r.Publish == nil:
-		return Plan{}, errors.New("publishing is not configured")
+	case d.Publish == nil:
+		return nil, errors.New("publishing is not configured")
 	case !rec.AwaitsPublisher() && rec.Publish != record.PublishRefused:
-		return Plan{}, fmt.Errorf("%s is not awaiting publication", rec.ID)
+		return nil, fmt.Errorf("%s is not awaiting publication", rec.ID)
 	case rec.WS == "":
-		return Plan{}, fmt.Errorf("%s has no checkout", rec.ID)
+		return nil, fmt.Errorf("%s has no checkout", rec.ID)
 	}
-	g := &gatherer{Reconciler: r, members: map[string][]*record.Record{rec.ID: members}}
-	read := g.readReport(ctx, rec.WS, "")
+	read := d.readReport(ctx, rec.WS, "")
 	switch {
 	case read.reason != "":
-		return Plan{}, errors.New(read.reason)
+		return nil, errors.New(read.reason)
 	case read.rep.Hash != rec.Report || read.rep.State != ReportInReview:
-		return Plan{}, errors.New("the report changed since refresh applied it")
+		return nil, errors.New("the report changed since refresh applied it")
 	}
-	m := move{Applied: Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String()}, from: rec.State, state: rec.State,
-		kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
-	if rec.Ref != (note.Ref{}) {
-		m.Ref = rec.Ref.String()
-	}
-	m, reason := g.publishMove(ctx, m, rec, read.rep.Changes, "publish", force)
+	u := newUpdate(rec)
+	u.To = rec.State
+	u, reason := d.publishUpdate(ctx, u, rec, members, read.rep.Changes, "publish", force)
 	if reason != "" {
-		return Plan{skipped: []Skipped{{Item: rec.ID, Ref: m.Ref, Reason: reason}}}, errors.New(reason)
+		return &u, errors.New(reason)
 	}
-	return Plan{moves: []move{m}}, nil
+	return &u, nil
 }

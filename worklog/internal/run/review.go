@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"context"
@@ -23,19 +23,19 @@ import (
 // or a missing verdict once this report's reviewer has stopped, counts only when the reviewer has
 // stopped: one left by an earlier report's is ignored, as a verdict for other commits is, and
 // one the reviewer is still writing waits.
-func (g *gatherer) verdictFacts(ctx context.Context, f *publish.Facts, rec *record.Record, repo, run string) error {
-	if g.SandboxDir == "" {
+func (d Deps) verdictFacts(ctx context.Context, f *publish.Facts, rec *record.Record, repo, run string) error {
+	if d.SandboxDir == "" {
 		return errors.New("publish.review: no sandbox state directory to read a verdict from")
 	}
 	for _, h := range f.Heads {
 		f.Commits = append(f.Commits, h.Commit)
 	}
-	f.Verdict, f.VerdictFault = readVerdict(sandbox.ReviewDir(g.SandboxDir, repo, run))
+	f.Verdict, f.VerdictFault = readVerdict(sandbox.ReviewDir(d.SandboxDir, repo, run))
 	switch rec.Publish {
 	case record.PublishReview:
 		// Only ask rex when there is no valid verdict for these commits yet (or it failed a check).
 		if f.VerdictFault != "" || f.Verdict == nil || !sameCommits(f.Verdict.Commits, f.Commits) {
-			stopped, err := g.reviewerStopped(ctx, rec)
+			stopped, err := d.reviewerStopped(ctx, rec)
 			if err != nil {
 				return err
 			}
@@ -68,11 +68,11 @@ func sameCommits(a, b []string) bool {
 
 // reviewerStopped says how rec's reviewer, in its pane, stopped: gone, or idle under the name its
 // dispatch gave it; "" while it works. A rex failure is an error, for the next refresh.
-func (g *gatherer) reviewerStopped(ctx context.Context, rec *record.Record) (string, error) {
+func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, error) {
 	if rec.Pane == "" {
 		return "its pane is not recorded", nil
 	}
-	stopped, reason := g.worker(ctx, rec.Pane, rec.WS)
+	stopped, reason := d.Worker(ctx, rec.Pane, rec.WS)
 	if stopped == "" && strings.HasPrefix(reason, "rex: ") {
 		return "", errors.New(reason)
 	}
@@ -83,12 +83,12 @@ func (g *gatherer) reviewerStopped(ctx context.Context, rec *record.Record) (str
 // one, "" while the one rec's report has (publish: review) is still at work (a stopped reviewer
 // already refused in publish.Check). jj reads the project's store, gitDir its git directory; base
 // is trunk and top the top change.
-func (g *gatherer) review(ctx context.Context, rec *record.Record, repo string, jj func(...string) (string, error),
+func (d Deps) review(ctx context.Context, rec *record.Record, repo string, jj func(...string) (string, error),
 	gitDir, base, top string, changes []Change, commits []string) (string, error) {
 	if rec.Publish == record.PublishReview {
 		return "", nil
 	}
-	if g.Review == nil {
+	if d.Review == nil {
 		return "", errors.New("publish.review is on, and no reviewer can be dispatched here")
 	}
 	fork, err := jj("log", "--no-graph", "-r", "fork_point("+base+" | "+top+")", "-T", "commit_id")
@@ -96,15 +96,15 @@ func (g *gatherer) review(ctx context.Context, rec *record.Record, repo string, 
 		return "", err
 	}
 	fork = strings.TrimSpace(fork)
-	diff, err := g.Git(ctx, "--git-dir", gitDir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", fork, top)
+	diff, err := d.Git(ctx, "--git-dir", gitDir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", fork, top)
 	if err != nil {
 		return "", fmt.Errorf("the diff for the reviewer: %w", err)
 	}
-	ticket, err := g.ticket(ctx, rec)
+	ticket, err := d.ticket(ctx, rec)
 	if err != nil {
 		return "", err
 	}
-	return g.Review(ctx, dispatch.ReviewRun{
+	return d.Review(ctx, dispatch.ReviewRun{
 		Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff,
 		Prompt: reviewPrompt(repo, rec.WS, ticket, fork, top, changes, commits),
 	})
@@ -112,14 +112,14 @@ func (g *gatherer) review(ctx context.Context, rec *record.Record, repo string, 
 
 // ticket is the text of the work rec's run was given: its issue's title and body, read from its
 // tracker, or the record's title when it has no ref.
-func (g *gatherer) ticket(ctx context.Context, rec *record.Record) (string, error) {
+func (d Deps) ticket(ctx context.Context, rec *record.Record) (string, error) {
 	if rec.Ref == (note.Ref{}) {
 		return "No ticket: the work item is titled " + quoted(rec.Title) + ".", nil
 	}
-	if g.Tracker == nil {
+	if d.Tracker == nil {
 		return "", fmt.Errorf("the ticket %s for the reviewer: no tracker", rec.Ref)
 	}
-	is, err := g.Tracker.Issue(ctx, rec.Ref)
+	is, err := d.Tracker.Issue(ctx, rec.Ref)
 	if err != nil {
 		return "", fmt.Errorf("the ticket %s for the reviewer: %w", rec.Ref, err)
 	}

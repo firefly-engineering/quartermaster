@@ -2,50 +2,68 @@ package refresh
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/command"
-	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
-// Runner runs one external command, as gh, with args and returns its standard output.
-// A run that exits non-zero returns an *ExitError. Tests stand in a fake for it.
-type Runner func(ctx context.Context, args ...string) ([]byte, error)
-
-// ExitError is a command that exited non-zero, with what it wrote to standard error.
-type ExitError struct {
-	Name string // the command, as `gh`
-	command.ExitError
+// deps is what the run package gets of the reconciler: what only a run needs (Run) and what both
+// use.
+func (r Reconciler) deps() run.Deps {
+	return run.Deps{Settings: r.Run, Tracker: r.Tracker, Rex: r.Rex, JJ: r.JJ, Git: r.Git, GH: r.GH,
+		Projects: r.Projects, SandboxDir: r.SandboxDir}
 }
 
-func (e *ExitError) Error() string {
-	return e.Name + " " + strings.Join(e.Args[:min(2, len(e.Args))], " ") + ": " + e.Message()
+// runs is deps reading rex's agents once per refresh, as the gatherer does.
+func (g *gatherer) runs() run.Deps {
+	d := g.deps()
+	d.Agents = g.agents
+	return d
 }
 
-// Command is a Runner for the executable at path, run directly with no shell and with env as
-// its whole environment. A path of "" is a command that was not found, which every run reports.
-func Command(name, path string, env []string) Runner {
-	return func(ctx context.Context, args ...string) ([]byte, error) {
-		if path == "" {
-			return nil, fmt.Errorf("%s not found on PATH", name)
-		}
-		out, err := command.Run(ctx, path, "", env, args)
-		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-			return nil, &ExitError{Name: name, ExitError: *exit}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		return out, nil
+// NewReports are the hashes, by record id, of the reports of recs that refresh would apply
+// (run.Deps.NewReports).
+func (r Reconciler) NewReports(ctx context.Context, recs []*record.Record) map[string]string {
+	return r.deps().NewReports(ctx, recs)
+}
+
+// recordMove is a move of rec that changes nothing yet.
+func recordMove(rec *record.Record) move {
+	from := rec.State
+	m := move{Applied: Applied{Item: rec.ID, From: from.String()}, from: from, kind: rec.Kind,
+		summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
+	if rec.Ref != (note.Ref{}) {
+		m.Ref = rec.Ref.String()
 	}
+	return m
 }
 
-// tracker is r as the tracker's runner, nil when r is.
-func (r Runner) tracker() tracker.Runner {
-	if r == nil {
-		return nil
+// with is m making u, a run's update: the move it plans, and what it reports.
+func (m move) with(u *run.Update) move {
+	m.run, m.followups = u, u.Followups
+	m.from, m.state, m.To = u.From, u.To, ""
+	if u.To != 0 {
+		m.To = u.To.String()
 	}
-	return tracker.Runner(r)
+	m.Summary, m.Report, m.Publish = u.Summary, u.Report, u.Publish
+	m.Branches, m.Forced = u.Branches, u.Forced
+	if u.PR != "" {
+		m.PR = u.PR
+	}
+	return m
+}
+
+// PublishOne publishes the run of rec (run.Deps.PublishOne): `worklog publish` (spec §9.2). The
+// plan holds the record's change; a failure that is no refusal is an error, and changes nothing
+// but what it pushed.
+func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {
+	u, err := r.deps().PublishOne(ctx, rec, members, force)
+	switch {
+	case u == nil:
+		return Plan{}, err
+	case err != nil:
+		return Plan{skipped: []Skipped{{Item: rec.ID, Ref: recordMove(rec).Ref, Reason: err.Error()}}}, err
+	}
+	return Plan{moves: []move{recordMove(rec).with(u)}}, nil
 }

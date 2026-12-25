@@ -282,7 +282,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", ws1, "commit", "-m", "one")
 		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "feat-1", "-r", "@-")
 		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "qm/old/main", "-r", "main@origin")
-		if err := e.g.jjFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
+		if err := e.g.deps().JJFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -292,7 +292,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", ws2, "commit", "-m", "two")
 		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "feat-2", "-r", "@-")
 		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "qm/issue-1/feat-1", "-r", "main@origin")
-		if err := e.g.jjFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
+		if err := e.g.deps().JJFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -312,18 +312,18 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 	t.Run("git", func(t *testing.T) {
 		t.Parallel()
 		e := newCloneEnv(t, false)
-		e.g.PublisherDir = t.TempDir()
+		e.g.Run.PublisherDir = t.TempDir()
 		ws1 := e.clone("issue-1", false)
 		e.write(filepath.Join(ws1, "a.txt"), "a\n")
 		e.do(e.git, ws1, "add", ".")
 		e.do(e.git, ws1, "commit", "-m", "one")
 		e.do(e.git, ws1, "branch", "qm/old/main", "HEAD")
 
-		pub, err := e.g.publisherRepo(t.Context(), "o/r", e.project)
+		pub, err := e.g.deps().PublisherRepo(t.Context(), "o/r", e.project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.g.fetchRun(t.Context(), e.project, pub, ws1, "issue-1"); err != nil {
+		if err := e.g.deps().FetchRun(t.Context(), e.project, pub, ws1, "issue-1"); err != nil {
 			t.Fatal(err)
 		}
 		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")

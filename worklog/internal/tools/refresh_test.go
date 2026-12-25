@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // ghFake answers gh's REST read of each issue or PR, keyed `owner/repo#N`, with its JSON. A
@@ -688,7 +689,7 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, refresh.ReportFile), reportBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), reportBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	project := t.TempDir()
@@ -702,11 +703,13 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	})
 	const agentLine = "Couldn't sign message (signer): agent refused operation"
 	rec := refresh.Reconciler{
-		Tracker:   tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
-		Rex:       rex.Client{Run: noRun(t)},
-		Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
-		Projects:  config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
-		Publish:   func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
+		Tracker:  tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
+		Rex:      rex.Client{Run: noRun(t)},
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
+		Run: run.Settings{
+			Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
+			Publish:   func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
+		},
 		GH: func(_ context.Context, args ...string) ([]byte, error) {
 			if slices.Equal(args, []string{"api", "rate_limit"}) {
 				return []byte(`{"resources":{"core":{"limit":5000,"remaining":4000,"reset":1800000000},"graphql":{"limit":5000,"remaining":4000,"reset":1800000000}}}`), nil
@@ -735,7 +738,7 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	if !out1.Changed || !out1.Committed || !slices.Equal(out1.Held, wantHeld) {
 		t.Fatalf("first refresh: %+v", out1)
 	}
-	if got, want := d.rec(t, "r-7").Summary, refresh.HeldPrefix+" signing failed: "+agentLine; got != want {
+	if got, want := d.rec(t, "r-7").Summary, run.HeldPrefix+" signing failed: "+agentLine; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
 	head1 := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
@@ -779,7 +782,7 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, refresh.ReportFile), reportBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), reportBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	d := vaultDeps(t, map[string]string{
@@ -789,11 +792,13 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	})
 	filer := &blockingFiler{entered: make(chan struct{}), release: make(chan struct{})}
 	rec := refresh.Reconciler{
-		Tracker:   tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
-		Rex:       rex.Client{Run: noRun(t)},
-		Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
-		Projects:  config.Projects{Repos: map[string]config.Project{"o/r": {}}},
-		Filer:     filer,
+		Tracker:  tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
+		Rex:      rex.Client{Run: noRun(t)},
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {}}},
+		Run: run.Settings{
+			Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
+			Filer:     filer,
+		},
 	}
 
 	type res struct {
@@ -862,7 +867,7 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, ".quartermaster"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, refresh.ReportFile), []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, run.ReportFile), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return dir

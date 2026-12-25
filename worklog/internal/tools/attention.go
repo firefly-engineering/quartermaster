@@ -9,7 +9,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // stuckPrefix starts the summary of a WAITING item whose dispatch escalated and waits on a
@@ -101,10 +101,10 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		case waiting && strings.HasPrefix(r.Summary, stuckPrefix):
 			v.Why, v.Text, v.Tier = "stuck", strings.TrimSpace(strings.TrimPrefix(r.Summary, stuckPrefix)), r.Tier
 			v.Ref = refString(r)
-		case waiting && strings.HasPrefix(r.Summary, refresh.RefusedPrefix):
-			v.Why, v.Text = "publish refused", strings.TrimSpace(strings.TrimPrefix(r.Summary, refresh.RefusedPrefix))
-		case waiting && strings.HasPrefix(r.Summary, refresh.StalledPrefix):
-			v.Why, v.Text = "stalled", strings.TrimSpace(strings.TrimPrefix(r.Summary, refresh.StalledPrefix))
+		case waiting && strings.HasPrefix(r.Summary, run.RefusedPrefix):
+			v.Why, v.Text = "publish refused", strings.TrimSpace(strings.TrimPrefix(r.Summary, run.RefusedPrefix))
+		case waiting && strings.HasPrefix(r.Summary, run.StalledPrefix):
+			v.Why, v.Text = "stalled", strings.TrimSpace(strings.TrimPrefix(r.Summary, run.StalledPrefix))
 		case r.Kind == record.KindDecision:
 			v.Why = "decision"
 		case r.Kind == record.KindTriage:
