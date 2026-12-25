@@ -34,9 +34,9 @@ func ghFake(t *testing.T, answers map[string]string) refresh.Runner {
 		if slices.Equal(args, []string{"api", "rate_limit"}) {
 			return nil, errors.New("no budget")
 		}
-		// api repos/<owner>/<name>: no issues enabled, so no triage candidates.
-		if len(args) == 2 && args[0] == "api" && strings.Count(args[1], "/") == 2 {
-			return []byte(`{"has_issues":false}`), nil
+		// The owner-wide triage search: no candidates.
+		if len(args) == 3 && strings.HasPrefix(args[2], "search/issues?") && strings.Contains(args[2], "state%3Aopen") {
+			return []byte(`{"total_count":0,"items":[]}`), nil
 		}
 		if len(args) > 1 && args[1] == "graphql" {
 			return ghBatch(t, answers, args)
@@ -609,23 +609,22 @@ func TestRefreshClosesPrivateTask(t *testing.T) {
 func TestRefreshWritesTriageCandidates(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, nil)
-	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {}, "acme/infra": {}}
+	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {}, "other/infra": {}}
 	d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
 		call := strings.Join(args, " ")
 		switch {
 		case call == "api rate_limit":
 			return nil, errors.New("no budget")
-		case strings.Contains(call, "acme/infra"):
+		case strings.Contains(call, "user%3Aother"):
 			return nil, errors.New("rate limited")
 		case strings.HasPrefix(call, "api graphql "):
 			return ghBatch(t, map[string]string{"acme/web#31": `{"state":"open","title":"login page crashes","html_url":"https://github.com/acme/web/issues/31"}`}, args)
-		case call == "api repos/acme/web":
-			return []byte(`{"has_issues":true}`), nil
-		case strings.HasPrefix(call, "issue list -R acme/web ") && strings.Contains(call, "--search"):
-			return []byte(`[{"number":31,"title":"login page crashes","url":"https://github.com/acme/web/issues/31"},` +
-				`{"number":32,"title":"ready one","url":"https://github.com/acme/web/issues/32","labels":[{"name":"` + tracker.Label + `"}]}]`), nil
-		case strings.HasPrefix(call, "issue list -R acme/web "):
-			return []byte("[]"), nil
+		case strings.HasPrefix(call, "api --paginate search/issues?") && strings.Contains(call, "user%3Aacme"):
+			item := func(n int, title, label string) string {
+				return fmt.Sprintf(`{"number":%d,"title":%q,"state":"open","repository_url":"https://api.github.com/repos/acme/web","labels":[%s]}`, n, title, label)
+			}
+			return []byte(`{"total_count":2,"items":[` + item(31, "login page crashes", "") + "," +
+				item(32, "ready one", `{"name":"`+tracker.Label+`"}`) + `]}`), nil
 		}
 		t.Errorf("gh %s", call)
 		return nil, errors.New("unexpected")
@@ -638,7 +637,7 @@ func TestRefreshWritesTriageCandidates(t *testing.T) {
 		t.Fatalf("applied %+v", out.Applied)
 	}
 	if !slices.ContainsFunc(out.Warnings, func(w string) bool {
-		return strings.HasPrefix(w, "acme/infra: triage candidates") && strings.HasSuffix(w, "rate limited")
+		return strings.HasPrefix(w, "other/infra: triage candidates") && strings.HasSuffix(w, "rate limited")
 	}) {
 		t.Errorf("warnings %q", out.Warnings)
 	}
@@ -775,7 +774,8 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 		return noRun(t)(context.Background(), args...)
 	}
 	d.Host.GH = ghExec(func(ctx context.Context, args ...string) ([]byte, error) {
-		if len(args) > 1 && (args[1] == "graphql" || strings.HasPrefix(args[1], "repos/o/r/issues/")) {
+		if len(args) > 1 && (args[1] == "graphql" || strings.HasPrefix(args[1], "repos/o/r/issues/")) ||
+			len(args) == 3 && strings.HasPrefix(args[2], "search/issues?") {
 			return issue(ctx, args...)
 		}
 		return other(ctx, args...)

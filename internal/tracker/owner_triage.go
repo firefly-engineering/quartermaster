@@ -9,13 +9,14 @@ import (
 )
 
 // OwnerTriager lists an owner's triage candidates across all its repos in one call: Triager's
-// TriageCandidates for bosun's `projects."<owner>/*"` tables. GitHub implements it.
+// TriageCandidates for bosun's `projects."<owner>/*"` tables, and what the worklog's refresh lists
+// an owner's configured projects with. GitHub implements it.
 type OwnerTriager interface {
 	// TriageCandidatesInOwner lists the open issues of the owner's unarchived repos that carry
 	// none of Label, LabelHuman and LabelWontfix, each as TriageCandidates gives it. With since
 	// set it lists the changes: every issue updated at or after since, in any state and labelled
 	// or not, so that ListedForTriage says which are candidates still. A result that fills the
-	// search's limit is an error wrapping ErrTruncated; an incomplete one is an error too.
+	// search's limit is an error wrapping ErrTruncated; an incomplete one wraps ErrIncomplete.
 	TriageCandidatesInOwner(ctx context.Context, owner string, since time.Time) ([]Issue, error)
 }
 

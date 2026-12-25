@@ -2,7 +2,10 @@ package refresh
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -87,8 +90,8 @@ func TestTriageCandidatesBecomeRecords(t *testing.T) {
 			t.Errorf("a non-candidate was written: %s", id)
 		}
 	}
-	if got := gh.Triages(); !slices.Equal(got, []string{"o/r"}) {
-		t.Errorf("triage calls %q", got)
+	if got := gh.OwnerQueries(); len(got) != 1 || got[0].Owner != "o" || !got[0].Since.IsZero() || len(gh.Triages()) != 0 {
+		t.Errorf("owner searches %+v, per-project calls %q", got, gh.Triages())
 	}
 }
 
@@ -412,22 +415,128 @@ func TestTriageRecordBecomesTheIssueRecord(t *testing.T) {
 	}
 }
 
-// A project whose GitHub repo has issues disabled has no triage candidates and adds no warning;
-// a repeat refresh hits the ETag cache (304) and still warns nothing.
+// searchEndpoint is what the owner-wide triage search of owner asks gh for.
+func searchEndpoint(owner string) string {
+	return "search/issues?advanced_search=true&per_page=100&q=" + url.QueryEscape("user:"+owner+
+		" is:issue archived:false state:open -label:ready-for-agent -label:ready-for-human -label:wontfix")
+}
+
+func searchItem(repo string, n int, title string, labels ...string) string {
+	ls := make([]string, len(labels))
+	for i, l := range labels {
+		ls[i] = `{"name":"` + l + `"}`
+	}
+	return fmt.Sprintf(`{"number":%d,"title":%q,"state":"open","repository_url":"https://api.github.com/repos/%s","user":{"login":"ann"},"labels":[%s]}`,
+		n, title, repo, strings.Join(ls, ","))
+}
+
+func searchPage(items ...string) string {
+	return fmt.Sprintf(`{"total_count":%d,"incomplete_results":false,"items":[%s]}`, len(items), strings.Join(items, ","))
+}
+
+// The projects of one owner cost one search, whatever their number: only the configured ones'
+// issues are kept, under the configuration's spelling, by issue number.
+func TestTriageOneSearchPerOwner(t *testing.T) {
+	t.Parallel()
+	fake := ghcachetest.New()
+	fake.Set(searchEndpoint("o"), "", searchPage(
+		searchItem("o/r", 1, "old"),
+		searchItem("O/Web", 3, "web"),
+		searchItem("o/r", 2, "new", "needs-triage", "needs-info"),
+		searchItem("o/unconfigured", 4, "elsewhere"),
+	))
+	v := newVault(t)
+	applied, _, warns := triageRun(t, v, tracker.Router{GitHub: tracker.NewGitHub(fake.Run)}, repos("o/web", "o/quiet"))
+	if want := []string{"r-1 >TODO", "r-2 >TODO", "web-3 >TODO"}; !slices.Equal(ids(applied), want) || len(warns) != 0 {
+		t.Errorf("applied %q, warnings %q, want %q", ids(applied), warns, want)
+	}
+	if got := fake.Calls(); len(got) != 1 {
+		t.Errorf("gh calls %q, want the one search", got)
+	}
+	if r := v.get("web-3"); r.Ref != (tracker.Ref{Repo: "o/web", N: 3}) || r.Repo != "o/web" {
+		t.Errorf("web-3 %+v", r)
+	}
+}
+
+// A needs-info candidate's comments are read, through the ETag cache, and it is listed only once
+// its reporter replied.
+func TestTriageReadsNeedsInfoComments(t *testing.T) {
+	t.Parallel()
+	fake := ghcachetest.New()
+	fake.Set(searchEndpoint("o"), "", searchPage(
+		searchItem("o/r", 1, "replied", "needs-info"),
+		searchItem("o/r", 2, "silent", "needs-info"),
+	))
+	comment := func(login, body string) string {
+		b, _ := json.Marshal(map[string]any{"user": map[string]any{"login": login}, "body": body})
+		return string(b)
+	}
+	fake.Set("repos/o/r/issues/1/comments?per_page=100", `W/"c1"`, "["+comment("bot", disclaimer)+","+comment("ann", "here")+"]")
+	fake.Set("repos/o/r/issues/2/comments?per_page=100", `W/"c2"`, "["+comment("bot", disclaimer)+"]")
+	gh := tracker.NewGitHub(ghcache.Open(t.TempDir(), ghcache.DefaultMaxAge, nil).Wrap(fake.Run))
+	v := newVault(t)
+	for i, want := range [][]string{{"r-1 >TODO"}, nil} {
+		applied, _, warns := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+		if !slices.Equal(ids(applied), want) || len(warns) != 0 {
+			t.Errorf("refresh %d: applied %q, warnings %q, want %q", i, ids(applied), warns, want)
+		}
+	}
+	if _, notModified := fake.Answers(); notModified != 2 {
+		t.Errorf("%d comment reads answered 304, want 2", notModified)
+	}
+}
+
+// An owner search that cannot hold every candidate falls back to the per-project listing.
+func TestTriageOwnerSearchFallsBack(t *testing.T) {
+	t.Parallel()
+	for _, cause := range []error{tracker.ErrTruncated, tracker.ErrIncomplete} {
+		gh := trackertest.New(t)
+		gh.Add(tracker.Issue{Ref: ghRef(1), Title: "one"})
+		gh.FailOwner("o", fmt.Errorf("triage candidates of o: %w", cause))
+		applied, _, warns := triageRun(t, newVault(t), tracker.Router{GitHub: gh}, repos("o/web"))
+		if want := []string{"r-1 >TODO"}; !slices.Equal(ids(applied), want) || len(warns) != 0 {
+			t.Errorf("%v: applied %q, warnings %q", cause, ids(applied), warns)
+		}
+		if got := gh.Triages(); !slices.Equal(got, []string{"o/r", "o/web"}) {
+			t.Errorf("%v: per-project calls %q", cause, got)
+		}
+	}
+}
+
+// Any other failure of the owner search, or of a needs-info issue's comments, is a warning per
+// project it hides, and closes none of their records.
+func TestTriageOwnerFailureWarns(t *testing.T) {
+	t.Parallel()
+	gh := trackertest.New(t)
+	gh.Add(tracker.Issue{Ref: ghRef(1), State: tracker.Closed})
+	gh.FailOwner("o", errors.New("gh: rate limited"))
+	v := newVault(t)
+	v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: closed\n")
+	applied, _, warns := triageRun(t, v, tracker.Router{GitHub: gh}, repos("o/web"))
+	want := []string{"o/r: triage candidates from gh: gh: rate limited", "o/web: triage candidates from gh: gh: rate limited"}
+	if len(applied) != 0 || !slices.Equal(warns, want) || len(gh.Triages()) != 0 {
+		t.Errorf("applied %+v, warnings %q, per-project calls %q", applied, warns, gh.Triages())
+	}
+
+	gh.FailOwner("o", nil)
+	gh.Add(tracker.Issue{Ref: ghRef(2), Labels: []string{"needs-info"}, Author: "ann"})
+	gh.Fail(ghRef(2), errors.New("gh: boom"))
+	applied, _, warns = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"o/r: triage candidates from gh: gh: boom"}; len(applied) != 0 || !slices.Equal(warns, want) {
+		t.Errorf("applied %+v, warnings %q", applied, warns)
+	}
+}
+
+// A project whose GitHub repo has issues disabled is absent from the search: no candidates, and
+// no warning.
 func TestTriageIssuesDisabledWarnsNothing(t *testing.T) {
 	t.Parallel()
 	fake := ghcachetest.New()
-	fake.Set("repos/o/r", `W/"r1"`, `{"has_issues":false}`)
-	gh := tracker.NewGitHub(ghcache.Open(t.TempDir(), ghcache.DefaultMaxAge, nil).Wrap(fake.Run))
+	fake.Set(searchEndpoint("o"), "", searchPage())
 	v := newVault(t)
-	for range 2 {
-		applied, skipped, warns := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
-		if len(applied) != 0 || len(skipped) != 0 || len(warns) != 0 {
-			t.Errorf("applied %+v, skipped %+v, warnings %q; want all empty", applied, skipped, warns)
-		}
-	}
-	if full, nm := fake.Answers(); full != 1 || nm != 1 {
-		t.Errorf("full %d, not modified %d; want 1 and 1", full, nm)
+	applied, skipped, warns := triageRun(t, v, tracker.Router{GitHub: tracker.NewGitHub(fake.Run)}, repos())
+	if len(applied) != 0 || len(skipped) != 0 || len(warns) != 0 {
+		t.Errorf("applied %+v, skipped %+v, warnings %q; want all empty", applied, skipped, warns)
 	}
 }
 

@@ -305,7 +305,7 @@ func TestChangesListThatFillsItsLimitIsTruncated(t *testing.T) {
 }
 
 // TestReadyInOwnerIncompleteResults: a search GitHub marked incomplete_results fails for both a
-// full listing and a changes listing, returns no issues, wraps errIncomplete, and does not wrap
+// full listing and a changes listing, returns no issues, wraps ErrIncomplete, and does not wrap
 // ErrTruncated (so readystate does not fall back to a full listing in the same pass).
 func TestReadyInOwnerIncompleteResults(t *testing.T) {
 	t.Parallel()
@@ -329,8 +329,8 @@ func TestReadyInOwnerIncompleteResults(t *testing.T) {
 			t.Parallel()
 			g := NewGitHub((&ownerGH{search: tc.out}).run)
 			got, err := g.ReadyInOwner(t.Context(), OwnerReadyQuery{Owner: "acme", Since: tc.since})
-			if !errors.Is(err, errIncomplete) {
-				t.Errorf("err = %v, want wrapping errIncomplete", err)
+			if !errors.Is(err, ErrIncomplete) {
+				t.Errorf("err = %v, want wrapping ErrIncomplete", err)
 			}
 			if errors.Is(err, ErrTruncated) {
 				t.Errorf("err = %v, must not wrap ErrTruncated", err)

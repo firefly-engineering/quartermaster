@@ -35,7 +35,7 @@ type OwnerReader interface {
 	// ReadyInOwner lists the owner's open issues labelled Label that pass the filter, each with
 	// its Ref.Repo, in the search's order. Issues of archived repos are not listed. A result that
 	// fills the search's limit is an error, wrapping ErrTruncated for a changes listing (q.Since
-	// set); a search GitHub marked incomplete is an error too, wrapping errIncomplete (not
+	// set); a search GitHub marked incomplete is an error too, wrapping ErrIncomplete (not
 	// ErrTruncated).
 	ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, error)
 }
@@ -191,8 +191,8 @@ func capped(rows []restSearchItem, total int) bool {
 	return len(rows) >= ownerSearchLimit || total >= ownerSearchLimit
 }
 
-// errIncomplete is a search GitHub gave up on part way.
-var errIncomplete = errors.New("GitHub's search gave incomplete results")
+// ErrIncomplete is a search GitHub gave up on part way.
+var ErrIncomplete = errors.New("GitHub's search gave incomplete results")
 
 // decodeSearchPages reads the concatenated JSON objects `gh api --paginate search/issues` prints.
 func decodeSearchPages(out []byte) (items []restSearchItem, total int, incomplete bool, err error) {
