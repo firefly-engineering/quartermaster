@@ -978,7 +978,7 @@ triage comment (the last one by a trusted login that starts with the disclaimer)
   summary, or edit the property): the developer's answer, quoted too.
 
 With no triage comment on the issue, comments change nothing. A `DONE` record, or a `WAITING`
-one with a `stalled:` summary, is reopened
+one in phase `stalled` or `exited`, is reopened
 (`item_upsert`'s `reopen`). The record is also a normal one: resolving it by hand, from its ▶ or
 otherwise, needs nothing from bosun.
 

@@ -42,7 +42,7 @@ type ItemUpsertInput struct {
 	Prompt *PromptInput `json:"prompt,omitempty" jsonschema:"the prompt its ▶ link sends, written as its qm-prompt block; sets run when the vault has a Shell commands id. null drops the prompt and run"`
 	Body   string       `json:"body,omitempty" jsonschema:"its free notes: the body outside the prompt block, replacing what it held; unchanged when absent"`
 	State  string       `json:"state,omitempty" jsonschema:"a new record's state, TODO when absent; item_transition moves an existing one"`
-	Reopen bool         `json:"reopen,omitempty" jsonschema:"bring a finished record (DONE or DROPPED, not a manual action), or a triage one WAITING with a stalled: summary, back to TODO with nothing of its last run: no summary, closed date, marker, report or phase; pr and branches stay only while the PR is open; a triage record also drops its tier, route and prompt. Refused for any other record"`
+	Reopen bool         `json:"reopen,omitempty" jsonschema:"bring a finished record (DONE or DROPPED, not a manual action), or a triage one WAITING because its agent stalled or exited, back to TODO with nothing of its last run: no summary, closed date, marker, report or phase; pr and branches stay only while the PR is open; a triage record also drops its tier, route and prompt. Refused for any other record"`
 
 	Unattended bool   `json:"unattended,omitempty" jsonschema:"reopen is bosun's, not the developer's: only a DONE issue or triage record; never set it by hand"`
 	Reopened   string `json:"reopened,omitempty" jsonschema:"with unattended reopen: when the issue was reopened on its tracker, RFC 3339, kept on the record; never set it by hand"`

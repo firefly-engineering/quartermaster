@@ -1,6 +1,10 @@
 package record
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/firefly-engineering/quartermaster/internal/claim"
+)
 
 // Phase is how far a worker's run on a record has got (ADR 0028), the record's `phase` key: ""
 // on a record with no run. This file is the names and their table, and imports nothing of the
@@ -9,16 +13,16 @@ type Phase string
 
 // The phases of a run.
 const (
-	PhaseWorking       Phase = "working"        // dispatched, its agent at work
-	PhaseQuestion      Phase = "question"       // the worker asked something
-	PhaseStuck         Phase = "stuck"          // the worker gave up
-	PhaseStalled       Phase = "stalled"        // the worker went idle without moving its record
-	PhaseExited        Phase = "exited"         // the worker is gone
-	PhaseRefusedReport Phase = "refused-report" // the worker stopped leaving a report that fails a check
-	PhaseAwaiting      Phase = "awaiting"       // its reported changes wait on the publisher
-	PhaseReview        Phase = "review"         // they wait on the reviewer's verdict
-	PhaseRefused       Phase = "refused"        // the publisher refused them
-	PhasePublished     Phase = "published"      // the publisher pushed them
+	PhaseWorking       Phase = "working"          // dispatched, its agent at work
+	PhaseQuestion      Phase = "question"         // the worker asked something
+	PhaseStuck         Phase = "stuck"            // the worker gave up
+	PhaseStalled       Phase = claim.PhaseStalled // the worker went idle without moving its record
+	PhaseExited        Phase = "exited"           // the worker is gone
+	PhaseRefusedReport Phase = "refused-report"   // the worker stopped leaving a report that fails a check
+	PhaseAwaiting      Phase = "awaiting"         // its reported changes wait on the publisher
+	PhaseReview        Phase = "review"           // they wait on the reviewer's verdict
+	PhaseRefused       Phase = "refused"          // the publisher refused them
+	PhasePublished     Phase = "published"        // the publisher pushed them
 )
 
 // PhaseTraits is what a phase means to those who act on a record.

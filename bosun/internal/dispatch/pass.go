@@ -27,6 +27,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/stale"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -39,7 +40,7 @@ const LabelNeedsInfo = "needs-info"
 
 // Question is the summary of a `WAITING` item that asks the developer which repo an issue
 // belongs to. The `question:` prefix is what `attention` lists it by (spec §6).
-const Question = "question: which repo?"
+const Question = claim.QuestionPrefix + " which repo?"
 
 // Notes is the worklog's CLI as the pass uses it; *worklog.Client is one.
 type Notes interface {
@@ -1009,7 +1010,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	case have && t.State == "IN_PROGRESS":
 		moved, err := r.stalledTriage(ctx, t, ref)
 		if moved {
-			t.State = "WAITING"
+			t.State, t.Phase = "WAITING", claim.PhaseStalled
 			r.byID[id] = t
 		}
 		if err != nil {

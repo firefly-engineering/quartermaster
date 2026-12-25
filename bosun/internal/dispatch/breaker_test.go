@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
@@ -126,5 +127,22 @@ func TestBreakerCountsOnlySilentStalls(t *testing.T) {
 				t.Fatalf("dispatched %q, raised %q\n%s", dispatched(n), s.raised, out)
 			}
 		})
+	}
+}
+
+// A triage record that already waits is a stall by its phase, whatever its summary says.
+func TestBreakerReadsTheStallFromThePhase(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), breaker.File)
+	gh := triageGH(t, stallIssue("o/r", 1), stallIssue("o/r", 2))
+	n := &notes{}
+	breakerPass(t, path, n, gh, nil)
+	running(n, "r-1", "r-2")
+	for i := range n.day.Items {
+		n.day.Items[i].State, n.day.Items[i].Phase, n.day.Items[i].Summary = "WAITING", claim.PhaseStalled, "reworded"
+	}
+	s, out := breakerPass(t, path, n, gh, nil)
+	if s.raised[string(events.Stalls)+" o/r"] == "" {
+		t.Fatalf("raised %q\n%s", s.raised, out)
 	}
 }

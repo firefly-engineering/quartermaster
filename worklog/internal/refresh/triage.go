@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -217,7 +218,7 @@ func left(is tracker.Issue, rec *record.Record) string {
 		}
 	}
 	if slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) }) {
-		answered := strings.HasPrefix(rec.Summary, tracker.TriageAnswerPrefix)
+		_, answered := claim.Answer(rec.Summary)
 		if rec.State == note.InProgress || rec.State == note.Waiting && (rec.Asks() || answered) {
 			return ""
 		}

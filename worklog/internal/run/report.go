@@ -103,7 +103,7 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 	switch rep.State {
 	case ReportWaiting:
 		if _, ok := record.AskedPhase(rep.Summary); !ok {
-			return Report{}, errors.New("a WAITING summary must start with `question:` or `stuck:`")
+			return Report{}, errors.New("a WAITING summary must start with `" + record.QuestionPrefix + "` or `" + record.StuckPrefix + "`")
 		}
 		if len(rep.Changes) > 0 {
 			return Report{}, errors.New("a WAITING report has no changes")

@@ -70,6 +70,7 @@ type recordView struct {
 	Tier     string `json:"tier"`
 	Kind     string `json:"kind"`
 	Summary  string `json:"summary"`
+	Phase    string `json:"phase"`
 	PR       string `json:"pr"`
 	Model    string `json:"model"`
 	Harness  string `json:"harness"`
@@ -290,8 +291,11 @@ type Item struct {
 	Harness string
 	// Summary is the evidence or reason of its last transition.
 	Summary string
-	Pane    string // its dispatch marker's pane, "" for none
-	Ws      string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
+	// Phase is how far its worker's run has got, "" with no run (ADR 0028): what says why a
+	// WAITING record waits.
+	Phase string
+	Pane  string // its dispatch marker's pane, "" for none
+	Ws    string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
 	// first and space-separated (a git ref name holds no space, and Item stays comparable);
 	// empty for a run whose worker pushes itself.
@@ -347,7 +351,7 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 // item is r as bosun's Item.
 func (r recordView) item() Item {
 	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness,
-		Summary: r.Summary, Branches: strings.Join(r.Branches, " "), Closed: r.Closed, Reopened: r.Reopened}
+		Summary: r.Summary, Phase: r.Phase, Branches: strings.Join(r.Branches, " "), Closed: r.Closed, Reopened: r.Reopened}
 	if r.Dispatch != nil {
 		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
 	}

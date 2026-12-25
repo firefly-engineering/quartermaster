@@ -188,7 +188,7 @@ func TestRankFormulaFollowsRank(t *testing.T) {
 	f := rank()
 	var last int
 	for _, part := range []string{
-		`state == "DONE"`, `state == "IN_REVIEW", 1`, `summary.startsWith("question:")`, `kind == "decision" || kind == "triage", 3`,
+		`state == "DONE"`, `state == "IN_REVIEW", 1`, `phase == "question"`, `summary.startsWith("question:")`, `kind == "decision" || kind == "triage", 3`,
 		`next.isEmpty() == false, 4`,
 	} {
 		i := strings.Index(f, part)
@@ -206,18 +206,18 @@ func TestRank(t *testing.T) {
 		want int
 	}{
 		"in review, no next":        {record.Record{State: note.InReview}, RankReview},
-		"in review, pinned":         {record.Record{State: note.InReview, Next: 1, Summary: "question: x"}, RankReview},
-		"question":                  {record.Record{State: note.Waiting, Summary: "question: which?"}, RankAsked},
-		"stuck":                     {record.Record{State: note.Waiting, Summary: "stuck: CI"}, RankAsked},
-		"stalled":                   {record.Record{State: note.Waiting, Summary: "stalled: x"}, RankAsked},
-		"exited":                    {record.Record{State: note.Waiting, Summary: "worker exited: gone", Phase: record.PhaseExited}, RankAsked},
+		"in review, pinned":         {record.Record{State: note.InReview, Next: 1, Phase: record.PhaseQuestion}, RankReview},
+		"question":                  {record.Record{State: note.Waiting, Phase: record.PhaseQuestion}, RankAsked},
+		"stuck":                     {record.Record{State: note.Waiting, Phase: record.PhaseStuck}, RankAsked},
+		"stalled":                   {record.Record{State: note.Waiting, Phase: record.PhaseStalled}, RankAsked},
+		"exited":                    {record.Record{State: note.Waiting, Phase: record.PhaseExited}, RankAsked},
 		"decision":                  {record.Record{State: note.Waiting, Kind: record.KindDecision}, RankDecision},
 		"triage":                    {record.Record{State: note.Todo, Kind: record.KindTriage}, RankDecision},
 		"pinned":                    {record.Record{State: note.Todo, Next: 3}, RankPinned},
 		"plain":                     {record.Record{State: note.Todo, Kind: record.KindIssue, Summary: "queued"}, NotRanked},
 		"action kind is not ranked": {record.Record{State: note.Waiting, Kind: record.KindAction}, NotRanked},
 		"done and pinned":           {record.Record{State: note.Done, Next: 1}, NotRanked},
-		"dropped in review":         {record.Record{State: note.Dropped, Summary: "stuck:"}, NotRanked},
+		"dropped in review":         {record.Record{State: note.Dropped, Phase: record.PhaseStuck}, NotRanked},
 	} {
 		if got := Rank(tc.r); got != tc.want {
 			t.Errorf("%s: rank %d, want %d", name, got, tc.want)
@@ -230,7 +230,7 @@ func TestInReviewWithNoNextComesFirst(t *testing.T) {
 	t.Parallel()
 	review := Rank(record.Record{State: note.InReview})
 	for _, r := range []record.Record{
-		{State: note.Waiting, Summary: "question: x"}, {State: note.Waiting, Kind: record.KindDecision}, {State: note.Todo, Next: 1},
+		{State: note.Waiting, Phase: record.PhaseQuestion}, {State: note.Waiting, Kind: record.KindDecision}, {State: note.Todo, Next: 1},
 	} {
 		if got := Rank(r); got <= review {
 			t.Errorf("%+v ranks %d, not after IN_REVIEW's %d", r, got, review)
@@ -244,18 +244,19 @@ func TestInReviewWithNoNextComesFirst(t *testing.T) {
 func TestDeep(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		tier, summary string
-		want          bool
+		tier  string
+		phase record.Phase
+		want  bool
 	}{
 		"design":       {"design", "", true},
-		"architecture": {"architecture", "question: x", true},
-		"stuck":        {"", "stuck: CI is red", true},
-		"stuck, tier":  {"quick-fix", "stuck: x", true},
-		"question":     {"", "question: x", false},
+		"architecture": {"architecture", record.PhaseQuestion, true},
+		"stuck":        {"", record.PhaseStuck, true},
+		"stuck, tier":  {"quick-fix", record.PhaseStuck, true},
+		"question":     {"", record.PhaseQuestion, false},
 		"no tier":      {"", "", false},
-		"other tier":   {"complex-implementation", "stalled: x", false},
+		"other tier":   {"complex-implementation", record.PhaseStalled, false},
 	} {
-		if got := Deep(tc.tier, tc.summary); got != tc.want {
+		if got := Deep(tc.tier, tc.phase); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
 	}
@@ -285,7 +286,7 @@ func TestQuickAndDesignSplitTheWaitingFilter(t *testing.T) {
 	if quick[n] != "!"+design[n] {
 		t.Errorf("quick is %q, want the negation of design's %q", quick[n], design[n])
 	}
-	for _, want := range []string{`tier == "design"`, `tier == "architecture"`, `summary.startsWith("stuck:")`} {
+	for _, want := range []string{`tier == "design"`, `tier == "architecture"`, `phase == "stuck"`, `summary.startsWith("stuck:")`} {
 		if !strings.Contains(design[n], want) {
 			t.Errorf("deep lacks %s: %s", want, design[n])
 		}

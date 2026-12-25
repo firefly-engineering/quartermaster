@@ -63,15 +63,15 @@ func (r *run) breakerState(ctx context.Context, reader tracker.Triager, repo str
 			if !moved {
 				continue
 			}
-			rec.State, rec.Summary = "WAITING", claim.StalledPrefix
+			rec.State, rec.Phase = "WAITING", claim.PhaseStalled
 			// The pass's own copy too, so that it is not moved again.
 			for i, it := range r.byRef[rec.Ref] {
 				if it.ID == rec.ID {
-					r.byRef[rec.Ref][i].State, r.byRef[rec.Ref][i].Summary = rec.State, rec.Summary
+					r.byRef[rec.Ref][i].State, r.byRef[rec.Ref][i].Phase = rec.State, rec.Phase
 				}
 			}
 		}
-		stalled := rec.Kind == worklog.KindTriage && rec.State == "WAITING" && strings.HasPrefix(rec.Summary, claim.StalledPrefix)
+		stalled := rec.Kind == worklog.KindTriage && rec.State == "WAITING" && rec.Phase == claim.PhaseStalled
 		if stalled {
 			comments, err := reader.Comments(ctx, t.Ref)
 			if err != nil {

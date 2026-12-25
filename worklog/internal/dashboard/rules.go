@@ -1,7 +1,7 @@
 package dashboard
 
 import (
-	"strings"
+	"slices"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -11,12 +11,10 @@ import (
 // The words of the dashboard's rules. The views' formulas are generated from them and the Go
 // functions below read them, so the base and a caller (bosun's pulse) cannot drift apart.
 var (
-	// AskedPrefixes are the summary prefixes of a record that asks something of the developer.
-	AskedPrefixes = record.AskedPrefixes
 	// DeepTiers are the tiers of work that needs a design session with the developer.
 	DeepTiers = []string{"design", "architecture"}
-	// DeepPrefix is the summary prefix that makes a record deep whatever its tier.
-	DeepPrefix = record.StuckPrefix
+	// DeepPhase is the phase that makes a record deep whatever its tier.
+	DeepPhase = record.PhaseStuck
 	// DecisionKinds are the kinds that rank as decisions in *Next*.
 	DecisionKinds = []record.Kind{record.KindDecision, record.KindTriage}
 )
@@ -29,25 +27,20 @@ const AboveMark = "↑ "
 const (
 	NotRanked    = 0
 	RankReview   = 1 // the PR waits on review
-	RankAsked    = 2 // the summary asks something
+	RankAsked    = 2 // it asks something
 	RankDecision = 3 // a decision or a triage
 	RankPinned   = 4 // the developer pinned it with `next`
 )
 
 // Deep reports whether a record that waits on the developer needs a design session (the
 // *Design session* view) rather than quick feedback: its tier is one of DeepTiers, or its
-// summary starts with DeepPrefix. It is the one rule the view, the page and bosun's pulse share.
-func Deep(tier, summary string) bool {
-	for _, t := range DeepTiers {
-		if tier == t {
-			return true
-		}
-	}
-	return strings.HasPrefix(summary, DeepPrefix)
+// phase is DeepPhase. It is the one rule the view, the page and bosun's pulse share.
+func Deep(tier string, phase record.Phase) bool {
+	return slices.Contains(DeepTiers, tier) || phase == DeepPhase
 }
 
 // Rank is the rank of a record in *Next*, the Go twin of the base's `rank` formula: IN_REVIEW,
-// then a summary that asks, then a decision or triage, then a pinned `next`; anything else is
+// then a record that asks, then a decision or triage, then a pinned `next`; anything else is
 // NotRanked. A finished record is NotRanked too: *Next* lists open work.
 func Rank(r record.Record) int {
 	switch {
@@ -65,14 +58,7 @@ func Rank(r record.Record) int {
 	return NotRanked
 }
 
-func isDecision(k record.Kind) bool {
-	for _, d := range DecisionKinds {
-		if k == d {
-			return true
-		}
-	}
-	return false
-}
+func isDecision(k record.Kind) bool { return slices.Contains(DecisionKinds, k) }
 
 // AboveMinimum reports whether model ranks strictly above tier's minimum model in cfg (ADR 0024),
 // the Go twin of the base's `model` formula mark. An empty model, a model not in cfg.Models, or

@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
 
@@ -47,7 +48,7 @@ const partHeader = "bosun re-dispatched these items to fix what their PRs lack, 
 const MaxUnblocksPerDay = 3
 
 // stuckSummary is the summary of the transition to WAITING that an item over the cap gets.
-var stuckSummary = fmt.Sprintf("stuck: unblocked %d times today", MaxUnblocksPerDay)
+var stuckSummary = fmt.Sprintf("%s unblocked %d times today", claim.StuckPrefix, MaxUnblocksPerDay)
 
 // evidence is what a PR lacks that bosun has not yet acted on.
 type evidence struct {

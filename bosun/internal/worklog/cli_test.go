@@ -287,7 +287,7 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?", Phase: "question"}) {
 		t.Errorf("after WAITING: %+v, %v", day.Items, err)
 	}
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
@@ -306,7 +306,7 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "which-repo-eng-2", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?", Phase: "question"}) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
 	}
 

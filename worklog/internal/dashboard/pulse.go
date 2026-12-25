@@ -33,7 +33,7 @@ type Counts struct {
 }
 
 // Waiting is the Go twin of the filter *Quick feedback* and *Design session* share: an open
-// record that asks something of the developer, by its summary while WAITING or by its kind.
+// record that asks something of the developer, by its phase while WAITING or by its kind.
 func Waiting(r *record.Record) bool {
 	if r.State == note.Done || r.State == note.Dropped {
 		return false
@@ -62,7 +62,7 @@ func Count(rs []*record.Record) Counts {
 		if r.State == note.InReview {
 			c.Quick++ // a PR waiting on review is the developer's to look at
 		} else if Waiting(r) {
-			if Deep(r.Tier, r.Summary) {
+			if Deep(r.Tier, r.Phase) {
 				c.Deep++
 			} else {
 				c.Quick++

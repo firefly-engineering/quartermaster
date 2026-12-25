@@ -9,15 +9,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
-
-// stuckPrefix starts the summary of a WAITING item whose dispatch escalated and waits on a
-// human to start it (spec §9.2, §11).
-const stuckPrefix = record.StuckPrefix
-
-// questionPrefix starts the summary of a WAITING item that asks the user something.
-const questionPrefix = record.QuestionPrefix
 
 // AttentionInput is attention's input.
 type AttentionInput struct {
@@ -27,7 +19,7 @@ type AttentionInput struct {
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
 	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the record whose dispatch marker records it"`
-	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING with a summary starting question:, stuck: or stalled: or in phase exited, and every open record labelled decision, triage, ritual or event"`
+	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING on the developer (its phase question, stuck, stalled, exited or refused-report, or its publish refused), and every open record labelled decision, triage, ritual or event"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or a record could not be read"`
 }
 
@@ -48,8 +40,8 @@ type AsyncView struct {
 	Item    string `json:"item" jsonschema:"the record id"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; publish refused: a WAITING sandboxed run whose changes the publisher refused, the gate and why in text (worklog publish <id> --force passes deny, size and verdict); exited: a WAITING item whose fresh worker is gone without moving it (text after worker exited:); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
-	Text    string `json:"text,omitempty" jsonschema:"why question: the question, the item's summary after question:; why stuck: the summary after stuck:; why stalled: the summary after stalled:; why exited: the summary after worker exited:; why ritual: the check's reason"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, the gate and why in text (worklog publish <id> --force passes deny, size and verdict); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
+	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled, exited or publish refused: the item's summary, without its leading question:, stuck:, stalled:, worker exited: or publish refused:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
@@ -96,17 +88,17 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane}
 		waiting := r.State == note.Waiting
 		switch {
-		case waiting && strings.HasPrefix(r.Summary, questionPrefix):
-			v.Why, v.Text = "question", strings.TrimSpace(strings.TrimPrefix(r.Summary, questionPrefix))
-		case waiting && strings.HasPrefix(r.Summary, stuckPrefix):
-			v.Why, v.Text, v.Tier = "stuck", strings.TrimSpace(strings.TrimPrefix(r.Summary, stuckPrefix)), r.Tier
+		case r.Phase == record.PhaseRefused:
+			v.Why, v.Text = "publish refused", r.Reason()
+		case waiting && r.Phase == record.PhaseQuestion:
+			v.Why, v.Text = "question", r.Reason()
+		case waiting && r.Phase == record.PhaseStuck:
+			v.Why, v.Text, v.Tier = "stuck", r.Reason(), r.Tier
 			v.Ref = refString(r)
-		case waiting && strings.HasPrefix(r.Summary, run.RefusedPrefix):
-			v.Why, v.Text = "publish refused", strings.TrimSpace(strings.TrimPrefix(r.Summary, run.RefusedPrefix))
-		case waiting && strings.HasPrefix(r.Summary, run.StalledPrefix):
-			v.Why, v.Text = "stalled", strings.TrimSpace(strings.TrimPrefix(r.Summary, run.StalledPrefix))
 		case waiting && r.Phase == record.PhaseExited:
-			v.Why, v.Text = "exited", strings.TrimSpace(strings.TrimPrefix(r.Summary, record.ExitedPrefix))
+			v.Why, v.Text = "exited", r.Reason()
+		case waiting && r.Phase.Traits().WaitsOnDeveloper:
+			v.Why, v.Text = "stalled", r.Reason()
 		case r.Kind == record.KindDecision:
 			v.Why = "decision"
 		case r.Kind == record.KindTriage:

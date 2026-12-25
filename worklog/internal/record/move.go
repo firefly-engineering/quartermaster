@@ -36,6 +36,11 @@ func (r *Record) Move(to note.State, summary, date string) error {
 	if summary != "" {
 		r.SetSummary(summary)
 	}
+	// A restate that gives another reason ends the phase, for the next write to read it
+	// (settle). A refused publish stays one, to be tried again.
+	if from == note.Waiting && to == note.Waiting && r.Phase != PhaseRefused && r.restates(summary) {
+		r.Phase = ""
+	}
 	if to == note.Done || to == note.Dropped {
 		if from != to || r.Closed == "" {
 			r.Closed = date
