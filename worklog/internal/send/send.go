@@ -336,7 +336,7 @@ const ClosingSandboxed = "When this is done, commit your work, leaving `.quarter
 	"\"changes\": [{\"bookmark\": \"<name>\", \"title\": \"<one line>\", \"body\": \"<markdown>\"}]}. " +
 	"IN_REVIEW: the work is ready to be published, with one change per bookmark of your commits, bottom of the stack first. " +
 	"Create each bookmark you name on its commit before you write the report: a report naming a bookmark that does not exist is refused. " +
-	"WAITING: you cannot go on, and the summary starts with `question:` or `stuck:`, with no changes. " +
+	"WAITING: you cannot go on, and the summary starts with `" + record.QuestionPrefix + "` or `" + record.StuckPrefix + "`, with no changes. " +
 	"Either report may add \"followups\": [{\"title\": \"<one line>\", \"body\": \"<markdown>\", \"repo\": \"<owner/repo, optional>\"}], " +
 	"at most three, filed for you as issues: each is something you found beside the ticket that deserves its own issue, never a part of the ticket left undone. " +
 	"Then stop."

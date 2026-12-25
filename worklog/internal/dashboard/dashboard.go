@@ -152,27 +152,39 @@ func startsWithAny(prefixes []string) string {
 	return fmt.Sprintf("(%s.isEmpty() == false && (%s))", record.KeySummary, strings.Join(or, " || "))
 }
 
-// deep is the expression of Deep: a design tier, or a summary that says the work is stuck.
+// phased is the expression for a record in one of phases, or, for a WAITING one not written
+// since the phase was a key, with a summary starting with one of prefixes.
+func phased(phases []record.Phase, prefixes []string) string {
+	var or []string
+	for _, p := range phases {
+		or = append(or, fmt.Sprintf("%s == %q", record.KeyPhase, p))
+	}
+	return fmt.Sprintf("(%s || (%s && %s.isEmpty() && %s.isEmpty() && %s))", strings.Join(or, " || "),
+		is(record.KeyState, note.Waiting), record.KeyPhase, record.KeyOldPublish, startsWithAny(prefixes))
+}
+
+// asked is the expression of record.Phase.Asks.
+func asked() string {
+	var phases []record.Phase
+	for _, p := range record.Phases() {
+		if p.Asks() {
+			phases = append(phases, p)
+		}
+	}
+	return phased(phases, record.AskedPrefixes)
+}
+
+// deep is the expression of Deep: a design tier, or a worker that is stuck.
 func deep() string {
 	var or []string
 	for _, t := range DeepTiers {
 		or = append(or, fmt.Sprintf("%s == %q", record.KeyTier, t))
 	}
-	return "(" + strings.Join(append(or, startsWithAny([]string{DeepPrefix})), " || ") + ")"
-}
-
-// asked is the expression of record.Asks, by the summary or the phase. A phase it names is
-// only a WAITING record's, or a finished one's.
-func asked() string {
-	or := []string{startsWithAny(AskedPrefixes)}
-	for _, p := range record.AskedPhases() {
-		or = append(or, fmt.Sprintf("%s == %q", record.KeyPhase, p))
-	}
-	return "(" + strings.Join(or, " || ") + ")"
+	return "(" + strings.Join(append(or, phased([]record.Phase{DeepPhase}, []string{record.StuckPrefix})), " || ") + ")"
 }
 
 // waiting is the filter of what waits on the developer: a record that asks something of them,
-// by its summary or by its kind, not finished. *Quick feedback* and *Design session* split it
+// by its phase or by its kind, not finished. *Quick feedback* and *Design session* split it
 // by Deep.
 func waiting() []string {
 	var kinds []string
@@ -193,10 +205,9 @@ func action() string {
 }
 
 // asks and blocked are the two ways a record waits on the developer, the parts of
-// record.WaitsOnDeveloper: by its summary or phase, or by its pane.
+// record.WaitsOnDeveloper: by its phase, or by its pane.
 func asks() string {
-	return fmt.Sprintf("((%s && %s) || %s)", is(record.KeyState, note.Waiting),
-		asked(), refused())
+	return fmt.Sprintf("((%s && %s) || %s)", is(record.KeyState, note.Waiting), asked(), refused())
 }
 
 func blocked() string { return record.KeyBlocked + " == true" }

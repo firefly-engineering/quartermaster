@@ -406,8 +406,8 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	if !u.follows() {
 		return u, true, nil
 	}
-	if rest, ok := strings.CutPrefix(u.record.Summary, tracker.TriageAnswerPrefix); ok && u.record.State == "WAITING" {
-		u.answer = strings.TrimSpace(rest)
+	if answer, ok := claim.Answer(u.record.Summary); ok && u.record.State == "WAITING" {
+		u.answer = answer
 	}
 	if !u.answered() && len(u.others) == 0 {
 		return u, false, nil // nothing changed since it was triaged
@@ -549,13 +549,13 @@ func candidatePrompt(u triageCandidate, id string) string {
 		b.WriteString("A duplicate, or a request already implemented, is closed with a comment naming the other issue or the code, and the record moved to `DONE`.")
 	}
 	b.WriteString("\n- *needs the developer*: comment your findings, leave the labels, and move the record to `WAITING` with the summary " +
-		"`question: <each question, with your recommendation>`.")
+		"`" + claim.QuestionPrefix + " <each question, with your recommendation>`.")
 	if !u.maySettle() {
 		b.WriteString(" An issue that would otherwise be settled ends here too, a duplicate or an implemented one included: " +
-			"put the proposed agent brief in your comment and ask `question: approve?` with what you propose. " +
+			"put the proposed agent brief in your comment and ask `" + claim.QuestionPrefix + " approve?` with what you propose. " +
 			"Do not add `" + tracker.Label + "`, do not edit the body and do not close the issue.")
 	}
 	b.WriteString("\n- *needs the reporter*: add `" + tracker.LabelNeedsInfo + "`, comment your triage notes, and move the record to `WAITING` with " +
-		"`question: ` naming what is awaited from them.")
+		"`" + claim.QuestionPrefix + " ` naming what is awaited from them.")
 	return b.String()
 }

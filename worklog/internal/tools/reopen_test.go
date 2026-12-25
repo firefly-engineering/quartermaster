@@ -170,9 +170,15 @@ func TestItemUpsertReopensAStalledTriage(t *testing.T) {
 	}
 	move("IN_PROGRESS", "dispatched")
 	move("WAITING", "question: which colour?")
-	if _, err := up(`{"ref":"acme/web#9","reopen":true}`); err == nil || !strings.Contains(err.Error(), "stalled:") {
+	if _, err := up(`{"ref":"acme/web#9","reopen":true}`); err == nil || !strings.Contains(err.Error(), "stalled") {
 		t.Errorf("a question: %v", err)
 	}
+	// Rewording a question is not a stall; a second dispatch that stalls is.
+	move("WAITING", "stalled: reworded")
+	if _, err := up(`{"ref":"acme/web#9","reopen":true}`); err == nil {
+		t.Error("a reworded question reopened")
+	}
+	move("IN_PROGRESS", "dispatched again")
 	move("WAITING", "stalled: triage agent idle in pane s/p")
 	out, err := up(`{"ref":"acme/web#9","reopen":true}`)
 	if err != nil {
@@ -264,5 +270,28 @@ func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
 		r1.Pane != r2.Pane || r1.Model != r2.Model || r1.Harness != r2.Harness ||
 		r1.Blocked != r2.Blocked || r1.WaitingSince != r2.WaitingSince || r1.Body != r2.Body {
 		t.Errorf("reopenTriage and refresh reopen diverged:\n  item_upsert: %+v\n  refresh:     %+v", r1, r2)
+	}
+}
+
+// A triage whose agent is gone is reopened as a stalled one is.
+func TestItemUpsertReopensAnExitedTriage(t *testing.T) {
+	t.Parallel()
+	d := recordDeps(t)
+	ctx := t.Context()
+	up := func(in string) (ItemUpsertOutput, error) { return d.itemUpsert(ctx, upsertJSON(t, in)) }
+	if _, err := up(`{"ref":"acme/web#9","title":"flaky","kind":"triage"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range [][2]string{{"IN_PROGRESS", "dispatched"}, {"WAITING", "worker exited: pane s/p is gone"}} {
+		if _, err := d.itemTransition(ctx, ItemTransitionInput{Item: "web-9", To: m[0], Summary: m[1]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := up(`{"ref":"acme/web#9","reopen":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Record.State != "TODO" {
+		t.Errorf("record %+v", out.Record)
 	}
 }

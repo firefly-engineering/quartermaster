@@ -16,16 +16,16 @@ func TestWaitsOnDeveloper(t *testing.T) {
 		r    Record
 		want bool
 	}{
-		{"question", Record{State: note.Waiting, Summary: "question: which?"}, true},
-		{"stuck", Record{State: note.Waiting, Summary: "stuck: no repo"}, true},
-		{"stalled", Record{State: note.Waiting, Summary: "stalled: idle"}, true},
+		{"question", Record{State: note.Waiting, Phase: PhaseQuestion}, true},
+		{"stuck", Record{State: note.Waiting, Phase: PhaseStuck}, true},
+		{"stalled", Record{State: note.Waiting, Phase: PhaseStalled}, true},
 		{"refused", Record{State: note.Waiting, Summary: "publish refused: deny: x", Phase: PhaseRefused}, true},
 		{"refused, whatever its state", Record{State: note.InProgress, Phase: PhaseRefused}, true},
 		{"blocked", Record{State: note.InProgress, Blocked: true}, true},
-		{"exited", Record{State: note.Waiting, Summary: "worker exited: pane w1/p1 is gone", Phase: PhaseExited}, true},
-		{"other summary", Record{State: note.Waiting, Summary: "worker exited"}, false},
-		{"done", Record{State: note.Done, Summary: "question: which?", Blocked: true}, false},
-		{"event", Record{State: note.Waiting, Kind: KindEvent, Summary: "stuck: x"}, false},
+		{"exited", Record{State: note.Waiting, Phase: PhaseExited}, true},
+		{"a summary alone", Record{State: note.Waiting, Summary: "question: which?"}, false},
+		{"done", Record{State: note.Done, Phase: PhaseQuestion, Blocked: true}, false},
+		{"event", Record{State: note.Waiting, Kind: KindEvent, Phase: PhaseStuck}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

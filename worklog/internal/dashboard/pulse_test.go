@@ -57,9 +57,9 @@ func TestCount(t *testing.T) {
 		rec(note.Todo, record.KindBatch, func(r *record.Record) { r.Route = "/mass-implement" }),
 		rec(note.Todo, record.KindIssue, nil), // the backlog
 		rec(note.InReview, record.KindIssue, nil),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Summary = "question: which?" }),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Summary = "stuck: no repo" }),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Summary = "worker exited" }), // asks nothing
+		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Phase = record.PhaseQuestion }),
+		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Phase = record.PhaseStuck }),
+		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Phase = record.PhaseExited }),
 		rec(note.Todo, record.KindDecision, func(r *record.Record) { r.Tier = "design" }),
 		rec(note.Todo, record.KindTriage, nil),
 		rec(note.Todo, record.KindEvent, nil),
@@ -69,7 +69,7 @@ func TestCount(t *testing.T) {
 			r.Summary, r.Phase = "publish refused: deny: x", record.PhaseRefused
 		}),
 	}
-	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 4, Deep: 2, OnYou: 4}
+	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 5, Deep: 2, OnYou: 5}
 	if got := Count(rs); got != want {
 		t.Errorf("counts = %+v, want %+v", got, want)
 	}

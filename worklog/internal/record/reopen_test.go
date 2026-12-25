@@ -48,7 +48,7 @@ func TestCheckReopen(t *testing.T) {
 			}
 		}
 	}
-	stalled := &Record{ID: "x", Kind: KindTriage, State: note.Waiting, Summary: "stalled: idle"}
+	stalled := &Record{ID: "x", Kind: KindTriage, State: note.Waiting, Summary: "stalled: idle", Phase: PhaseStalled}
 	for _, by := range all {
 		if err := stalled.CheckReopen(by); (err == nil) != (by == ByDeveloper) {
 			t.Errorf("stalled triage by %s: %v", by, err)

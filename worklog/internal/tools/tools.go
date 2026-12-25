@@ -175,7 +175,7 @@ func All(d Deps) []Tool {
 			Name: "attention", Verb: "attention", ReadOnly: true,
 			Description: "List what waits on the user, read-only (ADR 0014, ADR 0018). in_session: every agent pane whose " +
 				"program reports blocked, with the record whose dispatch marker records the pane, if any. async: every " +
-				"open record that is WAITING with a summary starting question:, stuck: (with its tier) or stalled:, and " +
+				"open record that is WAITING on a question, a stuck (with its tier) or a stalled worker, or whose publish was refused, and " +
 				"every open record of kind decision, triage, ritual or event. Each has its project, record id and pane " +
 				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +
 				"warning says so",

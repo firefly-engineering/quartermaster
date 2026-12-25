@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -36,12 +34,16 @@ var reopens = map[Requester]struct {
 	ByRituals:   {[]note.State{note.Done}, []Kind{KindRitual}},
 }
 
+// stopped are the phases of a WAITING triage record whose agent is gone, which the developer may
+// reopen too.
+var stopped = []Phase{PhaseStalled, PhaseExited, PhaseRefusedReport}
+
 // ErrNoReopen is the error of a reopen the table does not allow.
 var ErrNoReopen = errors.New("it cannot be reopened")
 
 // CheckReopen reports why by cannot reopen r, nil when it can. Beside the table, the developer
-// may also reopen a triage record that is `WAITING` because its agent stalled, to have its issue
-// triaged again.
+// may also reopen a triage record that is `WAITING` because its agent stalled or exited, to have
+// its issue triaged again.
 func (r *Record) CheckReopen(by Requester) error {
 	kind := r.Kind
 	if kind == "" {
@@ -51,11 +53,11 @@ func (r *Record) CheckReopen(by Requester) error {
 	if slices.Contains(rule.from, r.State) && slices.Contains(rule.kinds, kind) && !r.Done {
 		return nil
 	}
-	if by == ByDeveloper && kind == KindTriage && r.State == note.Waiting && strings.HasPrefix(r.Summary, claim.StalledPrefix) {
+	if by == ByDeveloper && kind == KindTriage && r.State == note.Waiting && slices.Contains(stopped, r.Phase) {
 		return nil
 	}
-	return fmt.Errorf("%s is a %s %s record: %w by %s (the developer may reopen a DONE or DROPPED record, or a triage one WAITING with a %s summary)",
-		r.ID, r.State, kind, ErrNoReopen, by, claim.StalledPrefix)
+	return fmt.Errorf("%s is a %s %s record: %w by %s (the developer may reopen a DONE or DROPPED record, or a triage one WAITING because its agent stalled or exited)",
+		r.ID, r.State, kind, ErrNoReopen, by)
 }
 
 // Reopen moves r back to `TODO`, after CheckReopen, with nothing of its last run. Its branches
