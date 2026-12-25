@@ -36,6 +36,7 @@ const (
 	KeyNext       = "next"
 	KeyRun        = "run"
 	KeyPane       = "pane"
+	KeyOldPanes   = "old_panes"
 	KeyWS         = "ws"
 	KeyModel      = "model"
 	KeyHarness    = "harness"
@@ -97,13 +98,16 @@ type Record struct {
 	Summary string // plain prose: SetSummary writes it
 	PR      string // the PR's URL or `owner/repo#N`, as written
 	// Links are the other URLs the summary linked, in the order they appeared.
-	Links   []string
-	Next    int    // the rank in *Next*; 0 is not ranked
-	Run     string // the ▶ URL
-	Pane    string // the dispatch marker: the pane last sent to
-	WS      string // the dispatch marker: a fresh dispatch's workspace
-	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
-	Harness string // the harness it runs through, by its config name
+	Links []string
+	Next  int    // the rank in *Next*; 0 is not ranked
+	Run   string // the ▶ URL
+	Pane  string // the dispatch marker: the pane last sent to; SetPane changes it
+	// OldPanes are the panes of triage agents the record no longer uses, whose tabs refresh has
+	// yet to close (ADR 0027).
+	OldPanes []string
+	WS       string // the dispatch marker: a fresh dispatch's workspace
+	Model    string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
+	Harness  string // the harness it runs through, by its config name
 	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
 	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
 	// antigravity too.
@@ -255,6 +259,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Labels, err = list(m, KeyLabels); err != nil {
 		return err
 	}
+	if r.OldPanes, err = list(m, KeyOldPanes); err != nil {
+		return err
+	}
 	if r.Links, err = list(m, KeyLinks); err != nil {
 		return err
 	}
@@ -340,6 +347,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setNext(m, r.Next))
 	set(setStr(m, KeyRun, r.Run, false))
 	set(setStr(m, KeyPane, r.Pane, false))
+	set(setList(m, KeyOldPanes, r.OldPanes))
 	set(setStr(m, KeyWS, r.WS, false))
 	set(setStr(m, KeyModel, r.Model, false))
 	set(setStr(m, KeyHarness, r.Harness, false))
@@ -397,6 +405,22 @@ func (r *Record) Bytes() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// SetPane makes pane the record's, "" for none. The pane it replaces joins OldPanes when it was
+// a triage agent's: of a record of kind triage with no ws. So a caller that changes the kind or
+// the ws of a record calls it first. The new pane leaves OldPanes.
+func (r *Record) SetPane(pane string) {
+	if r.Kind == KindTriage && r.WS == "" && r.Pane != "" && !slices.Contains(r.OldPanes, r.Pane) {
+		r.OldPanes = append(r.OldPanes, r.Pane)
+	}
+	r.Pane = pane
+	r.DropOldPane(pane)
+}
+
+// DropOldPane takes pane out of OldPanes.
+func (r *Record) DropOldPane(pane string) {
+	r.OldPanes = slices.DeleteFunc(r.OldPanes, func(p string) bool { return p == pane })
+}
+
 // property is a key outside the schema, written as a string.
 type property struct{ key, val string }
 
@@ -407,7 +431,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -476,6 +500,7 @@ func (r *Record) AgentRunning() bool { return vocab.AgentRunning(r.State.String(
 func (r *Record) Clone() *Record {
 	c := *r
 	c.Labels = slices.Clone(r.Labels)
+	c.OldPanes = slices.Clone(r.OldPanes)
 	c.Links = slices.Clone(r.Links)
 	c.Branches = slices.Clone(r.Branches)
 	c.Forced = slices.Clone(r.Forced)

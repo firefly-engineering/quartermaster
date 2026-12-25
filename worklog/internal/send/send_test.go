@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1023,6 +1024,14 @@ func TestTriageHasItsOwnAgent(t *testing.T) {
 			if got, _, _ := strings.Cut(sent(t, f), "\n"); got != c.want {
 				t.Errorf("prompted %s, want %s; writes:\n%s", got, c.want, f.Writes())
 			}
+			// A replaced triage agent's pane is kept, for refresh to close.
+			var old []string
+			if c.id == "tri" && c.pane != "" && c.want != c.pane {
+				old = []string{c.pane}
+			}
+			if r := getRecord(t, vault, "tri"); !slices.Equal(r.OldPanes, old) {
+				t.Errorf("old panes %q, want %q", r.OldPanes, old)
+			}
 		})
 	}
 }
@@ -1040,6 +1049,37 @@ func TestTriagePromptFailsClosesItsAgent(t *testing.T) {
 	}
 	if !strings.Contains(f.Writes(), "close wZ/t9\n") {
 		t.Errorf("writes:\n%s", f.Writes())
+	}
+}
+
+// TestTriageClaimKeepsTheReplacedPane: a claim that puts another agent's pane on a triage record
+// keeps the replaced one, and a prompt that fails leaves both as they were.
+func TestTriageClaimKeepsTheReplacedPane(t *testing.T) {
+	t.Parallel()
+	for name, fail := range map[string]bool{"prompted": false, "prompt fails": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vault, s, f := setup(t, rex.Idle)
+			writeRecord(t, vault, "tri", "state: WAITING\nkind: triage\ntitle: t\nrepo: o/trunk\npane: wZ/p7\nold_panes: [wZ/p3]\n", "trunk", "/triage x")
+			f.Edit(func(st *rextest.State) {
+				st.Agent(rex.Agent{Kind: "claude", Name: "trunk-triage-claude-default", Workspace: "wZ", Tab: "wZ/t7", Pane: "wZ/p7", Cwd: "/src/trunk", Status: rex.Working})
+				if fail {
+					st.Fail = map[string]string{"prompt": ""}
+				}
+			})
+			s.Unattended = true
+			_, err := s.Claim(context.Background(), vault, date, "tri", "", "dispatched")
+			if (err != nil) != fail {
+				t.Fatalf("err %v", err)
+			}
+			pane, old := "wZ/p9", []string{"wZ/p3", "wZ/p7"}
+			if fail {
+				pane, old = "wZ/p7", []string{"wZ/p3"}
+			}
+			if r := getRecord(t, vault, "tri"); r.Pane != pane || !slices.Equal(r.OldPanes, old) {
+				t.Errorf("pane %q, old panes %q, want %q and %q", r.Pane, r.OldPanes, pane, old)
+			}
+		})
 	}
 }
 

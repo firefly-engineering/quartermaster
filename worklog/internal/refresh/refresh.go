@@ -139,7 +139,7 @@ type Applied struct {
 	Status  string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
 	Links   []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
 	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
-	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch or triage, or a TODO record whose send pane is gone: the pane dropped from its marker"`
+	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch or triage, or a TODO record whose send pane is gone: the pane dropped from its marker, or from its old panes"`
 	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch or triage: the tab closed with it; absent when it was gone already or is kept"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
 	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
@@ -175,6 +175,7 @@ type Plan struct {
 	held     []Held
 	warnings []string
 	panes    []paneOp            // what records say of their panes (panes.go), changed after the moves
+	oldPanes []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
 	triage   []triageOp          // the triage records' changes (triage.go), made after the moves
 	followed []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
 	watch    watched             // what was read of GitHub, kept by KeepRead (watch.go)
@@ -654,6 +655,11 @@ func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Sk
 		applied = append(applied, a)
 	}
 	a, s, err := p.applyPanes(tx)
+	applied, skipped = append(applied, a...), append(skipped, s...)
+	if err != nil {
+		return applied, skipped, err
+	}
+	a, s, err = p.applyOldPanes(tx)
 	applied, skipped = append(applied, a...), append(skipped, s...)
 	if err != nil {
 		return applied, skipped, err

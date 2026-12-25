@@ -44,5 +44,6 @@ there ([#591](https://github.com/firefly-engineering/quartermaster/issues/591)).
 reuses an idle agent, so one agent triaged issue after issue: it carried each issue's untrusted
 text, and the developer's answers, into the next triage, and each later triage paid for the
 earlier ones' context. Now each triage starts an agent, which stays while its record waits on the
-developer and is sent the answer; `refresh` closes its tab once the triage is over
+developer and is sent the answer; `refresh` closes its tab once the triage is over, or once the
+record no longer uses it ([#610](https://github.com/firefly-engineering/quartermaster/issues/610))
 ([spec §9.1](../spec.md#91-the-button-and-worklog-send)).

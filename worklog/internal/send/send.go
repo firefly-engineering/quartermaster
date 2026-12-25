@@ -466,7 +466,8 @@ func (s Sender) record(ctx context.Context, p Prompt, pane string, on channel.Re
 				return "", err
 			}
 			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) {
-				r.Pane, r.Model, r.Harness = pane, on.Model, on.HarnessName
+				r.SetPane(pane)
+				r.Model, r.Harness = on.Model, on.HarnessName
 				r.StartRun()
 			})
 			return "claim " + p.Item + " to pane " + pane, err
@@ -475,7 +476,8 @@ func (s Sender) record(ctx context.Context, p Prompt, pane string, on channel.Re
 		// orphan its tab and checkout, which refresh closes and removes by the marker, and its
 		// model and harness are the worker's.
 		if r.WS == "" {
-			r.Pane, r.Model, r.Harness = pane, on.Model, on.HarnessName
+			r.SetPane(pane)
+			r.Model, r.Harness = on.Model, on.HarnessName
 		}
 		if err := tx.Update(r); err != nil {
 			return "", err

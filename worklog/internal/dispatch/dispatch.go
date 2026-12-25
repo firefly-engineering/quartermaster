@@ -490,7 +490,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
 		prev, err = tx.Claim(rec.ID, s.summary(), date, func(r *record.Record) {
 			r.StartRun()
-			r.Pane, r.WS, r.Model, r.Harness = pane, ws, on.Model, on.HarnessName
+			r.SetPane(pane) // before ws is set
+			r.WS, r.Model, r.Harness = ws, on.Model, on.HarnessName
 			r.Session, r.Account = s.id, s.account
 		})
 		return "claim " + rec.ID + " for pane " + pane, err
