@@ -45,7 +45,7 @@ type Update struct {
 	// read is the record's summary when read.
 	read string
 	// resume is the fallback summary for a WAITING record whose report is read again (refused, or
-	// waiting on a worker's question: or stuck:): when non-empty, Begin moves it back to
+	// waiting on a worker that asked, stalled or exited): when non-empty, Begin moves it back to
 	// IN_PROGRESS, which From already names, before the rest applies.
 	resume string
 }
@@ -61,10 +61,11 @@ func (u Update) transition(s note.State, summary string) Update {
 	return u
 }
 
-// refusedReport is u as the move to WAITING on a report that failed a check.
-func (u Update) refusedReport(reason, pane string) Update {
+// refusedReport is u as the move to WAITING on a report that failed a check; worker is what
+// its worker did, as RefusedSummary takes it.
+func (u Update) refusedReport(reason, worker string) Update {
 	u.phase = record.PhaseRefusedReport
-	return u.transition(note.Waiting, RefusedSummary(reason, pane))
+	return u.transition(note.Waiting, RefusedSummary(reason, worker))
 }
 
 // Was is the state the record must still be in.
@@ -231,8 +232,19 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 		switch {
 		case r.reason == "":
 			u = resumed("its report passes now")
-		case r.refused && RefusedSummary(r.reason, rec.Pane) != rec.Summary:
-			return settle(resumed("its report passes now").refusedReport(r.reason, rec.Pane))
+		case r.refused && RefusedSummary(r.reason, idleIn(rec.Pane)) != rec.Summary:
+			// The reason changed, or the worker that left it was gone, which only rex says. A rex
+			// that fails, or a worker back at work, leaves the summary until a later refresh.
+			var stopped Stopped
+			if rec.Pane != "" {
+				stopped, _ = d.Worker(ctx, rec.Pane, rec.WS)
+				if stopped.Summary == "" {
+					break
+				}
+			}
+			if worker := stopped.refusedWorker(rec.Pane); RefusedSummary(r.reason, worker) != rec.Summary {
+				return settle(resumed("its report passes now").refusedReport(r.reason, worker))
+			}
 		}
 	} else if reportWaiting(rec) {
 		switch {
@@ -240,9 +252,9 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 			// A worker answered in its pane reports from IN_PROGRESS.
 			u = resumed("report received")
 		case r.refused && rec.Pane != "":
-			// An answered worker that idled on a bad report surfaces why, and reportWasRefused keeps reading it.
-			if stopped, _ := d.Worker(ctx, rec.Pane, rec.WS); stopped.Phase == record.PhaseStalled {
-				return settle(resumed("report received").refusedReport(r.reason, rec.Pane))
+			// A worker that stopped on a bad report surfaces why, and reportWasRefused keeps reading it.
+			if stopped, _ := d.Worker(ctx, rec.Pane, rec.WS); stopped.Summary != "" {
+				return settle(resumed("report received").refusedReport(r.reason, stopped.refusedWorker(rec.Pane)))
 			}
 		}
 	}

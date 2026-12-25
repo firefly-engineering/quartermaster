@@ -22,6 +22,7 @@ func TestWaitsOnDeveloper(t *testing.T) {
 		{"refused", Record{State: note.Waiting, Summary: "publish refused: deny: x", Phase: PhaseRefused}, true},
 		{"refused, whatever its state", Record{State: note.InProgress, Phase: PhaseRefused}, true},
 		{"blocked", Record{State: note.InProgress, Blocked: true}, true},
+		{"exited", Record{State: note.Waiting, Summary: "worker exited: pane w1/p1 is gone", Phase: PhaseExited}, true},
 		{"other summary", Record{State: note.Waiting, Summary: "worker exited"}, false},
 		{"done", Record{State: note.Done, Summary: "question: which?", Blocked: true}, false},
 		{"event", Record{State: note.Waiting, Kind: KindEvent, Summary: "stuck: x"}, false},

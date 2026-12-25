@@ -41,13 +41,14 @@
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
 //     because its report was refused ([run.ReportRefusedPrefix]) is read too, and moves on once the
 //     report passes; so is one WAITING in phase question or stuck on its worker's own report, once
-//     the worker writes another summary or an IN_REVIEW report.
+//     the worker writes another summary or an IN_REVIEW report; and so is one whose worker
+//     stalled or exited, once the worker writes a report.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
 //     the name the dispatch gave it stopped without moving its item: it goes to WAITING with
-//     [run.StalledPrefix], for attention to list, naming why its report was refused when it left one
-//     that failed a check. A working or renamed agent, and a session's, move nothing.
+//     [run.StalledPrefix], for attention to list. Either stopped worker's summary names why its
+//     report was refused when it left one that failed a check. A working or renamed agent, and a session's, move nothing.
 //   - rex, for a TODO record with a pane and no ws (from a send): its pane gone from rex drops
 //     `pane` while keeping the record TODO, so bosun can pick it. A pane rex still lists is kept
 //     whatever its agent's status; a rex read failure leaves it too, with a skipped reason.

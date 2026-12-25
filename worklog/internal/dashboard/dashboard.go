@@ -161,6 +161,16 @@ func deep() string {
 	return "(" + strings.Join(append(or, startsWithAny([]string{DeepPrefix})), " || ") + ")"
 }
 
+// asked is the expression of record.Asks, by the summary or the phase. A phase it names is
+// only a WAITING record's, or a finished one's.
+func asked() string {
+	or := []string{startsWithAny(AskedPrefixes)}
+	for _, p := range record.AskedPhases() {
+		or = append(or, fmt.Sprintf("%s == %q", record.KeyPhase, p))
+	}
+	return "(" + strings.Join(or, " || ") + ")"
+}
+
 // waiting is the filter of what waits on the developer: a record that asks something of them,
 // by its summary or by its kind, not finished. *Quick feedback* and *Design session* split it
 // by Deep.
@@ -170,7 +180,7 @@ func waiting() []string {
 		kinds = append(kinds, fmt.Sprintf("%s == %q", record.KeyKind, k))
 	}
 	return append(open(), fmt.Sprintf("((%s && %s) || %s)",
-		is(record.KeyState, note.Waiting), startsWithAny(AskedPrefixes), strings.Join(kinds, " || ")))
+		is(record.KeyState, note.Waiting), asked(), strings.Join(kinds, " || ")))
 }
 
 // action is the formula of the action column: nothing for a finished record or one with no
@@ -186,7 +196,7 @@ func action() string {
 // record.WaitsOnDeveloper: by its summary or phase, or by its pane.
 func asks() string {
 	return fmt.Sprintf("((%s && %s) || %s)", is(record.KeyState, note.Waiting),
-		startsWithAny(AskedPrefixes), refused())
+		asked(), refused())
 }
 
 func blocked() string { return record.KeyBlocked + " == true" }
@@ -233,7 +243,7 @@ func rank() string {
 	return fmt.Sprintf("if(%s || %s, %d, if(%s, %d, if(%s, %d, if(%s, %d, if(%s.isEmpty() == false, %d, %d)))))",
 		is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), NotRanked,
 		is(record.KeyState, note.InReview), RankReview,
-		startsWithAny(AskedPrefixes), RankAsked,
+		asked(), RankAsked,
 		strings.Join(decisions, " || "), RankDecision,
 		record.KeyNext, RankPinned, NotRanked)
 }

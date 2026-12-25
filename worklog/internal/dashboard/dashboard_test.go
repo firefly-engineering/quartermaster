@@ -210,6 +210,7 @@ func TestRank(t *testing.T) {
 		"question":                  {record.Record{State: note.Waiting, Summary: "question: which?"}, RankAsked},
 		"stuck":                     {record.Record{State: note.Waiting, Summary: "stuck: CI"}, RankAsked},
 		"stalled":                   {record.Record{State: note.Waiting, Summary: "stalled: x"}, RankAsked},
+		"exited":                    {record.Record{State: note.Waiting, Summary: "worker exited: gone", Phase: record.PhaseExited}, RankAsked},
 		"decision":                  {record.Record{State: note.Waiting, Kind: record.KindDecision}, RankDecision},
 		"triage":                    {record.Record{State: note.Todo, Kind: record.KindTriage}, RankDecision},
 		"pinned":                    {record.Record{State: note.Todo, Next: 3}, RankPinned},
