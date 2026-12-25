@@ -10,9 +10,10 @@ follow-up filed twice ([#544](https://github.com/firefly-engineering/quartermast
 The reconciler of [ADR 0003](0003-reconcile-on-read.md) also carried the whole path from a
 report to its PRs. So (decided with the developer, 2026-12-25):
 
-- **The phase is a record key, `run`**, with one value per phase: `working`, `question`, `stuck`,
+- **The phase is a record key, `phase`**, with one value per phase: `working`, `question`, `stuck`,
   `stalled`, `exited`, `refused-report`, `awaiting`, `review`, `refused`, `published`. It replaces
   `publish`. A record with neither key reads as it did; an old one is rewritten on its next write.
+  Not `run`, which is already the record's action link.
 - **One module, the run module, is its only writer**, and owns a sandboxed run end to end: which
   records have one to look at, the report, the follow-ups, the reviewer, the gates, the push, the
   PRs and the change to the record. `refresh`, `worklog publish`, `worklog reports` and bosun's
@@ -36,6 +37,6 @@ report to its PRs. So (decided with the developer, 2026-12-25):
 ## Consequences
 
 - bosun reads the phase by name from a vocabulary both tools share, never from a summary.
-- The dashboard's views of what waits on the developer filter on `run`.
-- The stage pipeline's `stage` key, if it is built, sits beside `run`, not in it: a stage is which
+- The dashboard's views of what waits on the developer filter on `phase`.
+- The stage pipeline's `stage` key, if it is built, sits beside `phase`, not in it: a stage is which
   agent's turn it is, a phase how far that agent's run got.
