@@ -23,6 +23,8 @@ func (f *syncBW) run(_ context.Context, _ string, args ...string) ([]byte, error
 		return []byte(bwTaskJSON), nil
 	case "ready":
 		return []byte("[]"), nil
+	case "history":
+		return []byte(`[{"hash":"c","timestamp":"2026-05-22 07:05","author":"ann","intent":"reopen bw-a1b2"}]`), nil
 	case "create":
 		return []byte("bw-c3d4\n"), nil
 	}
@@ -42,6 +44,7 @@ func TestSyncedAroundReadsAndWrites(t *testing.T) {
 	}{
 		{"Issue", func(s *SyncedBeadwork) error { _, err := s.Issue(t.Context(), bwRef); return err }, []string{"sync", "show"}},
 		{"Ready", func(s *SyncedBeadwork) error { _, err := s.Ready(t.Context(), "o/r", Filter{}); return err }, []string{"sync", "ready"}},
+		{"ReopenedAt", func(s *SyncedBeadwork) error { _, err := s.ReopenedAt(t.Context(), bwRef); return err }, []string{"sync", "history"}},
 		{"Comment", func(s *SyncedBeadwork) error { return s.Comment(t.Context(), bwRef, "hi") }, []string{"show", "comment", "sync"}},
 		{"SetLabel", func(s *SyncedBeadwork) error { return s.SetLabel(t.Context(), bwRef, "x", true) }, []string{"show", "label", "sync"}},
 		{"SetState", func(s *SyncedBeadwork) error { return s.SetState(t.Context(), bwRef, Closed, "") }, []string{"show", "close", "sync"}},
@@ -70,11 +73,14 @@ func TestSyncedFailingSyncWarns(t *testing.T) {
 	if is, err := s.Issue(t.Context(), bwRef); err != nil || is.Title != "T" {
 		t.Fatalf("read with a failing sync: %+v, %v", is, err)
 	}
+	if at, err := s.ReopenedAt(t.Context(), bwRef); err != nil || at.IsZero() {
+		t.Fatalf("ReopenedAt with a failing sync: %v, %v", at, err)
+	}
 	if err := s.Comment(t.Context(), bwRef, "hi"); err != nil {
 		t.Fatalf("write with a failing sync: %v", err)
 	}
 	w := s.Warnings()
-	if len(w) != 2 || !strings.Contains(w[0], "o/r: bw sync failed") || !strings.Contains(w[0], "offline") {
+	if len(w) != 3 || !strings.Contains(w[0], "o/r: bw sync failed") || !strings.Contains(w[0], "offline") {
 		t.Errorf("warnings %v", w)
 	}
 	if w := s.Warnings(); len(w) != 0 {
@@ -99,6 +105,9 @@ func TestSyncedRefusesOtherRefsUnsynced(t *testing.T) {
 	f := &syncBW{}
 	if _, err := f.tracker().Issue(t.Context(), Ref{Repo: "o/r", N: 1}); err == nil || len(f.calls) != 0 {
 		t.Errorf("err %v, calls %v", err, f.calls)
+	}
+	if _, err := f.tracker().ReopenedAt(t.Context(), Ref{Repo: "o/r", N: 1}); err == nil || len(f.calls) != 0 {
+		t.Errorf("ReopenedAt err %v, calls %v", err, f.calls)
 	}
 }
 
