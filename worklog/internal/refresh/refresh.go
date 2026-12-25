@@ -115,6 +115,9 @@ type Reconciler struct {
 	SandboxAgents string
 	// Run is what only a sandboxed run's path from report to PR needs (package run).
 	Run run.Settings
+	// Models are the configured models, whose names, with Run.Harnesses, tell a triage's agent
+	// by its name (triageAgents).
+	Models []config.Model
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
@@ -135,8 +138,8 @@ type Applied struct {
 	Status  string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
 	Links   []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
 	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
-	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch, or a TODO record whose send pane is gone: the pane dropped from its marker"`
-	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch: the tab closed with it; absent when it was gone already"`
+	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch or triage, or a TODO record whose send pane is gone: the pane dropped from its marker"`
+	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch or triage: the tab closed with it; absent when it was gone already or is kept"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
 	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
@@ -286,10 +289,9 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	g.panes(ctx, recs, &p)
 	g.sweepStaleBookmarks(ctx, recs, &p)
 	g.triage(ctx, recs, &p)
+	g.triageAgents(ctx, recs, &p)
 	for _, rec := range triagePanes {
-		if slices.ContainsFunc(p.triage, func(o triageOp) bool {
-			return o.closing && strings.EqualFold(o.ref.String(), rec.Ref.String())
-		}) {
+		if p.closes(rec.Ref) {
 			continue
 		}
 		if dropped, reason := g.todoPane(ctx, &p, rec); !dropped && reason != "" {

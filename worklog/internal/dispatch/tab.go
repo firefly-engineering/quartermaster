@@ -37,6 +37,17 @@ func (k *Kept) Running() bool { return k.Status == rex.Working || k.Status == re
 // refresh closes a finished item's tab with it, and a fresh re-dispatch its previous worker's
 // (spec §9.2): both under these guards.
 func CloseTab(ctx context.Context, c rex.Client, agents func(context.Context) ([]rex.Agent, error), pane, ws string) (tab string, err error) {
+	return closeTab(ctx, c, agents, pane, func(a rex.Agent) bool { return IsFreshAgent(a.Name, ws) }, false)
+}
+
+// CloseOwnTab is CloseTab for the tab of an agent started in the project's own checkout, as a
+// triage's is: ours says whether the agent in pane is the one started there, by its name, and a
+// tab that holds another pane too stays, since the developer arranged it.
+func CloseOwnTab(ctx context.Context, c rex.Client, agents func(context.Context) ([]rex.Agent, error), pane string, ours func(rex.Agent) bool) (tab string, err error) {
+	return closeTab(ctx, c, agents, pane, ours, true)
+}
+
+func closeTab(ctx context.Context, c rex.Client, agents func(context.Context) ([]rex.Agent, error), pane string, ours func(rex.Agent) bool, alone bool) (tab string, err error) {
 	p, err := c.PaneGet(ctx, pane)
 	switch {
 	case rex.Code(err) == rex.PaneNotFound:
@@ -49,15 +60,26 @@ func CloseTab(ctx context.Context, c rex.Client, agents func(context.Context) ([
 		if err != nil {
 			return "", err
 		}
-		var name string
+		var a rex.Agent
 		if i := slices.IndexFunc(all, func(a rex.Agent) bool { return a.Pane == pane }); i >= 0 {
-			name = all[i].Name
+			a = all[i]
 		}
-		if !IsFreshAgent(name, ws) {
+		name := a.Name
+		if !ours(a) {
 			return "", &Kept{Pane: pane, Name: name}
 		}
 		if p.Status != rex.Idle && p.Status != rex.Done {
 			return "", &Kept{Pane: pane, Name: name, Status: p.Status}
+		}
+	}
+	if alone {
+		switch _, panes, err := c.TabOf(ctx, pane); {
+		case rex.Code(err) == rex.PaneNotFound:
+			return "", nil
+		case err != nil:
+			return "", err
+		case len(panes) != 1:
+			return "", fmt.Errorf("the tab of pane %s holds other panes: it closes once it holds only that one", pane)
 		}
 	}
 	err = c.TabClose(ctx, p.Tab)

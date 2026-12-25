@@ -29,7 +29,7 @@ func ChannelOf(cfg config.Config, repo string, a rex.Agent) (harness, model stri
 		for _, h := range kind {
 			for _, m := range cfg.Models {
 				for _, ch := range m.Channels {
-					if ch.Harness == h && IsAgentName(a.Name, r, config.AgentSuffix(h, m.Name)) {
+					if ch.Harness == h && (IsAgentName(a.Name, r, config.AgentSuffix(h, m.Name)) || IsAgentName(a.Name, r, triageSuffix(config.AgentSuffix(h, m.Name)))) {
 						return h, m.Name, true
 					}
 				}
@@ -40,6 +40,18 @@ func ChannelOf(cfg config.Config, repo string, a rex.Agent) (harness, model stri
 		return kind[0], "", false
 	}
 	return "", "", false
+}
+
+// triageSuffix is the name suffix of a triage's own agent on a channel of suffix: the agent an
+// unattended send of a triage record starts (Sender.agent).
+func triageSuffix(suffix string) string { return "triage-" + suffix }
+
+// IsTriageAgent reports whether a bears the name of a triage's own agent in project repo: one
+// no send but its own record's takes, and whose tab refresh closes once the triage is over.
+func IsTriageAgent(cfg config.Config, repo string, a rex.Agent) bool {
+	_, r, _ := strings.Cut(repo, "/")
+	h, m, named := ChannelOf(cfg, repo, a)
+	return named && IsAgentName(a.Name, r, triageSuffix(config.AgentSuffix(h, m)))
 }
 
 // Matches reports whether agent a runs on channel res, for project repo, owner/repo: ChannelOf

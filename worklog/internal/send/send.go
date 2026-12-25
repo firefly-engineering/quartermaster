@@ -53,7 +53,8 @@ type Sender struct {
 	// Unattended says nobody chose this send, as for bosun's dispatch: it goes only to an agent
 	// still bearing the name a send gave it, never to one started or renamed by hand, whose
 	// prompt box may hold what the developer is typing, and labels its tab with
-	// Config.Dispatch.UnattendedLabelPrefix before the label.
+	// Config.Dispatch.UnattendedLabelPrefix before the label. An unattended send of a triage
+	// record takes no agent at all: it starts one of its own (agent).
 	Unattended bool
 }
 
@@ -380,9 +381,13 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 			return Sent{}, err
 		}
 	}
-	a, err := s.agent(ctx, p, res)
+	a, spawned, err := s.agent(ctx, p, rec, res)
 	if err != nil {
 		return Sent{}, err
+	}
+	// A triage's agent sent its answer runs what it was started on, whatever res says now.
+	if !spawned && s.ownAgent(rec) {
+		res = s.channelOfAgent(p.Repo, a)
 	}
 	path := s.store().Path(p.Item)
 	what := p.Ref
@@ -395,6 +400,19 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if w := res.Warning(); w != "" {
 		sent.Warnings = []string{w}
 	}
+	// A triage's own agent that is never told anything would be nobody's: each retry starts
+	// another, and no record holds its pane. A workspace's initial pane stays.
+	closeUntold := func(err error) error {
+		if !spawned || !s.ownAgent(rec) || p.root != "" {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupPatience)
+		defer cancel()
+		if cerr := closeOpened(ctx, s.client(), a.Pane); cerr != nil {
+			return fmt.Errorf("%w; its tab, pane %s, is left in place: %v", err, a.Pane, cerr)
+		}
+		return err
+	}
 	var undo func() error
 	if p.Item != "" && p.Claim != "" {
 		// The claim and the pane are one mutation, written before anything is typed: a refusal
@@ -402,7 +420,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 		var prev []*record.Record
 		sent.Note, prev, err = s.record(ctx, p, a.Pane, res)
 		if err != nil {
-			return sent, fmt.Errorf("agent %s is ready in pane %s, but %s is not claimed: %w", a.Name, a.Pane, p.Item, err)
+			return sent, closeUntold(fmt.Errorf("agent %s is ready in pane %s, but %s is not claimed: %w", a.Name, a.Pane, p.Item, err))
 		}
 		undo = func() error { return s.store().Unclaim(ctx, p.Date, tool, prev) }
 	}
@@ -416,7 +434,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 				err = fmt.Errorf("%w; %s is still claimed: %v", err, p.Item, uerr)
 			}
 		}
-		return Sent{}, err
+		return Sent{}, closeUntold(err)
 	}
 	if rec != nil {
 		if w := s.relabelTab(ctx, p.Repo, a, rec); w != "" {
@@ -584,39 +602,88 @@ func (s Sender) channel() channel.Resolver {
 	return channel.Resolver{Config: s.Config, Meter: s.Meter}
 }
 
-// agent is the agent p goes to on channel res: the first in `agent list` order in p's workspace,
-// of res's harness and model (Matches), idle or done, whose cwd is p's checkout or under it. A
-// fresh dispatch's agent works in a checkout of its own, so it is never picked. With none
-// available, busy ones of the channel included, it spawns one. An Unattended send takes only an
-// agent named for the channel (ChannelOf), never one started by hand.
-func (s Sender) agent(ctx context.Context, p Prompt, res channel.Resolved) (rex.Agent, error) {
+// agent is the agent p goes to on channel res, and whether it was spawned for p: the first in
+// `agent list` order in p's workspace, of res's harness and model (Matches), idle or done, whose
+// cwd is p's checkout or under it. A fresh dispatch's agent works in a checkout of its own, so it
+// is never picked. With none available, busy ones of the channel included, it spawns one. An
+// Unattended send takes only an agent named for the channel (ChannelOf), never one started by
+// hand.
+//
+// A triage has an agent of its own (ADR 0027): a triage's agent (IsTriageAgent) takes no prompt
+// but its own record's, and an unattended send of a triage record (ownAgent) takes no other
+// agent. It goes back to the one in the record's pane while the record is WAITING on an answer,
+// and else spawns.
+func (s Sender) agent(ctx context.Context, p Prompt, rec *record.Record, res channel.Resolved) (a rex.Agent, spawned bool, err error) {
 	agents, err := s.client().AgentList(ctx)
 	if err != nil {
-		return rex.Agent{}, err
+		return rex.Agent{}, false, err
 	}
-	for _, a := range agents {
-		if a.Workspace == p.To.ID && Matches(s.Config, p.Repo, a, res) && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd) {
+	usable := func(a rex.Agent) bool {
+		return a.Workspace == p.To.ID && slices.Contains(available, a.Status) && InCheckout(p.Checkout, a.Cwd)
+	}
+	own := ""
+	if rec != nil && rec.Kind == record.KindTriage && rec.WS == "" {
+		own = rec.Pane
+	}
+	if s.ownAgent(rec) {
+		// The channel it started on holds: its context is the triage's, whatever the quotas say now.
+		if own != "" && rec.State == note.Waiting {
+			for _, a := range agents {
+				if a.Pane == own && usable(a) && IsTriageAgent(s.Config, p.Repo, a) {
+					return a, false, nil
+				}
+			}
+		}
+	} else {
+		for _, a := range agents {
+			if !usable(a) || !Matches(s.Config, p.Repo, a, res) || IsTriageAgent(s.Config, p.Repo, a) && a.Pane != own {
+				continue
+			}
 			if _, _, named := ChannelOf(s.Config, p.Repo, a); s.Unattended && !named {
 				continue
 			}
-			return a, nil
+			return a, false, nil
 		}
 	}
-	return s.spawn(ctx, p, res, agents)
+	a, err = s.spawn(ctx, p, rec, res, agents)
+	return a, err == nil, err
+}
+
+// channelOfAgent is the channel a was started on, as its name says (ChannelOf, named).
+func (s Sender) channelOfAgent(repo string, a rex.Agent) channel.Resolved {
+	h, m, _ := ChannelOf(s.Config, repo, a)
+	res := channel.Resolved{Model: m, HarnessName: h, Harness: s.Config.Harness[h]}
+	for _, model := range s.Config.Models {
+		if i := slices.IndexFunc(model.Channels, func(c config.Channel) bool { return c.Harness == h }); model.Name == m && i >= 0 {
+			res.Channel = model.Channels[i]
+		}
+	}
+	return res
+}
+
+// ownAgent reports whether a send about rec goes to an agent of rec's own: an unattended one of
+// a triage.
+func (s Sender) ownAgent(rec *record.Record) bool {
+	return s.Unattended && rec != nil && rec.Kind == record.KindTriage
 }
 
 // spawn starts an agent on channel res for p, and returns it: in the initial shell pane of p's
 // workspace when deliver just created it, else in a new tab of the workspace at its checkout,
 // without focus. It is named the first free `<repo>-<harness>-<model>` among live, all of rex's
-// agents (AgentName), which is how a later send knows its harness and model. The tool never
-// closes it: a session keeps its warm context.
-func (s Sender) spawn(ctx context.Context, p Prompt, res channel.Resolved, live []rex.Agent) (rex.Agent, error) {
+// agents (AgentName), which is how a later send knows its harness and model; a triage's own
+// agent is `<repo>-triage-<harness>-<model>`. The tool never closes a session's agent, which
+// keeps its warm context; refresh closes a triage's.
+func (s Sender) spawn(ctx context.Context, p Prompt, rec *record.Record, res channel.Resolved, live []rex.Agent) (rex.Agent, error) {
 	taken := make([]string, len(live))
 	for i, a := range live {
 		taken[i] = a.Name
 	}
 	_, repo, _ := strings.Cut(p.Repo, "/")
-	agent := AgentName(repo, res.Suffix(), taken)
+	suffix := res.Suffix()
+	if s.ownAgent(rec) {
+		suffix = triageSuffix(suffix)
+	}
+	agent := AgentName(repo, suffix, taken)
 	if p.root != "" {
 		if err := agentStart(ctx, s.client(), agent, res.Harness.Program(), p.root, res.Argv()); err != nil {
 			return rex.Agent{}, fmt.Errorf("%w; workspace %q was created for it", err, p.To.Label)

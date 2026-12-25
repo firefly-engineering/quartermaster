@@ -36,3 +36,13 @@ the developer's, who has the same login. Closing this needs an agent that cannot
 and reports instead, as a sandboxed worker does
 ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
 The implementing agent also reads the issue and its comments, which this rule does not cover.
+
+## Amendment, 2026-12-25: an agent per triage
+
+"In the project's session" means in the project's workspace and checkout, with an agent of its own
+there ([#591](https://github.com/firefly-engineering/quartermaster/issues/591)). A session send
+reuses an idle agent, so one agent triaged issue after issue: it carried each issue's untrusted
+text, and the developer's answers, into the next triage, and each later triage paid for the
+earlier ones' context. Now each triage starts an agent, which stays while its record waits on the
+developer and is sent the answer; `refresh` closes its tab once the triage is over
+([spec §9.1](../spec.md#91-the-button-and-worklog-send)).

@@ -901,8 +901,12 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 			if tabLabel != c.wantTab {
 				t.Errorf("tab label = %q, want %q", tabLabel, c.wantTab)
 			}
-			if paneLabel != "trunk-claude-haiku" {
-				t.Errorf("pane label = %q, want trunk-claude-haiku", paneLabel)
+			want := "trunk-claude-haiku"
+			if c.unattended {
+				want = "trunk-triage-claude-haiku" // a triage's own agent
+			}
+			if paneLabel != want {
+				t.Errorf("pane label = %q, want %s", paneLabel, want)
 			}
 			agents, err := s.Host.Rex.AgentList(context.Background())
 			if err != nil || len(agents) != 1 {
@@ -921,8 +925,8 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 		f.Edit(func(st *rextest.State) { st.Sessions[0].WindowLabels = map[string]string{"t1": "my tab"} })
 		s.Config.Dispatch.UnattendedLabelPrefix = "🤖"
 		s.Unattended = true
-		writeRecord(t, vault, "trunk-518", "state: TODO\nkind: triage\ntitle: first\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/518")
-		writeRecord(t, vault, "trunk-519", "state: TODO\nkind: triage\ntitle: second\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/519")
+		writeRecord(t, vault, "trunk-518", "state: TODO\nkind: issue\ntitle: first\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/518")
+		writeRecord(t, vault, "trunk-519", "state: TODO\nkind: issue\ntitle: second\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/519")
 
 		first, err := s.Claim(context.Background(), vault, date, "trunk-518", "", "dispatched")
 		if err != nil {
@@ -945,7 +949,7 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 			t.Errorf("first tab=%q pane=%q, want %q / trunk-claude-haiku", firstTab, firstPane, "🤖 triage trunk-518 first")
 		}
 
-		// Reusing the spawned agent for a second unattended triage keeps the prefix and updates the record.
+		// Reusing the spawned agent for a second unattended send keeps the prefix and updates the record.
 		second, err := s.Claim(context.Background(), vault, date, "trunk-519", "", "dispatched")
 		if err != nil {
 			t.Fatal(err)
@@ -976,5 +980,84 @@ func TestClosingSandboxed(t *testing.T) {
 	}
 	if strings.Contains(got, "worklog") {
 		t.Errorf("ClosingSandboxed() names worklog:\n%s", got)
+	}
+}
+
+// TestTriageHasItsOwnAgent: an unattended send of a triage record never takes an idle agent, an
+// earlier triage's included, goes back to its record's agent while that record waits, and
+// leaves every other send off a triage's agent.
+func TestTriageHasItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		state, pane string // the record's
+		id          string // the record sent
+		unattended  bool
+		status      string // of the earlier triage's agent in wZ/p7
+		want        string // the pane prompted
+	}{
+		"another issue's triage":      {"TODO", "", "tri", true, rex.Idle, "wZ/p9"},
+		"waiting, to its own agent":   {"WAITING", "wZ/p7", "tri", true, rex.Idle, "wZ/p7"},
+		"waiting, its agent busy":     {"WAITING", "wZ/p7", "tri", true, rex.Working, "wZ/p9"},
+		"waiting, its agent gone":     {"WAITING", "wZ/p8", "tri", true, rex.Idle, "wZ/p9"},
+		"by hand, another record":     {"TODO", "", "batch-c", false, rex.Idle, "wZ/p6"},
+		"by hand, its own record":     {"WAITING", "wZ/p7", "tri", false, rex.Working, "wZ/p6"},
+		"by hand, own idle record":    {"WAITING", "wZ/p7", "tri", false, rex.Done, "wZ/p6"},
+		"unattended work, not triage": {"TODO", "", "batch-c", true, rex.Idle, "wZ/p9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vault, s, f := setup(t, rex.Idle)
+			fm := "state: " + c.state + "\nkind: triage\ntitle: t\nrepo: o/trunk\n"
+			if c.pane != "" {
+				fm += "pane: " + c.pane + "\n"
+			}
+			writeRecord(t, vault, "tri", fm, "trunk", "/triage x")
+			f.Edit(func(st *rextest.State) {
+				// The earlier triage's agent is listed first, so only the rule passes it over.
+				st.Agent(rex.Agent{Kind: "claude", Name: "trunk-triage-claude-default", Workspace: "wZ", Tab: "wZ/t7", Pane: "wZ/p7", Cwd: "/src/trunk", Status: c.status})
+			})
+			s.Unattended = c.unattended
+			if _, err := s.Send(context.Background(), vault, date, c.id); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, _ := strings.Cut(sent(t, f), "\n"); got != c.want {
+				t.Errorf("prompted %s, want %s; writes:\n%s", got, c.want, f.Writes())
+			}
+		})
+	}
+}
+
+// TestTriagePromptFailsClosesItsAgent leaves no tab of an agent that was never told anything.
+func TestTriagePromptFailsClosesItsAgent(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, rex.Idle)
+	writeRecord(t, vault, "tri", "state: TODO\nkind: triage\ntitle: t\nrepo: o/trunk\n", "trunk", "/triage x")
+	f.Edit(func(st *rextest.State) { st.Fail = map[string]string{"prompt": ""} })
+	s.Unattended = true
+	_, err := s.Claim(context.Background(), vault, date, "tri", "", "dispatched")
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if !strings.Contains(f.Writes(), "close wZ/t9\n") {
+		t.Errorf("writes:\n%s", f.Writes())
+	}
+}
+
+// TestTriageAnswerKeepsItsChannel: the record names the channel its triage agent was started on,
+// not the one its tier resolves to now.
+func TestTriageAnswerKeepsItsChannel(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, rex.Idle)
+	writeRecord(t, vault, "tri", "state: WAITING\nkind: triage\ntitle: t\nrepo: o/trunk\npane: wZ/p7\n", "trunk", "/triage x")
+	f.Edit(func(st *rextest.State) {
+		st.Agent(rex.Agent{Kind: "omp", Name: "trunk-triage-glm-glm", Workspace: "wZ", Tab: "wZ/t7", Pane: "wZ/p7", Cwd: "/src/trunk", Status: rex.Idle})
+	})
+	s.Unattended = true
+	got, err := s.Claim(context.Background(), vault, date, "tri", "", "dispatched")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := getRecord(t, vault, "tri"); got.Pane != "wZ/p7" || r.Harness != "glm" || r.Model != "glm" {
+		t.Errorf("sent to %s, record on %s/%s, want wZ/p7 on glm/glm", got.Pane, r.Harness, r.Model)
 	}
 }

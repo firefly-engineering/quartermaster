@@ -18,7 +18,7 @@ type TaskDispatchInput struct {
 	Item        string `json:"item,omitempty" jsonschema:"the record to start work on, by id: a batch, which has no ref, or a record with one, dispatched as its ref; give it or ref, not both"`
 	Mode        string `json:"mode,omitempty" jsonschema:"session (the default) prompts the project's session; fresh starts a new agent in the ref's or the batch's own workspace"`
 	Instruction string `json:"instruction,omitempty" jsonschema:"added to the prompt, after the record's prompt or /implement <url>"`
-	Unattended  bool   `json:"unattended,omitempty" jsonschema:"true when no person chose this dispatch, as for bosun's: a session send then reuses only an agent quartermaster started and nobody renamed, else starts one"`
+	Unattended  bool   `json:"unattended,omitempty" jsonschema:"true when no person chose this dispatch, as for bosun's: a session send then reuses only an agent quartermaster started and nobody renamed, else starts one, and a triage record gets an agent of its own"`
 }
 
 // TaskDispatchOutput is task_dispatch's result.

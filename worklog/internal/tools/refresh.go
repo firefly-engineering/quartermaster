@@ -127,7 +127,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 		Tracker: trk, Rex: d.Host.Rex,
 		JJ: refresh.Command("jj", d.Host.JJ), Git: refresh.Command("git", d.Host.Git),
 		GH:       ghBudget(d),
-		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents,
+		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,
 		Sources: trk,
 		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
 			PublisherDir: d.PublisherDir, Review: reviewer.Review},
