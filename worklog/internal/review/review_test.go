@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
 const date = "2026-12-20"
@@ -206,6 +207,100 @@ func TestCommentsToLivePane(t *testing.T) {
 	}
 	if r := f.record(t); r.State != note.InProgress || r.Summary != "review: 2 comments sent" {
 		t.Errorf("record %s %q", r.State, r.Summary)
+	}
+}
+
+// TestCommentsToLiveSandboxedPane: a live fresh worker whose harness sets a sandbox gets the
+// sandboxed closing line and is told to commit and write its report, never to push or move the
+// item.
+func TestCommentsToLiveSandboxedPane(t *testing.T) {
+	t.Parallel()
+	f := setup(t, twoComments, loneStack, lonePulls, "")
+	f.v.Config.Harness["box"] = config.Harness{Kind: "claude", Sandbox: config.SandboxPlaypen}
+	if _, err := (&record.Store{Engine: f.v.Engine}).Update(context.Background(), date, "test", "rv", func(r *record.Record) error {
+		r.WS = "/ws/o/r/issue-3"
+		r.Harness = "box"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.v.Run(context.Background(), date, "rv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != Sent || res.Comments != 2 || res.Pane != "wZ/p6" {
+		t.Fatalf("got %+v", res)
+	}
+	w := f.rex.Writes()
+	before, _, ok := strings.Cut(w, send.ClosingSandboxed)
+	if !ok {
+		t.Fatalf("rex writes lack ClosingSandboxed:\n%s", w)
+	}
+	if strings.Contains(w, send.ClosingLead) {
+		t.Errorf("rex writes carry unsandboxed closing line:\n%s", w)
+	}
+	for _, want := range []string{"paste wZ/p6 ", "https://github.com/o/r/pull/7", "a.go:12: Handle nil.", "[suggestion] Split the file.", "commit", "report"} {
+		if !strings.Contains(before, want) {
+			t.Errorf("prompt before ClosingSandboxed lacks %q:\n%s", want, before)
+		}
+	}
+	for _, not := range []string{"push", "IN_REVIEW", "move the work item", "Nice."} {
+		if strings.Contains(before, not) {
+			t.Errorf("prompt before ClosingSandboxed says %q:\n%s", not, before)
+		}
+	}
+	if f.fresh.calls != 0 || f.merged(t) {
+		t.Errorf("a fresh dispatch or a merge happened")
+	}
+	if r := f.record(t); r.State != note.InProgress || r.Summary != "review: 2 comments sent" {
+		t.Errorf("record %s %q", r.State, r.Summary)
+	}
+}
+
+// TestCommentsToLiveUnsandboxedPane: an unsandboxed live worker — an unconfined harness, a
+// session agent with no ws on a sandboxed harness, or a record with no harness recorded — keeps
+// the unsandboxed instruction and closing line.
+func TestCommentsToLiveUnsandboxedPane(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		ws      string
+		harness string
+	}{
+		{"unsandboxed fresh worker", "/ws/o/r/issue-3", "claude"},
+		{"session agent on sandboxed harness", "", "box"},
+		{"legacy record with no harness", "/ws/o/r/issue-3", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, twoComments, loneStack, lonePulls, "")
+			f.v.Config.Harness["box"] = config.Harness{Kind: "claude", Sandbox: config.SandboxPlaypen}
+			if tc.harness == "" {
+				// Even when the nominal harness is sandboxed, a record with no harness is not.
+				f.v.Config.Models = []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "box"}}}}
+			}
+			if _, err := (&record.Store{Engine: f.v.Engine}).Update(context.Background(), date, "test", "rv", func(r *record.Record) error {
+				r.WS = tc.ws
+				r.Harness = tc.harness
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.v.Run(context.Background(), date, "rv"); err != nil {
+				t.Fatal(err)
+			}
+			w := f.rex.Writes()
+			closing := send.Closing(send.Item("rv"), filepath.Join(f.vault, record.Dir, "rv.md"))
+			for _, want := range []string{"Address them, push, and move the work item back to IN_REVIEW.", closing} {
+				if !strings.Contains(w, want) {
+					t.Errorf("rex writes lack %q:\n%s", want, w)
+				}
+			}
+			if strings.Contains(w, send.ClosingSandboxed) {
+				t.Errorf("unsandboxed worker got ClosingSandboxed:\n%s", w)
+			}
+		})
 	}
 }
 

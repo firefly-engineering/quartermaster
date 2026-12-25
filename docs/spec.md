@@ -1122,6 +1122,9 @@ config, and a missing one is an error. Once tuicr exits, it reads the review's c
 
 - **Comments** go back to the worker, with the PR's link: into its pane when its agent is alive,
   else by a `fresh` re-dispatch on the record's `ws` checkout (§9.2) with them as the instruction.
+  When that live agent is a sandboxed `fresh` worker (`ws` set and `harness` sets a `sandbox`),
+  the prompt tells it to commit and write its report and ends with `send.ClosingSandboxed`
+  instead of telling it to push or use the worklog tools.
   The record returns to `IN_PROGRESS`, its summary saying how many comments were sent.
 - **No comments** asks `merge <pr>? [y/N]` in the tab. Only `y` merges: the PR, or with
   `merge-async` the top PR of the native stack it is in. Anything else leaves the record as it

@@ -191,10 +191,15 @@ func (v Reviewer) comments(ctx context.Context, pr PR) ([]Comment, error) {
 	return slices.DeleteFunc(all, func(c Comment) bool { return c.Type == praise || strings.TrimSpace(c.Content) == "" }), nil
 }
 
-// Instruction is what the worker is told: pr's link and the comments, each with where it is.
-func Instruction(pr PR, comments []Comment) string {
+// Instruction is what the worker is told: pr's link and the comments, each with where it is. A
+// sandboxed worker is told to commit and write its report, never to push or move the item.
+func Instruction(pr PR, comments []Comment, sandboxed bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "I reviewed %s and left %d comments. Address them, push, and move the work item back to IN_REVIEW.\n", pr.URL(), len(comments))
+	if sandboxed {
+		fmt.Fprintf(&b, "I reviewed %s and left %d comments. Address them, commit, and write your report.\n", pr.URL(), len(comments))
+	} else {
+		fmt.Fprintf(&b, "I reviewed %s and left %d comments. Address them, push, and move the work item back to IN_REVIEW.\n", pr.URL(), len(comments))
+	}
 	for i, c := range comments {
 		fmt.Fprintf(&b, "\n%d. ", i+1)
 		if c.Type != "" && c.Type != "none" {
@@ -219,7 +224,6 @@ func Instruction(pr PR, comments []Comment) string {
 // turn would swallow it, or answer an approval with it, and the comments stay in tuicr's
 // session for the next review.
 func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, pr PR, comments []Comment) (Result, error) {
-	text := Instruction(pr, comments)
 	res := Result{Outcome: Sent, Comments: len(comments), PR: pr.URL()}
 	summary := fmt.Sprintf("review: %d comments sent", len(comments))
 	c := rex.New(v.Rex, v.Env)
@@ -239,8 +243,13 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 			return Result{}, fmt.Errorf("the worker in pane %s is %s: its comments are kept in tuicr's session, review again once it is idle", r.Pane, status)
 		}
 		h := v.workerHarness(r)
-		path := store.Path(r.ID)
-		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+send.Closing(send.Item(r.ID), path)); err != nil {
+		sandboxed := v.sandboxed(r)
+		text := Instruction(pr, comments, sandboxed)
+		closing := send.Closing(send.Item(r.ID), store.Path(r.ID))
+		if sandboxed {
+			closing = send.ClosingSandboxed
+		}
+		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+closing); err != nil {
 			return Result{}, err
 		}
 		res.Pane = r.Pane
@@ -251,7 +260,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		}
 		return res, nil
 	}
-	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, text)
+	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, Instruction(pr, comments, false))
 	if err != nil {
 		return Result{}, fmt.Errorf("its worker is gone, and a fresh one did not start: %w", err)
 	}
@@ -276,6 +285,13 @@ func (v Reviewer) workerHarness(r *record.Record) config.Harness {
 		return c.Harness
 	}
 	return config.Harness{}
+}
+
+// sandboxed reports whether r's live worker runs inside a sandbox (ADR 0025): only a fresh
+// dispatch (r.WS set) on a harness that sets Sandbox does, matching refresh's report reader.
+// A session agent (r.WS empty) is never wrapped, even when its harness opts into playpen.
+func (v Reviewer) sandboxed(r *record.Record) bool {
+	return r.WS != "" && v.Config.Harness[r.Harness].Sandbox != ""
 }
 
 // merge asks whether to merge pr, and does only on `y`. The PR is merged alone with
