@@ -773,8 +773,8 @@ func (f *blockingFiler) File(_ context.Context, project string, _ tracker.NewIss
 }
 
 // TestRefreshSerializesConcurrentFollowups: two refreshes running at once over the same report
-// serialize on refresh.lock, so the second waits until the first commits and files no second
-// follow-up, while another vault mutation proceeds without waiting on refresh.lock.
+// serialize on the run lock, so the second waits until the first commits and files no second
+// follow-up, while another vault mutation proceeds without waiting on the run lock.
 func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	t.Parallel()
 	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
@@ -812,12 +812,12 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	}()
 	<-filer.entered
 
-	// Another vault mutation takes vault.lock without waiting for refresh.lock.
+	// Another vault mutation takes vault.lock without waiting for the run lock.
 	if _, err := d.actionUpsert(t.Context(), ActionUpsertInput{Date: fixtureDate, ID: "other", Text: "unrelated"}); err != nil {
 		t.Fatalf("vault mutation blocked by refresh: %v", err)
 	}
 
-	// Start a second refresh while the first is mid-Gather; a timed probe confirms refresh.lock
+	// Start a second refresh while the first is mid-Gather; a timed probe confirms the run lock
 	// is held and gives an unlocked second refresh time to race into File.
 	second := make(chan res, 1)
 	go func() {

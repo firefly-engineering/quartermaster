@@ -155,7 +155,7 @@ func TestPublishReviewRefuses(t *testing.T) {
 	if e.originHas("feat") != "" {
 		t.Error("a refused run was pushed")
 	}
-	plan, err := e.rec.PublishOne(t.Context(), r, nil, true)
+	plan, err := e.rec.Publish(t.Context(), r, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestPublishReviewForcedMissingAndApproved(t *testing.T) {
 		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 			t.Fatalf("applied %+v", applied)
 		}
-		plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+		plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,7 +213,7 @@ func TestPublishReviewForcedMissingAndApproved(t *testing.T) {
 			t.Fatalf("applied %+v", applied)
 		}
 		e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)
-		plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+		plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +246,7 @@ func TestPublishReviewerStopped(t *testing.T) {
 	if e.dispatched() != 1 {
 		t.Errorf("%d reviews", e.dispatched())
 	}
-	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestPublishReviewMalformed(t *testing.T) {
 	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Summary != run.RefusedPrefix+" verdict: the reviewer's verdict commit 1 is not a full commit id" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
-	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

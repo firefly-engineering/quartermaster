@@ -851,34 +851,3 @@ func upsertPR(ctx context.Context, api *ghstack.API, repo, owner, head, base, ti
 	}
 	return p, nil
 }
-
-// PublishOne publishes the run of rec, awaiting publication, a review or refused, as a refresh
-// would, and past the deny, size and verdict gates when force is set: `worklog publish` (spec
-// §9.2). Its report is read again from the checkout and must be the one applied. members are a
-// batch's, whose refs its text may close too. The update holds the record's change. An error
-// before the publisher ran has no update; one with an update is a failure that is no refusal,
-// and changes nothing but what it pushed.
-func (d Deps) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (*Update, error) {
-	switch {
-	case d.Publish == nil:
-		return nil, errors.New("publishing is not configured")
-	case !rec.AwaitsPublisher() && rec.Phase != record.PhaseRefused:
-		return nil, fmt.Errorf("%s is not awaiting publication", rec.ID)
-	case rec.WS == "":
-		return nil, fmt.Errorf("%s has no checkout", rec.ID)
-	}
-	read := d.readReport(ctx, rec.WS, "")
-	switch {
-	case read.reason != "":
-		return nil, errors.New(read.reason)
-	case read.rep.Hash != rec.Report || read.rep.State != ReportInReview:
-		return nil, errors.New("the report changed since refresh applied it")
-	}
-	u := newUpdate(rec)
-	u.To = rec.State
-	u, reason := d.publishUpdate(ctx, u, rec, members, read.rep.Changes, "publish", force)
-	if reason != "" {
-		return &u, errors.New(reason)
-	}
-	return &u, nil
-}

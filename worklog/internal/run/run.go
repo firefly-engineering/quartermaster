@@ -2,7 +2,9 @@
 // §9.2): which records have a run to look at, the report read and checked, the follow-ups, the
 // reviewer and its verdict, the publisher (fetch, gates through package publish, format, sign,
 // push, PRs) and the change to the record that results. The reconciler (package refresh) asks it,
-// per record, what the run proves ([Deps.Look]), and applies what it gets back ([Update]).
+// per record, what the run proves, and applies what it gets back ([Update]) before it releases
+// the run lock ([Hold]). [Deps.Look] is the one way in, for `worklog publish` and `worklog
+// reports` too.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: everything
 // comes in through [Deps].

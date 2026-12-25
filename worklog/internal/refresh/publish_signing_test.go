@@ -121,14 +121,16 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 				}
 			}
 			// `worklog publish` holds too.
-			if _, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, false); err == nil || !strings.Contains(err.Error(), "publish held") {
+			plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, false)
+			plan.Close()
+			if err == nil || !strings.Contains(err.Error(), "publish held") {
 				t.Fatalf("publish: %v", err)
 			}
 
 			if err := os.Remove(fail); err != nil {
 				t.Fatal(err)
 			}
-			plan := e.v.gather(e.rec)
+			plan = e.v.gather(e.rec)
 			if len(plan.Held()) != 0 {
 				t.Fatalf("after unlock: held %+v", plan.Held())
 			}

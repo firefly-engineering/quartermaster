@@ -2,6 +2,8 @@ package refresh
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -22,10 +24,17 @@ func (g *gatherer) runs() run.Deps {
 	return d
 }
 
-// NewReports are the hashes, by record id, of the reports of recs that refresh would apply
-// (run.Deps.NewReports).
-func (r Reconciler) NewReports(ctx context.Context, recs []*record.Record) map[string]string {
-	return r.deps().NewReports(ctx, recs)
+// Reports are the hashes, by record id, of the reports of recs that refresh would apply: one that
+// passes its checks and was not applied already. It reads the records' checkouts, writes nothing
+// and takes no lock.
+func (r Reconciler) Reports(ctx context.Context, recs []*record.Record) map[string]string {
+	out := map[string]string{}
+	for _, rec := range recs {
+		if l := r.deps().Look(ctx, nil, rec, nil, run.Ask{Probe: true}); l.Report != "" {
+			out[rec.ID] = l.Report
+		}
+	}
+	return out
 }
 
 // recordMove is a move of rec that changes nothing yet.
@@ -54,16 +63,31 @@ func (m move) with(u *run.Update) move {
 	return m
 }
 
-// PublishOne publishes the run of rec (run.Deps.PublishOne): `worklog publish` (spec §9.2). The
-// plan holds the record's change; a failure that is no refusal is an error, and changes nothing
-// but what it pushed.
-func (r Reconciler) PublishOne(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {
-	u, err := r.deps().PublishOne(ctx, rec, members, force)
-	switch {
-	case u == nil:
-		return Plan{}, err
-	case err != nil:
-		return Plan{skipped: []Skipped{{Item: rec.ID, Ref: recordMove(rec).Ref, Reason: err.Error()}}}, err
+// Publish is what a refresh does of rec's run, for `worklog publish` (spec §9.2): a refused run
+// is tried again too, and past the deny, size and verdict gates when force is set. The plan holds
+// the record's change, and the run lock: the caller applies it and closes it, also on an error,
+// which says why nothing was published.
+func (r Reconciler) Publish(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {
+	d := r.deps()
+	p := Plan{hold: &run.Hold{}}
+	recs, followed, warnings := d.RetryFollowups(ctx, p.hold, []*record.Record{rec})
+	p.followed, p.warnings = followed, warnings
+	l := d.Look(ctx, p.hold, recs[0], members, run.Ask{Publish: true, Force: force})
+	p.warnings = append(p.warnings, l.Warnings...)
+	if l.Update != nil {
+		m := recordMove(l.Record).with(l.Update)
+		p.moves = append(p.moves, m)
+		p.recordHeld(m, l.Held)
 	}
-	return Plan{moves: []move{recordMove(rec).with(u)}}, nil
+	switch {
+	case p.Err() != nil:
+		return p, p.Err()
+	case l.Unpublished != "":
+		return p, errors.New(l.Unpublished)
+	case l.Update != nil:
+		return p, nil
+	case rec.WS == "":
+		return p, fmt.Errorf("%s has no checkout", rec.ID)
+	}
+	return p, fmt.Errorf("%s is not awaiting publication", rec.ID)
 }

@@ -19,9 +19,19 @@ import (
 )
 
 // TestPublishWithCommitsRefusal exercises Deps.publishWith end-to-end against the engine (commit
-// tool name, Store/Date wiring) when a gate refuses the run (project is not a jj checkout).
+// tool name, Store/Date wiring) when a gate refuses the run (project is not a jj checkout): on a
+// report a refresh applied, and on one none has, which publish takes in as a refresh would.
 func TestPublishWithCommitsRefusal(t *testing.T) {
 	t.Parallel()
+	for name, applied := range map[string]bool{"applied": true, "not applied yet": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testPublishRefusal(t, applied)
+		})
+	}
+}
+
+func testPublishRefusal(t *testing.T, applied bool) {
 	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
 	reportBytes := []byte(`{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`)
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
@@ -33,17 +43,20 @@ func TestPublishWithCommitsRefusal(t *testing.T) {
 	sum := sha256.Sum256(reportBytes)
 	hash := hex.EncodeToString(sum[:])
 
-	d := vaultDeps(t, map[string]string{
-		"r-7": recordSrc(t, "r-7",
-			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\n"+
-				"ws: "+ws+"\nreport: "+hash+"\npublish: awaiting\n", "", ""),
-	})
+	keys := "state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\nws: " + ws + "\n"
+	if applied {
+		keys += "report: " + hash + "\npublish: awaiting\n"
+	}
+	d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7", keys, "", "")})
 	project := t.TempDir() // not a jj checkout: gateProject refuses without touching git/jj/gh
 	rc := refresh.Reconciler{
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
-		Run:      run.Settings{Publish: func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} }},
-		GH:       noRun(t),
-		JJ:       noRun(t),
+		Run: run.Settings{
+			Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
+			Publish:   func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
+		},
+		GH: noRun(t),
+		JJ: noRun(t),
 		Git: func(_ context.Context, args ...string) ([]byte, error) {
 			if len(args) >= 4 && args[2] == "ls-remote" {
 				return []byte("abc\trefs/heads/feat\n"), nil
@@ -89,12 +102,16 @@ func TestHeadlineForced(t *testing.T) {
 	}
 }
 
-// TestPublishWaitsForRefresh: publishWith takes refresh.lock before reading the record, so a
-// running refresh and `worklog publish` never publish the same run at once.
-func TestPublishWaitsForRefresh(t *testing.T) {
+// TestPublishWaitsOnRunLock: publishing a run takes the run lock, so a running refresh and
+// `worklog publish` never publish the same run at once.
+func TestPublishWaitsOnRunLock(t *testing.T) {
 	t.Parallel()
-	d := vaultDeps(t, nil)
-	unlock, err := d.engine().LockRefresh(t.Context())
+	d := vaultDeps(t, map[string]string{
+		"r-7": recordSrc(t, "r-7",
+			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\n"+
+				"ws: "+t.TempDir()+"\nphase: awaiting\n", "", ""),
+	})
+	unlock, err := d.engine().LockRun(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +119,25 @@ func TestPublishWaitsForRefresh(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := d.publishWith(ctx, fixtureDate, "r-7", false, refresh.Reconciler{}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("publishWith while refresh lock held: got %v, want context.DeadlineExceeded", err)
+		t.Fatalf("publishWith while the run lock is held: got %v, want context.DeadlineExceeded", err)
+	}
+}
+
+// TestRefreshWithNoRunTakesNoLock: a refresh over records with no run does not wait on the run
+// lock, so two of them never wait on each other.
+func TestRefreshWithNoRunTakesNoLock(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, map[string]string{
+		"r-7": recordSrc(t, "r-7", "state: TODO\nkind: action\ntitle: t\n", "", ""),
+	})
+	unlock, err := d.engine().LockRun(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := d.refreshWith(ctx, RefreshInput{Date: fixtureDate}, refresh.Reconciler{}); err != nil {
+		t.Fatalf("refresh with the run lock held: %v", err)
 	}
 }

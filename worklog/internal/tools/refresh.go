@@ -31,10 +31,9 @@ type RefreshOutput struct {
 	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed; none when all is well"`
 }
 
-// refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11). It takes
-// `refresh.lock` (spec §7) before reading the records and holds it past its mutation, so two
-// refreshes (or a refresh and a publish) never file a follow-up or publish the same report at
-// once, while `vault.lock` stays free during Gather for other mutations.
+// refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11).
+// `vault.lock` stays free during Gather for other mutations. The run lock (spec §7) is package
+// run's, held by the plan until the mutation is written.
 func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, error) {
 	return d.refreshWith(ctx, in, d.reconciler())
 }
@@ -82,11 +81,6 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 		return RefreshOutput{}, err
 	}
 	s := d.records()
-	unlock, err := s.Engine.LockRefresh(ctx)
-	if err != nil {
-		return RefreshOutput{}, err
-	}
-	defer unlock()
 	if rec.Run.Store == nil {
 		rec.Run.Store = s
 	}
@@ -96,6 +90,10 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)
 	plan := rec.Gather(ctx, recs)
+	defer plan.Close()
+	if err := plan.Err(); err != nil {
+		return RefreshOutput{}, err
+	}
 	var rituals []ritual.State // checked before the lock, as the plan is gathered
 	if rs := d.Config.Rituals; len(rs) > 0 {
 		rituals = ritual.CheckAll(ctx, d.Ritual, rs)

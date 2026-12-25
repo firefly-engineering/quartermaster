@@ -754,20 +754,20 @@ func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
 	unlock()
 }
 
-// TestEngineLockRefresh serializes callers on refresh.lock without blocking vault.lock, honours
+// TestEngineLockRun serializes callers on run.lock without blocking vault.lock, honours
 // context cancellation, and ignores .quartermaster/ on a jj vault first.
-func TestEngineLockRefresh(t *testing.T) {
+func TestEngineLockRun(t *testing.T) {
 	t.Parallel()
 	v := newVault(t, fixture, true)
 
 	// An already-cancelled context does not acquire even an uncontended lock.
 	dead, cancelDead := context.WithCancel(t.Context())
 	cancelDead()
-	if _, err := v.LockRefresh(dead); !errors.Is(err, context.Canceled) {
-		t.Fatalf("already-cancelled LockRefresh got %v, want Canceled", err)
+	if _, err := v.LockRun(dead); !errors.Is(err, context.Canceled) {
+		t.Fatalf("already-cancelled LockRun got %v, want Canceled", err)
 	}
 
-	unlock, err := v.LockRefresh(t.Context())
+	unlock, err := v.LockRun(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,16 +779,16 @@ func TestEngineLockRefresh(t *testing.T) {
 		t.Errorf("jj tracks .quartermaster:\n%s", files)
 	}
 
-	// Holding refresh.lock does not block vault.lock: a normal mutation still succeeds.
+	// Holding run.lock does not block vault.lock: a normal mutation still succeeds.
 	if _, err := v.Mutate(t.Context(), date, "t", tick("renew")); err != nil {
-		t.Fatalf("Mutate while refresh lock held: %v", err)
+		t.Fatalf("Mutate while run lock held: %v", err)
 	}
 
 	// A second caller cancels promptly when its context ends.
 	cctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := v.LockRefresh(cctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("cancelled LockRefresh got %v, want DeadlineExceeded", err)
+	if _, err := v.LockRun(cctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancelled LockRun got %v, want DeadlineExceeded", err)
 	}
 
 	// A waiting caller acquires the lock once the first releases it.
@@ -797,9 +797,9 @@ func TestEngineLockRefresh(t *testing.T) {
 	second.onLockWait = func() { close(waiting) }
 	acquired := make(chan func(), 1)
 	go func() {
-		u, err := second.LockRefresh(t.Context())
+		u, err := second.LockRun(t.Context())
 		if err != nil {
-			t.Errorf("second LockRefresh: %v", err)
+			t.Errorf("second LockRun: %v", err)
 			return
 		}
 		acquired <- u
