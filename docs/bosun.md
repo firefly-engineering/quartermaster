@@ -583,7 +583,11 @@ A batch ranks among the single issues as the best of its [group](#related-issues
 
 The global `max` and each project's count the agents running at once: the `fresh` dispatch
 markers (`ws=`) in today's note of items that are `IN_PROGRESS`, whatever section holds them, so a
-project that is not configured still takes global slots. An item in review is waiting on you, not
+project that is not configured still takes global slots. Of those, the record's `phase` says whether
+an agent runs ([ADR 0028](adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)):
+`working` takes a slot, and so does `review`, for the reviewer; a run that has reported and waits to
+be published (`awaiting`, held or not) or was refused (`refused`) takes none, and neither does a run
+in any other phase. A record with no `phase` is taken to run. An item in review is waiting on you, not
 running an agent: `IN_REVIEW` items count toward `max_in_review` only ([below](#backpressure)),
 and `WAITING`, `TODO` and finished items count toward neither. A session marker (`pane=` only) is
 not counted. With the global cap reached, or the project's, nothing more is dispatched there; a project at its cap

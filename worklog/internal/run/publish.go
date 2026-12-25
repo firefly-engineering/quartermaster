@@ -48,6 +48,7 @@ type published struct {
 	forced   []string // gate names passed by `--force`, in gate order; nil when none
 	reviewer string   // the pane of the reviewer dispatched as the verdict gate waits (publish.review)
 	stopped  string   // why the reviewer stopped, when the verdict gate refuses for that
+	gated    bool     // the gates passed, so no reviewer is still awaited
 }
 
 // publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
@@ -80,6 +81,8 @@ func (e *recordChangedError) Error() string { return e.reason }
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
 // true when the record changed before recording, so nothing is applied to the record.
 // A signing agent that would not sign holds the publish: the record's phase stays.
+// Either way a run whose verdict has passed the gates leaves phase review for awaiting: its
+// reviewer is done. One still in review keeps it, and with it the reviewer's slot (ADR 0028).
 // u is the update so far: the report's, or none. members are a batch's.
 // A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever phase an earlier report left.
@@ -113,13 +116,16 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 		u.To = u.From
 		u.Summary, u.Publish = summary, PublishHeld
 		u.pub.phase, u.pub.gate, u.pub.stopped = rec.Phase, rec.Gate, rec.ReviewerStopped
-		if u.rep != nil {
+		if u.rep != nil || rec.Phase == record.PhaseReview && res.gated {
 			u.pub.phase = record.PhaseAwaiting
 		}
 		u.pub.held, u.pub.summary = held, summary
 		return u, summary + "; retried next refresh"
 	case err != nil:
 		u.pub.phase, u.Publish = record.PhaseAwaiting, PublishAwaiting
+		if u.rep == nil && rec.Phase == record.PhaseReview && !res.gated {
+			u.pub.phase = record.PhaseReview
+		}
 		return u, "publish: " + err.Error() + "; retried next refresh"
 	}
 	u = u.transition(note.InReview, "in review: "+res.prs[0])
@@ -255,6 +261,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		}
 		return out, r
 	}
+	out.gated = true
 	for _, f := range forced {
 		out.forced = append(out.forced, f.Gate)
 	}
