@@ -12,8 +12,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // Reviews is what the unblock step reads of GitHub; *automerge.GitHub is one.
@@ -48,7 +48,7 @@ const partHeader = "bosun re-dispatched these items to fix what their PRs lack, 
 const MaxUnblocksPerDay = 3
 
 // stuckSummary is the summary of the transition to WAITING that an item over the cap gets.
-var stuckSummary = fmt.Sprintf("%s unblocked %d times today", claim.StuckPrefix, MaxUnblocksPerDay)
+var stuckSummary = fmt.Sprintf("%s unblocked %d times today", vocab.StuckPrefix, MaxUnblocksPerDay)
 
 // evidence is what a PR lacks that bosun has not yet acted on.
 type evidence struct {
@@ -351,7 +351,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	for _, repo := range repos {
 		var items []worklog.Item
 		for _, it := range r.day.Items {
-			if it.Repo == repo && it.State == "IN_REVIEW" && it.Ws != "" {
+			if it.Repo == repo && it.State == vocab.InReview && it.Ws != "" {
 				if rit, held := r.gate.holds(repo, it.Tier); held {
 					r.sayHeldItem(repo, it, rit)
 					continue // a due ritual covers its agent's login
@@ -385,7 +385,7 @@ const watchPrefix = "unblock "
 func (r *run) pruneWatched(repos []string) {
 	watched := map[string]bool{}
 	for _, it := range r.day.Items {
-		if it.State == "IN_REVIEW" && it.Ws != "" && slices.Contains(repos, it.Repo) {
+		if it.State == vocab.InReview && it.Ws != "" && slices.Contains(repos, it.Repo) {
 			watched[watchKey(it.Repo, it.ID)] = true
 		}
 	}
@@ -461,11 +461,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		r.Backoff.Forget(key)
 		done := unblocksToday(handled, it.ID)
 		if done >= MaxUnblocksPerDay {
-			if err := r.Notes.Transition(ctx, it.ID, "WAITING", stuckSummary); err != nil {
+			if err := r.Notes.Transition(ctx, it.ID, vocab.Waiting, stuckSummary); err != nil {
 				r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: moving it to WAITING: %w", repo, it.ID, err))
 				continue
 			}
-			it.State = "WAITING"
+			it.State = vocab.Waiting
 			r.byID[it.ID] = it
 			if err := r.say(fmt.Sprintf("dispatch: %s: ^%s %s: moved to WAITING", repo, it.ID, stuckSummary)); err != nil {
 				r.report(err)
@@ -494,7 +494,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
 		}
-		it.State = "IN_PROGRESS"
+		it.State = vocab.InProgress
 		r.byID[it.ID] = it
 		r.changed()
 		lines := []string{dispatchLine(it.ID, done+1)}
@@ -521,7 +521,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 // members' branches, and any other item's on the branch its checkout is named for (spec §9.2).
 func recordPRs(items []worklog.Item, repo string, it worklog.Item, opens []automerge.Open) []automerge.Open {
 	branches := strings.Fields(it.Branches)
-	if len(branches) == 0 && it.Kind == worklog.KindBatch {
+	if len(branches) == 0 && it.Kind == vocab.KindBatch {
 		for _, m := range items {
 			if m.Batch == it.ID && m.Repo == repo {
 				if b := worklog.RefBranch(m.Ref, repo); b != "" {

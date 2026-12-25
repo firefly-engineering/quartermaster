@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // State is a work item's state (spec §4.2), carried in the note by its icon.
@@ -21,8 +23,8 @@ const (
 	Dropped
 )
 
-var stateNames = [...]string{Todo: "TODO", InProgress: "IN_PROGRESS", InReview: "IN_REVIEW",
-	Waiting: "WAITING", Done: "DONE", Dropped: "DROPPED"}
+var stateNames = [...]string{Todo: vocab.Todo, InProgress: vocab.InProgress, InReview: vocab.InReview,
+	Waiting: vocab.Waiting, Done: vocab.Done, Dropped: vocab.Dropped}
 
 func (s State) valid() bool { return s >= Todo && s <= Dropped }
 

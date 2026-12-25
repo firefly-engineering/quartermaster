@@ -169,20 +169,6 @@ func TestMentions(t *testing.T) {
 	}
 }
 
-func TestItemID(t *testing.T) {
-	t.Parallel()
-	for ref, want := range map[tracker.Ref]string{
-		{Repo: "acme/web", N: 12}:                "web-12",
-		{Repo: "acme/My_Repo.js", N: 3}:          "my-repo-js-3",
-		{Repo: "acme/--", N: 3}:                  "issue-3",
-		{Workspace: "acme", Team: "ENG", N: 412}: "eng-412",
-	} {
-		if got := itemID(ref); got != want {
-			t.Errorf("itemID(%s) = %q, want %q", ref, got, want)
-		}
-	}
-}
-
 func TestTitle(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{

@@ -15,6 +15,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -166,7 +167,7 @@ func phased(phases []record.Phase, prefixes []string) string {
 // asked is the expression of record.Phase.Asks.
 func asked() string {
 	var phases []record.Phase
-	for _, p := range record.Phases() {
+	for _, p := range vocab.Phases() {
 		if p.Asks() {
 			phases = append(phases, p)
 		}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -34,7 +35,7 @@ func TestCheckReopen(t *testing.T) {
 		{KindSend, note.Dropped}:     dev,
 		// a manual action: none
 	}
-	for _, kind := range Kinds() {
+	for _, kind := range vocab.Kinds() {
 		for _, state := range states {
 			for _, by := range all {
 				r := &Record{ID: "x", Kind: kind, State: state, Summary: "why"}

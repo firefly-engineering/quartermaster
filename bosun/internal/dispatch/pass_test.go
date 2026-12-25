@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // notes is a fake worklog: a day to read, and a log of every write.
@@ -35,8 +37,9 @@ type notes struct {
 	parts        []worklog.Part // every Part written
 	failPart     error          // a Part write fails with it
 
-	noWorkspace map[string]bool  // by repo: it has none until OpenWorkspace opens it
-	failOpen    map[string]error // by repo: opening its workspace fails
+	ids         map[string]string // by ref: the id the worklog gives it, when not recordID's
+	noWorkspace map[string]bool   // by repo: it has none until OpenWorkspace opens it
+	failOpen    map[string]error  // by repo: opening its workspace fails
 }
 
 func (n *notes) OpenWorkspace(_ context.Context, repo string) (bool, error) {
@@ -53,21 +56,18 @@ func (n *notes) OpenWorkspace(_ context.Context, repo string) (bool, error) {
 
 func (n *notes) Day(context.Context) (worklog.Day, error) { return n.day, n.dayErr }
 
-// recordID is the id the worklog derives from a ref (record.ID), as far as the tests need: a
-// GitHub ref's `<repo>-<N>`, any other ref's words joined by `-`, lowercased.
+// recordID is the id the worklog derives from a ref.
 func recordID(ref string) string {
-	if i := strings.IndexByte(ref, '#'); i >= 0 {
-		return ref[strings.LastIndexByte(ref[:i], '/')+1:i] + "-" + ref[i+1:]
+	r, err := tracker.ParseRef(ref, "")
+	if err != nil {
+		panic(err)
 	}
-	if task, ok := strings.CutPrefix(ref, "beadwork:"); ok {
-		return "beadwork-" + task[strings.LastIndexByte(task, '/')+1:]
-	}
-	return strings.ToLower(strings.NewReplacer("/", "-", ":", "-").Replace(ref))
+	return vocab.RecordID(r)
 }
 
 func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item, error) {
 	if it.Ref != "" {
-		it.ID = recordID(it.Ref)
+		it.ID = cmp.Or(n.ids[it.Ref], recordID(it.Ref))
 	}
 	if err := n.failItem[it.ID]; err != nil {
 		return worklog.Item{}, err
@@ -99,7 +99,7 @@ func (n *notes) UpsertBatch(_ context.Context, b worklog.NewBatch) (worklog.Item
 		n.prompts = map[string]string{}
 	}
 	n.prompts[b.ID] = b.Prompt
-	return worklog.Item{Repo: b.Repo, Kind: worklog.KindBatch, ID: b.ID, Title: b.Title, State: "TODO", Tier: b.Tier}, nil
+	return worklog.Item{Repo: b.Repo, Kind: vocab.KindBatch, ID: b.ID, Title: b.Title, State: "TODO", Tier: b.Tier}, nil
 }
 
 // Record reads a record in any state: an open one of the day, or one of closed.
@@ -295,7 +295,7 @@ func TestRetriesATodoItem(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
 	f.Add(ready("o/r", 1))
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: worklog.KindIssue, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: vocab.KindIssue, ID: "mine", State: "TODO", Ref: "o/r#1"}}}}
 	if _, err := exec(t, n, f, nil, ghCfg(3, "o/r")); err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +672,7 @@ func TestLinearItemSectionResolves(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
 	f.Add(linReady(1, "repo:api"))
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", Kind: worklog.KindIssue, ID: "mine", State: "TODO", Ref: "acme/ENG-1"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", Kind: vocab.KindIssue, ID: "mine", State: "TODO", Ref: "acme/ENG-1"}}}}
 	if _, err := exec(t, n, nil, f, linearCfg(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -725,16 +725,16 @@ func TestFullCapListsNothing(t *testing.T) {
 func TestTodoRecordKind(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		kind     string
+		kind     vocab.Kind
 		wantLog  []string
 		wantSkip bool
 	}{
-		{worklog.KindIssue, []string{"dispatch mine fresh"}, false},
+		{vocab.KindIssue, []string{"dispatch mine fresh"}, false},
 		{"triage", nil, true},
 		{"decision", nil, true},
 		{"", nil, true},
 	} {
-		t.Run(tt.kind, func(t *testing.T) {
+		t.Run(string(tt.kind), func(t *testing.T) {
 			t.Parallel()
 			f := trackertest.New(t)
 			f.Add(ready("o/r", 1))
@@ -1113,20 +1113,6 @@ func TestPrivateFailureLeavesSharedWork(t *testing.T) {
 	}
 	if len(n.log) != 2 || n.log[1] != "dispatch r-1 fresh" {
 		t.Errorf("shared work not dispatched: %q", n.log)
-	}
-}
-
-func TestItemIDOfATask(t *testing.T) {
-	t.Parallel()
-	for ref, want := range map[tracker.Ref]string{
-		{Repo: "o/r", Task: "bw-a1b2"}:   "bw-a1b2",
-		{Repo: "o/r", Task: "BW-A1B2"}:   "bw-a1b2",
-		{Repo: "o/r", Task: "bw-a1b2.3"}: "bw-a1b2-3",
-		{Repo: "o/web-app", N: 12}:       "web-app-12",
-	} {
-		if got := itemID(ref); got != want {
-			t.Errorf("itemID(%v) = %q, want %q", ref, got, want)
-		}
 	}
 }
 

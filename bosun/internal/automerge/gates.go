@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/internal/glob"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // Gate names a check a PR must pass.
@@ -91,7 +92,7 @@ type Verdict struct {
 // IssueOf is the issue number a dispatch branch `issue-<N>` names; ok is false for any other
 // branch, as a Linear identifier or a batch's item id.
 func IssueOf(branch string) (n int, ok bool) {
-	rest, found := strings.CutPrefix(branch, "issue-")
+	rest, found := strings.CutPrefix(branch, vocab.IssueBranchPrefix)
 	if !found {
 		return 0, false
 	}

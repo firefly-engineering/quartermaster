@@ -15,6 +15,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -61,29 +62,20 @@ func (r *Record) AwaitsPublisher() bool {
 	return r.Phase == PhaseAwaiting || r.Phase == PhaseReview
 }
 
-// Kind is what a record is, the `kind` property a view filters on (ADR 0021): one of the
-// constants below.
-type Kind string
+// Kind is what a record is, the `kind` property a view filters on (ADR 0021).
+type Kind = vocab.Kind
 
-// The kinds a record has.
+// The kinds a record has, [vocab]'s.
 const (
-	KindIssue    Kind = "issue"    // a tracker issue's work: it has a ref
-	KindBatch    Kind = "batch"    // several issues run by one agent: no ref, its members name it in `batch`
-	KindDecision Kind = "decision" // an entry of *Decisions for you*
-	KindTriage   Kind = "triage"   // an issue bosun could not place
-	KindAction   Kind = "action"   // a manual action, with a checkbox
-	KindRitual   Kind = "ritual"   // a due ritual
-	KindEvent    Kind = "event"    // an event of a bosun tick
-	KindSend     Kind = "send"     // work sent to another repo
+	KindIssue    = vocab.KindIssue
+	KindBatch    = vocab.KindBatch
+	KindDecision = vocab.KindDecision
+	KindTriage   = vocab.KindTriage
+	KindAction   = vocab.KindAction
+	KindRitual   = vocab.KindRitual
+	KindEvent    = vocab.KindEvent
+	KindSend     = vocab.KindSend
 )
-
-// Kinds lists every kind, in the order above.
-func Kinds() []Kind {
-	return []Kind{KindIssue, KindBatch, KindDecision, KindTriage, KindAction, KindRitual, KindEvent, KindSend}
-}
-
-// Valid reports whether k is one of Kinds.
-func (k Kind) Valid() bool { return slices.Contains(Kinds(), k) }
 
 // Record is one work item. Its fields are its frontmatter's known keys; every other key, its
 // order and its comments are kept by Bytes as they were read (the developer adds properties in
@@ -219,7 +211,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 		return fmt.Errorf("%s: %w", KeyState, err)
 	}
 	if r.Kind = Kind(str(KeyKind)); r.Kind != "" && !r.Kind.Valid() {
-		return fmt.Errorf("%s: %q is not a kind, want one of %v", KeyKind, r.Kind, Kinds())
+		return fmt.Errorf("%s: %q is not a kind, want one of %v", KeyKind, r.Kind, vocab.Kinds())
 	}
 	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
 	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
@@ -228,7 +220,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	r.Report = str(KeyReport)
 	r.Gate, r.ReviewerStopped = str(KeyGate), str(KeyStopped)
 	if r.Phase = Phase(str(KeyPhase)); r.Phase != "" && !r.Phase.Valid() {
-		return fmt.Errorf("%s: %q is not a phase, want one of %v", KeyPhase, r.Phase, Phases())
+		return fmt.Errorf("%s: %q is not a phase, want one of %v", KeyPhase, r.Phase, vocab.Phases())
 	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Reopened = str(KeyReopen)
@@ -298,10 +290,10 @@ func (r *Record) Bytes() ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w: state %s", r.ID, ErrFrontmatter, r.State)
 	}
 	if r.Kind != "" && !r.Kind.Valid() {
-		return nil, fmt.Errorf("%s: %w: kind %q, want one of %v", r.ID, ErrFrontmatter, r.Kind, Kinds())
+		return nil, fmt.Errorf("%s: %w: kind %q, want one of %v", r.ID, ErrFrontmatter, r.Kind, vocab.Kinds())
 	}
 	if r.Phase != "" && !r.Phase.Valid() {
-		return nil, fmt.Errorf("%s: %w: phase %q, want one of %v", r.ID, ErrFrontmatter, r.Phase, Phases())
+		return nil, fmt.Errorf("%s: %w: phase %q, want one of %v", r.ID, ErrFrontmatter, r.Phase, vocab.Phases())
 	}
 	if r.Next < 0 {
 		return nil, fmt.Errorf("%s: next %d: want a positive rank or 0", r.ID, r.Next)
@@ -459,10 +451,10 @@ func (r *Record) DropPrompt() (bool, error) {
 }
 
 // Open reports whether the record is not finished, `DONE` or `DROPPED`.
-func (r *Record) Open() bool { return r.State != note.Done && r.State != note.Dropped }
+func (r *Record) Open() bool { return !vocab.Terminal(r.State.String()) }
 
-// Claimed reports whether the record claims its issue: any state but `TODO` (ADR 0021).
-func (r *Record) Claimed() bool { return r.State != note.Todo }
+// Claimed reports whether the record claims its issue (vocab.Claimed).
+func (r *Record) Claimed() bool { return vocab.Claimed(r.State.String()) }
 
 // Clone is a deep copy, for an edit that may be dropped.
 func (r *Record) Clone() *Record {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // batchPrefix starts the id of a batch bosun made, `bosun-batch-<its first member's id>`, which
@@ -176,5 +177,5 @@ func (r *run) dropBatch(ctx context.Context, id string) error {
 	if err != nil || !ok || it.Claimed() {
 		return err
 	}
-	return r.Notes.Transition(ctx, id, "DROPPED", "never started: its issues were grouped anew")
+	return r.Notes.Transition(ctx, id, vocab.Dropped, "never started: its issues were grouped anew")
 }

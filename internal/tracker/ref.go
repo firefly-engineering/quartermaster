@@ -219,31 +219,3 @@ func TaskName(task string) string {
 		return '-'
 	}, task)
 }
-
-// ItemID is the id of the work item for ref: a GitHub ref's repo name and number, `web-12`, a
-// Linear ref's lowercased identifier, `eng-412`, or a beadwork ref's task id, lowercased,
-// `bw-a1b2` (TaskName); a fresh dispatch names its checkout by the last two too. Ids are lowercase
-// letters, digits and `-` (spec §4.1).
-func ItemID(ref Ref) string {
-	if ref.Beadwork() {
-		return TaskName(ref.Task)
-	}
-	if ref.Linear() {
-		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
-	}
-	_, name, _ := strings.Cut(ref.Repo, "/")
-	var b strings.Builder
-	for _, r := range strings.ToLower(name) {
-		switch {
-		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
-			b.WriteByte('-')
-		}
-	}
-	slug := strings.Trim(b.String(), "-")
-	if slug == "" {
-		slug = "issue"
-	}
-	return slug + "-" + strconv.Itoa(ref.N)
-}

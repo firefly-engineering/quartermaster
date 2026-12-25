@@ -8,14 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // Runner runs the worklog executable with args and returns its standard output.
@@ -61,19 +59,19 @@ type projectView struct {
 
 // recordView is the part of a record view bosun uses.
 type recordView struct {
-	ID       string `json:"id"`
-	State    string `json:"state"`
-	Title    string `json:"title"`
-	Repo     string `json:"repo"`
-	Ref      string `json:"ref"`
-	Batch    string `json:"batch"`
-	Tier     string `json:"tier"`
-	Kind     string `json:"kind"`
-	Summary  string `json:"summary"`
-	Phase    string `json:"phase"`
-	PR       string `json:"pr"`
-	Model    string `json:"model"`
-	Harness  string `json:"harness"`
+	ID       string      `json:"id"`
+	State    string      `json:"state"`
+	Title    string      `json:"title"`
+	Repo     string      `json:"repo"`
+	Ref      string      `json:"ref"`
+	Batch    string      `json:"batch"`
+	Tier     string      `json:"tier"`
+	Kind     vocab.Kind  `json:"kind"`
+	Summary  string      `json:"summary"`
+	Phase    vocab.Phase `json:"phase"`
+	PR       string      `json:"pr"`
+	Model    string      `json:"model"`
+	Harness  string      `json:"harness"`
 	Dispatch *struct {
 		Pane string `json:"pane"`
 		Ws   string `json:"ws"`
@@ -152,7 +150,7 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	// inherits its batch's dispatch proof (members carry no ws of their own, ADR 0023).
 	batchWS := map[string]string{}
 	for _, r := range v.Records {
-		if r.Repo == repo && r.Kind == KindBatch && r.Dispatch != nil && r.Dispatch.Ws != "" {
+		if r.Repo == repo && r.Kind == vocab.KindBatch && r.Dispatch != nil && r.Dispatch.Ws != "" {
 			b := filepath.Base(r.Dispatch.Ws)
 			batchWS[r.ID] = b
 			p.Batches[b] = nil
@@ -187,8 +185,8 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 		// A `pr` finds a PR, it is no proof bosun started it: only a record that a `fresh` dispatch
 		// marked (a ws, or a member of a batch that has one) is bosun's, so a hand-opened PR's
 		// record watches nothing (ADR 0016).
-		if r.State == "IN_REVIEW" && dispatched {
-			if n, ok := PRNumber(r.PR, repo); ok {
+		if r.State == vocab.InReview && dispatched {
+			if n, ok := vocab.PRNumber(r.PR, repo); ok {
 				w.PR = n
 				p.PRs[n] = r.Ref
 			}
@@ -200,45 +198,14 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	return p, nil
 }
 
-// RefBranch is the dispatch branch name for rawRef in repo (spec §9.2): `issue-<N>`, a Linear
-// issue's lowercased identifier (`eng-412`), or a private task's lowercased id (`bw-a1b2`).
-// Returns "" for a ref that does not belong to repo or fails to parse.
+// RefBranch is the dispatch branch name (vocab.Branch) for rawRef in repo. Returns "" for a ref
+// that does not belong to repo or fails to parse; a Linear ref names no repo.
 func RefBranch(rawRef, repo string) string {
 	ref, err := tracker.ParseRef(rawRef, "")
-	if err != nil {
+	if err != nil || !ref.Linear() && !strings.EqualFold(ref.Repo, repo) {
 		return ""
 	}
-	switch {
-	case ref.Beadwork():
-		if !strings.EqualFold(ref.Repo, repo) {
-			return ""
-		}
-		return tracker.TaskName(ref.Task)
-	case ref.Linear():
-		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
-	case strings.EqualFold(ref.Repo, repo):
-		return "issue-" + strconv.Itoa(ref.N)
-	}
-	return ""
-}
-
-// PRNumber is the number of the PR of repo that pr names, a record's `pr`: a URL
-// (`https://github.com/owner/repo/pull/N`) or `owner/repo#N`. ok is false for any other text,
-// and for a PR of another repo.
-func PRNumber(pr, repo string) (int, bool) {
-	pr = strings.TrimSpace(pr)
-	var path string
-	if r, num, ok := strings.Cut(pr, "#"); ok {
-		path = r + "/pull/" + num
-	} else if u, err := url.Parse(pr); err == nil && u.Host != "" {
-		path = strings.Trim(u.Path, "/")
-	}
-	got, num, ok := strings.Cut(path, "/pull/")
-	if !ok || !strings.EqualFold(got, repo) {
-		return 0, false
-	}
-	n, err := strconv.Atoi(num)
-	return n, err == nil && n > 0
+	return vocab.Branch(ref)
 }
 
 // Part is a Part to write whole (part_write).
@@ -257,31 +224,19 @@ func (c *Client) WritePart(ctx context.Context, p Part) error {
 	return err
 }
 
-// Terminal reports whether state, a work item's state as day_read names it, is DONE or DROPPED.
-func Terminal(state string) bool { return state == "DONE" || state == "DROPPED" }
-
 // Objective is one row of the objectives table.
 type Objective struct {
 	Text  string // the objective and its done-condition, as written
-	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
+	State string // one of vocab's states
 }
-
-// Kinds of record, as the worklog names them (spec §4.5). bosun writes these four.
-const (
-	KindIssue = "issue" // work on an issue, dispatched to an agent
-	KindBatch = "batch" // several issues dispatched to one agent (ADR 0023), written by UpsertBatch
-	// KindTriage is an issue awaiting triage, which refresh writes and the triage pass dispatches.
-	KindTriage = "triage"
-	KindEvent  = "event" // something only the developer can settle (ADR 0018)
-)
 
 // Item is a work item: a record (spec §4.5), as day_read and record_read give it.
 type Item struct {
 	Repo  string // the project it is in, owner/repo; "" for none, as a bosun event of no project
-	Kind  string // issue, batch, decision, triage, action, ritual, event or send
+	Kind  vocab.Kind
 	ID    string // the record's id
 	Title string
-	State string // TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED
+	State string // one of vocab's states
 	Ref   string // the issue or PR it is about, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
 	Batch string // the id of the batch it is a member of, "" for none
 	Tier  string
@@ -293,7 +248,7 @@ type Item struct {
 	Summary string
 	// Phase is how far its worker's run has got, "" with no run (ADR 0028): what says why a
 	// WAITING record waits.
-	Phase string
+	Phase vocab.Phase
 	Pane  string // its dispatch marker's pane, "" for none
 	Ws    string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
@@ -307,9 +262,8 @@ type Item struct {
 // Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
 func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
 
-// Claimed reports whether the item's record is past TODO: an agent works it, it waits in review
-// or on someone, or it is finished. A TODO record is the backlog (ADR 0021).
-func (i Item) Claimed() bool { return i.State != "TODO" }
+// Claimed reports whether the item's record claims its issue (vocab.Claimed).
+func (i Item) Claimed() bool { return vocab.Claimed(i.State) }
 
 // Day is what bosun reads of the open records and today's journal for the dispatch pass. The
 // journal is optional: with none, Objectives and Parts are empty.
@@ -397,8 +351,8 @@ type NewItem struct {
 	ID string
 	// Repo is the project's owner/repo; "" for none.
 	Repo string
-	// Kind is KindIssue, KindEvent or KindTriage.
-	Kind   string
+	// Kind is vocab.KindIssue, vocab.KindEvent or vocab.KindTriage.
+	Kind   vocab.Kind
 	Title  string
 	Ref    string
 	Tier   string
@@ -414,15 +368,15 @@ type NewItem struct {
 
 // itemInput is item_upsert's input as bosun writes it.
 type itemInput struct {
-	ID     string  `json:"id,omitempty"`
-	Repo   string  `json:"repo,omitempty"`
-	Ref    string  `json:"ref,omitempty"`
-	Title  string  `json:"title"`
-	Tier   string  `json:"tier,omitempty"`
-	Kind   string  `json:"kind"`
-	Route  string  `json:"route,omitempty"`
-	Prompt *Prompt `json:"prompt,omitempty"`
-	Reopen bool    `json:"reopen,omitempty"`
+	ID     string     `json:"id,omitempty"`
+	Repo   string     `json:"repo,omitempty"`
+	Ref    string     `json:"ref,omitempty"`
+	Title  string     `json:"title"`
+	Tier   string     `json:"tier,omitempty"`
+	Kind   vocab.Kind `json:"kind"`
+	Route  string     `json:"route,omitempty"`
+	Prompt *Prompt    `json:"prompt,omitempty"`
+	Reopen bool       `json:"reopen,omitempty"`
 
 	Unattended bool   `json:"unattended,omitempty"`
 	Reopened   string `json:"reopened,omitempty"`
@@ -450,8 +404,8 @@ func (c *Client) UpsertItem(ctx context.Context, it NewItem) (Item, error) {
 	return v.Record.item(), nil
 }
 
-// NewBatch is a batch to write whole (`batch`, batch_upsert): a record of kind KindBatch with no
-// ref, and its members, the records that get `batch` set to its ID (ADR 0023).
+// NewBatch is a batch to write whole (`batch`, batch_upsert): a record of kind vocab.KindBatch
+// with no ref, and its members, the records that get `batch` set to its ID (ADR 0023).
 type NewBatch struct {
 	ID      string   `json:"id"`
 	Repo    string   `json:"repo"`
@@ -487,7 +441,7 @@ const (
 // ErrClaimed is the error of a dispatch, or a batch, the worklog refused because a record is claimed or
 // finished (IN_PROGRESS, DONE or DROPPED): someone else has the work, which is no failure of
 // bosun's (ADR 0021).
-var ErrClaimed = errors.New(claim.Refused)
+var ErrClaimed = errors.New(vocab.Refused)
 
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
@@ -511,7 +465,7 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 
 // asClaimed is err as ErrClaimed when it is the worklog's refusal of a claimed record, else err.
 func asClaimed(err error) error {
-	if err != nil && strings.Contains(err.Error(), claim.Refused) {
+	if err != nil && strings.Contains(err.Error(), vocab.Refused) {
 		return claimed{err}
 	}
 	return err

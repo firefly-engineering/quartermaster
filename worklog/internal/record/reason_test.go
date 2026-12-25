@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -60,7 +61,7 @@ func TestEveryReason(t *testing.T) {
 		})
 	}
 	// The other phases are no reason to wait.
-	for _, p := range Phases() {
+	for _, p := range vocab.Phases() {
 		other := []Phase{PhaseWorking, PhaseAwaiting, PhaseReview, PhasePublished}
 		if !slices.Contains(covered, p) && !slices.Contains(other, p) {
 			t.Errorf("phase %s is not covered", p)

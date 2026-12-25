@@ -20,6 +20,7 @@ import (
 	"github.com/yuin/goldmark/text"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -46,8 +47,8 @@ const (
 
 // The states a report may ask for.
 const (
-	ReportInReview = "IN_REVIEW"
-	ReportWaiting  = "WAITING"
+	ReportInReview = vocab.InReview
+	ReportWaiting  = vocab.Waiting
 )
 
 // Change is one bookmark the worker asks to have published, as a pull request.
@@ -269,7 +270,7 @@ func urlish(w string) bool {
 
 // Has reports whether rec has a run to look at. Its worker is sandboxed, so it reports through
 // its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
-// again (record.PhaseTraits).
+// again (vocab.PhaseTraits).
 func (d Deps) Has(rec *record.Record) bool {
 	return rec.WS != "" && d.Harnesses[rec.Harness].Sandbox != "" &&
 		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))

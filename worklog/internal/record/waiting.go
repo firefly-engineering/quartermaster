@@ -5,22 +5,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
-
-// Asks reports whether a record of phase p asks something of the developer: it waits on them,
-// for anything but a refused publish, which only *Waiting on you* lists.
-func (p Phase) Asks() bool { return p != PhaseRefused && p.Traits().WaitsOnDeveloper }
 
 // AskedPrefixes are the summary starts of the phases that ask, as a record that stores no phase
 // has them.
 var AskedPrefixes = askedPrefixes()
 
 func askedPrefixes() (out []string) {
-	for _, p := range Phases() {
+	for _, p := range vocab.Phases() {
 		// A refused report's summary starts as a stalled one's does.
-		if p.Asks() && !slices.ContainsFunc(out, func(q string) bool { return strings.HasPrefix(p.prefix(), q) }) {
-			out = append(out, p.prefix())
+		if p.Asks() && !slices.ContainsFunc(out, func(q string) bool { return strings.HasPrefix(prefixOf(p), q) }) {
+			out = append(out, prefixOf(p))
 		}
 	}
 	return out

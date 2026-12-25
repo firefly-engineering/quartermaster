@@ -17,6 +17,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // TestRealWorklog runs the client against the real worklog binary, built from this repo, on a
@@ -110,27 +111,27 @@ func TestRealWorklog(t *testing.T) {
 	if len(day.Objectives) != 2 || day.Objectives[0].State != "IN_PROGRESS" || !strings.Contains(day.Objectives[0].Text, "o/r#9") || day.Objectives[1].State != "DONE" {
 		t.Errorf("objectives %+v", day.Objectives)
 	}
-	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "a", Title: "Go", State: "IN_PROGRESS", Ws: "/w/o/r/issue-7", Pane: "s/b"}); !slices.Contains(day.Items, want) {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "a", Title: "Go", State: "IN_PROGRESS", Ws: "/w/o/r/issue-7", Pane: "s/b"}); !slices.Contains(day.Items, want) {
 		t.Errorf("items %+v lack %+v", day.Items, want)
 	}
 
 	// UpsertItem: an implementation item with a ref and a tier, and a triage item with a prompt
 	// and none; both in TODO, with no marker. The upsert returns the record's id.
-	r9, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "Fix the thing",
+	r9, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "Fix the thing",
 		Ref: "o/r#9", Tier: "design"})
 	if err != nil || r9.ID != "r-9" {
 		t.Fatalf("upsert of a ref: %+v, %v", r9, err)
 	}
-	if _, err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "which-repo-eng-1", Repo: "o/r", Kind: worklog.KindIssue, Title: "Triage ENG-1: which repo?",
+	if _, err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "which-repo-eng-1", Repo: "o/r", Kind: vocab.KindIssue, Title: "Triage ENG-1: which repo?",
 		Tier: "design", Prompt: &worklog.Prompt{To: "o/r", Text: "Triage it.\n\n- o/r"}}); err != nil {
 		t.Fatal(err)
 	}
 	if day, err = c.Day(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	wantR9 := worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-9", Title: "Fix the thing", State: "TODO", Ref: "o/r#9", Tier: "design"}
+	wantR9 := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-9", Title: "Fix the thing", State: "TODO", Ref: "o/r#9", Tier: "design"}
 	for _, want := range []worklog.Item{wantR9,
-		{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "TODO", Tier: "design"},
+		{Repo: "o/r", Kind: vocab.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "TODO", Tier: "design"},
 	} {
 		if !slices.Contains(day.Items, want) {
 			t.Errorf("items %+v lack %+v", day.Items, want)
@@ -169,13 +170,13 @@ func TestRealWorklog(t *testing.T) {
 
 	// A batch: written with its members, which read back as its own. One that someone claims
 	// meanwhile refuses the batch's dispatch, and the client says so.
-	r20, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "In a batch", Ref: "o/r#20"})
+	r20, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "In a batch", Ref: "o/r#20"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	batch := worklog.NewBatch{ID: "wave-1", Repo: "o/r", Title: "Wave 1", Tier: "design", Prompt: "/mass-implement o/r #9 #20", Members: []string{"r-9", r20.ID}}
 	wave, err := c.UpsertBatch(t.Context(), batch)
-	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindBatch, ID: "wave-1", Title: "Wave 1", State: "TODO", Tier: "design"}); err != nil || wave != want {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindBatch, ID: "wave-1", Title: "Wave 1", State: "TODO", Tier: "design"}); err != nil || wave != want {
 		t.Fatalf("upsert of a batch: %+v, %v", wave, err)
 	}
 	if it, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: r20.ID}); err != nil || !ok || it.Batch != "wave-1" {
@@ -195,11 +196,11 @@ func TestRealWorklog(t *testing.T) {
 	// A budget event with no project: upserted with no repo, read back as an event record of no
 	// project, and closed by id: day_read lists open records only, so it then leaves Day.
 	const budgetTitle = "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes"
-	if _, err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "bosun-budget", Kind: worklog.KindEvent, Title: budgetTitle}); err != nil {
+	if _, err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "bosun-budget", Kind: vocab.KindEvent, Title: budgetTitle}); err != nil {
 		t.Fatal(err)
 	}
 	if day, err = c.Day(t.Context()); err != nil ||
-		!slices.Contains(day.Items, worklog.Item{Kind: worklog.KindEvent, ID: "bosun-budget", Title: budgetTitle, State: "TODO"}) {
+		!slices.Contains(day.Items, worklog.Item{Kind: vocab.KindEvent, ID: "bosun-budget", Title: budgetTitle, State: "TODO"}) {
 		t.Errorf("the budget event's item: %+v, %v", day.Items, err)
 	}
 	if err := c.Transition(t.Context(), "bosun-budget", "DONE", "cleared: GitHub's rate-limit budget recovered"); err != nil {
@@ -227,9 +228,9 @@ func TestRealWorklog(t *testing.T) {
 	// as the record its ref names (`beadwork-bw-a1b2`), which the upsert returns, read back with
 	// that ref, and dispatched fresh as a ref the worklog accepts: it gets as far as starting the
 	// agent, which fails here (no rex, no checkout).
-	bw, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "Make it fast",
+	bw, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "Make it fast",
 		Ref: "beadwork:o/r/bw-a1b2", Tier: "design"})
-	wantBW := worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "beadwork-bw-a1b2", Title: "Make it fast", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}
+	wantBW := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "beadwork-bw-a1b2", Title: "Make it fast", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}
 	if err != nil || bw != wantBW {
 		t.Fatalf("the private task's record: %+v, %v", bw, err)
 	}
@@ -248,7 +249,7 @@ func TestRealWorklog(t *testing.T) {
 	// DispatchWith: an IN_REVIEW item with a checkout, and an instruction. The worklog takes the
 	// input, finds the item and its checkout, then fails to start an agent as it has no rex here
 	// (nothing real starts); the item stays IN_REVIEW with its marker.
-	review := worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "ir", Title: "In review", State: "IN_REVIEW", Pane: "s/d", Ws: "/w/o/r/issue-8"}
+	review := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "ir", Title: "In review", State: "IN_REVIEW", Pane: "s/d", Ws: "/w/o/r/issue-8"}
 	if !slices.Contains(day.Items, review) {
 		t.Errorf("items %+v lack %+v", day.Items, review)
 	}
@@ -287,7 +288,7 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?", Phase: "question"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?", Phase: "question"}) {
 		t.Errorf("after WAITING: %+v, %v", day.Items, err)
 	}
 	if err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
@@ -299,24 +300,24 @@ func TestRealWorklog(t *testing.T) {
 	}
 
 	// The item that asks, as the pass writes it: a title ending in the issue's URL, no ref, WAITING.
-	if _, err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "which-repo-eng-2", Repo: "o/r", Kind: worklog.KindIssue,
+	if _, err := c.UpsertItem(t.Context(), worklog.NewItem{ID: "which-repo-eng-2", Repo: "o/r", Kind: vocab.KindIssue,
 		Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Transition(t.Context(), "which-repo-eng-2", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?", Phase: "question"}) {
+	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?", Phase: "question"}) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
 	}
 
 	// The triage pass's writes: a triage record with its route and prompt, which the worklog takes
 	// a session dispatch of (failing here only to start the agent), and, once DONE, reopens as the
 	// issue's work.
-	triage := worklog.NewItem{Repo: "o/r", Kind: worklog.KindTriage, Title: "New issue", Ref: "o/r#30", Tier: "design",
+	triage := worklog.NewItem{Repo: "o/r", Kind: vocab.KindTriage, Title: "New issue", Ref: "o/r#30", Tier: "design",
 		Route: "/triage", Prompt: &worklog.Prompt{To: "o/r", Text: "/triage https://github.com/o/r/issues/30\n\n| quoted"}}
 	r30, err := c.UpsertItem(t.Context(), triage)
-	if err != nil || r30.ID != "r-30" || r30.Kind != worklog.KindTriage {
+	if err != nil || r30.ID != "r-30" || r30.Kind != vocab.KindTriage {
 		t.Fatalf("upsert of a triage: %+v, %v", r30, err)
 	}
 	if err := c.Dispatch(t.Context(), r30.ID, worklog.Session); err == nil || strings.Contains(err.Error(), "not work to start") || errors.Is(err, worklog.ErrClaimed) {
@@ -325,8 +326,8 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), r30.ID, "DONE", "settled"); err != nil {
 		t.Fatal(err)
 	}
-	again, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "New issue", Ref: "o/r#30", Reopen: true, Unattended: true})
-	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-30", Title: "New issue", State: "TODO", Ref: "o/r#30"}); err != nil || again != want {
+	again, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "New issue", Ref: "o/r#30", Reopen: true, Unattended: true})
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-30", Title: "New issue", State: "TODO", Ref: "o/r#30"}); err != nil || again != want {
 		t.Errorf("reopen: %+v, %v", again, err)
 	}
 
@@ -370,7 +371,7 @@ func TestRealWorklog(t *testing.T) {
 	if day, err = c.Day(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if want := (worklog.Item{Repo: "o/new", Kind: worklog.KindEvent, ID: "bosun-error-o-new", Title: eventTitle, State: "TODO"}); !slices.Contains(day.Items, want) {
+	if want := (worklog.Item{Repo: "o/new", Kind: vocab.KindEvent, ID: "bosun-error-o-new", Title: eventTitle, State: "TODO"}); !slices.Contains(day.Items, want) {
 		t.Errorf("event item: %+v", day.Items)
 	}
 	before, err := os.ReadFile(eventFile)
@@ -397,7 +398,7 @@ func TestRealWorklog(t *testing.T) {
 		if err := flush(raiseErr); err != nil {
 			t.Fatal(err)
 		}
-		if it, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: id}); err != nil || !ok || it.State != "TODO" || it.Kind != worklog.KindEvent {
+		if it, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: id}); err != nil || !ok || it.State != "TODO" || it.Kind != vocab.KindEvent {
 			t.Errorf("the event again, %s: %+v %v %v", id, it, ok, err)
 		}
 		if err := flush(clearErr); err != nil {
@@ -509,7 +510,7 @@ func TestRealWorklog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Day with no journal: %v, want the records", err)
 	}
-	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-4", Title: "Backlog", State: "TODO", Ref: "o/r#4"}); len(nday.Items) != 1 || nday.Items[0] != want || len(nday.Objectives) != 0 || len(nday.Parts) != 0 {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-4", Title: "Backlog", State: "TODO", Ref: "o/r#4"}); len(nday.Items) != 1 || nday.Items[0] != want || len(nday.Objectives) != 0 || len(nday.Parts) != 0 {
 		t.Errorf("Day with no journal: %+v, want the one record and nothing of the journal", nday)
 	}
 	// The merge pass reads the project from its records: an IN_REVIEW record's `pr` is watched
@@ -527,11 +528,11 @@ func TestRealWorklog(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(empty, "worklog", "items", "r-5.md")); err != nil || !strings.Contains(string(b), "bosun merged #50") {
 		t.Errorf("r-5 after the merge: %q, %v, want its summary", b, err)
 	}
-	pick, err := nc.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "Pick", Ref: "o/r#11"})
+	pick, err := nc.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "Pick", Ref: "o/r#11"})
 	if err != nil || pick.ID != "r-11" {
 		t.Fatalf("upsert with no journal: %+v, %v", pick, err)
 	}
-	ev, err := nc.UpsertItem(t.Context(), worklog.NewItem{ID: "bosun-budget", Kind: worklog.KindEvent, Title: "Low"})
+	ev, err := nc.UpsertItem(t.Context(), worklog.NewItem{ID: "bosun-budget", Kind: vocab.KindEvent, Title: "Low"})
 	if err != nil || ev.ID != "bosun-budget" {
 		t.Fatalf("event with no journal: %+v, %v", ev, err)
 	}

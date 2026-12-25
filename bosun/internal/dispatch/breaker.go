@@ -9,8 +9,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // The triage pass's circuit breaker (docs/bosun.md, "Triage"): an agent that refuses its prompt
@@ -55,7 +55,7 @@ func (r *run) breakerState(ctx context.Context, reader tracker.Triager, repo str
 			continue
 		}
 		// A record that became the issue's work, or went back to TODO, ended some other way.
-		if rec.Kind == worklog.KindTriage && rec.State == "IN_PROGRESS" {
+		if rec.Kind == vocab.KindTriage && rec.State == vocab.InProgress {
 			moved, err := r.stalledTriage(ctx, rec, t.Ref.String())
 			if err != nil {
 				return err
@@ -63,7 +63,7 @@ func (r *run) breakerState(ctx context.Context, reader tracker.Triager, repo str
 			if !moved {
 				continue
 			}
-			rec.State, rec.Phase = "WAITING", claim.PhaseStalled
+			rec.State, rec.Phase = vocab.Waiting, vocab.PhaseStalled
 			// The pass's own copy too, so that it is not moved again.
 			for i, it := range r.byRef[rec.Ref] {
 				if it.ID == rec.ID {
@@ -71,7 +71,7 @@ func (r *run) breakerState(ctx context.Context, reader tracker.Triager, repo str
 				}
 			}
 		}
-		stalled := rec.Kind == worklog.KindTriage && rec.State == "WAITING" && rec.Phase == claim.PhaseStalled
+		stalled := rec.Kind == vocab.KindTriage && rec.State == vocab.Waiting && rec.Phase == vocab.PhaseStalled
 		if stalled {
 			comments, err := reader.Comments(ctx, t.Ref)
 			if err != nil {
@@ -108,7 +108,7 @@ func (r *run) closedByHand(ctx context.Context, repo string, p *breaker.Project)
 		return err
 	case !ok:
 		r.Events.Raise(events.TriageStopped(repo, breaker.Limit))
-	case rec.State == "DONE" || rec.State == "DROPPED":
+	case rec.State == vocab.Done || rec.State == vocab.Dropped:
 		p.Retry()
 		return r.say(fmt.Sprintf("triage: %s: its event was closed: trying one triage again", repo))
 	}

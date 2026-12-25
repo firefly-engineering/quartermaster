@@ -24,7 +24,7 @@ const File = "stale.json"
 // Skip is a ready issue that a pass skipped for an unexpected reason.
 type Skip struct {
 	Ref  string // the issue's ref, which names it here
-	ID   string // the id a record of the issue has (tracker.ItemID), which names its event
+	ID   string // the id a record of the issue has (vocab.RecordID), which names its event
 	Repo string // the project that skipped it
 	// Reason says why, in one line. It is also the reason's identity: another text is another
 	// reason, so it holds nothing that changes from one tick to the next.

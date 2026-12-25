@@ -11,6 +11,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // note is a fake worklog that keeps the records: item_upsert and item_transition change them as
@@ -34,7 +35,7 @@ func (n *note) title(id string) string {
 func (n *note) Day(context.Context) (worklog.Day, error) {
 	var d worklog.Day
 	for _, i := range n.items {
-		if !worklog.Terminal(i.State) {
+		if !vocab.Terminal(i.State) {
 			d.Items = append(d.Items, i)
 		}
 	}
@@ -128,12 +129,12 @@ func TestEachKindOnceThenDone(t *testing.T) {
 	}
 	for _, id := range []string{"bosun-error-o-r", "bosun-hold-o-r", "bosun-triage-o-r"} {
 		i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == id })
-		if i < 0 || n.items[i].Repo != "o/r" || n.items[i].Kind != worklog.KindEvent || n.items[i].State != "TODO" {
+		if i < 0 || n.items[i].Repo != "o/r" || n.items[i].Kind != vocab.KindEvent || n.items[i].State != "TODO" {
 			t.Errorf("item %s = %+v", id, n.items)
 		}
 	}
 	if i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == "bosun-budget" }); i < 0 ||
-		n.items[i].Repo != "" || n.items[i].Kind != worklog.KindEvent || n.items[i].State != "TODO" {
+		n.items[i].Repo != "" || n.items[i].Kind != vocab.KindEvent || n.items[i].State != "TODO" {
 		t.Errorf("budget item = %+v, want an event of no project", n.items)
 	}
 	if !strings.Contains(n.title("bosun-error-o-r"), "boom") || !strings.Contains(n.title("bosun-hold-o-r"), "review or merge the open PRs") ||
@@ -187,7 +188,7 @@ func TestBudgetEventHasNoProject(t *testing.T) {
 	}
 	var ids []string
 	for _, it := range n.items {
-		ids = append(ids, it.ID+":"+it.State+":"+it.Kind)
+		ids = append(ids, it.ID+":"+it.State+":"+string(it.Kind))
 	}
 	if want := []string{"bosun-budget:DONE:event", "bosun-budget-again-2:TODO:event"}; !slices.Equal(ids, want) {
 		t.Errorf("items %q, want %q", ids, want)
@@ -201,7 +202,7 @@ func TestBudgetEventHasNoProject(t *testing.T) {
 	// clear closes only its own.
 	const title = "bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes"
 	n = &note{
-		items: []worklog.Item{{Repo: "o/old", Kind: worklog.KindEvent, ID: "bosun-budget-o-old", State: "TODO", Title: title}},
+		items: []worklog.Item{{Repo: "o/old", Kind: vocab.KindEvent, ID: "bosun-budget-o-old", State: "TODO", Title: title}},
 	}
 	if _, err := tick(t, n, raise); err != nil {
 		t.Fatal(err)

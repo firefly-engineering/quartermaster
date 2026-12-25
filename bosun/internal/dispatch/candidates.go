@@ -13,8 +13,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // The triage pass (ADR 0027, docs/bosun.md): before it dispatches any work, bosun starts an agent
@@ -46,7 +46,7 @@ const triagePartHeader = "bosun dispatched these triages again on a new comment 
 // dispatch's agent does, though it has no checkout. An agent rex says is idle or done holds none;
 // with no rex, or one that cannot be read, it counts.
 func (r *run) triaging(ctx context.Context, it worklog.Item) bool {
-	if it.Kind != worklog.KindTriage || it.Pane == "" {
+	if it.Kind != vocab.KindTriage || it.Pane == "" {
 		return false
 	}
 	if r.Agents == nil {
@@ -76,8 +76,8 @@ func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (b
 	if err != nil || !stopped {
 		return false, err
 	}
-	summary := claim.StalledPrefix + " triage agent idle in pane " + it.Pane
-	if err := r.Notes.Transition(ctx, it.ID, "WAITING", summary); err != nil {
+	summary := vocab.StalledPrefix + " triage agent idle in pane " + it.Pane
+	if err := r.Notes.Transition(ctx, it.ID, vocab.Waiting, summary); err != nil {
 		return false, fmt.Errorf("^%s stays IN_PROGRESS: %w", it.ID, err)
 	}
 	return true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", cmp.Or(it.Ref, ref), it.ID, summary))
@@ -100,7 +100,7 @@ type triageCandidate struct {
 
 // follows reports whether this triage answers an earlier one.
 func (u triageCandidate) follows() bool {
-	return u.record != nil && (u.record.State == "WAITING" || u.record.State == "DONE")
+	return u.record != nil && (u.record.State == vocab.Waiting || u.record.State == vocab.Done)
 }
 
 // answered reports whether the developer said something since the last triage.
@@ -245,7 +245,7 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 	starts := 0
 	later := map[string]bool{} // the projects nothing more is started in this pass
 	for _, u := range us {
-		id := itemID(u.issue.Ref)
+		id := vocab.RecordID(u.issue.Ref)
 		// A record triaged before reuses its last channel, so that is the one preflighted.
 		var model, harness string
 		if u.record != nil {
@@ -358,17 +358,17 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	}
 	if rec := u.record; rec != nil {
 		switch {
-		case rec.Kind != worklog.KindTriage:
+		case rec.Kind != vocab.KindTriage:
 			return u, false, nil // the issue's own work, or another plan
-		case rec.State == "TODO" && rec.Marked():
+		case rec.State == vocab.Todo && rec.Marked():
 			if rec.Pane != "" {
 				return skip("sent by hand to pane " + rec.Pane)
 			}
 			return u, false, nil // the developer sent it somewhere
-		case rec.State == "IN_PROGRESS":
+		case rec.State == vocab.InProgress:
 			_, err := r.stalledTriage(ctx, *rec, ref)
 			return u, false, err
-		case rec.State != "TODO" && !u.follows():
+		case rec.State != vocab.Todo && !u.follows():
 			return u, false, nil
 		}
 	}
@@ -406,7 +406,7 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	if !u.follows() {
 		return u, true, nil
 	}
-	if answer, ok := claim.Answer(u.record.Summary); ok && u.record.State == "WAITING" {
+	if answer, ok := vocab.Answer(u.record.Summary); ok && u.record.State == vocab.Waiting {
 		u.answer = answer
 	}
 	if !u.answered() && len(u.others) == 0 {
@@ -429,16 +429,23 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 // no one else's claim refused: with an error, its agent did not start.
 func (r *run) startTriage(ctx context.Context, u triageCandidate) (started bool, err error) {
 	ref := u.issue.Ref.String()
-	id := itemID(u.issue.Ref)
+	id := vocab.RecordID(u.issue.Ref)
 	if u.record != nil {
 		id = u.record.ID
 	}
-	done := u.record != nil && u.record.State == "DONE"
-	it, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-		Repo: u.repo, Kind: worklog.KindTriage, Title: title(u.issue.Title, ref), Ref: ref,
+	done := u.record != nil && u.record.State == vocab.Done
+	item := worklog.NewItem{
+		Repo: u.repo, Kind: vocab.KindTriage, Title: title(u.issue.Title, ref), Ref: ref,
 		Tier: triageTier, Route: triageRoute, Reopen: done, Unattended: done,
 		Prompt: &worklog.Prompt{To: u.repo, Text: candidatePrompt(u, id)},
-	})
+	}
+	it, err := r.Notes.UpsertItem(ctx, item)
+	// A new record whose ref's id is taken gets another, which the prompt has to name.
+	if err == nil && it.ID != id {
+		item.Reopen, item.Unattended = false, false
+		item.Prompt.Text = candidatePrompt(u, it.ID)
+		it, err = r.Notes.UpsertItem(ctx, item)
+	}
 	if err != nil {
 		return false, fmt.Errorf("triage: %s: %w", ref, err)
 	}
@@ -549,13 +556,13 @@ func candidatePrompt(u triageCandidate, id string) string {
 		b.WriteString("A duplicate, or a request already implemented, is closed with a comment naming the other issue or the code, and the record moved to `DONE`.")
 	}
 	b.WriteString("\n- *needs the developer*: comment your findings, leave the labels, and move the record to `WAITING` with the summary " +
-		"`" + claim.QuestionPrefix + " <each question, with your recommendation>`.")
+		"`" + vocab.QuestionPrefix + " <each question, with your recommendation>`.")
 	if !u.maySettle() {
 		b.WriteString(" An issue that would otherwise be settled ends here too, a duplicate or an implemented one included: " +
-			"put the proposed agent brief in your comment and ask `" + claim.QuestionPrefix + " approve?` with what you propose. " +
+			"put the proposed agent brief in your comment and ask `" + vocab.QuestionPrefix + " approve?` with what you propose. " +
 			"Do not add `" + tracker.Label + "`, do not edit the body and do not close the issue.")
 	}
 	b.WriteString("\n- *needs the reporter*: add `" + tracker.LabelNeedsInfo + "`, comment your triage notes, and move the record to `WAITING` with " +
-		"`" + claim.QuestionPrefix + " ` naming what is awaited from them.")
+		"`" + vocab.QuestionPrefix + " ` naming what is awaited from them.")
 	return b.String()
 }
