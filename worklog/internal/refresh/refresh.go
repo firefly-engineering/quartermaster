@@ -140,6 +140,9 @@ type Reconciler struct {
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
 	// on GitHub through GH.
 	Filer tracker.Filer
+	// Watch reads the records' GitHub issues by what changed (watch.go); nil reads each through
+	// Tracker.
+	Watch *Watch
 }
 
 // Applied is one change refresh made to the note.
@@ -190,6 +193,7 @@ type Plan struct {
 	panes    []paneOp   // what records say of their panes (panes.go), changed after the moves
 	triage   []triageOp // the triage records' changes (triage.go), made after the moves
 	followed []followOp // follow-ups retried (followup.go), made after the moves
+	watch    watched    // what was read of GitHub, kept by KeepRead (watch.go)
 }
 
 // Held returns the sandboxed runs whose publish Gather held for the signing agent, in record-id
@@ -243,6 +247,7 @@ type gatherer struct {
 	agentList  []agent
 	agentsErr  error
 	agentsRead bool
+	watched    watched
 }
 
 // Gather asks GitHub and rex about every record of recs that is not DONE or DROPPED, in the
@@ -255,6 +260,11 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
 	p := Plan{}
 	recs = g.retryFollowups(ctx, &p, recs)
+	if g.Watch != nil {
+		var warnings []string
+		g.watched, warnings = g.Watch.read(ctx, recs)
+		p.watch, p.warnings = g.watched, append(p.warnings, warnings...)
+	}
 	var batches []*record.Record
 	for _, rec := range recs {
 		if rec.Batch != "" {

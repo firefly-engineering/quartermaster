@@ -167,7 +167,7 @@ func (g *gatherer) leave(ctx context.Context, p *Plan, rec *record.Record, liste
 		skip("tracker: not available")
 		return
 	}
-	is, err := g.Tracker.Issue(ctx, rec.Ref)
+	is, err := g.issue(ctx, rec.Ref)
 	if err != nil {
 		skip(err.Error())
 		return

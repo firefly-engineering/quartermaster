@@ -136,6 +136,7 @@ type Issue struct {
 	Author      string    // GitHub's login or Linear's display name of its reporter; Triage fills it for a LabelNeedsInfo issue only, and TriageCandidates for every one; "" for beadwork, which records none
 	Created     time.Time // when it was opened; TriageCandidates fills it
 	SubIssues   int       // how many sub-issues it has, which an epic parent has; TriageCandidates fills it
+	Updated     time.Time // when it last changed; TriageCandidates fills it
 }
 
 // Blocker is an issue that blocks another (a native GitHub dependency, or a Linear `blocks`

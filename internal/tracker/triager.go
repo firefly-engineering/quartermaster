@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -25,6 +23,7 @@ type restTriageItem struct {
 	Title     string    `json:"title"`
 	URL       string    `json:"html_url"`
 	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 	User      restUser  `json:"user"`
 	Labels    []struct {
 		Name string `json:"name"`
@@ -97,13 +96,11 @@ func (g *GitHub) TriageCandidates(ctx context.Context, project string) ([]Issue,
 			continue
 		}
 		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, URL: l.URL, State: Open,
-			Author: l.User.Login, Created: l.CreatedAt, SubIssues: l.SubIssues.Total}
+			Author: l.User.Login, Created: l.CreatedAt, Updated: l.UpdatedAt, SubIssues: l.SubIssues.Total}
 		for _, lb := range l.Labels {
 			is.Labels = append(is.Labels, lb.Name)
 		}
-		if slices.ContainsFunc(is.Labels, func(s string) bool {
-			return strings.EqualFold(s, Label) || strings.EqualFold(s, LabelHuman) || strings.EqualFold(s, LabelWontfix)
-		}) {
+		if !ListedForTriage(is) {
 			continue
 		}
 		issues = append(issues, is)

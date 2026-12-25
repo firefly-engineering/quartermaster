@@ -965,8 +965,9 @@ always `refresh.lock` then `vault.lock`.
 
 ### 7.1 GitHub's ETag cache
 
-`refresh` reads each GitHub issue and PR with one REST call, `gh api repos/<repo>/issues/<n>`
-(an issue that is closed costs one GraphQL call more, for what closed it). The call goes
+A single GitHub issue or PR is read with one REST call, `gh api repos/<repo>/issues/<n>`
+(an issue that is closed costs one GraphQL call more, for what closed it); `refresh` reads the
+records' issues [by what changed](#72-reading-what-changed) instead. The REST call goes
 through an ETag cache (`internal/ghcache`): the (ETag, body) of every plain `gh api <endpoint>`
 GET is kept in `gh-etag.json` in the worklog's cache directory, `$XDG_CACHE_HOME/quartermaster/worklog/`
 (`~/.cache/...` when unset), resolved once in `main` and passed down. A repeat read sends
@@ -974,6 +975,30 @@ GET is kept in `gh-etag.json` in the worklog's cache directory, `$XDG_CACHE_HOME
 body is the answer. Entries not stored or served for 7 days are dropped, and a file that is
 missing or corrupt is an empty cache, never an error. Calls that are not a plain GET (a
 mutation, GraphQL, `gh issue list`) are never cached.
+
+### 7.2 Reading what changed
+
+`refresh` does not read the issue of every open record each time. It keeps, in `gh-watch.json`
+beside the ETag cache, each GitHub issue and PR as it last read it (state, state reason, what
+closed it, labels, title), and per owner a watermark. For each owner the open records with a
+GitHub ref name:
+
+- It runs one search, `user:<owner> (is:issue OR is:pull-request) updated:>=<watermark minus
+  5 min>`. It reads the refs of open records that the answer lists, and those it keeps nothing
+  of (a record created or reopened since), with one GraphQL query per repository, split at 50
+  issues. A query naming a number GitHub does not know fails whole, so that repository's refs
+  are then read one by one.
+- Every other record is judged from what was kept, so the moves and summaries are those a read of
+  each would give.
+- **Every hour** (`fullEvery` in `worklog/internal/refresh/watch.go`), or when the owner's
+  watermark is missing, unreadable or in the future, there is no search: every open record of the
+  owner is read, batched the same way.
+- A search that fails, or lists 1000 or more, reads every open record of the owner the same way,
+  leaves the watermark, and is a `warnings` line.
+- A ref whose read failed is not kept, so the next `refresh` reads it again.
+
+The file is written only after the refresh's mutation is committed, so an update seen by a
+`refresh` that failed is read again.
 
 ## 8. MCP prompts
 

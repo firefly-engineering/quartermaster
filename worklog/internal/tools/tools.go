@@ -51,9 +51,12 @@ type Deps struct {
 	// GHCache is the ETag cache of gh's REST reads, in the worklog's cache directory; nil
 	// caches nothing.
 	GHCache *ghcache.Cache
-	Rex     string        // rex's path, "" when not found
-	Env     []string      // the environment jj, git, gh and rex run with
-	Ritual  ritual.Runner // runs a ritual's check, stdout discarded; nil fails every check to start
+	// CacheDir is where refresh keeps what it read of GitHub, beside the ETag cache; "" keeps
+	// nothing, so every refresh reads every open record.
+	CacheDir string
+	Rex      string        // rex's path, "" when not found
+	Env      []string      // the environment jj, git, gh and rex run with
+	Ritual   ritual.Runner // runs a ritual's check, stdout discarded; nil fails every check to start
 	// Act runs a ritual's action, or a review's tuicr, in the terminal it is called from, with
 	// the standard streams of that process, so the developer can answer it; nil runs none
 	// (RitualExec, Review).

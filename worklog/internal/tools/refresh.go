@@ -44,7 +44,10 @@ func (d Deps) reconciler() refresh.Reconciler {
 	trk := d.router()
 	// A publisher's reviewer (publish.review) writes no record: refresh records its pane.
 	reviewer := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env, Sandbox: d.Sandbox}
+	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
+	changes, _ := trk.GitHub.(tracker.ChangeReader)
 	return refresh.Reconciler{
+		Watch:   &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
 		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		GH:       ghBudget(d),
@@ -141,6 +144,9 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 	}
 	warnings := append(budget, rec.PrivateWarnings(ctx)...)
 	warnings = append(warnings, plan.Warnings()...)
+	if err := plan.KeepRead(); err != nil {
+		warnings = append(warnings, err.Error())
+	}
 	if listErr != nil {
 		warnings = append(warnings, "records that could not be read: "+listErr.Error())
 	}

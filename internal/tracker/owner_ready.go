@@ -47,6 +47,7 @@ const ownerSearchLimit = 1000
 // restSearchPage is one page of `gh api --paginate search/issues?...`.
 type restSearchPage struct {
 	TotalCount int              `json:"total_count"`
+	Incomplete bool             `json:"incomplete_results"` // GitHub's search timed out
 	Items      []restSearchItem `json:"items"`
 }
 
@@ -66,7 +67,13 @@ type restSearchItem struct {
 	} `json:"assignees"`
 	PullRequest    *json.RawMessage `json:"pull_request"`
 	ParentIssueURL string           `json:"parent_issue_url"`
-	Dependencies   struct {
+	User           restUser         `json:"user"`
+	CreatedAt      time.Time        `json:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at"`
+	SubIssues      struct {
+		Total int `json:"total"`
+	} `json:"sub_issues_summary"`
+	Dependencies struct {
 		BlockedBy int `json:"blocked_by"`
 	} `json:"issue_dependencies_summary"`
 }
@@ -136,16 +143,11 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	case s != "":
 		terms = append(terms, narrowed(s))
 	}
-	endpoint := "search/issues?advanced_search=true&per_page=100&q=" + url.QueryEscape(strings.Join(terms, " "))
-	out, err := g.gh(ctx, "api", "--paginate", endpoint)
+	rows, total, _, err := g.search(ctx, strings.Join(terms, " "))
 	if err != nil {
 		return nil, fmt.Errorf("ready issues of %s: %w", q.Owner, err)
 	}
-	rows, total, err := decodeSearchPages(out)
-	if err != nil {
-		return nil, fmt.Errorf("ready issues of %s: parse gh's answer: %w", q.Owner, err)
-	}
-	if len(rows) >= ownerSearchLimit || total >= ownerSearchLimit {
+	if capped(rows, total) {
 		if changes {
 			return nil, fmt.Errorf("ready issues of %s since %s: %d or more, more than one search reads: %w",
 				q.Owner, q.Since.UTC().Format(time.RFC3339), ownerSearchLimit, ErrTruncated)
@@ -183,8 +185,16 @@ func (g *GitHub) ReadyInOwner(ctx context.Context, q OwnerReadyQuery) ([]Issue, 
 	return issues, nil
 }
 
+// capped reports whether a search filled its limit, so it may lack results.
+func capped(rows []restSearchItem, total int) bool {
+	return len(rows) >= ownerSearchLimit || total >= ownerSearchLimit
+}
+
+// errIncomplete is a search GitHub gave up on part way.
+var errIncomplete = errors.New("GitHub's search gave incomplete results")
+
 // decodeSearchPages reads the concatenated JSON objects `gh api --paginate search/issues` prints.
-func decodeSearchPages(out []byte) (items []restSearchItem, total int, err error) {
+func decodeSearchPages(out []byte) (items []restSearchItem, total int, incomplete bool, err error) {
 	pages := 0
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
@@ -192,16 +202,17 @@ func decodeSearchPages(out []byte) (items []restSearchItem, total int, err error
 		if err := dec.Decode(&page); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
+		incomplete = incomplete || page.Incomplete
 		pages++
 		total = max(total, page.TotalCount)
 		items = append(items, page.Items...)
 	}
 	if pages == 0 {
-		return nil, 0, errors.New("empty reply")
+		return nil, 0, false, errors.New("empty reply")
 	}
-	return items, total, nil
+	return items, total, incomplete, nil
 }
 
 // apiRepoPath splits a GitHub REST URL `https://api.github.com/repos/<owner>/<repo>[/...]` into
