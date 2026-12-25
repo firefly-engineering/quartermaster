@@ -879,6 +879,35 @@ func (f *flushNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bo
 func (f *flushNotes) OpenWorkspace(context.Context, string) (bool, error)      { return false, nil }
 func (f *flushNotes) Transition(context.Context, string, string, string) error { return nil }
 
+// The caps count the agents that run (ADR 0028): a run that waits on the publisher has none, so
+// it holds no slot, and one that waits on the reviewer holds the reviewer's.
+func TestCapsCountRunningAgentsByPhase(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		phase    vocab.Phase
+		dispatch bool
+	}{
+		{"", false}, // a record with a checkout and no phase is taken to run
+		{vocab.PhaseWorking, false},
+		{vocab.PhaseReview, false},
+		{vocab.PhaseAwaiting, true},
+		{vocab.PhaseRefused, true},
+	} {
+		t.Run(string(c.phase), func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/r", 1))
+			n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Ws: "/w", Phase: c.phase}}}}
+			if _, err := exec(t, n, f, nil, ghCfg(1, "o/r")); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(n.log, "dispatch r-1 fresh"); got != c.dispatch {
+				t.Errorf("dispatched = %v, want %v; log %q", got, c.dispatch, n.log)
+			}
+		})
+	}
+}
+
 // A quiet pass prints nothing.
 func TestQuietPass(t *testing.T) {
 	t.Parallel()

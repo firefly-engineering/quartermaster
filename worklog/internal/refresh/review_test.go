@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -302,5 +303,74 @@ func TestPublishReviewAfterAwaiting(t *testing.T) {
 	}
 	if r := e.v.get("r-7"); r.Phase != record.PhaseReview || r.Pane != reviewerPane {
 		t.Errorf("record %+v", r)
+	}
+}
+
+// A failure that leaves the verdict unread keeps the run waiting on it, its reviewer's slot held;
+// one after the verdict leaves it awaiting the publisher, with no agent (ADR 0028).
+func TestPublishReviewFailureKeepsThePhaseOfWhatRuns(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		fail string // "gh", or the git argument whose command fails
+		want record.Phase
+	}{
+		{"before the verdict is read", "gh", record.PhaseReview},
+		{"after the approval", "push", record.PhaseAwaiting},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newReviewEnv(t, rex.Working)
+			e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+			e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+			if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
+				t.Fatalf("applied %+v", applied)
+			}
+			commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
+			e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)
+			fail := errors.New("simulated " + c.fail + " failure")
+			git, gh := e.rec.Git, e.rec.GH
+			e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+				if slices.Contains(args, c.fail) {
+					return nil, fail
+				}
+				return git(ctx, args...)
+			}
+			e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+				if c.fail == "gh" {
+					return nil, fail
+				}
+				return gh(ctx, args...)
+			}
+			_, skipped := e.v.run(e.rec)
+			if !slices.ContainsFunc(skipped, func(s Skipped) bool { return strings.Contains(s.Reason, fail.Error()) }) {
+				t.Fatalf("skipped %+v", skipped)
+			}
+			if r := e.v.get("r-7"); r.Phase != c.want {
+				t.Errorf("phase %q, want %q", r.Phase, c.want)
+			}
+		})
+	}
+}
+
+// A run approved by its reviewer and then held by the signing agent waits on the publisher alone:
+// a night behind a locked screen holds no slot (ADR 0028).
+func TestPublishReviewHeldAfterApprovalIsAwaiting(t *testing.T) {
+	t.Parallel()
+	e := newReviewEnv(t, rex.Working)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
+		t.Fatalf("applied %+v", applied)
+	}
+	commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
+	e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)
+	e.write(e.fakeSigner("drop"), agentRefuses+"\n")
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].Publish != run.PublishHeld {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting {
+		t.Errorf("phase %q, want awaiting", r.Phase)
 	}
 }

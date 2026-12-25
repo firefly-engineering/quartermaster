@@ -167,7 +167,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		if it.Ref != "" {
 			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
 		}
-		if it.State == vocab.InProgress && (it.Ws != "" || r.triaging(ctx, it)) { // the agents running now
+		if it.State == vocab.InProgress && (agentRunning(it) || r.triaging(ctx, it)) { // the agents running now
 			r.live[it.Repo]++
 			r.liveAll++
 		}
@@ -190,6 +190,12 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	r.settle(repos, !held)
 	r.settleStale(repos)
 	return errors.Join(r.errs...)
+}
+
+// agentRunning reports whether the `fresh` dispatch of the `IN_PROGRESS` record it has an agent running:
+// its phase says (ADR 0028), and one with no phase is taken to.
+func agentRunning(it worklog.Item) bool {
+	return it.Ws != "" && (it.Phase == "" || it.Phase.Traits().AgentRuns)
 }
 
 // humanGated counts the reviews waiting on the developer: the `IN_REVIEW` items of the projects
