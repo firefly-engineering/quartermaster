@@ -1,6 +1,6 @@
 // Package run is the path of a sandboxed worker's run from its report to its PRs (ADR 0025, spec
 // §9.2): which records have a run to look at, the report read and checked, the follow-ups, the
-// reviewer and its verdict, the publisher (fetch, gates through package publish, format, sign,
+// reviewer and its recommendations, the publisher (fetch, gates through package publish, format, sign,
 // push, PRs) and the change to the record that results. The reconciler (package refresh) asks it,
 // per record, what the run proves, and applies what it gets back ([Update]) before it releases
 // the run lock ([Hold]). [Deps.Look] is the one way in, for `worklog publish` and `worklog
@@ -29,7 +29,7 @@ type Deps struct {
 	JJ, Git  Runner          // run jj and git
 	GH       Runner          // runs gh, to publish; nil publishes nothing
 	Projects config.Projects // where a run's project is checked out
-	// SandboxDir is the worklog's sandbox state (package sandbox), where a reviewer's verdict is.
+	// SandboxDir is the worklog's sandbox state (package sandbox), where a reviewer's recommendations are.
 	// "" has none.
 	SandboxDir string
 	// Agents lists rex's agents, for a caller that reads them once; nil asks Rex.
@@ -56,7 +56,12 @@ type Settings struct {
 	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go). "" has none,
 	// and a git project's run waits, awaiting.
 	PublisherDir string
-	// Review dispatches the reviewer of a run whose project sets publish.review
+	// Stages is the stages of a project's runs (config.StagesFor); nil is none but implementing
+	// and publishing.
+	Stages func(repo string) config.Stages
+	// OptOutLabel is the label that keeps an issue's run from every optional stage; "" is none.
+	OptOutLabel string
+	// Review dispatches the reviewer of a run with a review stage
 	// (dispatch.Dispatcher.Review) and returns its pane; nil dispatches none, and such a run
 	// waits, awaiting.
 	Review func(ctx context.Context, r dispatch.ReviewRun) (string, error)

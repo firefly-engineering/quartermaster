@@ -181,8 +181,16 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # [projects."arbora-partners/*"]
 # accounts = ["work"]           # perimeter: only these accounts may run this owner's work (ADR 0024)
 # sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj and macOS only (ADR 0025)
-# publish = { review = true }   # a reviewer agent's verdict before a sandboxed run is published (§9.2); off by default
+# stages = { review = {} }      # a reviewer agent reads a sandboxed run before it is published (§9.2); off by default
 # sandbox_devshell = ["go"]     # a sandboxed run's devshells: [sandbox_devshell] names or flake references, over its own flake
+
+# Optional: the review stage in full.
+# [projects."arbora-partners/IaC".stages.review]
+# tier = "security-review"                      # the reviewer's tier (the default)
+# docs = ["DESIGN.md", "AGENTS.md", "docs/adr"] # the design documents it is given, as trunk has them (the default)
+
+# [stages]
+# opt_out_label = "no-stages"   # an issue with this label runs no optional stage (the default); "" is none
 
 # Optional: an override, only for a project that breaks the convention.
 # [projects."arbora-partners/IaC"]
@@ -263,10 +271,20 @@ globs, `coauthors` and `mentions` to these, overrides the limits it sets, and ma
 argv, its first word looked up on `PATH`, run in a scratch checkout of each change before it is
 signed. `{trunk}` in a word is a scratch checkout of the project's trunk, so the formatter is
 built and configured from merged code, never from the change (for a flake's formatter, `nix run
-{trunk}#formatter.<system> --`). Nothing is formatted by default. `review = true` in a project's
-or an owner's `publish` table asks a reviewer agent's verdict before the publisher pushes (§9.2):
-the reviewer is a `fresh` dispatch of tier `security-review`, so a model that may run that tier
-needs a channel on a harness that sets `sandbox`. It is off by default.
+{trunk}#formatter.<system> --`). Nothing is formatted by default.
+
+A run goes through **stages** ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)):
+implementing and publishing always, and those a project's or an owner's `stages` table names, each
+running when its table is there (a repo's `stages` replaces its owner's; an inherited
+`publish.review`, below, still counts). The one optional stage so
+far is `review` (§9.2). Its `tier`, `security-review` by default, is the reviewer's, so a model that
+may run it needs a channel on a harness that sets `sandbox`. Its `docs` are the design documents
+the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
+`AGENTS.md` and `docs/adr` by default, those that exist. `publish = { review = true }`, the
+deprecated form, is read as the review stage on, and `worklog config check` and `refresh` warn,
+naming `stages.review`. An issue carrying `[stages] opt_out_label`, `no-stages` by default (compared
+without case; `""` is none), runs no optional stage; a batch runs none only when every member's
+issue carries it.
 
 A **model** is a `[[model]]` entry ([ADR 0024]): a `name` for a model at an effort, such as
 `opus-high`, and its `channels`. The entries are in rank order, weakest first. A **channel** is
@@ -616,7 +634,7 @@ A reopen is no `item_transition`. Who may reopen what is one table, which one fu
 The developer may also reopen a `triage` record that is `WAITING` because its agent stalled or
 exited (phase `stalled`, `exited` or `refused-report`). A manual action is never reopened, as nothing unticks one ([§4.4]). A reopened record
 has nothing of its last run: no summary or links, no `closed` date, no `pane` (a triage agent's moves to `old_panes`, [§4.5]), `ws`, `model`,
-`harness`, `session` or `account`, no `report`, `phase`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `left_triage` or `acked`. Its `pr` and `branches`
+`harness`, `session` or `account`, no `report`, `phase`, `stage`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `left_triage` or `acked`. Its `pr` and `branches`
 are kept only when the pr is still open. A `triage` record also loses its `tier`, `route` and
 prompt, which were its triage's. bosun starts the issue on its own, so its reopen also takes the record out of its `batch`. A finished record's `kind` cannot change but by reopening it:
 `item_upsert` refuses a `kind` change on any record that is not `TODO`.
@@ -656,7 +674,8 @@ no view shows. Code: `worklog/internal/record`.
 | `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account the worker's claude session or antigravity conversation was started on, written by the claim. An antigravity record has `account` alone, and a harness of another kind neither. A later dispatch resumes it ([§9.2]) |
 | `report` | string | the content hash (hex SHA-256) of the last report `refresh` applied from a sandboxed worker ([§9.2]) |
 | `phase` | one of the run phases below | how far the worker's **run** has got ([ADR 0028]); absent with no run |
-| `gate`, `reviewer_stopped` | string | only with `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no verdict, why |
+| `stage` | `implement`, `review` or `publish` | which agent's turn the run is at ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)); `rework` and `respond` are stages no run enters yet; absent with no run |
+| `gate`, `reviewer_stopped` | string | only with `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `reopened` | RFC 3339 time | when the issue was reopened on its tracker, as bosun last answered by reopening the record, so that one reopening starts it once |
 | `followups` | list | the issues a sandboxed worker's reports suggested ([§9.2]): each one's `key` (report hash and place), `repo`, `title` as filed and `url` once filed; `body` until it is filed, and `pending` while the filing, or its link in the PR, is owed |
@@ -671,7 +690,7 @@ no view shows. Code: `worklog/internal/record`.
 **The run's phase** (`phase`, `record.Phase`, one table in `worklog/internal/record`). The
 publisher and `refresh` set it, a dispatch sets `working`, and a claim, a reopen or a change of
 `state` by anything else drops it (`awaiting` and `review` stay, and `published` stays on a
-record that closes). A publish that fails or is held once the verdict has passed leaves `review`
+record that closes). A publish that fails or is held once the review has passed leaves `review`
 for `awaiting`:
 
 | Phase | Means | Report read again while `WAITING` | Waits on the developer | An agent runs |
@@ -683,9 +702,17 @@ for `awaiting`:
 | `exited` | the worker is gone (`worker exited: …`) | yes | yes | no |
 | `refused-report` | idle or gone, its report failed a check (`stalled: report skipped: …`) | yes | yes | no |
 | `awaiting` | its changes wait to be published | no | no | no |
-| `review` | they wait on the reviewer's verdict; `pane` is the reviewer's | no | no | yes |
+| `review` | they wait on the reviewer's recommendations; `pane` is the reviewer's | no | no | yes |
 | `refused` | the publisher refused them (`publish refused: …`); `worklog publish` may try again | no | yes | no |
 | `published` | the publisher pushed them | no | no | no |
+
+**The run's stage** (`stage`) is beside the phase, and like it is written by the run module (but
+for `implement`, which a dispatch sets with `working`): `review` once the publisher dispatches or
+waits on a reviewer, or refuses the run at gate `review`; `publish` once the changes pass the gates,
+or another gate refuses those of a run with no review stage (a refusal before the review leaves the
+stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
+and closing drops it unless the run was published. The record view, the dashboard's `stage` column
+and `attention` show it.
 
 An `IN_PROGRESS` record's report is read whatever its phase. This table is the one list of why a
 record waits: the summary keeps the wording shown, for people, and `refresh`, the publisher,
@@ -938,7 +965,7 @@ tool's fields.
 | `status_set` | Rewrite the journal's status line: `{date?, text, label?, at?}`, `**HH:MM UTC, <label>:** <text>` at the clock's time, or `at`. Opens today's journal lazily when missing (`opened: true`); refuses an explicit date other than today with no journal. Returns `{path, opened?, changed, committed, skipped?, status}`. | — |
 | `carryover_verdict` | Removed ([ADR 0021]): the journal has no carry-over. It takes any input and answers with an error naming the ADR, which says a record stays open until `item_transition` closes it. | — |
 | `migrate` | One-off: turn the open work items of the latest note of the old layout (or of `date`), and its carry-over rows not closed, into records, in one commit (§4.7): `{date?}`. Returns `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`. Idempotent: a record that exists is left alone and listed. The old note is never rewritten. The CLI form is `worklog migrate [--date <date>]`. | — |
-| `refresh` | Reconcile: each record's `blocked` key with its pane's status in rex (the fact `attention` lists as `in_session`), for every record with a `pane`, writing only a change, and dropping the `pane` of a refused publish whose tab is closed; the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each project the config names, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, except GitHub repos, which it lists by owner: one search for all of an owner's configured projects (their open issues carrying none of `ready-for-agent`, `ready-for-human` and `wontfix`, so a `needs-info` issue that also carries one of those is not listed; nor is anything of an archived repo, and a repo that does not exist or cannot be read is absent from the search with no warning, as one with issues disabled is), reading through the ETag cache the comments of each `needs-info` one to tell whether its reporter replied, and falling back to `Triage` per project for an owner whose search is truncated or incomplete; any other failure of the search, or of a comments read, is that tracker's failure for the projects it hides. It adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself (`left_triage: true`) when its issue needs triage again ([§4.3](#43-transitions)), and moves a record of kind `triage` with a tracker ref to `DONE` with `left_triage: true`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. An open record of kind `triage` of any other project, one reached by convention or an `<owner>/*` table (made by [bosun's triage](bosun.md#triage) or `item_upsert`), has its issue read and is closed by the same rules, though no candidate of that project is listed, added or reopened; a `labels` key of a record of kind `triage` is replaced with its issue's labels whenever the issue is listed or read, listed as applied when that is all that changed. A `needs-info` issue's record that is `IN_PROGRESS`, or `WAITING` in a phase that asks or with a summary that starts `answer:`, is left open ([bosun's triage](bosun.md#triage)). It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `TODO` record with a `pane` and no `ws` (from a send, [§9.1], a `triage` record included), once rex no longer lists the pane it drops `pane` while keeping the record `TODO`; a pane rex still lists is kept whatever its agent's status, and a rex read failure leaves it as skipped with why. On a record of kind `triage` with a `pane` and no `ws` that is `DONE` or `DROPPED`, or that this `refresh` moves there as its issue left triage, it closes the pane's tab and drops `pane` in one pass: only the tab of a triage's own agent (§9.1), or of a pane no agent runs in; a `working` or `blocked` agent, or a tab that holds another pane too, is left, with `pane`, to a later `refresh`, listed as skipped with why; another agent in the pane (renamed, or a session's that a send reused) keeps its tab for good, and the record only drops `pane`. A `WAITING` triage record keeps both. Each pane in any record's `old_panes` ([§4.5]), whatever its kind and state, has its tab closed under those same guards, so a replaced agent's tab closes once it is `idle` or `done`, though the record is open: the pane leaves the list when its tab is closed or gone already, or another agent is in it; a `working` or `blocked` agent, a tab that holds another pane, or a rex failure keeps it, listed as skipped with why; the record's `pane` is never closed through the list. On a `DONE` or `DROPPED` record with a `fresh` dispatch, the same `refresh` that moves it there also closes the dispatch's tab, under the same guards, and, once the tab is closed or gone, removes the dispatch's checkout, in one write that leaves neither `pane` nor `ws` ([§9.2]); a guard that refuses, or a removal that fails, leaves the rest to a later `refresh`; a removed checkout is dropped from every harness's `trust_file` ([§3]), and a file it cannot edit is a `warnings` line; and a record already `DONE` or `DROPPED` that still holds `pane` or `ws` finishes the same way in one pass. For an `IN_PROGRESS` record with a `ws` whose `harness` is sandboxed ([ADR 0025]), it reads the worker's report file in the checkout as hostile input and applies it: `WAITING` moves the record with the sanitised summary, `IN_REVIEW` sets `phase: awaiting`, and a report that fails a check, or was applied already (the record's `report` hash), is skipped with why, a record left `WAITING` with that reason by its idle worker, or `WAITING` on its worker's own `question:` or `stuck:` report, being read again ([§9.2]); the publisher then publishes a record awaiting publication ([§9.2]): `IN_REVIEW` with the bottom PR as its `pr` and summary, `WAITING` with `publish refused: <gate>: <reason>` when a gate refuses, `phase: review` with the reviewer's pane when a project's `publish.review` waits on a verdict, a signing-agent hold keeping its phase (but `review` once the verdict has passed) with `publish held: …` written once as its summary and reported in `held`, or, on a failure that is no refusal (a fetch, a push, GitHub), still awaiting, skipped with why and retried by the next `refresh`. A record of kind `batch` with members ([ADR 0023]) moves to `DONE` once every member is `DONE` or `DROPPED` (including moves this same `refresh` plans), or to `DROPPED` when every member is `DROPPED`, and closes its tab and removes its checkout as for any `fresh` dispatch; a batch with any open member, or with none, stays open. It reads every record in the vault, in id order, so `applied` is in id order (with batch records checked after their members); it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
+| `refresh` | Reconcile: each record's `blocked` key with its pane's status in rex (the fact `attention` lists as `in_session`), for every record with a `pane`, writing only a change, and dropping the `pane` of a refused publish whose tab is closed; the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each project the config names, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, except GitHub repos, which it lists by owner: one search for all of an owner's configured projects (their open issues carrying none of `ready-for-agent`, `ready-for-human` and `wontfix`, so a `needs-info` issue that also carries one of those is not listed; nor is anything of an archived repo, and a repo that does not exist or cannot be read is absent from the search with no warning, as one with issues disabled is), reading through the ETag cache the comments of each `needs-info` one to tell whether its reporter replied, and falling back to `Triage` per project for an owner whose search is truncated or incomplete; any other failure of the search, or of a comments read, is that tracker's failure for the projects it hides. It adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself (`left_triage: true`) when its issue needs triage again ([§4.3](#43-transitions)), and moves a record of kind `triage` with a tracker ref to `DONE` with `left_triage: true`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. An open record of kind `triage` of any other project, one reached by convention or an `<owner>/*` table (made by [bosun's triage](bosun.md#triage) or `item_upsert`), has its issue read and is closed by the same rules, though no candidate of that project is listed, added or reopened; a `labels` key of a record of kind `triage` is replaced with its issue's labels whenever the issue is listed or read, listed as applied when that is all that changed. A `needs-info` issue's record that is `IN_PROGRESS`, or `WAITING` in a phase that asks or with a summary that starts `answer:`, is left open ([bosun's triage](bosun.md#triage)). It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `TODO` record with a `pane` and no `ws` (from a send, [§9.1], a `triage` record included), once rex no longer lists the pane it drops `pane` while keeping the record `TODO`; a pane rex still lists is kept whatever its agent's status, and a rex read failure leaves it as skipped with why. On a record of kind `triage` with a `pane` and no `ws` that is `DONE` or `DROPPED`, or that this `refresh` moves there as its issue left triage, it closes the pane's tab and drops `pane` in one pass: only the tab of a triage's own agent (§9.1), or of a pane no agent runs in; a `working` or `blocked` agent, or a tab that holds another pane too, is left, with `pane`, to a later `refresh`, listed as skipped with why; another agent in the pane (renamed, or a session's that a send reused) keeps its tab for good, and the record only drops `pane`. A `WAITING` triage record keeps both. Each pane in any record's `old_panes` ([§4.5]), whatever its kind and state, has its tab closed under those same guards, so a replaced agent's tab closes once it is `idle` or `done`, though the record is open: the pane leaves the list when its tab is closed or gone already, or another agent is in it; a `working` or `blocked` agent, a tab that holds another pane, or a rex failure keeps it, listed as skipped with why; the record's `pane` is never closed through the list. On a `DONE` or `DROPPED` record with a `fresh` dispatch, the same `refresh` that moves it there also closes the dispatch's tab, under the same guards, and, once the tab is closed or gone, removes the dispatch's checkout, in one write that leaves neither `pane` nor `ws` ([§9.2]); a guard that refuses, or a removal that fails, leaves the rest to a later `refresh`; a removed checkout is dropped from every harness's `trust_file` ([§3]), and a file it cannot edit is a `warnings` line; and a record already `DONE` or `DROPPED` that still holds `pane` or `ws` finishes the same way in one pass. For an `IN_PROGRESS` record with a `ws` whose `harness` is sandboxed ([ADR 0025]), it reads the worker's report file in the checkout as hostile input and applies it: `WAITING` moves the record with the sanitised summary, `IN_REVIEW` sets `phase: awaiting`, and a report that fails a check, or was applied already (the record's `report` hash), is skipped with why, a record left `WAITING` with that reason by its idle worker, or `WAITING` on its worker's own `question:` or `stuck:` report, being read again ([§9.2]); the publisher then publishes a record awaiting publication ([§9.2]): `IN_REVIEW` with the bottom PR as its `pr` and summary, `WAITING` with `publish refused: <gate>: <reason>` when a gate refuses, `phase: review` with the reviewer's pane when a run's review stage waits on recommendations, a signing-agent hold keeping its phase (but `review` once the review has passed) with `publish held: …` written once as its summary and reported in `held`, or, on a failure that is no refusal (a fetch, a push, GitHub), still awaiting, skipped with why and retried by the next `refresh`. A record of kind `batch` with members ([ADR 0023]) moves to `DONE` once every member is `DONE` or `DROPPED` (including moves this same `refresh` plans), or to `DROPPED` when every member is `DROPPED`, and closes its tab and removes its checkout as for any `fresh` dispatch; a batch with any open member, or with none, stays open. It reads every record in the vault, in id order, so `applied` is in id order (with batch records checked after their members); it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
 | `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], models, tier_minimum, harnesses}`, the rituals in config order, `why` the reason when due, with `models` the models weakest first, each `{name, channels: [{harness, quota: {account, pool?}}]}`, and `tier_minimum` the `[tier_minimum]` table (tier, or `default`, to the weakest model that may run it), so a caller can tell which quotas a tier draws on ([ADR 0024]); `harnesses` each harness's `{kind, account}` by name ([ADR 0020]); the models and the minimum let a caller tell which tiers a `harness:<name>` scope covers; the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
 | `preflight` | What each sandboxed harness's launch lacks on the process's `PATH` ([§9.2]): `{}` returns `{harnesses: [{harness, failures?, warnings?}]}`, every configured harness by name, `failures` one line each naming the harness, what is missing and the `PATH`'s entry count or the path tried. For a harness with `sandbox`, its sandboxed program (`sandbox_command`, else `command`) must resolve (symlinks followed) to an executable file, and `nix`, `playpen.command` and the program of each of its account's minters must resolve. A program that starts with `#!` is one line of `warnings`, not a failure: what it runs must lie under the harness's `sandbox_toolchain` or the launch is refused. Read-only: it starts nothing, mints nothing and calls no network; it needs no journal. `worklog preflight [--config <file>]` is the same check for a terminal: one line per failure, exit 1, else exit 0; each warning is a line starting `warning:`. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
@@ -1610,8 +1637,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      from where it left trunk; a bottom that shares no history with trunk has none and is refused)
      and adds a commit, and no merge commit lies between the fork point and the top; *branch*, no reported name is a branch on `origin` already, unless the record's
      `branches` holds it; *deny*, no changed path matches a deny glob (§3); *size*, the changes are
-     within `max_files` and `max_lines`; *verdict*, only for a project with `publish.review`, the
-     reviewer approved exactly the reported commits (the commits of the reported bookmarks). The
+     within `max_files` and `max_lines`; *review*, only for a run with a review stage (§3), the
+     reviewer read exactly the reported commits (the commits of the reported bookmarks) and none of
+     its recommendations is `blocking`. The
      paths and line counts come from `git diff --numstat
      -z --no-renames --no-ext-diff --no-textconv` on the project's store, from the fork point to
      the top, so they see the worker's change and never trunk's, and a path moved out of a denied
@@ -1649,7 +1677,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `jj sign` as in any earlier step that makes a commit under the developer's signing config (the
      publisher's repository, the fetch, the rebase, the format, the rewrite): the publish is
      **held**. Nothing is pushed, the record stays as it was, awaiting publication (`phase: awaiting`
-     if it was `review` and the verdict has passed; no
+     if it was `review` and the review has passed; no
      `WAITING`, no `phase: refused`), its summary is set once to `publish held: signing failed:`
      with the agent's own line (a later `refresh` held for the same reason writes nothing to the
      vault, and publishing or refusing replaces the summary as usual), and `refresh` reports the
@@ -1673,9 +1701,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      task's). The record then moves to `IN_REVIEW` with the bottom PR as `pr` and summary, `phase:
      published` and `branches` set. A refusal moves it to `WAITING` with `publish refused: <gate>:
      <reason>`, `phase: refused` and `gate`; the checkout is kept, `attention` lists it (`publish
-     refused`), and `worklog publish --force <id>` publishes past *deny*, *size* and *verdict*, never past
+     refused`), and `worklog publish --force <id>` publishes past *deny*, *size* and *review*, never past
      *bookmarks* or *branch*. When `--force` passes one or more gates that refused (*deny*, *size* or
-     *verdict*, including a missing verdict), each PR of that publish carries one sentence in its
+     *review*, including missing recommendations), each PR of that publish carries one sentence in its
      header beside the line about the sandboxed agent naming every gate passed and its reason as the
      refusal gave it (neutralised for mentions, closing keywords and raw HTML as the body is) and
      that the developer published it with `--force`; the record lists those gate names in `forced`
@@ -1684,33 +1712,41 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      report of the same run, after an unblock, goes through the gates again and updates the same
      branches and PRs: one that passes every gate drops the sentence from each PR and clears `forced`,
      and one refused and forced again states the new gates.
-     **The reviewer** (`publish.review`): when the changes pass every other gate and no verdict
-     names exactly their commits, the publisher dispatches one reviewer per report, the record
-     takes `phase: review` and the reviewer's pane, and it waits; `attention` does not list it.
-     The reviewer is a `fresh` sandboxed run of tier `security-review`, resolved among sandboxed
+     **The reviewer** (the review stage, §3): when the changes pass every other gate and no
+     recommendations name exactly their commits, the publisher dispatches one reviewer per report,
+     the record takes `phase: review`, `stage: review` and the reviewer's pane, and it waits;
+     `attention` does not list it. A batch is one run, reviewed once, on every member's ticket.
+     The reviewer is a `fresh` sandboxed run of the stage's tier, resolved among sandboxed
      channels only, under its own playpen profile (`qm-<owner>-<repo>-review`, so no worker's
      agent state or home reaches it), started in a directory of its own beside the run's policy
      (`<sandbox state>/runs/<owner>/<repo>/<name>/review/work`), granted read-write, with the
      run's checkout granted read-only and no GitHub route: the model API alone. The publisher
-     writes the diff there (`diff.patch`, `git diff --no-ext-diff --no-textconv` on the project's
-     store) after removing any earlier verdict, and closes the worker's tab first; the reviewer
-     is named as the checkout's worker, so its tab closes as the worker's would. Its prompt gives
-     the ticket (its issue's title and body, from its tracker), the checkout, the commit range
-     and the commits, and the PR text the worker wrote, fenced, and asks one question: should
-     these changes be pushed for review? Its closing line, which holds `send.NoPush`
-     too, asks for `verdict.json` in its
-     directory: `{"verdict": "approve" | "refuse", "reason": "<text>", "commits": ["<id>", …]}`,
-     read as hostile input like the report: a regular file opened without following a symlink,
-     at most 16 KiB, decoded strictly (one object, no unknown field), `verdict` one of the two,
-     a `refuse` with a reason, the reason cut down to plain text with no link as a summary is,
-     and each commit a full commit id. A verdict for other commits is ignored, so a later report
-     needs a new verdict. One that fails a check waits while the report's reviewer works (it
-     may be writing it) and is ignored before the report has one (an earlier report's), and
-     once the reviewer has stopped it is a refusal (gate `verdict`), as are a `refuse`, with the
-     reviewer's reason, and a reviewer that stops (idle under its name, or gone) with no verdict
-     for the commits. `--force` passes a refusal and a missing verdict, as
-     it passes *deny* and *size*. The publisher never builds or tests the
-     changes: that is CI's.
+     empties that directory, then writes the diff there (`diff.patch`, `git diff --no-ext-diff
+     --no-textconv` on the project's store) and, under `design/`, the stage's `docs` **as
+     `origin`'s trunk has them**, never as the run's commits or checkout do, at their paths in the
+     repository (a symlink in trunk as the file or directory it names, one trunk lacks left out). It closes the
+     worker's tab first; the reviewer is named as the checkout's worker, so its tab closes as the
+     worker's would. Its prompt gives the ticket (its issue's title and body, from its tracker),
+     the checkout, the commit range and the commits, the design documents, and the PR text the
+     worker wrote, fenced, and asks what should change. Its closing line, which holds
+     `send.NoPush` too, asks for `recommendations.json` in its directory:
+     `{"items": [{"class": "blocking" | "advice", "file": "<path>", "line": <n>, "text": "<text>"}, …],
+     "commits": ["<id>", …]}`, `items` empty when there is nothing to recommend. It is read as
+     hostile input like the report: a regular file opened without following a symlink, at most
+     64 KiB, decoded strictly (one object, no unknown field), at most 20 items, each of a known
+     class, its `file` a clean relative path inside the checkout (at most 200 bytes, no backtick,
+     backslash, `<`, `>`, control or format character, `[[` or URL), its `line` from 1, its `text` at most
+     500 characters, cut down to plain text with no link as a summary is and not empty, and the
+     commits full commit ids that are the run's, all of them. A file that fails any check is
+     refused as a whole. It waits while the report's reviewer works (which may be writing it) and
+     is ignored before the report has one (an earlier report's); once the reviewer has stopped it
+     is a refusal (gate `review`), as is a reviewer that stops (idle under its name, or gone) with
+     none for the commits. A `blocking` item is a refusal at once, its summary naming each one
+     (`publish refused: review: the reviewer's blocking recommendations: <file>:<line>: <text>;
+     …`). With none, the run is published, and the bottom PR's body lists every recommendation
+     under *Review recommendations*, under the same text rules as the report's body; a `--force`
+     past a blocking one lists them too. The publisher never builds or tests the changes: that is
+     CI's.
   6. Claim the record, before the prompt reaches the agent: one write through the engine
      ([§7]) sets `state: IN_PROGRESS`, the pane id (`pane`) and the checkout path (`ws`), and
      step 5's paste follows it, so a second dispatch of the record, or a `refresh`, never sees an

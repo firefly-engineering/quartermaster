@@ -1,0 +1,57 @@
+package record
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+)
+
+// The stage is a key of the record: read, written and refused when it is none.
+func TestStageKey(t *testing.T) {
+	t.Parallel()
+	r, err := Parse("a", []byte("---\nstate: IN_PROGRESS\nstage: respond\n---\n"))
+	if err != nil || r.Stage != StageRespond {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	r.Stage = StageReview
+	b, err := r.Bytes()
+	if err != nil || !strings.Contains(string(b), "\nstage: review\n") {
+		t.Errorf("%s, %v", b, err)
+	}
+	if _, err := Parse("a", []byte("---\nstate: TODO\nstage: deploy\n---\n")); err == nil {
+		t.Error("an unknown stage was read")
+	}
+}
+
+// A claim drops the stage, a dispatch sets the first, a wait keeps it, and a close keeps it only
+// on a published run.
+func TestStageAcrossMoves(t *testing.T) {
+	t.Parallel()
+	r := &Record{State: note.Todo, Stage: StagePublish}
+	if err := r.Claim("go", "2026-12-25"); err != nil || r.Stage != "" {
+		t.Fatalf("claimed: %q, %v", r.Stage, err)
+	}
+	r.StartRun()
+	if r.Stage != StageImplement {
+		t.Fatalf("dispatched: %q", r.Stage)
+	}
+	for _, c := range []struct {
+		to    note.State
+		phase Phase
+		want  Stage
+	}{
+		{note.Waiting, PhaseWorking, StageImplement},
+		{note.InProgress, PhaseQuestion, StageImplement},
+		{note.Done, PhaseWorking, ""},
+	} {
+		r.Phase = c.phase
+		if err := r.Move(c.to, "because", "2026-12-25"); err != nil || r.Stage != c.want {
+			t.Fatalf("to %s: %q, %v", c.to, r.Stage, err)
+		}
+	}
+	published := &Record{State: note.InReview, Phase: PhasePublished, Stage: StagePublish}
+	if err := published.Move(note.Done, "merged", "2026-12-25"); err != nil || published.Stage != StagePublish {
+		t.Errorf("published: %q, %v", published.Stage, err)
+	}
+}

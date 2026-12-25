@@ -20,12 +20,13 @@ views:
         - state != "DROPPED"
         - kind != "event"
         - (((state == "WAITING" && (phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:") || summary.startsWith("worker exited:")))))) || (phase == "refused" || publish == "refused")) || blocked == true)
-    order: [formula.waiting_action, title, repo, formula.ask, formula.age]
+    order: [formula.waiting_action, title, repo, stage, formula.ask, formula.age]
     columnSize:
       formula.age: 120
       formula.ask: 520
       formula.waiting_action: 130
       note.repo: 200
+      note.stage: 90
       note.title: 320
   - type: table
     name: Next
@@ -40,7 +41,7 @@ views:
       - property: next
         direction: ASC
     limit: 20
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -49,6 +50,7 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420
   - type: table
@@ -59,7 +61,7 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:") || summary.startsWith("worker exited:")))))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - '!(tier == "design" || tier == "architecture" || (phase == "stuck" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("stuck:"))))))'
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -68,6 +70,7 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420
   - type: table
@@ -78,7 +81,7 @@ views:
         - state != "DROPPED"
         - ((state == "WAITING" && (phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:") || summary.startsWith("worker exited:")))))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - (tier == "design" || tier == "architecture" || (phase == "stuck" || (state == "WAITING" && phase.isEmpty() && publish.isEmpty() && (summary.isEmpty() == false && (summary.startsWith("stuck:"))))))
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -87,6 +90,7 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420
   - type: table
@@ -94,7 +98,7 @@ views:
     filters:
       and:
         - state == "IN_PROGRESS"
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -103,6 +107,7 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420
   - type: table
@@ -110,7 +115,7 @@ views:
     filters:
       and:
         - state == "IN_REVIEW"
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -119,6 +124,7 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420
   - type: table
@@ -128,7 +134,7 @@ views:
         - (kind == "issue" || kind == "batch")
         - state == "TODO"
         - route.isEmpty() == false
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -137,6 +143,7 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420
   - type: table
@@ -148,7 +155,7 @@ views:
     groupBy:
       property: repo
       direction: ASC
-    order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
+    order: [formula.icon, formula.action, title, repo, batch, stage, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
       formula.action: 130
       formula.age: 120
@@ -157,5 +164,6 @@ views:
       formula.pr: 90
       note.links: 160
       note.repo: 200
+      note.stage: 90
       note.summary: 320
       note.title: 420

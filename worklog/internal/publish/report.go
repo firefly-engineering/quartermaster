@@ -269,8 +269,44 @@ var wikiBrackets = strings.NewReplacer("[[", "", "]]", "")
 // the dashboard renders from it is clickable: a link keeps its text and loses its target, an
 // image its alt text, an autolink and raw HTML go whole, and any word still holding `://`, a
 // `www.` start or `mailto:` is dropped, as `[[` and `]]` of an Obsidian link are. Control
-// characters go, whitespace is one space, and the result is cut to MaxSummary runes.
-func PlainText(s string) string {
+// characters go, whitespace is one space, and the result is cut to MaxSummary runes. What a code
+// span held may be a link or HTML once its backticks are gone: it is taken again until none is.
+func PlainText(s string) string { return plainText(s, MaxSummary) }
+
+// plainText is PlainText cut to limit runes.
+func plainText(s string, limit int) string {
+	out := stripped(s, limit)
+	for linked(out) {
+		next := stripped(out, limit)
+		if next == out {
+			// Nothing a pass takes out: the characters a link or HTML needs go instead.
+			next = unlink.Replace(out)
+		}
+		out = next
+	}
+	return out
+}
+
+var unlink = strings.NewReplacer("`", "", "[", "", "]", "", "<", "")
+
+// linked reports whether s, read as the inline markdown it is shown as, holds a link, an image,
+// raw HTML or a code span, which may hide one.
+func linked(s string) bool {
+	found := false
+	// The word ahead keeps s from reading as a block.
+	_ = ast.Walk(markdown.Parser().Parse(text.NewReader([]byte("x "+s))), func(n ast.Node, _ bool) (ast.WalkStatus, error) {
+		switch n.(type) {
+		case *ast.Link, *ast.Image, *ast.AutoLink, *ast.RawHTML, *ast.CodeSpan:
+			found = true
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	return found
+}
+
+// stripped is one pass of plainText over s.
+func stripped(s string, limit int) string {
 	src := []byte(s)
 	root := markdown.Parser().Parse(text.NewReader(src))
 	var b strings.Builder
@@ -318,8 +354,8 @@ func PlainText(s string) string {
 		}
 	}
 	out := strings.Join(kept, " ")
-	if r := []rune(out); len(r) > MaxSummary {
-		out = strings.TrimSpace(string(r[:MaxSummary]))
+	if r := []rune(out); len(r) > limit {
+		out = strings.TrimSpace(string(r[:limit]))
 	}
 	return out
 }

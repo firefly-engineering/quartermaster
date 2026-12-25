@@ -67,7 +67,7 @@ func (s *Store) Unclaim(ctx context.Context, date, tool string, prev []*Record) 
 			r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = p.State, p.Summary, p.Closed, p.Next, p.Pane, p.WS
 			r.Model, r.Harness, r.Session, r.Account = p.Model, p.Harness, p.Session, p.Account
 			r.Report, r.WaitingSince = p.Report, p.WaitingSince
-			r.Phase, r.Gate, r.ReviewerStopped = p.Phase, p.Gate, p.ReviewerStopped
+			r.Phase, r.Stage, r.Gate, r.ReviewerStopped = p.Phase, p.Stage, p.Gate, p.ReviewerStopped
 			if err := tx.Update(r); err != nil {
 				return "", err
 			}

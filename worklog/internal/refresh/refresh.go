@@ -37,7 +37,7 @@
 //     package run looks at and publishes: the worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
 //     input. A WAITING report moves the record with its sanitised summary; an IN_REVIEW
 //     one marks it `phase: awaiting` for the publisher, or `phase: review` while a project's
-//     reviewer judges it; one that fails a check, or was applied already (its hash is
+//     reviewer reads it; one that fails a check, or was applied already (its hash is
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
 //     because its report was refused ([run.ReportRefusedPrefix]) is read too, and moves on once the
 //     report passes; so is one WAITING in phase question or stuck on its worker's own report, once
@@ -145,7 +145,7 @@ type Applied struct {
 	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
 	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's verdict (publish.review); held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
+	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's recommendations (the review stage); held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
 	Blocked   string   `json:"blocked,omitempty" jsonschema:"blocked or unblocked: its pane's agent now waits at a prompt, or no longer does"`

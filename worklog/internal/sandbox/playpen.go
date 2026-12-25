@@ -90,7 +90,7 @@ type Run struct {
 	// Project's store, .jj/repo and a colocated .git, is granted read-write too, never its
 	// working copy.
 	Shared bool
-	// Review is the directory of a reviewer's run (publish.review), ReviewDir, "" for a worker's.
+	// Review is the directory of a reviewer's run (the review stage), ReviewDir, "" for a worker's.
 	// A reviewer's run is granted Checkout read-only and Review read-write, starts there, has no
 	// GitHub route, and runs under ReviewProfile, whose agent state and home no worker reaches.
 	Review string
@@ -99,6 +99,10 @@ type Run struct {
 // DiffFile is the changes under review in a reviewer's directory (ReviewDir), written before the
 // reviewer starts.
 const DiffFile = "diff.patch"
+
+// DocsDir is the directory in a reviewer's directory holding the project's design documents as
+// trunk has them, at their paths in the repository.
+const DocsDir = "design"
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
 func Profile(repo string) string { return "qm-" + strings.Replace(repo, "/", "-", 1) }
@@ -112,7 +116,7 @@ func ReviewProfile(repo string) string { return Profile(repo) + "-review" }
 func AgyProfile(profile string) string { return profile + "-" + agyAgent }
 
 // ReviewDir is the directory a reviewer of the run of repo called name reads its diff from and
-// writes its verdict in, under dir: inside the run's directory, beside, never above, the review's
+// writes its recommendations in, under dir: inside the run's directory, beside, never above, the review's
 // own policy.
 func ReviewDir(dir, repo, name string) string {
 	return filepath.Join(RunDir(dir, repo, name), "review", "work")

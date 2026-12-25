@@ -46,6 +46,7 @@ type RecordView struct {
 	Prompt   *PromptView   `json:"prompt,omitempty" jsonschema:"its qm-prompt block"`
 	Dispatch *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
 	Phase    string        `json:"phase,omitempty" jsonschema:"how far its worker's run has got: working, question, stuck, stalled, exited, refused-report, awaiting, review, refused or published; absent with no run"`
+	Stage    string        `json:"stage,omitempty" jsonschema:"which agent's turn the run is at: implement, review or publish; absent with no run"`
 	Branches []string      `json:"branches,omitempty" jsonschema:"a sandboxed run's branches the publisher pushed, bottom of the stack first"`
 }
 
@@ -67,7 +68,7 @@ func recordView(r *record.Record) (RecordView, error) {
 		ID: r.ID, Path: record.Dir + "/" + r.ID + ".md", Link: recordLink(r), State: r.State.String(), Title: r.Title,
 		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
 		PR: r.PR, Links: r.Links, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed, Reopened: r.Reopened,
-		Phase: string(r.Phase), Branches: r.Branches,
+		Phase: string(r.Phase), Stage: string(r.Stage), Branches: r.Branches,
 	}
 	if r.Pane != "" || r.WS != "" || r.Model != "" || r.Harness != "" {
 		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS, Model: r.Model, Harness: r.Harness}

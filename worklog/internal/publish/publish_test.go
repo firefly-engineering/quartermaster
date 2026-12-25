@@ -19,11 +19,18 @@ func TestCheck(t *testing.T) {
 		f(&c)
 		return c
 	}
-	// reviewed is good with its commits and the reviewer's verdict v.
-	reviewed := func(v *Verdict) Facts {
-		return with(func(f *Facts) { f.Commits, f.Verdict = []string{"1", "2"}, v })
+	// reviewed is good with its commits and the reviewer's recommendations r.
+	reviewed := func(r *Recommendations) Facts {
+		return with(func(f *Facts) { f.Commits, f.Recommendations = []string{"1", "2"}, r })
 	}
-	review := Policy{Publish: config.Publish{Deny: deny.Deny, Review: true}}
+	on := func(items ...Recommendation) *Recommendations {
+		return &Recommendations{Items: items, Commits: []string{"2", "1"}}
+	}
+	advice := Recommendation{Class: Advice, File: "x.go", Line: 3, Text: "name it"}
+	blocking := Recommendation{Class: Blocking, File: "y/z.go", Line: 9, Text: "a new network call"}
+	blocked := "the reviewer's blocking recommendations: y/z.go:9: a new network call"
+	review := Policy{Publish: config.Publish{Deny: deny.Deny}, Review: true}
+	force := Policy{Review: true, Force: true}
 	for _, tc := range []struct {
 		name    string
 		facts   Facts
@@ -63,41 +70,37 @@ func TestCheck(t *testing.T) {
 			}},
 		{name: "force never passes bookmarks", facts: with(func(f *Facts) { f.Heads[0].Commit = "" }), pol: Policy{Force: true}, gate: GateBookmarks},
 		{name: "force never passes branch", facts: with(func(f *Facts) { f.Taken = []string{"a"} }), pol: Policy{Force: true}, gate: GateBranch},
-		{name: "review off reads no verdict", facts: good, pol: Policy{Publish: deny}},
-		{name: "no verdict waits", facts: reviewed(nil), pol: review, gate: GateVerdict, why: "awaiting the reviewer's verdict", pending: true},
-		{name: "approve", facts: reviewed(&Verdict{Verdict: Approve, Reason: "fine", Commits: []string{"2", "1"}}), pol: review},
-		{name: "refuse", facts: reviewed(&Verdict{Verdict: Refuse, Reason: "a new network call", Commits: []string{"1", "2"}}), pol: review,
-			gate: GateVerdict, why: "the reviewer refused: a new network call"},
-		{name: "a verdict for other commits waits", facts: reviewed(&Verdict{Verdict: Approve, Commits: []string{"1", "3"}}), pol: review,
-			gate: GateVerdict, why: "awaiting", pending: true},
-		{name: "a verdict for fewer commits waits", facts: reviewed(&Verdict{Verdict: Approve, Commits: []string{"1"}}), pol: review,
-			gate: GateVerdict, why: "awaiting", pending: true},
-		{name: "a malformed verdict refuses", facts: with(func(f *Facts) { f.Commits, f.VerdictFault = []string{"1", "2"}, "does not decode: not valid JSON" }),
-			pol: review, gate: GateVerdict, why: "the reviewer's verdict does not decode"},
-		{name: "deny before verdict", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "k.pem") }), pol: review, gate: GateDeny},
-		{name: "force passes a refuse", facts: reviewed(&Verdict{Verdict: Refuse, Reason: "bad diff", Commits: []string{"1", "2"}}),
-			pol:    Policy{Publish: config.Publish{Review: true}, Force: true},
-			forced: []Refusal{{Gate: GateVerdict, Reason: "the reviewer refused: bad diff"}}},
-		{name: "force passes no verdict", facts: reviewed(nil),
-			pol:    Policy{Publish: config.Publish{Review: true}, Force: true},
-			forced: []Refusal{{Gate: GateVerdict, Reason: "awaiting the reviewer's verdict", Pending: true}}},
-		{name: "stopped reviewer with no verdict refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
-			pol: review, gate: GateVerdict, why: "the reviewer stopped with no verdict for these commits: worker exited"},
+		{name: "review off reads no recommendations", facts: good, pol: Policy{Publish: deny}},
+		{name: "no recommendations wait", facts: reviewed(nil), pol: review, gate: GateReview, why: "awaiting the reviewer's recommendations", pending: true},
+		{name: "nothing to recommend", facts: reviewed(on()), pol: review},
+		{name: "advice alone", facts: reviewed(on(advice)), pol: review},
+		{name: "blocking", facts: reviewed(on(advice, blocking)), pol: review, gate: GateReview, why: blocked},
+		{name: "recommendations for other commits wait", facts: reviewed(&Recommendations{Commits: []string{"1", "3"}}), pol: review,
+			gate: GateReview, why: "awaiting", pending: true},
+		{name: "recommendations for fewer commits wait", facts: reviewed(&Recommendations{Commits: []string{"1"}}), pol: review,
+			gate: GateReview, why: "awaiting", pending: true},
+		{name: "a faulty file refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewFault = []string{"1", "2"}, "do not decode: not valid JSON" }),
+			pol: review, gate: GateReview, why: "the reviewer's recommendations do not decode"},
+		{name: "deny before review", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "k.pem") }), pol: review, gate: GateDeny},
+		{name: "force passes blocking", facts: reviewed(on(blocking)), pol: force,
+			forced: []Refusal{{Gate: GateReview, Reason: blocked}}},
+		{name: "force passes no recommendations", facts: reviewed(nil), pol: force,
+			forced: []Refusal{{Gate: GateReview, Reason: "awaiting the reviewer's recommendations", Pending: true}}},
+		{name: "stopped reviewer refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
+			pol: review, gate: GateReview, why: "the reviewer stopped with no recommendations for these commits: worker exited"},
 		{name: "force passes stopped reviewer", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
-			pol:    Policy{Publish: config.Publish{Review: true}, Force: true},
-			forced: []Refusal{{Gate: GateVerdict, Reason: "the reviewer stopped with no verdict for these commits: worker exited"}}},
-		{name: "force passes approved verdict records nothing", facts: reviewed(&Verdict{Verdict: Approve, Reason: "ok", Commits: []string{"1", "2"}}),
-			pol: Policy{Publish: config.Publish{Review: true}, Force: true}},
+			pol:    force,
+			forced: []Refusal{{Gate: GateReview, Reason: "the reviewer stopped with no recommendations for these commits: worker exited"}}},
+		{name: "force with advice alone records nothing", facts: reviewed(on(advice)), pol: force},
 		{name: "force passes all three gates", facts: with(func(f *Facts) {
 			f.Paths = append(f.Paths, ".github/workflows/ci.yml")
-			f.Commits = []string{"1", "2"}
-			f.Verdict = &Verdict{Verdict: Refuse, Reason: "nope", Commits: []string{"1", "2"}}
+			f.Commits, f.Recommendations = []string{"1", "2"}, on(blocking)
 		}),
-			pol: Policy{Publish: config.Publish{Deny: deny.Deny, MaxFiles: 1, Review: true}, Force: true},
+			pol: Policy{Publish: config.Publish{Deny: deny.Deny, MaxFiles: 1}, Review: true, Force: true},
 			forced: []Refusal{
 				{Gate: GateDeny, Reason: ".github/workflows/ci.yml matches the deny glob .github/workflows/**"},
 				{Gate: GateSize, Reason: "3 files changed, at most 1"},
-				{Gate: GateVerdict, Reason: "the reviewer refused: nope"},
+				{Gate: GateReview, Reason: blocked},
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,7 +219,7 @@ func TestBodyForced(t *testing.T) {
 	// Mentions, closing keywords (even own ref!) and raw HTML inside a refusal's reason are neutralised,
 	// and a closing keyword inside a refusal reason does not suppress the PR's own Fixes footer.
 	hostile := Body("Adds a.", "r-7", refs, Refusal{
-		Gate:   GateVerdict,
+		Gate:   GateReview,
 		Reason: "the reviewer refused: @alice says fixes #12 and closes #7 <img src=x>.",
 	})
 	for _, want := range []string{

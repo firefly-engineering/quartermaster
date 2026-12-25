@@ -122,7 +122,7 @@ func (r *Record) meantRefusal() {
 		return
 	}
 	r.Gate = gate
-	if gate == publish.GateVerdict {
+	if gate == publish.GateReview {
 		if why, ok := strings.CutPrefix(reason, publish.ReviewerStoppedReason); ok {
 			r.ReviewerStopped = why
 		}
