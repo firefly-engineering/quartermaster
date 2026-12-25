@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // gitCommit has a git project's worker commit files on branch name, made at rev, in its clone.
@@ -66,7 +67,7 @@ func (e *pubEnv) unblock() {
 	}); err != nil {
 		e.t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(e.ws, ReportFile)); err != nil {
+	if err := os.Remove(filepath.Join(e.ws, run.ReportFile)); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -83,7 +84,7 @@ func TestPublishGitProject(t *testing.T) {
 
 	e.gitCommit("main", "s1", map[string]string{"1.txt": "1\n"})
 	e.gitCommit("s1", "s2", map[string]string{"2.txt": "2\n"})
-	e.report(Change{"s1", "one", "1"}, Change{"s2", "two", "2"})
+	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -106,7 +107,7 @@ func TestPublishGitProject(t *testing.T) {
 	if got := e.checkoutState(); got != before {
 		t.Errorf("the checkout changed:\n%s\nwas:\n%s", got, before)
 	}
-	pub := filepath.Join(e.rec.PublisherDir, "o", "r")
+	pub := filepath.Join(e.rec.Run.PublisherDir, "o", "r")
 	if names := entries(t, pub); !slices.Equal(names, []string{".jj"}) {
 		t.Errorf("the publisher's repository holds %v", names)
 	}
@@ -116,7 +117,7 @@ func TestPublishGitProject(t *testing.T) {
 	// The worker reworks s2 and reports again.
 	e.unblock()
 	e.gitAmend("s2", map[string]string{"2.txt": "2 reworked\n"}, true)
-	e.report(Change{"s1", "one", "1"}, Change{"s2", "two, reworked", "2"})
+	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two, reworked", Body: "2"})
 	applied, skipped = e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -151,7 +152,7 @@ func TestPublishGitProjectOneChange(t *testing.T) {
 	t.Parallel()
 	e := newPubEnvOf(t, false)
 	e.gitCommit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(Change{Bookmark: "feat", Title: "a", Body: "b"})
+	e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -172,7 +173,7 @@ func TestPublishNeitherJJNorGit(t *testing.T) {
 	t.Parallel()
 	e := newPubEnvOf(t, false)
 	e.gitCommit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(Change{Bookmark: "feat", Title: "a", Body: "b"})
+	e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
 	plain := t.TempDir()
 	e.rec.Projects.Repos["o/r"] = config.Project{Path: plain}
 	applied, skipped := e.v.run(e.rec)

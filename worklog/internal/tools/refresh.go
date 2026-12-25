@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // RefreshInput is refresh's input.
@@ -51,10 +52,10 @@ func (d Deps) reconciler() refresh.Reconciler {
 		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
 		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
 		GH:       ghBudget(d),
-		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Harnesses: d.Config.Harness,
-		Sources: trk, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
-		PublisherDir: d.PublisherDir,
-		Review:       reviewer.Review,
+		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents,
+		Sources: trk,
+		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
+			PublisherDir: d.PublisherDir, Review: reviewer.Review},
 	}
 }
 
@@ -86,11 +87,11 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 		return RefreshOutput{}, err
 	}
 	defer unlock()
-	if rec.Store == nil {
-		rec.Store = s
+	if rec.Run.Store == nil {
+		rec.Run.Store = s
 	}
-	if rec.Date == "" {
-		rec.Date = date
+	if rec.Run.Date == "" {
+		rec.Run.Date = date
 	}
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)

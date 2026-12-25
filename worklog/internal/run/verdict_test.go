@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"os"

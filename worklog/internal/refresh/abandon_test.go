@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // offTrunk is the visible commits of repo, a jj repository, that are neither on trunk, as
@@ -27,7 +29,7 @@ func (e *pubEnv) close(jjProject bool) string {
 	if jjProject {
 		return ""
 	}
-	return filepath.Join(e.rec.PublisherDir, "o", "r")
+	return filepath.Join(e.rec.Run.PublisherDir, "o", "r")
 }
 
 // Closing a published and merged run leaves none of its commits visible off trunk; until then,
@@ -44,13 +46,13 @@ func TestClosePublishedRunLeavesNoCommit(t *testing.T) {
 				commit = e.gitCommit
 			}
 			commit("main", "feat", map[string]string{"a.txt": "a\n"})
-			e.report(Change{Bookmark: "feat", Title: "a", Body: "b"})
+			e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
 			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 			}
 			repo := e.project
 			if !jjProject {
-				repo = filepath.Join(e.rec.PublisherDir, "o", "r")
+				repo = filepath.Join(e.rec.Run.PublisherDir, "o", "r")
 			}
 			// IN_REVIEW: the published commit is still there.
 			if got := e.do(e.jj, "", "-R", repo, "--ignore-working-copy", "log", "--no-graph", "-r", e.originHas("feat"), "-T", "description"); got != "feat\n" {
@@ -99,19 +101,19 @@ func TestCloseRefusedRunLeavesNoCommit(t *testing.T) {
 			} else {
 				e.gitCommit("main", "feat", deny)
 			}
-			e.report(Change{Bookmark: "feat", Title: "a", Body: "b"})
+			e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
 			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 			}
 			repo := e.project
 			if !jjProject {
-				repo = filepath.Join(e.rec.PublisherDir, "o", "r")
+				repo = filepath.Join(e.rec.Run.PublisherDir, "o", "r")
 			}
 			if jjProject {
 				// The worker rewrites what was fetched, and it is fetched again.
 				e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", "feat, reworded")
 				e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "create", "mine", "-r", "qm/issue-7/feat-") // the developer keeps "first"
-				if err := (&gatherer{Reconciler: e.rec}).jjFetch(t.Context(), e.project, e.ws, "issue-7"); err != nil {
+				if err := e.rec.deps().JJFetch(t.Context(), e.project, e.ws, "issue-7"); err != nil {
 					t.Fatal(err)
 				}
 				if got := e.offTrunk(repo); strings.Contains(got, "divergent") || !strings.Contains(got, "feat, reworded") {

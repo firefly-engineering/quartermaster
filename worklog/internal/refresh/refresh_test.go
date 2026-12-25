@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -787,7 +788,7 @@ func TestInProgressStalledWorker(t *testing.T) {
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, want)
 	}
-	if r := v.get("i1"); r.State != note.Waiting || !strings.HasPrefix(r.Summary, StalledPrefix) {
+	if r := v.get("i1"); r.State != note.Waiting || !strings.HasPrefix(r.Summary, run.StalledPrefix) {
 		t.Errorf("i1 %+v", r)
 	}
 }

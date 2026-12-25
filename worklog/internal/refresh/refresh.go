@@ -3,7 +3,7 @@
 // says why it left every other record it checked as it was.
 //
 // Refresh runs in two steps, so nothing outside the vault runs under its lock:
-// [Reconciler.Gather] reads the records and asks gh and rex about them (the publisher takes the
+// [Reconciler.Gather] reads the records and asks gh and rex about them (the publisher, in package run, takes the
 // lock once per run, before its first push, to record the run's branch names on the record), and
 // [Plan.Apply], inside a record mutation, applies what the evidence proved to the records as they
 // then are, skipping one that changed meanwhile. It reads no bucket and no day's note: a record
@@ -32,20 +32,20 @@
 //     or DROPPED (after this refresh's own moves), the batch moves to DONE (DROPPED when every
 //     member is DROPPED), closing its tab and removing its checkout in the same refresh. A batch
 //     with any open member, or with none, stays open.
-//   - the report, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025): the
-//     worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
-//     input (report.go). A WAITING report moves the record with its sanitised summary; an IN_REVIEW
+//   - the run, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025), which
+//     package run looks at and publishes: the worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
+//     input. A WAITING report moves the record with its sanitised summary; an IN_REVIEW
 //     one marks it `publish: awaiting` for the publisher, or `publish: review` while a project's
-//     reviewer judges it (review.go); one that fails a check, or was applied already (its hash is
+//     reviewer judges it; one that fails a check, or was applied already (its hash is
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
-//     because its report was refused ([ReportRefusedPrefix]) is read too, and moves on once the
+//     because its report was refused ([run.ReportRefusedPrefix]) is read too, and moves on once the
 //     report passes; so is one WAITING on its worker's own `question:` or `stuck:` report, once
 //     the worker writes another summary or an IN_REVIEW report.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
 //     the name the dispatch gave it stopped without moving its item: it goes to WAITING with
-//     [StalledPrefix], for attention to list, naming why its report was refused when it left one
+//     [run.StalledPrefix], for attention to list, naming why its report was refused when it left one
 //     that failed a check. A working or renamed agent, and a session's, move nothing.
 //   - rex, for a TODO record with a pane and no ws (from a send): its pane gone from rex drops
 //     `pane` while keeping the record TODO, so bosun can pick it. A pane rex still lists is kept
@@ -90,6 +90,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
@@ -110,36 +111,13 @@ type Reconciler struct {
 	// SandboxAgents is playpen's agent state directories (sandbox.Playpen.Agents): removing a
 	// checkout drops it from its agy profiles' trusted folders there. "" has none.
 	SandboxAgents string
-	// Harnesses are the configured harnesses, by name: a record whose harness sets a sandbox has
-	// its worker's report file read (report.go).
-	Harnesses map[string]config.Harness
-	// Publish is a project's publisher gates (config.PublishFor): a sandboxed run's reported
-	// changes are published (publish.go). Nil publishes nothing: they wait, awaiting.
-	Publish func(repo string) config.Publish
-	// Format runs a project's formatter, argv, in dir, for the publisher; nil runs none, and a
-	// project that names one has its changes refused.
-	Format func(ctx context.Context, dir string, argv []string) error
-	// Store and Date are used by the publisher to record a run's branch names on its record in
-	// one engine mutation before the first push (publish.go). Both are required when Publish is
-	// set.
-	Store *record.Store
-	Date  string
-	// PublisherDir holds the publisher's own jj repositories, one per git project,
-	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go). "" has none,
-	// and a git project's run waits, awaiting.
-	PublisherDir string
-	// Review dispatches the reviewer of a run whose project sets publish.review
-	// (dispatch.Dispatcher.Review) and returns its pane; nil dispatches none, and such a run
-	// waits, awaiting.
-	Review func(ctx context.Context, r dispatch.ReviewRun) (string, error)
+	// Run is what only a sandboxed run's path from report to PR needs (package run).
+	Run run.Settings
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker
 	// that is not available.
 	Sources tracker.Router
-	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
-	// on GitHub through GH.
-	Filer tracker.Filer
 	// Watch reads the records' GitHub issues by what changed (watch.go); nil reads each through
 	// Tracker.
 	Watch *Watch
@@ -190,10 +168,10 @@ type Plan struct {
 	skipped  []Skipped
 	held     []Held
 	warnings []string
-	panes    []paneOp   // what records say of their panes (panes.go), changed after the moves
-	triage   []triageOp // the triage records' changes (triage.go), made after the moves
-	followed []followOp // follow-ups retried (followup.go), made after the moves
-	watch    watched    // what was read of GitHub, kept by KeepRead (watch.go)
+	panes    []paneOp            // what records say of their panes (panes.go), changed after the moves
+	triage   []triageOp          // the triage records' changes (triage.go), made after the moves
+	followed []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
+	watch    watched             // what was read of GitHub, kept by KeepRead (watch.go)
 }
 
 // Held returns the sandboxed runs whose publish Gather held for the signing agent, in record-id
@@ -202,9 +180,9 @@ func (p Plan) Held() []Held {
 	return slices.Clone(p.held)
 }
 
-func (p *Plan) recordHeld(m move) {
-	if m.pub != nil && m.pub.held != "" {
-		p.held = append(p.held, Held{Item: m.Item, Ref: m.Ref, Reason: m.pub.held})
+func (p *Plan) recordHeld(m move, held string) {
+	if held != "" {
+		p.held = append(p.held, Held{Item: m.Item, Ref: m.Ref, Reason: held})
 	}
 }
 
@@ -225,17 +203,12 @@ type move struct {
 	from      note.State
 	state     note.State // the state it moves to
 	kind      record.Kind
-	summary   string        // the record's summary when read, which an acked status builds on
-	ack       string        // the summary an acked status writes
-	wasStatus string        // the sent status when read, which Status replaces
-	pane, ws  string        // the marker when read
-	rep       *reportApply  // a sandboxed worker's report applied (report.go); nil for any other move
-	pub       *publishApply // a sandboxed run's changes published or refused (publish.go); nil for any other move
-	// resumeSummary is the fallback summary for a WAITING record whose report is read again
-	// (refused, or waiting on a worker's question: or stuck:): when non-empty, Apply moves it back
-	// to IN_PROGRESS, which from already names, before the rest of the move applies.
-	resumeSummary string
-	// followups are those of the report applied (followup.go).
+	summary   string      // the record's summary when read, which an acked status builds on
+	ack       string      // the summary an acked status writes
+	wasStatus string      // the sent status when read, which Status replaces
+	pane, ws  string      // the marker when read
+	run       *run.Update // what a sandboxed run proves (package run); nil for any other move
+	// followups are those of the report applied (run.Update.Followups).
 	followups []record.Followup
 }
 
@@ -259,7 +232,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	members := map[string][]*record.Record{}
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
 	p := Plan{}
-	recs = g.retryFollowups(ctx, &p, recs)
+	recs, p.followed, p.warnings = g.deps().RetryFollowups(ctx, recs)
 	if g.Watch != nil {
 		var warnings []string
 		g.watched, warnings = g.Watch.read(ctx, recs)
@@ -399,11 +372,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		return
 	}
 	status := sentStatus(rec)
-	m := move{Applied: Applied{Item: rec.ID, From: from.String()}, from: from, kind: rec.Kind,
-		summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
-	if rec.Ref != (note.Ref{}) {
-		m.Ref = rec.Ref.String()
-	}
+	m := recordMove(rec)
 	if from == note.InReview && rec.PR == "" {
 		// The worker linked its PR in the summary only: any change refresh makes sets it as the
 		// record's pr, and a record it leaves gets a change of its own.
@@ -435,90 +404,32 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	awaiting, refused := false, ""
 	// A sandboxed worker has no worklog tool: it says it is done, or stuck, in its report file,
 	// which outranks its exiting.
-	if g.reports(rec) {
+	if runs := g.runs(); runs.Has(rec) {
 		checked = true
-		r := g.readNewReport(ctx, rec)
-		if reportWasRefused(rec) {
-			// Whatever is planned now starts from IN_PROGRESS, as the report's first read did.
-			resumed := m
-			resumed.from, resumed.resumeSummary = note.InProgress, "its report passes now"
-			switch {
-			case r.reason == "":
-				m = resumed
-			case r.refused && refusedSummary(r.reason, rec.Pane) != rec.Summary:
-				p.moves = append(p.moves, resumed.transition(note.Waiting, refusedSummary(r.reason, rec.Pane)))
-				return
-			}
-		} else if reportWaiting(rec) {
-			switch {
-			case r.reason == "":
-				// A worker answered in its pane reports from IN_PROGRESS, as the report's first read did.
-				m.from, m.resumeSummary = note.InProgress, "report received"
-			case r.refused && rec.Pane != "":
-				// An answered worker that idled on a bad report surfaces why, and reportWasRefused keeps reading it.
-				if waiting, _ := g.worker(ctx, rec.Pane, rec.WS); strings.HasPrefix(waiting, StalledPrefix) {
-					resumed := m
-					resumed.from, resumed.resumeSummary = note.InProgress, "report received"
-					p.moves = append(p.moves, resumed.transition(note.Waiting, refusedSummary(r.reason, rec.Pane)))
-					return
-				}
-			}
+		l := runs.Look(ctx, rec, g.members[rec.ID])
+		p.warnings = append(p.warnings, l.Warnings...)
+		p.recordHeld(m, l.Held)
+		if l.Skipped != "" {
+			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: l.Skipped})
 		}
-		if r.reason == "" {
-			m = reportMove(m, rec, r.rep)
-			if len(r.rep.Followups) > 0 {
-				m.followups = g.followUps(ctx, p, rec, r.rep)
-				with := rec.Clone()
-				with.Followups = mergeFollowups(rec.Followups, m.followups)
-				rec = with
-			}
-			if r.rep.State == ReportInReview && g.Publish != nil {
-				var reason string
-				if m, reason = g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false); reason != "" {
-					p.recordHeld(m)
-					p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: reason})
-					if m.pub.stale {
-						return
-					}
-				}
-			}
-			p.moves = append(p.moves, m)
+		if l.Update != nil {
+			p.moves = append(p.moves, m.with(l.Update))
+		}
+		if l.Settled {
 			return
 		}
-		reasons = append(reasons, r.reason)
-		if r.refused {
-			refused = r.reason
-		}
-		// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
-		awaiting = rec.AwaitsPublisher()
-		if awaiting && g.Publish != nil {
-			// Applied by an earlier refresh, its report waits on the publisher: read it again.
-			if r = g.readReport(ctx, rec.WS, ""); r.reason != "" {
-				reasons = append(reasons, "not published: "+r.reason)
-			} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
-				reasons = append(reasons, "not published: the report changed since it was applied")
-			} else {
-				pm, reason := g.publishMove(ctx, m, rec, r.rep.Changes, "refresh", false)
-				p.recordHeld(pm)
-				if !pm.pub.stale && (pm.pub.publish != rec.Publish || (pm.pub.summary != "" && pm.pub.summary != rec.Summary)) {
-					p.moves = append(p.moves, pm)
-				}
-				if reason == "" {
-					return
-				}
-				reasons = append(reasons, reason)
-			}
-		}
+		reasons = append(reasons, l.Reasons...)
+		awaiting, refused = l.Awaiting, l.Refused
 	}
 	// Only a fresh dispatch's worker (ws) exiting moves its record: a session's pane, recorded by
 	// a send, is the user's agent, and its leaving says nothing of the record.
 	if rec.Pane != "" && rec.WS != "" && from == note.InProgress && !awaiting {
 		checked = true
-		waiting, reason := g.worker(ctx, rec.Pane, rec.WS)
+		waiting, reason := g.runs().Worker(ctx, rec.Pane, rec.WS)
 		if waiting != "" {
 			// An idle worker that left a refused report is not silent: say why it was refused.
-			if refused != "" && strings.HasPrefix(waiting, StalledPrefix) {
-				waiting = refusedSummary(refused, rec.Pane)
+			if refused != "" && strings.HasPrefix(waiting, run.StalledPrefix) {
+				waiting = run.RefusedSummary(refused, rec.Pane)
 			}
 			p.moves = append(p.moves, m.transition(note.Waiting, waiting))
 			return
@@ -745,8 +656,8 @@ func (m move) apply(tx *record.Tx, date string) error {
 		return err
 	}
 	was := m.from
-	if m.resumeSummary != "" {
-		was = note.Waiting
+	if m.run != nil {
+		was = m.run.Was()
 	}
 	if r.State != was {
 		return fmt.Errorf("it moved from %s to %s since refresh read it", was, r.State)
@@ -779,32 +690,11 @@ func (m move) apply(tx *record.Tx, date string) error {
 			return errors.New("its members changed since refresh read it")
 		}
 	}
-	if m.rep != nil && r.Report != m.rep.was {
-		return errors.New("its report changed since refresh read it")
-	}
-	if m.pub != nil && m.rep == nil {
-		if r.Report != m.pub.report {
-			return errors.New("its report changed since refresh read it")
-		}
-		if r.Publish != m.pub.was {
-			return errors.New("its publish state changed since refresh read it")
-		}
-	}
-	if m.pub != nil && m.pub.pr != "" {
-		r.PR = m.pub.pr // before the moves, which keep the pr out of the links
-	}
-	if m.resumeSummary != "" {
-		if r.Summary != m.summary {
-			return errors.New("its summary changed since refresh read it")
-		}
-		// The summary stands where the move brings none: it must not stay the old WAITING one.
-		if err := r.Move(note.InProgress, m.resumeSummary, date); err != nil {
+	if m.run != nil {
+		if err := m.run.Check(r); err != nil {
 			return err
 		}
-	}
-	if m.pub != nil && m.from == note.Waiting && m.state == note.InReview {
-		// A refused run the developer published: unblocked, then in review.
-		if err := r.Move(note.InProgress, m.Summary, date); err != nil {
+		if err := m.run.Begin(r, date); err != nil {
 			return err
 		}
 	}
@@ -833,31 +723,8 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.PR != "" && r.PR == "" {
 		r.PR = m.PR
 	}
-	if m.rep != nil {
-		r.Report = m.rep.hash
-		r.Publish = ""
-		if m.rep.awaiting {
-			r.Publish = record.PublishAwaiting
-			if m.Summary != "" {
-				r.SetSummary(m.Summary)
-			}
-		}
+	if m.run != nil {
+		m.run.Finish(r)
 	}
-	if m.pub != nil {
-		r.Publish = m.pub.publish
-		if len(m.pub.branches) > 0 {
-			r.Branches = mergeBranches(r.Branches, m.pub.branches)
-		}
-		if m.pub.pane != "" {
-			r.Pane = m.pub.pane
-		}
-		if m.pub.summary != "" {
-			r.Summary = m.pub.summary
-		}
-		if m.pub.ok {
-			r.Forced = m.pub.forced
-		}
-	}
-	r.Followups = mergeFollowups(r.Followups, m.followups)
 	return tx.Update(r)
 }

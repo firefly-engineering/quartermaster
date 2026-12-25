@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // TestPublishWithCommitsRefusal exercises Deps.publishWith end-to-end against the engine (commit
@@ -26,7 +27,7 @@ func TestPublishWithCommitsRefusal(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, refresh.ReportFile), reportBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), reportBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(reportBytes)
@@ -40,7 +41,7 @@ func TestPublishWithCommitsRefusal(t *testing.T) {
 	project := t.TempDir() // not a jj checkout: gateProject refuses without touching git/jj/gh
 	rc := refresh.Reconciler{
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
-		Publish:  func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
+		Run:      run.Settings{Publish: func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} }},
 		GH:       noRun(t),
 		JJ:       noRun(t),
 		Git: func(_ context.Context, args ...string) ([]byte, error) {

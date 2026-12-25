@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"bytes"
@@ -267,11 +267,11 @@ func urlish(w string) bool {
 	return strings.Contains(l, "://") || strings.HasPrefix(l, "www.") || strings.Contains(l, "mailto:")
 }
 
-// reports reports whether rec's worker reports through its checkout's report file: it is in
-// progress, waiting because that report was refused, or waiting on a question: or stuck:
-// summary its report gave it.
-func (g *gatherer) reports(rec *record.Record) bool {
-	return rec.WS != "" && g.Harnesses[rec.Harness].Sandbox != "" &&
+// Has reports whether rec has a run to look at. Its worker is sandboxed, so it reports through
+// its checkout's report file, and rec is in progress, waiting because that report was refused, or
+// waiting on a question: or stuck: summary its report gave it.
+func (d Deps) Has(rec *record.Record) bool {
+	return rec.WS != "" && d.Harnesses[rec.Harness].Sandbox != "" &&
 		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))
 }
 
@@ -297,31 +297,30 @@ func sameWaiting(rec *record.Record, rep Report) bool {
 	return rec.State == note.Waiting && rep.State == ReportWaiting && rep.Summary == rec.Summary
 }
 
-// readNewReport reads rec's checkout report and suppresses a WAITING report whose summary is
-// unchanged from rec's, so Gather and NewReports agree on what would be applied.
-func (g *gatherer) readNewReport(ctx context.Context, rec *record.Record) reportRead {
-	r := g.readReport(ctx, rec.WS, rec.Report)
-	if r.reason == "" && sameWaiting(rec, r.rep) {
-		return reportRead{reason: "its waiting summary is unchanged"}
-	}
-	return r
-}
-
 // NewReports are the hashes, by record id, of the reports of recs that refresh would apply: one
 // that passes its checks and was not applied already. It reads the records' checkouts and
 // writes nothing.
-func (r Reconciler) NewReports(ctx context.Context, recs []*record.Record) map[string]string {
-	g := &gatherer{Reconciler: r}
+func (d Deps) NewReports(ctx context.Context, recs []*record.Record) map[string]string {
 	out := map[string]string{}
 	for _, rec := range recs {
-		if !g.reports(rec) {
+		if !d.Has(rec) {
 			continue
 		}
-		if read := g.readNewReport(ctx, rec); read.reason == "" {
+		if read := d.readNewReport(ctx, rec); read.reason == "" {
 			out[rec.ID] = read.rep.Hash
 		}
 	}
 	return out
+}
+
+// readNewReport reads rec's checkout report and suppresses a WAITING report whose summary is
+// unchanged from rec's, so Look and NewReports agree on what would be applied.
+func (d Deps) readNewReport(ctx context.Context, rec *record.Record) reportRead {
+	r := d.readReport(ctx, rec.WS, rec.Report)
+	if r.reason == "" && sameWaiting(rec, r.rep) {
+		return reportRead{reason: "its waiting summary is unchanged"}
+	}
+	return r
 }
 
 // reportRead is what reading a checkout's report file found.
@@ -337,7 +336,7 @@ type reportRead struct {
 // readReport reads and checks the report in checkout ws, from its working directory: never from a
 // commit. A symlink anywhere on its path is refused, so the worker cannot make refresh read
 // another file.
-func (g *gatherer) readReport(ctx context.Context, ws, applied string) reportRead {
+func (d Deps) readReport(ctx context.Context, ws, applied string) reportRead {
 	data, err := readReportFile(ws)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -345,7 +344,7 @@ func (g *gatherer) readReport(ctx context.Context, ws, applied string) reportRea
 	case err != nil:
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
 	}
-	rep, err := ParseReport(data, func(name string) error { return g.bookmarkOf(ctx, ws, name) })
+	rep, err := ParseReport(data, func(name string) error { return d.bookmarkOf(ctx, ws, name) })
 	if err != nil {
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
 	}
@@ -386,16 +385,16 @@ func readReportFile(ws string) ([]byte, error) {
 // meant for untrusted repositories, and refresh never runs jj or git with the worker's clone as
 // its repo or cwd, since both load the clone's own config (core.fsmonitor, aliases). A jj clone is
 // colocated, so its bookmarks are the branches under refs/heads.
-func (g *gatherer) bookmarkOf(ctx context.Context, ws, name string) error {
-	if g.Git == nil {
+func (d Deps) bookmarkOf(ctx context.Context, ws, name string) error {
+	if d.Git == nil {
 		return errors.New("git is not available to check it")
 	}
 	owner, repo, _ := dispatch.SplitCheckout(ws)
-	project := g.Projects.Project(owner + "/" + repo).Path
+	project := d.Projects.Project(owner + "/" + repo).Path
 	if project == "" {
 		return errors.New("the project's checkout is not known")
 	}
-	out, err := g.Git(ctx, "-C", project, "ls-remote", "--heads", ws)
+	out, err := d.Git(ctx, "-C", project, "ls-remote", "--heads", ws)
 	if err != nil {
 		return errors.New("its clone's bookmarks could not be listed")
 	}
@@ -407,24 +406,24 @@ func (g *gatherer) bookmarkOf(ctx context.Context, ws, name string) error {
 	return errors.New("the clone has no such bookmark")
 }
 
-// reportApply is a report's part of a move: its hash, the hash the record had when read, and
+// reportApply is a report's part of an update: its hash, the hash the record had when read, and
 // whether it marks the record awaiting publication (IN_REVIEW) rather than moving it (WAITING).
 type reportApply struct {
 	hash, was string
 	awaiting  bool
 }
 
-// reportMove plans applying rep to rec, in progress with a sandboxed harness: WAITING moves it
+// reportUpdate plans applying rep to rec, in progress with a sandboxed harness: WAITING moves it
 // with the sanitised summary; IN_REVIEW only marks it awaiting publication (the publisher moves
 // it, with its PR) and keeps the report's hash.
-func reportMove(m move, rec *record.Record, rep Report) move {
-	m.rep = &reportApply{hash: rep.Hash, was: rec.Report, awaiting: rep.State == ReportInReview}
-	m.Report = rep.Hash
+func reportUpdate(u Update, rec *record.Record, rep Report) Update {
+	u.rep = &reportApply{hash: rep.Hash, was: rec.Report, awaiting: rep.State == ReportInReview}
+	u.Report = rep.Hash
 	if rep.State == ReportWaiting {
-		return m.transition(note.Waiting, rep.Summary)
+		return u.transition(note.Waiting, rep.Summary)
 	}
-	m.To, m.state = m.from.String(), m.from
-	m.Publish = record.PublishAwaiting
-	m.Summary = rep.Summary
-	return m
+	u.To = u.From
+	u.Publish = record.PublishAwaiting
+	u.Summary = rep.Summary
+	return u
 }

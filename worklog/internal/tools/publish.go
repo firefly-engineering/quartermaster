@@ -30,11 +30,11 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 		return refresh.Applied{}, err
 	}
 	defer unlock()
-	if rc.Store == nil {
-		rc.Store = s
+	if rc.Run.Store == nil {
+		rc.Run.Store = s
 	}
-	if rc.Date == "" {
-		rc.Date = date
+	if rc.Run.Date == "" {
+		rc.Run.Date = date
 	}
 	rec, err := s.Get(id)
 	if err != nil {

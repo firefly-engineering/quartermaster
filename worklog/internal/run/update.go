@@ -1,0 +1,239 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+// Update is what a run proves of its record: the move and the fields to write, with what was read
+// of the record, which [Update.Check] and [Update.Begin] check again. The caller makes the move
+// from From to To itself, between [Update.Begin] and [Update.Finish].
+type Update struct {
+	// From is the state the move starts from: IN_PROGRESS for a WAITING record whose report is
+	// read again. To is the state it moves to, From when it does not move, and the zero State
+	// when the publisher planned no state at all.
+	From, To note.State
+	Summary  string // the move's summary
+
+	// What the update reports.
+	PR       string   // the bottom PR published
+	Report   string   // the hash of the report applied
+	Publish  string   // awaiting, review, held, published or refused
+	Branches []string // the branches pushed
+	Forced   []string // the gates passed by force
+	// Followups are those of the report applied (followup.go).
+	Followups []record.Followup
+
+	rep *reportApply  // a report applied; nil for none
+	pub *publishApply // a publish's part; nil for none
+	// read is the record's summary when read.
+	read string
+	// resume is the fallback summary for a WAITING record whose report is read again (refused, or
+	// waiting on a worker's question: or stuck:): when non-empty, Begin moves it back to
+	// IN_PROGRESS, which From already names, before the rest applies.
+	resume string
+}
+
+// newUpdate is an update of rec that changes nothing yet.
+func newUpdate(rec *record.Record) Update {
+	return Update{From: rec.State, read: rec.Summary}
+}
+
+// transition is u as a move to state s with summary.
+func (u Update) transition(s note.State, summary string) Update {
+	u.To, u.Summary = s, summary
+	return u
+}
+
+// Was is the state the record must still be in.
+func (u *Update) Was() note.State {
+	if u.resume != "" {
+		return note.Waiting
+	}
+	return u.From
+}
+
+// Check reports whether r's report or publish state changed since the update was planned.
+func (u *Update) Check(r *record.Record) error {
+	if u.rep != nil && r.Report != u.rep.was {
+		return errors.New("its report changed since refresh read it")
+	}
+	if u.pub != nil && u.rep == nil {
+		if r.Report != u.pub.report {
+			return errors.New("its report changed since refresh read it")
+		}
+		if r.Publish != u.pub.was {
+			return errors.New("its publish state changed since refresh read it")
+		}
+	}
+	return nil
+}
+
+// Begin makes in r what comes before the move: the PR, and the move back to IN_PROGRESS of a
+// WAITING record. date is the move's.
+func (u *Update) Begin(r *record.Record, date string) error {
+	if u.pub != nil && u.pub.pr != "" {
+		r.PR = u.pub.pr // before the moves, which keep the pr out of the links
+	}
+	if u.resume != "" {
+		if r.Summary != u.read {
+			return errors.New("its summary changed since refresh read it")
+		}
+		// The summary stands where the move brings none: it must not stay the old WAITING one.
+		if err := r.Move(note.InProgress, u.resume, date); err != nil {
+			return err
+		}
+	}
+	if u.pub != nil && u.From == note.Waiting && u.To == note.InReview {
+		// A refused run the developer published: unblocked, then in review.
+		if err := r.Move(note.InProgress, u.Summary, date); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Finish writes in r what comes after the move: the report's and the publish's fields.
+func (u *Update) Finish(r *record.Record) {
+	if u.rep != nil {
+		r.Report = u.rep.hash
+		r.Publish = ""
+		if u.rep.awaiting {
+			r.Publish = record.PublishAwaiting
+			if u.Summary != "" {
+				r.SetSummary(u.Summary)
+			}
+		}
+	}
+	if u.pub != nil {
+		r.Publish = u.pub.publish
+		if len(u.pub.branches) > 0 {
+			r.Branches = mergeBranches(r.Branches, u.pub.branches)
+		}
+		if u.pub.pane != "" {
+			r.Pane = u.pub.pane
+		}
+		if u.pub.summary != "" {
+			r.Summary = u.pub.summary
+		}
+		if u.pub.ok {
+			r.Forced = u.pub.forced
+		}
+	}
+	r.Followups = mergeFollowups(r.Followups, u.Followups)
+}
+
+// Look is what looking at a record's run found.
+type Look struct {
+	Update *Update // the change to apply; nil is none
+	// Settled says the run settled the record: the caller checks nothing more of it.
+	Settled bool
+	// Skipped is why a publish did not happen, to report the record as skipped with; "" for a
+	// publish that did, or none.
+	Skipped string
+	Held    string // why the publish was held for the signing agent; "" when not held
+	// Reasons are why the run left the record as it was, when not Settled.
+	Reasons []string
+	Refused string // why the report failed its checks; "" when it did not
+	// Awaiting says the run waits on the publisher: its worker's idling is no stall.
+	Awaiting bool
+	Warnings []string
+}
+
+// Look looks at the run of rec, which [Deps.Has] one: it reads its report, files its follow-ups
+// and publishes its changes. members are a batch's, whose refs its PRs may close too.
+func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Record) (l Look) {
+	u := newUpdate(rec)
+	r := d.readNewReport(ctx, rec)
+	// resumed is u starting from IN_PROGRESS, as the report's first read did.
+	resumed := func(why string) Update {
+		x := u
+		x.From, x.resume = note.InProgress, why
+		return x
+	}
+	settle := func(x Update) Look {
+		l.Update, l.Settled = &x, true
+		return l
+	}
+	if reportWasRefused(rec) {
+		// Whatever is planned now starts from IN_PROGRESS.
+		switch {
+		case r.reason == "":
+			u = resumed("its report passes now")
+		case r.refused && RefusedSummary(r.reason, rec.Pane) != rec.Summary:
+			return settle(resumed("its report passes now").transition(note.Waiting, RefusedSummary(r.reason, rec.Pane)))
+		}
+	} else if reportWaiting(rec) {
+		switch {
+		case r.reason == "":
+			// A worker answered in its pane reports from IN_PROGRESS.
+			u = resumed("report received")
+		case r.refused && rec.Pane != "":
+			// An answered worker that idled on a bad report surfaces why, and reportWasRefused keeps reading it.
+			if waiting, _ := d.Worker(ctx, rec.Pane, rec.WS); hasStalled(waiting) {
+				return settle(resumed("report received").transition(note.Waiting, RefusedSummary(r.reason, rec.Pane)))
+			}
+		}
+	}
+	if r.reason == "" {
+		u = reportUpdate(u, rec, r.rep)
+		if len(r.rep.Followups) > 0 {
+			u.Followups, l.Warnings = d.followUps(ctx, rec, r.rep)
+			with := rec.Clone()
+			with.Followups = mergeFollowups(rec.Followups, u.Followups)
+			rec = with
+		}
+		if r.rep.State == ReportInReview && d.Publish != nil {
+			var reason string
+			if u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, "refresh", false); reason != "" {
+				l.Held, l.Skipped = u.pub.held, reason
+				if u.pub.stale {
+					l.Settled = true
+					return l
+				}
+			}
+		}
+		return settle(u)
+	}
+	l.Reasons = append(l.Reasons, r.reason)
+	if r.refused {
+		l.Refused = r.reason
+	}
+	// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
+	l.Awaiting = rec.AwaitsPublisher()
+	if l.Awaiting && d.Publish != nil {
+		// Applied by an earlier refresh, its report waits on the publisher: read it again.
+		if r = d.readReport(ctx, rec.WS, ""); r.reason != "" {
+			l.Reasons = append(l.Reasons, "not published: "+r.reason)
+		} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
+			l.Reasons = append(l.Reasons, "not published: the report changed since it was applied")
+		} else {
+			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep.Changes, "refresh", false)
+			l.Held = pu.pub.held
+			if !pu.pub.stale && (pu.pub.publish != rec.Publish || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
+				l.Update = &pu
+			}
+			if reason == "" {
+				l.Settled = true
+				return l
+			}
+			l.Reasons = append(l.Reasons, reason)
+		}
+	}
+	return l
+}
+
+// mergeBranches is had with every branch of pushed it lacks, in order.
+func mergeBranches(had, pushed []string) []string {
+	out := append([]string(nil), had...)
+	for _, b := range pushed {
+		if !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}

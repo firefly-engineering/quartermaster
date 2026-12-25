@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 const (
@@ -82,12 +83,12 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 			e := newPubEnv(t)
 			e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 			e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", c.message)
-			e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+			e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 			fail := e.fakeSigner(c.behavior)
 			e.write(fail, c.line+"\n")
 
 			wantReason := "signing failed: " + c.line
-			wantSummary := HeldPrefix + " " + wantReason
+			wantSummary := run.HeldPrefix + " " + wantReason
 			wantHeld := []Held{{Item: "r-7", Ref: "o/r#7", Reason: wantReason}}
 			for i := range 2 {
 				before := e.v.all()
@@ -153,7 +154,7 @@ func TestPublishRetriesALostSigningAgent(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 	fail := e.fakeSigner("drop")
 	e.write(fail, "once "+agentLost+"\n")
 	applied, skipped := e.v.run(e.rec)
@@ -170,7 +171,7 @@ func TestPublishRefusesAMissingKey(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 	e.editJJConfig("key = \"", "key = \"/nonexistent")
 	applied, _ := e.v.run(e.rec)
 	if !slices.ContainsFunc(applied, func(a Applied) bool { return a.To == "WAITING" }) {
@@ -187,12 +188,12 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 
 	// Apply the report first with no publisher configured so the record is already awaiting with
 	// the worker's summary ("done").
 	noPub := e.rec
-	noPub.Publish = nil
+	noPub.Run.Publish = nil
 	if applied, _ := e.v.run(noPub); len(applied) != 1 || e.v.get("r-7").Summary != "done" {
 		t.Fatalf("seed awaiting: applied %+v, record %+v", applied, e.v.get("r-7"))
 	}
@@ -209,7 +210,7 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	if err != nil || len(applied) != 1 || applied[0].Publish != "held" || !res.Changed {
 		t.Fatalf("first hold: applied %+v, changed %v, err %v", applied, res.Changed, err)
 	}
-	if got, want := e.v.get("r-7").Summary, HeldPrefix+" signing failed: "+agentRefuses; got != want {
+	if got, want := e.v.get("r-7").Summary, run.HeldPrefix+" signing failed: "+agentRefuses; got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
 
@@ -231,7 +232,7 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	if err != nil || len(applied) != 1 || !res.Changed {
 		t.Fatalf("new reason: applied %+v, changed %v, err %v", applied, res.Changed, err)
 	}
-	if got, want := e.v.get("r-7").Summary, HeldPrefix+" signing failed: "+agentLost; got != want {
+	if got, want := e.v.get("r-7").Summary, run.HeldPrefix+" signing failed: "+agentLost; got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
 	plan = e.v.gather(e.rec)
@@ -253,7 +254,7 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	if err != nil || len(applied) != 1 || applied[0].To != "WAITING" {
 		t.Fatalf("refusal: applied %+v, err %v", applied, err)
 	}
-	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, RefusedPrefix+" sign: ") {
+	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, run.RefusedPrefix+" sign: ") {
 		t.Errorf("record after refusal %+v", r)
 	}
 }
@@ -274,7 +275,7 @@ func TestPublishNeverDropsSigning(t *testing.T) {
 			} else {
 				e.gitCommit("main", "feat", map[string]string{"a.txt": "a\n"})
 			}
-			e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+			e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 
 			origJJ := e.rec.JJ
 			calls := 0
