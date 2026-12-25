@@ -14,6 +14,7 @@ import (
 const (
 	PublishAwaiting = "awaiting"
 	PublishReview   = "review"
+	PublishRespond  = "respond"
 	PublishHeld     = "held"
 	PublishDone     = "published"
 	PublishRefused  = "refused"
@@ -32,7 +33,7 @@ type Update struct {
 	// What the update reports.
 	PR       string   // the bottom PR published
 	Report   string   // the hash of the report applied
-	Publish  string   // awaiting, review, held, published or refused
+	Publish  string   // awaiting, review, respond, held, published or refused
 	Branches []string // the branches pushed
 	Forced   []string // the gates passed by force
 	// Followups are those of the report applied (followup.go).
@@ -124,6 +125,9 @@ func (u *Update) Finish(r *record.Record) {
 	}
 	if u.rep != nil {
 		r.Report = u.rep.hash
+		if u.rep.items != nil {
+			r.Recommendations = u.rep.items
+		}
 		if u.rep.awaiting && u.Summary != "" {
 			r.SetSummary(u.Summary)
 		}
@@ -138,6 +142,15 @@ func (u *Update) Finish(r *record.Record) {
 		}
 		if u.pub.pane != "" {
 			r.Pane = u.pub.pane
+		}
+		if u.pub.round > 0 {
+			r.ReviewRound = u.pub.round
+		}
+		if u.pub.items != nil {
+			r.Recommendations = u.pub.items
+		}
+		if a := u.pub.agent; a != nil {
+			r.Pane, r.Model, r.Harness, r.Session, r.Account = a.Pane, a.Model, a.Harness, a.Session, a.Account
 		}
 		if u.pub.summary != "" {
 			r.Summary = u.pub.summary
@@ -264,6 +277,15 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 	}
 	if r.reason == "" {
 		u = reportUpdate(u, rec, r.rep)
+		if rec.Stage == record.StageRespond && r.rep.State == publish.ReportInReview {
+			items, err := publish.ApplyResponses(rec.Recommendations, rec.ReviewRound, r.rep.Responses)
+			if err == nil { // readReport checked them
+				u.rep.items = items
+				with := rec.Clone()
+				with.Recommendations = items
+				rec = with
+			}
+		}
 		if len(r.rep.Followups) > 0 {
 			u.Followups, l.Warnings = d.followUps(ctx, rec, r.rep)
 			with := rec.Clone()
@@ -272,7 +294,9 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 		}
 		if r.rep.State == publish.ReportInReview && d.Publish != nil {
 			var reason string
-			if u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force); reason != "" {
+			u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force)
+			l.Warnings = append(l.Warnings, u.pub.warnings()...)
+			if reason != "" {
 				l.Held, l.Skipped, l.Unpublished = u.pub.held, reason, reason
 				if u.pub.stale {
 					l.Settled = true
@@ -296,7 +320,7 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 	l.Awaiting = rec.AwaitsPublisher()
 	if (l.Awaiting || retry) && d.Publish != nil {
 		// Applied by an earlier refresh, its report waits on the publisher: read it again.
-		if r = d.readReport(ctx, rec.WS, ""); r.reason != "" {
+		if r = d.readReport(ctx, rec, ""); r.reason != "" {
 			l.Unpublished = r.reason
 			l.Reasons = append(l.Reasons, "not published: "+r.reason)
 		} else if r.rep.Hash != rec.Report || r.rep.State != publish.ReportInReview {
@@ -306,6 +330,7 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 			u.To = u.From // no move of its own: a reviewer's dispatch or a failed publish plans none
 			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force)
 			l.Held = pu.pub.held
+			l.Warnings = append(l.Warnings, pu.pub.warnings()...)
 			// A refused run tried again that fails stays refused: refresh would not take it up.
 			if !pu.pub.stale && (!retry || reason == "") && (ask.Publish || pu.pub.phase != rec.Phase || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
 				l.Update = &pu

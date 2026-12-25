@@ -17,6 +17,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // The frontmatter keys of a record, in the order a new record writes them.
@@ -45,6 +46,8 @@ const (
 	KeyReport     = "report"
 	KeyPhase      = "phase"
 	KeyStage      = "stage"
+	KeyRound      = "review_round"
+	KeyRecs       = "recommendations"
 	KeyGate       = "gate"
 	KeyStopped    = "reviewer_stopped"
 	KeyBranch     = "branches"
@@ -124,6 +127,11 @@ type Record struct {
 	// Stage is which agent's turn the run is at, "" for none. The run package writes it, as it
 	// does Phase (ADR 0029).
 	Stage Stage
+	// ReviewRound is how many reviewers the run has been given, 0 for none: what caps the loop of
+	// review and respond. Recommendations are every round's, with what was done with each. The run
+	// package writes both.
+	ReviewRound     int
+	Recommendations []publish.ReviewItem
 	// Gate is the gate that refused a run in PhaseRefused, and ReviewerStopped why its reviewer
 	// stopped with no recommendations when that is the refusal; no other phase has either.
 	Gate            string
@@ -239,6 +247,16 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	}
 	if r.Stage = Stage(str(KeyStage)); r.Stage != "" && !r.Stage.Valid() {
 		return fmt.Errorf("%s: %q is not a stage, want one of %v", KeyStage, r.Stage, vocab.Stages())
+	}
+	if s := str(KeyRound); s != "" {
+		if r.ReviewRound, err = strconv.Atoi(s); err != nil || r.ReviewRound < 0 {
+			return fmt.Errorf("%s: %q is not a number of rounds", KeyRound, s)
+		}
+	}
+	if v := value(m, KeyRecs); v != nil && !isNull(v) {
+		if err := v.Decode(&r.Recommendations); err != nil {
+			return fmt.Errorf("%s: want a list of recommendations", KeyRecs)
+		}
 	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Reopened = str(KeyReopen)
@@ -367,6 +385,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyPhase, string(r.Phase), false))
 	set(setStr(m, KeyOldPublish, "", false))
 	set(setStr(m, KeyStage, string(r.Stage), false))
+	set(setInt(m, KeyRound, r.ReviewRound))
+	set(setRecs(m, r.Recommendations))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
 	set(setList(m, KeyBranch, r.Branches))
@@ -442,7 +462,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRound, KeyRecs, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -516,6 +536,7 @@ func (r *Record) Clone() *Record {
 	c.Branches = slices.Clone(r.Branches)
 	c.Forced = slices.Clone(r.Forced)
 	c.Followups = slices.Clone(r.Followups)
+	c.Recommendations = slices.Clone(r.Recommendations)
 	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)
@@ -602,8 +623,11 @@ func setStr(m *yaml.Node, key, val string, date bool) bool {
 	return setScalar(m, key, val, tag)
 }
 
-func setNext(m *yaml.Node, n int) bool {
-	i := keyIndex(m, KeyNext)
+func setNext(m *yaml.Node, n int) bool { return setInt(m, KeyNext, n) }
+
+// setInt writes a positive number, and removes the key for 0.
+func setInt(m *yaml.Node, key string, n int) bool {
+	i := keyIndex(m, key)
 	if n == 0 {
 		if i < 0 || isNull(m.Content[i+1]) {
 			return false
@@ -611,7 +635,7 @@ func setNext(m *yaml.Node, n int) bool {
 		remove(m, i)
 		return true
 	}
-	return setScalar(m, KeyNext, strconv.Itoa(n), "!!int")
+	return setScalar(m, key, strconv.Itoa(n), "!!int")
 }
 
 // setBool writes `key: true`, and removes the key when false.
@@ -721,12 +745,27 @@ func followups(m *yaml.Node) ([]Followup, error) {
 }
 
 // setFollowups writes key followups, removing it when vals is empty; false when it is so already.
-// Every text is double-quoted: it is a worker's, and yaml's block scalars do not take all of it.
 func setFollowups(m *yaml.Node, vals []Followup) bool {
-	i := keyIndex(m, KeyFollow)
-	if old, err := followups(m); err == nil && slices.Equal(old, vals) {
+	old, err := followups(m)
+	return setStructs(m, KeyFollow, vals, err == nil && slices.Equal(old, vals))
+}
+
+// setRecs writes key recommendations, as setFollowups does.
+func setRecs(m *yaml.Node, vals []publish.ReviewItem) bool {
+	var old []publish.ReviewItem
+	v := value(m, KeyRecs)
+	same := (v == nil || isNull(v) || v.Decode(&old) == nil) && slices.Equal(old, vals)
+	return setStructs(m, KeyRecs, vals, same)
+}
+
+// setStructs writes key as a list of mappings, removing it when vals is empty, and nothing when
+// same says it reads so already. Every text is double-quoted: it is an agent's, and yaml's block
+// scalars do not take all of it.
+func setStructs[T any](m *yaml.Node, key string, vals []T, same bool) bool {
+	if same {
 		return false
 	}
+	i := keyIndex(m, key)
 	if len(vals) == 0 {
 		if i < 0 {
 			return false
@@ -746,7 +785,7 @@ func setFollowups(m *yaml.Node, vals []Followup) bool {
 		}
 	}
 	if i < 0 {
-		appendKey(m, KeyFollow, &seq)
+		appendKey(m, key, &seq)
 	} else {
 		m.Content[i+1] = &seq
 	}

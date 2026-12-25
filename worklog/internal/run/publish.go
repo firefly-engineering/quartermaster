@@ -49,9 +49,17 @@ type published struct {
 	forced   []string // gate names passed by `--force`, in gate order; nil when none
 	reviewer string   // the pane of the reviewer dispatched as the review gate waits
 	stopped  string   // why the reviewer stopped, when the review gate refuses for that
-	gated    bool     // the gates passed, so no reviewer is still awaited
+	// gated says no reviewer is still awaited: the gates passed, or the response its review asks
+	// for could not be dispatched though no agent is at work.
+	gated bool
 	// stage is the stage the run is at, "" to leave the record's (ADR 0029).
 	stage record.Stage
+	// round is the run's review round, 0 to leave the record's, and items every round's
+	// recommendations, nil to leave them.
+	round int
+	items []publish.ReviewItem
+	// agent is the one dispatched to respond to the review.
+	agent *dispatch.Started
 }
 
 // publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
@@ -71,6 +79,18 @@ type publishApply struct {
 	forced   []string // gates passed by `--force`; nil when none
 	stale    bool     // the record changed before its branch names were recorded; apply nothing
 	pane     string   // a reviewer dispatched: its pane, the record's from then
+	round    int      // the review round; 0 leaves the record's
+	// items are the recommendations; nil leaves the record's.
+	items []publish.ReviewItem
+	agent *dispatch.Started // a responder dispatched: the record's worker from then
+}
+
+// warnings are those of the agent the publishing dispatched.
+func (p *publishApply) warnings() []string {
+	if p.agent == nil {
+		return nil
+	}
+	return p.agent.Warnings
 }
 
 // recordChangedError is returned when the record changed before the publisher could record its
@@ -92,10 +112,15 @@ func (e *recordChangedError) Error() string { return e.reason }
 // awaiting whatever phase an earlier report left.
 func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []publish.Change, tool string, force bool) (Update, string) {
 	res, err := d.publishRun(ctx, rec, members, u.rep != nil, changes, tool, force)
-	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches, stage: res.stage}
+	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches, stage: res.stage,
+		round: res.round, items: res.items}
 	var refusal *publish.Refusal
 	var changed *recordChangedError
 	switch {
+	case errors.As(err, &refusal) && refusal.Pending && res.agent != nil:
+		// The run is at work again, on the recommendations.
+		u.pub.phase, u.pub.agent, u.Publish = record.PhaseWorking, res.agent, PublishRespond
+		return u, ""
 	case errors.As(err, &refusal) && refusal.Pending:
 		// The review gate waits: on the reviewer dispatched now, or on the one the report has.
 		u.pub.phase, u.Publish = record.PhaseReview, PublishReview
@@ -260,6 +285,26 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		}
 	}
 	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Review: stage != nil, Published: rec.Branches, Force: force})
+	if stage != nil && facts.Reviewed() {
+		out.round = max(judged.ReviewRound, 1)
+		out.items = publish.SetRound(judged.Recommendations, out.round, facts.Recommendations.Items)
+		// The loop, counted here and by no agent: a response follows only a review that is not
+		// the last, and asks something the response before did not answer. It comes before a
+		// blocking item refuses the run, and before advice is published. Only a record at work, or
+		// one this update moves back there, is given an agent: never a refused one.
+		if !force && (fresh || judged.State == note.InProgress) && (r == nil || r.Gate == publish.GateReview) &&
+			out.round < stage.MaxRounds() && publish.ResponseDue(out.items, out.round) {
+			agent, err := d.respond(ctx, judged, members, repo, out.items, out.round)
+			if err != nil {
+				// The run is between two stages, and holds no slot, unless the reviewer still runs.
+				var kept *dispatch.Kept
+				out.gated = !errors.As(err, &kept) || !kept.Running()
+				return out, fmt.Errorf("dispatching the response: %w", err)
+			}
+			out.agent, out.stage = &agent, record.StageRespond
+			return out, &publish.Refusal{Gate: publish.GateReview, Reason: "awaiting the response to the review", Pending: true}
+		}
+	}
 	if r != nil {
 		if r.Gate == publish.GateReview {
 			if facts.ReviewFault == "" && !facts.Reviewed() {
@@ -268,6 +313,9 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 			if r.Pending {
 				if out.reviewer, err = d.review(ctx, judged, members, repo, *stage, jj, gitDir, base, below, changes, facts.Commits); err != nil {
 					return out, err
+				}
+				if out.reviewer != "" {
+					out.round = judged.ReviewRound + 1
 				}
 			}
 			out.stage = record.StageReview
@@ -379,9 +427,11 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	for i, c := range changes {
 		body := publish.Body(c.Body, rec.ID, refs, forced...)
 		if i == 0 { // the bottom PR is the record's
-			if facts.Reviewed() {
-				body = publish.WithRecommendations(body, facts.Recommendations.Items)
+			listed := out.items
+			if listed == nil {
+				listed = judged.Recommendations
 			}
+			body = publish.WithRecommendations(body, listed)
 			body = publish.WithFollowups(body, followupLinks(rec.Followups))
 		}
 		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)

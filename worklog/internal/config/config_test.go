@@ -1540,9 +1540,12 @@ func TestStages(t *testing.T) {
 		"[[model]]\nname = \"weak\"\nchannels = [{ harness = \"box\" }]\n[tier_minimum]\ndefault = \"weak\"\n"
 	cfg, err := Load(Options{Home: home, Config: write(t, harnesses+
 		"[projects.\"o/*\"]\nstages = { review = { tier = \"design\", docs = [\"docs/design/\", \"X.md\"] } }\n"+
-		"[projects.\"o/off\"]\nstages = {}\n[projects.\"x/y\".stages.review]\ndocs = []\n")})
+		"[projects.\"o/off\"]\nstages = {}\n[projects.\"x/y\".stages.review]\ndocs = []\nrounds = 1\n")})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if o, x := cfg.StagesFor("o/r").Review, cfg.StagesFor("x/y").Review; o.MaxRounds() != 2 || x.MaxRounds() != 1 {
+		t.Errorf("rounds %d and %d, want the default 2 and 1", o.MaxRounds(), x.MaxRounds())
 	}
 	if r := cfg.StagesFor("o/r").Review; r == nil || r.Tier != "design" || !slices.Equal(r.Docs, []string{"docs/design/", "X.md"}) {
 		t.Errorf("o/r: %+v", r)
@@ -1566,7 +1569,8 @@ func TestStages(t *testing.T) {
 		{"[projects.\"o/r\".stages.review]\ntier = \"nope\"\n", "not a tier"},
 		{"[projects.\"o/r\".stages.review]\ndocs = [\"../x\"]\n", "not a path inside the repository"},
 		{"[projects.\"o/r\".stages.review]\ndocs = [\":(top)x\"]\n", "not a path inside the repository"},
-		{"[projects.\"o/r\".stages.review]\nrounds = 2\n", "unknown key"},
+		{"[projects.\"o/r\".stages.review]\nrounds = 0\n", "at least 1"},
+		{"[projects.\"o/r\".stages.review]\ncap = 2\n", "unknown key"},
 		{"[projects.\"o/r\".stages.other]\n", "unknown key"},
 	} {
 		if _, err := Load(Options{Home: home, Config: write(t, harnesses+c.in)}); err == nil || !strings.Contains(err.Error(), c.want) {

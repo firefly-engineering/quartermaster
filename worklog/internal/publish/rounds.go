@@ -1,0 +1,221 @@
+package publish
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// A review with recommendations is answered by an implementer in the run's checkout (the respond
+// stage, spec §9.2, ADR 0029): it reads the recommendations from AskedFile, and its report says
+// for each what it did. The record keeps every round's recommendations with their answers
+// ([ReviewItem]); an item is numbered by its place in that list, from 1, over the whole run, so
+// a report that answers an earlier round is never taken for one of this round.
+
+// AskedFile is the file in the run's checkout holding the recommendations an implementer answers.
+const AskedFile = ReportDir + "/recommendations.json"
+
+// Answer is what an implementer did with a recommendation.
+type Answer string
+
+// The answers: the code was changed, or it was not, for a reason.
+const (
+	AnswerDone     Answer = "done"
+	AnswerDeclined Answer = "declined"
+)
+
+// MaxReason is the runes of a response's reason.
+const MaxReason = 500
+
+// Response is a report's answer to one recommendation.
+type Response struct {
+	Item   int    `json:"item"`
+	Answer Answer `json:"did"`
+	Reason string `json:"reason"` // plain text with no link, after ParseReport
+}
+
+// ReviewItem is a recommendation as the record keeps it: the round of the review that made it,
+// and what was done with it, "" when nothing was.
+type ReviewItem struct {
+	Round          int `yaml:"round"`
+	Recommendation `yaml:",inline"`
+	Answer         Answer `yaml:"answer,omitempty"`
+	Reason         string `yaml:"reason,omitempty"`
+}
+
+// SetRound is items with recs, a review's, as those of round, the last one.
+func SetRound(items []ReviewItem, round int, recs []Recommendation) []ReviewItem {
+	out := slices.DeleteFunc(slices.Clone(items), func(i ReviewItem) bool { return i.Round >= round })
+	for _, r := range recs {
+		out = append(out, ReviewItem{Round: round, Recommendation: r})
+	}
+	return out
+}
+
+// ResponseDue reports whether the review of round asks something new: an item that the last
+// response did not answer, told by class, file and text (a line moves as code does). The last
+// response is that of the latest earlier round with an answer: a review replaced before it was
+// answered has none. A review with nothing new ends the loop.
+func ResponseDue(items []ReviewItem, round int) bool {
+	last := 0
+	for _, i := range items {
+		if i.Round < round && i.Answer != "" {
+			last = max(last, i.Round)
+		}
+	}
+	answered := func(r Recommendation) bool {
+		return slices.ContainsFunc(items, func(i ReviewItem) bool {
+			return i.Round == last && i.Answer != "" && i.Class == r.Class && i.File == r.File && i.Text == r.Text
+		})
+	}
+	return slices.ContainsFunc(items, func(i ReviewItem) bool { return i.Round == round && !answered(i.Recommendation) })
+}
+
+// asked is one entry of AskedFile.
+type asked struct {
+	Item int `json:"item"`
+	Recommendation
+}
+
+// AskedRecommendations is AskedFile's content for the recommendations of round.
+func AskedRecommendations(items []ReviewItem, round int) ([]byte, error) {
+	var out struct {
+		Recommendations []asked `json:"recommendations"`
+	}
+	for n, i := range items {
+		if i.Round == round {
+			out.Recommendations = append(out.Recommendations, asked{n + 1, i.Recommendation})
+		}
+	}
+	return json.MarshalIndent(out, "", "  ")
+}
+
+// ResponsesFormat describes what a report adds when it answers AskedFile.
+func ResponsesFormat() string {
+	return fmt.Sprintf(
+		"This report also carries %q: [{%q: <the item's number>, %q: %q or %q, %q: \"<plain text, no links, at most %d characters>\"}], "+
+			"exactly one for every item of `%s` and no other. %s is for an item whose change you made; "+
+			"%s says why you did not make it, and needs a reason. A %s item may not be declined: a report that declines one is refused.",
+		jsonField[Report]("Responses"), jsonField[Response]("Item"), jsonField[Response]("Answer"), AnswerDone, AnswerDeclined,
+		jsonField[Response]("Reason"), MaxReason, AskedFile, AnswerDone, AnswerDeclined, Blocking)
+}
+
+// parseResponses checks a report's responses by themselves and cuts their reasons to plain text.
+func parseResponses(list []Response) error {
+	if len(list) > MaxRecommendations {
+		return fmt.Errorf("%d responses, at most %d", len(list), MaxRecommendations)
+	}
+	seen := map[int]bool{}
+	for i, r := range list {
+		switch {
+		case r.Answer != AnswerDone && r.Answer != AnswerDeclined:
+			return fmt.Errorf("response %d: it is neither %s nor %s", i+1, AnswerDone, AnswerDeclined)
+		case r.Item < 1:
+			return fmt.Errorf("response %d: not an item number", i+1)
+		case seen[r.Item]:
+			return fmt.Errorf("response %d: item %d is answered twice", i+1, r.Item)
+		}
+		seen[r.Item] = true
+		list[i].Reason = plainText(r.Reason, MaxReason)
+		if r.Answer == AnswerDeclined && list[i].Reason == "" {
+			return fmt.Errorf("response %d: a declined item needs a reason", i+1)
+		}
+	}
+	return nil
+}
+
+// ApplyResponses is items with the responses of a report answering round: exactly one for each
+// item of it, none declining a blocking one.
+func ApplyResponses(items []ReviewItem, round int, responses []Response) ([]ReviewItem, error) {
+	out := slices.Clone(items)
+	answered := map[int]bool{}
+	for _, r := range responses {
+		n := r.Item - 1
+		if n < 0 || n >= len(out) || out[n].Round != round {
+			return nil, fmt.Errorf("item %d was not asked", r.Item)
+		}
+		if r.Answer == AnswerDeclined && out[n].Class == Blocking {
+			return nil, fmt.Errorf("item %d is %s and may not be declined", r.Item, Blocking)
+		}
+		out[n].Answer, out[n].Reason = r.Answer, r.Reason
+		answered[n] = true
+	}
+	for n, i := range out {
+		if i.Round == round && !answered[n] {
+			return nil, errors.New("item " + strconv.Itoa(n+1) + " has no response")
+		}
+	}
+	return out, nil
+}
+
+const (
+	recommendationsStart = "<!-- quartermaster-recommendations -->"
+	recommendationsEnd   = "<!-- /quartermaster-recommendations -->"
+)
+
+const (
+	// maxBody is the characters GitHub takes in a PR's body.
+	maxBody = 65536
+	// followupsRoom is what is left of it for the follow-ups added after the recommendations.
+	followupsRoom = 2048
+)
+
+// WithRecommendations is a PR's body with a "Review recommendations" section listing every item
+// of items at its end, with its round and its response, under the publisher's text rules: no
+// mention, no closing of an issue, no raw HTML. An empty list leaves body as it is. A list that
+// would take the body past GitHub's limit has its texts cut short, and then its oldest items
+// left out, saying how many.
+func WithRecommendations(body string, items []ReviewItem) string {
+	if len(items) == 0 {
+		return body
+	}
+	body = strings.TrimRight(body, "\r\n") + "\n\n"
+	room := maxBody - followupsRoom - utf8.RuneCountInString(body)
+	for _, cut := range []int{MaxRecommendationText, 200, 60} {
+		if s := section(items, cut, 0); utf8.RuneCountInString(s) <= room {
+			return body + s
+		}
+	}
+	for left := 1; left <= len(items); left++ {
+		if s := section(items[left:], 60, left); utf8.RuneCountInString(s) <= room {
+			return body + s
+		}
+	}
+	return body
+}
+
+// section is the "Review recommendations" section listing items, each text and reason cut to
+// limit runes, after left earlier ones left out.
+func section(items []ReviewItem, limit, left int) string {
+	text := func(s string) string {
+		if r := []rune(s); len(r) > limit {
+			s = string(r[:limit]) + "..."
+		}
+		// Shown after other words on its line, it is judged so: alone, its start could read as a
+		// block (a fence, a link definition), where a mention needs no neutralising.
+		s, _ = neutralise("x "+s, Refs{})
+		return strings.TrimPrefix(s, "x ")
+	}
+	var b strings.Builder
+	b.WriteString(recommendationsStart + "\n## Review recommendations\n\n")
+	if left > 0 {
+		fmt.Fprintf(&b, "%d earlier recommendations do not fit here: the work item's record has them.\n\n", left)
+	}
+	for _, i := range items {
+		fmt.Fprintf(&b, "- **%s** `%s:%d` (round %d): %s\n", i.Class, i.File, i.Line, i.Round, text(i.Text))
+		switch {
+		case i.Answer == "":
+			b.WriteString("  - open\n")
+		case i.Reason == "":
+			b.WriteString("  - " + string(i.Answer) + "\n")
+		default:
+			b.WriteString("  - " + string(i.Answer) + ": " + text(i.Reason) + "\n")
+		}
+	}
+	b.WriteString(recommendationsEnd + "\n")
+	return b.String()
+}

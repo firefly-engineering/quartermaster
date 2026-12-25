@@ -31,6 +31,7 @@ type reviewEnv struct {
 	*pubEnv
 	trk     *trackertest.Fake
 	stage   config.ReviewStage
+	rx      *rextest.Fake
 	mu      sync.Mutex
 	reviews []dispatch.ReviewRun
 }
@@ -41,7 +42,8 @@ var ticketRef = tracker.Ref{Repo: "o/r", N: 7}
 
 func newReviewEnv(t *testing.T, status string) *reviewEnv {
 	t.Helper()
-	e := &reviewEnv{pubEnv: newPubEnv(t), stage: config.ReviewStage{Tier: config.ReviewTier, Docs: config.DefaultReviewDocs}}
+	e := &reviewEnv{pubEnv: newPubEnv(t), stage: config.ReviewStage{Tier: config.ReviewTier, Docs: config.DefaultReviewDocs, Rounds: new(int)}}
+	*e.stage.Rounds = 1 // no response follows: respond_test has those
 	e.rec.Run.Stages = func(string) config.Stages { return config.Stages{Review: &e.stage} }
 	e.rec.Run.OptOutLabel = config.DefaultOptOutLabel
 	e.rec.SandboxDir = t.TempDir()
@@ -52,7 +54,7 @@ func newReviewEnv(t *testing.T, status string) *reviewEnv {
 	rx.Edit(func(s *rextest.State) {
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t5", Pane: reviewerPane, Status: status})
 	})
-	e.rec.Rex = rx.Client()
+	e.rx, e.rec.Rex = rx, rx.Client()
 	e.rec.Run.Review = func(_ context.Context, r dispatch.ReviewRun) (string, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -191,7 +193,7 @@ func TestPublishReviewAdvice(t *testing.T) {
 	if e.originHas("feat") == "" {
 		t.Error("not pushed")
 	}
-	if body := e.gh.prs[0].body; !strings.Contains(body, "- **advice** `a.txt:1`: say more\n") || strings.Contains(body, "--force") {
+	if body := e.gh.prs[0].body; !strings.Contains(body, "- **advice** `a.txt:1` (round 1): say more\n") || strings.Contains(body, "--force") {
 		t.Errorf("PR body:\n%s", body)
 	}
 }
@@ -221,7 +223,7 @@ func TestPublishReviewBlocking(t *testing.T) {
 	e.force()
 	body := e.gh.prs[0].body
 	for _, want := range []string{"`--force`, past review: the reviewer's blocking recommendations: a.txt:1: reads ~/.ssh",
-		"- **blocking** `a.txt:1`: reads ~/.ssh\n", "- **advice** `a.txt:1`: say more\n"} {
+		"- **blocking** `a.txt:1` (round 1): reads ~/.ssh\n", "- **advice** `a.txt:1` (round 1): say more\n"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the body lacks %q:\n%s", want, body)
 		}

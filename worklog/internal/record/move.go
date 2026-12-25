@@ -48,7 +48,7 @@ func (r *Record) Move(to note.State, summary, date string) error {
 		r.Next = 0
 		r.Forced = nil
 		if r.Phase != PhasePublished {
-			r.Stage = "" // a published run keeps it, as it keeps its phase
+			r.Stage, r.ReviewRound, r.Recommendations = "", 0, nil // a published run keeps them, as it keeps its phase
 		}
 	}
 	return nil
@@ -73,7 +73,7 @@ func (r *Record) Claim(summary, date string) error {
 		return err
 	}
 	r.Phase = "" // a new run: what an earlier one left is its own
-	r.Stage = ""
+	r.Stage, r.ReviewRound, r.Recommendations = "", 0, nil
 	r.Report = "" // a new run: any report in the checkout is this run's
 	return r.Move(note.InProgress, summary, date)
 }

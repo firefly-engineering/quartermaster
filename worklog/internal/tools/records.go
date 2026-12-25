@@ -21,33 +21,34 @@ import (
 
 // RecordView is a record as the tools return it.
 type RecordView struct {
-	ID       string        `json:"id" jsonschema:"the record's id, its file name without .md"`
-	Path     string        `json:"path" jsonschema:"its file in the vault, items/<id>.md; link it as [[items/<id>|label]]"`
-	Link     string        `json:"link" jsonschema:"its wikilink for a journal Part, [[items/<id>|<title or id>]]"`
-	State    string        `json:"state" jsonschema:"TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED; any state but TODO claims its issue"`
-	Title    string        `json:"title,omitempty"`
-	Repo     string        `json:"repo,omitempty" jsonschema:"its project, owner/repo"`
-	Ref      string        `json:"ref,omitempty" jsonschema:"the issue it is about, owner/repo#N, <workspace>/<TEAM>-<N> or beadwork:owner/repo/<task>"`
-	Batch    string        `json:"batch,omitempty" jsonschema:"the id of the batch it is a member of, whose agent works it"`
-	Tier     string        `json:"tier,omitempty"`
-	Route    string        `json:"route,omitempty"`
-	Labels   []string      `json:"labels,omitempty"`
-	Summary  string        `json:"summary,omitempty" jsonschema:"the PR, commit, evidence or reason of its last transition, plain prose: its URLs are pr and links"`
-	PR       string        `json:"pr,omitempty"`
-	Links    []string      `json:"links,omitempty" jsonschema:"the other URLs its summary linked, in order"`
-	Next     int           `json:"next,omitempty" jsonschema:"its rank in Next, 1 first; absent when it is not in Next"`
-	Run      string        `json:"run,omitempty" jsonschema:"its ▶ URL; absent without a prompt, or on a vault with no Shell commands id"`
-	Kind     string        `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, action, ritual, event or send"`
-	Action   bool          `json:"action,omitempty" jsonschema:"a manual action: it has a done checkbox, and only the user ticks it"`
-	Done     bool          `json:"done,omitempty" jsonschema:"a manual action's checkbox is ticked"`
-	Created  string        `json:"created,omitempty"`
-	Closed   string        `json:"closed,omitempty"`
-	Reopened string        `json:"reopened,omitempty" jsonschema:"when its issue was reopened on the tracker, as bosun last answered by reopening it"`
-	Prompt   *PromptView   `json:"prompt,omitempty" jsonschema:"its qm-prompt block"`
-	Dispatch *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
-	Phase    string        `json:"phase,omitempty" jsonschema:"how far its worker's run has got: working, question, stuck, stalled, exited, refused-report, awaiting, review, refused or published; absent with no run"`
-	Stage    string        `json:"stage,omitempty" jsonschema:"which agent's turn the run is at: implement, review or publish; absent with no run"`
-	Branches []string      `json:"branches,omitempty" jsonschema:"a sandboxed run's branches the publisher pushed, bottom of the stack first"`
+	ID          string        `json:"id" jsonschema:"the record's id, its file name without .md"`
+	Path        string        `json:"path" jsonschema:"its file in the vault, items/<id>.md; link it as [[items/<id>|label]]"`
+	Link        string        `json:"link" jsonschema:"its wikilink for a journal Part, [[items/<id>|<title or id>]]"`
+	State       string        `json:"state" jsonschema:"TODO, IN_PROGRESS, IN_REVIEW, WAITING, DONE or DROPPED; any state but TODO claims its issue"`
+	Title       string        `json:"title,omitempty"`
+	Repo        string        `json:"repo,omitempty" jsonschema:"its project, owner/repo"`
+	Ref         string        `json:"ref,omitempty" jsonschema:"the issue it is about, owner/repo#N, <workspace>/<TEAM>-<N> or beadwork:owner/repo/<task>"`
+	Batch       string        `json:"batch,omitempty" jsonschema:"the id of the batch it is a member of, whose agent works it"`
+	Tier        string        `json:"tier,omitempty"`
+	Route       string        `json:"route,omitempty"`
+	Labels      []string      `json:"labels,omitempty"`
+	Summary     string        `json:"summary,omitempty" jsonschema:"the PR, commit, evidence or reason of its last transition, plain prose: its URLs are pr and links"`
+	PR          string        `json:"pr,omitempty"`
+	Links       []string      `json:"links,omitempty" jsonschema:"the other URLs its summary linked, in order"`
+	Next        int           `json:"next,omitempty" jsonschema:"its rank in Next, 1 first; absent when it is not in Next"`
+	Run         string        `json:"run,omitempty" jsonschema:"its ▶ URL; absent without a prompt, or on a vault with no Shell commands id"`
+	Kind        string        `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, action, ritual, event or send"`
+	Action      bool          `json:"action,omitempty" jsonschema:"a manual action: it has a done checkbox, and only the user ticks it"`
+	Done        bool          `json:"done,omitempty" jsonschema:"a manual action's checkbox is ticked"`
+	Created     string        `json:"created,omitempty"`
+	Closed      string        `json:"closed,omitempty"`
+	Reopened    string        `json:"reopened,omitempty" jsonschema:"when its issue was reopened on the tracker, as bosun last answered by reopening it"`
+	Prompt      *PromptView   `json:"prompt,omitempty" jsonschema:"its qm-prompt block"`
+	Dispatch    *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
+	Phase       string        `json:"phase,omitempty" jsonschema:"how far its worker's run has got: working, question, stuck, stalled, exited, refused-report, awaiting, review, refused or published; absent with no run"`
+	Stage       string        `json:"stage,omitempty" jsonschema:"which agent's turn the run is at: implement, review or publish; absent with no run"`
+	ReviewRound int           `json:"review_round,omitempty" jsonschema:"how many reviewers the run has been given"`
+	Branches    []string      `json:"branches,omitempty" jsonschema:"a sandboxed run's branches the publisher pushed, bottom of the stack first"`
 }
 
 // RecordWritten is what every record write returns besides the records it changed.
@@ -68,7 +69,7 @@ func recordView(r *record.Record) (RecordView, error) {
 		ID: r.ID, Path: record.Dir + "/" + r.ID + ".md", Link: recordLink(r), State: r.State.String(), Title: r.Title,
 		Repo: r.Repo, Ref: refString(r), Batch: r.Batch, Tier: r.Tier, Route: r.Route, Labels: r.Labels, Summary: r.Summary,
 		PR: r.PR, Links: r.Links, Next: r.Next, Run: r.Run, Kind: string(r.Kind), Action: r.Kind == record.KindAction, Done: r.Done, Created: r.Created, Closed: r.Closed, Reopened: r.Reopened,
-		Phase: string(r.Phase), Stage: string(r.Stage), Branches: r.Branches,
+		Phase: string(r.Phase), Stage: string(r.Stage), ReviewRound: r.ReviewRound, Branches: r.Branches,
 	}
 	if r.Pane != "" || r.WS != "" || r.Model != "" || r.Harness != "" {
 		v.Dispatch = &DispatchView{Pane: r.Pane, Ws: r.WS, Model: r.Model, Harness: r.Harness}

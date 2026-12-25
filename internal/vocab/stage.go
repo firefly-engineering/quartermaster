@@ -12,7 +12,7 @@ const (
 	StageImplement Stage = "implement"
 	StageRework    Stage = "rework" // no run enters it yet
 	StageReview    Stage = "review"
-	StageRespond   Stage = "respond" // no run enters it yet
+	StageRespond   Stage = "respond"
 	StagePublish   Stage = "publish"
 )
 

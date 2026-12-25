@@ -1,10 +1,12 @@
 package record
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // The stage is a key of the record: read, written and refused when it is none.
@@ -53,5 +55,39 @@ func TestStageAcrossMoves(t *testing.T) {
 	published := &Record{State: note.InReview, Phase: PhasePublished, Stage: StagePublish}
 	if err := published.Move(note.Done, "merged", "2026-12-25"); err != nil || published.Stage != StagePublish {
 		t.Errorf("published: %q, %v", published.Stage, err)
+	}
+}
+
+// The rounds and recommendations are keys of the record, every text quoted; a claim and a close of
+// an unpublished run drop them.
+func TestReviewRounds(t *testing.T) {
+	t.Parallel()
+	r := &Record{ID: "a", State: note.Todo}
+	want := []publish.ReviewItem{{Round: 1, Answer: publish.AnswerDeclined, Reason: "no: it's\nfine",
+		Recommendation: publish.Recommendation{Class: publish.Advice, File: "a.go", Line: 3, Text: "#rename: \"x\""}}}
+	r.ReviewRound, r.Recommendations = 2, want
+	b, err := r.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Parse("a", b)
+	if err != nil || got.ReviewRound != 2 || !slices.Equal(got.Recommendations, want) {
+		t.Fatalf("%+v, %v\n%s", got, err, b)
+	}
+	if again, err := got.Bytes(); err != nil || string(again) != string(b) {
+		t.Errorf("rewritten:\n%s", again)
+	}
+	for name, drop := range map[string]func(*Record) error{
+		"claim": func(r *Record) error { return r.Claim("go", "2026-12-25") },
+		"close": func(r *Record) error { return r.Move(note.Dropped, "no", "2026-12-25") },
+	} {
+		c := got.Clone()
+		if err := drop(c); err != nil || c.ReviewRound != 0 || c.Recommendations != nil {
+			t.Errorf("%s: %+v, %v", name, c, err)
+		}
+		b, err := c.Bytes()
+		if err != nil || strings.Contains(string(b), "review_round") || strings.Contains(string(b), "recommendations") {
+			t.Errorf("%s: %v\n%s", name, err, b)
+		}
 	}
 }

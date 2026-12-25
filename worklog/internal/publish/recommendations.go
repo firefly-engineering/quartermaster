@@ -23,9 +23,7 @@ import (
 // RecommendationsFile is the reviewer's file in its working directory (sandbox.ReviewDir).
 const RecommendationsFile = "recommendations.json"
 
-// The limits on a recommendations file. A file over any of them is refused as a whole. The items
-// are few and short enough that a PR body listing them all, and naming the blocking ones again
-// past `--force`, stays under GitHub's 65536 characters beside a report's body.
+// The limits on a recommendations file. A file over any of them is refused as a whole.
 const (
 	MaxRecommendationsSize = 64 << 10 // bytes of the file
 	MaxRecommendations     = 20
@@ -161,26 +159,4 @@ func commitID(s string) bool {
 		return false
 	}
 	return strings.Trim(s, "0123456789abcdef") == ""
-}
-
-const (
-	recommendationsStart = "<!-- quartermaster-recommendations -->"
-	recommendationsEnd   = "<!-- /quartermaster-recommendations -->"
-)
-
-// WithRecommendations is a PR's body with a "Review" section listing every item of list at its
-// end, under the publisher's text rules: no mention, no closing of an issue, no raw HTML. An
-// empty list leaves body as it is.
-func WithRecommendations(body string, list []Recommendation) string {
-	if len(list) == 0 {
-		return body
-	}
-	var b strings.Builder
-	b.WriteString(recommendationsStart + "\n## Review recommendations\n\n")
-	for _, r := range list {
-		text, _ := neutralise(r.Text, Refs{})
-		b.WriteString("- **" + string(r.Class) + "** `" + r.File + ":" + strconv.Itoa(r.Line) + "`: " + text + "\n")
-	}
-	b.WriteString(recommendationsEnd)
-	return strings.TrimRight(body, "\r\n") + "\n\n" + b.String() + "\n"
 }
