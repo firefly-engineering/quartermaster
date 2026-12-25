@@ -522,6 +522,61 @@ func TestLinearTriageStates(t *testing.T) {
 	}
 }
 
+// A "which repo?" triage whose agent went idle and left its record IN_PROGRESS moves to WAITING
+// with a stalled summary; a working or blocked agent, or no rex, leaves it alone.
+func TestLinearTriageStalledAgent(t *testing.T) {
+	t.Parallel()
+	stalledLog := []string{`transition which-repo-eng-1 WAITING "stalled: triage agent idle in pane s/p"`}
+	const stalledOut = "acme/ENG-1: ^which-repo-eng-1 stalled: triage agent idle in pane s/p: moved to WAITING"
+	for _, tt := range []struct {
+		name    string
+		pane    string
+		labels  []string
+		agents  Agents
+		wantLog []string
+		wantOut string
+		wantErr string
+	}{
+		{"idle moves to WAITING", "s/p", nil, &agents{status: map[string]string{"s/p": "idle"}}, stalledLog, stalledOut, ""},
+		{"done moves to WAITING", "s/p", nil, &agents{status: map[string]string{"s/p": "done"}}, stalledLog, stalledOut, ""},
+		{"pane gone moves to WAITING", "s/p", nil, &agents{status: map[string]string{}}, stalledLog, stalledOut, ""},
+		{"working leaves it alone", "s/p", nil, &agents{status: map[string]string{"s/p": "working"}}, nil, "", ""},
+		{"blocked leaves it alone", "s/p", nil, &agents{status: map[string]string{"s/p": "blocked"}}, nil, "", ""},
+		{"no rex leaves it alone", "s/p", nil, nil, nil, "", ""},
+		{"no pane leaves it alone", "", nil, &agents{status: map[string]string{}}, nil, "", ""},
+		{"needs-info asks question even when idle", "s/p", []string{LabelNeedsInfo}, &agents{status: map[string]string{"s/p": "idle"}},
+			[]string{`transition which-repo-eng-1 WAITING "question: which repo?"`}, "asks which", ""},
+		{"rex error fails without moving", "s/p", nil, &agents{err: errors.New("rex down")}, nil, "", "rex: rex down"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(linReady(1, tt.labels...))
+			n := &notes{day: worklog.Day{Items: []worklog.Item{
+				{Repo: "o/api", ID: "which-repo-eng-1", State: "IN_PROGRESS", Pane: tt.pane},
+			}}}
+			var out bytes.Buffer
+			err := Pass{Notes: n, Linear: f, Agents: tt.agents, Out: &out}.Run(t.Context(), linearCfg(true))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if !slices.Equal(n.log, tt.wantLog) {
+				t.Errorf("log\n got %q\nwant %q", n.log, tt.wantLog)
+			}
+			if tt.wantOut != "" && !strings.Contains(out.String(), tt.wantOut) {
+				t.Errorf("out %q, want %q", out.String(), tt.wantOut)
+			}
+			if tt.wantOut == "" && out.Len() != 0 {
+				t.Errorf("out %q, want empty", out.String())
+			}
+		})
+	}
+}
+
 // The `question:` item is written even when the caps are full: it dispatches nothing.
 func TestLinearQuestionIgnoresCaps(t *testing.T) {
 	t.Parallel()
@@ -558,6 +613,56 @@ func TestLinearAnsweredQuestionCloses(t *testing.T) {
 	if len(n.log) != 3 || !strings.HasPrefix(n.log[0], `transition which-repo-eng-1 DONE "answered: acme/ENG-1 belongs to o/web"`) ||
 		!strings.Contains(n.log[1], "repo=o/web") || n.log[2] != "dispatch acme-eng-1 fresh" {
 		t.Errorf("log %q", n.log)
+	}
+}
+
+// Once the issue resolves to a repo, an IN_PROGRESS triage record whose agent has stopped is
+// closed too, and the issue is picked for that repo; a running agent or missing rex leaves the
+// triage record open.
+func TestLinearAnsweredInProgressClosesWhenStopped(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		pane      string
+		agents    Agents
+		wantClose bool
+		wantErr   string
+	}{
+		{"idle closes it", "s/p", &agents{status: map[string]string{"s/p": "idle"}}, true, ""},
+		{"done closes it", "s/p", &agents{status: map[string]string{"s/p": "done"}}, true, ""},
+		{"pane gone closes it", "s/p", &agents{status: map[string]string{}}, true, ""},
+		{"working leaves it open", "s/p", &agents{status: map[string]string{"s/p": "working"}}, false, ""},
+		{"blocked leaves it open", "s/p", &agents{status: map[string]string{"s/p": "blocked"}}, false, ""},
+		{"no rex leaves it open", "s/p", nil, false, ""},
+		{"no pane leaves it open", "", &agents{status: map[string]string{}}, false, ""},
+		{"rex error leaves it open and reports", "s/p", &agents{err: errors.New("rex down")}, false, "rex: rex down"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(linReady(1, "repo:web"))
+			n := &notes{day: worklog.Day{Items: []worklog.Item{
+				{Repo: "o/api", ID: "which-repo-eng-1", State: "IN_PROGRESS", Pane: tt.pane},
+			}}}
+			err := Pass{Notes: n, Linear: f, Agents: tt.agents}.Run(t.Context(), linearCfg(true))
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			want := []string{
+				`item acme-eng-1 repo=o/web kind="issue" ref=acme/ENG-1 tier=design title="lin 1"`,
+				"dispatch acme-eng-1 fresh",
+			}
+			if tt.wantClose {
+				want = append([]string{`transition which-repo-eng-1 DONE "answered: acme/ENG-1 belongs to o/web"`}, want...)
+			}
+			if !slices.Equal(n.log, want) {
+				t.Errorf("log\n got %q\nwant %q", n.log, want)
+			}
+		})
 	}
 }
 

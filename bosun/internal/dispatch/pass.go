@@ -905,6 +905,8 @@ func TierLabel(labels []string) (name string, ok bool) {
 //   - the label: the item moved to `WAITING` with [Question], or created there, now, whatever
 //     the caps;
 //   - an item with no dispatch, and no label: the dispatch again;
+//   - an `IN_PROGRESS` item whose pane rex shows neither working nor blocked: moved to `WAITING`
+//     with `stalled:`;
 //   - otherwise the agent is working, or the developer has been asked: nothing.
 func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (candidate, bool) {
 	repo := enabled[0]
@@ -935,6 +937,16 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		return candidate{}, false
 	case needsInfo:
 		r.ask(ctx, repo, id, ident, is, have)
+		return candidate{}, false
+	case have && t.State == "IN_PROGRESS":
+		moved, err := r.stalledTriage(ctx, t, ref)
+		if moved {
+			t.State = "WAITING"
+			r.byID[id] = t
+		}
+		if err != nil {
+			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
+		}
 		return candidate{}, false
 	case have && t.Marked():
 		return candidate{}, false // its agent is working
@@ -994,18 +1006,32 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 	}
 }
 
-// closeAnswered closes the `WAITING` triage item of an issue that now has a repo: the question
-// is answered.
+// closeAnswered closes the triage item of an issue that now has a repo, whether it was `WAITING`
+// or `IN_PROGRESS` with a stopped agent: the question is answered.
 func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) {
 	id := "which-repo-" + itemID(is.Ref)
-	if t, ok := r.byID[id]; !ok || t.State != "WAITING" {
+	t, ok := r.byID[id]
+	if !ok {
+		return
+	}
+	switch t.State {
+	case "WAITING":
+	case "IN_PROGRESS":
+		stopped, err := r.stopped(ctx, t.Pane)
+		if err != nil {
+			r.report(fmt.Errorf("dispatch: %s: ^%s stays IN_PROGRESS: %w", is.Ref, id, err))
+			return
+		}
+		if !stopped {
+			return
+		}
+	default:
 		return
 	}
 	if err := r.Notes.Transition(ctx, id, "DONE", "answered: "+is.Ref.String()+" belongs to "+repo); err != nil {
-		r.report(fmt.Errorf("dispatch: %s: ^%s stays WAITING: %w", is.Ref, id, err))
+		r.report(fmt.Errorf("dispatch: %s: ^%s stays %s: %w", is.Ref, id, t.State, err))
 		return
 	}
-	t := r.byID[id]
 	t.State = "DONE"
 	r.byID[id] = t
 }

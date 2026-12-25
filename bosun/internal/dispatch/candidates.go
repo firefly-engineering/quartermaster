@@ -55,23 +55,31 @@ func (r *run) triaging(ctx context.Context, it worklog.Item) bool {
 	return err != nil || busy
 }
 
-// stalledTriage moves a triage whose agent is no longer at work, and left its record IN_PROGRESS,
-// to WAITING, where the developer sees it: a session's pane, unlike a fresh dispatch's, is one
-// refresh never reads. Without rex nothing is known, and nothing moves. It reports whether it moved
-// the record.
-func (r *run) stalledTriage(ctx context.Context, it worklog.Item) (bool, error) {
-	if r.Agents == nil || it.Pane == "" {
+// stopped reports whether the agent in pane is known from rex to have stopped (neither working
+// nor blocked). With no rex or no pane, nothing is known, and it returns false.
+func (r *run) stopped(ctx context.Context, pane string) (bool, error) {
+	if r.Agents == nil || pane == "" {
 		return false, nil
 	}
-	busy, err := r.running(ctx, it.Pane)
-	if err != nil || busy {
+	busy, err := r.running(ctx, pane)
+	return !busy && err == nil, err
+}
+
+// stalledTriage moves a triage whose agent is no longer at work, and left its record IN_PROGRESS,
+// to WAITING, where the developer sees it: a session's pane, unlike a fresh dispatch's, is one
+// refresh never reads. Without rex nothing is known, and nothing moves. ref is the issue's ref,
+// used when the record carries none (a "which repo?" triage). It reports whether it moved the
+// record.
+func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (bool, error) {
+	stopped, err := r.stopped(ctx, it.Pane)
+	if err != nil || !stopped {
 		return false, err
 	}
 	summary := claim.StalledPrefix + " triage agent idle in pane " + it.Pane
 	if err := r.Notes.Transition(ctx, it.ID, "WAITING", summary); err != nil {
 		return false, fmt.Errorf("^%s stays IN_PROGRESS: %w", it.ID, err)
 	}
-	return true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", it.Ref, it.ID, summary))
+	return true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", cmp.Or(it.Ref, ref), it.ID, summary))
 }
 
 // triageCandidate is one issue the triage pass is to dispatch.
@@ -317,7 +325,7 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 		case rec.State == "TODO" && rec.Marked():
 			return u, false, nil // the developer sent it somewhere
 		case rec.State == "IN_PROGRESS":
-			_, err := r.stalledTriage(ctx, *rec)
+			_, err := r.stalledTriage(ctx, *rec, ref)
 			return u, false, err
 		case rec.State != "TODO" && !u.follows():
 			return u, false, nil

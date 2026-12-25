@@ -56,7 +56,7 @@ func (r *run) breakerState(ctx context.Context, reader tracker.Triager, repo str
 		}
 		// A record that became the issue's work, or went back to TODO, ended some other way.
 		if rec.Kind == worklog.KindTriage && rec.State == "IN_PROGRESS" {
-			moved, err := r.stalledTriage(ctx, rec)
+			moved, err := r.stalledTriage(ctx, rec, t.Ref.String())
 			if err != nil {
 				return err
 			}

@@ -827,11 +827,13 @@ its section is never taken for the issue's repo:
    `question: which repo?` (creating it there if the note has none), so `attention` lists it for
    the developer. This is a note write, not a dispatch, so the caps do not hold it back.
 3. The developer, or the agent, answers by adding a `repo:` label. The next pass resolves the
-   issue, moves the `WAITING` item to `DONE` ("answered") and dispatches the implementation as
-   any other pick.
+   issue, moves the item to `DONE` ("answered") whether it was `WAITING` or `IN_PROGRESS` with a
+   stopped agent, and dispatches the implementation as any other pick.
 
-An item whose triage agent is working, or that is `WAITING` or finished, is left alone, so the
-agent is dispatched once per issue.
+An `IN_PROGRESS` item whose pane rex no longer shows `working` or `blocked` is moved to `WAITING`
+with `stalled: triage agent idle in pane <pane>`, since `refresh` reads no session pane; with no
+rex, nothing moves. An item whose triage agent is working, or that is `WAITING` or finished, is
+left alone, so the agent is dispatched once per issue.
 
 ## Triage
 
