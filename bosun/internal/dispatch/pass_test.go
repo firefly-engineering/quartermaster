@@ -842,6 +842,59 @@ func TestDoneRecordOfAReopenedIssue(t *testing.T) {
 	}
 }
 
+// A DONE record of a beadwork: ref whose task was reopened after it closed, and is ready, is
+// reopened and dispatched through SyncedBeadwork's ReopenReader.
+func TestDoneRecordOfAReopenedBeadworkTask(t *testing.T) {
+	t.Parallel()
+	const (
+		readyJSON    = `[{"id":"bw-a1b2","title":"Private task","status":"open","labels":["ready-for-agent"],"priority":1}]`
+		reopenedJSON = `[{"hash":"a","timestamp":"2026-09-28 08:00","author":"ann","intent":"create bw-a1b2"},{"hash":"b","timestamp":"2026-10-01 12:00","author":"ann","intent":"close bw-a1b2"},{"hash":"c","timestamp":"2026-10-05 09:00","author":"ann","intent":"reopen bw-a1b2"}]`
+	)
+	for name, c := range map[string]struct {
+		history    string
+		answered   string
+		dispatched bool
+	}{
+		"reopened since":            {history: reopenedJSON, dispatched: true},
+		"never reopened":            {history: `[{"hash":"a","timestamp":"2026-09-28 08:00","author":"ann","intent":"create bw-a1b2"}]`},
+		"reopened before it closed": {history: `[{"hash":"c","timestamp":"2026-09-30 09:00","author":"ann","intent":"reopen bw-a1b2"}]`},
+		"reopening answered":        {history: reopenedJSON, answered: "2026-10-05T09:00:00Z"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			bw := tracker.NewSyncedBeadwork(tracker.NewBeadwork(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				switch args[0] {
+				case "sync":
+					return nil, nil
+				case "ready":
+					return []byte(readyJSON), nil
+				case "history":
+					return []byte(c.history), nil
+				default:
+					return nil, fmt.Errorf("unexpected bw %v", args)
+				}
+			}, func(p string) (string, error) { return "/co/" + p, nil }))
+			n := &notes{closed: map[string]worklog.Item{"beadwork-bw-a1b2": {
+				Repo: "o/r", Kind: "issue", ID: "beadwork-bw-a1b2", State: "DONE",
+				Ref: "beadwork:o/r/bw-a1b2", Closed: "2026-10-01", Reopened: c.answered,
+			}}}
+			out, err := execPrivate(t, n, trackertest.New(t), bw, nil, privateCfg(3, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.dispatched {
+				if len(n.log) != 0 || !strings.Contains(out, `worklog note item '{"id":"beadwork-bw-a1b2","reopen":true,"kind":"issue"}'`) {
+					t.Errorf("log %q, out %q", n.log, out)
+				}
+				return
+			}
+			if len(n.log) != 2 || !strings.Contains(n.log[0], "reopen") || n.log[1] != "dispatch beadwork-bw-a1b2 fresh" {
+				t.Errorf("log %q", n.log)
+			}
+		})
+	}
+}
+
 // A dispatch the worklog refuses because the record was claimed since the read is a skip: no
 // error, no event.
 func TestRefusedDispatchIsASkip(t *testing.T) {

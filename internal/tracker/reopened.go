@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// ReopenReader tells when an issue was reopened: GitHub and Linear implement it.
+// ReopenReader tells when an issue was reopened: GitHub, Linear and beadwork implement it.
 type ReopenReader interface {
 	// ReopenedAt is when the open issue ref was last reopened, zero for one that never was, or
 	// that is closed now.
@@ -19,6 +19,8 @@ type ReopenReader interface {
 var (
 	_ ReopenReader = (*GitHub)(nil)
 	_ ReopenReader = (*Linear)(nil)
+	_ ReopenReader = (*Beadwork)(nil)
+	_ ReopenReader = (*SyncedBeadwork)(nil)
 )
 
 const reopenedQuery = `query($owner: String!, $name: String!, $number: Int!) {
@@ -110,6 +112,45 @@ func (l *Linear) ReopenedAt(ctx context.Context, ref Ref) (time.Time, error) {
 	for _, n := range data.Issue.History.Nodes {
 		if n.FromState != nil && n.ToState != nil && closed(*n.FromState) && !closed(*n.ToState) && n.CreatedAt.After(at) {
 			at = n.CreatedAt
+		}
+	}
+	return at, nil
+}
+
+// bwHistoryTime is the UTC layout of a `bw history --json` entry's timestamp.
+const bwHistoryTime = "2006-01-02 15:04"
+
+// ReopenedAt runs `bw history <id> --json` and returns the time, in UTC, of the latest entry
+// whose intent's first word is `reopen`, or zero when there is none.
+func (b *Beadwork) ReopenedAt(ctx context.Context, ref Ref) (time.Time, error) {
+	if err := beadwork(ref); err != nil {
+		return time.Time{}, err
+	}
+	out, err := b.bw(ctx, ref.Repo, "history", ref.Task, "--json")
+	if err != nil {
+		if bwNotFound(err) {
+			return time.Time{}, fmt.Errorf("%s: %w: %w", ref, err, ErrNotFound)
+		}
+		return time.Time{}, err
+	}
+	var entries []struct {
+		Timestamp string `json:"timestamp"`
+		Intent    string `json:"intent"`
+	}
+	if err := json.Unmarshal(out, &entries); err != nil {
+		return time.Time{}, fmt.Errorf("bw: %s: %w", ref, err)
+	}
+	var at time.Time
+	for _, e := range entries {
+		if words := strings.Fields(e.Intent); len(words) == 0 || words[0] != "reopen" {
+			continue
+		}
+		t, err := time.Parse(bwHistoryTime, e.Timestamp)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("bw: %s: history timestamp %q: %w", ref, e.Timestamp, err)
+		}
+		if t.After(at) {
+			at = t
 		}
 	}
 	return at, nil

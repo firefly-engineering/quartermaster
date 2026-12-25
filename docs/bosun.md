@@ -510,9 +510,10 @@ An issue is never picked when:
   (`skipped: ^id is DONE (to start it: worklog note item '{"id":"id","reopen":true,"kind":"issue"}')`).
   The exceptions are a `DONE` triage record, which finished the triage and not the work, and a
   `DONE` issue record whose issue was **reopened on its tracker** since: bosun reopens the record
-  ([spec §4.3](spec.md#43-transitions)) and dispatches it. That is a GitHub `reopened` event, or a
-  Linear move from a closed workflow state to an open one, dated on or after the day the record
-  closed and later than the one bosun last reopened it for (the record's `reopened`), so that work
+  ([spec §4.3](spec.md#43-transitions)) and dispatches it. That is a GitHub `reopened` event, a
+  Linear move from a closed workflow state to an open one, or a beadwork history `reopen` entry,
+  dated on or after the day the record closed and later than the one bosun last reopened it for
+  (the record's `reopened`), so that work
   that finishes and leaves its issue open and ready is not started again. A `DROPPED` record is
   the developer's to reopen. A `TODO` record
   is the backlog: it is dispatched as it is, with no second record and its own tier, whether a

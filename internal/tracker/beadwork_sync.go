@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // SyncedBeadwork is a [Beadwork] that runs `bw sync` before each of its reads and after each of
@@ -12,8 +13,8 @@ import (
 // a read goes on with local data and a write has already landed locally. Warnings collects
 // them, for the caller to show.
 //
-// Ready and Issue sync before they read; Comment, SetLabel and SetState sync after the write
-// succeeds. A write that fails syncs nothing.
+// Ready, Triage, Issue and ReopenedAt sync before they read; Comment, SetLabel, SetState and
+// Create sync after the write succeeds. A write that fails syncs nothing.
 type SyncedBeadwork struct {
 	bw *Beadwork
 
@@ -69,6 +70,15 @@ func (s *SyncedBeadwork) Triage(ctx context.Context, project string) ([]Issue, e
 	}
 	s.sync(ctx, project)
 	return s.bw.Triage(ctx, project)
+}
+
+// ReopenedAt syncs, then reads when ref was last reopened.
+func (s *SyncedBeadwork) ReopenedAt(ctx context.Context, ref Ref) (time.Time, error) {
+	if err := beadwork(ref); err != nil {
+		return time.Time{}, err
+	}
+	s.sync(ctx, ref.Repo)
+	return s.bw.ReopenedAt(ctx, ref)
 }
 
 // write runs do, then syncs the project if it succeeded.
