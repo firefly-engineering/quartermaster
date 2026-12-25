@@ -22,6 +22,15 @@ const (
 	EscalatedPrefix = "escalated from"
 )
 
+// The starts of the summaries that used to record facts outside a run: a triage record refresh
+// closed because its issue left triage, and a send record whose reply refresh read. Their
+// writers import them for people; this file reads them back only for records written before
+// `left_triage` and `acked` were keys (spec §4.5).
+const (
+	LeftTriagePrefix = "left triage: "
+	AckedPrefix      = "acked: "
+)
+
 // KeyOldPublish is the key the phase replaces, never written: a record not written since still
 // has it.
 const KeyOldPublish = "publish"
@@ -118,4 +127,23 @@ func (r *Record) meantRefusal() {
 			r.ReviewerStopped = why
 		}
 	}
+}
+
+// meantFlags sets LeftTriage and Acked on a record written before those keys existed (the key
+// is absent from its frontmatter), from the summary prefixes refresh used to read back.
+func (r *Record) meantFlags(hasLeftTriage, hasAcked bool) {
+	if !hasLeftTriage && r.oldLeftTriage() {
+		r.LeftTriage = true
+	}
+	if !hasAcked && r.oldAcked() {
+		r.Acked = true
+	}
+}
+
+func (r *Record) oldLeftTriage() bool {
+	return r.Kind == KindTriage && r.State == note.Done && strings.HasPrefix(r.Summary, LeftTriagePrefix)
+}
+
+func (r *Record) oldAcked() bool {
+	return r.Kind == KindSend && strings.HasPrefix(r.Summary, AckedPrefix)
 }

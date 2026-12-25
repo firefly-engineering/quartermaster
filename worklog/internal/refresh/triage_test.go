@@ -119,7 +119,7 @@ func TestTriageIsIdempotent(t *testing.T) {
 	if want := []string{"r-2 TODO>DONE"}; !slices.Equal(ids(applied), want) {
 		t.Fatalf("applied %q", ids(applied))
 	}
-	if r := v.get("r-2"); r.State != note.Done || r.Summary != "left triage: labelled ready-for-agent" || r.Closed != date {
+	if r := v.get("r-2"); r.State != note.Done || !r.LeftTriage || r.Summary != "left triage: labelled ready-for-agent" || r.Closed != date {
 		t.Errorf("r-2 is %+v", r)
 	}
 	closed := v.all()
@@ -161,8 +161,13 @@ func TestTriageClosesRecordsThatLeave(t *testing.T) {
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v\nwant %+v", applied, want)
 	}
+	for _, id := range []string{"r-1", "r-2", "r-3"} {
+		if r := v.get(id); !r.LeftTriage {
+			t.Errorf("%s did not record left_triage: %+v", id, r)
+		}
+	}
 	for id, state := range map[string]note.State{"r-4": note.Todo, "mine": note.Todo, "other-7": note.Todo, "r-5": note.Done, "r-6": note.Todo} {
-		if r := v.get(id); r.State != state || strings.HasPrefix(r.Summary, triagedPrefix) {
+		if r := v.get(id); r.State != state || r.LeftTriage {
 			t.Errorf("%s was touched: %+v", id, r)
 		}
 	}
@@ -237,7 +242,7 @@ func TestTriageReopensItsOwnRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r1.State != note.Todo || r1.Summary != "" || len(r1.Links) != 0 || r1.Closed != "" || r1.Title != "needs triage again" ||
+	if r1.State != note.Todo || r1.LeftTriage || r1.Summary != "" || len(r1.Links) != 0 || r1.Closed != "" || r1.Title != "needs triage again" ||
 		r1.Tier != "" || r1.Route != "" || r1.Pane != "" || r1.Model != "" || r1.Harness != "" || r1.Blocked || p1 != nil ||
 		strings.TrimSpace(r1.Body) != "free notes" {
 		t.Errorf("r-1 %+v, prompt=%v, body=%q", r1, p1, r1.Body)
@@ -250,6 +255,45 @@ func TestTriageReopensItsOwnRecords(t *testing.T) {
 	}
 	if r := v.get("r-4"); r.State != note.Dropped || r.Title != "dropped by the user" {
 		t.Errorf("r-4 %+v", r)
+	}
+}
+
+// A DONE triage record that left triage is still reopened by refresh after its summary is
+// reworded, because refresh reads `left_triage`, not the summary.
+func TestTriageReopensAfterRewordedSummary(t *testing.T) {
+	t.Parallel()
+	gh := trackertest.New(t)
+	gh.Add(tracker.Issue{Ref: ghRef(1), Title: "bug", Labels: []string{"ready-for-agent"}})
+	v := newVault(t)
+	v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: bug\n")
+	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"r-1 TODO>DONE"}; !slices.Equal(ids(applied), want) {
+		t.Fatalf("close applied %q", ids(applied))
+	}
+	if r := v.get("r-1"); !r.LeftTriage || r.Summary != "left triage: labelled ready-for-agent" {
+		t.Fatalf("after close: %+v", r)
+	}
+	if raw := v.raw("r-1"); !strings.Contains(raw, "\nleft_triage: true\n") {
+		t.Fatalf("close did not write left_triage key on disk:\n%s", raw)
+	}
+	// Reword the summary by hand; the record keeps `left_triage: true`.
+	if _, err := v.store.Update(t.Context(), date, "test", "r-1", func(r *record.Record) error {
+		return r.Move(note.Done, "triaged by the team", date)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := v.get("r-1"); !r.LeftTriage || r.Summary != "triaged by the team" {
+		t.Fatalf("after reword: %+v", r)
+	}
+	// The issue returns to triage: refresh reopens it despite the reworded summary.
+	_ = gh.SetLabel(t.Context(), ghRef(1), "ready-for-agent", false)
+	_ = gh.SetLabel(t.Context(), ghRef(1), "needs-triage", true)
+	applied, _, _ = triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	if want := []string{"r-1 DONE>TODO"}; !slices.Equal(ids(applied), want) {
+		t.Fatalf("reopen applied %q, want %q", ids(applied), want)
+	}
+	if r := v.get("r-1"); r.State != note.Todo || r.LeftTriage || r.Summary != "" {
+		t.Errorf("after reopen: %+v", r)
 	}
 }
 

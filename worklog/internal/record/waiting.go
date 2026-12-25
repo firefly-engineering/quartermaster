@@ -60,6 +60,12 @@ func (r *Record) settle(now func() time.Time) {
 	if !r.Open() || r.Pane == "" {
 		r.Blocked = false
 	}
+	if r.Kind != KindTriage || r.State != note.Done {
+		r.LeftTriage = false
+	}
+	if r.Kind != KindSend {
+		r.Acked = false
+	}
 	switch {
 	case !r.WaitsOnDeveloper() && (r.Kind != KindEvent || !r.Open()):
 		r.WaitingSince = ""

@@ -21,39 +21,41 @@ import (
 
 // The frontmatter keys of a record, in the order a new record writes them.
 const (
-	KeyState   = "state"
-	KeyKind    = "kind"
-	KeyTitle   = "title"
-	KeyRepo    = "repo"
-	KeyRef     = "ref"
-	KeyBatch   = "batch"
-	KeyTier    = "tier"
-	KeyRoute   = "route"
-	KeyLabels  = "labels"
-	KeySummary = "summary"
-	KeyPR      = "pr"
-	KeyLinks   = "links"
-	KeyNext    = "next"
-	KeyRun     = "run"
-	KeyPane    = "pane"
-	KeyWS      = "ws"
-	KeyModel   = "model"
-	KeyHarness = "harness"
-	KeySession = "session"
-	KeyAccount = "account"
-	KeyReport  = "report"
-	KeyPhase   = "phase"
-	KeyGate    = "gate"
-	KeyStopped = "reviewer_stopped"
-	KeyBranch  = "branches"
-	KeyForced  = "forced"
-	KeyFollow  = "followups"
-	KeyCreated = "created"
-	KeyClosed  = "closed"
-	KeyReopen  = "reopened"
-	KeyDone    = "done"
-	KeyBlocked = "blocked"
-	KeySince   = "waiting_since"
+	KeyState      = "state"
+	KeyKind       = "kind"
+	KeyTitle      = "title"
+	KeyRepo       = "repo"
+	KeyRef        = "ref"
+	KeyBatch      = "batch"
+	KeyTier       = "tier"
+	KeyRoute      = "route"
+	KeyLabels     = "labels"
+	KeySummary    = "summary"
+	KeyPR         = "pr"
+	KeyLinks      = "links"
+	KeyNext       = "next"
+	KeyRun        = "run"
+	KeyPane       = "pane"
+	KeyWS         = "ws"
+	KeyModel      = "model"
+	KeyHarness    = "harness"
+	KeySession    = "session"
+	KeyAccount    = "account"
+	KeyReport     = "report"
+	KeyPhase      = "phase"
+	KeyGate       = "gate"
+	KeyStopped    = "reviewer_stopped"
+	KeyBranch     = "branches"
+	KeyForced     = "forced"
+	KeyFollow     = "followups"
+	KeyBlocked    = "blocked"
+	KeyLeftTriage = vocab.KeyLeftTriage
+	KeyAcked      = vocab.KeyAcked
+	KeySince      = "waiting_since"
+	KeyCreated    = "created"
+	KeyClosed     = "closed"
+	KeyReopen     = "reopened"
+	KeyDone       = "done"
 )
 
 // AwaitsPublisher reports whether r's reported changes wait on the publisher: awaiting
@@ -129,6 +131,11 @@ type Record struct {
 	Followups []Followup
 	// Blocked is set by refresh while the agent in Pane waits at a prompt.
 	Blocked bool
+	// LeftTriage records that refresh closed this `triage` record because its issue left triage,
+	// so refresh reopens it when the issue needs triage again (spec §4.5).
+	LeftTriage bool
+	// Acked records that refresh has read a reply to this `send` record (spec §4.5).
+	Acked bool
 	// WaitingSince is when the record started to wait on the developer (see settle), "" while it
 	// does not.
 	WaitingSince string
@@ -235,8 +242,10 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 		}
 	}
 	r.WaitingSince = str(KeySince)
-	// Anything but true is not blocked: refresh writes the key, and rewrites it.
+	// Anything but true is false: refresh writes these keys, and rewrites them.
 	r.Blocked = str(KeyBlocked) == "true"
+	r.LeftTriage = str(KeyLeftTriage) == "true"
+	r.Acked = str(KeyAcked) == "true"
 	r.Checkbox = value(m, KeyDone) != nil
 	if s := str(KeyDone); s != "" {
 		if r.Done, err = strconv.ParseBool(s); err != nil {
@@ -258,6 +267,8 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Phase == "" {
 		r.meantPhase(str(KeyOldPublish))
 	}
+	has := func(key string) bool { v := value(m, key); return v != nil && !isNull(v) }
+	r.meantFlags(has(KeyLeftTriage), has(KeyAcked))
 	r.Followups, err = followups(m)
 	return err
 }
@@ -342,7 +353,9 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setList(m, KeyBranch, r.Branches))
 	set(setList(m, KeyForced, r.Forced))
 	set(setFollowups(m, r.Followups))
-	set(setBlocked(m, r.Blocked))
+	set(setBool(m, KeyBlocked, r.Blocked))
+	set(setFlag(m, KeyLeftTriage, r.LeftTriage, r.oldLeftTriage()))
+	set(setFlag(m, KeyAcked, r.Acked, r.oldAcked()))
 	set(setStr(m, KeySince, r.WaitingSince, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
@@ -394,7 +407,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -562,12 +575,21 @@ func setNext(m *yaml.Node, n int) bool {
 	return setScalar(m, KeyNext, strconv.Itoa(n), "!!int")
 }
 
-// setBlocked writes `blocked: true`, and removes the key when not.
-func setBlocked(m *yaml.Node, blocked bool) bool {
-	if blocked {
-		return setScalar(m, KeyBlocked, "true", "!!bool")
+// setBool writes `key: true`, and removes the key when false.
+func setBool(m *yaml.Node, key string, val bool) bool {
+	if val {
+		return setScalar(m, key, "true", "!!bool")
 	}
-	return setStr(m, KeyBlocked, "", false)
+	return setStr(m, key, "", false)
+}
+
+// setFlag writes a migrated boolean key like setBool, except an explicit `false` already in m is
+// kept when the summary still carries the old prefix so re-reading does not infer `true`.
+func setFlag(m *yaml.Node, key string, val, oldPrefix bool) bool {
+	if !val && oldPrefix && keyIndex(m, key) >= 0 {
+		return setScalar(m, key, "false", "!!bool")
+	}
+	return setBool(m, key, val)
 }
 
 // setDone writes the checkbox when true, when the record is a manual action (checkbox) or when

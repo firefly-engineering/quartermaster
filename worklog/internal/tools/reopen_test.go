@@ -211,6 +211,7 @@ func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
 			Model:        "opus",
 			Harness:      "claude",
 			Blocked:      true,
+			LeftTriage:   true,
 			WaitingSince: "2026-10-01 10:00:00",
 			Created:      "2026-10-01",
 			Closed:       "2026-10-02",
@@ -269,7 +270,7 @@ func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
 		if r.State != note.Todo || r.Kind != record.KindTriage || r.Title != "needs triage" ||
 			r.Summary != "" || len(r.Links) != 0 || r.Closed != "" ||
 			r.Tier != "" || r.Route != "" || r.Pane != "" || r.Model != "" || r.Harness != "" ||
-			r.Blocked || r.WaitingSince != "" || p != nil || strings.TrimSpace(r.Body) != "notes to keep" {
+			r.Blocked || r.LeftTriage || r.Acked || r.WaitingSince != "" || p != nil || strings.TrimSpace(r.Body) != "notes to keep" {
 			t.Errorf("%s not cleanly reopened: %+v, prompt=%v, body=%q", r.ID, r, p, r.Body)
 		}
 	}
@@ -278,7 +279,8 @@ func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
 		r1.Tier != r2.Tier || r1.Route != r2.Route || !slices.Equal(r1.Labels, r2.Labels) ||
 		r1.Summary != r2.Summary || !slices.Equal(r1.Links, r2.Links) || r1.Closed != r2.Closed ||
 		r1.Pane != r2.Pane || r1.Model != r2.Model || r1.Harness != r2.Harness ||
-		r1.Blocked != r2.Blocked || r1.WaitingSince != r2.WaitingSince || r1.Body != r2.Body {
+		r1.Blocked != r2.Blocked || r1.LeftTriage != r2.LeftTriage || r1.Acked != r2.Acked ||
+		r1.WaitingSince != r2.WaitingSince || r1.Body != r2.Body {
 		t.Errorf("reopenTriage and refresh reopen diverged:\n  item_upsert: %+v\n  refresh:     %+v", r1, r2)
 	}
 }

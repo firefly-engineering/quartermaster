@@ -64,6 +64,14 @@ const (
 	StalledPrefix  = "stalled:"  // its agent stopped without moving it
 )
 
+// Record keys for facts outside a worker's run (spec §4.5): a triage record closed because its
+// issue left triage (which refresh reopens if the issue needs triage again), and a `send` record
+// whose reply refresh has read.
+const (
+	KeyLeftTriage = "left_triage"
+	KeyAcked      = "acked"
+)
+
 // Answer is the text of a summary by which the developer answers a triage's question on its
 // record, without [tracker.TriageAnswerPrefix]; false for any other summary.
 func Answer(summary string) (string, bool) {

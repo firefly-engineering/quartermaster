@@ -186,6 +186,15 @@ func (v *vault) get(id string) *record.Record {
 	return r
 }
 
+func (v *vault) raw(id string) string {
+	v.t.Helper()
+	b, err := os.ReadFile(v.store.Path(id))
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	return string(b)
+}
+
 // all is every record's file as one string, to compare for "nothing was written".
 func (v *vault) all() string {
 	v.t.Helper()
@@ -577,11 +586,59 @@ func TestReplyRoutes(t *testing.T) {
 	if want := []Skipped{{Item: "old", Reason: "not sent yet"}}; !slices.Equal(skipped, want) {
 		t.Errorf("skipped %+v, want %+v", skipped, want)
 	}
-	if r := v.get("port"); r.Summary != "acked: infra#5" || !slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/5"}) || r.State != note.Waiting {
+	if r := v.get("port"); !r.Acked || r.Summary != "acked: infra#5" || !slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/5"}) || r.State != note.Waiting {
 		t.Errorf("port %+v", r)
 	}
-	if r := v.get("key"); r.Summary != "acked: infra#1, infra#2" || !slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/1", "https://github.com/o/infra/pull/2"}) {
+	if r := v.get("key"); !r.Acked || r.Summary != "acked: infra#1, infra#2" || !slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/1", "https://github.com/o/infra/pull/2"}) {
 		t.Errorf("key %+v", r)
+	}
+	for _, id := range []string{"port", "key"} {
+		if raw := v.raw(id); !strings.Contains(raw, "\nacked: true\n") {
+			t.Errorf("%s did not write acked: true on disk:\n%s", id, raw)
+		}
+	}
+}
+
+// An acknowledged send record keeps its acked status when its summary is reworded by hand:
+// sentStatus still reports acked, and a later reply appends to the reworded summary instead of
+// replacing it with `acked: ...`.
+func TestSendAckedSurvivesRewordedSummary(t *testing.T) {
+	t.Parallel()
+	read := func(id, links string) string { return paneText(id, "do the thing", "⏺ "+links) }
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Workspace: "w5", Tab: "w5/t2", Pane: "w5/p2", Status: rex.Idle})
+		s.Block("w5/p2").Screen = read("port", "PR: https://github.com/o/infra/pull/5")
+	})
+	v := newVault(t)
+	v.add("port", "state: WAITING\nkind: send\ntitle: open the port\npane: w5/p2\n")
+	rec := Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rx.Client()}
+	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].Status != statusAcked {
+		t.Fatalf("first ack: %+v", applied)
+	}
+	if raw := v.raw("port"); !strings.Contains(raw, "\nacked: true\n") {
+		t.Fatalf("first ack did not write acked key on disk:\n%s", raw)
+	}
+	// Reword the summary by hand; acked stays set and sentStatus still reads acked.
+	if _, err := v.store.Update(t.Context(), date, "test", "port", func(r *record.Record) error {
+		r.Summary = "infra team opened the PR"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sentStatus(v.get("port")); got != statusAcked {
+		t.Fatalf("sentStatus after reword = %q, want %q", got, statusAcked)
+	}
+	// A later reply appends to the reworded summary rather than starting over with `acked: `.
+	rx.Edit(func(s *rextest.State) {
+		s.Block("w5/p2").Screen = read("port", "https://github.com/o/infra/pull/5 and https://github.com/o/infra/pull/6")
+	})
+	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].Status != statusAcked {
+		t.Fatalf("second reply: %+v", applied)
+	}
+	if r := v.get("port"); !r.Acked || r.Summary != "infra team opened the PR, infra#6" ||
+		!slices.Equal(r.Links, []string{"https://github.com/o/infra/pull/5", "https://github.com/o/infra/pull/6"}) {
+		t.Errorf("after second reply: %+v", r)
 	}
 }
 
