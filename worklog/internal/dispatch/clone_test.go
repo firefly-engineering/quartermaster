@@ -6,13 +6,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
 
 func TestHTTPSURL(t *testing.T) {
@@ -421,4 +424,156 @@ func TestCloneExcludesQMBookmarksAndResolvesTrunk(t *testing.T) {
 			t.Errorf("branch %q, want issue-5", b)
 		}
 	})
+}
+
+// jjSigningRefusal is the stderr a fake jj prints when asked to write a commit without dropping
+// signing, matching worklog/internal/signing's wording of a refusing SSH signing agent.
+const jjSigningRefusal = "Internal error: Failed to check out the initial commit\n" +
+	"Caused by:\n" +
+	"1: Failed to create new working-copy commit\n" +
+	"2: Could not write object of type commit\n" +
+	"3: Signing error\n" +
+	"4: SSH sign failed with exit status: 255:\n" +
+	"Couldn't sign message (signer): agent refused operation\n"
+
+// refusingJJ returns a fake jj that fails any commit-writing command lacking
+// `--config signing.behavior=drop` with jjSigningRefusal, and forwards everything else to the
+// real jj.
+func (f *fixture) refusingJJ(t *testing.T) string {
+	t.Helper()
+	if !signing.Unavailable(jjSigningRefusal) {
+		t.Fatal("jjSigningRefusal does not match signing.Unavailable")
+	}
+	bin := filepath.Join(t.TempDir(), "jj")
+	script := `drop=0
+cmd=""
+sub=""
+skip=0
+prev=""
+for a in "$@"; do
+  if [ "$skip" -eq 1 ]; then
+    if [ "$prev" = "--config" ] && [ "$a" = "signing.behavior=drop" ]; then
+      drop=1
+    fi
+    skip=0
+    prev=""
+    continue
+  fi
+  case "$a" in
+    --config=signing.behavior=drop) drop=1 ;;
+    -R|--repository|--config|--config-file|--color|--at-op) skip=1; prev="$a" ;;
+    -*) ;;
+    *)
+      if [ -z "$cmd" ]; then
+        cmd="$a"
+      elif [ -z "$sub" ]; then
+        sub="$a"
+      fi
+      ;;
+  esac
+done
+writes=0
+case "$cmd:$sub" in
+  git:init|workspace:add) writes=1 ;;
+  new:*|commit:*|describe:*|metaedit:*|rebase:*|squash:*|sign:*|edit:*|split:*|abandon:*|restore:*|duplicate:*|backout:*) writes=1 ;;
+esac
+if [ "$writes" -eq 1 ] && [ "$drop" -eq 0 ]; then
+  cat >&2 <<'EOF'
+` + jjSigningRefusal + `EOF
+  exit 1
+fi
+exec '` + f.jjBin + `' "$@"
+`
+	if err := exectest.WriteScript(bin, script); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// lockSigning simulates a locked signing agent on f: it wraps jj with refusingJJ (failing any
+// commit-writing command lacking `--config signing.behavior=drop`) and sets signing.behavior =
+// "own" with a refusing SSH signer in JJ_CONFIG for both dispatch and sandbox environments.
+func (f *fixture) lockSigning(t *testing.T) {
+	t.Helper()
+	fake := f.refusingJJ(t)
+	f.d.JJ = fake
+	if f.d.Sandbox.JJ != "" {
+		f.d.Sandbox.JJ = fake
+	}
+	signer := filepath.Join(t.TempDir(), "signer")
+	if err := exectest.WriteScript(signer, "echo \"Couldn't sign message (signer): agent refused operation\" >&2\nexit 255\n"); err != nil {
+		t.Fatal(err)
+	}
+	signingBlock := "\n[signing]\nbehavior = \"own\"\nbackend = \"ssh\"\nkey = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholder\"\nbackends.ssh.program = \"" + signer + "\"\n"
+	patch := func(env []string) []string {
+		out := slices.Clone(env)
+		for i, kv := range out {
+			if p, ok := strings.CutPrefix(kv, "JJ_CONFIG="); ok {
+				b, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := filepath.Join(t.TempDir(), "jj.toml")
+				write(t, cfg, string(b)+signingBlock)
+				out[i] = "JJ_CONFIG=" + cfg
+			}
+		}
+		return out
+	}
+	f.d.Env = patch(f.d.Env)
+	if len(f.d.Sandbox.Env) > 0 {
+		f.d.Sandbox.Env = patch(f.d.Sandbox.Env)
+	}
+}
+
+// Making or reusing a fresh dispatch's checkout never asks the signing agent: commit-writing jj
+// commands carry `--config signing.behavior=drop`, so clone, sandboxed workspace, and
+// unsandboxed workspace dispatches all succeed under a locked screen.
+func TestFreshCheckoutDropsSigning(t *testing.T) {
+	t.Parallel()
+	waiting := func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" }
+
+	for _, tc := range []struct {
+		name      string
+		wantClone bool
+		setup     func(t *testing.T, f *fixture)
+	}{
+		{
+			name:      "sandboxed clone",
+			wantClone: true,
+			setup:     func(t *testing.T, f *fixture) { f.sandboxed(t) },
+		},
+		{
+			name: "sandboxed workspace",
+			setup: func(t *testing.T, f *fixture) {
+				f.sandboxed(t)
+				f.d.Sandbox.System = "aarch64-darwin"
+				f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
+			},
+		},
+		{
+			name:  "unsandboxed workspace",
+			setup: func(*testing.T, *fixture) {},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.setup(t, f)
+			f.lockSigning(t)
+
+			res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil {
+				t.Fatalf("first dispatch: %v", err)
+			}
+			if res.Reused || IsClone(res.Workspace) != tc.wantClone {
+				t.Fatalf("first dispatch: %+v, clone=%v, wantClone=%v", res, IsClone(res.Workspace), tc.wantClone)
+			}
+			f.set(t, "r-11", waiting)
+			res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil || !res.Reused {
+				t.Fatalf("reuse dispatch: %+v, %v", res, err)
+			}
+		})
+	}
 }

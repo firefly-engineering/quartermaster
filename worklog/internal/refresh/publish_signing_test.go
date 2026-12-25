@@ -1,6 +1,7 @@
 package refresh
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -254,5 +255,49 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	}
 	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, RefusedPrefix+" sign: ") {
 		t.Errorf("record after refusal %+v", r)
+	}
+}
+
+// None of the publisher's jj commands carry signing.behavior=drop: it keeps the developer's
+// signing config for every step, including publisher repo creation, formatting, rewriting, and
+// signing.
+func TestPublishNeverDropsSigning(t *testing.T) {
+	t.Parallel()
+	for _, jjProject := range []bool{true, false} {
+		name := map[bool]string{true: "jj", false: "git"}[jjProject]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnvOf(t, jjProject)
+			e.pol.Format = []string{"true"}
+			if jjProject {
+				e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+			} else {
+				e.gitCommit("main", "feat", map[string]string{"a.txt": "a\n"})
+			}
+			e.report(Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+
+			origJJ := e.rec.JJ
+			calls := 0
+			e.rec.JJ = func(ctx context.Context, args ...string) ([]byte, error) {
+				calls++
+				for _, a := range args {
+					if strings.Contains(a, "signing.behavior") {
+						t.Errorf("publisher jj command overrides signing.behavior: %q", args)
+					}
+				}
+				return origJJ(ctx, args...)
+			}
+
+			applied, skipped := e.v.run(e.rec)
+			if len(applied) != 1 || applied[0].To != "IN_REVIEW" || len(skipped) != 0 {
+				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+			}
+			if calls == 0 {
+				t.Fatal("expected publisher to run jj")
+			}
+			if got := e.originHas("feat"); got == "" || !e.signed(got) {
+				t.Errorf("origin's feat %q is missing or unsigned", got)
+			}
+		})
 	}
 }
