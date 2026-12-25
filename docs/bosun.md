@@ -891,8 +891,9 @@ nothing changed makes no call per repository or per candidate. The
 [circuit breaker](#the-circuit-breaker) reads the comments of a triage that just ran afresh.
 
 Never picked, said once on the output (`triage: acme/web#7: not triaged: an epic parent`): an
-issue with sub-issues, and one labelled `needs-info` that no triage of bosun's is waiting on. A
-record sent by hand (`TODO` with a pane), or of any other kind, is left alone.
+issue with sub-issues, one labelled `needs-info` that no triage of bosun's is waiting on, and a
+record sent by hand (`TODO` with a pane: `sent by hand to pane <pane>`). A record of any other
+kind is left alone.
 
 A triage whose pane rex no longer shows `working` or `blocked` while its record is still
 `IN_PROGRESS` is moved to `WAITING` with `stalled: triage agent idle in pane <pane>`, since

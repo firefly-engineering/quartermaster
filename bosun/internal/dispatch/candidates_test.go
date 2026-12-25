@@ -523,3 +523,41 @@ func TestTriageOpensAWorkspaceATickAhead(t *testing.T) {
 		t.Errorf("second pass dispatched %q", got)
 	}
 }
+
+// A TODO triage record with a pane (sent by hand) is left alone and announced once; once refresh
+// drops the pane, the next pass dispatches it.
+func TestTriageSkipsHandSentRecordOnce(t *testing.T) {
+	t.Parallel()
+	rec := triageRecord(1, "TODO", "")
+	rec.Pane = "w1/p1"
+	n := &notes{day: worklog.Day{Items: []worklog.Item{rec}}}
+	gh := triageGH(t, newIssue(1, "ann"))
+	ready := readystate.Open("", time.Now())
+	cfg := triageCfg(4, "o/r")
+
+	var first bytes.Buffer
+	if err := (Pass{Notes: n, GitHub: gh, Ready: ready, Out: &first}).Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	const wantLine = "triage: o/r#1: not triaged: sent by hand to pane w1/p1"
+	if len(n.log) != 0 || !strings.Contains(first.String(), wantLine) {
+		t.Errorf("first pass: log %q, out %q, want %q", n.log, first.String(), wantLine)
+	}
+
+	var second bytes.Buffer
+	if err := (Pass{Notes: n, GitHub: gh, Ready: ready, Out: &second}).Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) != 0 || strings.Contains(second.String(), wantLine) {
+		t.Errorf("second pass repeated announcement: log %q, out %q", n.log, second.String())
+	}
+
+	// Once refresh drops the dead pane, the next pass dispatches it.
+	n.day.Items[0].Pane = ""
+	if err := (Pass{Notes: n, GitHub: gh, Ready: ready}).Run(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch r-1 session"}) {
+		t.Errorf("after pane dropped, dispatched %q", got)
+	}
+}
