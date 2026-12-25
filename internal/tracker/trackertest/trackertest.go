@@ -359,7 +359,7 @@ func (f *Fake) OwnerQueries() []tracker.OwnerReadyQuery {
 	return slices.Clone(f.owners)
 }
 
-// FailOwner makes every ReadyInOwner call about owner return err; nil lifts it.
+// FailOwner makes every ReadyInOwner and TriageCandidatesInOwner call about owner return err; nil lifts it.
 func (f *Fake) FailOwner(owner string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -242,20 +242,16 @@ func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
 	d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
 		call := strings.Join(args, " ")
 		issue := func(n string) string {
-			return `{"number":` + n + `,"state":"open","title":"needs triage","url":"https://github.com/acme/web/issues/` + n +
-				`","html_url":"https://github.com/acme/web/issues/` + n + `"}`
+			return `{"number":` + n + `,"state":"open","title":"needs triage","html_url":"https://github.com/acme/web/issues/` + n +
+				`","repository_url":"https://api.github.com/repos/acme/web"}`
 		}
 		switch {
 		case call == "api rate_limit":
 			return nil, errors.New("no budget")
-		case call == "api repos/acme/web":
-			return []byte(`{"has_issues":true}`), nil
 		case strings.HasPrefix(call, "api graphql "):
 			return ghBatch(t, map[string]string{"acme/web#1": issue("1"), "acme/web#2": issue("2")}, args)
-		case strings.HasPrefix(call, "issue list -R acme/web ") && strings.Contains(call, "--search"):
-			return []byte("[" + issue("1") + "," + issue("2") + "]"), nil
-		case strings.HasPrefix(call, "issue list -R acme/web "):
-			return []byte("[]"), nil
+		case strings.HasPrefix(call, "api --paginate search/issues?"):
+			return []byte(`{"total_count":2,"items":[` + issue("1") + "," + issue("2") + `]}`), nil
 		}
 		t.Errorf("gh %s", call)
 		return nil, errors.New("unexpected")

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
@@ -18,7 +19,8 @@ import (
 // Triage keeps each configured project's triage candidates (ADR 0018) as records of kind
 // `triage`, the kind `attention` lists. For every project of the configuration, Gather lists its
 // shared tracker (its Linear team when config names one, else its GitHub repo) and its private
-// tracker (ADR 0017) when it has one, through [tracker.Tracker.Triage]:
+// tracker (ADR 0017) when it has one, through [tracker.Tracker.Triage]. GitHub repos are listed
+// by owner instead, with one search for all of an owner's projects (listOwners):
 //
 //   - a candidate whose ref no record has is added as a TODO record of kind `triage` with the
 //     issue's ref and title, its id derived from the ref as every record's is (vocab.RecordID), so the
@@ -66,6 +68,9 @@ type source struct {
 	covers  func(tracker.Ref) bool
 }
 
+// key names s's listing among a refresh's.
+func (s source) key() string { return s.name + " " + s.project }
+
 // sources are the trackers repo's candidates come from: its Linear team or its GitHub repo, then
 // its private tracker. An absent tracker is a source with a nil t, whose listing fails.
 func (g *gatherer) sources(repo string) []source {
@@ -108,15 +113,15 @@ func (g *gatherer) triage(ctx context.Context, recs []*record.Record, p *Plan) {
 	repos := slices.Sorted(maps.Keys(g.Projects.Repos))
 	// A glob names no one project.
 	repos = slices.DeleteFunc(repos, func(repo string) bool { return strings.Contains(repo, "*") })
+	g.listOwners(ctx, repos, listed)
 	for _, repo := range repos {
 		var cands []tracker.Issue
 		var failed []source
 		for _, s := range g.sources(repo) {
-			key := s.name + " " + s.project
-			l, ok := listed[key]
+			l, ok := listed[s.key()]
 			if !ok {
 				l.issues, l.err = g.list(ctx, s)
-				listed[key] = l
+				listed[s.key()] = l
 			}
 			if l.err != nil {
 				failed = append(failed, s)
@@ -184,7 +189,7 @@ func (g *gatherer) leave(ctx context.Context, p *Plan, rec *record.Record, liste
 	p.triage = append(p.triage, o)
 }
 
-// listing is one Triage call's answer.
+// listing is one tracker project's candidates, or why they could not be listed.
 type listing struct {
 	issues []tracker.Issue
 	err    error
@@ -196,6 +201,71 @@ func (g *gatherer) list(ctx context.Context, s source) ([]tracker.Issue, error) 
 		return nil, errors.New(s.name + ": not available")
 	}
 	return s.t.Triage(ctx, s.project)
+}
+
+// ownerLister is what listOwners needs of the GitHub tracker.
+type ownerLister interface {
+	tracker.OwnerTriager
+	Comments(ctx context.Context, ref tracker.Ref) ([]tracker.Comment, error)
+}
+
+// listOwners puts in listed the GitHub listing of every project of repos, from one search per
+// owner. It leaves out an owner whose search cannot hold every candidate (truncated or incomplete),
+// and every project when the GitHub tracker has no such search: those are listed one by one.
+func (g *gatherer) listOwners(ctx context.Context, repos []string, listed map[string]listing) {
+	gh, ok := g.Sources.GitHub.(ownerLister)
+	if !ok {
+		return
+	}
+	owners := map[string][]source{} // the gh sources, by owner in lower case
+	for _, repo := range repos {
+		for _, s := range g.sources(repo) {
+			if s.name == "gh" {
+				owner, _, _ := strings.Cut(strings.ToLower(s.project), "/")
+				owners[owner] = append(owners[owner], s)
+			}
+		}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(owners)) {
+		issues, err := gh.TriageCandidatesInOwner(ctx, owner, time.Time{})
+		if errors.Is(err, tracker.ErrTruncated) || errors.Is(err, tracker.ErrIncomplete) {
+			continue
+		}
+		for _, s := range owners[owner] {
+			l := listing{err: err}
+			if err == nil {
+				l.issues, l.err = needingTriage(ctx, gh, s.project, issues)
+			}
+			listed[s.key()] = l
+		}
+	}
+}
+
+// needingTriage is what [tracker.Tracker.Triage] would list of project, picked from its owner's
+// candidates: those that await triage, a needs-info one's comments read to tell, under project's
+// own spelling, by issue number, so that what refresh applies reads in that order whatever the
+// search ranked first.
+func needingTriage(ctx context.Context, gh ownerLister, project string, candidates []tracker.Issue) ([]tracker.Issue, error) {
+	var issues []tracker.Issue
+	for _, is := range candidates {
+		if !strings.EqualFold(is.Ref.Repo, project) {
+			continue
+		}
+		is.Ref.Repo = project
+		needsInfo := slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) })
+		if !tracker.NeedsTriage(is) && needsInfo {
+			comments, err := gh.Comments(ctx, is.Ref)
+			if err != nil {
+				return nil, err
+			}
+			is.Comments = comments
+		}
+		if tracker.NeedsTriage(is) {
+			issues = append(issues, is)
+		}
+	}
+	slices.SortFunc(issues, func(a, b tracker.Issue) int { return cmp.Compare(a.Ref.N, b.Ref.N) })
+	return issues, nil
 }
 
 // left says why is, the issue of rec, which does not await triage, is out of triage: the summary

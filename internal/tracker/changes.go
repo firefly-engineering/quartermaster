@@ -52,7 +52,7 @@ func (g *GitHub) UpdatedInOwner(ctx context.Context, owner string, since time.Ti
 }
 
 // search runs one paginated REST search of issues and PRs. A search GitHub gave up on part way
-// (`incomplete_results: true` on any page) returns errIncomplete.
+// (`incomplete_results: true` on any page) returns ErrIncomplete.
 func (g *GitHub) search(ctx context.Context, query string) (items []restSearchItem, total int, err error) {
 	out, err := g.gh(ctx, "api", "--paginate", "search/issues?advanced_search=true&per_page=100&q="+url.QueryEscape(query))
 	if err != nil {
@@ -63,7 +63,7 @@ func (g *GitHub) search(ctx context.Context, query string) (items []restSearchIt
 		return nil, 0, fmt.Errorf("parse gh's answer: %w", err)
 	}
 	if incomplete {
-		return nil, 0, errIncomplete
+		return nil, 0, ErrIncomplete
 	}
 	return items, total, nil
 }
