@@ -210,50 +210,97 @@ func TestCommentsToLivePane(t *testing.T) {
 	}
 }
 
-// TestCommentsToLiveSandboxedPane: a live fresh worker whose harness sets a sandbox gets the
-// sandboxed closing line and is told to commit and write its report, never to push or move the
-// item.
-func TestCommentsToLiveSandboxedPane(t *testing.T) {
-	t.Parallel()
+// setupSandboxed is setup with a sandboxed harness ("box") on the record, and ws set as a
+// fresh dispatch's checkout.
+func setupSandboxed(t *testing.T, ws string) *fixture {
+	t.Helper()
 	f := setup(t, twoComments, loneStack, lonePulls, "")
 	f.v.Config.Harness["box"] = config.Harness{Kind: "claude", Sandbox: config.SandboxPlaypen}
 	if _, err := (&record.Store{Engine: f.v.Engine}).Update(context.Background(), date, "test", "rv", func(r *record.Record) error {
-		r.WS = "/ws/o/r/issue-3"
+		r.WS = ws
 		r.Harness = "box"
+		r.Report = "oldhash"
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := f.v.Run(context.Background(), date, "rv")
-	if err != nil {
-		t.Fatal(err)
+	return f
+}
+
+// TestCommentsToSandboxedWorker: a sandboxed worker always receives review comments through a
+// fresh re-dispatch, even when its old pane is still alive and idle — never by typing into the
+// pane, which would skip clearing the previous run's report.
+func TestCommentsToSandboxedWorker(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		alive bool
+		ws    string
+	}{
+		{"alive idle pane", true, "/ws/o/r/issue-3"},
+		{"gone pane", false, "/ws/o/r/issue-3"},
+		{"gone session pane on sandboxed harness", false, ""},
 	}
-	if res.Outcome != Sent || res.Comments != 2 || res.Pane != "wZ/p6" {
-		t.Fatalf("got %+v", res)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := setupSandboxed(t, tc.ws)
+			if !tc.alive {
+				f.rex.Edit(func(s *rextest.State) { s.Sessions = nil; s.Workspace("wZ", "r") })
+			}
+			res, err := f.v.Run(context.Background(), date, "rv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome != Sent || res.Comments != 2 || res.Pane != "wZ/p50" {
+				t.Fatalf("got %+v", res)
+			}
+			if w := f.rex.Writes(); w != "" {
+				t.Errorf("rex was written to for a sandboxed worker:\n%s", w)
+			}
+			if f.fresh.calls != 1 {
+				t.Fatalf("fresh dispatches: %d, want 1", f.fresh.calls)
+			}
+			for _, want := range []string{"https://github.com/o/r/pull/7", "a.go:12: Handle nil.", "[suggestion] Split the file.", "commit", "report"} {
+				if !strings.Contains(f.fresh.instruction, want) {
+					t.Errorf("fresh instruction lacks %q:\n%s", want, f.fresh.instruction)
+				}
+			}
+			for _, not := range []string{"push", "IN_REVIEW", "move the work item", "Nice.", send.ClosingLead} {
+				if strings.Contains(f.fresh.instruction, not) {
+					t.Errorf("fresh instruction says %q:\n%s", not, f.fresh.instruction)
+				}
+			}
+			if f.merged(t) {
+				t.Errorf("a merge happened")
+			}
+			if r := f.record(t); r.State != note.InProgress || r.Summary != "review: 2 comments sent" || r.Pane != "wZ/p50" || r.Report != "" {
+				t.Errorf("record %+v", r)
+			}
+		})
 	}
-	w := f.rex.Writes()
-	before, _, ok := strings.Cut(w, send.ClosingSandboxed)
-	if !ok {
-		t.Fatalf("rex writes lack ClosingSandboxed:\n%s", w)
-	}
-	if strings.Contains(w, send.ClosingLead) {
-		t.Errorf("rex writes carry unsandboxed closing line:\n%s", w)
-	}
-	for _, want := range []string{"paste wZ/p6 ", "https://github.com/o/r/pull/7", "a.go:12: Handle nil.", "[suggestion] Split the file.", "commit", "report"} {
-		if !strings.Contains(before, want) {
-			t.Errorf("prompt before ClosingSandboxed lacks %q:\n%s", want, before)
-		}
-	}
-	for _, not := range []string{"push", "IN_REVIEW", "move the work item", "Nice."} {
-		if strings.Contains(before, not) {
-			t.Errorf("prompt before ClosingSandboxed says %q:\n%s", not, before)
-		}
-	}
-	if f.fresh.calls != 0 || f.merged(t) {
-		t.Errorf("a fresh dispatch or a merge happened")
-	}
-	if r := f.record(t); r.State != note.InProgress || r.Summary != "review: 2 comments sent" {
-		t.Errorf("record %s %q", r.State, r.Summary)
+}
+
+// TestBusySandboxedWorker: a sandboxed worker whose pane is working or blocked is refused,
+// leaving its comments in tuicr's session and dispatching nothing.
+func TestBusySandboxedWorker(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{rex.Working, rex.Blocked} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			f := setupSandboxed(t, "/ws/o/r/issue-3")
+			f.rex.Edit(func(s *rextest.State) {
+				s.Sessions = nil
+				s.Workspace("wZ", "r")
+				s.Agent(rex.Agent{Kind: "claude", Workspace: "wZ", Tab: "wZ/t6", Pane: "wZ/p6", Cwd: "/src/r", Status: status})
+			})
+			if _, err := f.v.Run(context.Background(), date, "rv"); err == nil || !strings.Contains(err.Error(), status) {
+				t.Fatalf("got %v, want an error naming %s", err, status)
+			}
+			if f.rex.Writes() != "" || f.fresh.calls != 0 || f.record(t).State != note.InReview {
+				t.Fatal("something was sent, dispatched, or changed")
+			}
+		})
 	}
 }
 
@@ -370,6 +417,24 @@ func TestFreshFails(t *testing.T) {
 	f.fresh.err = errors.New("no checkout")
 	if _, err := f.v.Run(context.Background(), date, "rv"); err == nil || !strings.Contains(err.Error(), "no checkout") {
 		t.Fatalf("got %v", err)
+	}
+	if r := f.record(t); r.State != note.InReview {
+		t.Fatalf("record %s", r.State)
+	}
+}
+
+// TestSandboxedFreshFailsWithLivePane: a failed fresh re-dispatch of a live sandboxed worker
+// leaves the record as it is and does not claim its worker is gone.
+func TestSandboxedFreshFailsWithLivePane(t *testing.T) {
+	t.Parallel()
+	f := setupSandboxed(t, "/ws/o/r/issue-3")
+	f.fresh.err = errors.New("no checkout")
+	_, err := f.v.Run(context.Background(), date, "rv")
+	if err == nil || !strings.Contains(err.Error(), "no checkout") {
+		t.Fatalf("got %v, want no checkout", err)
+	}
+	if strings.Contains(err.Error(), "worker is gone") {
+		t.Errorf("error falsely claims worker is gone: %v", err)
 	}
 	if r := f.record(t); r.State != note.InReview {
 		t.Fatalf("record %s", r.State)

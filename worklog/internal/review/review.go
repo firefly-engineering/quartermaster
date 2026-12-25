@@ -1,9 +1,10 @@
 // Package review is the program of a review tab, `worklog review <id>` (spec §9.1, ADR 0022): it
 // runs tuicr on an IN_REVIEW record's PR in the terminal it was started in, then acts on what
-// the developer left. Comments go back to the worker, in its pane while its agent is alive, else
-// by a fresh dispatch on the record's checkout, and the record returns to IN_PROGRESS. With
-// none, the developer is asked `merge <pr>? [y/N]`, and only `y` merges: the PR, or with
-// merge-async the top PR of the native stack it is in. Anything else leaves the record as it is.
+// the developer left. Comments go back to the worker, in its pane while an unsandboxed agent is
+// alive, else by a fresh dispatch on the record's checkout (always for a sandboxed fresh worker),
+// and the record returns to IN_PROGRESS. With none, the developer is asked `merge <pr>? [y/N]`,
+// and only `y` merges: the PR, or with merge-async the top PR of the native stack it is in.
+// Anything else leaves the record as it is.
 //
 // Nothing here reads the environment or the cwd: main injects how tuicr runs, the answer's
 // reader and the streams.
@@ -218,11 +219,12 @@ func Instruction(pr PR, comments []Comment, sandboxed bool) string {
 	return b.String()
 }
 
-// sendBack hands the comments to r's worker, and returns r to IN_PROGRESS. The worker is the
-// agent in r's pane while it is alive; else a fresh dispatch starts one on r's checkout, with
-// the comments as its instruction. Nothing is sent to an agent that is working or blocked: its
-// turn would swallow it, or answer an approval with it, and the comments stay in tuicr's
-// session for the next review.
+// sendBack hands the comments to r's worker, and returns r to IN_PROGRESS. An unsandboxed worker
+// gets them in r's pane while its agent is alive; a sandboxed fresh worker, or one whose pane is
+// gone, gets them through a fresh re-dispatch on r's checkout, which clears any previous report
+// and uses the sandboxed closing line. Nothing is sent or dispatched to an agent that is working
+// or blocked: its turn would swallow it, or answer an approval with it, and the comments stay in
+// tuicr's session for the next review.
 func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, pr PR, comments []Comment) (Result, error) {
 	res := Result{Outcome: Sent, Comments: len(comments), PR: pr.URL()}
 	summary := fmt.Sprintf("review: %d comments sent", len(comments))
@@ -237,18 +239,14 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 			return Result{}, err
 		}
 	}
+	if alive && !slices.Contains([]string{rex.Idle, rex.Done}, status) {
+		return Result{}, fmt.Errorf("the worker in pane %s is %s: its comments are kept in tuicr's session, review again once it is idle", r.Pane, status)
+	}
 	store := &record.Store{Engine: v.Engine}
-	if alive {
-		if !slices.Contains([]string{rex.Idle, rex.Done}, status) {
-			return Result{}, fmt.Errorf("the worker in pane %s is %s: its comments are kept in tuicr's session, review again once it is idle", r.Pane, status)
-		}
+	if alive && !v.sandboxed(r) {
 		h := v.workerHarness(r)
-		sandboxed := v.sandboxed(r)
-		text := Instruction(pr, comments, sandboxed)
+		text := Instruction(pr, comments, false)
 		closing := send.Closing(send.Item(r.ID), store.Path(r.ID))
-		if sandboxed {
-			closing = send.ClosingSandboxed
-		}
 		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+closing); err != nil {
 			return Result{}, err
 		}
@@ -260,8 +258,11 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		}
 		return res, nil
 	}
-	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, Instruction(pr, comments, false))
+	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, Instruction(pr, comments, v.Config.Harness[r.Harness].Sandbox != ""))
 	if err != nil {
+		if alive {
+			return Result{}, fmt.Errorf("a fresh agent did not start: %w", err)
+		}
 		return Result{}, fmt.Errorf("its worker is gone, and a fresh one did not start: %w", err)
 	}
 	res.Pane = d.Pane
