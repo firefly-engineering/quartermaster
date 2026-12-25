@@ -14,7 +14,7 @@ const (
 	PhaseStuck         Phase = "stuck"          // the worker gave up
 	PhaseStalled       Phase = "stalled"        // the worker went idle without moving its record
 	PhaseExited        Phase = "exited"         // the worker is gone
-	PhaseRefusedReport Phase = "refused-report" // the worker went idle leaving a report that fails a check
+	PhaseRefusedReport Phase = "refused-report" // the worker stopped leaving a report that fails a check
 	PhaseAwaiting      Phase = "awaiting"       // its reported changes wait on the publisher
 	PhaseReview        Phase = "review"         // they wait on the reviewer's verdict
 	PhaseRefused       Phase = "refused"        // the publisher refused them
@@ -35,8 +35,8 @@ var phaseTable = []PhaseTraits{
 	{Phase: PhaseWorking, AgentRuns: true},
 	{Phase: PhaseQuestion, ReadsReport: true, WaitsOnDeveloper: true},
 	{Phase: PhaseStuck, ReadsReport: true, WaitsOnDeveloper: true},
-	{Phase: PhaseStalled, WaitsOnDeveloper: true},
-	{Phase: PhaseExited},
+	{Phase: PhaseStalled, ReadsReport: true, WaitsOnDeveloper: true},
+	{Phase: PhaseExited, ReadsReport: true, WaitsOnDeveloper: true},
 	{Phase: PhaseRefusedReport, ReadsReport: true, WaitsOnDeveloper: true},
 	{Phase: PhaseAwaiting},
 	{Phase: PhaseReview, AgentRuns: true},

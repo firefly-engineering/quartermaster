@@ -279,10 +279,13 @@ func reportWasRefused(rec *record.Record) bool {
 	return rec.State == note.Waiting && rec.Phase == record.PhaseRefusedReport
 }
 
-// reportWaiting reports whether rec waits on what its worker's report asked (question, stuck):
-// rec.Report names the applied report. A record with none never reported.
+// reportWaiting reports whether rec waits in another phase whose report is read again: on what
+// its worker's report asked (question, stuck), where rec.Report names the applied report and a
+// record with none never reported, or on a worker that stalled or exited.
 func reportWaiting(rec *record.Record) bool {
-	return rec.State == note.Waiting && rec.Report != "" && rec.Phase != record.PhaseRefusedReport && rec.Phase.Traits().ReadsReport
+	asked := rec.Phase == record.PhaseQuestion || rec.Phase == record.PhaseStuck
+	return rec.State == note.Waiting && rec.Phase != record.PhaseRefusedReport && rec.Phase.Traits().ReadsReport &&
+		(!asked || rec.Report != "")
 }
 
 // sameWaiting reports whether rep still says WAITING with rec's current summary, so applying it

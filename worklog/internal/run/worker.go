@@ -15,16 +15,19 @@ import (
 // without moving it. attention lists it, as it lists question: and stuck:.
 const StalledPrefix = record.StalledPrefix
 
-// ReportRefusedPrefix starts the WAITING summary of a sandboxed run whose worker went idle
+// ReportRefusedPrefix starts the WAITING summary of a sandboxed run whose worker stopped
 // leaving a report that fails a check.
 const ReportRefusedPrefix = record.ReportRefusedPrefix
 
-// RefusedSummary is that summary, for reason, why the report was refused, and the worker's pane.
-// The reason quotes the report, which the worker wrote, so it is cut to plain text as a summary
-// is.
-func RefusedSummary(reason, pane string) string {
-	return StalledPrefix + " " + PlainText(reason) + "; worker idle in pane " + pane
+// RefusedSummary is that summary, for reason, why the report was refused, and worker, what its
+// worker did: idleIn its pane, or the summary of its exit. The reason quotes the report, which
+// the worker wrote, so it is cut to plain text as a summary is.
+func RefusedSummary(reason, worker string) string {
+	return StalledPrefix + " " + PlainText(reason) + "; " + worker
 }
+
+// idleIn is what a worker idle in pane does.
+func idleIn(pane string) string { return "worker idle in pane " + pane }
 
 // Stopped is a worker that stopped without moving its record: the phase that means, and the
 // WAITING summary saying so.
@@ -33,11 +36,19 @@ type Stopped struct {
 	Summary string
 }
 
-// StoppedUpdate is the move to WAITING of rec, in progress, whose worker stopped. An idle worker
-// that left a refused report is not silent: refused says why, "" for none.
+// refusedWorker is what the stopped worker of pane did, as RefusedSummary takes it.
+func (s Stopped) refusedWorker(pane string) string {
+	if s.Phase == record.PhaseExited {
+		return s.Summary
+	}
+	return idleIn(pane)
+}
+
+// StoppedUpdate is the move to WAITING of rec, in progress, whose worker stopped. A worker that
+// left a refused report is not silent: refused says why, "" for none.
 func StoppedUpdate(rec *record.Record, s Stopped, refused string) *Update {
-	if refused != "" && s.Phase == record.PhaseStalled {
-		s = Stopped{record.PhaseRefusedReport, RefusedSummary(refused, rec.Pane)}
+	if refused != "" {
+		s = Stopped{record.PhaseRefusedReport, RefusedSummary(refused, s.refusedWorker(rec.Pane))}
 	}
 	u := newUpdate(rec).transition(note.Waiting, s.Summary)
 	u.phase = s.Phase
@@ -70,7 +81,7 @@ func (d Deps) Worker(ctx context.Context, pane, ws string) (stopped Stopped, rea
 			return Stopped{}, "rex: " + err.Error()
 		}
 		if i := slices.IndexFunc(all, func(a rex.Agent) bool { return a.Pane == pane }); i >= 0 && dispatch.IsFreshAgent(all[i].Name, ws) {
-			return Stopped{record.PhaseStalled, StalledPrefix + " worker idle in pane " + pane}, ""
+			return Stopped{record.PhaseStalled, StalledPrefix + " " + idleIn(pane)}, ""
 		}
 	}
 	return Stopped{}, fmt.Sprintf("its worker %s in pane %s is %s", p.Kind, pane, p.Status)

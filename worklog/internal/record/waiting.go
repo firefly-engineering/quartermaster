@@ -15,9 +15,17 @@ var AskedPrefixes = []string{QuestionPrefix, StuckPrefix, StalledPrefix}
 // date() documents.
 const SinceLayout = "2006-01-02 15:04:05"
 
-// Asks reports whether r's summary asks something of the developer.
+// AskedPhases are the phases of a WAITING record that asks something of the developer: those
+// that wait on them, but a refused publish, which has its own rule.
+func AskedPhases() []Phase {
+	return slices.DeleteFunc(Phases(), func(p Phase) bool { return p == PhaseRefused || !p.Traits().WaitsOnDeveloper })
+}
+
+// Asks reports whether r asks something of the developer, by its summary or, WAITING, by its
+// phase.
 func (r *Record) Asks() bool {
-	return slices.ContainsFunc(AskedPrefixes, func(p string) bool { return strings.HasPrefix(r.Summary, p) })
+	return slices.ContainsFunc(AskedPrefixes, func(p string) bool { return strings.HasPrefix(r.Summary, p) }) ||
+		r.State == note.Waiting && slices.Contains(AskedPhases(), r.Phase)
 }
 
 // WaitsOnDeveloper reports whether an agent or a publish of r waits on the developer for

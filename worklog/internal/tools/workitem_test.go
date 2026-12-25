@@ -721,6 +721,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 		`{"repo":"acme/web","ref":"#40","title":"plain"}`,
 		`{"repo":"acme/web","ref":"#41","title":"under review"}`,
 		`{"repo":"acme/web","ref":"#42","title":"reviewer refused"}`,
+		`{"repo":"acme/web","ref":"#43","title":"closed tab"}`,
 	} {
 		if _, err := d.itemUpsert(ctx, upsertJSON(t, in)); err != nil {
 			t.Fatal(err)
@@ -738,6 +739,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 	move("web-24", "WAITING", "stalled: the worker went idle")
 	move("web-33", "DONE", "left triage: closed")
 	move("bosun-budget", "WAITING", "resets 15:00")
+	move("web-43", "WAITING", "worker exited: pane w1/p9 is gone")
 	// A run waiting on the publisher's reviewer is not listed; one it refused is.
 	move("web-41", "IN_PROGRESS", "dispatched")
 	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-41", func(r *record.Record) error { r.Phase = record.PhaseReview; return nil }); err != nil {
@@ -774,6 +776,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 		{Project: "acme/web", Item: "web-24", Title: "idle worker", State: "WAITING", Why: "stalled", Text: "the worker went idle"},
 		{Project: "acme/web", Item: "web-30", Title: "flaky test", State: "TODO", Why: "triage", Ref: "acme/web#30"},
 		{Project: "acme/web", Item: "web-42", Title: "reviewer refused", State: "WAITING", Why: "publish refused", Text: "verdict: the reviewer refused: a new network call"},
+		{Project: "acme/web", Item: "web-43", Title: "closed tab", State: "WAITING", Why: "exited", Text: "pane w1/p9 is gone"},
 		{Item: "ritual-login", Title: "login", State: "TODO", Why: "ritual"},
 	}
 	slices.SortFunc(got.Async, func(a, b AsyncView) int { return strings.Compare(a.Item, b.Item) })

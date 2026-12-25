@@ -425,7 +425,7 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 	}
 }
 
-// A WAITING record whose summary did not come from a worker's report (set by hand, stalled:,
+// A WAITING record whose summary did not come from a worker's report (set by hand,
 // escalated from, publish refused) or whose checkout is gone is not read.
 func TestWaitingRecordNotFromReportIsNotRead(t *testing.T) {
 	t.Parallel()
@@ -433,7 +433,6 @@ func TestWaitingRecordNotFromReportIsNotRead(t *testing.T) {
 	cases := []struct{ name, fm string }{
 		{"summary set by hand", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"waiting on design\"\n"},
 		{"question set by hand without report", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nsummary: \"question: set by hand\"\n"},
-		{"stalled idle", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"stalled: worker idle in pane w1/p1\"\n"},
 		{"escalated from", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"escalated from basic-implementation; stuck: hard\"\n"},
 		{"publish refused", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\npublish: refused\nsummary: \"publish refused: size: too big\"\n"},
 		{"checkout gone", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nreport: oldhash\nsummary: \"question: which db?\"\n"},
@@ -525,5 +524,96 @@ func TestRewordedQuestionKeepsItsPhase(t *testing.T) {
 	}
 	if r := v.get("w"); r.Phase != record.PhaseAwaiting {
 		t.Errorf("record %+v", r)
+	}
+}
+
+// A record refresh moved to WAITING because its worker stalled or exited is read again: the
+// report its worker writes later is applied.
+func TestStoppedWorkersLaterReportIsApplied(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, summary string }{
+		{"stalled", "stalled: worker idle in pane w1/p1"},
+		{"exited", "worker exited: pane w1/p1 is gone"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ws := sandboxedWS(t, reviewReport)
+			v := newVault(t)
+			v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \""+c.summary+"\"\n")
+			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("Reports = %v, want w", got)
+			}
+			applied, skipped := v.run(rec)
+			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
+				applied[0].Publish != run.PublishAwaiting {
+				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+			}
+			if r := v.get("w"); r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Report == "" {
+				t.Errorf("record %+v", r)
+			}
+		})
+	}
+}
+
+// A worker that is gone, leaving a report that fails a check, waits with that reason, and the
+// report is read until it passes.
+func TestExitedWorkersRefusedReportSaysWhy(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, fm string }{
+		{"gone while in progress", "state: IN_PROGRESS\n"},
+		{"gone while stalled", "state: WAITING\nsummary: \"stalled: worker idle in pane w1/p1\"\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ws := sandboxedWS(t, reviewReport)
+			v := newVault(t)
+			v.add("w", c.fm+"kind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+			rec := sandboxedReconciler(t, bookmarks(t))
+
+			v.run(rec)
+			r := v.get("w")
+			if r.State != note.Waiting || r.Phase != record.PhaseRefusedReport || !strings.HasPrefix(r.Summary, run.ReportRefusedPrefix) ||
+				!strings.Contains(r.Summary, `bookmark "feat": the clone has no such bookmark`) ||
+				!strings.HasSuffix(r.Summary, "worker exited: pane w1/p1 is gone") || !r.WaitsOnDeveloper() {
+				t.Fatalf("record %+v", r)
+			}
+			before := v.all()
+			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+				t.Errorf("applied %+v", applied)
+			}
+			rec.Git = bookmarks(t, "feat")
+			applied, skipped := v.run(rec)
+			if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishAwaiting {
+				t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
+			}
+		})
+	}
+}
+
+// A WAITING record with a summary set by hand is left alone, whatever its checkout holds.
+func TestHandWrittenSummaryIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: waiting on design\n")
+	before := v.all()
+	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v, vault changed:\n%s", applied, v.all())
+	}
+}
+
+// A rex that cannot say what the worker does leaves a refused record's summary as it is, rather
+// than calling a gone worker idle.
+func TestRefusedReportSummaryKeptWhenRexFails(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \"stalled: report skipped: old; worker exited: pane w1/p1 is gone\"\n")
+	rec := sandboxedReconciler(t, bookmarks(t))
+	rec.Rex = rex.New(filepath.Join(t.TempDir(), "no-rex"), nil)
+	before := v.all()
+	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v, vault:\n%s", applied, v.all())
 	}
 }

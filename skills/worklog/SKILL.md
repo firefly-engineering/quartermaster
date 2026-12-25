@@ -37,7 +37,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `day_open` | create today's journal: the status line, and the previous note's unmet objectives |
 | `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first; optional `repo` (`owner/repo`) filters both to one project (keeping status and objectives) |
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
-| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
+| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
 | `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` with `stalled:`, back to `TODO`; a `kind` changes on a `TODO` record only |
 | `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
@@ -196,13 +196,14 @@ second copy:
 
 - ***Waiting on you***, directly under the pulse: one row per agent or publish that waits on
   the user for something specific, with the ask and how long it has waited: a `WAITING` record
-  asking a `question:`, `stuck:` or `stalled:` or whose publish was refused, and a record whose
+  asking a `question:`, `stuck:` or `stalled:`, whose worker exited or whose publish was
+  refused, and a record whose
   pane waits at a prompt (`blocked`, which `refresh` keeps).
 - ***Next***: derived, by rank: `IN_REVIEW` records, then a summary that asks (`question:`,
-  `stuck:`, `stalled:`), then `decision` and `triage` records, then those pinned with a `next`
+  `stuck:`, `stalled:`, `worker exited:`), then `decision` and `triage` records, then those pinned with a `next`
   rank (`next_set` pins).
 - ***Quick feedback*** and ***Design session***: what only the user can settle: `WAITING`
-  records asking a `question:`, `stuck:` or `stalled:`, and every open record of kind `decision`,
+  records asking a `question:`, `stuck:` or `stalled:` or whose worker exited, and every open record of kind `decision`,
   `triage`, `action`, `ritual` or `event`. Design session holds the ones of tier `design` or
   `architecture`, or `stuck:`; the rest is quick feedback.
 - ***In progress***, ***In review***, ***Agent queue*** (`issue` records that are `TODO`
@@ -504,7 +505,8 @@ worker's pane is enough: you do not need to move the record back to `IN_PROGRESS
 A `worker exited` summary is `refresh`'s, not the worker's: it only knows the agent is gone.
 Read what the worker left before you treat it as either.
 
-A `stalled: report skipped: <why>; worker idle in pane <pane>` summary is a sandboxed run whose
+A `stalled: report skipped: <why>; worker idle in pane <pane>` summary (or `…; worker exited:
+…`) is a sandboxed run whose
 report `refresh` refused, and it is still reading it: fix what `<why>` names in the worker's
 checkout or have the worker fix it (create the bookmark, rewrite the file), and the next `refresh`
 applies the report. Do not publish it by hand.

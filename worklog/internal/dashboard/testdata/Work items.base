@@ -5,11 +5,11 @@ filters:
 formulas:
   action: "if(run.isEmpty() || state == \"DONE\" || state == \"DROPPED\", \"\", link(run, if((pane.isEmpty() == false && (blocked == true || (phase == \"refused\" || publish == \"refused\"))), \"⤴ jump\", if(state == \"IN_REVIEW\", \"\U0001F50D review\", if(route.isEmpty() == false, \"▶ \" + route, \"\U0001F4AC discuss\")))))"
   age: if(waiting_since.isEmpty() == false, date(waiting_since).relative(), if(kind == "event" || state == "WAITING" || blocked == true, file.mtime.relative(), ""))
-  ask: if(((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || (phase == "refused" || publish == "refused")), summary, "its agent waits at a prompt")
+  ask: if(((state == "WAITING" && ((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))) || phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report")) || (phase == "refused" || publish == "refused")), summary, "its agent waits at a prompt")
   icon: "if(state == \"TODO\", \"⬜\", if(state == \"IN_PROGRESS\", \"\U0001F504\", if(state == \"IN_REVIEW\", \"\U0001F50D\", if(state == \"WAITING\", \"⏳\", if(state == \"DONE\", \"✅\", \"❌\")))))"
   model: if(model.isEmpty(), "", model)
   pr: "if(pr.isEmpty(), \"\", if(pr.startsWith(\"https://\"), link(pr, \"\U0001F517 PR\"), pr))"
-  rank: if(state == "DONE" || state == "DROPPED", 0, if(state == "IN_REVIEW", 1, if((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))), 2, if(kind == "decision" || kind == "triage", 3, if(next.isEmpty() == false, 4, 0)))))
+  rank: if(state == "DONE" || state == "DROPPED", 0, if(state == "IN_REVIEW", 1, if(((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))) || phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report"), 2, if(kind == "decision" || kind == "triage", 3, if(next.isEmpty() == false, 4, 0)))))
   waiting_action: "if(run.isEmpty() || state == \"DONE\" || state == \"DROPPED\", \"\", link(run, if((pane.isEmpty() == false && (blocked == true || (phase == \"refused\" || publish == \"refused\"))), \"⤴ jump\", if(state == \"IN_REVIEW\", \"\U0001F50D review\", if(route.isEmpty() == false, \"▶ \" + route, \"\U0001F4AC discuss\")))))"
 views:
   - type: table
@@ -19,7 +19,7 @@ views:
         - state != "DONE"
         - state != "DROPPED"
         - kind != "event"
-        - (((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || (phase == "refused" || publish == "refused")) || blocked == true)
+        - (((state == "WAITING" && ((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))) || phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report")) || (phase == "refused" || publish == "refused")) || blocked == true)
     order: [formula.waiting_action, title, repo, formula.ask, formula.age]
     columnSize:
       formula.age: 120
@@ -57,7 +57,7 @@ views:
       and:
         - state != "DONE"
         - state != "DROPPED"
-        - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
+        - ((state == "WAITING" && ((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))) || phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report")) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - '!(tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))'
     order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
@@ -76,7 +76,7 @@ views:
       and:
         - state != "DONE"
         - state != "DROPPED"
-        - ((state == "WAITING" && (summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:")))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
+        - ((state == "WAITING" && ((summary.isEmpty() == false && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))) || phase == "question" || phase == "stuck" || phase == "stalled" || phase == "exited" || phase == "refused-report")) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
         - (tier == "design" || tier == "architecture" || (summary.isEmpty() == false && (summary.startsWith("stuck:"))))
     order: [formula.icon, formula.action, title, repo, batch, summary, formula.pr, links, formula.model, formula.age]
     columnSize:
