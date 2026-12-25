@@ -172,7 +172,7 @@ func Project(repo string) string {
 const again = "-again-"
 
 // ID is the id of the record of kind for repo: `bosun-<kind>-<project>`, or `bosun-<kind>` when
-// the event names no project. A `DONE` record is never reopened (spec §4.3), so an event that
+// the event names no project. bosun never reopens an event's record (spec §4.3), so an event that
 // holds again after it was cleared, whatever the day, takes the id of its n-th occurrence,
 // `bosun-<kind>-<project>-again-<n>`, from the second (an id has no `--`, ADR 0021).
 func ID(kind Kind, repo string, n int) string {
@@ -289,7 +289,7 @@ func (r *Recorder) write(ctx context.Context, notes Notes, day worklog.Day, e Ev
 	case n > 0 && it.Title == e.Title:
 		return nil // the record already says it
 	case n == 0:
-		// None is open: a record never reopens once DONE (spec §4.3), so the event that holds
+		// None is open: bosun never reopens an event (spec §4.3), so the one that holds
 		// again takes the next id nobody used, whatever the day the earlier ones closed.
 		var err error
 		if n, err = next(ctx, notes, e.Kind, e.Repo); err != nil {

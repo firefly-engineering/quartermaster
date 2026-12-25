@@ -27,6 +27,7 @@ type Fake struct {
 	ready     []tracker.Filter
 	owners    []tracker.OwnerReadyQuery
 	failOwner map[string]error
+	reopened  map[tracker.Ref]time.Time
 
 	updated   map[tracker.Ref]time.Time
 	failReady map[string]error
@@ -115,6 +116,23 @@ func (f *Fake) Log() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.log)
+}
+
+// SetReopened says the issue ref was last reopened at at.
+func (f *Fake) SetReopened(ref tracker.Ref, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.reopened == nil {
+		f.reopened = map[tracker.Ref]time.Time{}
+	}
+	f.reopened[ref] = at
+}
+
+// ReopenedAt is what SetReopened said, zero for none.
+func (f *Fake) ReopenedAt(_ context.Context, ref tracker.Ref) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reopened[ref], f.fail[ref]
 }
 
 // Issue answers from the issues added.

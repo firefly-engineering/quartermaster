@@ -39,7 +39,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
-| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a `triage` record that is `DONE`, or `WAITING` with `stalled:`, back to `TODO` |
+| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` with `stalled:`, back to `TODO`; a `kind` changes on a `TODO` record only |
 | `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
 | `item_transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
 | `part_write` | create or rewrite one Part whole: project, number, kind, title, icon and body |
@@ -175,11 +175,10 @@ rest to `links`; the link's text, or the URL's short ref, stays in the prose.
 `item_transition` refuses a move the state model forbids
 ([spec §4.3](https://github.com/firefly-engineering/quartermaster/blob/main/docs/spec.md#43-transitions)).
 A move to `DONE` or `DROPPED` stamps `closed` and takes the record out of *Next*; the record
-stays in `items/`, and views hide it. A closed record is never reopened: a new piece of
-work is a new record. When the evidence changes but the state does not (a PR goes up, CI turns
-green, a `DONE` record's evidence needs correcting), move the record to its own state with the
-new summary. Never route through another state to change a summary; that writes a false step
-into the history.
+stays in `items/`, and views hide it. A closed record stays closed until it is reopened: `item_upsert` with `reopen: true`, for the
+same work again, such as a regression on a reopened issue. It comes back `TODO` with nothing of
+its last run, keeping `pr` only while that is open. bosun does this itself only for an issue
+reopened on its tracker and `ready-for-agent` again. Other new work is a new record.
 
 Write tight. One line per record. A decision recorded on a ticket gets a line and a link,
 not a paragraph. Only what lives nowhere else is kept in full, such as a command run by hand
@@ -313,7 +312,8 @@ A human session that turns open questions into agent-ready work.
    `part: N`, which links it into the session's Part as one line; from `WAITING` too when
    the link shows what it waited on is done. When the record is the ticket itself and it is
    now `ready-for-agent`, it joins the *Agent queue*: `item_upsert` it as kind `issue`,
-   `TODO`, with its route and tier.
+   with its route and tier. A record of another kind goes to `DONE` first, and a finished one
+   takes `reopen: true`.
 3. Close the Part with `part_write`, ✅: one line and a link per decision, the filed
    records included (`day_read` returns its `body`). Rebuild the **Agent queue** with
    `item_upsert`: the `ready-for-agent` tickets as `issue` records, each with its tier and

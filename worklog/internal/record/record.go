@@ -47,6 +47,7 @@ const (
 	KeyFollow  = "followups"
 	KeyCreated = "created"
 	KeyClosed  = "closed"
+	KeyReopen  = "reopened"
 	KeyDone    = "done"
 	KeyBlocked = "blocked"
 	KeySince   = "waiting_since"
@@ -150,7 +151,10 @@ type Record struct {
 	WaitingSince string
 	Created      string // YYYY-MM-DD
 	Closed       string // YYYY-MM-DD
-	Done         bool   // a manual-action record's checkbox; written when true or when the key exists
+	// Reopened is the time, RFC 3339, of the reopening on the tracker that bosun last answered by
+	// reopening the record, so that one reopening starts the issue once; "" for none.
+	Reopened string
+	Done     bool // a manual-action record's checkbox; written when true or when the key exists
 	// Checkbox is the `done` key's presence, so Done is written even when false. Decode sets it
 	// from the key; a new action record sets it. What makes a record an action is its Kind.
 	Checkbox bool
@@ -232,6 +236,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	r.Session, r.Account = str(KeySession), str(KeyAccount)
 	r.Report, r.Publish = str(KeyReport), str(KeyPublish)
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
+	r.Reopened = str(KeyReopen)
 	if s := str(KeyRef); s != "" {
 		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
 			return fmt.Errorf("%s: %w", KeyRef, err)
@@ -345,6 +350,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeySince, r.WaitingSince, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
+	set(setStr(m, KeyReopen, r.Reopened, false))
 	set(setDone(m, r.Done, r.Checkbox))
 	for _, p := range r.props {
 		set(setStr(m, p.key, p.val, false))
@@ -392,7 +398,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

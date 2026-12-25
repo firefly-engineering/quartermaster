@@ -325,7 +325,7 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Transition(t.Context(), r30.ID, "DONE", "settled"); err != nil {
 		t.Fatal(err)
 	}
-	again, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "New issue", Ref: "o/r#30", Reopen: true})
+	again, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: worklog.KindIssue, Title: "New issue", Ref: "o/r#30", Reopen: true, Unattended: true})
 	if want := (worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-30", Title: "New issue", State: "TODO", Ref: "o/r#30"}); err != nil || again != want {
 		t.Errorf("reopen: %+v, %v", again, err)
 	}
