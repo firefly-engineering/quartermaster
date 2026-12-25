@@ -131,6 +131,18 @@ commits, writes its **report** and stops. Publishing happens outside.
 The file a sandboxed worker leaves in its checkout to say how its work ended and what it asks
 to have published. The worklog reads it as untrusted input.
 
+## Run
+
+One worker's attempt on a **record**, from its **dispatch** to its changes being published or
+given up. A record has at most one at a time; dispatching it again starts a new one.
+
+## Phase
+
+How far a **run** has got: working, waiting on the developer, stalled, awaiting the **publisher**,
+under review, refused, published. Stored on the **record** and written by one module
+([ADR 0028](docs/adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)).
+Not the record's state, which says whether the work is claimed and done. _Avoid_: status, stage.
+
 ## Publisher
 
 The deterministic step outside the **sandbox** that decides whether a sandboxed run's reported
@@ -252,6 +264,8 @@ records apart by it.
 A **record** in any state but `TODO`: its issue is taken, whatever the day, and bosun never picks it.
 The one exception is a `DONE` record of kind `triage`, which finished the triage and not the issue's
 work ([ADR 0027](docs/adr/0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md)).
+A `DONE` record may be reopened, which ends its claim
+([ADR 0028](docs/adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)).
 Creating a record claims nothing; dispatching it does.
 
 ## Journal
