@@ -106,6 +106,8 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 - Every note mutation goes through the lock, check, rename and commit sequence (ADR 0006).
 - Built-in defaults stay neutral: no developer's preference (a model, a harness, a path)
   becomes a default. A personal choice lives in that developer's own config, stated in full.
+  A cosmetic marker may have a default, when a key turns it off
+  ([#555](https://github.com/firefly-engineering/quartermaster/issues/555)).
 
 ## Agent skills
 
