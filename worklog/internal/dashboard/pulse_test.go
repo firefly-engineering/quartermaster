@@ -66,7 +66,7 @@ func TestCount(t *testing.T) {
 		rec(note.Done, record.KindDecision, nil), // finished
 		rec(note.InProgress, record.KindIssue, func(r *record.Record) { r.Blocked, r.Pane = true, "s/b" }),
 		rec(note.Waiting, record.KindIssue, func(r *record.Record) {
-			r.Summary, r.Publish = "publish refused: deny: x", record.PublishRefused
+			r.Summary, r.Phase = "publish refused: deny: x", record.PhaseRefused
 		}),
 	}
 	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 4, Deep: 2, OnYou: 4}

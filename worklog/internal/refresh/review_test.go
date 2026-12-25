@@ -80,11 +80,11 @@ func TestPublishReviewApproves(t *testing.T) {
 	e.verdict(`{"verdict":`)
 
 	applied, skipped := e.v.run(e.rec)
-	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != record.PublishReview {
+	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishReview {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.InProgress || r.Publish != record.PublishReview || r.Pane != reviewerPane || r.Report == "" {
+	if r.State != note.InProgress || r.Phase != record.PhaseReview || r.Pane != reviewerPane || r.Report == "" {
 		t.Errorf("record %+v", r)
 	}
 	if e.dispatched() != 1 {
@@ -124,7 +124,7 @@ func TestPublishReviewApproves(t *testing.T) {
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
-	if r := e.v.get("r-7"); r.Publish != "" || r.Pane != reviewerPane {
+	if r := e.v.get("r-7"); r.Phase != record.PhasePublished || r.Pane != reviewerPane {
 		t.Errorf("record %+v", r)
 	}
 	if e.originHas("feat") == "" {
@@ -145,7 +145,7 @@ func TestPublishReviewRefuses(t *testing.T) {
 	}
 	e.verdict(`{"verdict":"refuse","reason":"reads [~/.ssh](https://x.example)","commits":["` + commit + `"]}`)
 	applied, skipped := e.v.run(e.rec)
-	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != record.PublishRefused {
+	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
@@ -185,7 +185,7 @@ func TestPublishReviewForcedMissingAndApproved(t *testing.T) {
 		e := newReviewEnv(t, rex.Working)
 		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 		e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
-		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 			t.Fatalf("applied %+v", applied)
 		}
 		plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
@@ -209,7 +209,7 @@ func TestPublishReviewForcedMissingAndApproved(t *testing.T) {
 		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 		e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 		commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
-		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+		if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 			t.Fatalf("applied %+v", applied)
 		}
 		e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)
@@ -236,7 +236,7 @@ func TestPublishReviewerStopped(t *testing.T) {
 	e := newReviewEnv(t, rex.Idle)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
-	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 		t.Fatalf("applied %+v", applied)
 	}
 	applied, skipped := e.v.run(e.rec)
@@ -264,7 +264,7 @@ func TestPublishReviewMalformed(t *testing.T) {
 	e := newReviewEnv(t, rex.Idle)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
-	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 		t.Fatalf("applied %+v", applied)
 	}
 	e.verdict(`{"verdict":"approve","reason":"ok","commits":["main"]}`)
@@ -281,5 +281,26 @@ func TestPublishReviewMalformed(t *testing.T) {
 	}
 	if !strings.Contains(e.gh.prs[0].body, "verdict: the reviewer's verdict commit 1 is not a full commit id") {
 		t.Errorf("forced malformed verdict body:\n%s", e.gh.prs[0].body)
+	}
+}
+
+// A report applied earlier and still awaiting publication gets its reviewer by a later refresh:
+// that refresh moves nothing, and records the reviewer's pane.
+func TestPublishReviewAfterAwaiting(t *testing.T) {
+	t.Parallel()
+	e := newReviewEnv(t, rex.Working)
+	review := e.rec.Run.Review
+	e.rec.Run.Review = nil // no reviewer can be dispatched yet: the run waits, awaiting
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	e.v.run(e.rec)
+
+	e.rec.Run.Review = review
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishReview {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+	if r := e.v.get("r-7"); r.Phase != record.PhaseReview || r.Pane != reviewerPane {
+		t.Errorf("record %+v", r)
 	}
 }

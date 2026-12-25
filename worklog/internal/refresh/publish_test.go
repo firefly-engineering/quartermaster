@@ -291,7 +291,7 @@ func TestPublishOneChange(t *testing.T) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != "in review: r#1" || len(r.Links) != 0 || r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != "in review: r#1" || len(r.Links) != 0 || r.Phase != record.PhasePublished || !slices.Equal(r.Branches, []string{"feat"}) {
 		t.Errorf("record %+v", r)
 	}
 	for id, was := range before {
@@ -504,11 +504,11 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	e.commit("main", "feat", map[string]string{".github/workflows/ci.yml": "on: push\n"})
 	e.report(run.Change{Bookmark: "feat", Title: "ci", Body: "b"})
 	applied, _ := e.v.run(e.rec)
-	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != record.PublishRefused {
+	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.Waiting || r.Publish != record.PublishRefused || r.WS != e.ws ||
+	if r.State != note.Waiting || r.Phase != record.PhaseRefused || r.WS != e.ws ||
 		r.Summary != "publish refused: deny: .github/workflows/ci.yml matches the deny glob .github/workflows/**" {
 		t.Errorf("record %+v", r)
 	}
@@ -569,7 +569,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	e.commit("s1", "s2", map[string]string{"b.txt": "b\n"})
 	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1"}, run.Change{Bookmark: "s2", Title: "two", Body: "body 2"})
 	applied, _ := e.v.run(e.rec)
-	if len(applied) != 1 || applied[0].Publish != record.PublishRefused {
+	if len(applied) != 1 || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
 	}
 	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
@@ -626,7 +626,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	e.pol.MaxFiles = 1
 	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1 size"}, run.Change{Bookmark: "s2", Title: "two", Body: "body 2 size"})
 	applied, _ = e.v.run(e.rec)
-	if len(applied) != 1 || applied[0].Publish != record.PublishRefused {
+	if len(applied) != 1 || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
 	}
 	plan, err = e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
@@ -652,7 +652,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	recNoPub := e.rec
 	recNoPub.Run.Publish = nil
 	applied, skipped = e.v.run(recNoPub)
-	if len(applied) != 1 || applied[0].Publish != record.PublishAwaiting {
+	if len(applied) != 1 || applied[0].Publish != run.PublishAwaiting {
 		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
 	}
 	plan, err = e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
@@ -822,8 +822,8 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 		{
 			name:     "awaiting publish cleared",
 			awaiting: true,
-			mutate:   func(r *record.Record) { r.Publish = "" },
-			wantWhy:  "publish state changed",
+			mutate:   func(r *record.Record) { r.Phase = "" },
+			wantWhy:  "phase changed",
 		},
 		{
 			name:     "awaiting report hash changed",
@@ -854,7 +854,7 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 				// First refresh with Publish disabled marks the record awaiting with its report hash.
 				recNoPub := e.rec
 				recNoPub.Run.Publish = nil
-				if applied, skipped := e.v.run(recNoPub); len(applied) != 1 || applied[0].Publish != record.PublishAwaiting {
+				if applied, skipped := e.v.run(recNoPub); len(applied) != 1 || applied[0].Publish != run.PublishAwaiting {
 					t.Fatalf("seed awaiting: applied %+v, skipped %+v", applied, skipped)
 				}
 			}
@@ -927,7 +927,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		}
 
 		applied, skipped := e.v.run(e.rec)
-		if len(applied) != 1 || applied[0].Publish != record.PublishAwaiting {
+		if len(applied) != 1 || applied[0].Publish != run.PublishAwaiting {
 			t.Fatalf("first run: applied %+v, skipped %+v", applied, skipped)
 		}
 		if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "simulated push failure") {
@@ -936,7 +936,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		if e.originHas("feat") != "" {
 			t.Fatal("feat reached origin despite failed push")
 		}
-		if r := e.v.get("r-7"); r.Publish != record.PublishAwaiting || !slices.Equal(r.Branches, []string{"feat"}) {
+		if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || !slices.Equal(r.Branches, []string{"feat"}) {
 			t.Fatalf("after failed push, record = %+v", r)
 		}
 
@@ -950,7 +950,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		if c := e.originHas("feat"); c == "" || !e.signed(c) {
 			t.Fatalf("origin's feat %q missing or unsigned", c)
 		}
-		if r := e.v.get("r-7"); r.State != note.InReview || r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+		if r := e.v.get("r-7"); r.State != note.InReview || r.Phase != record.PhasePublished || !slices.Equal(r.Branches, []string{"feat"}) {
 			t.Errorf("final record = %+v", r)
 		}
 	})
@@ -975,14 +975,14 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		}
 
 		applied, skipped := e.v.run(e.rec)
-		if len(applied) != 1 || applied[0].Publish != record.PublishAwaiting || len(skipped) != 1 {
+		if len(applied) != 1 || applied[0].Publish != run.PublishAwaiting || len(skipped) != 1 {
 			t.Fatalf("first run: applied %+v, skipped %+v", applied, skipped)
 		}
 		if e.originHas("s1") == "" || e.originHas("s2") != "" {
 			t.Fatalf("origin state: s1=%q s2=%q", e.originHas("s1"), e.originHas("s2"))
 		}
 		r := e.v.get("r-7")
-		if r.Publish != record.PublishAwaiting || !slices.Equal(r.Branches, []string{"s1", "s2"}) {
+		if r.Phase != record.PhaseAwaiting || !slices.Equal(r.Branches, []string{"s1", "s2"}) {
 			t.Fatalf("after partial push, record = %+v", r)
 		}
 
@@ -1381,7 +1381,7 @@ func TestPublishAfterWaitingReport(t *testing.T) {
 	}
 	r := e.v.get("r-7")
 	if r.State != note.InReview || r.PR != prURL(1) || r.Summary != "in review: r#1" ||
-		r.Publish != "" || !slices.Equal(r.Branches, []string{"feat"}) {
+		r.Phase != record.PhasePublished || !slices.Equal(r.Branches, []string{"feat"}) {
 		t.Errorf("record %+v", r)
 	}
 	if c := e.originHas("feat"); c == "" || !e.signed(c) {
@@ -1405,11 +1405,11 @@ func TestPublishRefusedAfterWaitingReport(t *testing.T) {
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" ||
-		applied[0].Publish != record.PublishRefused || len(skipped) != 0 {
+		applied[0].Publish != run.PublishRefused || len(skipped) != 0 {
 		t.Fatalf("refused: applied %+v, skipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.Waiting || r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, run.RefusedPrefix) {
+	if r.State != note.Waiting || r.Phase != record.PhaseRefused || !strings.HasPrefix(r.Summary, run.RefusedPrefix) {
 		t.Errorf("record %+v", r)
 	}
 	if e.originHas("feat") != "" {

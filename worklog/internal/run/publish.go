@@ -29,7 +29,7 @@ import (
 // and never from a checkout of the worker's tree, except the formatter's scratch checkouts.
 
 // RefusedPrefix starts the summary of a record whose run the publisher refused; attention lists it.
-const RefusedPrefix = "publish refused:"
+const RefusedPrefix = record.RefusedPrefix
 
 // HeldPrefix starts the summary of a record whose run's publish was held for the signing agent.
 const HeldPrefix = "publish held:"
@@ -47,16 +47,19 @@ type published struct {
 	prs      []string // the PRs' URLs
 	forced   []string // gate names passed by `--force`, in gate order; nil when none
 	reviewer string   // the pane of the reviewer dispatched as the verdict gate waits (publish.review)
+	stopped  string   // why the reviewer stopped, when the verdict gate refuses for that
 }
 
 // publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
-// record's publish value after it ("" published, awaiting or refused).
+// record's phase after it.
 type publishApply struct {
-	was      string // the record's publish value when read
-	report   string // the record's report hash when read
+	was      record.Phase // the record's phase when read
+	report   string       // the record's report hash when read
 	branches []string
 	pr       string
-	publish  string
+	phase    record.Phase
+	gate     string   // the gate that refused
+	stopped  string   // why the reviewer stopped, for a refusal that says so
 	held     string   // why the publish was held (the signing agent's failure); "" when not held
 	summary  string   // the summary to write without a transition (a held publish); "" for none
 	ok       bool     // true when this publish succeeded, so forced replaces r.Forced (nil clears it)
@@ -76,19 +79,19 @@ func (e *recordChangedError) Error() string { return e.reason }
 // that is no refusal (a fetch, a record that changed before its branches were recorded, a push,
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
 // true when the record changed before recording, so nothing is applied to the record.
-// A signing agent that would not sign holds the publish: the record's publish value stays.
+// A signing agent that would not sign holds the publish: the record's phase stays.
 // u is the update so far: the report's, or none. members are a batch's.
 // A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
-// awaiting whatever publish state an earlier report left.
+// awaiting whatever phase an earlier report left.
 func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []Change, tool string, force bool) (Update, string) {
 	res, err := d.publishRun(ctx, rec, members, u.rep != nil, changes, tool, force)
-	u.pub = &publishApply{was: rec.Publish, report: rec.Report, branches: res.branches}
+	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches}
 	var refusal *publish.Refusal
 	var changed *recordChangedError
 	switch {
 	case errors.As(err, &refusal) && refusal.Pending:
 		// The verdict gate waits: on the reviewer dispatched now, or on the one the report has.
-		u.pub.publish, u.Publish = record.PublishReview, record.PublishReview
+		u.pub.phase, u.Publish = record.PhaseReview, PublishReview
 		if res.reviewer == "" {
 			return u, refusal.Reason
 		}
@@ -96,7 +99,8 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 		return u, ""
 	case errors.As(err, &refusal):
 		u = u.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
-		u.pub.publish, u.Publish = record.PublishRefused, record.PublishRefused
+		u.pub.phase, u.Publish = record.PhaseRefused, PublishRefused
+		u.pub.gate, u.pub.stopped = refusal.Gate, res.stopped
 		return u, ""
 	case errors.As(err, &changed):
 		u.pub.stale = true
@@ -107,20 +111,21 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 		held := "signing failed: " + signing.Line(err.Error())
 		summary := HeldPrefix + " " + held
 		u.To = u.From
-		u.Summary, u.Publish = summary, "held"
-		u.pub.publish = rec.Publish
+		u.Summary, u.Publish = summary, PublishHeld
+		u.pub.phase, u.pub.gate, u.pub.stopped = rec.Phase, rec.Gate, rec.ReviewerStopped
 		if u.rep != nil {
-			u.pub.publish = record.PublishAwaiting
+			u.pub.phase = record.PhaseAwaiting
 		}
 		u.pub.held, u.pub.summary = held, summary
 		return u, summary + "; retried next refresh"
 	case err != nil:
-		u.pub.publish, u.Publish = record.PublishAwaiting, record.PublishAwaiting
+		u.pub.phase, u.Publish = record.PhaseAwaiting, PublishAwaiting
 		return u, "publish: " + err.Error() + "; retried next refresh"
 	}
 	u = u.transition(note.InReview, "in review: "+res.prs[0])
 	u.PR, u.pub.pr = res.prs[0], res.prs[0]
-	u.Publish = "published"
+	u.Publish = PublishDone
+	u.pub.phase = record.PhasePublished
 	u.Branches = res.branches
 	u.Forced = res.forced
 	u.pub.ok = true
@@ -130,7 +135,7 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 
 // publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
 // fresh says the report was applied in this update: the verdict gate then judges the run as
-// awaiting, whatever publish state an earlier report left on rec.
+// awaiting, whatever phase an earlier report left on rec.
 func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, changes []Change, tool string, force bool) (published, error) {
 	var out published
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
@@ -230,7 +235,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	judged := rec // the record as the verdict gate sees it
 	if fresh {
 		r := *rec
-		r.Publish = record.PublishAwaiting
+		r.Phase = record.PhaseAwaiting
 		judged = &r
 	}
 	if pol.Review && complete {
@@ -240,6 +245,9 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	}
 	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force})
 	if r != nil {
+		if r.Gate == publish.GateVerdict && facts.VerdictFault == "" {
+			out.stopped = facts.ReviewerStopped
+		}
 		if r.Pending {
 			if out.reviewer, err = d.review(ctx, judged, repo, jj, gitDir, base, below, changes, facts.Commits); err != nil {
 				return out, err
@@ -366,7 +374,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 
 // recordBranches adds names to rec's `branches` (merged with those it has) in one engine
 // mutation before the first push, only while the record still matches what was read: same state,
-// ref, marker, report hash, publish state, and (when WAITING) summary. If the record changed
+// ref, marker, report hash, phase, and (when WAITING) summary. If the record changed
 // meanwhile, nothing is written and a *recordChangedError says why.
 func (d Deps) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
 	_, err := d.Store.Mutate(ctx, d.Date, tool, func(tx *record.Tx) (string, error) {
@@ -392,8 +400,8 @@ func (d Deps) recordBranches(ctx context.Context, rec *record.Record, tool strin
 		if r.Report != rec.Report {
 			return "", &recordChangedError{"its report changed since refresh read it"}
 		}
-		if r.Publish != rec.Publish {
-			return "", &recordChangedError{"its publish state changed since refresh read it"}
+		if r.Phase != rec.Phase {
+			return "", &recordChangedError{"its phase changed since refresh read it"}
 		}
 		merged := mergeBranches(r.Branches, names)
 		if !slices.Equal(merged, r.Branches) {
@@ -854,7 +862,7 @@ func (d Deps) PublishOne(ctx context.Context, rec *record.Record, members []*rec
 	switch {
 	case d.Publish == nil:
 		return nil, errors.New("publishing is not configured")
-	case !rec.AwaitsPublisher() && rec.Publish != record.PublishRefused:
+	case !rec.AwaitsPublisher() && rec.Phase != record.PhaseRefused:
 		return nil, fmt.Errorf("%s is not awaiting publication", rec.ID)
 	case rec.WS == "":
 		return nil, fmt.Errorf("%s has no checkout", rec.ID)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
@@ -165,7 +164,7 @@ func TestPublishReviewBeforeRebase(t *testing.T) {
 	head := e.originHas("main")
 	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 	commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
-	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != record.PublishReview {
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 		t.Fatalf("applied %+v", applied)
 	}
 	e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)

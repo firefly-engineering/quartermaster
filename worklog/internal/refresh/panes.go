@@ -48,7 +48,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 	for _, rec := range marked {
 		a, found := byPane[rec.Pane]
 		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: rec.Open() && found && a.IsBlocked()}
-		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Publish == record.PublishRefused {
+		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Phase == record.PhaseRefused {
 			_, err := g.Rex.PaneGet(ctx, rec.Pane)
 			op.drop = rex.Code(err) == rex.PaneNotFound
 		}

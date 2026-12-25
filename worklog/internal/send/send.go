@@ -452,7 +452,10 @@ func (s Sender) record(ctx context.Context, p Prompt, pane string, on channel.Re
 			if err := claimable(r); err != nil {
 				return "", err
 			}
-			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) { r.Pane, r.Model, r.Harness = pane, on.Model, on.HarnessName })
+			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) {
+				r.Pane, r.Model, r.Harness = pane, on.Model, on.HarnessName
+				r.StartRun()
+			})
 			return "claim " + p.Item + " to pane " + pane, err
 		}
 		// A fresh dispatch's worker stays the record's agent: replacing its marker would

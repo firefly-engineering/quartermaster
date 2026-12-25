@@ -9,6 +9,15 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
+// The values of an Update's Publish, what the reconciler reports of a publish.
+const (
+	PublishAwaiting = "awaiting"
+	PublishReview   = "review"
+	PublishHeld     = "held"
+	PublishDone     = "published"
+	PublishRefused  = "refused"
+)
+
 // Update is what a run proves of its record: the move and the fields to write, with what was read
 // of the record, which [Update.Check] and [Update.Begin] check again. The caller makes the move
 // from From to To itself, between [Update.Begin] and [Update.Finish].
@@ -30,6 +39,9 @@ type Update struct {
 
 	rep *reportApply  // a report applied; nil for none
 	pub *publishApply // a publish's part; nil for none
+	// phase is the record's after the update, "" to leave what the move leaves. A publish's
+	// (pub) comes after it.
+	phase record.Phase
 	// read is the record's summary when read.
 	read string
 	// resume is the fallback summary for a WAITING record whose report is read again (refused, or
@@ -49,6 +61,12 @@ func (u Update) transition(s note.State, summary string) Update {
 	return u
 }
 
+// refusedReport is u as the move to WAITING on a report that failed a check.
+func (u Update) refusedReport(reason, pane string) Update {
+	u.phase = record.PhaseRefusedReport
+	return u.transition(note.Waiting, RefusedSummary(reason, pane))
+}
+
 // Was is the state the record must still be in.
 func (u *Update) Was() note.State {
 	if u.resume != "" {
@@ -57,7 +75,7 @@ func (u *Update) Was() note.State {
 	return u.From
 }
 
-// Check reports whether r's report or publish state changed since the update was planned.
+// Check reports whether r's report or phase changed since the update was planned.
 func (u *Update) Check(r *record.Record) error {
 	if u.rep != nil && r.Report != u.rep.was {
 		return errors.New("its report changed since refresh read it")
@@ -66,8 +84,8 @@ func (u *Update) Check(r *record.Record) error {
 		if r.Report != u.pub.report {
 			return errors.New("its report changed since refresh read it")
 		}
-		if r.Publish != u.pub.was {
-			return errors.New("its publish state changed since refresh read it")
+		if r.Phase != u.pub.was {
+			return errors.New("its phase changed since refresh read it")
 		}
 	}
 	return nil
@@ -99,18 +117,17 @@ func (u *Update) Begin(r *record.Record, date string) error {
 
 // Finish writes in r what comes after the move: the report's and the publish's fields.
 func (u *Update) Finish(r *record.Record) {
+	if u.phase != "" {
+		r.Phase = u.phase
+	}
 	if u.rep != nil {
 		r.Report = u.rep.hash
-		r.Publish = ""
-		if u.rep.awaiting {
-			r.Publish = record.PublishAwaiting
-			if u.Summary != "" {
-				r.SetSummary(u.Summary)
-			}
+		if u.rep.awaiting && u.Summary != "" {
+			r.SetSummary(u.Summary)
 		}
 	}
 	if u.pub != nil {
-		r.Publish = u.pub.publish
+		r.Phase, r.Gate, r.ReviewerStopped = u.pub.phase, u.pub.gate, u.pub.stopped
 		if len(u.pub.branches) > 0 {
 			r.Branches = mergeBranches(r.Branches, u.pub.branches)
 		}
@@ -165,7 +182,7 @@ func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Re
 		case r.reason == "":
 			u = resumed("its report passes now")
 		case r.refused && RefusedSummary(r.reason, rec.Pane) != rec.Summary:
-			return settle(resumed("its report passes now").transition(note.Waiting, RefusedSummary(r.reason, rec.Pane)))
+			return settle(resumed("its report passes now").refusedReport(r.reason, rec.Pane))
 		}
 	} else if reportWaiting(rec) {
 		switch {
@@ -174,8 +191,8 @@ func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Re
 			u = resumed("report received")
 		case r.refused && rec.Pane != "":
 			// An answered worker that idled on a bad report surfaces why, and reportWasRefused keeps reading it.
-			if waiting, _ := d.Worker(ctx, rec.Pane, rec.WS); hasStalled(waiting) {
-				return settle(resumed("report received").transition(note.Waiting, RefusedSummary(r.reason, rec.Pane)))
+			if stopped, _ := d.Worker(ctx, rec.Pane, rec.WS); stopped.Phase == record.PhaseStalled {
+				return settle(resumed("report received").refusedReport(r.reason, rec.Pane))
 			}
 		}
 	}
@@ -212,9 +229,10 @@ func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Re
 		} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
 			l.Reasons = append(l.Reasons, "not published: the report changed since it was applied")
 		} else {
+			u.To = u.From // no move of its own: a reviewer's dispatch or a failed publish plans none
 			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep.Changes, "refresh", false)
 			l.Held = pu.pub.held
-			if !pu.pub.stale && (pu.pub.publish != rec.Publish || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
+			if !pu.pub.stale && (pu.pub.phase != rec.Phase || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
 				l.Update = &pu
 			}
 			if reason == "" {

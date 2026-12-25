@@ -104,11 +104,11 @@ func TestRefreshMarksInReviewReportAwaitingPublication(t *testing.T) {
 	v := newVault(t)
 	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
 	applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat")))
-	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != record.PublishAwaiting {
+	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishAwaiting {
 		t.Fatalf("applied %+v", applied)
 	}
 	r := v.get("w")
-	if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Report == "" || r.Summary != "done, see" {
+	if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Report == "" || r.Summary != "done, see" {
 		t.Errorf("record %+v", r)
 	}
 	// Applying it again in the same run changes nothing.
@@ -135,7 +135,7 @@ func TestRefreshMarksInReviewReportAwaitingPublication(t *testing.T) {
 	}
 	firstHash := r.Report
 	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 1 ||
-		applied[0].Publish != record.PublishAwaiting || applied[0].Report != firstHash {
+		applied[0].Publish != run.PublishAwaiting || applied[0].Report != firstHash {
 		t.Fatalf("after claim: applied %+v, skipped %+v", applied, skipped)
 	}
 	before = v.all()
@@ -203,6 +203,9 @@ func TestAwaitingPublicationIsNotStalled(t *testing.T) {
 	if len(applied) != 1 || applied[0].Item != "i2" || applied[0].To != "WAITING" {
 		t.Errorf("applied %+v, want only i2 stalled", applied)
 	}
+	if r := v.get("i2"); r.Phase != record.PhaseStalled {
+		t.Errorf("i2 %+v", r)
+	}
 }
 
 // A record that holds a report hash still moves on a later refresh: its PR merging makes it DONE.
@@ -222,7 +225,7 @@ func TestRecordWithReportStillMoves(t *testing.T) {
 	}
 }
 
-// A later WAITING report clears publish.
+// A later WAITING report ends the wait on the publisher.
 func TestWaitingReportClearsPublish(t *testing.T) {
 	t.Parallel()
 	v := newVault(t)
@@ -230,7 +233,7 @@ func TestWaitingReportClearsPublish(t *testing.T) {
 	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t))); len(applied) != 1 {
 		t.Fatalf("applied %+v", applied)
 	}
-	if r := v.get("w"); r.State != note.Waiting || r.Publish != "" {
+	if r := v.get("w"); r.State != note.Waiting || r.Phase != record.PhaseQuestion {
 		t.Errorf("record %+v", r)
 	}
 }
@@ -238,8 +241,8 @@ func TestWaitingReportClearsPublish(t *testing.T) {
 // Claiming a record again drops the mark of its earlier run.
 func TestClaimClearsPublish(t *testing.T) {
 	t.Parallel()
-	r := &record.Record{ID: "x", State: note.Waiting, Publish: record.PublishAwaiting}
-	if err := r.Claim("again", date); err != nil || r.Publish != "" {
+	r := &record.Record{ID: "x", State: note.Waiting, Phase: record.PhaseAwaiting}
+	if err := r.Claim("again", date); err != nil || r.Phase != "" {
 		t.Errorf("%+v, %v", r, err)
 	}
 }
@@ -273,14 +276,15 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 	for _, c := range []struct {
 		name, refused, fixed, why string
 		state                     note.State
-		publish, summary          string
+		phase                     record.Phase
+		summary                   string
 	}{
 		{"missing bookmark", reviewReport, reviewReport, `bookmark "feat": the clone has no such bookmark`,
-			note.InProgress, record.PublishAwaiting, "done, see"},
+			note.InProgress, record.PhaseAwaiting, "done, see"},
 		{"report with no summary", reviewReport, `{"state":"IN_REVIEW","changes":[{"bookmark":"feat","title":"T"}]}`,
-			"no such bookmark", note.InProgress, record.PublishAwaiting, "its report passes now"},
+			"no such bookmark", note.InProgress, record.PhaseAwaiting, "its report passes now"},
 		{"rewritten to a question", `{"state":"WAITING","summary":"which db?"}`, waitingReport, "must start with question:",
-			note.Waiting, "", "question: which db?"},
+			note.Waiting, record.PhaseQuestion, "question: which db?"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -297,7 +301,7 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 			v.run(rec)
 			r := v.get("w")
 			if r.State != note.Waiting || !strings.HasPrefix(r.Summary, run.ReportRefusedPrefix) ||
-				!strings.Contains(r.Summary, c.why) || !r.Asks() {
+				!strings.Contains(r.Summary, c.why) || !r.Asks() || r.Phase != record.PhaseRefusedReport {
 				t.Fatalf("record %+v", r)
 			}
 			// Still refused for the same reason: nothing to write.
@@ -317,7 +321,7 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != c.state.String() {
 				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
 			}
-			if r = v.get("w"); r.State != c.state || string(r.Publish) != c.publish || r.Summary != c.summary || r.Report == "" {
+			if r = v.get("w"); r.State != c.state || r.Phase != c.phase || r.Summary != c.summary || r.Report == "" {
 				t.Errorf("record %+v", r)
 			}
 		})
@@ -410,11 +414,11 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 			}
 			applied, skipped = v.run(rec)
 			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
-				applied[0].Publish != record.PublishAwaiting {
+				applied[0].Publish != run.PublishAwaiting {
 				t.Fatalf("in review: applied %+v, skipped %+v", applied, skipped)
 			}
 			r = v.get("w")
-			if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Summary != "done, see" || r.Report == "" {
+			if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Summary != "done, see" || r.Report == "" {
 				t.Errorf("record after IN_REVIEW = %+v", r)
 			}
 		})
@@ -485,7 +489,41 @@ func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
 	rec.Git = bookmarks(t, "feat")
 	applied, skipped = v.run(rec)
 	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
-		applied[0].Publish != record.PublishAwaiting {
+		applied[0].Publish != run.PublishAwaiting {
 		t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
+	}
+}
+
+// A question: summary reworded by hand is still a question: the phase stays, and the worker's
+// next report is read as before.
+func TestRewordedQuestionKeepsItsPhase(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, waitingReport)
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
+	rec := sandboxedReconciler(t, bookmarks(t, "feat"))
+	v.run(rec)
+	if r := v.get("w"); r.Phase != record.PhaseQuestion {
+		t.Fatalf("record %+v", r)
+	}
+	if _, err := v.store.Update(t.Context(), date, "test", "w", func(r *record.Record) error {
+		r.Summary = "the database one" // reworded by hand
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := v.all()
+	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+		t.Fatalf("applied %+v", applied)
+	}
+	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(reviewReport), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	applied, skipped := v.run(rec)
+	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" {
+		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+	}
+	if r := v.get("w"); r.Phase != record.PhaseAwaiting {
+		t.Errorf("record %+v", r)
 	}
 }

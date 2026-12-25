@@ -14,10 +14,10 @@ import (
 
 // stuckPrefix starts the summary of a WAITING item whose dispatch escalated and waits on a
 // human to start it (spec §9.2, §11).
-const stuckPrefix = "stuck:"
+const stuckPrefix = record.StuckPrefix
 
 // questionPrefix starts the summary of a WAITING item that asks the user something.
-const questionPrefix = "question:"
+const questionPrefix = record.QuestionPrefix
 
 // AttentionInput is attention's input.
 type AttentionInput struct {

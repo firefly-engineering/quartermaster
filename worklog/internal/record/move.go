@@ -28,8 +28,10 @@ func (r *Record) Move(to note.State, summary, date string) error {
 			r.PR = r.SummaryPR()
 		}
 	}
-	if from == note.Waiting && to != note.Waiting && r.Publish == PublishRefused {
-		r.Publish = "" // no longer refused: something else is being done about it
+	// A change of state ends what the phase said, but a wait on the publisher, and that a
+	// finished record's run was published.
+	if from != to && !r.AwaitsPublisher() && (r.Phase != PhasePublished || to != note.Done && to != note.Dropped) {
+		r.Phase = ""
 	}
 	if summary != "" {
 		r.SetSummary(summary)
@@ -62,7 +64,11 @@ func (r *Record) Claim(summary, date string) error {
 	if err := r.CheckClaim(); err != nil {
 		return err
 	}
-	r.Publish = "" // a new run: what an earlier one left awaiting publication is its own
-	r.Report = ""  // a new run: any report in the checkout is this run's
+	r.Phase = ""  // a new run: what an earlier one left is its own
+	r.Report = "" // a new run: any report in the checkout is this run's
 	return r.Move(note.InProgress, summary, date)
 }
+
+// StartRun marks r, just claimed for a dispatch, as having a run at work. It is the one phase set
+// outside package run, which imports the dispatch and cannot be imported by it.
+func (r *Record) StartRun() { r.Phase = PhaseWorking }
