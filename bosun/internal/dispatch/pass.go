@@ -154,7 +154,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		p.Events = events.Discard
 	}
 	r := &run{Pass: p, cfg: cfg, day: day, byRef: map[string][]worklog.Item{}, byID: map[string]worklog.Item{},
-		live: map[string]int{}, owners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
+		live: map[string]int{}, owners: map[string]*ownerList{}, candidateOwners: map[string]*ownerList{}, failed: map[string]error{}, unlisted: map[string]bool{}, triaged: map[string]triageState{},
 		triageRan: map[string]bool{}, triageOpen: map[string]bool{}, looked: map[string]bool{}}
 	r.gate = newGate(p.Rituals, r.allowedAccounts)
 	if r.gate.global != nil {
@@ -352,7 +352,9 @@ type run struct {
 	gate    gate           // what the due rituals hold back
 	liveAll int
 	owners  map[string]*ownerList // each wildcard owner's one search of the pass
-	errs    []error
+	// candidateOwners is each wildcard owner's one listing of triage candidates of the pass.
+	candidateOwners map[string]*ownerList
+	errs            []error
 	// saidPreflight holds the failing harnesses whose hold the report has said.
 	saidPreflight map[string]bool
 	failed        map[string]error       // the first failure of each project, which the error event names
@@ -421,6 +423,29 @@ type ownerList struct {
 	err    error
 }
 
+// byRepo splits an owner's listing by repo, or keeps why it failed.
+func byRepo(all []tracker.Issue, err error) *ownerList {
+	l := &ownerList{byRepo: map[string][]tracker.Issue{}, err: err}
+	for _, is := range all {
+		key := strings.ToLower(is.Ref.Repo)
+		l.byRepo[key] = append(l.byRepo[key], is)
+	}
+	return l
+}
+
+// of is the listing's issues of repo, each under the project's own spelling, which its items'
+// refs use.
+func (l *ownerList) of(repo string) ([]tracker.Issue, error) {
+	if l.err != nil {
+		return nil, l.err
+	}
+	issues := slices.Clone(l.byRepo[strings.ToLower(repo)])
+	for i := range issues {
+		issues[i].Ref.Repo = repo
+	}
+	return issues, nil
+}
+
 // filterSig names the filter of a listing in readystate: a listing kept under another is full.
 func filterSig(f tracker.Filter) string { return fmt.Sprintf("%q %q", f.Assignees, f.GitHub) }
 
@@ -431,8 +456,6 @@ func filterSig(f tracker.Filter) string { return fmt.Sprintf("%q %q", f.Assignee
 func (r *run) ownerReady(ctx context.Context, owner, repo string, filter tracker.Filter) ([]tracker.Issue, error) {
 	l, ok := r.owners[owner]
 	if !ok {
-		l = &ownerList{byRepo: map[string][]tracker.Issue{}}
-		r.owners[owner] = l
 		reader := r.GitHub.(tracker.OwnerReader)
 		list := func(since time.Time) ([]tracker.Issue, error) {
 			return reader.ReadyInOwner(ctx, tracker.OwnerReadyQuery{Owner: owner, Filter: filter, Since: since})
@@ -445,20 +468,10 @@ func (r *run) ownerReady(ctx context.Context, owner, repo string, filter tracker
 			// One listing for the owner, under its wildcard's name, as a project's is under its own.
 			all, err = r.Ready.List(owner+"/*", filterSig(filter), list)
 		}
-		l.err = err
-		for _, is := range all {
-			key := strings.ToLower(is.Ref.Repo)
-			l.byRepo[key] = append(l.byRepo[key], is)
-		}
+		l = byRepo(all, err)
+		r.owners[owner] = l
 	}
-	if l.err != nil {
-		return nil, l.err
-	}
-	issues := slices.Clone(l.byRepo[strings.ToLower(repo)])
-	for i := range issues {
-		issues[i].Ref.Repo = repo // the project's own spelling, which its items' refs use
-	}
-	return issues, nil
+	return l.of(repo)
 }
 
 // privateIssues lists the ready tasks of project repo's private tracker (ADR 0017), or none when

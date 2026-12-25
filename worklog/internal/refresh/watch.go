@@ -1,0 +1,208 @@
+package refresh
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+)
+
+// Watch keeps what refresh read of each GitHub issue and PR, so that a refresh reads only what
+// changed (spec §7.2). For each owner that open records name, one search asks what was updated
+// since the owner's watermark; those refs, and those it keeps nothing of, are read in batches,
+// and every other one is judged from what was last read of it. So the evidence, and what is
+// decided from it, is that of a read of each.
+
+const (
+	// watchFile is the state file's name, in Watch.Dir.
+	watchFile = "gh-watch.json"
+	// fullEvery is how old an owner's last full read may be before the next refresh reads every
+	// open record again. It catches a change the search does not show.
+	fullEvery = time.Hour
+)
+
+// Watch is how a Reconciler reads GitHub issues by what changed.
+type Watch struct {
+	GitHub tracker.ChangeReader
+	// Dir holds the state file; "" keeps none, so every refresh reads every open record.
+	Dir string
+	Now func() time.Time // nil is time.Now
+}
+
+type watchedOwner struct {
+	Watermark time.Time `json:"watermark"` // the start of the last refresh that read the changes
+	Full      time.Time `json:"full"`      // the start of the last full read
+}
+
+// watchState is the state file.
+type watchState struct {
+	Owners map[string]watchedOwner  `json:"owners"`
+	Issues map[string]tracker.Issue `json:"issues"` // by lowercased ref, as last read
+}
+
+// answer is what a refresh knows of one ref without asking again.
+type answer struct {
+	is  tracker.Issue
+	err error
+}
+
+// watched is one Gather's reading: the answers it holds, and the state to keep once the
+// refresh's mutation is committed.
+type watched struct {
+	answers map[string]answer
+	path    string // "" saves nothing
+	state   watchState
+}
+
+func refKey(r tracker.Ref) string { return strings.ToLower(r.String()) }
+
+// openRefs is the GitHub refs of the open records of recs that Gather reads, by lowercased owner
+// then refKey.
+func openRefs(recs []*record.Record) map[string]map[string]tracker.Ref {
+	byOwner := map[string]map[string]tracker.Ref{}
+	for _, rec := range recs {
+		switch rec.Kind {
+		case record.KindAction, record.KindRitual, record.KindEvent, record.KindDecision:
+			continue // never read (Gather)
+		}
+		ref := rec.Ref
+		if !rec.Open() || ref == (tracker.Ref{}) || ref.Linear() || ref.Beadwork() {
+			continue
+		}
+		owner, _, _ := strings.Cut(strings.ToLower(ref.Repo), "/")
+		if byOwner[owner] == nil {
+			byOwner[owner] = map[string]tracker.Ref{}
+		}
+		byOwner[owner][refKey(ref)] = ref
+	}
+	return byOwner
+}
+
+// load is the state at path. One that is missing or does not read is none.
+func load(path string) watchState {
+	var s watchState
+	if b, err := os.ReadFile(path); err != nil || json.Unmarshal(b, &s) != nil {
+		return watchState{}
+	}
+	return s
+}
+
+// read answers every GitHub ref of an open record of recs, and returns a warning when a search
+// failed.
+func (w *Watch) read(ctx context.Context, recs []*record.Record) (watched, []string) {
+	now := time.Now
+	if w.Now != nil {
+		now = w.Now
+	}
+	start := now().UTC()
+	out := watched{answers: map[string]answer{}, state: watchState{Owners: map[string]watchedOwner{}, Issues: map[string]tracker.Issue{}}}
+	var old watchState
+	if w.Dir != "" {
+		out.path = filepath.Join(w.Dir, watchFile)
+		old = load(out.path)
+	}
+
+	byOwner := openRefs(recs)
+	var ask []tracker.Ref
+	var failed []string
+	for _, owner := range slices.Sorted(maps.Keys(byOwner)) {
+		refs := byOwner[owner]
+		was := old.Owners[owner]
+		full := was.Watermark.IsZero() || was.Full.IsZero() || start.Sub(was.Full) >= fullEvery ||
+			was.Watermark.After(start) || was.Full.After(start)
+		next := watchedOwner{Watermark: start, Full: was.Full}
+		updated := map[string]bool{}
+		if !full {
+			changed, err := w.GitHub.UpdatedInOwner(ctx, owner, was.Watermark.Add(-tracker.ChangesOverlap))
+			if err != nil {
+				failed = append(failed, err.Error())
+				full, next = true, was // the watermark stays
+			}
+			for _, r := range changed {
+				updated[refKey(r)] = true
+			}
+		} else {
+			next.Full = start
+		}
+		out.state.Owners[owner] = next
+		for _, key := range slices.Sorted(maps.Keys(refs)) {
+			is, kept := old.Issues[key]
+			if full || updated[key] || !kept {
+				ask = append(ask, refs[key])
+				continue
+			}
+			is.Ref = refs[key]
+			out.answers[key] = answer{is: is}
+			out.state.Issues[key] = is
+		}
+	}
+	if len(ask) > 0 {
+		issues, errs := w.GitHub.Issues(ctx, ask)
+		for _, ref := range ask {
+			key := refKey(ref)
+			if err := errs[ref]; err != nil {
+				out.answers[key] = answer{err: err} // not kept: read again next time
+				continue
+			}
+			out.answers[key] = answer{is: issues[ref]}
+			out.state.Issues[key] = issues[ref]
+		}
+	}
+	if len(failed) == 0 {
+		return out, nil
+	}
+	return out, []string{"could not ask GitHub what changed, so every open record was read: " + strings.Join(failed, "; ")}
+}
+
+// save writes the state, by a rename so a crash leaves the old file whole.
+func (w watched) save() error {
+	if w.path == "" {
+		return nil
+	}
+	b, err := json.Marshal(w.state)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(w.path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(w.path), watchFile+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(b)
+	err = errors.Join(werr, tmp.Close())
+	if err == nil {
+		err = os.Rename(tmp.Name(), w.path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// KeepRead keeps what Gather read of GitHub, moving its watermarks. The caller calls it once the
+// plan's mutation is committed, so an update seen by a refresh that failed is read again.
+func (p Plan) KeepRead() error {
+	if err := p.watch.save(); err != nil {
+		return fmt.Errorf("what was read of GitHub could not be kept, so the next refresh reads it again: %w", err)
+	}
+	return nil
+}
+
+// issue reads ref, from what Watch answered when it did.
+func (g *gatherer) issue(ctx context.Context, ref tracker.Ref) (tracker.Issue, error) {
+	if a, ok := g.watched.answers[refKey(ref)]; ok {
+		return a.is, a.err
+	}
+	return g.Tracker.Issue(ctx, ref)
+}

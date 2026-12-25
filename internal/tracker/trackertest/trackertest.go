@@ -40,6 +40,7 @@ type Fake struct {
 
 var _ tracker.Tracker = (*Fake)(nil)
 var _ tracker.OwnerReader = (*Fake)(nil)
+var _ tracker.OwnerTriager = (*Fake)(nil)
 var _ tracker.Triager = (*Fake)(nil)
 var _ tracker.Filer = (*Fake)(nil)
 
@@ -384,6 +385,31 @@ func (f *Fake) ReadyInOwner(ctx context.Context, q tracker.OwnerReadyQuery) ([]t
 			return nil, err
 		}
 		out = append(out, some...)
+	}
+	return out, nil
+}
+
+// TriageCandidatesInOwner lists as TriageCandidates does, for every repo of owner, and with since
+// set the changes: every issue Touched at or after it. FailOwner fails it, and each call is
+// logged with the owner queries, without a Filter.
+func (f *Fake) TriageCandidatesInOwner(_ context.Context, owner string, since time.Time) ([]tracker.Issue, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.owners = append(f.owners, tracker.OwnerReadyQuery{Owner: owner, Since: since})
+	if err := f.failOwner[owner]; err != nil {
+		return nil, err
+	}
+	var out []tracker.Issue
+	for _, ref := range f.order {
+		is := f.issues[ref]
+		o, _, _ := strings.Cut(ref.Repo, "/")
+		changed := !f.updated[ref].IsZero() && !f.updated[ref].Before(since)
+		if ref.Linear() || ref.Beadwork() || !strings.EqualFold(o, owner) || since.IsZero() && !tracker.ListedForTriage(*is) || !since.IsZero() && !changed {
+			continue
+		}
+		c := clone(*is)
+		c.Comments = nil
+		out = append(out, c)
 	}
 	return out, nil
 }

@@ -258,3 +258,34 @@ func TestNew(t *testing.T) {
 		t.Error("an issue ready again is not reported")
 	}
 }
+
+func TestListWhereKeepsWhatKeepPasses(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), File)
+	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	open := func(n int, labels ...string) tracker.Issue {
+		return tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: n}, State: tracker.Open, Labels: labels}
+	}
+	s := Open(path, at)
+	if _, err := s.ListWhere("triage o/*", "candidates", tracker.ListedForTriage, func(time.Time) ([]tracker.Issue, error) {
+		return []tracker.Issue{open(1), open(2)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Open(path, at.Add(time.Minute)).ListWhere("triage o/*", "candidates", tracker.ListedForTriage, func(time.Time) ([]tracker.Issue, error) {
+		return []tracker.Issue{open(2, tracker.Label), open(3, tracker.LabelNeedsInfo)}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ns []int
+	for _, is := range got {
+		ns = append(ns, is.Ref.N)
+	}
+	if !slices.Equal(ns, []int{3, 1}) {
+		t.Errorf("kept %v, want 3 and 1", ns)
+	}
+}

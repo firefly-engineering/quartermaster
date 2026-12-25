@@ -33,7 +33,7 @@ func (g *gatherer) ask(ctx context.Context, ref note.Ref) evidence {
 	if g.Tracker == nil {
 		return evidence{reason: "tracker: not available"}
 	}
-	is, err := g.Tracker.Issue(ctx, ref)
+	is, err := g.issue(ctx, ref)
 	if err != nil {
 		return evidence{reason: err.Error()}
 	}

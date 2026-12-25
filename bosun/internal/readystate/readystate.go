@@ -1,11 +1,13 @@
-// Package readystate keeps what bosun last saw of a listing of ready issues, so the next pass
+// Package readystate keeps what bosun last saw of a listing of ready issues or of an owner's
+// triage candidates, so the next pass
 // can ask the tracker for the changes since instead of the whole list (docs/bosun.md, "Ready
 // issues since the last pass"). The state is one file, ready.json, in bosun's state directory.
 //
-// A listing is named by a key: a project, `owner/repo`, or a whole owner's wildcard,
-// `owner/*`. For each key the Store keeps the start of the last
+// A listing is named by a key: a project, `owner/repo`, a whole owner's wildcard, `owner/*`, or
+// that wildcard's triage candidates, `triage owner/*`. For each key the Store keeps the start of the last
 // pass whose listing succeeded (the watermark), the start of the last full listing, and the
-// ready issues as that pass left them.
+// issues as that pass left them. It also keeps the comments read of a triage candidate, until
+// the issue changes (Comments).
 //
 // The package reads neither the environment nor the cwd: the caller gives the path and the
 // time.
@@ -30,9 +32,8 @@ import (
 const (
 	// File is the state file's name, in bosun's state directory.
 	File = "ready.json"
-	// Overlap is how far before the watermark a changes listing reaches, to absorb the skew
-	// between bosun's clock and the tracker's.
-	Overlap = 5 * time.Minute
+	// Overlap is how far before the watermark a changes listing reaches.
+	Overlap = tracker.ChangesOverlap
 	// FullEvery is how old the last full listing may be before the next listing is full again.
 	// It catches a change that does not bump the issue's update time.
 	FullEvery = 24 * time.Hour
@@ -48,6 +49,13 @@ type entry struct {
 	Issues    []tracker.Issue `json:"issues"`    // the ready issues as that listing left them
 }
 
+// thread is the comments of one issue as last read.
+type thread struct {
+	Updated  time.Time         `json:"updated"` // the issue's update time when they were read
+	Read     time.Time         `json:"read"`
+	Comments []tracker.Comment `json:"comments"`
+}
+
 // Store is the state of one pass: loaded at its start, saved at its end. It is safe for parallel
 // use.
 type Store struct {
@@ -59,6 +67,7 @@ type Store struct {
 	waiting map[string]bool // the refs whose wait on a blocker the pass has announced
 	seen    map[string][]string
 	turn    string
+	threads map[string]thread
 }
 
 // file is ready.json.
@@ -71,13 +80,15 @@ type file struct {
 	Seen map[string][]string `json:"seen,omitempty"`
 	// Turn is the project the last round of triage candidates started with (Turn).
 	Turn string `json:"turn,omitempty"`
+	// Comments is, by ref, the comments last read of a triage candidate (Comments).
+	Comments map[string]thread `json:"comments,omitempty"`
 }
 
 // Open reads the state at path for a pass that started at now. A file that is missing or does
 // not parse is no state: every listing is then full, and the pass goes on. An empty path keeps
 // nothing on disk, so every listing is full.
 func Open(path string, now time.Time) *Store {
-	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}, seen: map[string][]string{}}
+	s := &Store{path: path, now: now, entries: map[string]entry{}, waiting: map[string]bool{}, seen: map[string][]string{}, threads: map[string]thread{}}
 	if path == "" {
 		return s
 	}
@@ -95,6 +106,9 @@ func Open(path string, now time.Time) *Store {
 			s.seen = f.Seen
 		}
 		s.turn = f.Turn
+		if f.Comments != nil {
+			s.threads = f.Comments
+		}
 	}
 	return s
 }
@@ -114,6 +128,12 @@ type Listing func(since time.Time) ([]tracker.Issue, error)
 // limit, so it may lack changes). A failing list is returned and leaves the key's state as it was, so the
 // watermark does not move.
 func (s *Store) List(key, sig string, list Listing) ([]tracker.Issue, error) {
+	return s.ListWhere(key, sig, ready, list)
+}
+
+// ListWhere is List for another set than the ready issues: a changed issue stays while keep
+// passes it, and is dropped otherwise. keep is asked of the changes only.
+func (s *Store) ListWhere(key, sig string, keep func(tracker.Issue) bool, list Listing) ([]tracker.Issue, error) {
 	s.mu.Lock()
 	e, ok := s.entries[key]
 	s.mu.Unlock()
@@ -122,7 +142,7 @@ func (s *Store) List(key, sig string, list Listing) ([]tracker.Issue, error) {
 	if !full {
 		changes, err := list(e.Watermark.Add(-Overlap))
 		if err == nil {
-			return s.merge(key, sig, e, changes), nil
+			return s.merge(key, sig, e, keep, changes), nil
 		}
 		// A changes list that filled its limit may have missed some: take the full list, in this
 		// same pass, rather than keep a set that silently lacks them.
@@ -139,13 +159,13 @@ func (s *Store) List(key, sig string, list Listing) ([]tracker.Issue, error) {
 }
 
 // merge folds changes into e's kept issues and keeps the result under key.
-func (s *Store) merge(key, sig string, e entry, changes []tracker.Issue) []tracker.Issue {
+func (s *Store) merge(key, sig string, e entry, keep func(tracker.Issue) bool, changes []tracker.Issue) []tracker.Issue {
 	kept := map[tracker.Ref]tracker.Issue{}
 	for _, is := range e.Issues {
 		kept[is.Ref] = is
 	}
 	for _, is := range changes {
-		if is.State == tracker.Open && !is.PullRequest && ready(is) {
+		if keep(is) {
 			kept[is.Ref] = is
 		} else {
 			delete(kept, is.Ref)
@@ -163,8 +183,34 @@ func (s *Store) merge(key, sig string, e entry, changes []tracker.Issue) []track
 }
 
 func ready(is tracker.Issue) bool {
-	return slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.Label) })
+	return is.State == tracker.Open && !is.PullRequest && slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.Label) })
 }
+
+// Comments returns the comments of ref, an issue last updated at updated: those last read, while
+// the issue's update time is the same and the read is not FullEvery old, else what read gives,
+// which is kept. An edit of a comment need not change that time, which is why they age out. A
+// nil Store, or a zero updated, reads.
+func (s *Store) Comments(ref string, updated time.Time, read func() ([]tracker.Comment, error)) ([]tracker.Comment, error) {
+	if s == nil || updated.IsZero() {
+		return read()
+	}
+	s.mu.Lock()
+	t, ok := s.threads[ref]
+	s.mu.Unlock()
+	if ok && t.Updated.Equal(updated) && !s.expired(t) {
+		return slices.Clone(t.Comments), nil
+	}
+	comments, err := read()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.threads[ref] = thread{Updated: updated, Read: s.now, Comments: comments}
+	s.mu.Unlock()
+	return slices.Clone(comments), nil
+}
+
+func (s *Store) expired(t thread) bool { return s.now.Sub(t.Read) >= FullEvery || t.Read.After(s.now) }
 
 // New reports whether refs, what the listing key found ready, holds one its last call did not.
 // The first call of a key reports none: there is nothing to compare with.
@@ -223,7 +269,8 @@ func (s *Store) Save() error {
 		return nil
 	}
 	s.mu.Lock()
-	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen, Turn: s.turn}
+	maps.DeleteFunc(s.threads, func(_ string, t thread) bool { return s.expired(t) })
+	f := file{Listings: s.entries, Waiting: slices.Sorted(maps.Keys(s.waiting)), Seen: s.seen, Turn: s.turn, Comments: s.threads}
 	b, err := json.MarshalIndent(f, "", "  ")
 	s.mu.Unlock()
 	if err != nil {

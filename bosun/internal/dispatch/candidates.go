@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
@@ -151,7 +152,7 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 		if err := r.breakerState(ctx, reader, repo, trusted); err != nil {
 			r.fail(repo, fmt.Errorf("triage: %s: %w", repo, err))
 		}
-		issues, err := reader.TriageCandidates(ctx, repo)
+		issues, err := r.triageListing(ctx, reader, repo)
 		if err != nil {
 			r.fail(repo, fmt.Errorf("triage: %s: %w", repo, err))
 			r.unlisted[repo] = true
@@ -169,6 +170,39 @@ func (r *run) triageTriageCandidates(ctx context.Context, repos []string, left s
 	}
 	r.startTriages(ctx, r.inTurn(us), &left)
 	return left
+}
+
+// triageListing lists repo's triage candidates, oldest first. A project from an owner's wildcard is
+// answered from the pass's one search of the owner, where the tracker has one.
+func (r *run) triageListing(ctx context.Context, reader tracker.Triager, repo string) ([]tracker.Issue, error) {
+	owner := r.cfg.FromWildcard[repo]
+	search, ok := reader.(tracker.OwnerTriager)
+	if owner == "" || !ok {
+		return reader.TriageCandidates(ctx, repo)
+	}
+	l, ok := r.candidateOwners[owner]
+	if !ok {
+		list := func(since time.Time) ([]tracker.Issue, error) {
+			return search.TriageCandidatesInOwner(ctx, owner, since)
+		}
+		var all []tracker.Issue
+		var err error
+		if r.Ready == nil {
+			all, err = list(time.Time{})
+		} else {
+			all, err = r.Ready.ListWhere("triage "+owner+"/*", "candidates", tracker.ListedForTriage, list)
+		}
+		l = byRepo(all, err)
+		r.candidateOwners[owner] = l
+	}
+	issues, err := l.of(repo)
+	if errors.Is(err, tracker.ErrTruncated) { // more than one search reads: each repo lists its own
+		return reader.TriageCandidates(ctx, repo)
+	}
+	slices.SortStableFunc(issues, func(a, b tracker.Issue) int {
+		return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.Ref.N, b.Ref.N))
+	})
+	return issues, err
 }
 
 // inTurn orders us one project at a time, in turn, each project's newest issue first. The project
@@ -342,7 +376,7 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	if needsInfo && !u.follows() {
 		return skip("needs-info, it waits on its reporter")
 	}
-	comments, err := reader.Comments(ctx, is.Ref)
+	comments, err := r.Ready.Comments(ref, is.Updated, func() ([]tracker.Comment, error) { return reader.Comments(ctx, is.Ref) })
 	if err != nil {
 		return u, false, err
 	}

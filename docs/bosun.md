@@ -430,9 +430,12 @@ listing, a signature of the filter, and the ready issues as that pass left them.
 - A missing, unreadable or corrupt `ready.json` means a full list, never an error that stops the
   tick. A file that cannot be written is reported on stdout and costs the next pass a full list.
 
+The [triage candidates](#which-issues) of an owner wildcard are kept the same way, under
+`triage <owner>/*`.
+
 Linear and private (beadwork) listings are not kept: they list in full every pass. The
 expansion of an owner wildcard (`projects."<owner>/*"`) lists the owner's repos in full every
-tick; only the ready-issue listing is incremental.
+tick; only the ready-issue and triage-candidate listings are incremental.
 
 #### Blocked issues
 
@@ -860,12 +863,24 @@ fails the load, since the dispatch caps hold the triage agents; an empty trusted
 
 ### Which issues
 
-The open GitHub issues (`gh api repos/<repo>/issues`, through the [ETag cache](#the-etag-cache))
-with none of `ready-for-agent`, `ready-for-human` and `wontfix`, whose record is a `TODO` record
+The open GitHub issues with none of `ready-for-agent`, `ready-for-human` and `wontfix`, whose record is a `TODO` record
 of kind `triage` (`refresh` writes it, [ADR 0018](adr/0018-attention-reads-triage-and-events-from-the-note.md);
 bosun writes it when the issue has no record at all). The
 [filter](#filter) does not apply: a new issue is rarely assigned. Linear and private
 (beadwork) issues are not triaged here, and a Linear project says so once.
+
+A named project lists its own (`gh api repos/<repo>/issues`, through the
+[ETag cache](#the-etag-cache)). The projects of an `<owner>/*` table are answered from one search
+of the owner's issues (`gh api --paginate search/issues?...`), kept in `ready.json` under
+`triage <owner>/*` and brought up to date by watermark, as the
+[ready issues](#ready-issues-since-the-last-pass) are: the changes since the last pass, the full
+list once a day. An owner with 1000 or more candidates, more than one search reads, has each repo
+list its own instead.
+
+A candidate's comments are kept in `ready.json` too, and read again only once the issue's update
+time moves, or a day after they were read (editing a comment need not move it). So a pass in which
+nothing changed makes no call per repository or per candidate. The
+[circuit breaker](#the-circuit-breaker) reads the comments of a triage that just ran afresh.
 
 Never picked, said once on the output (`triage: acme/web#7: not triaged: an epic parent`): an
 issue with sub-issues, and one labelled `needs-info` that no triage of bosun's is waiting on. A

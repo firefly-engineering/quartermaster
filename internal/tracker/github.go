@@ -28,14 +28,33 @@ func NewGitHub(run Runner) *GitHub { return &GitHub{run: run} }
 
 var _ Tracker = (*GitHub)(nil)
 
+// closedByFields is what says what closed an issue, a commit or a PR, and closedEvents reads it.
+const closedByFields = `timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
+  nodes { ... on ClosedEvent { closer { __typename ... on Commit { url } ... on PullRequest { url } } } }
+}`
+
+type closedEvents struct {
+	Nodes []struct {
+		Closer *struct {
+			URL string `json:"url"`
+		} `json:"closer"`
+	} `json:"nodes"`
+}
+
+// closer is the URL of what last closed the issue, "" when none is recorded.
+func (e closedEvents) closer() string {
+	if n := e.Nodes; len(n) > 0 && n[len(n)-1].Closer != nil {
+		return n[len(n)-1].Closer.URL
+	}
+	return ""
+}
+
 // closerQuery asks GitHub what closed an issue, a commit or a PR, which the REST issue has no
 // field for.
 const closerQuery = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {
-        nodes { ... on ClosedEvent { closer { __typename ... on Commit { url } ... on PullRequest { url } } } }
-      }
+      ` + closedByFields + `
     }
   }
 }`
@@ -66,13 +85,7 @@ type closerReply struct {
 	Data struct {
 		Repository *struct {
 			Issue *struct {
-				TimelineItems struct {
-					Nodes []struct {
-						Closer *struct {
-							URL string `json:"url"`
-						} `json:"closer"`
-					} `json:"nodes"`
-				} `json:"timelineItems"`
+				TimelineItems closedEvents `json:"timelineItems"`
 			} `json:"issue"`
 		} `json:"repository"`
 	} `json:"data"`
@@ -156,10 +169,7 @@ func (g *GitHub) closedBy(ctx context.Context, ref Ref) (string, error) {
 	if r.Data.Repository == nil || r.Data.Repository.Issue == nil {
 		return "", fmt.Errorf("%s is not on GitHub: %w", ref, ErrNotFound)
 	}
-	if n := r.Data.Repository.Issue.TimelineItems.Nodes; len(n) > 0 && n[len(n)-1].Closer != nil {
-		return n[len(n)-1].Closer.URL, nil
-	}
-	return "", nil
+	return r.Data.Repository.Issue.TimelineItems.closer(), nil
 }
 
 // listed is one element of `gh issue list --json`.
