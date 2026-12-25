@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -375,6 +377,52 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	}
 	if !slices.EqualFunc(e.gh.stacks, [][]int{{1, 2, 3}}, slices.Equal) {
 		t.Errorf("stacks after the update %v", e.gh.stacks)
+	}
+}
+
+// After a re-dispatch, a worker whose report is byte-identical to its previous run's (same
+// bookmark, title, body and summary) is applied and published rather than read as stalled.
+func TestPublishIdenticalReportAfterRerun(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+	})
+	e.rec.Rex = rx.Client()
+	e.commit("main", "feat", map[string]string{"1.txt": "1\n"})
+	e.report(Change{"feat", "one", "body"})
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	firstHash := e.v.get("r-7").Report
+	oldHead := e.originHas("feat")
+	if firstHash == "" || oldHead == "" {
+		t.Fatalf("first publish: report=%q head=%q", firstHash, oldHead)
+	}
+
+	e.rerun()
+	if _, err := e.v.store.Update(t.Context(), date, "t", "r-7", func(r *record.Record) error {
+		r.Pane = "w1/p1"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.v.get("r-7"); r.Report != "" {
+		t.Fatalf("after rerun claim: report=%q, want empty", r.Report)
+	}
+	e.commit("feat", "feat", map[string]string{"2.txt": "2\n"})
+	e.report(Change{"feat", "one", "body"})
+
+	applied, skipped := e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if r := e.v.get("r-7"); r.State != note.InReview || r.Report != firstHash {
+		t.Errorf("record after second publish: %+v", r)
+	}
+	if nowHead := e.originHas("feat"); nowHead == oldHead || !e.signed(nowHead) {
+		t.Errorf("origin's feat %s, was %s", nowHead, oldHead)
 	}
 }
 

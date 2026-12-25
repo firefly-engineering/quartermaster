@@ -63,5 +63,6 @@ func (r *Record) Claim(summary, date string) error {
 		return err
 	}
 	r.Publish = "" // a new run: what an earlier one left awaiting publication is its own
+	r.Report = ""  // a new run: any report in the checkout is this run's
 	return r.Move(note.InProgress, summary, date)
 }

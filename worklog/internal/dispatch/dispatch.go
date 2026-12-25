@@ -421,6 +421,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, err
 	}
 	res.Workspace = ws
+	// A sandboxed run starts with no report from the run before, so refresh never confuses an
+	// earlier report with this run's.
+	if res.Reused && harness.Sandbox != "" {
+		if err := removeReport(ws); err != nil {
+			return Result{}, fmt.Errorf("removing the previous run's report: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
+		}
+	}
 	// A clone reused for a sandboxed run cannot fetch: origin's branches go in as a file.
 	bundled := res.Reused && harness.Sandbox != "" && IsClone(ws)
 	if bundled {

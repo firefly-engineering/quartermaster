@@ -196,7 +196,7 @@ func TestRefreshAppliesWaitingReportOnce(t *testing.T) {
 		t.Errorf("record %+v", r)
 	}
 
-	// Moved back to IN_PROGRESS (a re-dispatch) with the same file there: not applied twice.
+	// Moved back to IN_PROGRESS within the same run with the same file there: not applied twice.
 	r.State, r.Summary = note.InProgress, "back at it"
 	if _, err := v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) { return "t", tx.Update(r) }); err != nil {
 		t.Fatal(err)
@@ -224,10 +224,37 @@ func TestRefreshMarksInReviewReportAwaitingPublication(t *testing.T) {
 	if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Report == "" || r.Summary != "done, see" {
 		t.Errorf("record %+v", r)
 	}
-	// Applying it again changes nothing.
+	// Applying it again in the same run changes nothing.
 	before := v.all()
-	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before {
-		t.Errorf("applied %+v", applied)
+	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before ||
+		len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "applied already") {
+		t.Errorf("second refresh in same run: applied %+v, skipped %+v", applied, skipped)
+	}
+	// Claimed for a new run, the exact same report bytes are applied once more, and not twice.
+	if _, err := v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) {
+		r, err := tx.Get("w")
+		if err != nil {
+			return "", err
+		}
+		if err := r.Move(note.InReview, "in review: r#1", date); err != nil {
+			return "", err
+		}
+		if err := r.Claim("again", date); err != nil {
+			return "", err
+		}
+		return "t", tx.Update(r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	firstHash := r.Report
+	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 1 ||
+		applied[0].Publish != record.PublishAwaiting || applied[0].Report != firstHash {
+		t.Fatalf("after claim: applied %+v, skipped %+v", applied, skipped)
+	}
+	before = v.all()
+	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before ||
+		len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "applied already") {
+		t.Errorf("second refresh after claim: applied %+v, skipped %+v", applied, skipped)
 	}
 }
 

@@ -31,7 +31,7 @@ import (
 // with no link, and each bookmark it names must be one of its clone's.
 
 // ReportFile is the report's path, relative to the checkout's root. It is never committed.
-const ReportFile = ".quartermaster/report.json"
+const ReportFile = dispatch.ReportFile
 
 // The limits on a report.
 const (

@@ -143,6 +143,50 @@ func TestClaimBatchUnreadableRecord(t *testing.T) {
 	}
 }
 
+// TestClaimClearsReportAndUnclaimRestores: claiming a record drops its previous run's report
+// hash (and publish mark), and unclaiming puts both back.
+func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
+	t.Parallel()
+	for name, seed := range map[string]*Record{
+		"in review with report": {
+			Ref: ref(t, "o/r#1"), State: note.InReview, Summary: "in review: r#1", Report: "deadbeef",
+		},
+		"waiting with report and publish refused": {
+			Ref: ref(t, "o/r#2"), State: note.Waiting, Summary: "publish refused: deny: x", Report: "cafebabe", Publish: PublishRefused,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newStore(t, false)
+			rec, err := s.Create(t.Context(), day, "test", seed.Clone())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := dump(t, s)
+			var prev []*Record
+			if _, err := s.Mutate(t.Context(), day, "test", func(tx *Tx) (_ string, err error) {
+				prev, err = tx.Claim(rec.ID, "again", day, func(r *Record) { r.Pane, r.WS = "p9", "/ws/9" })
+				return "claim", err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			claimed, err := s.Get(rec.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if claimed.Report != "" || claimed.Publish != "" {
+				t.Errorf("claimed: report=%q publish=%q, want both empty", claimed.Report, claimed.Publish)
+			}
+			if err := s.Unclaim(t.Context(), day, "test", prev); err != nil {
+				t.Fatal(err)
+			}
+			if got := dump(t, s); got != before {
+				t.Errorf("unclaimed:\n%s\nwant:\n%s", got, before)
+			}
+		})
+	}
+}
+
 // dump is every record of s as written, what a test compares to see that nothing changed.
 func dump(t *testing.T, s *Store) string {
 	t.Helper()

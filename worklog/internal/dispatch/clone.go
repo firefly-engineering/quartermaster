@@ -15,6 +15,26 @@ import (
 // lives there, and a commit that took it would carry it to the remote.
 const excluded = ".quartermaster/"
 
+// ReportFile is a sandboxed worker's report path, relative to the checkout's root (ADR 0025).
+// It is never committed.
+const ReportFile = ".quartermaster/report.json"
+
+// removeReport deletes any report file left in ws by an earlier run, without following a
+// symlink at `.quartermaster` or at the report path itself and without running git or jj in the
+// checkout. A `.quartermaster` that is not a directory (such as a symlink out of the checkout)
+// is refused.
+func removeReport(ws string) error {
+	dir := filepath.Join(ws, filepath.Dir(ReportFile))
+	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return os.RemoveAll(filepath.Join(ws, ReportFile))
+}
+
 // IsClone reports whether the checkout at ws is a clone of its project (a sandboxed run's), as
 // opposed to a workspace or worktree of it (ADR 0004). It is told by the checkout itself: a clone
 // owns its store, a `.jj/repo` directory (a workspace's is a file pointing into the project's),

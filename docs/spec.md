@@ -1248,6 +1248,11 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
      found at the path is reused as it is, and so is a workspace or worktree there, whatever the
      harness's `sandbox` is by then.
+     A checkout reused by a sandboxed harness has any `.quartermaster/report.json` left by the run
+     before removed before the agent starts, without following a symlink or running git or jj in
+     the checkout (a `.quartermaster` that is not a directory is refused), and claiming the record
+     clears its `report` hash (put back on a failed prompt paste), so the new run's report is
+     applied even when its bytes match the previous run's.
      A clone reused by a sandboxed harness cannot fetch, so before the agent starts the worklog
      writes origin's branches into it as `.quartermaster/origin.bundle` (`refs/remotes/origin/*`),
      and the prompt says how to take them (`dispatch.BundleNote`). It runs no git or jj in the
