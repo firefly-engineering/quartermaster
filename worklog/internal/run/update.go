@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -266,7 +267,7 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 			with.Followups = mergeFollowups(rec.Followups, u.Followups)
 			rec = with
 		}
-		if r.rep.State == ReportInReview && d.Publish != nil {
+		if r.rep.State == publish.ReportInReview && d.Publish != nil {
 			var reason string
 			if u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force); reason != "" {
 				l.Held, l.Skipped, l.Unpublished = u.pub.held, reason, reason
@@ -295,7 +296,7 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 		if r = d.readReport(ctx, rec.WS, ""); r.reason != "" {
 			l.Unpublished = r.reason
 			l.Reasons = append(l.Reasons, "not published: "+r.reason)
-		} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
+		} else if r.rep.Hash != rec.Report || r.rep.State != publish.ReportInReview {
 			l.Unpublished = "the report changed since it was applied"
 			l.Reasons = append(l.Reasons, "not published: "+l.Unpublished)
 		} else {

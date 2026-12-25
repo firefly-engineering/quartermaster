@@ -22,6 +22,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
@@ -748,7 +749,7 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), reportBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), reportBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	project := t.TempDir()
@@ -853,7 +854,7 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), reportBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), reportBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	d := vaultDeps(t, map[string]string{
@@ -932,7 +933,7 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(dir, ".quartermaster"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, run.ReportFile), []byte(content), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, publish.ReportFile), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return dir

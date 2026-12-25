@@ -22,7 +22,7 @@ import (
 // followUps files rep's follow-ups for rec's run and returns them as the record keeps them. One
 // the record holds already, by title and repository, is left out: a later report of the run may
 // say it again.
-func (d Deps) followUps(ctx context.Context, rec *record.Record, rep Report) (out []record.Followup, warnings []string) {
+func (d Deps) followUps(ctx context.Context, rec *record.Record, rep publish.Report) (out []record.Followup, warnings []string) {
 	owner, name, _ := dispatch.SplitCheckout(rec.WS)
 	run := owner + "/" + name
 	// Linear's issues are not filed, nor a private task's run's: its text may be private.

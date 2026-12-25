@@ -30,6 +30,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -329,17 +330,11 @@ const NoPush = "Do not push, do not open or edit a pull request, and do not ask 
 // no worklog tool: the worker commits, writes its report file and stops. The report is read by
 // refresh as hostile input (spec §9.2); the file is never committed. It names no tool of the
 // worklog.
-const ClosingSandboxed = "When this is done, commit your work, leaving `.quartermaster/` out of every commit. " +
-	NoPush + "Once your report is written, your work is published from outside. " +
-	"Then write your report to `.quartermaster/report.json` as one JSON object: " +
-	"{\"state\": \"IN_REVIEW\" or \"WAITING\", \"summary\": \"<plain text, no links>\", " +
-	"\"changes\": [{\"bookmark\": \"<name>\", \"title\": \"<one line>\", \"body\": \"<markdown>\"}]}. " +
-	"IN_REVIEW: the work is ready to be published, with one change per bookmark of your commits, bottom of the stack first. " +
-	"Create each bookmark you name on its commit before you write the report: a report naming a bookmark that does not exist is refused. " +
-	"WAITING: you cannot go on, and the summary starts with `" + record.QuestionPrefix + "` or `" + record.StuckPrefix + "`, with no changes. " +
-	"Either report may add \"followups\": [{\"title\": \"<one line>\", \"body\": \"<markdown>\", \"repo\": \"<owner/repo, optional>\"}], " +
-	"at most three, filed for you as issues: each is something you found beside the ticket that deserves its own issue, never a part of the ticket left undone. " +
-	"Then stop."
+func ClosingSandboxed() string {
+	return "When this is done, commit your work, leaving `" + publish.ReportDir + "/` out of every commit. " +
+		NoPush + "Once your report is written, your work is published from outside. " +
+		publish.ReportFormat() + " Then stop."
+}
 
 // ClosingLead starts every closing line (Closing), whatever it names: refresh ends a reply at
 // the next one.

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // TestWake: a verb run by hand that changes a record or publishes writes [bosun] wake; a read,
@@ -25,8 +27,8 @@ func TestWake(t *testing.T) {
 		"\nreport: " + hex.EncodeToString(sum[:]) + "\npublish: awaiting\n---\n"
 	cfg := filepath.Join(h.home, ".config", "quartermaster", "worklog.toml")
 	for path, content := range map[string]string{
-		filepath.Join(ws, ".quartermaster", "report.json"): string(report),
-		filepath.Join(repo, "worklog", "items", "r-7.md"):  rec,
+		filepath.Join(ws, publish.ReportFile):             string(report),
+		filepath.Join(repo, "worklog", "items", "r-7.md"): rec,
 		cfg: "[vault]\nrepo = " + strconv.Quote(repo) + "\n[bosun]\nwake = " + strconv.Quote(wake) +
 			"\n[projects.\"o/r\"]\npath = " + strconv.Quote(project) + "\n",
 	} {

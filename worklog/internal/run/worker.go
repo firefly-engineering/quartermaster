@@ -8,6 +8,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -23,7 +24,7 @@ const ReportRefusedPrefix = record.ReportRefusedPrefix
 // worker did: idleIn its pane, or the summary of its exit. The reason quotes the report, which
 // the worker wrote, so it is cut to plain text as a summary is.
 func RefusedSummary(reason, worker string) string {
-	return StalledPrefix + " " + PlainText(reason) + "; " + worker
+	return StalledPrefix + " " + publish.PlainText(reason) + "; " + worker
 }
 
 // idleIn is what a worker idle in pane does.

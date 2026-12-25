@@ -11,6 +11,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -18,10 +19,9 @@ import (
 // ClosingReviewer ends a publisher's reviewer's prompt (publish.review, spec §9.2): the verdict
 // file and its shape. The worklog skill keys the reviewer's instructions off it. It names no tool
 // of the worklog: the reviewer runs sandboxed.
-const ClosingReviewer = "When you have judged, write your verdict to `" + sandbox.VerdictFile + "` in your working directory, " +
-	"as one JSON object written to a temporary file there and renamed into place: " +
-	"{\"verdict\": \"approve\" or \"refuse\", \"reason\": \"<plain text, no links>\", \"commits\": [\"<each commit id above, in full>\"]}. " +
-	"Change nothing else. " + send.NoPush + "Then stop."
+func ClosingReviewer() string {
+	return publish.VerdictFormat() + " Change nothing else. " + send.NoPush + "Then stop."
+}
 
 // ReviewRun is a reviewer's run on a sandboxed run's reported changes.
 type ReviewRun struct {
@@ -112,7 +112,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := c.AgentPrompt(ctx, pane, harness.Prompt(r.Prompt+"\n\n"+ClosingReviewer)); err != nil {
+	if err := c.AgentPrompt(ctx, pane, harness.Prompt(r.Prompt+"\n\n"+ClosingReviewer())); err != nil {
 		return "", fmt.Errorf("%w; the reviewer's tab, pane %s, is left in place", err, pane)
 	}
 	return pane, nil

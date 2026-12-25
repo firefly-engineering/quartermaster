@@ -345,7 +345,7 @@ func TestCommentsToLiveUnsandboxedPane(t *testing.T) {
 					t.Errorf("rex writes lack %q:\n%s", want, w)
 				}
 			}
-			if strings.Contains(w, send.ClosingSandboxed) {
+			if strings.Contains(w, send.ClosingSandboxed()) {
 				t.Errorf("unsandboxed worker got ClosingSandboxed:\n%s", w)
 			}
 		})

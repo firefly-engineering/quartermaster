@@ -11,6 +11,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
@@ -83,7 +84,7 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 			e := newPubEnv(t)
 			e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 			e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", c.message)
-			e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 			fail := e.fakeSigner(c.behavior)
 			e.write(fail, c.line+"\n")
 
@@ -156,7 +157,7 @@ func TestPublishRetriesALostSigningAgent(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 	fail := e.fakeSigner("drop")
 	e.write(fail, "once "+agentLost+"\n")
 	applied, skipped := e.v.run(e.rec)
@@ -173,7 +174,7 @@ func TestPublishRefusesAMissingKey(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 	e.editJJConfig("key = \"", "key = \"/nonexistent")
 	applied, _ := e.v.run(e.rec)
 	if !slices.ContainsFunc(applied, func(a Applied) bool { return a.To == "WAITING" }) {
@@ -190,7 +191,7 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 
 	// Apply the report first with no publisher configured so the record is already awaiting with
 	// the worker's summary ("done").
@@ -277,7 +278,7 @@ func TestPublishNeverDropsSigning(t *testing.T) {
 			} else {
 				e.gitCommit("main", "feat", map[string]string{"a.txt": "a\n"})
 			}
-			e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
+			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "b"})
 
 			origJJ := e.rec.JJ
 			calls := 0

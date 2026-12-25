@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // offTrunk is the visible commits of repo, a jj repository, that are neither on trunk, as
@@ -46,7 +46,7 @@ func TestClosePublishedRunLeavesNoCommit(t *testing.T) {
 				commit = e.gitCommit
 			}
 			commit("main", "feat", map[string]string{"a.txt": "a\n"})
-			e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
+			e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
 			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 			}
@@ -101,7 +101,7 @@ func TestCloseRefusedRunLeavesNoCommit(t *testing.T) {
 			} else {
 				e.gitCommit("main", "feat", deny)
 			}
-			e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
+			e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
 			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 			}

@@ -11,11 +11,11 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // reportOf writes the worker's report of rep in e's clone.
-func (e *pubEnv) reportOf(rep run.Report) {
+func (e *pubEnv) reportOf(rep publish.Report) {
 	e.t.Helper()
 	b, err := json.Marshal(rep)
 	if err != nil {
@@ -24,7 +24,7 @@ func (e *pubEnv) reportOf(rep run.Report) {
 	if err := os.MkdirAll(filepath.Join(e.ws, ".quartermaster"), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
-	e.write(filepath.Join(e.ws, run.ReportFile), string(b))
+	e.write(filepath.Join(e.ws, publish.ReportFile), string(b))
 }
 
 func followupEnv(t *testing.T) (*pubEnv, *trackertest.Fake) {
@@ -44,8 +44,8 @@ func followupEnv(t *testing.T) (*pubEnv, *trackertest.Fake) {
 func TestRefreshFilesFollowups(t *testing.T) {
 	t.Parallel()
 	e, f := followupEnv(t)
-	e.reportOf(run.Report{State: run.ReportInReview, Summary: "done", Changes: []run.Change{{Bookmark: "feat", Title: "a", Body: "b"}},
-		Followups: []run.Followup{
+	e.reportOf(publish.Report{State: publish.ReportInReview, Summary: "done", Changes: []publish.Change{{Bookmark: "feat", Title: "a", Body: "b"}},
+		Followups: []publish.ReportFollowup{
 			{Title: "ping @bob", Body: "Thanks @alice. Fixes #1.\n\n<img src=x>"},
 			{Title: "other", Body: "b", Repo: "o/other"},
 			{Title: "elsewhere", Body: "b", Repo: "x/y"},
@@ -85,8 +85,8 @@ func TestRefreshRetriesAFailedFiling(t *testing.T) {
 	t.Parallel()
 	e, f := followupEnv(t)
 	f.FailFile("o/r", errors.New("HTTP 500"))
-	e.reportOf(run.Report{State: run.ReportInReview, Summary: "done", Changes: []run.Change{{Bookmark: "feat", Title: "a", Body: "b"}},
-		Followups: []run.Followup{{Title: "later: \"x\"", Body: "  indented\n\ttab\n---\nend"}}})
+	e.reportOf(publish.Report{State: publish.ReportInReview, Summary: "done", Changes: []publish.Change{{Bookmark: "feat", Title: "a", Body: "b"}},
+		Followups: []publish.ReportFollowup{{Title: "later: \"x\"", Body: "  indented\n\ttab\n---\nend"}}})
 	applied, _ := e.v.run(e.rec)
 	r := e.v.get("r-7")
 	if len(applied) != 1 || r.State != note.InReview || len(r.Followups) != 1 || r.Followups[0].URL != "" || !r.Followups[0].Pending {
@@ -119,7 +119,7 @@ func TestRefreshFollowupsOfAWaitingReport(t *testing.T) {
 		if linear {
 			e.rec.Projects.Repos["o/r"] = config.Project{Path: e.project, Linear: &config.LinearTeam{Team: "acme/ENG"}}
 		}
-		e.reportOf(run.Report{State: run.ReportWaiting, Summary: "stuck: x", Followups: []run.Followup{{Title: "t", Body: "b", Repo: "o/lin"}}})
+		e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "stuck: x", Followups: []publish.ReportFollowup{{Title: "t", Body: "b", Repo: "o/lin"}}})
 		e.v.run(e.rec)
 		r := e.v.get("r-7")
 		if r.State != note.Waiting || len(r.Followups) != 1 || r.Followups[0].Repo != "o/r" || r.Followups[0].Pending {
@@ -140,8 +140,8 @@ func TestRefreshTwoGatherersFileFollowupOnce(t *testing.T) {
 	t.Parallel()
 	e, f := followupEnv(t)
 	e.rec.Run.Store = e.v.store
-	e.reportOf(run.Report{State: run.ReportWaiting, Summary: "question: x?",
-		Followups: []run.Followup{{Title: "found bug", Body: "details"}}})
+	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: x?",
+		Followups: []publish.ReportFollowup{{Title: "found bug", Body: "details"}}})
 	recs, err := e.v.store.List(nil)
 	if err != nil {
 		t.Fatal(err)

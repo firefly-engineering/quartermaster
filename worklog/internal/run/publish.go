@@ -86,7 +86,7 @@ func (e *recordChangedError) Error() string { return e.reason }
 // u is the update so far: the report's, or none. members are a batch's.
 // A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever phase an earlier report left.
-func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []Change, tool string, force bool) (Update, string) {
+func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []publish.Change, tool string, force bool) (Update, string) {
 	res, err := d.publishRun(ctx, rec, members, u.rep != nil, changes, tool, force)
 	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches}
 	var refusal *publish.Refusal
@@ -142,7 +142,7 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 // publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
 // fresh says the report was applied in this update: the verdict gate then judges the run as
 // awaiting, whatever phase an earlier report left on rec.
-func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, changes []Change, tool string, force bool) (published, error) {
+func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, changes []publish.Change, tool string, force bool) (published, error) {
 	var out published
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	repo := owner + "/" + name
@@ -438,7 +438,7 @@ func allowedRefs(rec *record.Record, members []*record.Record) publish.Refs {
 // bookmark sitting on a matched commit moves to its published counterpart. It updates keep with
 // any resolved tracker.Me and reports whether any commit or bookmark moved.
 func (d Deps) reusePublished(ctx context.Context, jj func(...string) (string, error), gitDir, base, prefix string,
-	changes []Change, local, remote map[string]string, keep *publish.Keep) (bool, error) {
+	changes []publish.Change, local, remote map[string]string, keep *publish.Keep) (bool, error) {
 	workerBelow, pubBelow := base, base
 	var lastWorker, lastPub string
 	type bookmarkMove struct{ name, to string }
@@ -737,7 +737,7 @@ func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]string,
 // workspace of the change made beside the run's checkout, and squashes its edits into the change.
 // `{trunk}` in a word is a scratch workspace of trunk, so the formatter is configured from merged
 // code, never from the change. A formatter that fails is a refusal.
-func (d Deps) format(ctx context.Context, project, ws string, argv []string, base, prefix string, changes []Change) error {
+func (d Deps) format(ctx context.Context, project, ws string, argv []string, base, prefix string, changes []publish.Change) error {
 	if d.Format == nil {
 		return &publish.Refusal{Gate: gateFormat, Reason: "no formatter runner"}
 	}
@@ -821,6 +821,13 @@ func firstLine(s string) string {
 		return clip(first, 200)
 	}
 	return clip(first, 200) + " (" + clip(strings.TrimSpace(rest[strings.LastIndex(rest, "\n")+1:]), 200) + ")"
+}
+
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "..."
+	}
+	return s
 }
 
 // pull is a PR as the API returns it.

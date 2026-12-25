@@ -81,7 +81,7 @@ func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, 
 // already refused in publish.Check). jj reads the project's store, gitDir its git directory; base
 // is trunk and top the top change.
 func (d Deps) review(ctx context.Context, rec *record.Record, repo string, jj func(...string) (string, error),
-	gitDir, base, top string, changes []Change, commits []string) (string, error) {
+	gitDir, base, top string, changes []publish.Change, commits []string) (string, error) {
 	if rec.Phase == record.PhaseReview {
 		return "", nil
 	}
@@ -125,7 +125,7 @@ func (d Deps) ticket(ctx context.Context, rec *record.Record) (string, error) {
 
 // reviewPrompt asks the reviewer its one question about the run in ws of repo: should its
 // changes, fork..top, be pushed for review? The worker's PR text is fenced, as data.
-func reviewPrompt(repo, ws, ticket, fork, top string, changes []Change, commits []string) string {
+func reviewPrompt(repo, ws, ticket, fork, top string, changes []publish.Change, commits []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You review a sandboxed agent's run on %s before quartermaster's publisher pushes it. "+
 		"Answer one question: should these changes be pushed for review? Judge them; fix nothing.\n\n", repo)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
@@ -55,7 +56,7 @@ func TestPublishRebasesOntoMovedTrunk(t *testing.T) {
 			}
 			e.trunkMoves(map[string]string{"other.txt": "o\n", ".github/workflows/ci.yml": "on: push\n"})
 			head := e.originHas("main")
-			e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+			e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 			applied, skipped := e.v.run(e.rec)
 			if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -80,7 +81,7 @@ func TestPublishConflictKeepsOldBase(t *testing.T) {
 	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
 	e.trunkMoves(map[string]string{"1.txt": "trunk's\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -105,7 +106,7 @@ func TestPublishLaterReportIsNotRebased(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -114,7 +115,7 @@ func TestPublishLaterReportIsNotRebased(t *testing.T) {
 	e.trunkMoves(map[string]string{"other.txt": "o\n"})
 	e.rerun()
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -143,7 +144,7 @@ func TestPublishForkPointRefusals(t *testing.T) {
 			e := newPubEnv(t)
 			e.commit(tc.rev, "feat", map[string]string{tc.file: "x\n"})
 			e.trunkMoves(map[string]string{"other.txt": "o\n"})
-			e.report(run.Change{Bookmark: "feat", Title: "t", Body: "b"})
+			e.report(publish.Change{Bookmark: "feat", Title: "t", Body: "b"})
 			applied, skipped := e.v.run(e.rec)
 			if len(applied) != 1 || applied[0].To != "WAITING" || !strings.Contains(applied[0].Summary, tc.why) {
 				t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -162,7 +163,7 @@ func TestPublishReviewBeforeRebase(t *testing.T) {
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.trunkMoves(map[string]string{"other.txt": "o\n"})
 	head := e.originHas("main")
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 	commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
 	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 		t.Fatalf("applied %+v", applied)
