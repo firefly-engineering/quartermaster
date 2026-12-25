@@ -598,6 +598,13 @@ marker. The `IN_REVIEW` threshold of step 4 is [below](#backpressure).
 A dispatch that fails still takes its slot for the pass, so a broken setup (rex down) tries at
 most `max` issues a pass, not every ready one.
 
+For each project the pick step finds at a cap, the pass prints one line naming the project,
+which cap, the count against it and the records holding the slots:
+`dispatch: o/web: at project cap (3/3): ^web-1, ^web-2, ^web-3`, or
+`dispatch: o/web: at global cap (4/4): ^api-1, ^web-1, ^web-2, ^web-3`. A GitHub project's issues
+are not listed while capped; a Linear project's still are so an unresolved `needs-info` issue gets
+its `question:`. A cap stays an expected skip: it raises no event and starts no stale-skip clock.
+
 ### Backpressure
 
 Step 4 of the ADR: agents must not outrun the developer's reviews. `[dispatch] max_in_review`

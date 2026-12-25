@@ -475,8 +475,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		if left.global <= 0 || left.project[repo] <= 0 {
 			continue // a cap is full: the evidence waits for a slot, and the item is due next pass
 		}
-		left.global--
-		left.project[repo]--
+		r.takeSlot(left, repo, it.ID)
 		var instruction string
 		if len(prs) == 1 {
 			instruction = works[0].ev.instruction(works[0].pr.URL)

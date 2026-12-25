@@ -592,12 +592,16 @@ func TestLinearQuestionIgnoresCaps(t *testing.T) {
 	if len(n.log) != 2 || !strings.HasPrefix(n.log[1], "transition which-repo-eng-1 WAITING") {
 		t.Errorf("log %q", n.log)
 	}
-	// ... but a triage agent needs a slot.
+	// ... but a triage agent needs a slot, and the cap is reported.
 	f = trackertest.New(t)
 	f.Add(linReady(1))
 	n = &notes{day: n.day}
-	if _, err := exec(t, n, nil, f, cfg); err != nil || len(n.log) != 0 {
+	out, err := exec(t, n, nil, f, cfg)
+	if err != nil || len(n.log) != 0 {
 		t.Errorf("err %v, log %q", err, n.log)
+	}
+	if !strings.Contains(out, "dispatch: o/web: at global cap (1/1): ^a\n") {
+		t.Errorf("out = %q, want global cap line naming ^a", out)
 	}
 }
 
@@ -708,16 +712,132 @@ func TestLinearCandidatesNotOptedIn(t *testing.T) {
 	}
 }
 
-// With a cap full, a GitHub project's issues are not even listed.
+// With a cap full, a GitHub project's issues are not even listed, and the pass says why in one
+// line per project, naming the cap, the count against it, and the records holding the slots.
 func TestFullCapListsNothing(t *testing.T) {
 	t.Parallel()
-	f := trackertest.New(t)
-	f.Add(ready("o/a", 1))
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/a", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
-	cfg := ghCfg(1, "o/a")
-	if _, err := exec(t, n, f, nil, cfg); err != nil || len(f.Filters()) != 0 {
-		t.Errorf("err %v, Ready called %d times", err, len(f.Filters()))
+	live := func(repo, id string) worklog.Item {
+		return worklog.Item{Repo: repo, ID: id, State: "IN_PROGRESS", Ws: "/w/" + id}
 	}
+	t.Run("project cap", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/a", 1))
+		f.Add(ready("o/a", 2)) // still one line for the project, not one per issue
+		n := &notes{day: worklog.Day{Items: []worklog.Item{live("o/a", "x")}}}
+		cfg := ghCfg(3, "o/a")
+		cfg.Projects["o/a"].Dispatch.Max = 1
+		s := newSink()
+		var out bytes.Buffer
+		if err := (Pass{Notes: n, GitHub: f, Out: &out, Events: s}).Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.Filters()) != 0 {
+			t.Errorf("Ready called %d times, want 0", len(f.Filters()))
+		}
+		if len(s.raised) != 0 {
+			t.Errorf("events raised = %v, want none", s.raised)
+		}
+		want := "dispatch: o/a: at project cap (1/1): ^x\n"
+		if out.String() != want {
+			t.Errorf("out = %q, want %q", out.String(), want)
+		}
+	})
+	t.Run("project cap passes over one project while another with a free slot runs", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/a", 1))
+		f.Add(ready("o/b", 1))
+		// Unsorted in day.Items to check the line sorts record ids.
+		n := &notes{day: worklog.Day{Items: []worklog.Item{live("o/a", "a-9"), live("o/a", "a-2")}}}
+		cfg := ghCfg(5, "o/a", "o/b")
+		cfg.Projects["o/a"].Dispatch.Max = 2
+		out, err := exec(t, n, f, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.Filters()) != 1 {
+			t.Errorf("Ready called %d times, want 1 (o/b only)", len(f.Filters()))
+		}
+		want := "dispatch: o/a: at project cap (2/2): ^a-2, ^a-9\ndispatch: o/b#1: dispatched ^b-1 in o/b\n"
+		if out != want {
+			t.Errorf("out = %q, want %q", out, want)
+		}
+	})
+	t.Run("free slot prints no cap line", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/a", 1))
+		n := &notes{day: worklog.Day{Items: []worklog.Item{live("o/a", "x")}}}
+		cfg := ghCfg(3, "o/a")
+		cfg.Projects["o/a"].Dispatch.Max = 2
+		out, err := exec(t, n, f, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "cap") {
+			t.Errorf("out = %q, want no cap line", out)
+		}
+		if len(f.Filters()) != 1 {
+			t.Errorf("Ready called %d times, want 1", len(f.Filters()))
+		}
+	})
+	t.Run("global cap names the global cap and all holding records", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/a", 1))
+		f.Add(ready("o/a", 2))
+		f.Add(ready("o/b", 1))
+		// Includes an unconfigured project o/z that also holds a global slot.
+		n := &notes{day: worklog.Day{Items: []worklog.Item{live("o/z", "z-1"), live("o/a", "a-5")}}}
+		cfg := ghCfg(2, "o/a", "o/b")
+		out, err := exec(t, n, f, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.Filters()) != 0 {
+			t.Errorf("Ready called %d times, want 0", len(f.Filters()))
+		}
+		want := "dispatch: o/a: at global cap (2/2): ^a-5, ^z-1\ndispatch: o/b: at global cap (2/2): ^a-5, ^z-1\n"
+		if out != want {
+			t.Errorf("out = %q, want %q", out, want)
+		}
+	})
+	t.Run("slot taken by unblock earlier in the pass is named at cap", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 1))
+		rv := &reviews{
+			prs:    map[string][]automerge.Open{"o/r": {pr(5, "sha1")}},
+			checks: map[string][]automerge.Check{"sha1": {red("lint")}},
+		}
+		n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}}
+		var out bytes.Buffer
+		if err := (Pass{Notes: n, GitHub: f, Reviews: rv, Out: &out}).Run(t.Context(), ghCfg(1, "o/r")); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.Filters()) != 0 {
+			t.Errorf("Ready called %d times, want 0", len(f.Filters()))
+		}
+		if !strings.Contains(out.String(), "dispatch: o/r: at global cap (1/1): ^r-5\n") {
+			t.Errorf("out = %q, want global cap line naming ^r-5", out.String())
+		}
+	})
+	t.Run("slot taken by triage earlier in the pass is named at cap", func(t *testing.T) {
+		t.Parallel()
+		f := triageGH(t, newIssue(2, "ann"), ready("o/r", 1))
+		n := &notes{}
+		out, err := exec(t, n, f, nil, triageCfg(1, "o/r"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.Filters()) != 0 {
+			t.Errorf("Ready called %d times, want 0", len(f.Filters()))
+		}
+		if !strings.Contains(out, "dispatch: o/r: at global cap (1/1): ^r-2\n") {
+			t.Errorf("out = %q, want global cap line naming ^r-2", out)
+		}
+	})
 }
 
 // A TODO record with no marker is retried when it is an issue; a TODO record of another kind
@@ -965,9 +1085,8 @@ func TestCapsCountRunningAgentsByPhase(t *testing.T) {
 func TestQuietPass(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
-	f.Add(ready("o/r", 1))
 	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
-	if out, err := exec(t, n, f, nil, ghCfg(1, "o/r")); err != nil || out != "" {
+	if out, err := exec(t, n, f, nil, ghCfg(2, "o/r")); err != nil || out != "" {
 		t.Errorf("out %q, err %v", out, err)
 	}
 }
