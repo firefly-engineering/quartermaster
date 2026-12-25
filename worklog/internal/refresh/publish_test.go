@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
@@ -223,16 +224,16 @@ func (e *pubEnv) commit(rev, name string, files map[string]string) {
 }
 
 // report writes the worker's IN_REVIEW report of changes, each bookmark with title and body.
-func (e *pubEnv) report(changes ...run.Change) {
+func (e *pubEnv) report(changes ...publish.Change) {
 	e.t.Helper()
-	b, err := json.Marshal(run.Report{State: run.ReportInReview, Summary: "done", Changes: changes})
+	b, err := json.Marshal(publish.Report{State: publish.ReportInReview, Summary: "done", Changes: changes})
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(e.ws, ".quartermaster"), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
-	e.write(filepath.Join(e.ws, run.ReportFile), string(b))
+	e.write(filepath.Join(e.ws, publish.ReportFile), string(b))
 }
 
 // originHas returns the commit origin's branch b is at, "" when it has none.
@@ -276,7 +277,7 @@ func TestPublishConcurrentRefreshes(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "one", Body: "body"})
+	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "body"})
 	recs, err := e.v.store.List(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -303,13 +304,13 @@ func TestPublishChange(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a for @bob", Body: "Adds a. Thanks @alice, fixes #9."})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a for @bob", Body: "Adds a. Thanks @alice, fixes #9."})
 	// Neither an unsandboxed run with a report, nor a sandboxed one with none, is published.
 	plain := filepath.Join(e.root, "o", "r", "plain")
 	if err := os.MkdirAll(filepath.Join(plain, ".quartermaster"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e.write(filepath.Join(plain, run.ReportFile), `{"state":"IN_REVIEW","summary":"x","changes":[{"bookmark":"feat","title":"T","body":"B"}]}`)
+	e.write(filepath.Join(plain, publish.ReportFile), `{"state":"IN_REVIEW","summary":"x","changes":[{"bookmark":"feat","title":"T","body":"B"}]}`)
 	e.v.add("plain", strings.Replace(pubRecord, "harness: box", "harness: plain", 1)+plain+"\n")
 	e.v.add("none", pubRecord+e.clone("issue-8", true)+"\n")
 	before := map[string]string{"plain": string(must(e.v.get("plain").Bytes())), "none": string(must(e.v.get("none").Bytes()))}
@@ -365,7 +366,7 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
 	e.commit("s2", "s3", map[string]string{"3.txt": "3\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"}, run.Change{Bookmark: "s3", Title: "three", Body: "3"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"}, publish.Change{Bookmark: "s3", Title: "three", Body: "3"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -387,7 +388,7 @@ func TestPublishStackThenUpdate(t *testing.T) {
 	e.write(filepath.Join(e.ws, "2.txt"), "2 reworked\n")
 	e.do(e.jj, "", "-R", e.ws, "status") // snapshot: s3 is rebased onto the new s2
 	e.do(e.jj, "", "-R", e.ws, "new", "s3")
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two, reworked", Body: "2"}, run.Change{Bookmark: "s3", Title: "three", Body: "3"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two, reworked", Body: "2"}, publish.Change{Bookmark: "s3", Title: "three", Body: "3"})
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
@@ -422,7 +423,7 @@ func TestPublishIdenticalReportAfterRerun(t *testing.T) {
 	})
 	e.rec.Rex = rx.Client()
 	e.commit("main", "feat", map[string]string{"1.txt": "1\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "one", Body: "body"})
+	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "body"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -443,7 +444,7 @@ func TestPublishIdenticalReportAfterRerun(t *testing.T) {
 		t.Fatalf("after rerun claim: report=%q, want empty", r.Report)
 	}
 	e.commit("feat", "feat", map[string]string{"2.txt": "2\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "one", Body: "body"})
+	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "body"})
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
@@ -473,7 +474,7 @@ func (e *pubEnv) rerun() {
 	}); err != nil {
 		e.t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(e.ws, run.ReportFile)); err != nil {
+	if err := os.Remove(filepath.Join(e.ws, publish.ReportFile)); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -485,7 +486,7 @@ func TestPublishStackGrows(t *testing.T) {
 	e := newPubEnv(t)
 	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -497,7 +498,7 @@ func TestPublishStackGrows(t *testing.T) {
 
 	e.rerun()
 	e.commit("s2", "s3", map[string]string{"3.txt": "3\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"}, run.Change{Bookmark: "s3", Title: "three", Body: "3"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"}, publish.Change{Bookmark: "s3", Title: "three", Body: "3"})
 	pushed := e.recordPushes()
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -532,7 +533,7 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{".github/workflows/ci.yml": "on: push\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "ci", Body: "b"})
+	e.report(publish.Change{Bookmark: "feat", Title: "ci", Body: "b"})
 	applied, _ := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
@@ -605,7 +606,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	e.pol.MaxFiles = 1
 	e.commit("main", "s1", map[string]string{".github/workflows/ci.yml": "on: push\n"})
 	e.commit("s1", "s2", map[string]string{"b.txt": "b\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1"}, run.Change{Bookmark: "s2", Title: "two", Body: "body 2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "body 1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "body 2"})
 	applied, _ := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
@@ -645,7 +646,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	e.write(filepath.Join(e.ws, "a.txt"), "a\n")
 	e.do(e.jj, "", "-R", e.ws, "status")
 	e.do(e.jj, "", "-R", e.ws, "new", "s2")
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1 clean"}, run.Change{Bookmark: "s2", Title: "two", Body: "body 2 clean"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "body 1 clean"}, publish.Change{Bookmark: "s2", Title: "two", Body: "body 2 clean"})
 	applied, skipped = e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || len(applied[0].Forced) != 0 {
 		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
@@ -662,7 +663,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	// Refused again for size only and forced again states only size.
 	e.rerun()
 	e.pol.MaxFiles = 1
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1 size"}, run.Change{Bookmark: "s2", Title: "two", Body: "body 2 size"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "body 1 size"}, publish.Change{Bookmark: "s2", Title: "two", Body: "body 2 size"})
 	applied, _ = e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
@@ -685,7 +686,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	// --force with nothing refused yields today's body byte for byte and clears the key.
 	e.rerun()
 	e.pol.MaxFiles = 10
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1 plain"}, run.Change{Bookmark: "s2", Title: "two", Body: "body 2 plain"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "body 1 plain"}, publish.Change{Bookmark: "s2", Title: "two", Body: "body 2 plain"})
 	// Apply the report without publishing so the record is awaiting publication.
 	recNoPub := e.rec
 	recNoPub.Run.Publish = nil
@@ -742,7 +743,7 @@ func TestPublishRunsNothingOfTheRun(t *testing.T) {
 	e.do(e.git, e.ws, "config", "core.hooksPath", ".githooks")
 	e.write(filepath.Join(e.ws, ".jj", "repo", "config.toml"),
 		"[signing]\nbehavior = \"own\"\nbackend = \"gpg\"\n[signing.backends.gpg]\nprogram = \""+sentinel("clone-signer")+"\"\n")
-	e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
+	e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
 
 	// The project's formatter: configured from trunk ({trunk} holds TRUNK), it adds FORMATTED.
 	formatter := filepath.Join(t.TempDir(), "fmt")
@@ -778,7 +779,7 @@ func TestPublishFormatterFailureRefuses(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "a", Body: "b"})
+	e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
 	e.pol.Format = []string{"false"}
 	applied, _ := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "WAITING" || !strings.HasPrefix(applied[0].Summary, "publish refused: format: feat:") {
@@ -796,7 +797,7 @@ func TestPublishRecordChangedBetweenGatherAndApply(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "one", Body: "1"})
+	e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "1"})
 
 	plan := e.v.gather(e.rec)
 	oldFeat := e.originHas("feat")
@@ -887,7 +888,7 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 			t.Parallel()
 			e := newPubEnv(t)
 			e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-			e.report(run.Change{Bookmark: "feat", Title: "one", Body: "1"})
+			e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "1"})
 			if tc.awaiting {
 				// First refresh with Publish disabled marks the record awaiting with its report hash.
 				recNoPub := e.rec
@@ -953,7 +954,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		t.Parallel()
 		e := newPubEnv(t)
 		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-		e.report(run.Change{Bookmark: "feat", Title: "one", Body: "1"})
+		e.report(publish.Change{Bookmark: "feat", Title: "one", Body: "1"})
 
 		origGit := e.rec.Git
 		failPush := true
@@ -998,7 +999,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		e := newPubEnv(t)
 		e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
 		e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
-		e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+		e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 
 		origGit := e.rec.Git
 		pushes := 0
@@ -1058,7 +1059,7 @@ func TestPublishRewritesCommits(t *testing.T) {
 	e.do(e.jj, "", "-R", e.ws, "metaedit", "-r", "s1", "--author", "Mallory <m@evil.example>",
 		"--author-timestamp", "2020-01-02T03:04:05Z", "-m",
 		"fix #12: ping @alice\n\nThanks @dev. Fixes #7, closes #13.\n\nCo-authored-by: Mallory <m@evil.example>\nCo-authored-by: Pal <pal@example.com>\nSigned-off-by: Mallory <m@evil.example>\n")
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1094,7 +1095,7 @@ func TestPublishBatchClosesItsMembers(t *testing.T) {
 	e.v.add("m-8", "state: IN_PROGRESS\nkind: issue\ntitle: m\nref: o/r#8\nrepo: o/r\nbatch: b\n")
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", "feat: a\n\nFixes #8, fixes #7.\n")
-	e.report(run.Change{Bookmark: "feat", Title: "a", Body: "Fixes #8, fixes #7."})
+	e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "Fixes #8, fixes #7."})
 	applied, skipped := e.v.run(e.rec)
 	if !slices.ContainsFunc(applied, func(a Applied) bool { return a.Item == "b" && a.To == "IN_REVIEW" }) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
@@ -1151,7 +1152,7 @@ func TestPublishReworkedLowerChangeIsRepublished(t *testing.T) {
 			e := newPubEnv(t)
 			e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
 			e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
-			e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+			e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
 			}
@@ -1159,7 +1160,7 @@ func TestPublishReworkedLowerChangeIsRepublished(t *testing.T) {
 
 			e.rerun()
 			tc.rework(e)
-			e.report(run.Change{Bookmark: "s1", Title: "one reworked", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+			e.report(publish.Change{Bookmark: "s1", Title: "one reworked", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 				t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
 			}
@@ -1197,7 +1198,7 @@ func TestPublishReuseAfterRewriteAndFormat(t *testing.T) {
 	e.do(e.jj, "", "-R", e.ws, "metaedit", "-r", "s1", "--author", "Mallory <m@evil.example>",
 		"--author-timestamp", "2020-01-02T03:04:05Z", "-m",
 		"fix #12: ping @alice\n\nThanks @dev. Fixes #7, closes #13.\n\nCo-authored-by: Mallory <m@evil.example>\n")
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1205,7 +1206,7 @@ func TestPublishReuseAfterRewriteAndFormat(t *testing.T) {
 
 	e.rerun()
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	pushed := e.recordPushes()
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
@@ -1231,14 +1232,14 @@ func TestPublishUnchangedCommitsOnlyUpdatesPR(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "old title", Body: "old body"})
+	e.report(publish.Change{Bookmark: "feat", Title: "old title", Body: "old body"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
 	}
 	oldHead := e.originHas("feat")
 
 	e.rerun()
-	e.report(run.Change{Bookmark: "feat", Title: "new title", Body: "new body"})
+	e.report(publish.Change{Bookmark: "feat", Title: "new title", Body: "new body"})
 	pushed := e.recordPushes()
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
@@ -1266,7 +1267,7 @@ func TestPublishMultiCommitBranchReuse(t *testing.T) {
 	e.write(filepath.Join(e.ws, "1b.txt"), "1b\n")
 	e.do(e.jj, "", "-R", e.ws, "commit", "-m", "c1b")
 	e.do(e.jj, "", "-R", e.ws, "bookmark", "set", "--allow-backwards", "s1", "-r", "@-")
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1276,7 +1277,7 @@ func TestPublishMultiCommitBranchReuse(t *testing.T) {
 	// Adding s2 on top leaves multi-commit s1 untouched on origin.
 	e.rerun()
 	e.commit("s1", "s2", map[string]string{"2.txt": "2\n"})
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("second publish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1293,7 +1294,7 @@ func TestPublishMultiCommitBranchReuse(t *testing.T) {
 	e.write(filepath.Join(e.ws, "1b.txt"), "1b reworked\n")
 	e.do(e.jj, "", "-R", e.ws, "status")
 	e.do(e.jj, "", "-R", e.ws, "new", "s2")
-	e.report(run.Change{Bookmark: "s1", Title: "one, reworked", Body: "1"}, run.Change{Bookmark: "s2", Title: "two", Body: "2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one, reworked", Body: "1"}, publish.Change{Bookmark: "s2", Title: "two", Body: "2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("third publish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1313,7 +1314,7 @@ func TestPublishRepublishBasePatch(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "s2", map[string]string{"2.txt": "2\n"})
-	e.report(run.Change{Bookmark: "s2", Title: "two", Body: "body 2"})
+	e.report(publish.Change{Bookmark: "s2", Title: "two", Body: "body 2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("first publish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1327,7 +1328,7 @@ func TestPublishRepublishBasePatch(t *testing.T) {
 	e.write(filepath.Join(e.ws, "2.txt"), "2 reworked\n")
 	e.do(e.jj, "", "-R", e.ws, "status")
 	e.do(e.jj, "", "-R", e.ws, "new", "s2")
-	e.report(run.Change{Bookmark: "s2", Title: "two, reworked", Body: "body 2 reworked"})
+	e.report(publish.Change{Bookmark: "s2", Title: "two, reworked", Body: "body 2 reworked"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("same-base republish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1350,7 +1351,7 @@ func TestPublishRepublishBasePatch(t *testing.T) {
 	e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
 	e.do(e.jj, "", "-R", e.ws, "rebase", "-r", "s2", "-o", "s1")
 	e.do(e.jj, "", "-R", e.ws, "new", "s2")
-	e.report(run.Change{Bookmark: "s1", Title: "one", Body: "body 1"}, run.Change{Bookmark: "s2", Title: "two, stacked", Body: "body 2 stacked"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one", Body: "body 1"}, publish.Change{Bookmark: "s2", Title: "two, stacked", Body: "body 2 stacked"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("moved-base republish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1370,7 +1371,7 @@ func TestPublishRepublishBasePatch(t *testing.T) {
 	// Re-publishing the stack with bases unchanged omits base on every PR.
 	e.gh.patches = nil
 	e.rerun()
-	e.report(run.Change{Bookmark: "s1", Title: "one, v2", Body: "body 1 v2"}, run.Change{Bookmark: "s2", Title: "two, v2", Body: "body 2 v2"})
+	e.report(publish.Change{Bookmark: "s1", Title: "one, v2", Body: "body 1 v2"}, publish.Change{Bookmark: "s2", Title: "two, v2", Body: "body 2 v2"})
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("stack same-base republish: applied %+v\nskipped %+v", applied, skipped)
 	}
@@ -1389,7 +1390,7 @@ func TestPublishRepublishBasePatch(t *testing.T) {
 func TestPublishAfterWaitingReport(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
-	e.reportOf(run.Report{State: run.ReportWaiting, Summary: "question: which db?"})
+	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: which db?"})
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].To != "WAITING" || len(skipped) != 0 {
@@ -1407,7 +1408,7 @@ func TestPublishAfterWaitingReport(t *testing.T) {
 
 	// Developer answered in the worker's pane; worker commits and writes an IN_REVIEW report.
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 	if got := e.rec.Reports(t.Context(), []*record.Record{e.v.get("r-7")}); got["r-7"] == "" {
 		t.Errorf("Reports = %v, want r-7", got)
 	}
@@ -1433,13 +1434,13 @@ func TestPublishRefusedAfterWaitingReport(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.pol.Deny = append(slices.Clone(e.pol.Deny), "secret/**")
-	e.reportOf(run.Report{State: run.ReportWaiting, Summary: "question: which db?"})
+	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: which db?"})
 	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" {
 		t.Fatalf("initial waiting: applied %+v", applied)
 	}
 
 	e.commit("main", "feat", map[string]string{"secret/key": "x\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: key", Body: "Adds key."})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: key", Body: "Adds key."})
 
 	applied, skipped := e.v.run(e.rec)
 	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" ||
@@ -1459,13 +1460,13 @@ func TestPublishRefusedAfterWaitingReport(t *testing.T) {
 func TestPublishAfterWaitingConcurrentSummaryChangeSkips(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
-	e.reportOf(run.Report{State: run.ReportWaiting, Summary: "question: which db?"})
+	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: which db?"})
 	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" {
 		t.Fatalf("initial waiting: applied %+v", applied)
 	}
 
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 
 	origGH := e.rec.GH
 	mutated := false

@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
@@ -27,7 +28,7 @@ func sandboxedWS(t *testing.T, report string) string {
 		if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(report), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(report), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -310,7 +311,7 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 				t.Errorf("applied %+v", applied)
 			}
 
-			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(c.fixed), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(c.fixed), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			rec.Git = bookmarks(t, "feat")
@@ -377,7 +378,7 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 
 			// Rewritten file with different bytes but the same WAITING summary: still writes nothing.
 			sameSummary := `{ "state": "WAITING", "summary": "` + initial.summary + `" }`
-			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(sameSummary), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(sameSummary), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
@@ -389,7 +390,7 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 
 			// Rewritten file with a different WAITING summary: rewrites summary and hash.
 			nextWaiting := `{"state":"WAITING","summary":"question: postgres or sqlite?"}`
-			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(nextWaiting), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(nextWaiting), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
@@ -406,7 +407,7 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 			}
 
 			// Answered in pane, worker writes IN_REVIEW: resumes to IN_PROGRESS awaiting publication.
-			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(reviewReport), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
@@ -473,7 +474,7 @@ func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
 		t.Fatalf("initial waiting: applied %+v", applied)
 	}
 	// Worker writes an IN_REVIEW report whose bookmark does not exist and is idle.
-	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(reviewReport), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	applied, skipped := v.run(rec)
@@ -515,7 +516,7 @@ func TestRewordedQuestionKeepsItsPhase(t *testing.T) {
 	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
 		t.Fatalf("applied %+v", applied)
 	}
-	if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(reviewReport), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	applied, skipped := v.run(rec)

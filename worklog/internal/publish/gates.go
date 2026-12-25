@@ -32,11 +32,11 @@ const (
 const ReviewerStoppedReason = "the reviewer stopped with no verdict for these commits: "
 
 // Verdict is a reviewer's verdict on a run's changes (publish.review), decoded and checked as
-// hostile input by refresh.
+// hostile input by ParseVerdict.
 type Verdict struct {
-	Verdict string   // Approve or Refuse
-	Reason  string   // plain text, its links removed
-	Commits []string // the commits it judged, as full commit ids
+	Verdict string   `json:"verdict"` // Approve or Refuse
+	Reason  string   `json:"reason"`  // plain text, its links removed
+	Commits []string `json:"commits"` // the commits it judged, as full commit ids
 }
 
 // Head is one reported change as the project's store has it.

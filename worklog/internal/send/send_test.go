@@ -16,6 +16,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -962,4 +963,18 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 			t.Errorf("second tab=%q pane=%q, want %q / trunk-claude-haiku", secondTab, secondPane, "🤖 triage trunk-519 second")
 		}
 	})
+}
+
+func TestClosingSandboxed(t *testing.T) {
+	t.Parallel()
+	got := ClosingSandboxed()
+	if !strings.Contains(got, publish.ReportFormat()) {
+		t.Errorf("ClosingSandboxed() does not include publish.ReportFormat():\n%s", got)
+	}
+	if !strings.Contains(got, NoPush+"Once your report is written, your work is published from outside. "+publish.ReportFormat()+" Then stop.") {
+		t.Errorf("ClosingSandboxed() has unexpected structure:\n%s", got)
+	}
+	if strings.Contains(got, "worklog") {
+		t.Errorf("ClosingSandboxed() names worklog:\n%s", got)
+	}
 }

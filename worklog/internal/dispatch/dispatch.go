@@ -502,7 +502,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 	closing := send.Closing(send.Item(rec.ID), res.Path)
 	if harness.Sandbox != "" {
-		closing = send.ClosingSandboxed // no worklog tool inside the boundary
+		closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 	}
 	// A resumed session has the work already.
 	if s.resume {

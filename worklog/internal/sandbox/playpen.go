@@ -96,11 +96,9 @@ type Run struct {
 	Review string
 }
 
-// The files of a reviewer's directory (ReviewDir).
-const (
-	DiffFile    = "diff.patch"   // the changes under review, written before the reviewer starts
-	VerdictFile = "verdict.json" // the reviewer's verdict, which refresh reads as hostile input
-)
+// DiffFile is the changes under review in a reviewer's directory (ReviewDir), written before the
+// reviewer starts.
+const DiffFile = "diff.patch"
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
 func Profile(repo string) string { return "qm-" + strings.Replace(repo, "/", "-", 1) }

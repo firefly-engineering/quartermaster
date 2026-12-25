@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -1451,9 +1452,10 @@ func TestFreshSandboxed(t *testing.T) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
 	}
 	// The prompt ends with the report closing line, which names no worklog tool.
-	if w := f.rex.Writes(); !strings.Contains(w, send.ClosingSandboxed) || strings.Contains(w, send.ClosingLead) || strings.Contains(send.ClosingSandboxed, "worklog") ||
-		!strings.Contains(send.ClosingSandboxed, send.NoPush+"Once your report is written, your work is published from outside. Then write your report") {
-		t.Errorf("rex writes:\n%s\nwant the sandboxed closing line %q, not the worklog's", w, send.ClosingSandboxed)
+	closing := send.ClosingSandboxed()
+	if w := f.rex.Writes(); !strings.Contains(w, closing) || strings.Contains(w, send.ClosingLead) || strings.Contains(closing, "worklog") ||
+		!strings.Contains(closing, send.NoPush+"Once your report is written, your work is published from outside. Then write your report") {
+		t.Errorf("rex writes:\n%s\nwant the sandboxed closing line %q, not the worklog's", w, closing)
 	}
 	b, err := os.ReadFile(policy)
 	if err != nil {
@@ -1493,7 +1495,7 @@ func TestFreshSandboxedPublishesNothing(t *testing.T) {
 			if _, err := f.d.DispatchItem(context.Background(), date, c.item, Fresh, ""); err != nil {
 				t.Fatal(err)
 			}
-			prompt, _, ok := strings.Cut(f.rex.Writes(), send.ClosingSandboxed)
+			prompt, _, ok := strings.Cut(f.rex.Writes(), send.ClosingSandboxed())
 			_, prompt, pasted := strings.Cut(prompt, "paste w1/p9 /") // the launch line
 			_, prompt, prompted := strings.Cut(prompt, "w1/p9 ")
 			if !ok || !pasted || !prompted {
@@ -1634,7 +1636,7 @@ func TestReviewSandboxed(t *testing.T) {
 		t.Fatal(err)
 	}
 	review := sandbox.ReviewDir(dir, "o/r", "issue-11")
-	write(t, filepath.Join(review, sandbox.VerdictFile), `{"verdict":"approve"}`)
+	write(t, filepath.Join(review, publish.VerdictFile), `{"verdict":"approve"}`)
 	records := f.records(t)
 
 	pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n")})
@@ -1648,7 +1650,8 @@ func TestReviewSandboxed(t *testing.T) {
 	// The worker's tab closes first; the reviewer starts in its own directory.
 	want := "close w1/t9\nwindow new w1 r-11 " + review + "\nlabel " + pane + " r-11\npaste " + pane + " " + playpen + " run --policy " + policy +
 		" --profile qm-o-r-review --agent claude -- " + claude + " --model opus\n"
-	if w := f.rex.Writes(); !strings.Contains(w, want) || !strings.Contains(w, "Judge it.\n\n"+ClosingReviewer) || !strings.Contains(ClosingReviewer, send.NoPush) {
+	closing := ClosingReviewer()
+	if w := f.rex.Writes(); !strings.Contains(w, want) || !strings.Contains(w, "Judge it.\n\n"+closing) || !strings.Contains(closing, send.NoPush) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", w, want)
 	}
 	b, err := os.ReadFile(policy)
@@ -1668,7 +1671,7 @@ func TestReviewSandboxed(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(review, sandbox.DiffFile)); err != nil || string(got) != "the diff\n" {
 		t.Errorf("diff %q, %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(review, sandbox.VerdictFile)); err == nil {
+	if _, err := os.Stat(filepath.Join(review, publish.VerdictFile)); err == nil {
 		t.Error("the earlier verdict is left")
 	}
 	if f.records(t) != records {

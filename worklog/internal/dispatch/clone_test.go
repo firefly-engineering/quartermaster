@@ -16,6 +16,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
@@ -84,7 +85,7 @@ func TestFreshSandboxedClonesJJ(t *testing.T) {
 	}
 
 	// The report and anything else under .quartermaster/ stays out of the working-copy commit.
-	write(t, filepath.Join(ws, ".quartermaster", "report.json"), "{}\n")
+	write(t, filepath.Join(ws, publish.ReportFile), "{}\n")
 	write(t, filepath.Join(ws, "work.txt"), "w\n")
 	got := f.run(t, f.jjBin, "-R", ws, "diff", "--summary")
 	if !strings.Contains(got, "work.txt") || strings.Contains(got, ".quartermaster") {
@@ -125,7 +126,7 @@ func TestCloneGit(t *testing.T) {
 	if b := strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "branch", "--show-current")); b != "issue-5" {
 		t.Errorf("branch %q", b)
 	}
-	write(t, filepath.Join(ws, ".quartermaster", "report.json"), "{}\n")
+	write(t, filepath.Join(ws, publish.ReportFile), "{}\n")
 	if got := f.run(t, f.gitBin, "-C", ws, "status", "--porcelain"); got != "" {
 		t.Errorf("status:\n%s", got)
 	}
@@ -198,7 +199,7 @@ func TestFreshSandboxedWorkspace(t *testing.T) {
 	if err != nil || strings.Count(string(b), excluded) != 1 {
 		t.Errorf("exclude %q, %v; want %s once", b, err, excluded)
 	}
-	write(t, filepath.Join(ws, ".quartermaster", "report.json"), "{}\n")
+	write(t, filepath.Join(ws, publish.ReportFile), "{}\n")
 	if got := f.run(t, f.jjBin, "-R", ws, "diff", "--summary"); strings.Contains(got, ".quartermaster") {
 		t.Errorf("working-copy diff:\n%s", got)
 	}
@@ -613,7 +614,7 @@ func TestFreshSandboxedAgainClearsReport(t *testing.T) {
 				t.Fatal(err)
 			}
 			ws := res.Workspace
-			reportPath := filepath.Join(ws, ".quartermaster", "report.json")
+			reportPath := filepath.Join(ws, publish.ReportFile)
 			write(t, reportPath, `{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"issue-11","title":"T","body":"B"}]}`)
 			var mark string
 			if tc.clone {
@@ -658,11 +659,11 @@ func TestFreshSandboxedAgainReportNotFollowed(t *testing.T) {
 		ws := res.Workspace
 		secret := filepath.Join(t.TempDir(), "secret")
 		write(t, secret, "keep me")
-		qmDir := filepath.Join(ws, ".quartermaster")
+		qmDir := filepath.Join(ws, publish.ReportDir)
 		if err := os.MkdirAll(qmDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		reportPath := filepath.Join(qmDir, "report.json")
+		reportPath := filepath.Join(ws, publish.ReportFile)
 		if err := os.Symlink(secret, reportPath); err != nil {
 			t.Fatal(err)
 		}
@@ -692,7 +693,7 @@ func TestFreshSandboxedAgainReportNotFollowed(t *testing.T) {
 		ws := res.Workspace
 		secret := filepath.Join(t.TempDir(), "secret")
 		write(t, secret, "keep me")
-		reportDir := filepath.Join(ws, ".quartermaster", "report.json")
+		reportDir := filepath.Join(ws, publish.ReportFile)
 		if err := os.MkdirAll(reportDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -726,7 +727,7 @@ func TestFreshSandboxedAgainReportNotFollowed(t *testing.T) {
 		}
 		ws := res.Workspace
 		outside := t.TempDir()
-		outsideReport := filepath.Join(outside, "report.json")
+		outsideReport := filepath.Join(outside, filepath.Base(publish.ReportFile))
 		write(t, outsideReport, "keep me")
 		if err := os.Symlink(outside, filepath.Join(ws, ".quartermaster")); err != nil {
 			t.Fatal(err)
@@ -753,7 +754,7 @@ func TestFreshSandboxedPromptFailsKeepsReportHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(res.Workspace, ".quartermaster", "report.json"), `{}`)
+	write(t, filepath.Join(res.Workspace, publish.ReportFile), `{}`)
 	f.set(t, "r-11", func(r *record.Record) {
 		r.State, r.Summary, r.Report = note.InReview, "https://github.com/o/r/pull/11", "prevhash"
 	})
