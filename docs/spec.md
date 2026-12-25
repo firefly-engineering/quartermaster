@@ -803,7 +803,9 @@ against):
   an embed (`![[Work items.base#Next]]`) for each view.
 - The **pulse** is a callout bosun rewrites each tick ([bosun](bosun.md)), through a worklog verb
   that writes only that block through the engine, with no commit when it is unchanged. It says:
-  the **pipeline** (agents running against the cap, the agent queue's depth, PRs in review); what
+  the **pipeline** (agents running against the cap — `IN_PROGRESS` records with a `ws` and either no
+  `phase` or a phase whose traits say an agent runs, `working` or `review`, the same rule bosun's
+  caps use for fresh dispatches, [ADR 0028] — the agent queue's depth, PRs in review); what
   is **on you** (the rows of *Waiting on you*, then the quick and the deep counts); the **budgets**, one row of inline SVG donuts on a
   single callout line, one per window per configured account ([ADR 0020]): a grey track ring, a
   used arc coloured green when on pace, amber up to 20 points ahead and red beyond, an elapsed-time

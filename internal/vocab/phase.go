@@ -68,3 +68,10 @@ func (p Phase) Traits() PhaseTraits {
 // Asks reports whether a record of phase p asks something of the developer: it waits on them,
 // for anything but a refused publish, which only *Waiting on you* lists.
 func (p Phase) Asks() bool { return p != PhaseRefused && p.Traits().WaitsOnDeveloper }
+
+// AgentRunning reports whether a record has a fresh dispatch's agent running: IN_PROGRESS with a
+// checkout, and either no phase or a phase whose traits say an agent runs (ADR 0028). Both the
+// dashboard's pulse and bosun's caps decide from this.
+func AgentRunning(state, ws string, phase Phase) bool {
+	return state == InProgress && ws != "" && (phase == "" || phase.Traits().AgentRuns)
+}

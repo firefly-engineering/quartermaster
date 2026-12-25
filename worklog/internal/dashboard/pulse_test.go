@@ -75,6 +75,41 @@ func TestCount(t *testing.T) {
 	}
 }
 
+// Running counts the same agents bosun's caps do (ADR 0028): IN_PROGRESS with a checkout, and
+// either no phase or one whose traits say an agent runs.
+func TestCountRunningByPhase(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		ws    string
+		phase record.Phase
+		want  int
+	}{
+		{"checkout, no phase", "/ws/a", "", 1},
+		{"checkout, working", "/ws/a", record.PhaseWorking, 1},
+		{"checkout, review", "/ws/a", record.PhaseReview, 1},
+		{"checkout, awaiting", "/ws/a", record.PhaseAwaiting, 0},
+		{"checkout, refused", "/ws/a", record.PhaseRefused, 0},
+		{"no checkout, no phase", "", "", 0},
+		{"no checkout, working", "", record.PhaseWorking, 0},
+		{"no checkout, review", "", record.PhaseReview, 0},
+		{"no checkout, awaiting", "", record.PhaseAwaiting, 0},
+		{"no checkout, refused", "", record.PhaseRefused, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := rec(note.InProgress, record.KindIssue, func(r *record.Record) {
+				r.WS = tt.ws
+				r.Phase = tt.phase
+			})
+			if got := Count([]*record.Record{r}).Running; got != tt.want {
+				t.Errorf("Running = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 var at = time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
 
 type svgDoc struct {

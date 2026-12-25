@@ -456,6 +456,9 @@ func (r *Record) Open() bool { return !vocab.Terminal(r.State.String()) }
 // Claimed reports whether the record claims its issue (vocab.Claimed).
 func (r *Record) Claimed() bool { return vocab.Claimed(r.State.String()) }
 
+// AgentRunning reports whether r has a fresh dispatch's agent running (vocab.AgentRunning).
+func (r *Record) AgentRunning() bool { return vocab.AgentRunning(r.State.String(), r.WS, r.Phase) }
+
 // Clone is a deep copy, for an edit that may be dropped.
 func (r *Record) Clone() *Record {
 	c := *r
