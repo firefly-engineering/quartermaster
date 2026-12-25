@@ -16,7 +16,7 @@ var (
 	// DeepTiers are the tiers of work that needs a design session with the developer.
 	DeepTiers = []string{"design", "architecture"}
 	// DeepPrefix is the summary prefix that makes a record deep whatever its tier.
-	DeepPrefix = "stuck:"
+	DeepPrefix = record.StuckPrefix
 	// DecisionKinds are the kinds that rank as decisions in *Next*.
 	DecisionKinds = []record.Kind{record.KindDecision, record.KindTriage}
 )

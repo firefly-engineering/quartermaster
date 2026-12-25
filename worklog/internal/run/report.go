@@ -102,7 +102,7 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 	rep.Summary = PlainText(rep.Summary)
 	switch rep.State {
 	case ReportWaiting:
-		if !isWaitingSummary(rep.Summary) {
+		if _, ok := record.AskedPhase(rep.Summary); !ok {
 			return Report{}, errors.New("a WAITING summary must start with `question:` or `stuck:`")
 		}
 		if len(rep.Changes) > 0 {
@@ -268,27 +268,21 @@ func urlish(w string) bool {
 }
 
 // Has reports whether rec has a run to look at. Its worker is sandboxed, so it reports through
-// its checkout's report file, and rec is in progress, waiting because that report was refused, or
-// waiting on a question: or stuck: summary its report gave it.
+// its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
+// again (record.PhaseTraits).
 func (d Deps) Has(rec *record.Record) bool {
 	return rec.WS != "" && d.Harnesses[rec.Harness].Sandbox != "" &&
 		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))
 }
 
 func reportWasRefused(rec *record.Record) bool {
-	return rec.State == note.Waiting && strings.HasPrefix(rec.Summary, ReportRefusedPrefix)
+	return rec.State == note.Waiting && rec.Phase == record.PhaseRefusedReport
 }
 
-// isWaitingSummary reports whether s starts with a worker's WAITING report prefix.
-func isWaitingSummary(s string) bool {
-	return strings.HasPrefix(s, "question:") || strings.HasPrefix(s, "stuck:")
-}
-
-// reportWaiting reports whether rec is WAITING on a summary its worker's report gave it
-// (`question:` or `stuck:`): rec.Report names the applied report and rec.Publish is empty. A
-// WAITING record whose summary was set by hand, or is `stalled:` or `escalated from`, is not.
+// reportWaiting reports whether rec waits on what its worker's report asked (question, stuck):
+// rec.Report names the applied report. A record with none never reported.
 func reportWaiting(rec *record.Record) bool {
-	return rec.State == note.Waiting && rec.Report != "" && rec.Publish == "" && isWaitingSummary(rec.Summary)
+	return rec.State == note.Waiting && rec.Report != "" && rec.Phase != record.PhaseRefusedReport && rec.Phase.Traits().ReadsReport
 }
 
 // sameWaiting reports whether rep still says WAITING with rec's current summary, so applying it
@@ -420,10 +414,12 @@ func reportUpdate(u Update, rec *record.Record, rep Report) Update {
 	u.rep = &reportApply{hash: rep.Hash, was: rec.Report, awaiting: rep.State == ReportInReview}
 	u.Report = rep.Hash
 	if rep.State == ReportWaiting {
+		u.phase, _ = record.AskedPhase(rep.Summary) // ParseReport checked it
 		return u.transition(note.Waiting, rep.Summary)
 	}
 	u.To = u.From
-	u.Publish = record.PublishAwaiting
+	u.phase = record.PhaseAwaiting
+	u.Publish = PublishAwaiting
 	u.Summary = rep.Summary
 	return u
 }

@@ -740,7 +740,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 	move("bosun-budget", "WAITING", "resets 15:00")
 	// A run waiting on the publisher's reviewer is not listed; one it refused is.
 	move("web-41", "IN_PROGRESS", "dispatched")
-	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-41", func(r *record.Record) error { r.Publish = record.PublishReview; return nil }); err != nil {
+	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-41", func(r *record.Record) error { r.Phase = record.PhaseReview; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	move("web-42", "WAITING", "publish refused: verdict: the reviewer refused: a new network call")

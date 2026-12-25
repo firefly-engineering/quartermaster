@@ -55,11 +55,14 @@ func TestPublishWithCommitsRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("publishWith: %v", err)
 	}
-	if got.To != "WAITING" || got.Publish != record.PublishRefused || !strings.Contains(got.Summary, "project:") {
+	if got.To != "WAITING" || got.Publish != run.PublishRefused || !strings.Contains(got.Summary, "project:") {
 		t.Errorf("got %+v", got)
 	}
 	r := d.rec(t, "r-7")
-	if r.State != note.Waiting || r.Publish != record.PublishRefused {
+	if v, err := recordView(r); err != nil || v.Phase != string(record.PhaseRefused) {
+		t.Errorf("view %+v, %v", v, err)
+	}
+	if r.State != note.Waiting || r.Phase != record.PhaseRefused {
 		t.Errorf("record %+v", r)
 	}
 	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,

@@ -31,8 +31,8 @@ func (d Deps) verdictFacts(ctx context.Context, f *publish.Facts, rec *record.Re
 		f.Commits = append(f.Commits, h.Commit)
 	}
 	f.Verdict, f.VerdictFault = readVerdict(sandbox.ReviewDir(d.SandboxDir, repo, run))
-	switch rec.Publish {
-	case record.PublishReview:
+	switch rec.Phase {
+	case record.PhaseReview:
 		// Only ask rex when there is no valid verdict for these commits yet (or it failed a check).
 		if f.VerdictFault != "" || f.Verdict == nil || !sameCommits(f.Verdict.Commits, f.Commits) {
 			stopped, err := d.reviewerStopped(ctx, rec)
@@ -44,15 +44,12 @@ func (d Deps) verdictFacts(ctx context.Context, f *publish.Facts, rec *record.Re
 				f.VerdictFault = ""
 			}
 		}
-	case record.PublishRefused:
-		reason, ok := strings.CutPrefix(rec.Summary, RefusedPrefix+" "+publish.GateVerdict+": ")
-		if !ok {
+	case record.PhaseRefused:
+		if rec.Gate != publish.GateVerdict {
 			f.VerdictFault = ""
 			return nil
 		}
-		if stopped, ok := strings.CutPrefix(reason, "the reviewer stopped with no verdict for these commits: "); ok {
-			f.ReviewerStopped = stopped
-		}
+		f.ReviewerStopped = rec.ReviewerStopped
 	default:
 		f.VerdictFault = ""
 	}
@@ -73,19 +70,19 @@ func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, 
 		return "its pane is not recorded", nil
 	}
 	stopped, reason := d.Worker(ctx, rec.Pane, rec.WS)
-	if stopped == "" && strings.HasPrefix(reason, "rex: ") {
+	if stopped.Summary == "" && strings.HasPrefix(reason, "rex: ") {
 		return "", errors.New(reason)
 	}
-	return stopped, nil
+	return stopped.Summary, nil
 }
 
 // review answers the verdict gate's wait for rec's run: the reviewer's pane when it dispatches
-// one, "" while the one rec's report has (publish: review) is still at work (a stopped reviewer
+// one, "" while the one rec's report has (phase review) is still at work (a stopped reviewer
 // already refused in publish.Check). jj reads the project's store, gitDir its git directory; base
 // is trunk and top the top change.
 func (d Deps) review(ctx context.Context, rec *record.Record, repo string, jj func(...string) (string, error),
 	gitDir, base, top string, changes []Change, commits []string) (string, error) {
-	if rec.Publish == record.PublishReview {
+	if rec.Phase == record.PhaseReview {
 		return "", nil
 	}
 	if d.Review == nil {

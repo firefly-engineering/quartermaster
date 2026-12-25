@@ -35,11 +35,11 @@
 //   - the run, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025), which
 //     package run looks at and publishes: the worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
 //     input. A WAITING report moves the record with its sanitised summary; an IN_REVIEW
-//     one marks it `publish: awaiting` for the publisher, or `publish: review` while a project's
+//     one marks it `phase: awaiting` for the publisher, or `phase: review` while a project's
 //     reviewer judges it; one that fails a check, or was applied already (its hash is
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
 //     because its report was refused ([run.ReportRefusedPrefix]) is read too, and moves on once the
-//     report passes; so is one WAITING on its worker's own `question:` or `stuck:` report, once
+//     report passes; so is one WAITING in phase question or stuck on its worker's own report, once
 //     the worker writes another summary or an IN_REVIEW report.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
@@ -425,13 +425,9 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	// a send, is the user's agent, and its leaving says nothing of the record.
 	if rec.Pane != "" && rec.WS != "" && from == note.InProgress && !awaiting {
 		checked = true
-		waiting, reason := g.runs().Worker(ctx, rec.Pane, rec.WS)
-		if waiting != "" {
-			// An idle worker that left a refused report is not silent: say why it was refused.
-			if refused != "" && strings.HasPrefix(waiting, run.StalledPrefix) {
-				waiting = run.RefusedSummary(refused, rec.Pane)
-			}
-			p.moves = append(p.moves, m.transition(note.Waiting, waiting))
+		stopped, reason := g.runs().Worker(ctx, rec.Pane, rec.WS)
+		if stopped.Summary != "" {
+			p.moves = append(p.moves, m.with(run.StoppedUpdate(rec, stopped, refused)))
 			return
 		}
 		reasons = append(reasons, reason)

@@ -41,7 +41,9 @@ const (
 	KeySession = "session"
 	KeyAccount = "account"
 	KeyReport  = "report"
-	KeyPublish = "publish"
+	KeyPhase   = "phase"
+	KeyGate    = "gate"
+	KeyStopped = "reviewer_stopped"
 	KeyBranch  = "branches"
 	KeyForced  = "forced"
 	KeyFollow  = "followups"
@@ -53,23 +55,10 @@ const (
 	KeySince   = "waiting_since"
 )
 
-// PublishAwaiting is the value of a record's `publish` key while its worker's reported changes
-// wait to be published (ADR 0025).
-const PublishAwaiting = "awaiting"
-
-// PublishRefused is the value of a record's `publish` key once the publisher refused its run's
-// changes (spec §9.2): the record is WAITING, and `worklog publish` may try it again.
-const PublishRefused = "refused"
-
-// PublishReview is the value of a record's `publish` key while its run's changes, through the
-// publisher's own gates, wait on the reviewer's verdict (publish.review): a reviewer has been
-// dispatched for the report, and the record's pane is the reviewer's.
-const PublishReview = "review"
-
 // AwaitsPublisher reports whether r's reported changes wait on the publisher: awaiting
 // publication, or a reviewer's verdict.
 func (r *Record) AwaitsPublisher() bool {
-	return r.Publish == PublishAwaiting || r.Publish == PublishReview
+	return r.Phase == PhaseAwaiting || r.Phase == PhaseReview
 }
 
 // Kind is what a record is, the `kind` property a view filters on (ADR 0021): one of the
@@ -131,10 +120,12 @@ type Record struct {
 	// Report is the hex SHA-256 of the last report file refresh applied from a sandboxed worker
 	// (ADR 0025), so the same file is not applied twice.
 	Report string
-	// Publish is PublishAwaiting once refresh has applied an IN_REVIEW report whose changes wait to
-	// be published from outside the sandbox, PublishReview while they wait on a reviewer's verdict;
-	// the publisher clears it when it moves the record with its PR. "" is not awaiting.
-	Publish string
+	// Phase is how far the run has got, "" for none. The run package writes it (ADR 0028).
+	Phase Phase
+	// Gate is the gate that refused a run in PhaseRefused, and ReviewerStopped why its reviewer
+	// stopped with no verdict when that is the refusal; no other phase has either.
+	Gate            string
+	ReviewerStopped string
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
 	// first: a later report of the run may update them, and no one else's (spec §9.2).
 	Branches []string
@@ -234,7 +225,11 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
 	r.Model, r.Harness = str(KeyModel), str(KeyHarness)
 	r.Session, r.Account = str(KeySession), str(KeyAccount)
-	r.Report, r.Publish = str(KeyReport), str(KeyPublish)
+	r.Report = str(KeyReport)
+	r.Gate, r.ReviewerStopped = str(KeyGate), str(KeyStopped)
+	if r.Phase = Phase(str(KeyPhase)); r.Phase != "" && !r.Phase.Valid() {
+		return fmt.Errorf("%s: %q is not a phase, want one of %v", KeyPhase, r.Phase, Phases())
+	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Reopened = str(KeyReopen)
 	if s := str(KeyRef); s != "" {
@@ -267,6 +262,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	}
 	if r.Forced, err = list(m, KeyForced); err != nil {
 		return err
+	}
+	if r.Phase == "" {
+		r.meantPhase(str(KeyOldPublish))
 	}
 	r.Followups, err = followups(m)
 	return err
@@ -301,6 +299,9 @@ func (r *Record) Bytes() ([]byte, error) {
 	}
 	if r.Kind != "" && !r.Kind.Valid() {
 		return nil, fmt.Errorf("%s: %w: kind %q, want one of %v", r.ID, ErrFrontmatter, r.Kind, Kinds())
+	}
+	if r.Phase != "" && !r.Phase.Valid() {
+		return nil, fmt.Errorf("%s: %w: phase %q, want one of %v", r.ID, ErrFrontmatter, r.Phase, Phases())
 	}
 	if r.Next < 0 {
 		return nil, fmt.Errorf("%s: next %d: want a positive rank or 0", r.ID, r.Next)
@@ -342,7 +343,10 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeySession, r.Session, false))
 	set(setStr(m, KeyAccount, r.Account, false))
 	set(setStr(m, KeyReport, r.Report, false))
-	set(setStr(m, KeyPublish, r.Publish, false))
+	set(setStr(m, KeyPhase, string(r.Phase), false))
+	set(setStr(m, KeyOldPublish, "", false))
+	set(setStr(m, KeyGate, r.Gate, false))
+	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
 	set(setList(m, KeyBranch, r.Branches))
 	set(setList(m, KeyForced, r.Forced))
 	set(setFollowups(m, r.Followups))
@@ -398,7 +402,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPublish, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

@@ -113,7 +113,7 @@ func TestPublishHeldUntilTheAgentSigns(t *testing.T) {
 					}
 				}
 				r := e.v.get("r-7")
-				if r.State != note.InProgress || r.Publish != record.PublishAwaiting || r.Summary != wantSummary || len(r.Branches) != 0 {
+				if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Summary != wantSummary || len(r.Branches) != 0 {
 					t.Fatalf("refresh %d: record %+v", i+1, r)
 				}
 				if e.originHas("feat") != "" || len(e.gh.prs) != 0 {
@@ -177,7 +177,7 @@ func TestPublishRefusesAMissingKey(t *testing.T) {
 	if !slices.ContainsFunc(applied, func(a Applied) bool { return a.To == "WAITING" }) {
 		t.Fatalf("applied %+v", applied)
 	}
-	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, "publish refused: sign: ") {
+	if r := e.v.get("r-7"); r.Phase != record.PhaseRefused || !strings.HasPrefix(r.Summary, "publish refused: sign: ") {
 		t.Errorf("record %+v", r)
 	}
 }
@@ -254,7 +254,7 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	if err != nil || len(applied) != 1 || applied[0].To != "WAITING" {
 		t.Fatalf("refusal: applied %+v, err %v", applied, err)
 	}
-	if r := e.v.get("r-7"); r.Publish != record.PublishRefused || !strings.HasPrefix(r.Summary, run.RefusedPrefix+" sign: ") {
+	if r := e.v.get("r-7"); r.Phase != record.PhaseRefused || !strings.HasPrefix(r.Summary, run.RefusedPrefix+" sign: ") {
 		t.Errorf("record after refusal %+v", r)
 	}
 }

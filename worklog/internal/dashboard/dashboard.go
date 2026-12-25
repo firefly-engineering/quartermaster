@@ -183,7 +183,7 @@ func action() string {
 }
 
 // asks and blocked are the two ways a record waits on the developer, the parts of
-// record.WaitsOnDeveloper: by its summary or publish, or by its pane.
+// record.WaitsOnDeveloper: by its summary or phase, or by its pane.
 func asks() string {
 	return fmt.Sprintf("((%s && %s) || %s)", is(record.KeyState, note.Waiting),
 		startsWithAny(AskedPrefixes), refused())
@@ -191,7 +191,11 @@ func asks() string {
 
 func blocked() string { return record.KeyBlocked + " == true" }
 
-func refused() string { return fmt.Sprintf("%s == %q", record.KeyPublish, record.PublishRefused) }
+func refused() string {
+	// The old key too: a record not written since the phase replaced it has only that.
+	// Its value for a refusal was the phase's name.
+	return fmt.Sprintf("(%s == %q || %s == %q)", record.KeyPhase, record.PhaseRefused, record.KeyOldPublish, record.PhaseRefused)
+}
 
 // jumps is the Bases twin of record.JumpsToPane, for an open record.
 func jumps() string {

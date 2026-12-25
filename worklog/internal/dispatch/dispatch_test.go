@@ -277,7 +277,7 @@ func TestFreshJJ(t *testing.T) {
 	if got, want := f.rex.Writes(), freshCalls(ws, 11, prompt); got != want {
 		t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
 	}
-	if r := f.rec(t, "r-11"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws || r.Summary != freshSummary {
+	if r := f.rec(t, "r-11"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws || r.Summary != freshSummary || r.Phase != record.PhaseWorking {
 		t.Errorf("record %+v", r)
 	}
 }
@@ -705,7 +705,7 @@ func TestSession(t *testing.T) {
 		if got := f.rex.Writes(); got != want {
 			t.Errorf("rex writes:\n%s\nwant:\n%s", got, want)
 		}
-		if r := f.rec(t, "r-13"); r.Pane != "w2/p1" || r.WS != "" || r.State != note.InProgress || r.Summary != sessionSummary {
+		if r := f.rec(t, "r-13"); r.Pane != "w2/p1" || r.WS != "" || r.State != note.InProgress || r.Summary != sessionSummary || r.Phase != record.PhaseWorking {
 			t.Errorf("record %+v", r)
 		}
 	})

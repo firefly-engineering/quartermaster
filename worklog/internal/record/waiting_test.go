@@ -19,8 +19,8 @@ func TestWaitsOnDeveloper(t *testing.T) {
 		{"question", Record{State: note.Waiting, Summary: "question: which?"}, true},
 		{"stuck", Record{State: note.Waiting, Summary: "stuck: no repo"}, true},
 		{"stalled", Record{State: note.Waiting, Summary: "stalled: idle"}, true},
-		{"refused", Record{State: note.Waiting, Summary: "publish refused: deny: x", Publish: PublishRefused}, true},
-		{"refused, whatever its state", Record{State: note.InProgress, Publish: PublishRefused}, true},
+		{"refused", Record{State: note.Waiting, Summary: "publish refused: deny: x", Phase: PhaseRefused}, true},
+		{"refused, whatever its state", Record{State: note.InProgress, Phase: PhaseRefused}, true},
 		{"blocked", Record{State: note.InProgress, Blocked: true}, true},
 		{"other summary", Record{State: note.Waiting, Summary: "worker exited"}, false},
 		{"done", Record{State: note.Done, Summary: "question: which?", Blocked: true}, false},
@@ -82,9 +82,9 @@ func TestWritesKeepWaitingSince(t *testing.T) {
 // Leaving WAITING ends a refusal, and an old event keeps the day it was raised.
 func TestRefusalAndOldEvent(t *testing.T) {
 	t.Parallel()
-	r := &Record{State: note.Waiting, Summary: "publish refused: deny: x", Publish: PublishRefused}
-	if err := r.Move(note.InProgress, "fixing", "2026-12-24"); err != nil || r.Publish != "" {
-		t.Errorf("moved: publish %q, %v", r.Publish, err)
+	r := &Record{State: note.Waiting, Summary: "publish refused: deny: x", Phase: PhaseRefused}
+	if err := r.Move(note.InProgress, "fixing", "2026-12-24"); err != nil || r.Phase != "" {
+		t.Errorf("moved: phase %q, %v", r.Phase, err)
 	}
 	e := &Record{State: note.Todo, Kind: KindEvent, Created: "2026-12-19"}
 	e.settle(func() time.Time { return time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC) })

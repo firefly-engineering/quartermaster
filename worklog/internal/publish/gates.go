@@ -27,6 +27,10 @@ const (
 	Refuse  = "refuse"
 )
 
+// ReviewerStoppedReason starts the verdict gate's refusal of a run whose reviewer stopped; why it
+// stopped follows.
+const ReviewerStoppedReason = "the reviewer stopped with no verdict for these commits: "
+
 // Verdict is a reviewer's verdict on a run's changes (publish.review), decoded and checked as
 // hostile input by refresh.
 type Verdict struct {
@@ -146,7 +150,7 @@ func verdict(f Facts, p Policy) *Refusal {
 		return &Refusal{Gate: GateVerdict, Reason: "the reviewer's verdict " + f.VerdictFault}
 	case v == nil || !sameSet(v.Commits, f.Commits):
 		if f.ReviewerStopped != "" {
-			return &Refusal{Gate: GateVerdict, Reason: "the reviewer stopped with no verdict for these commits: " + f.ReviewerStopped}
+			return &Refusal{Gate: GateVerdict, Reason: ReviewerStoppedReason + f.ReviewerStopped}
 		}
 		return &Refusal{Gate: GateVerdict, Reason: "awaiting the reviewer's verdict", Pending: true}
 	case v.Verdict != Approve:

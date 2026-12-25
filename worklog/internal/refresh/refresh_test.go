@@ -388,7 +388,7 @@ func TestGatherAndApply(t *testing.T) {
 		}
 	}
 	// A worker that exited leaves its marker for the next dispatch to read.
-	if r := v.get("gone"); r.Pane != "w1/p7" || r.WS != "/ws/7" {
+	if r := v.get("gone"); r.Pane != "w1/p7" || r.WS != "/ws/7" || r.Phase != record.PhaseExited {
 		t.Errorf("gone's marker %+v", r)
 	}
 }

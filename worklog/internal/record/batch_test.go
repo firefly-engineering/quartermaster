@@ -144,7 +144,7 @@ func TestClaimBatchUnreadableRecord(t *testing.T) {
 }
 
 // TestClaimClearsReportAndUnclaimRestores: claiming a record drops its previous run's report
-// hash (and publish mark), and unclaiming puts both back.
+// hash (and phase), and unclaiming puts both back.
 func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 	t.Parallel()
 	for name, seed := range map[string]*Record{
@@ -152,7 +152,7 @@ func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 			Ref: ref(t, "o/r#1"), State: note.InReview, Summary: "in review: r#1", Report: "deadbeef",
 		},
 		"waiting with report and publish refused": {
-			Ref: ref(t, "o/r#2"), State: note.Waiting, Summary: "publish refused: deny: x", Report: "cafebabe", Publish: PublishRefused,
+			Ref: ref(t, "o/r#2"), State: note.Waiting, Summary: "publish refused: deny: x", Report: "cafebabe", Phase: PhaseRefused,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -174,8 +174,8 @@ func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if claimed.Report != "" || claimed.Publish != "" {
-				t.Errorf("claimed: report=%q publish=%q, want both empty", claimed.Report, claimed.Publish)
+			if claimed.Report != "" || claimed.Phase != "" {
+				t.Errorf("claimed: report=%q phase=%q, want both empty", claimed.Report, claimed.Phase)
 			}
 			if err := s.Unclaim(t.Context(), day, "test", prev); err != nil {
 				t.Fatal(err)
