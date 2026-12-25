@@ -23,7 +23,7 @@ type JumpOutput struct {
 // ignored, as records are not dated; or, with back, to where focus was before its last change. It is not an
 // MCP tool: an agent has no business moving the user's terminal.
 func (d Deps) Jump(ctx context.Context, date, target string, back bool) (JumpOutput, error) {
-	rc := rex.New(d.Rex, d.Env)
+	rc := d.Host.Rex
 	if back {
 		if target != "" {
 			return JumpOutput{}, errors.New("jump: --back takes no target")

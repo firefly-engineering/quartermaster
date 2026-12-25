@@ -1,7 +1,10 @@
 package tools
 
 import (
+	"io/fs"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -114,7 +117,7 @@ func TestMigrateFixture(t *testing.T) {
 	}
 
 	// One commit, the old note untouched.
-	log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description")
+	log := d.head(t)
 	if !strings.HasPrefix(log, "worklog(2026-10-19): migrate: migrate 2026-10-16: 11 records created, 0 existing") {
 		t.Errorf("commit %q", log)
 	}
@@ -123,7 +126,7 @@ func TestMigrateFixture(t *testing.T) {
 	}
 
 	// A second run changes nothing: every item is reported as existing.
-	head := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	head, tree := len(d.commits(t)), vaultTree(t, d)
 	again, err := d.migrate(t.Context(), MigrateInput{})
 	if err != nil {
 		t.Fatal(err)
@@ -131,8 +134,8 @@ func TestMigrateFixture(t *testing.T) {
 	if again.Changed || again.Committed || len(again.Created) != 0 || len(again.Existing) != 11 || len(again.IDs) != 4 {
 		t.Fatalf("second run %+v", again)
 	}
-	if d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id") != head || !strings.HasPrefix(d.jj(t, "st"), "The working copy has no changes.") {
-		t.Errorf("the second run changed the vault:\n%s", d.jj(t, "st"))
+	if len(d.commits(t)) != head || !maps.Equal(vaultTree(t, d), tree) {
+		t.Errorf("the second run changed the vault:\n%s", d.log(t))
 	}
 }
 
@@ -341,3 +344,22 @@ func TestMigrateKeepsAnExistingRecord(t *testing.T) {
 }
 
 var _ = note.Todo
+
+// vaultTree is every file of d's vault, by path, with its bytes.
+func vaultTree(t *testing.T, d Deps) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	vault := os.DirFS(filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir))
+	err := fs.WalkDir(vault, ".", func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(vault, p)
+		files[p] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}

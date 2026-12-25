@@ -84,7 +84,7 @@ type Pane struct {
 // returns an *ExitError. Tests stand in a fake for it.
 type Runner func(ctx context.Context, args ...string) ([]byte, error)
 
-// Client calls rex through Run. The zero Client reports rex as not available.
+// Client calls rex through Run. The zero Client reports rex as not found.
 type Client struct {
 	Run Runner
 	// Tick is how often AgentStart looks for its program, and AgentPrompt for its prompt taken.
@@ -96,12 +96,12 @@ type Client struct {
 }
 
 // New is a Client for the executable at path, run directly with no shell and with env as its
-// whole environment. A path of "" is rex not found, which every call reports.
+// whole environment. A path of "" is rex not found: the zero Client, which every call reports.
 func New(path string, env []string) Client {
+	if path == "" {
+		return Client{}
+	}
 	return Client{Run: func(ctx context.Context, args ...string) ([]byte, error) {
-		if path == "" {
-			return nil, errors.New("rex not found on PATH")
-		}
 		out, err := command.Run(ctx, path, "", env, args)
 		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 			return nil, (*ExitError)(exit)
@@ -723,7 +723,7 @@ func (c Client) json(ctx context.Context, v any, args ...string) error {
 
 func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	if c.Run == nil {
-		return nil, errors.New("rex: not available")
+		return nil, errors.New("rex not found on PATH")
 	}
 	return c.Run(ctx, args...)
 }

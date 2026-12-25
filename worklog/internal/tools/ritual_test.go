@@ -8,10 +8,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
-	"github.com/firefly-engineering/quartermaster/internal/rex"
-	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
 const secret = "ya29.A0-SECRET-TOKEN"
@@ -71,7 +68,7 @@ func TestRituals(t *testing.T) {
 	if !strings.Contains(claude, "claude (harness:claude): Log in with the browser.") || strings.Contains(claude, "run:") {
 		t.Errorf("claude's record:\n%s", claude)
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+	if log := d.head(t); !strings.HasPrefix(log,
 		"worklog(2026-10-16): rituals: ritual-gcloud due, ritual-claude due\n") {
 		t.Errorf("commit %q", log)
 	}
@@ -91,7 +88,7 @@ func TestRituals(t *testing.T) {
 	}
 	for what, text := range map[string]string{
 		"record": d.recordFile(t, "ritual-gcloud") + d.recordFile(t, "ritual-claude"), "output": string(b),
-		"log": d.jj(t, "log", "--no-graph", "-T", "description"),
+		"log": d.log(t),
 	} {
 		if strings.Contains(text, secret) {
 			t.Errorf("the check's stdout is in the %s:\n%s", what, text)
@@ -161,8 +158,8 @@ func TestRefreshUpdatesRituals(t *testing.T) {
 	t.Parallel()
 	fails := true
 	d := ritualDeps(t, &fails)
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: rex.Client{Run: noRun(t)}}
-	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})
+	out, err := d.refresh(t.Context(), RefreshInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +169,7 @@ func TestRefreshUpdatesRituals(t *testing.T) {
 	if !d.hasRecord("ritual-gcloud") || !d.hasRecord("ritual-claude") || strings.Contains(d.recordFile(t, "ritual-gcloud"), secret) {
 		t.Errorf("refresh did not write the rituals")
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.Contains(log, "no evidence of a change; ritual-gcloud due") {
+	if log := d.head(t); !strings.Contains(log, "no evidence of a change; ritual-gcloud due") {
 		t.Errorf("commit %q", log)
 	}
 }

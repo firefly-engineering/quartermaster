@@ -17,6 +17,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 // fakeNix writes a nix that logs each call to the returned file and answers a devshell whose
@@ -402,10 +403,21 @@ func prepareFixture(t *testing.T, name, email string) (Playpen, []string) {
 		"PATH=" + bin,
 	}
 	p := Playpen{
-		Exe: playpenBin, Nix: nixBin, JJ: jjBin, Git: gitBin,
-		Env: env, Dir: t.TempDir(), Agents: t.TempDir(), System: "aarch64-darwin",
+		Exe: playpenBin, Nix: nixBin,
+		Host: hosttools.Tools{JJ: hosttools.Program(jjBin, env), Git: hosttools.Program(gitBin, env), Env: env},
+		Dir:  t.TempDir(), Agents: t.TempDir(), System: "aarch64-darwin",
 	}
 	return p, env
+}
+
+// onPath is the program name on this process's PATH.
+func onPath(t *testing.T, name string) string {
+	t.Helper()
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func runTool(t *testing.T, bin, dir string, env []string, args ...string) string {
@@ -428,18 +440,18 @@ func TestPrepareGitProject(t *testing.T) {
 
 	// A git repository with a bare origin whose origin/HEAD holds flake.nix and flake.lock.
 	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
-	runTool(t, p.Git, "", env, "init", "--bare", bare)
-	runTool(t, p.Git, "", env, "init", proj)
+	runTool(t, onPath(t, "git"), "", env, "init", "--bare", bare)
+	runTool(t, onPath(t, "git"), "", env, "init", proj)
 	for file, content := range map[string]string{"flake.nix": "{ outputs = _: {}; }\n", "flake.lock": "{}\n"} {
 		if err := os.WriteFile(filepath.Join(proj, file), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runTool(t, p.Git, proj, env, "add", "flake.nix", "flake.lock")
-	runTool(t, p.Git, proj, env, "commit", "-m", "flake")
-	runTool(t, p.Git, proj, env, "remote", "add", "origin", bare)
-	runTool(t, p.Git, proj, env, "push", "-u", "origin", "HEAD:main")
-	runTool(t, p.Git, proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	runTool(t, onPath(t, "git"), proj, env, "add", "flake.nix", "flake.lock")
+	runTool(t, onPath(t, "git"), proj, env, "commit", "-m", "flake")
+	runTool(t, onPath(t, "git"), proj, env, "remote", "add", "origin", bare)
+	runTool(t, onPath(t, "git"), proj, env, "push", "-u", "origin", "HEAD:main")
+	runTool(t, onPath(t, "git"), proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 
 	r := Run{
 		Repo: "o/g", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-5"), Name: "issue-5",
@@ -488,23 +500,23 @@ func TestPrepareGitProject(t *testing.T) {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + gitCfg,
 	}
-	if got := strings.TrimSpace(runTool(t, p.Git, "", sandboxEnv, "config", "--get", "user.name")); got != wantName {
+	if got := strings.TrimSpace(runTool(t, onPath(t, "git"), "", sandboxEnv, "config", "--get", "user.name")); got != wantName {
 		t.Errorf("git user.name = %q, want %q", got, wantName)
 	}
-	if got := strings.TrimSpace(runTool(t, p.Git, "", sandboxEnv, "config", "--get", "user.email")); got != wantEmail {
+	if got := strings.TrimSpace(runTool(t, onPath(t, "git"), "", sandboxEnv, "config", "--get", "user.email")); got != wantEmail {
 		t.Errorf("git user.email = %q, want %q", got, wantEmail)
 	}
-	if got := strings.TrimSpace(runTool(t, p.Git, "", sandboxEnv, "config", "--get", "--bool", "commit.gpgsign")); got != "false" {
+	if got := strings.TrimSpace(runTool(t, onPath(t, "git"), "", sandboxEnv, "config", "--get", "--bool", "commit.gpgsign")); got != "false" {
 		t.Errorf("git commit.gpgsign = %q, want false", got)
 	}
 	clone := t.TempDir()
-	runTool(t, p.Git, "", sandboxEnv, "init", clone)
+	runTool(t, onPath(t, "git"), "", sandboxEnv, "init", clone)
 	if err := os.WriteFile(filepath.Join(clone, "a.txt"), []byte("hi\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runTool(t, p.Git, clone, sandboxEnv, "add", "a.txt")
-	runTool(t, p.Git, clone, sandboxEnv, "commit", "-m", "work")
-	if got := strings.TrimSpace(runTool(t, p.Git, clone, sandboxEnv, "log", "-1", "--format=%an <%ae>")); got != wantName+" <"+wantEmail+">" {
+	runTool(t, onPath(t, "git"), clone, sandboxEnv, "add", "a.txt")
+	runTool(t, onPath(t, "git"), clone, sandboxEnv, "commit", "-m", "work")
+	if got := strings.TrimSpace(runTool(t, onPath(t, "git"), clone, sandboxEnv, "log", "-1", "--format=%an <%ae>")); got != wantName+" <"+wantEmail+">" {
 		t.Errorf("commit author = %q, want %q", got, wantName+" <"+wantEmail+">")
 	}
 }
@@ -516,7 +528,7 @@ func TestPrepareJJProjectUnchanged(t *testing.T) {
 	p, env := prepareFixture(t, "User Dev", "user@example.com")
 
 	proj := filepath.Join(t.TempDir(), "proj")
-	runTool(t, p.JJ, "", env, "git", "init", proj)
+	runTool(t, onPath(t, "jj"), "", env, "git", "init", proj)
 	// Override user.name and trunk() in the repo's own jj config to verify repo-scoped reads.
 	repoCfg := "[user]\nname = \"Repo Dev\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n"
 	if err := os.WriteFile(filepath.Join(proj, ".jj", "repo", "config.toml"), []byte(repoCfg), 0o644); err != nil {
@@ -527,8 +539,8 @@ func TestPrepareJJProjectUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runTool(t, p.JJ, proj, env, "-R", proj, "commit", "-m", "flake")
-	runTool(t, p.JJ, proj, env, "-R", proj, "bookmark", "create", "main", "-r", "@-")
+	runTool(t, onPath(t, "jj"), proj, env, "-R", proj, "commit", "-m", "flake")
+	runTool(t, onPath(t, "jj"), proj, env, "-R", proj, "bookmark", "create", "main", "-r", "@-")
 
 	r := Run{
 		Repo: "o/r", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-1"), Name: "issue-1",
@@ -673,16 +685,16 @@ func TestPrepareDetects(t *testing.T) {
 	vcsBin(t, filepath.Join(store, "go-bin", "bin"), "git")
 	p.Nix, _ = fakeShells(t, store)
 	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
-	runTool(t, p.Git, "", env, "init", "--bare", bare)
-	runTool(t, p.Git, "", env, "init", proj)
+	runTool(t, onPath(t, "git"), "", env, "init", "--bare", bare)
+	runTool(t, onPath(t, "git"), "", env, "init", proj)
 	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module m\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runTool(t, p.Git, proj, env, "add", "go.mod")
-	runTool(t, p.Git, proj, env, "commit", "-m", "go")
-	runTool(t, p.Git, proj, env, "remote", "add", "origin", bare)
-	runTool(t, p.Git, proj, env, "push", "-u", "origin", "HEAD:main")
-	runTool(t, p.Git, proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	runTool(t, onPath(t, "git"), proj, env, "add", "go.mod")
+	runTool(t, onPath(t, "git"), proj, env, "commit", "-m", "go")
+	runTool(t, onPath(t, "git"), proj, env, "remote", "add", "origin", bare)
+	runTool(t, onPath(t, "git"), proj, env, "push", "-u", "origin", "HEAD:main")
+	runTool(t, onPath(t, "git"), proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	if err := os.WriteFile(filepath.Join(proj, "Cargo.toml"), nil, 0o644); err != nil { // working copy only
 		t.Fatal(err)
 	}
@@ -758,18 +770,18 @@ func TestDevshellsAlways(t *testing.T) {
 func originProject(t *testing.T, p Playpen, env []string) string {
 	t.Helper()
 	bare, proj := filepath.Join(t.TempDir(), "origin.git"), filepath.Join(t.TempDir(), "proj")
-	runTool(t, p.Git, "", env, "init", "--bare", bare)
-	runTool(t, p.Git, "", env, "init", proj)
+	runTool(t, onPath(t, "git"), "", env, "init", "--bare", bare)
+	runTool(t, onPath(t, "git"), "", env, "init", proj)
 	for _, file := range []string{"flake.nix", "flake.lock"} {
 		if err := os.WriteFile(filepath.Join(proj, file), []byte("{}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runTool(t, p.Git, proj, env, "add", "flake.nix", "flake.lock")
-	runTool(t, p.Git, proj, env, "commit", "-m", "flake")
-	runTool(t, p.Git, proj, env, "remote", "add", "origin", bare)
-	runTool(t, p.Git, proj, env, "push", "-u", "origin", "HEAD:main")
-	runTool(t, p.Git, proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	runTool(t, onPath(t, "git"), proj, env, "add", "flake.nix", "flake.lock")
+	runTool(t, onPath(t, "git"), proj, env, "commit", "-m", "flake")
+	runTool(t, onPath(t, "git"), proj, env, "remote", "add", "origin", bare)
+	runTool(t, onPath(t, "git"), proj, env, "push", "-u", "origin", "HEAD:main")
+	runTool(t, onPath(t, "git"), proj, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	return proj
 }
 
@@ -799,7 +811,7 @@ func TestPrepareVCS(t *testing.T) {
 			p, env := prepareFixture(t, "Dev", "dev@example.com")
 			proj := originProject(t, p, env)
 			if c.jj {
-				runTool(t, p.JJ, proj, env, "git", "init", "--colocate")
+				runTool(t, onPath(t, "jj"), proj, env, "git", "init", "--colocate")
 			}
 			store := t.TempDir()
 			own := vcsBin(t, filepath.Join(store, "default-bin", "bin"), c.own...)

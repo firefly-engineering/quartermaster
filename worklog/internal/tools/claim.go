@@ -34,11 +34,6 @@ type ClaimOutput struct {
 // claim takes a work item's lock for work started by hand (spec §9.2): the move to IN_PROGRESS a
 // dispatch makes, with no pane and no workspace, and the record created first when a ref has none.
 func (d Deps) claim(ctx context.Context, in ClaimInput) (ClaimOutput, error) {
-	return d.claimWith(ctx, in, d.router())
-}
-
-// claimWith is claim reading a new record's title from trk, which tests stand a fake in.
-func (d Deps) claimWith(ctx context.Context, in ClaimInput, trk tracker.Tracker) (ClaimOutput, error) {
 	if (in.Ref == "") == (in.Item == "") {
 		return ClaimOutput{}, errors.New("give ref or item, not both")
 	}
@@ -67,7 +62,7 @@ func (d Deps) claimWith(ctx context.Context, in ClaimInput, trk tracker.Tracker)
 	title := ""
 	if in.Item == "" {
 		if _, err := s.ByRef(ref); errors.Is(err, record.ErrNotFound) {
-			is, err := trk.Issue(ctx, ref)
+			is, err := d.router().Issue(ctx, ref)
 			if err != nil {
 				return ClaimOutput{}, fmt.Errorf("%s has no record, and its title cannot be read: %w", ref, err)
 			}

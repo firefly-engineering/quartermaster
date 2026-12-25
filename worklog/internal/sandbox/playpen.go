@@ -41,13 +41,16 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 // Playpen prepares sandboxed runs. The caller resolves every field.
 type Playpen struct {
-	Exe          string   // playpen's path; "" when not found
-	Nix, JJ, Git string   // the executables' paths; "" when not found
-	Env          []string // their environment, whose PATH the harness's program is looked up on
+	Exe string // playpen's path; "" when not found
+	Nix string // nix's path; "" when not found
+	// Host is jj and git, and the environment playpen and nix run with too, whose PATH the
+	// harness's program is looked up on.
+	Host hosttools.Tools
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
 	Dir string
@@ -173,7 +176,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, fmt.Errorf("removing the old kept login of account %s: %w", r.AccountName, err)
 		}
 	}
-	exe, err := lookPath(r.Program, p.Env)
+	exe, err := lookPath(r.Program, p.Host.Env)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +254,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err := writeFile(file, doc, 0o444); err != nil {
 		return nil, err
 	}
-	if _, err := p.run(ctx, "playpen", p.Exe, "", "check", "--policy", file); err != nil {
+	if _, err := p.run(ctx, "playpen", hosttools.Program(p.Exe, p.Host.Env), "", "check", "--policy", file); err != nil {
 		return nil, fmt.Errorf("the generated policy %s: %w", file, err)
 	}
 	agent := "claude"
@@ -275,16 +278,16 @@ func isJJ(project string) bool {
 // trunk is the project's trunk commit, and show, which reads a file of it: never the working copy.
 func (p Playpen) trunk(ctx context.Context, project string, jjRepo bool) (rev string, show func(string) (string, error), err error) {
 	show = func(file string) (string, error) {
-		return p.run(ctx, "git", p.Git, project, "-C", project, "show", rev+":"+file)
+		return p.run(ctx, "git", p.Host.Git, project, "-C", project, "show", rev+":"+file)
 	}
 	if jjRepo {
 		jj := func(args ...string) (string, error) {
-			return p.run(ctx, "jj", p.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+			return p.run(ctx, "jj", p.Host.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		}
 		rev, err = jj("log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
 		show = func(file string) (string, error) { return jj("file", "show", "-r", rev, file) }
 	} else {
-		rev, err = p.run(ctx, "git", p.Git, project, "-C", project, "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}")
+		rev, err = p.run(ctx, "git", p.Host.Git, project, "-C", project, "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}")
 	}
 	if err != nil {
 		return "", nil, fmt.Errorf("finding trunk: %w", err)
@@ -398,7 +401,9 @@ func missingTool(path string, tools []string) string {
 // cached by the hash of its lock; a reference is resolved by nix and cached by the locked
 // revision it resolved to, when it has one (a rev or a narHash).
 func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root string) (closureOf, error) {
-	nix := func(args ...string) (string, error) { return p.run(ctx, "nix", p.Nix, p.Dir, args...) }
+	nix := func(args ...string) (string, error) {
+		return p.run(ctx, "nix", hosttools.Program(p.Nix, p.Host.Env), p.Dir, args...)
+	}
 	system := p.system()
 	var flake, cache string
 	if sh.ref == "" {
@@ -490,9 +495,9 @@ func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bo
 		var v string
 		var err error
 		if jjRepo {
-			v, err = p.run(ctx, "jj", p.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
+			v, err = p.run(ctx, "jj", p.Host.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
 		} else {
-			v, err = p.run(ctx, "jj", p.JJ, runDir, "config", "get", key)
+			v, err = p.run(ctx, "jj", p.Host.JJ, runDir, "config", "get", key)
 		}
 		if err != nil {
 			return "", fmt.Errorf("the jj identity of a sandboxed run: %w", err)
@@ -884,12 +889,12 @@ func writeFile(path string, b []byte, perm fs.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// run runs bin, named what in errors, with args in dir, directly, and returns its stdout.
-func (p Playpen) run(ctx context.Context, what, bin, dir string, args ...string) (string, error) {
-	if bin == "" {
+// run runs bin, named what in errors, with args in dir, and returns its stdout.
+func (p Playpen) run(ctx context.Context, what string, bin hosttools.Exec, dir string, args ...string) (string, error) {
+	if bin == nil {
 		return "", fmt.Errorf("%s not found on PATH", what)
 	}
-	out, err := command.Run(ctx, bin, dir, p.Env, args)
+	out, err := bin(ctx, dir, args...)
 	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 		return "", fmt.Errorf("%s %s: %s", what, strings.Join(args[:min(len(args), 3)], " "), exit.Message())
 	}

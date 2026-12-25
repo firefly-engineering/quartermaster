@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -13,7 +14,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
 // item_upsert's reopen brings a finished triage record back to TODO, so that the triaged issue
@@ -237,16 +237,30 @@ func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
 	}
 
 	// Reopen web-2 via refresh (triageOp.apply).
-	gh := trackertest.New(t)
-	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 2}, Title: "needs triage"})
-	router := tracker.Router{GitHub: gh}
-	rec := refresh.Reconciler{
-		Tracker:  router,
-		Sources:  router,
-		Rex:      rextest.New(t).Client(),
-		Projects: config.Projects{Repos: map[string]config.Project{"acme/web": {}}},
-	}
-	if _, err := d.refreshWith(ctx, RefreshInput{}, rec); err != nil {
+	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"acme/web": {}}}
+	d.Host.Rex = rextest.New(t).Client()
+	d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		call := strings.Join(args, " ")
+		issue := func(n string) string {
+			return `{"number":` + n + `,"state":"open","title":"needs triage","url":"https://github.com/acme/web/issues/` + n +
+				`","html_url":"https://github.com/acme/web/issues/` + n + `"}`
+		}
+		switch {
+		case call == "api rate_limit":
+			return nil, errors.New("no budget")
+		case call == "api repos/acme/web":
+			return []byte(`{"has_issues":true}`), nil
+		case strings.HasPrefix(call, "api graphql "):
+			return ghBatch(t, map[string]string{"acme/web#1": issue("1"), "acme/web#2": issue("2")}, args)
+		case strings.HasPrefix(call, "issue list -R acme/web ") && strings.Contains(call, "--search"):
+			return []byte("[" + issue("1") + "," + issue("2") + "]"), nil
+		case strings.HasPrefix(call, "issue list -R acme/web "):
+			return []byte("[]"), nil
+		}
+		t.Errorf("gh %s", call)
+		return nil, errors.New("unexpected")
+	})
+	if _, err := d.refresh(ctx, RefreshInput{}); err != nil {
 		t.Fatal(err)
 	}
 

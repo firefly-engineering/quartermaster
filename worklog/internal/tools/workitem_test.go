@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,12 +42,11 @@ func (d Deps) hasRecord(id string) bool {
 // lastCommit is the latest commit's description and the files it changed.
 func (d Deps) lastCommit(t *testing.T) (msg string, files []string) {
 	t.Helper()
-	msg = d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description")
-	for _, l := range strings.Split(strings.TrimSpace(d.jj(t, "diff", "-r", "@-", "--summary")), "\n") {
-		files = append(files, strings.TrimSpace(l[1:]))
+	c := d.commits(t)
+	if len(c) == 0 {
+		t.Fatal("no commit")
 	}
-	slices.Sort(files)
-	return msg, files
+	return c[len(c)-1].Msg, c[len(c)-1].Files
 }
 
 func str(s string) *string { return &s }
@@ -795,7 +795,7 @@ func TestAttentionReadsRecords(t *testing.T) {
 func TestAttentionWithoutRex(t *testing.T) {
 	t.Parallel()
 	d := sendDeps(t, nil, newFakeRex(t))
-	d.Rex = ""
+	d.Host.Rex = rex.Client{}
 	if _, err := d.itemUpsert(t.Context(), upsertJSON(t, `{"id":"dec","title":"d","kind":"decision"}`)); err != nil {
 		t.Fatal(err)
 	}

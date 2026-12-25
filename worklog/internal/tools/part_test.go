@@ -38,7 +38,7 @@ func TestPartWrite(t *testing.T) {
 			out.Part.Body != "- merged [web#12](https://github.com/acme/web/pull/12)" {
 			t.Errorf("out %+v", out)
 		}
-		if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+		if log := d.head(t); !strings.HasPrefix(log,
 			"worklog(2026-10-16): part_write: add acme/web, Part 2 — Land\n") {
 			t.Errorf("commit %q", log)
 		}

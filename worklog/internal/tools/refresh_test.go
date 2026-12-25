@@ -2,11 +2,11 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,17 +19,27 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
-	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
-// ghFake answers gh's REST read of each issue or PR, keyed `owner/repo#N`, with its JSON. A
-// question it has no answer for fails the test.
+// ghFake answers gh's read of each issue or PR, keyed `owner/repo#N`, with its REST JSON, asked
+// one at a time or in a batch (ghBatch). A question it has no answer for fails the test.
 func ghFake(t *testing.T, answers map[string]string) refresh.Runner {
 	return func(_ context.Context, args ...string) ([]byte, error) {
+		if slices.Equal(args, []string{"api", "rate_limit"}) {
+			return nil, errors.New("no budget")
+		}
+		// api repos/<owner>/<name>: no issues enabled, so no triage candidates.
+		if len(args) == 2 && args[0] == "api" && strings.Count(args[1], "/") == 2 {
+			return []byte(`{"has_issues":false}`), nil
+		}
+		if len(args) > 1 && args[1] == "graphql" {
+			return ghBatch(t, answers, args)
+		}
 		// api repos/<owner>/<name>/issues/<n>
 		var parts []string
 		if len(args) == 2 && args[0] == "api" {
@@ -47,6 +57,55 @@ func ghFake(t *testing.T, answers map[string]string) refresh.Runner {
 		}
 		return []byte(out), nil
 	}
+}
+
+// ghBatch answers the one GraphQL query that reads several issues or PRs of a repository, as
+// refresh's watch asks it, from their REST JSON in answers.
+func ghBatch(t *testing.T, answers map[string]string, args []string) ([]byte, error) {
+	field := func(name string) string {
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a, name+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	repo := field("owner") + "/" + field("name")
+	nodes := map[string]any{}
+	for _, rest := range strings.Split(field("query"), "issueOrPullRequest(number: ")[1:] {
+		n, _, _ := strings.Cut(rest, ")")
+		out, ok := answers[repo+"#"+n]
+		if !ok {
+			t.Errorf("gh asked about %s#%s", repo, n)
+			return nil, errors.New("unexpected")
+		}
+		var is struct {
+			Title       string `json:"title"`
+			URL         string `json:"html_url"`
+			State       string `json:"state"`
+			PullRequest *struct {
+				MergedAt *string `json:"merged_at"`
+			} `json:"pull_request"`
+		}
+		if err := json.Unmarshal([]byte(out), &is); err != nil {
+			return nil, err
+		}
+		typ, key, state := "Issue", "issueState", strings.ToUpper(is.State)
+		if is.PullRequest != nil {
+			typ, key = "PullRequest", "prState"
+			if is.PullRequest.MergedAt != nil {
+				state = "MERGED"
+			}
+		}
+		nodes["i"+n] = map[string]any{"__typename": typ, "title": is.Title, "url": is.URL, key: state}
+	}
+	return json.Marshal(map[string]any{"data": map[string]any{"repository": nodes}})
+}
+
+// github stands a fake gh in for d's, answering answers, and a rex that is never asked.
+func (d *Deps) github(t *testing.T, answers map[string]string) {
+	d.Host.GH = ghExec(ghFake(t, answers))
+	d.Host.Rex = rex.Client{Run: noRun(t)}
 }
 
 // noRun fails the test if the command it stands in for is run.
@@ -83,8 +142,8 @@ func refreshRecords(t *testing.T) map[string]string {
 func TestRefreshNothingProven(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, refreshRecords(t))
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: rex.Client{Run: noRun(t)}}
-	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})
+	out, err := d.refresh(t.Context(), RefreshInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +158,8 @@ func TestRefreshNothingProven(t *testing.T) {
 func TestRefreshMoves(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, refreshRecords(t))
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
-	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
+	out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +171,7 @@ func TestRefreshMoves(t *testing.T) {
 	if r.State != note.Done || r.Closed != fixtureDate || r.Summary != "merged web#12" || !slices.Equal(r.Links, []string{"https://github.com/acme/web/pull/12"}) {
 		t.Errorf("record %+v", r)
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+	if log := d.head(t); !strings.HasPrefix(log,
 		"worklog(2026-10-16): refresh: login-stack IN_REVIEW to DONE\n") {
 		t.Errorf("commit %q", log)
 	}
@@ -125,8 +184,8 @@ func TestRefreshWarnsOfAnUnreadableRecord(t *testing.T) {
 	recs := refreshRecords(t)
 	recs["broken"] = "---\nstate: [unclosed\n---\n"
 	d := vaultDeps(t, recs)
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
-	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
+	out, err := d.refresh(t.Context(), RefreshInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,15 +211,15 @@ func TestRefreshWritesRituals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})), Rex: rex.Client{Run: noRun(t)}}
-	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": mergedPR})
+	out, err := d.refresh(t.Context(), RefreshInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Applied) != 1 || !d.hasRecord("ritual-gcloud") {
 		t.Errorf("out %+v", out)
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+	if log := d.head(t); !strings.HasPrefix(log,
 		"worklog(2026-10-16): refresh: login-stack IN_REVIEW to DONE; ritual-gcloud due, ritual-claude due\n") {
 		t.Errorf("commit %q", log)
 	}
@@ -226,10 +285,11 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 			src := finished(t, c.state, c.pane, ws)
 			d := vaultDeps(t, map[string]string{"old-form": src})
 			// The checkout is gone already: removing it prunes the project's worktrees.
-			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, nil)), Rex: h.Client(),
-				Git:      func(context.Context, ...string) ([]byte, error) { return nil, nil },
-				Projects: config.Projects{Root: "/src"}}
-			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			d.github(t, nil)
+			d.Host.Rex = h.Client()
+			d.Host.Git = ghExec(func(context.Context, ...string) ([]byte, error) { return nil, nil })
+			d.Config.Projects = config.Projects{Root: "/src"}
+			out, err := d.refresh(t.Context(), RefreshInput{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -263,7 +323,7 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 				if c.apply.Tab != "" {
 					headline = "old-form tab w1/t1 closed checkout removed"
 				}
-				if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+				if log := d.head(t); !strings.HasPrefix(log,
 					"worklog(2026-10-16): refresh: "+headline+"\n") {
 					t.Errorf("commit %q", log)
 				}
@@ -286,9 +346,7 @@ func checkoutDeps(t *testing.T, vcs string) (d Deps, project, ws string) {
 	project, ws = filepath.Join(root, "src", "acme", "web"), filepath.Join(root, "ws", "acme", "web", "issue-13")
 	d = vaultDeps(t, map[string]string{"old-form": finished(t, "DROPPED", "", ws)})
 	d.Config.Projects.Root = filepath.Join(root, "src")
-	if d.Git, err = exec.LookPath("git"); err != nil {
-		t.Fatal("git not found: run the tests in the dev shell")
-	}
+	realVCS(t, &d)
 	for _, dir := range []string{project, filepath.Dir(ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -306,24 +364,12 @@ func checkoutDeps(t *testing.T, vcs string) (d Deps, project, ws string) {
 	return d, project, ws
 }
 
-func (d Deps) git(t *testing.T, args ...string) string {
-	t.Helper()
-	cmd := exec.Command(d.Git, append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)...)
-	cmd.Env = d.Env
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return string(out)
-}
-
 // refreshCheckout refreshes d, which GitHub proves nothing about and whose records rex is never
 // asked about, and returns what it reports for the dropped record: applied, or skipped and why.
 func (d Deps) refreshCheckout(t *testing.T) (applied *refresh.Applied, skip string) {
 	t.Helper()
-	rec := d.reconciler()
-	rec.Tracker, rec.Rex = tracker.NewGitHub(ghFake(t, nil)), rex.Client{Run: noRun(t)}
-	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	d.github(t, nil)
+	out, err := d.refresh(t.Context(), RefreshInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +400,7 @@ func (d Deps) checkRemoved(t *testing.T, applied *refresh.Applied, skip, ws stri
 	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("%s is still there: %v", ws, err)
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+	if log := d.head(t); !strings.HasPrefix(log,
 		"worklog(2026-10-16): refresh: old-form checkout removed\n") {
 		t.Errorf("commit %q", log)
 	}
@@ -482,9 +528,6 @@ func TestRefreshWarnsOfPrivateTracker(t *testing.T) {
 				}
 				return []byte("[]"), nil
 			}, func(string) (string, error) { return "/co/acme/web", nil }))
-			if _, err := d.Beadwork.Ready(t.Context(), "acme/web", tracker.Filter{}); err != nil {
-				t.Fatal(err)
-			}
 			git := func(_ context.Context, args ...string) ([]byte, error) {
 				switch strings.Join(args[2:], " ") {
 				case "config beadwork.remote":
@@ -495,10 +538,12 @@ func TestRefreshWarnsOfPrivateTracker(t *testing.T) {
 				t.Errorf("git %v", args)
 				return nil, errors.New("unexpected")
 			}
-			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})),
-				Rex: rex.Client{Run: noRun(t)}, Git: git,
-				Projects: config.Projects{Repos: map[string]config.Project{"acme/web": {Path: "/co/acme/web", Private: &private.Config{Remote: "private"}}}}}
-			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})
+			d.Host.Git = ghExec(git)
+			// The project is no jj checkout, so jj answers nothing of it.
+			d.Host.JJ = recordingJJ(t, d.Config.Vault.Repo, ghExec(func(context.Context, ...string) ([]byte, error) { return nil, nil }))
+			d.Config.Projects = config.Projects{Repos: map[string]config.Project{"acme/web": {Path: "/co/acme/web", Private: &private.Config{Remote: "private"}}}}
+			out, err := d.refresh(t.Context(), RefreshInput{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -539,9 +584,8 @@ func TestRefreshClosesPrivateTask(t *testing.T) {
 				}
 				return nil, nil
 			}, func(string) (string, error) { return "/co/acme/web", nil }))
-			rec := refresh.Reconciler{Tracker: tracker.Router{GitHub: tracker.NewGitHub(ghFake(t, nil)), Beadwork: d.Beadwork},
-				Rex: rex.Client{Run: noRun(t)}}
-			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			d.github(t, nil)
+			out, err := d.refresh(t.Context(), RefreshInput{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -565,21 +609,36 @@ func TestRefreshWritesTriageCandidates(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, nil)
 	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {}, "acme/infra": {}}
-	gh := trackertest.New(t)
-	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 31}, Title: "login page crashes"})
-	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 32}, Title: "ready one", Labels: []string{tracker.Label}})
-	gh.FailTriage("acme/infra", errors.New("gh: rate limited"))
-	rec := d.reconciler()
-	rec.Sources = tracker.Router{GitHub: gh}
-	rec.Tracker = tracker.Router{GitHub: gh}
-	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	d.Host.GH = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		call := strings.Join(args, " ")
+		switch {
+		case call == "api rate_limit":
+			return nil, errors.New("no budget")
+		case strings.Contains(call, "acme/infra"):
+			return nil, errors.New("rate limited")
+		case strings.HasPrefix(call, "api graphql "):
+			return ghBatch(t, map[string]string{"acme/web#31": `{"state":"open","title":"login page crashes","html_url":"https://github.com/acme/web/issues/31"}`}, args)
+		case call == "api repos/acme/web":
+			return []byte(`{"has_issues":true}`), nil
+		case strings.HasPrefix(call, "issue list -R acme/web ") && strings.Contains(call, "--search"):
+			return []byte(`[{"number":31,"title":"login page crashes","url":"https://github.com/acme/web/issues/31"},` +
+				`{"number":32,"title":"ready one","url":"https://github.com/acme/web/issues/32","labels":[{"name":"` + tracker.Label + `"}]}]`), nil
+		case strings.HasPrefix(call, "issue list -R acme/web "):
+			return []byte("[]"), nil
+		}
+		t.Errorf("gh %s", call)
+		return nil, errors.New("unexpected")
+	})
+	out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Applied) != 1 || out.Applied[0].Item != "web-31" || out.Applied[0].To != "TODO" {
 		t.Fatalf("applied %+v", out.Applied)
 	}
-	if !slices.Contains(out.Warnings, "acme/infra: triage candidates from gh: gh: rate limited") {
+	if !slices.ContainsFunc(out.Warnings, func(w string) bool {
+		return strings.HasPrefix(w, "acme/infra: triage candidates") && strings.HasSuffix(w, "rate limited")
+	}) {
 		t.Errorf("warnings %q", out.Warnings)
 	}
 	r := d.rec(t, "web-31")
@@ -587,7 +646,7 @@ func TestRefreshWritesTriageCandidates(t *testing.T) {
 		t.Errorf("record %+v", r)
 	}
 	got := d.recordFile(t, "web-31")
-	again, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	again, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,8 +677,8 @@ func TestRefreshWarnsBelowBudgetFloor(t *testing.T) {
 				}
 				return answers(ctx, args...)
 			}
-			rec := refresh.Reconciler{Tracker: tracker.NewGitHub(gh), GH: gh, Rex: rex.Client{Run: noRun(t)}}
-			out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+			d.Host.GH, d.Host.Rex = ghExec(gh), rex.Client{Run: noRun(t)}
+			out, err := d.refresh(t.Context(), RefreshInput{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -649,8 +708,8 @@ func TestRefreshBackfillsRun(t *testing.T) {
 		recs[id] = recordSrc(t, id, src, "", "")
 	}
 	d := vaultDeps(t, recs)
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})), Rex: rex.Client{Run: noRun(t)}}
-	if _, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec); err != nil {
+	d.github(t, map[string]string{"acme/web#14": openIssue, "acme/web#12": openPR})
+	if _, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"pick-store", "odd-pr", "web-14", "login-stack"} {
@@ -662,7 +721,7 @@ func TestRefreshBackfillsRun(t *testing.T) {
 		t.Errorf("a finished record got a run: %q", r.Run)
 	}
 	// The next refresh has nothing to write.
-	out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil || out.Changed {
 		t.Errorf("second refresh: %v %+v", err, out)
 	}
@@ -702,36 +761,36 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 				"ws: "+ws+"\nrun: "+runOf("r-7")+"\n", "", ""),
 	})
 	const agentLine = "Couldn't sign message (signer): agent refused operation"
-	rec := refresh.Reconciler{
-		Tracker:  tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
-		Rex:      rex.Client{Run: noRun(t)},
-		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
-		Run: run.Settings{
-			Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
-			Publish:   func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
-		},
-		GH: func(_ context.Context, args ...string) ([]byte, error) {
-			if slices.Equal(args, []string{"api", "rate_limit"}) {
-				return []byte(`{"resources":{"core":{"limit":5000,"remaining":4000,"reset":1800000000},"graphql":{"limit":5000,"remaining":4000,"reset":1800000000}}}`), nil
-			}
-			if slices.Equal(args, []string{"api", "repos/o/r"}) {
-				return []byte(`{"default_branch":"main"}`), nil
-			}
-			return noRun(t)(context.Background(), args...)
-		},
-		Git: func(_ context.Context, args ...string) ([]byte, error) {
-			if len(args) >= 4 && args[2] == "ls-remote" {
-				return []byte("abc\trefs/heads/feat\n"), nil
-			}
-			return noRun(t)(context.Background(), args...)
-		},
-		JJ: func(_ context.Context, _ ...string) ([]byte, error) {
-			return nil, errors.New("Signing error\n" + agentLine)
-		},
+	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}
+	issue := ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})
+	other := func(_ context.Context, args ...string) ([]byte, error) {
+		if slices.Equal(args, []string{"api", "rate_limit"}) {
+			return []byte(`{"resources":{"core":{"limit":5000,"remaining":4000,"reset":1800000000},"graphql":{"limit":5000,"remaining":4000,"reset":1800000000}}}`), nil
+		}
+		if slices.Equal(args, []string{"api", "repos/o/r"}) {
+			return []byte(`{"default_branch":"main"}`), nil
+		}
+		return noRun(t)(context.Background(), args...)
 	}
-
+	d.Host.GH = ghExec(func(ctx context.Context, args ...string) ([]byte, error) {
+		if len(args) > 1 && (args[1] == "graphql" || strings.HasPrefix(args[1], "repos/o/r/issues/")) {
+			return issue(ctx, args...)
+		}
+		return other(ctx, args...)
+	})
+	d.Host.Git = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) >= 4 && args[2] == "ls-remote" {
+			return []byte("abc\trefs/heads/feat\n"), nil
+		}
+		return noRun(t)(context.Background(), args...)
+	})
+	d.Host.JJ = recordingJJ(t, d.Config.Vault.Repo, ghExec(func(_ context.Context, _ ...string) ([]byte, error) {
+		return nil, errors.New("Signing error\n" + agentLine)
+	}))
+	d.Host.Rex = rex.Client{Run: noRun(t)}
 	wantHeld := []refresh.Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentLine}}
-	out1, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	out1, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -741,35 +800,47 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	if got, want := d.rec(t, "r-7").Summary, run.HeldPrefix+" signing failed: "+agentLine; got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
-	head1 := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	head1 := len(d.commits(t))
 
-	out2, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+	out2, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out2.Changed || out2.Committed || len(out2.Applied) != 0 || !slices.Equal(out2.Held, wantHeld) {
 		t.Fatalf("second refresh: %+v", out2)
 	}
-	if head2 := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id"); head2 != head1 {
-		t.Errorf("second refresh made a vault commit: %s -> %s", head1, head2)
+	if head2 := len(d.commits(t)); head2 != head1 {
+		t.Errorf("second refresh made a vault commit: %d -> %d commits", head1, head2)
 	}
 }
 
-// blockingFiler pauses its first File call until released, never deduplicating on its own so any
-// overlapping refresh would file a second issue.
+// blockingFiler is a gh that files follow-up issues, pausing its first filing until released,
+// and never finding one filed already, so any overlapping refresh would file a second.
 type blockingFiler struct {
 	calls   atomic.Int32
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (f *blockingFiler) File(_ context.Context, project string, _ tracker.NewIssue) (string, error) {
-	n := f.calls.Add(1)
-	if n == 1 {
-		close(f.entered)
-		<-f.release
+func (f *blockingFiler) gh(t *testing.T) func(context.Context, ...string) ([]byte, error) {
+	issue := ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		call := strings.Join(args, " ")
+		switch {
+		case call == "api rate_limit", strings.Contains(call, "/issues?"):
+			return []byte("[]"), nil
+		case strings.HasPrefix(call, "api --method POST repos/o/r/issues "):
+			n := f.calls.Add(1)
+			if n == 1 {
+				close(f.entered)
+				<-f.release
+			}
+			return fmt.Appendf(nil, `{"number":%d,"html_url":"https://github.com/o/r/issues/%d"}`, n, n), nil
+		case strings.Contains(call, "/labels"):
+			return []byte("{}"), nil
+		}
+		return issue(ctx, args...)
 	}
-	return fmt.Sprintf("https://github.com/%s/issues/%d", project, n), nil
 }
 
 // TestRefreshSerializesConcurrentFollowups: two refreshes running at once over the same report
@@ -791,15 +862,9 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 				"ws: "+ws+"\nrun: "+runOf("r-7")+"\n", "", ""),
 	})
 	filer := &blockingFiler{entered: make(chan struct{}), release: make(chan struct{})}
-	rec := refresh.Reconciler{
-		Tracker:  tracker.NewGitHub(ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})),
-		Rex:      rex.Client{Run: noRun(t)},
-		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {}}},
-		Run: run.Settings{
-			Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
-			Filer:     filer,
-		},
-	}
+	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {}}}
+	d.Host.GH, d.Host.Rex = ghExec(filer.gh(t)), rex.Client{Run: noRun(t)}
 
 	type res struct {
 		out RefreshOutput
@@ -807,7 +872,7 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	}
 	first := make(chan res, 1)
 	go func() {
-		out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 		first <- res{out, err}
 	}()
 	<-filer.entered
@@ -821,12 +886,12 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	// is held and gives an unlocked second refresh time to race into File.
 	second := make(chan res, 1)
 	go func() {
-		out, err := d.refreshWith(t.Context(), RefreshInput{Date: fixtureDate}, rec)
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 		second <- res{out, err}
 	}()
 	pctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
 	defer cancel()
-	if _, err := d.refreshWith(pctx, RefreshInput{Date: fixtureDate}, rec); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := d.refresh(pctx, RefreshInput{Date: fixtureDate}); !errors.Is(err, context.DeadlineExceeded) {
 		close(filer.release)
 		t.Fatalf("concurrent probe refresh got %v, want context.DeadlineExceeded", err)
 	}
@@ -887,7 +952,7 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 	}
 	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
 	d.Config.Projects = config.Projects{Root: "/src"}
-	d.Git = fakeGit
+	d.Host.Git = hosttools.Program(fakeGit, nil)
 
 	got, err := d.Reports(t.Context())
 	if err != nil {

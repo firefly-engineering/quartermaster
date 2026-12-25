@@ -28,6 +28,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -43,12 +44,11 @@ const tool = "send"
 // Sender sends prompts to sessions. The caller resolves every field; nothing here reads the
 // environment.
 type Sender struct {
-	Config config.Config  // the harnesses, models and projects a prompt routes through
-	Meter  quota.Meter    // reads the quotas a tier's channels draw on; the zero Meter reads none
-	Engine *engine.Engine // the note's only writer, which records each send's pane
-	Rex    string         // the path of rex's executable; "" when it was not found
-	Env    []string       // its environment
-	Exe    string         // this worklog executable's path, which a review's tab runs; "" when unknown
+	Config config.Config   // the harnesses, models and projects a prompt routes through
+	Meter  quota.Meter     // reads the quotas a tier's channels draw on; the zero Meter reads none
+	Engine *engine.Engine  // the note's only writer, which records each send's pane
+	Host   hosttools.Tools // rex, which the send drives
+	Exe    string          // this worklog executable's path, which a review's tab runs; "" when unknown
 	// Unattended says nobody chose this send, as for bosun's dispatch: it goes only to an agent
 	// still bearing the name a send gave it, never to one started or renamed by hand, whose
 	// prompt box may hold what the developer is typing, and labels its tab with
@@ -745,7 +745,7 @@ func SameDir(a, b string) bool {
 }
 
 // client is the rex client the send calls rex through.
-func (s Sender) client() rex.Client { return rex.New(s.Rex, s.Env) }
+func (s Sender) client() rex.Client { return s.Host.Rex }
 
 // tabLabel applies Config.Dispatch.UnattendedLabelPrefix to label when s is Unattended.
 func (s Sender) tabLabel(label string) string {

@@ -21,9 +21,6 @@ import (
 // absent, dir missing) returns exec's error. A path with no separator, as "" or "gh", is
 // refused rather than looked up on this process's PATH. Each caller names the call in its own
 // error text.
-//
-// Engine.commit keeps its own nil-env guard rather than calling Run: it reports jj's combined
-// output through exec's own error, a text Run's split streams would change.
 func Run(ctx context.Context, path, dir string, env, args []string) ([]byte, error) {
 	if !strings.ContainsRune(path, filepath.Separator) {
 		return nil, fmt.Errorf("%q is not a path: Run looks nothing up on PATH", path)

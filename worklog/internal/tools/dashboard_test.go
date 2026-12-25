@@ -103,13 +103,14 @@ func TestDashboardWritesBaseAndPageAndSnippetInOneCommit(t *testing.T) {
 	t.Parallel()
 	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), nil, true)
 	runDashboard(t, d, "")
-	files := d.jj(t, "-R", d.Config.Vault.Repo, "diff", "--summary", "-r", "@-")
+	_, changed := d.lastCommit(t)
+	files := strings.Join(changed, "\n")
 	for _, want := range []string{"Work items.base", "Dashboard.md", ".obsidian/snippets/quartermaster-dashboard.css", "Projects.md"} {
 		if !strings.Contains(files, want) {
 			t.Errorf("the commit lacks %s:\n%s", want, files)
 		}
 	}
-	log := d.jj(t, "-R", d.Config.Vault.Repo, "log", "--no-graph", "-T", `description.first_line() ++ "\n"`)
+	log := d.log(t)
 	if n := strings.Count(log, "dashboard: write the dashboard"); n != 1 {
 		t.Errorf("%d dashboard changes, want one:\n%s", n, log)
 	}
@@ -189,7 +190,7 @@ func TestPulseWritesTheBlockOnceAndCommitsNothingUnchanged(t *testing.T) {
 		}
 	}
 	changes := func() int {
-		return strings.Count(d.jj(t, "-R", d.Config.Vault.Repo, "log", "--no-graph", "-T", `description.first_line() ++ "\n"`), "pulse:")
+		return strings.Count(d.log(t), "pulse:")
 	}
 	if n := changes(); n != 1 {
 		t.Fatalf("%d pulse changes, want 1", n)

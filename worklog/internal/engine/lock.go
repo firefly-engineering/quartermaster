@@ -24,7 +24,7 @@ func (e *Engine) prep() (vault string, isJJ bool, timeout time.Duration, err err
 	}
 	vault = filepath.Join(e.Repo, e.Dir)
 	isJJ = isDir(filepath.Join(e.Repo, ".jj"))
-	if isJJ && e.JJ == "" {
+	if isJJ && e.Host.JJ == nil {
 		return "", false, 0, fmt.Errorf("%s is a jj repo, but jj was not found", e.Repo)
 	}
 	timeout = e.LockTimeout

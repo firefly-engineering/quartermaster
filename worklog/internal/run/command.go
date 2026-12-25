@@ -8,6 +8,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 // Runner runs one external command, as gh, with args and returns its standard output.
@@ -24,14 +25,14 @@ func (e *ExitError) Error() string {
 	return e.Name + " " + strings.Join(e.Args[:min(2, len(e.Args))], " ") + ": " + e.Message()
 }
 
-// Command is a Runner for the executable at path, run directly with no shell and with env as
-// its whole environment. A path of "" is a command that was not found, which every run reports.
-func Command(name, path string, env []string) Runner {
+// Command is a Runner of the program x, named name in errors. A nil x is a program that was not
+// found, which every run reports.
+func Command(name string, x hosttools.Exec) Runner {
 	return func(ctx context.Context, args ...string) ([]byte, error) {
-		if path == "" {
+		if x == nil {
 			return nil, fmt.Errorf("%s not found on PATH", name)
 		}
-		out, err := command.Run(ctx, path, "", env, args)
+		out, err := x(ctx, "", args...)
 		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 			return nil, &ExitError{Name: name, ExitError: *exit}
 		}

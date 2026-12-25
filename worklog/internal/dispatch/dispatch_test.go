@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -116,9 +117,14 @@ func newFixture(t *testing.T) *fixture {
 			}},
 		},
 		Engine: &engine.Engine{Repo: vaultRepo, Dir: "worklog"},
-		Rex:    f.rex.Bin, JJ: f.jjBin, Git: f.gitBin, Env: f.toolchain,
+		Host:   f.host(f.toolchain),
 	}
 	return f
+}
+
+// host is the fake rex in process, and the real jj and git run with env.
+func (f *fixture) host(env []string) hosttools.Tools {
+	return hosttools.Tools{Rex: f.rex.Client(), JJ: hosttools.Program(f.jjBin, env), Git: hosttools.Program(f.gitBin, env), Env: env}
 }
 
 func write(t *testing.T, path, s string) {
@@ -1092,8 +1098,9 @@ func TestFreshCheckoutFails(t *testing.T) {
 		f.run(t, f.jjBin, "git", "init", "--colocate", project)
 		f.run(t, f.jjBin, "-R", project, "new", "-m", "base")
 		f.d.Config.Projects.Repos["o/r"] = config.Project{Path: project}
-		f.d.JJ = f.failingJJ(t)
-		f.d.Env = append(slices.Clone(f.toolchain), "QM_PROJECT="+project)
+		env := append(slices.Clone(f.toolchain), "QM_PROJECT="+project)
+		f.d.Host = f.host(env)
+		f.d.Host.JJ = hosttools.Program(f.failingJJ(t), env)
 		return f, project, filepath.Join(f.root, "o", "r", "issue-11")
 	}
 	t.Run("what it made is removed", func(t *testing.T) {
@@ -1139,7 +1146,7 @@ func TestFreshGitCheckoutFails(t *testing.T) {
 	if err := exectest.WriteExecutable(bin, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
-	f.d.Git = bin
+	f.d.Host.Git = hosttools.Program(bin, f.toolchain)
 	ws := filepath.Join(f.root, "o", "g", "issue-5")
 	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/g#5"), Fresh, ""); err == nil {
 		t.Fatal("no error")
@@ -1394,7 +1401,7 @@ esac
 	f.d.Config.Playpen.Command = playpen
 	env := append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg, "PATH="+bin)
 	dir = t.TempDir()
-	f.d.Sandbox = sandbox.Playpen{Exe: playpen, Nix: nix, JJ: f.jjBin, Git: f.gitBin, Env: env, Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}
+	f.d.Sandbox = sandbox.Playpen{Exe: playpen, Nix: nix, Host: f.host(env), Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}
 	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--model", "opus"}}}
 	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint", "model"}, GitHubMinter: []string{"mint", "gh"}}}
 	return playpen, claude, dir
@@ -1601,7 +1608,7 @@ func (f *fixture) withOrigin(t *testing.T, project, repo string) string {
 		"[url \""+bare+"\"]\n\tinsteadOf = https://github.com/"+repo+".git\n")
 	f.toolchain = slices.DeleteFunc(f.toolchain, func(e string) bool { return strings.HasPrefix(e, "GIT_CONFIG_GLOBAL=") })
 	f.toolchain = append(f.toolchain, "GIT_CONFIG_GLOBAL="+cfg)
-	f.d.Env = f.toolchain
+	f.d.Host = f.host(f.toolchain)
 	ssh := "git@github.com:" + repo + ".git"
 	if _, err := os.Stat(filepath.Join(project, ".jj")); err == nil {
 		f.run(t, f.jjBin, "-R", project, "git", "remote", "add", "origin", bare)

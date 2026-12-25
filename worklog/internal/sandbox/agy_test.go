@@ -166,15 +166,15 @@ func TestPrepareAgy(t *testing.T) {
 	t.Parallel()
 	p, env := prepareFixture(t, "Dev", "dev@example.com")
 	proj := filepath.Join(t.TempDir(), "proj")
-	runTool(t, p.JJ, "", env, "git", "init", proj)
+	runTool(t, onPath(t, "jj"), "", env, "git", "init", proj)
 	if err := os.WriteFile(filepath.Join(proj, ".jj", "repo", "config.toml"), []byte("[revset-aliases]\n\"trunk()\" = \"main\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for file, content := range map[string]string{"flake.nix": "{ outputs = _: {}; }\n", "flake.lock": "{}\n"} {
 		writeT(t, filepath.Join(proj, file), content)
 	}
-	runTool(t, p.JJ, proj, env, "-R", proj, "commit", "-m", "flake")
-	runTool(t, p.JJ, proj, env, "-R", proj, "bookmark", "create", "main", "-r", "@-")
+	runTool(t, onPath(t, "jj"), proj, env, "-R", proj, "commit", "-m", "flake")
+	runTool(t, onPath(t, "jj"), proj, env, "-R", proj, "bookmark", "create", "main", "-r", "@-")
 
 	// The checkout is reached through a symlink: agy trusts its real path.
 	real, link := t.TempDir(), filepath.Join(t.TempDir(), "link")

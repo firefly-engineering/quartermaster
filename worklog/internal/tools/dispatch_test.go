@@ -3,7 +3,6 @@ package tools
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -71,8 +70,9 @@ func TestTaskDispatchFreshRoutesByTier(t *testing.T) {
 			t.Parallel()
 			n, _ := strconv.Atoi(c.ref[strings.Index(c.ref, "#")+1:])
 			d := vaultDeps(t, map[string]string{c.id: issueRecord(t, c.id, n, c.tier, "TODO")})
+			realVCS(t, &d)
 			h := newFakeRex(t)
-			d.Rex = h.Bin
+			d.Host.Rex = h.Client()
 			checkout := filepath.Join(t.TempDir(), "web")
 			d.jj(t, "git", "init", checkout)
 			d.Config.Dispatch.WorkspaceRoot = filepath.Join(t.TempDir(), "ws")
@@ -160,6 +160,7 @@ func TestTaskDispatchAgain(t *testing.T) {
 			ws := filepath.Join(root, "acme", "web", "issue-20")
 			project := filepath.Join(t.TempDir(), "web")
 			d := vaultDeps(t, nil)
+			realVCS(t, &d)
 			d.jj(t, "git", "init", project)
 			if err := os.MkdirAll(filepath.Dir(ws), 0o755); err != nil {
 				t.Fatal(err)
@@ -168,7 +169,7 @@ func TestTaskDispatchAgain(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(ws, "attempt.txt"), []byte("the first worker's"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			d.Rex = h.Bin
+			d.Host.Rex = h.Client()
 			d.Config.Dispatch.WorkspaceRoot = root
 			d.Config.Harness = map[string]config.Harness{"claude": {Kind: "claude"}}
 			routeTiers(&d.Config, map[string]string{config.DefaultTier: "claude"})
@@ -323,13 +324,14 @@ func TestTaskDispatchBatchFresh(t *testing.T) {
 		t.Run(vcs, func(t *testing.T) {
 			t.Parallel()
 			d := vaultDeps(t, map[string]string{"wave-2": batchRecord(t, "wave-2")})
+			realVCS(t, &d)
 			h := newFakeRex(t)
-			d.Rex = h.Bin
+			d.Host.Rex = h.Client()
 			checkout := filepath.Join(t.TempDir(), "web")
 			if vcs == "jj" {
 				d.jj(t, "git", "init", checkout)
 			} else {
-				d.Git = gitRepo(t, d, checkout)
+				gitRepo(t, d, checkout)
 			}
 			root := filepath.Join(t.TempDir(), "ws")
 			d.Config.Dispatch.WorkspaceRoot = root
@@ -367,7 +369,7 @@ func TestTaskDispatchBatchFresh(t *testing.T) {
 				if got := d.jj(t, "-R", checkout, "workspace", "list"); !strings.Contains(got, "wave-2:") {
 					t.Errorf("jj workspaces:\n%s\nlack wave-2", got)
 				}
-			} else if b := strings.TrimSpace(git(t, d, ws, "branch", "--show-current")); b != "wave-2" {
+			} else if b := strings.TrimSpace(d.git(t, "-C", ws, "branch", "--show-current")); b != "wave-2" {
 				t.Errorf("branch %q, want wave-2", b)
 			}
 			if r := d.rec(t, "wave-2"); r.State != note.InProgress || r.Pane != "w1/p9" || r.WS != ws {
@@ -377,27 +379,9 @@ func TestTaskDispatchBatchFresh(t *testing.T) {
 	}
 }
 
-// gitRepo makes a git repository with one commit at dir, and returns git's path.
-func gitRepo(t *testing.T, d Deps, dir string) string {
+// gitRepo makes a git repository with one commit at dir.
+func gitRepo(t *testing.T, d Deps, dir string) {
 	t.Helper()
-	bin, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("no git on PATH")
-	}
-	d.Git = bin
-	git(t, d, "", "init", "-q", dir)
-	git(t, d, dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init")
-	return bin
-}
-
-// git runs d's git in dir.
-func git(t *testing.T, d Deps, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command(d.Git, args...)
-	cmd.Env, cmd.Dir = d.Env, dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return string(out)
+	d.git(t, "init", "-q", dir)
+	d.git(t, "-C", dir, "commit", "-q", "--allow-empty", "-m", "init")
 }

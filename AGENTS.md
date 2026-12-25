@@ -42,6 +42,7 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 | `internal/tracker/trackertest/` | a fake tracker, in memory, for the tests of the packages that call one |
 | `internal/quota/` | an account's usage and pace (ADR 0020): `agy usage --json`, Claude Code's status line and Claude's usage endpoint (`usage.go`, the token from a `token_command`, never kept) parsed into windows, `Evaluate` (pure), `Budget` (the windows' use against their elapsed time, for the pulse), the cached claude reading (`Record`, `Load`), `Slack` (how far a quota's worst window is behind pace), `Resolve` (the pure pick of a model's channel from the quotas' headroom, ADR 0024), and the `Meter` bosun and the worklog judge accounts with |
 | `internal/rex/` | the rex client: one method per call send, dispatch and refresh make, and the types they share (ADR 0012) |
+| `worklog/internal/hosttools/` | the host's programs as ready clients: `Tools` holds the rex client, the runners of jj, git and gh, and their environment, built once in `worklog`'s `main` and taken by `tools`, `dispatch`, `send`, `review`, `engine` and `sandbox`, so tests stand in fakes in process |
 | `internal/rex/rextest/` | a fake rex for the tests of the packages that drive it, in process or as an executable on disk |
 | `worklog/internal/record/` | the record store (ADR 0021): `items/<id>.md`, frontmatter read and written with yaml.v3 Node edits (unknown keys kept), slug ids, `prefix.go` reading the phase of a record that stores none (states, kinds, phases and ref ids are `internal/vocab`'s), `Store` get/by-ref/list, `Tx` create/update/journal in one engine mutation (spec §4.5); `Tx.Claim` claims a record, a batch with its members (ADR 0023); `reopen.go`, who may reopen which finished record (spec §4.3) |
 | `worklog/internal/dashboard/` | `Work items.base`, `Dashboard.md`, the CSS snippet and `Projects.md` (a checkbox property per project, `false` is inactive; regenerating only adds), generated from the record keys and the note states (ADR 0021, spec §4.6), and the pulse block of the page (`pulse.go`: `Count`, `Verdict`, `Render`, `WithPulse`; ADR 0022); `worklog dashboard` and the `dashboard` tool write them through the engine |
@@ -82,9 +83,10 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
 ## Worktree build expectations
 
 - Build: `go build ./...` from the repo root. Tests: `just test`.
-- Warm incremental: build 0.36s, tests 2.6s. Fresh jj workspace: build 0.76s,
-  tests 2.8s. Build numbers measured 2026-10-18; test numbers measured 2026-12-19
-  (fresh: min 2.74s over 3 runs; warm: min 2.59s over 2 runs). Measure with a fixed
+- Warm incremental: build 0.43s, tests 2.9s. Fresh checkout: build 1.4s,
+  tests 2.9s. Measured 2026-12-25 (min of 3 runs; fresh build: one run), under load
+  from other test runs, with the toolchain on `PATH` rather than in `nix develop`, and
+  with a plain copy of the tree standing in for a fresh jj workspace. Measure with a fixed
   `TMPDIR`: `nix develop` sets a new one per run, which re-runs every test that reads it.
 - Verdict: shared cache healthy. `just test` passes `-trimpath -buildvcs=false`
   so results hit across workspaces. A test must not open a fixture by a relative
@@ -94,11 +96,12 @@ decisions are in [`docs/adr/`](docs/adr/), terms in [`GLOSSARY.md`](GLOSSARY.md)
   `testdata/fuzz` the same way: skip it unless `-fuzz` is set or a crasher is saved, as
   `FuzzSpliceNoop` does. Only `TestRealWorklog` re-runs on every `just test`
   by design (it builds the worklog binary, which Go's test cache cannot see), ~2.5s, and is
-  the floor of the wall time. Uncached `worklog/internal/tools` (`-count=1`) is still
-  ~25-31s: it is the cost of any edit to a package it imports, not a cache miss.
+  the floor of the wall time. Uncached `worklog/internal/tools` (`-count=1`) is ~5s,
+  its vault commits recorded in process (#582; ~30s with a real jj): it is the cost of any
+  edit to a package it imports, not a cache miss.
 - Tripwire: if a fresh-workspace `just test` exceeds 4s or `go build ./...`
   exceeds 3s, cache sharing broke: run the worktree-build-cache benchmark
-  before touching build config. Headroom is ~1.2s at the last measurement.
+  before touching build config. Headroom is ~1.0s at the last measurement.
 
 ## Conventions
 

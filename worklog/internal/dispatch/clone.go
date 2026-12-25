@@ -82,7 +82,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		return false, err
 	}
 	git := func(args ...string) error {
-		_, err := d.run(ctx, "git", d.Git, filepath.Dir(ws), args...)
+		_, err := d.run(ctx, "git", d.Host.Git, filepath.Dir(ws), args...)
 		return err
 	}
 	steps := []func() error{
@@ -106,7 +106,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		steps = append(steps, func() error {
 			// Making the clone writes an empty working-copy commit; dropping signing keeps it
 			// from asking a locked signing agent. The publisher signs what it publishes.
-			_, err := d.run(ctx, "jj", d.JJ, ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
+			_, err := d.run(ctx, "jj", d.Host.JJ, ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
 			return err
 		})
 	} else {
@@ -133,7 +133,7 @@ func (d Dispatcher) setOriginHead(ctx context.Context, c cloneTarget) error {
 	if branch == "" {
 		return nil
 	}
-	_, err := d.run(ctx, "git", d.Git, c.ws, "-C", c.ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
+	_, err := d.run(ctx, "git", d.Host.Git, c.ws, "-C", c.ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
 	return err
 }
 
@@ -146,7 +146,7 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 		if b == "" || strings.HasPrefix(b, "qm/") {
 			return "", false
 		}
-		out, err := d.run(ctx, "git", d.Git, c.ws, "-C", c.ws, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
+		out, err := d.run(ctx, "git", d.Host.Git, c.ws, "-C", c.ws, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
 		if err != nil {
 			return "", false
 		}
@@ -154,13 +154,13 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 	}
 	var candidates []string
 	if c.isJJ {
-		if out, err := d.run(ctx, "jj", d.JJ, c.project, "-R", c.project, "--ignore-working-copy", "config", "get", `revset-aliases."trunk()"`); err == nil {
+		if out, err := d.run(ctx, "jj", d.Host.JJ, c.project, "-R", c.project, "--ignore-working-copy", "config", "get", `revset-aliases."trunk()"`); err == nil {
 			if b := trunkAliasBranch(out); b != "" {
 				candidates = append(candidates, b)
 			}
 		}
 	}
-	if out, err := d.run(ctx, "git", d.Git, c.project, "--git-dir", c.store, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+	if out, err := d.run(ctx, "git", d.Host.Git, c.project, "--git-dir", c.store, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
 		if b, ok := strings.CutPrefix(strings.TrimSpace(out), "refs/remotes/origin/"); ok && b != "" {
 			candidates = append(candidates, b)
 		}
@@ -178,7 +178,7 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 			fallback = b
 		}
 	}
-	out, err := d.run(ctx, "git", d.Git, c.ws, "-C", c.ws, "for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
+	out, err := d.run(ctx, "git", d.Host.Git, c.ws, "-C", c.ws, "for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
 	if err == nil {
 		var branches []string
 		for _, line := range strings.Split(out, "\n") {
@@ -220,16 +220,16 @@ func trunkAliasBranch(s string) string {
 // clearCloneRefs deletes every local branch (refs/heads/*), any origin qm/* ref, and the stale
 // refs/remotes/origin/HEAD in ws. HEAD must be detached.
 func (d Dispatcher) clearCloneRefs(ctx context.Context, ws string) error {
-	if _, err := d.run(ctx, "git", d.Git, ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
+	if _, err := d.run(ctx, "git", d.Host.Git, ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
 		return err
 	}
-	out, err := d.run(ctx, "git", d.Git, ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
+	out, err := d.run(ctx, "git", d.Host.Git, ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if ref := strings.TrimSpace(line); ref != "" {
-			if _, err := d.run(ctx, "git", d.Git, ws, "-C", ws, "update-ref", "-d", ref); err != nil {
+			if _, err := d.run(ctx, "git", d.Host.Git, ws, "-C", ws, "update-ref", "-d", ref); err != nil {
 				return err
 			}
 		}
@@ -242,9 +242,9 @@ func (d Dispatcher) gitDir(ctx context.Context, project string, isJJ bool) (stri
 	var out string
 	var err error
 	if isJJ {
-		out, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "git", "root")
+		out, err = d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "--ignore-working-copy", "git", "root")
 	} else {
-		out, err = d.run(ctx, "git", d.Git, project, "-C", project, "rev-parse", "--absolute-git-dir")
+		out, err = d.run(ctx, "git", d.Host.Git, project, "-C", project, "rev-parse", "--absolute-git-dir")
 	}
 	return strings.TrimSpace(out), err
 }
@@ -254,9 +254,9 @@ func (d Dispatcher) trunk(ctx context.Context, project string, isJJ bool) (strin
 	var out string
 	var err error
 	if isJJ {
-		out, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
-	} else if out, err = d.run(ctx, "git", d.Git, project, "-C", project, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err != nil {
-		out, err = d.run(ctx, "git", d.Git, project, "-C", project, "rev-parse", "--verify", "HEAD^{commit}")
+		out, err = d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "--ignore-working-copy", "log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
+	} else if out, err = d.run(ctx, "git", d.Host.Git, project, "-C", project, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err != nil {
+		out, err = d.run(ctx, "git", d.Host.Git, project, "-C", project, "rev-parse", "--verify", "HEAD^{commit}")
 	}
 	return strings.TrimSpace(out), err
 }
@@ -264,10 +264,10 @@ func (d Dispatcher) trunk(ctx context.Context, project string, isJJ bool) (strin
 // origin is the URL of project's origin remote.
 func (d Dispatcher) origin(ctx context.Context, project string, isJJ bool) (string, error) {
 	if !isJJ {
-		out, err := d.run(ctx, "git", d.Git, project, "-C", project, "remote", "get-url", "origin")
+		out, err := d.run(ctx, "git", d.Host.Git, project, "-C", project, "remote", "get-url", "origin")
 		return strings.TrimSpace(out), err
 	}
-	out, err := d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "git", "remote", "list")
+	out, err := d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "--ignore-working-copy", "git", "remote", "list")
 	if err != nil {
 		return "", err
 	}
@@ -379,13 +379,13 @@ func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err e
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
-	if _, err := d.run(ctx, "git", d.Git, tmp, "init", "--bare", "-q", tmp); err != nil {
+	if _, err := d.run(ctx, "git", d.Host.Git, tmp, "init", "--bare", "-q", tmp); err != nil {
 		return err
 	}
-	if _, err := d.run(ctx, "git", d.Git, tmp, "-C", tmp, "fetch", "--no-tags", "-q", HTTPSURL(remote), "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+	if _, err := d.run(ctx, "git", d.Host.Git, tmp, "-C", tmp, "fetch", "--no-tags", "-q", HTTPSURL(remote), "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 		return err
 	}
 	// git writes path.lock and renames it: an existing lock, a link the worker planted, fails it.
-	_, err = d.run(ctx, "git", d.Git, tmp, "-C", tmp, "bundle", "create", "-q", path, "--remotes=origin")
+	_, err = d.run(ctx, "git", d.Host.Git, tmp, "-C", tmp, "bundle", "create", "-q", path, "--remotes=origin")
 	return err
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
@@ -497,10 +498,6 @@ exec '` + f.jjBin + `' "$@"
 func (f *fixture) lockSigning(t *testing.T) {
 	t.Helper()
 	fake := f.refusingJJ(t)
-	f.d.JJ = fake
-	if f.d.Sandbox.JJ != "" {
-		f.d.Sandbox.JJ = fake
-	}
 	signer := filepath.Join(t.TempDir(), "signer")
 	if err := exectest.WriteScript(signer, "echo \"Couldn't sign message (signer): agent refused operation\" >&2\nexit 255\n"); err != nil {
 		t.Fatal(err)
@@ -521,9 +518,13 @@ func (f *fixture) lockSigning(t *testing.T) {
 		}
 		return out
 	}
-	f.d.Env = patch(f.d.Env)
-	if len(f.d.Sandbox.Env) > 0 {
-		f.d.Sandbox.Env = patch(f.d.Sandbox.Env)
+	env := patch(f.d.Host.Env)
+	f.d.Host = f.host(env)
+	f.d.Host.JJ = hosttools.Program(fake, env)
+	if len(f.d.Sandbox.Host.Env) > 0 {
+		env := patch(f.d.Sandbox.Host.Env)
+		f.d.Sandbox.Host = f.host(env)
+		f.d.Sandbox.Host.JJ = hosttools.Program(fake, env)
 	}
 }
 

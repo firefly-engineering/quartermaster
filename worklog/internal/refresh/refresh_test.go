@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -472,7 +473,7 @@ func TestNoRunners(t *testing.T) {
 	v := newVault(t)
 	v.add("fix", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\npane: w1/p1\nws: /ws\n")
 	before := v.all()
-	applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(Command("gh", "", nil)), Rex: rex.New("", nil)})
+	applied, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub(Command("gh", nil)), Rex: rex.New("", nil)})
 	if v.all() != before || len(applied) != 0 {
 		t.Fatalf("applied %+v", applied)
 	}
@@ -536,12 +537,12 @@ func TestReplyLinksLaterPromptBody(t *testing.T) {
 func TestCommand(t *testing.T) {
 	t.Parallel()
 	sh := "/bin/sh"
-	out, err := Command("sh", sh, nil)(t.Context(), "-c", "echo out")
+	out, err := Command("sh", hosttools.Program(sh, nil))(t.Context(), "-c", "echo out")
 	if err != nil || string(out) != "out\n" {
 		t.Fatalf("out %q, err %v", out, err)
 	}
 	const script = `echo '{"error":{"code":"pane_not_found"}}' >&2; exit 1`
-	_, err = Command("sh", sh, nil)(t.Context(), "-c", script)
+	_, err = Command("sh", hosttools.Program(sh, nil))(t.Context(), "-c", script)
 	var exit *ExitError
 	if !errors.As(err, &exit) || string(exit.Stderr) != "{\"error\":{\"code\":\"pane_not_found\"}}\n" {
 		t.Fatalf("err %v", err)
@@ -1087,7 +1088,7 @@ func TestInReviewTakesItsPRFromTheSummary(t *testing.T) {
 	v := newVault(t)
 	v.add("bare", "state: IN_REVIEW\nkind: batch\nsummary: '[r#5](https://github.com/o/r/pull/5): CI green'\n")
 	v.add("set", "state: IN_REVIEW\nkind: batch\nsummary: '[r#5](https://github.com/o/r/pull/5)'\npr: o/r#4\n")
-	applied, _ := v.run(Reconciler{Tracker: tracker.NewGitHub(Command("gh", "", nil)), Rex: rex.New("", nil)})
+	applied, _ := v.run(Reconciler{Tracker: tracker.NewGitHub(Command("gh", nil)), Rex: rex.New("", nil)})
 	if len(applied) != 1 || applied[0].Item != "bare" || applied[0].PR != "https://github.com/o/r/pull/5" || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v", applied)
 	}

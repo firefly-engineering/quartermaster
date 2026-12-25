@@ -18,7 +18,7 @@ func ritualRexDeps(t *testing.T, claudeFails *bool) (Deps, fakeRex) {
 	h := newFakeRex(t)
 	h.panes(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"})
 	h.Edit(func(s *rextest.State) { s.Focused = "w1/p1" })
-	d.Rex, d.Exe, d.Home = h.Bin, "/bin/worklog", "/home/me"
+	d.Host.Rex, d.Exe, d.Home = h.Client(), "/bin/worklog", "/home/me"
 	return d, h
 }
 

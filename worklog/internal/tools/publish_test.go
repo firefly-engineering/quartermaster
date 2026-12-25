@@ -18,7 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
-// TestPublishWithCommitsRefusal exercises Deps.publishWith end-to-end against the engine (commit
+// TestPublishWithCommitsRefusal exercises Deps.Publish end-to-end against the engine (commit
 // tool name, Store/Date wiring) when a gate refuses the run (project is not a jj checkout): on a
 // report a refresh applied, and on one none has, which publish takes in as a refresh would.
 func TestPublishWithCommitsRefusal(t *testing.T) {
@@ -49,24 +49,19 @@ func testPublishRefusal(t *testing.T, applied bool) {
 	}
 	d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7", keys, "", "")})
 	project := t.TempDir() // not a jj checkout: gateProject refuses without touching git/jj/gh
-	rc := refresh.Reconciler{
-		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
-		Run: run.Settings{
-			Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}},
-			Publish:   func(string) config.Publish { return config.Publish{Deny: config.PublishDenyFloor} },
-		},
-		GH: noRun(t),
-		JJ: noRun(t),
-		Git: func(_ context.Context, args ...string) ([]byte, error) {
-			if len(args) >= 4 && args[2] == "ls-remote" {
-				return []byte("abc\trefs/heads/feat\n"), nil
-			}
-			return noRun(t)(context.Background(), args...)
-		},
-	}
-	got, err := d.publishWith(t.Context(), fixtureDate, "r-7", false, rc)
+	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}
+	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	d.Host.GH = ghExec(noRun(t))
+	d.Host.JJ = recordingJJ(t, d.Config.Vault.Repo, ghExec(noRun(t)))
+	d.Host.Git = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+		if len(args) >= 4 && args[2] == "ls-remote" {
+			return []byte("abc\trefs/heads/feat\n"), nil
+		}
+		return noRun(t)(context.Background(), args...)
+	})
+	got, err := d.Publish(t.Context(), fixtureDate, "r-7", false)
 	if err != nil {
-		t.Fatalf("publishWith: %v", err)
+		t.Fatalf("Publish: %v", err)
 	}
 	if got.To != "WAITING" || got.Publish != run.PublishRefused || !strings.Contains(got.Summary, "project:") {
 		t.Errorf("got %+v", got)
@@ -78,7 +73,7 @@ func testPublishRefusal(t *testing.T, applied bool) {
 	if r.State != note.Waiting || r.Phase != record.PhaseRefused {
 		t.Errorf("record %+v", r)
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log,
+	if log := d.head(t); !strings.HasPrefix(log,
 		"worklog(2026-10-16): publish: r-7 IN_PROGRESS to WAITING refused\n") {
 		t.Errorf("commit %q", log)
 	}
@@ -118,8 +113,8 @@ func TestPublishWaitsOnRunLock(t *testing.T) {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := d.publishWith(ctx, fixtureDate, "r-7", false, refresh.Reconciler{}); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("publishWith while the run lock is held: got %v, want context.DeadlineExceeded", err)
+	if _, err := d.Publish(ctx, fixtureDate, "r-7", false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Publish while the run lock is held: got %v, want context.DeadlineExceeded", err)
 	}
 }
 
@@ -137,7 +132,7 @@ func TestRefreshWithNoRunTakesNoLock(t *testing.T) {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if _, err := d.refreshWith(ctx, RefreshInput{Date: fixtureDate}, refresh.Reconciler{}); err != nil {
+	if _, err := d.refresh(ctx, RefreshInput{Date: fixtureDate}); err != nil {
 		t.Fatalf("refresh with the run lock held: %v", err)
 	}
 }

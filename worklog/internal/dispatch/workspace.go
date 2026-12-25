@@ -11,6 +11,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 // workspace makes ws, named name, the ref's workspace of project: with `jj workspace add`
@@ -51,7 +52,7 @@ func (d Dispatcher) workspace(ctx context.Context, key, project, ws, name, sandb
 func (d Dispatcher) jjWorkspace(ctx context.Context, project, ws, name string) (bool, error) {
 	// Reading needs no snapshot of the project's working copy.
 	jj := func(args ...string) (string, error) {
-		return d.run(ctx, "jj", d.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		return d.run(ctx, "jj", d.Host.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 	}
 	out, err := jj("workspace", "list", "-T", `name ++ "\n"`)
 	if err != nil {
@@ -77,7 +78,7 @@ func (d Dispatcher) jjWorkspace(ctx context.Context, project, ws, name string) (
 	// Adding a workspace writes an empty working-copy commit; dropping signing keeps a fresh
 	// dispatch from asking a locked signing agent. Sandboxed work is signed by the publisher, and
 	// an unsandboxed worker's commits are signed when described and pushed.
-	if _, err = d.run(ctx, "jj", d.JJ, project, "-R", project, "workspace", "add", "--config", "signing.behavior=drop", "--name", name, ws); err != nil {
+	if _, err = d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "workspace", "add", "--config", "signing.behavior=drop", "--name", name, ws); err != nil {
 		return false, errors.Join(err, d.jjCleanup(ctx, project, ws, name))
 	}
 	return false, nil
@@ -89,12 +90,12 @@ func (d Dispatcher) jjWorkspace(ctx context.Context, project, ws, name string) (
 // for a ws they found free, never for a checkout that was there before.
 func (d Dispatcher) jjCleanup(ctx context.Context, project, ws, name string) error {
 	var errs []error
-	out, err := d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "workspace", "list", "-T", `name ++ "\n"`)
+	out, err := d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "--ignore-working-copy", "workspace", "list", "-T", `name ++ "\n"`)
 	switch {
 	case err != nil:
 		errs = append(errs, err)
 	case slices.Contains(strings.Split(out, "\n"), name):
-		if _, err := d.run(ctx, "jj", d.JJ, project, "-R", project, "--ignore-working-copy", "workspace", "forget", name); err != nil {
+		if _, err := d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "--ignore-working-copy", "workspace", "forget", name); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -109,7 +110,7 @@ func (d Dispatcher) removeMade(ctx context.Context, project, ws string) error {
 		errs = append(errs, fmt.Errorf("removing the half-made checkout: %w", err))
 	}
 	if _, err := os.Lstat(filepath.Join(project, ".git")); err == nil {
-		if _, err := d.run(ctx, "git", d.Git, project, "-C", project, "worktree", "prune"); err != nil {
+		if _, err := d.run(ctx, "git", d.Host.Git, project, "-C", project, "worktree", "prune"); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -118,7 +119,7 @@ func (d Dispatcher) removeMade(ctx context.Context, project, ws string) error {
 
 func (d Dispatcher) gitWorktree(ctx context.Context, project, ws, name string) (bool, error) {
 	git := func(args ...string) (string, error) {
-		return d.run(ctx, "git", d.Git, project, append([]string{"-C", project}, args...)...)
+		return d.run(ctx, "git", d.Host.Git, project, append([]string{"-C", project}, args...)...)
 	}
 	// A worktree whose directory is gone would still hold its path and branch.
 	if _, err := git("worktree", "prune"); err != nil {
@@ -195,13 +196,12 @@ func resolvePath(p string) string {
 	return filepath.Clean(p)
 }
 
-// run runs bin, named what in errors, with args in dir, directly, with no shell, and returns
-// its stdout.
-func (d Dispatcher) run(ctx context.Context, what, bin, dir string, args ...string) (string, error) {
-	if bin == "" {
+// run runs bin, named what in errors, with args in dir, and returns its stdout.
+func (d Dispatcher) run(ctx context.Context, what string, bin hosttools.Exec, dir string, args ...string) (string, error) {
+	if bin == nil {
 		return "", fmt.Errorf("%s not found on PATH", what)
 	}
-	out, err := command.Run(ctx, bin, dir, d.Env, args)
+	out, err := bin(ctx, dir, args...)
 	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 		return "", fmt.Errorf("%s %s: %s", what, strings.Join(args[:min(len(args), 4)], " "), exit.Message())
 	}

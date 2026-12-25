@@ -18,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -140,7 +141,7 @@ func setup(t *testing.T, comments, stacks, pulls, answer string) *fixture {
 			TierMinimum: map[string]string{config.DefaultTier: "default"},
 			Review:      config.Review{Command: []string{"tuicr", "--theme", "x"}},
 		},
-		Engine: e, Rex: f.rex.Bin,
+		Engine: e, Host: hosttools.Tools{Rex: f.rex.Client()},
 		Attach: func(_ context.Context, argv []string) error { f.attached = append(f.attached, argv); return nil },
 		Capture: func(_ context.Context, argv []string) ([]byte, error) {
 			f.captured = append(f.captured, argv)

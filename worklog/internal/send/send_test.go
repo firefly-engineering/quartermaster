@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -72,15 +72,6 @@ func getRecord(t *testing.T, vault, id string) *record.Record {
 // recordPath is the file of record id.
 func recordPath(vault, id string) string { return filepath.Join(vault, record.Dir, id+".md") }
 
-// writeScript writes a shell script at path, standing in for rex where the test needs no
-// session, only a run.
-func writeScript(t *testing.T, path, script string) {
-	t.Helper()
-	if err := exectest.WriteScript(path, script); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // setup returns a vault holding the note and a Sender wired to a fake rex: workspaces trunk
 // (wZ) and IaC (wX), the sessions of projects o/trunk and o/iac, with a claude agent in each
 // checkout, trunk's with status. A spawn's tab is wZ/t9, its pane wZ/p9.
@@ -111,7 +102,7 @@ func setup(t *testing.T, status string) (vault string, s Sender, f *rextest.Fake
 			}},
 		},
 		Engine: &engine.Engine{Repo: vault},
-		Rex:    f.Bin,
+		Host:   hosttools.Tools{Rex: f.Client()},
 	}
 	return vault, s, f
 }
@@ -350,34 +341,14 @@ func TestSendRefusesAmbiguity(t *testing.T) {
 	}
 }
 
-// rex's own failure is reported with its stderr, else its stdout.
+// rex's own failure is reported as it comes.
 func TestRexFailure(t *testing.T) {
 	t.Parallel()
-	tests := []struct{ script, want string }{
-		{"echo out; echo 'no rex server running' >&2; exit 1\n", "rex api call session.list: no rex server running"},
-		{"echo ' only stdout '; exit 1\n", "rex api call session.list: only stdout"},
-	}
-	for _, tt := range tests {
-		vault, s, _ := setup(t, "idle")
-		s.Rex = filepath.Join(t.TempDir(), "rex")
-		writeScript(t, s.Rex, tt.script)
-		if _, err := s.Send(context.Background(), vault, date, "batch-c"); err == nil || err.Error() != tt.want {
-			t.Errorf("err %v, want %q", err, tt.want)
-		}
-	}
-}
-
-// The child sees exactly the injected environment.
-func TestRexEnv(t *testing.T) {
-	t.Parallel()
-	vault, s, _ := setup(t, "idle")
-	s.Rex = filepath.Join(t.TempDir(), "rex")
-	envFile := filepath.Join(filepath.Dir(s.Rex), "env")
-	writeScript(t, s.Rex, "echo \"$QM_PROBE\" > '"+envFile+"'\nexit 1\n")
-	s.Env = []string{"QM_PROBE=injected"}
-	_, _ = s.Send(context.Background(), vault, date, "batch-c")
-	if b, err := os.ReadFile(envFile); err != nil || string(b) != "injected\n" {
-		t.Fatalf("env %q, %v", b, err)
+	vault, s, f := setup(t, "idle")
+	f.Edit(func(st *rextest.State) { st.Fail = map[string]string{"session.list": "no rex server running"} })
+	want := "rex api call session.list: no rex server running"
+	if _, err := s.Send(context.Background(), vault, date, "batch-c"); err == nil || err.Error() != want {
+		t.Errorf("err %v, want %q", err, want)
 	}
 }
 
@@ -760,7 +731,7 @@ func TestSendRenamesSpawnedTab(t *testing.T) {
 	}
 
 	// ChannelOf still reads the channel back from the live agent.
-	agents, err := rex.New(s.Rex, s.Env).AgentList(context.Background())
+	agents, err := s.Host.Rex.AgentList(context.Background())
 	if err != nil || len(agents) != 1 {
 		t.Fatalf("AgentList = %+v, %v", agents, err)
 	}
@@ -932,7 +903,7 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 			if paneLabel != "trunk-claude-haiku" {
 				t.Errorf("pane label = %q, want trunk-claude-haiku", paneLabel)
 			}
-			agents, err := rex.New(s.Rex, s.Env).AgentList(context.Background())
+			agents, err := s.Host.Rex.AgentList(context.Background())
 			if err != nil || len(agents) != 1 {
 				t.Fatalf("AgentList = %+v, %v", agents, err)
 			}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -69,7 +70,9 @@ func TestMain(m *testing.M) {
 // date holding src.
 type vault struct {
 	*Engine
-	path string // the note's path
+	path  string   // the note's path
+	jjBin string   // the jj the engine commits with
+	env   []string // and its environment
 }
 
 // newVault makes a vault holding src, as a jj repo with src committed when jj is set.
@@ -91,9 +94,10 @@ func newVault(t *testing.T, src string, jj bool) vault {
 	if err != nil {
 		t.Fatal("jj not found: run the tests in the dev shell")
 	}
-	e.JJ, e.Env = bin, exectest.VCSEnv(t)
+	v.jjBin, v.env = bin, exectest.VCSEnv(t)
+	e.Host.JJ = hosttools.Program(v.jjBin, v.env)
 	initRepo := exec.Command(bin, "git", "init", repo)
-	initRepo.Env = e.Env
+	initRepo.Env = v.env
 	if out, err := initRepo.CombinedOutput(); err != nil {
 		t.Fatalf("jj git init: %v\n%s", err, out)
 	}
@@ -104,8 +108,8 @@ func newVault(t *testing.T, src string, jj bool) vault {
 // jj runs jj in the vault's repo and returns its stdout.
 func (v vault) jj(t *testing.T, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(v.JJ, append([]string{"-R", v.Repo}, args...)...)
-	cmd.Env, cmd.Dir = v.Env, v.Repo // jj prints paths relative to its cwd
+	cmd := exec.Command(v.jjBin, append([]string{"-R", v.Repo}, args...)...)
+	cmd.Env, cmd.Dir = v.env, v.Repo // jj prints paths relative to its cwd
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -688,9 +692,10 @@ func failingJJ(t *testing.T, body string) vault {
 	if err := os.WriteFile(filepath.Join(v.Repo, ".gitignore"), []byte(ignoreEntry+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	v.JJ = filepath.Join(t.TempDir(), "jj")
+	v.jjBin = filepath.Join(t.TempDir(), "jj")
+	v.Host.JJ = hosttools.Program(v.jjBin, nil)
 	script := "#!/bin/sh\n" + body + "\necho 'signing failed' >&2\nexit 1\n"
-	if err := exectest.WriteExecutable(v.JJ, []byte(script)); err != nil {
+	if err := exectest.WriteExecutable(v.jjBin, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	return v
@@ -740,7 +745,7 @@ func TestMutateReturnsBothErrorsWhenTheRestoreFailsToo(t *testing.T) {
 	v := failingJJ(t, "")
 	notePath := v.path
 	script := "#!/bin/sh\nrm -f '" + notePath + "'\nmkdir -p '" + notePath + "/x'\necho 'signing failed' >&2\nexit 1\n"
-	if err := exectest.WriteExecutable(v.JJ, []byte(script)); err != nil {
+	if err := exectest.WriteExecutable(v.jjBin, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	_, err := v.Mutate(t.Context(), date, "t", tick("renew"))

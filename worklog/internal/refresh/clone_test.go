@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 // cloneEnv is a project o/r, a jj or git checkout cloned from a bare origin, a tool environment
@@ -53,7 +54,7 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 		e.do(e.git, "", "clone", bare, e.project)
 	}
 	e.g = &gatherer{Reconciler: Reconciler{
-		JJ: Command("jj", e.jj, e.env), Git: Command("git", e.git, e.env),
+		JJ: Command("jj", hosttools.Program(e.jj, e.env)), Git: Command("git", hosttools.Program(e.git, e.env)),
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: e.project}}},
 	}}
 	e.origin = bare
@@ -394,7 +395,7 @@ func TestRefreshSkipsFailedCloneFetch(t *testing.T) {
 		if slices.Contains(args, "fetch") {
 			return nil, errors.New("network down")
 		}
-		return Command("jj", e.jj, e.env)(ctx, args...)
+		return Command("jj", hosttools.Program(e.jj, e.env))(ctx, args...)
 	}
 	v := newVault(t)
 	v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")

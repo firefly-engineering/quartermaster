@@ -31,9 +31,12 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
 // Deps are what the tools need from outside, all resolved by main.
@@ -45,17 +48,14 @@ type Deps struct {
 	// none, so every quota is unknown and the first channel of the tier's minimum model wins.
 	Meter quota.Meter
 	Now   func() time.Time // the clock; tools read it in UTC
-	JJ    string           // jj's path, "" when not found
-	Git   string           // git's path, "" when not found
-	GH    string           // gh's path, "" when not found
+	// Host is the programs main found: rex, jj, git and gh (package hosttools).
+	Host hosttools.Tools
 	// GHCache is the ETag cache of gh's REST reads, in the worklog's cache directory; nil
 	// caches nothing.
 	GHCache *ghcache.Cache
 	// CacheDir is where refresh keeps what it read of GitHub, beside the ETag cache; "" keeps
 	// nothing, so every refresh reads every open record.
 	CacheDir string
-	Rex      string        // rex's path, "" when not found
-	Env      []string      // the environment jj, git, gh and rex run with
 	Ritual   ritual.Runner // runs a ritual's check, stdout discarded; nil fails every check to start
 	// Act runs a ritual's action, or a review's tuicr, in the terminal it is called from, with
 	// the standard streams of that process, so the developer can answer it; nil runs none
@@ -428,7 +428,22 @@ func (d Deps) vault() (string, error) {
 
 // engine is the note's only writer, for this configuration.
 func (d Deps) engine() *engine.Engine {
-	return &engine.Engine{Repo: d.Config.Vault.Repo, Dir: d.Config.Vault.Dir, JJ: d.JJ, Env: d.Env, Wrote: d.Wrote}
+	return &engine.Engine{Repo: d.Config.Vault.Repo, Dir: d.Config.Vault.Dir, Host: d.Host, Wrote: d.Wrote}
+}
+
+// dispatcher starts work on records (spec §9.2). Every dispatcher of the tools is this one.
+func (d Deps) dispatcher() dispatch.Dispatcher {
+	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Sandbox: d.Sandbox}
+	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
+		dd.Beadwork = d.Beadwork
+	}
+	return dd
+}
+
+// Sender sends prompts to sessions (spec §9.1). `worklog send` sends through the same one as
+// the tools.
+func (d Deps) Sender() send.Sender {
+	return send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Exe: d.Exe}
 }
 
 // today is the clock's date, in UTC.
