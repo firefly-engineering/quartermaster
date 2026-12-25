@@ -26,40 +26,72 @@ type Account struct {
 	Pool string
 }
 
+// Runner reads a claude account's usage as status-line JSON and names its [Source]
+// ([SourceUsageCommand] or [SourceTokenCommand]). [CommandRunner] and [TokenRunner] build one.
+type Runner struct {
+	Source Source
+	Run    func(ctx context.Context) ([]byte, error)
+}
+
 // Meter reads an account's usage and judges its pace.
 type Meter struct {
-	Dir            string                                               // the worklog's cache directory, where claude's readings are; "" has none
-	Agy            func(ctx context.Context) ([]byte, error)            // runs `agy usage --json`; nil when agy is not available
-	Claude         map[string]func(ctx context.Context) ([]byte, error) // per claude account, reads its status-line JSON (CommandRunner, TokenRunner); nil or absent when none
-	CommandTimeout time.Duration                                        // bounds a Claude runner; <= 0 uses UsageCommandTimeout
-	Margin         float64                                              // [quota] pace_margin
-	Grace          float64                                              // [quota] grace
-	Now            func() time.Time                                     // the clock; nil is time.Now
+	Dir            string                                    // the worklog's cache directory, where claude's readings are; "" has none
+	Agy            func(ctx context.Context) ([]byte, error) // runs `agy usage --json`; nil when agy is not available
+	Claude         map[string]Runner                         // per claude account, reads its status-line JSON (CommandRunner, TokenRunner); nil or absent when none
+	CommandTimeout time.Duration                             // bounds a Claude runner; <= 0 uses UsageCommandTimeout
+	Margin         float64                                   // [quota] pace_margin
+	Grace          float64                                   // [quota] grace
+	Now            func() time.Time                          // the clock; nil is time.Now
+}
+
+type safeError interface {
+	safeError() string
+}
+
+type exitDetailError struct {
+	prog string
+	msg  string
+}
+
+func (e *exitDetailError) Error() string     { return fmt.Sprintf("%s exited non-zero: %s", e.prog, e.msg) }
+func (e *exitDetailError) safeError() string { return fmt.Sprintf("%s exited non-zero", e.prog) }
+
+func safeErr(err error) string {
+	if s, ok := err.(safeError); ok {
+		return s.safeError()
+	}
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+		return "exited non-zero"
+	}
+	return err.Error()
 }
 
 // CommandRunner builds a usage_command runner for [Meter.Claude]: it looks up argv[0] through
 // lookPath (or uses argv[0] directly when it is already absolute and lookPath is nil), runs it
 // directly with no shell through internal/command, and returns its standard output.
-func CommandRunner(argv []string, lookPath func(string) (string, error), env []string) func(context.Context) ([]byte, error) {
+func CommandRunner(argv []string, lookPath func(string) (string, error), env []string) Runner {
 	argv = slices.Clone(argv)
-	return func(ctx context.Context) ([]byte, error) {
-		if len(argv) == 0 || argv[0] == "" {
-			return nil, errors.New("usage_command is empty")
-		}
-		out, err := runArgv(ctx, argv, lookPath, env)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("%s: %w", argv[0], ctx.Err())
+	return Runner{
+		Source: SourceUsageCommand,
+		Run: func(ctx context.Context) ([]byte, error) {
+			if len(argv) == 0 || argv[0] == "" {
+				return nil, errors.New("usage_command is empty")
 			}
-			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-				if msg := exit.Message(); msg != "" {
-					return nil, fmt.Errorf("%s exited non-zero: %s", argv[0], msg)
+			out, err := runArgv(ctx, argv, lookPath, env)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("%s: %w", argv[0], ctx.Err())
 				}
-				return nil, fmt.Errorf("%s exited non-zero", argv[0])
+				if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+					if msg := exit.Message(); msg != "" {
+						return nil, &exitDetailError{prog: argv[0], msg: msg}
+					}
+					return nil, fmt.Errorf("%s exited non-zero", argv[0])
+				}
+				return nil, fmt.Errorf("%s: %w", argv[0], err)
 			}
-			return nil, fmt.Errorf("%s: %w", argv[0], err)
-		}
-		return out, nil
+			return out, nil
+		},
 	}
 }
 
@@ -88,86 +120,102 @@ func (m Meter) Budget(ctx context.Context, a Account) Budget {
 	if m.Now != nil {
 		now = m.Now
 	}
-	unknown := func(why string) Budget { return Budget{Verdict: Verdict{Unknown, why}} }
-	judge := func(ws []Window, taken, at time.Time) Budget {
+	unknown := func(why, safe string) Budget {
+		return Budget{Verdict: Verdict{Unknown, why}, safeReason: safe}
+	}
+	judge := func(ws []Window, taken, at time.Time, src Source) Budget {
 		slack, _ := Slack(ws, taken, at, m.Margin, m.Grace)
-		return Budget{Verdict: Evaluate(ws, taken, at, m.Margin, m.Grace), Windows: Uses(ws, taken, at), Slack: slack}
+		return Budget{
+			Verdict: Evaluate(ws, taken, at, m.Margin, m.Grace),
+			Windows: Uses(ws, taken, at),
+			Source:  src,
+			Age:     max(at.Sub(taken), 0),
+			Slack:   slack,
+		}
 	}
 	switch a.Kind {
 	case KindAntigravity:
 		if m.Agy == nil {
-			return unknown("agy is not on PATH")
+			return unknown("agy is not on PATH", "")
 		}
 		out, err := m.Agy(ctx)
 		if err != nil {
-			return unknown(fmt.Sprintf("agy usage failed: %v", err))
+			return unknown(fmt.Sprintf("agy usage failed: %v", err), "agy usage failed: "+safeErr(err))
 		}
 		ws, err := ParseAgy(out, a.Pool)
 		if err != nil {
-			return unknown(err.Error())
+			return unknown(err.Error(), safeErr(err))
 		}
 		t := now()
-		return judge(ws, t, t)
+		return judge(ws, t, t, SourceAgy)
 	case KindClaude:
 		return m.claudeBudget(ctx, a.Name, now, judge, unknown)
 	}
-	return unknown(fmt.Sprintf("no usage reading for kind %q", a.Kind))
+	return unknown(fmt.Sprintf("no usage reading for kind %q", a.Kind), "")
 }
 
-func (m Meter) claudeBudget(ctx context.Context, name string, now func() time.Time, judge func([]Window, time.Time, time.Time) Budget, unknown func(string) Budget) Budget {
+func (m Meter) claudeBudget(ctx context.Context, name string, now func() time.Time, judge func([]Window, time.Time, time.Time, Source) Budget, unknown func(string, string) Budget) Budget {
 	r, loadErr := Load(m.Dir, name)
 	cmd := m.Claude[name]
-	if cmd == nil {
+	if cmd.Run == nil {
 		if errors.Is(loadErr, ErrNoReading) {
-			return unknown("no reading kept: pipe the status line into `worklog quota record --account " + name + "`")
+			return unknown("no reading kept: pipe the status line into `worklog quota record --account "+name+"`", "")
 		}
 		if loadErr != nil {
-			return unknown(loadErr.Error())
+			return unknown(loadErr.Error(), "kept reading could not be read")
 		}
-		return judge(r.Windows, r.Taken, now())
+		return judge(r.Windows, r.Taken, now(), SourceKept)
 	}
 	at := now()
 	if loadErr == nil && at.Sub(r.Taken) < UsageMinAge {
-		return judge(r.Windows, r.Taken, at)
+		return judge(r.Windows, r.Taken, at, SourceKept)
 	}
 	timeout := m.CommandTimeout
 	if timeout <= 0 {
 		timeout = UsageCommandTimeout
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
-	out, cmdErr := cmd(cctx)
+	out, cmdErr := cmd.Run(cctx)
 	cancel()
 
-	var failReason string
+	src := cmd.Source
+	if src == "" {
+		src = SourceUsageCommand
+	}
+	var failReason, safeFailReason string
 	if cmdErr != nil {
 		failReason = fmt.Sprintf("reading usage failed: %v", cmdErr)
+		safeFailReason = fmt.Sprintf("reading usage failed: %s", safeErr(cmdErr))
 	} else if ws, ok := ParseStatusline(out); !ok {
 		failReason = "reading usage failed: usage_command output has no rate_limits windows"
+		safeFailReason = failReason
 	} else {
 		taken := now()
 		if m.Dir != "" {
 			if err := Record(m.Dir, name, out, taken); err == nil {
 				if r, err := Load(m.Dir, name); err == nil {
-					return judge(r.Windows, r.Taken, taken)
+					return judge(r.Windows, r.Taken, taken, src)
 				}
 			}
 		}
-		return judge(ws, taken, taken)
+		return judge(ws, taken, taken, src)
 	}
 
 	if loadErr == nil {
-		b := judge(r.Windows, r.Taken, now())
+		b := judge(r.Windows, r.Taken, now(), SourceKept)
 		if b.State == Unknown {
+			b.safeReason = b.Why + "; " + safeFailReason
 			b.Why = b.Why + "; " + failReason
 		} else {
 			b.Failed = failReason
+			b.safeReason = safeFailReason
 		}
 		return b
 	}
 	if errors.Is(loadErr, ErrNoReading) {
-		return unknown(failReason + "; no reading kept")
+		return unknown(failReason+"; no reading kept", safeFailReason+"; no reading kept")
 	}
-	return unknown(fmt.Sprintf("%v; %s", loadErr, failReason))
+	return unknown(fmt.Sprintf("%v; %s", loadErr, failReason), fmt.Sprintf("kept reading could not be read; %s", safeFailReason))
 }
 
 // CacheDir is the worklog's cache directory: $XDG_CACHE_HOME, else ~/.cache, joined with

@@ -710,7 +710,7 @@ func TestQuotaMeterUsageCommand(t *testing.T) {
 	cfg.Account = map[string]config.Account{"claude": {UsageCommand: []string{"claude-usage"}}}
 	m := quotaMeter(cfg, h)
 	b := m.Budget(t.Context(), quota.Account{Name: "claude", Kind: quota.KindClaude})
-	if b.State != quota.OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.2 {
+	if b.State != quota.OnPace || b.Source != quota.SourceUsageCommand || len(b.Windows) != 1 || b.Windows[0].Used != 0.2 {
 		t.Fatalf("budget = %+v", b)
 	}
 	r, err := quota.Load(cacheDir(h.getenv, h.home), "claude")
@@ -745,7 +745,7 @@ func TestQuotaMeterTokenCommand(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.Account = map[string]config.Account{"claude": {TokenCommand: []string{"claude-token"}}}
 	b := quotaMeter(cfg, h).Budget(t.Context(), quota.Account{Name: "claude", Kind: quota.KindClaude})
-	if b.State != quota.OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.2 {
+	if b.State != quota.OnPace || b.Source != quota.SourceTokenCommand || len(b.Windows) != 1 || b.Windows[0].Used != 0.2 {
 		t.Fatalf("budget = %+v", b)
 	}
 }

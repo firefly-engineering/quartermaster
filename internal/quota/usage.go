@@ -29,62 +29,65 @@ const usageBodyMax = 1 << 20
 // gets endpoint with it through client, and returns the windows as status-line JSON. The token is
 // a secret: it goes in the request's Authorization header and nowhere else, so an error names the
 // command and at most the HTTP status, never what the command or the server wrote.
-func TokenRunner(argv []string, lookPath func(string) (string, error), env []string, client *http.Client, endpoint string) func(context.Context) ([]byte, error) {
+func TokenRunner(argv []string, lookPath func(string) (string, error), env []string, client *http.Client, endpoint string) Runner {
 	argv = slices.Clone(argv)
 	// A redirect is not followed: it is a status like any other, and the token stays here.
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return func(ctx context.Context) ([]byte, error) {
-		if len(argv) == 0 || argv[0] == "" {
-			return nil, errors.New("token_command is empty")
-		}
-		fail := func(format string, a ...any) ([]byte, error) {
-			return nil, fmt.Errorf("token_command %s: "+format, append([]any{argv[0]}, a...)...)
-		}
-		out, err := runArgv(ctx, argv, lookPath, env)
-		if ctx.Err() != nil {
-			return fail("%w", ctx.Err())
-		}
-		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-			return fail("exited non-zero")
-		}
-		if err != nil {
-			return fail("%w", err)
-		}
-		token := strings.TrimSpace(string(out))
-		if token == "" {
-			return fail("printed no token")
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return fail("the usage endpoint's URL is not one")
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("anthropic-beta", usageBeta)
-		res, err := c.Do(req)
-		if err != nil {
+	return Runner{
+		Source: SourceTokenCommand,
+		Run: func(ctx context.Context) ([]byte, error) {
+			if len(argv) == 0 || argv[0] == "" {
+				return nil, errors.New("token_command is empty")
+			}
+			fail := func(format string, a ...any) ([]byte, error) {
+				return nil, fmt.Errorf("token_command %s: "+format, append([]any{argv[0]}, a...)...)
+			}
+			out, err := runArgv(ctx, argv, lookPath, env)
+			if ctx.Err() != nil {
+				return fail("%w", ctx.Err())
+			}
+			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+				return fail("exited non-zero")
+			}
+			if err != nil {
+				return fail("%w", err)
+			}
+			token := strings.TrimSpace(string(out))
+			if token == "" {
+				return fail("printed no token")
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return fail("the usage endpoint's URL is not one")
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("anthropic-beta", usageBeta)
+			res, err := c.Do(req)
+			if err != nil {
+				if ctx.Err() != nil {
+					return fail("usage request: %w", ctx.Err())
+				}
+				return fail("usage request failed")
+			}
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != http.StatusOK {
+				return fail("usage endpoint answered HTTP %d", res.StatusCode)
+			}
+			body, err := io.ReadAll(io.LimitReader(res.Body, usageBodyMax))
 			if ctx.Err() != nil {
 				return fail("usage request: %w", ctx.Err())
 			}
-			return fail("usage request failed")
-		}
-		defer func() { _ = res.Body.Close() }()
-		if res.StatusCode != http.StatusOK {
-			return fail("usage endpoint answered HTTP %d", res.StatusCode)
-		}
-		body, err := io.ReadAll(io.LimitReader(res.Body, usageBodyMax))
-		if ctx.Err() != nil {
-			return fail("usage request: %w", ctx.Err())
-		}
-		if err != nil {
-			return fail("usage response (HTTP %d) could not be read", res.StatusCode)
-		}
-		line, ok := statuslineFromUsage(body)
-		if !ok {
-			return fail("usage response (HTTP %d) has no usage windows this version understands", res.StatusCode)
-		}
-		return line, nil
+			if err != nil {
+				return fail("usage response (HTTP %d) could not be read", res.StatusCode)
+			}
+			line, ok := statuslineFromUsage(body)
+			if !ok {
+				return fail("usage response (HTTP %d) has no usage windows this version understands", res.StatusCode)
+			}
+			return line, nil
+		},
 	}
 }
 

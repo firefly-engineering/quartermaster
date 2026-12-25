@@ -87,13 +87,62 @@ func Elapsed(w Window, now time.Time) float64 {
 	return min(max(elapsed, 0), 1)
 }
 
+// Source is where a quota reading came from.
+type Source string
+
+// The sources a [Meter] reads usage from.
+const (
+	SourceAgy          Source = "agy usage"
+	SourceTokenCommand Source = "token_command"
+	SourceUsageCommand Source = "usage_command"
+	SourceKept         Source = "kept reading"
+)
+
 // Budget is an account's usage as read, with its pace: what a glance at the dashboard shows
 // (Windows) and what holds dispatch back (Verdict).
 type Budget struct {
 	Verdict
-	Windows []Use   // empty when the usage could not be read
-	Failed  string  // why the last read failed, when the Verdict is from a kept reading
-	Slack   float64 // how far behind pace the worst window is (Slack); meaningless when the Verdict is Unknown
+	Windows    []Use         // empty when the usage could not be read
+	Source     Source        // where the reading came from; empty when no reading was available
+	Age        time.Duration // age of the reading when judged; zero for a live reading
+	Failed     string        // why the last read failed, when the Verdict is from a kept reading
+	Slack      float64       // how far behind pace the worst window is (Slack); meaningless when the Verdict is Unknown
+	safeReason string        // failure reason stripped of command output and response bodies, for tick logs
+}
+
+// Origin describes where b's reading came from, its age when kept, and any failure reason
+// (never holding a token, a command's output, or a response body), on one line.
+func (b Budget) Origin() string {
+	reason := b.safeReason
+	switch b.Source {
+	case SourceKept:
+		s := fmt.Sprintf("%s (%s old)", b.Source, max(b.Age, 0).Round(time.Second))
+		if reason == "" {
+			if b.Failed != "" {
+				reason = b.Failed
+			} else if b.State == Unknown {
+				reason = b.Why
+			}
+		}
+		if reason != "" {
+			return s + "; " + oneLine(reason)
+		}
+		return s
+	case "":
+		if reason == "" {
+			reason = b.Why
+		}
+		if reason != "" {
+			return "unknown; " + oneLine(reason)
+		}
+		return "unknown"
+	default:
+		return string(b.Source)
+	}
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // Headroom is b's slack for Resolve: unknown when the usage could not be read, or is older than a

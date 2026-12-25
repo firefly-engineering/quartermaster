@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+type parseError struct {
+	detail error
+	safe   string
+}
+
+func (e *parseError) Error() string     { return e.detail.Error() }
+func (e *parseError) Unwrap() error     { return e.detail }
+func (e *parseError) safeError() string { return e.safe }
+
 // ParseAgy is the windows of `agy usage --json`'s output (`command.data.groups[].buckets[]`). With
 // pool set only the group of that name counts, and a pool the output lacks is an error; with it
 // empty every group's buckets count. A bucket of a window this package does not know is skipped.
@@ -25,7 +34,7 @@ func ParseAgy(out []byte, pool string) ([]Window, error) {
 		} `json:"command"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("agy usage: %w", err)
+		return nil, &parseError{detail: fmt.Errorf("agy usage: %w", err), safe: "agy usage: output could not be parsed"}
 	}
 	var ws []Window
 	found := false
@@ -43,7 +52,7 @@ func ParseAgy(out []byte, pool string) ([]Window, error) {
 			if b.Reset != "" {
 				t, err := time.Parse(time.RFC3339, b.Reset)
 				if err != nil {
-					return nil, fmt.Errorf("agy usage: %s reset_time: %w", g.Name, err)
+					return nil, &parseError{detail: fmt.Errorf("agy usage: %s reset_time: %w", g.Name, err), safe: "agy usage: output could not be parsed"}
 				}
 				w.Reset = t
 			}

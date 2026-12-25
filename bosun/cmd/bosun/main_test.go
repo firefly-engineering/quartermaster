@@ -1101,7 +1101,7 @@ esac
 	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
 		h.now = func() time.Time { return now }
 		var out bytes.Buffer
-		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil, nil, func() {}); err != nil {
+		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil, nil, func() {}, quotaMeter(cfg, h)); err != nil {
 			t.Fatalf("%v\n%s", err, &out)
 		}
 	}
