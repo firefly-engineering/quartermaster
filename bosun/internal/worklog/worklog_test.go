@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/firefly-engineering/quartermaster/internal/claim"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 const readJSON = `{"path":"/v/2026-12-18.md","errors":[],"note":{"projects":[
@@ -124,25 +124,6 @@ func TestProjectBatch(t *testing.T) {
 	}
 }
 
-func TestPRNumber(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[string]int{
-		"https://github.com/o/r/pull/12":  12,
-		"https://github.com/O/R/pull/12/": 12,
-		"o/r#13":                          13,
-		" o/r#14 ":                        14,
-		"o/x#1":                           0,
-		"o/r#x":                           0,
-		"https://github.com/o/r/issues/3": 0,
-		"":                                0,
-		"#5":                              0,
-	} {
-		if got, ok := PRNumber(in, "o/r"); got != want || ok != (want != 0) {
-			t.Errorf("PRNumber(%q) = %d, %v, want %d", in, got, ok, want)
-		}
-	}
-}
-
 func TestProjectErrors(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
@@ -180,14 +161,14 @@ func TestUpsertItem(t *testing.T) {
 		return []byte(reply), nil
 	}
 	c := New(run, "")
-	it, err := c.UpsertItem(t.Context(), NewItem{Repo: "o/r", Kind: KindIssue, Title: "T", Ref: "acme/ENG-412", Tier: "design"})
+	it, err := c.UpsertItem(t.Context(), NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "T", Ref: "acme/ENG-412", Tier: "design"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"repo":"o/r","ref":"acme/ENG-412","title":"T","tier":"design","kind":"issue"}`; got[0][2] != "item" || got[0][3] != want {
 		t.Errorf("args = %q, want item %s", got[0], want)
 	}
-	if it.ID != "acme-eng-412" || it.Claimed() || it.Kind != KindIssue {
+	if it.ID != "acme-eng-412" || it.Claimed() || it.Kind != vocab.KindIssue {
 		t.Errorf("item = %+v", it)
 	}
 	if err := c.Dispatch(t.Context(), it.ID, Fresh); err != nil {
@@ -204,13 +185,13 @@ func TestUpsertItem(t *testing.T) {
 	}
 
 	reply = `{"created":true,"record":{"id":"bosun-error-o-r","state":"TODO"}}`
-	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-error-o-r", Repo: "o/r", Kind: KindEvent, Title: "E"}); err != nil {
+	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-error-o-r", Repo: "o/r", Kind: vocab.KindEvent, Title: "E"}); err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"id":"bosun-error-o-r","repo":"o/r","title":"E","kind":"event"}`; got[3][3] != want {
 		t.Errorf("event args = %q, want %s", got[3], want)
 	}
-	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-budget", Kind: KindEvent, Title: "B"}); err != nil {
+	if _, err := c.UpsertItem(t.Context(), NewItem{ID: "bosun-budget", Kind: vocab.KindEvent, Title: "B"}); err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"id":"bosun-budget","title":"B","kind":"event"}`; got[4][3] != want {
@@ -243,7 +224,7 @@ func TestRecord(t *testing.T) {
 func TestDispatchRefused(t *testing.T) {
 	t.Parallel()
 	c := New(func(context.Context, ...string) ([]byte, error) {
-		return nil, errors.New("exit 1: not dispatched: web-9 is IN_PROGRESS: " + claim.Refused)
+		return nil, errors.New("exit 1: not dispatched: web-9 is IN_PROGRESS: " + vocab.Refused)
 	}, "")
 	if err := c.Dispatch(t.Context(), "web-9", Fresh); !errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "web-9 is IN_PROGRESS") {
 		t.Errorf("refused: %v", err)
@@ -265,7 +246,7 @@ func TestUpsertBatch(t *testing.T) {
 	}, "")
 	b := NewBatch{ID: "wave-1", Repo: "o/r", Title: "T", Tier: "design", Prompt: "/mass-implement o/r #1 #2", Members: []string{"r-1", "r-2"}}
 	it, err := c.UpsertBatch(t.Context(), b)
-	if err != nil || it.ID != "wave-1" || it.Kind != KindBatch || it.Claimed() {
+	if err != nil || it.ID != "wave-1" || it.Kind != vocab.KindBatch || it.Claimed() {
 		t.Fatalf("%+v, %v", it, err)
 	}
 	want := `{"id":"wave-1","repo":"o/r","title":"T","tier":"design","prompt":"/mass-implement o/r #1 #2","members":["r-1","r-2"]}`
@@ -273,7 +254,7 @@ func TestUpsertBatch(t *testing.T) {
 		t.Errorf("args = %q, want batch %s", got, want)
 	}
 	c = New(func(context.Context, ...string) ([]byte, error) {
-		return nil, errors.New("exit 1: r-2, a member of wave-1, is IN_PROGRESS: " + claim.Refused)
+		return nil, errors.New("exit 1: r-2, a member of wave-1, is IN_PROGRESS: " + vocab.Refused)
 	}, "")
 	if _, err := c.UpsertBatch(t.Context(), b); !errors.Is(err, ErrClaimed) {
 		t.Errorf("refused: %v", err)

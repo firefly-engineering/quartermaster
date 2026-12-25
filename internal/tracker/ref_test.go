@@ -85,21 +85,3 @@ func TestTaskName(t *testing.T) {
 		}
 	}
 }
-
-func TestItemID(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		ref  Ref
-		want string
-	}{
-		{Ref{Repo: "o/web", N: 12}, "web-12"},
-		{Ref{Repo: "o/My_Repo.go", N: 3}, "my-repo-go-3"},
-		{Ref{Repo: "o/---", N: 3}, "issue-3"},
-		{Ref{Workspace: "acme", Team: "ENG", N: 412}, "eng-412"},
-		{Ref{Repo: "o/r", Task: "bw-A1b2.3"}, "bw-a1b2-3"},
-	} {
-		if got := ItemID(c.ref); got != c.want {
-			t.Errorf("ItemID(%s) = %q, want %q", c.ref, got, c.want)
-		}
-	}
-}

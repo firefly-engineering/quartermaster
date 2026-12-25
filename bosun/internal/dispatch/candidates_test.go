@@ -16,6 +16,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 const disclaimer = tracker.TriageDisclaimer + "\n\nWhich colour?"
@@ -78,7 +79,7 @@ func TestTriageDispatchesAnUnlabeledIssue(t *testing.T) {
 func TestTriageCreatesAMissingRecordAndLeavesOtherRecords(t *testing.T) {
 	t.Parallel()
 	n := &notes{day: worklog.Day{Items: []worklog.Item{
-		{Repo: "o/r", Kind: worklog.KindIssue, ID: "r-2", Ref: "o/r#2", State: "TODO"},
+		{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-2", Ref: "o/r#2", State: "TODO"},
 		triageRecord(3, "IN_PROGRESS", ""),
 	}}, closed: map[string]worklog.Item{"r-4": triageRecord(4, "DROPPED", "no")}}
 	gh := triageGH(t, newIssue(1, "ann"), newIssue(2, "ann"), newIssue(3, "ann"), newIssue(4, "ann"))
@@ -116,6 +117,22 @@ func TestTriagePromptByAuthor(t *testing.T) {
 				t.Errorf("the issue's text is in the prompt:\n%s", p)
 			}
 		})
+	}
+}
+
+// The worklog gives a ref whose id is taken another one (vocab.QualifiedRecordID), which the prompt
+// has to name.
+func TestTriagePromptNamesTheIDTheWorklogGaveBack(t *testing.T) {
+	t.Parallel()
+	n := &notes{ids: map[string]string{"o/r#1": "o-r-1"}}
+	if _, err := exec(t, n, triageGH(t, newIssue(1, "ann")), nil, triageCfg(4, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	if p := n.prompts["o-r-1"]; !strings.Contains(p, "record is ^o-r-1.") {
+		t.Errorf("prompt:\n%s", p)
+	}
+	if got := dispatched(n); !slices.Equal(got, []string{"dispatch o-r-1 session"}) {
+		t.Errorf("dispatched %q", got)
 	}
 }
 

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
@@ -70,8 +70,8 @@ func TestClaimMovesATodoRecord(t *testing.T) {
 	before := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
 	for _, id := range []string{"web-20", "web-23", "web-24", "web-25"} {
 		_, err := d.claimWith(t.Context(), ClaimInput{Item: id}, trk)
-		if !errors.Is(err, record.ErrClaimed) || !strings.Contains(err.Error(), claim.Refused) {
-			t.Errorf("%s: %v, want %q", id, err, claim.Refused)
+		if !errors.Is(err, record.ErrClaimed) || !strings.Contains(err.Error(), vocab.Refused) {
+			t.Errorf("%s: %v, want %q", id, err, vocab.Refused)
 		}
 	}
 	if after := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id"); after != before || d.rec(t, "web-23").Summary != "" {
@@ -123,8 +123,8 @@ func TestClaimThenDispatchAndRefresh(t *testing.T) {
 	}
 	for _, mode := range []string{"fresh", "session"} {
 		_, err := d.taskDispatch(t.Context(), TaskDispatchInput{Ref: "acme/web#14", Mode: mode})
-		if !errors.Is(err, record.ErrClaimed) || !strings.Contains(err.Error(), claim.Refused) {
-			t.Errorf("%s dispatch: %v, want %q", mode, err, claim.Refused)
+		if !errors.Is(err, record.ErrClaimed) || !strings.Contains(err.Error(), vocab.Refused) {
+			t.Errorf("%s dispatch: %v, want %q", mode, err, vocab.Refused)
 		}
 	}
 	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue})), Rex: rex.Client{Run: noRun(t)}}

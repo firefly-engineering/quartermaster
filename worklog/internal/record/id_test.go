@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 func ref(t *testing.T, s string) tracker.Ref {
@@ -17,7 +18,7 @@ func ref(t *testing.T, s string) tracker.Ref {
 	return r
 }
 
-func TestID(t *testing.T) {
+func TestCheckIDOfARefsID(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ ref, id, qualified string }{
 		{"firefly-engineering/quartermaster#268", "quartermaster-268", "firefly-engineering-quartermaster-268"},
@@ -33,21 +34,21 @@ func TestID(t *testing.T) {
 		t.Run(tt.ref, func(t *testing.T) {
 			t.Parallel()
 			r := ref(t, tt.ref)
-			if got := ID(r); got != tt.id {
+			if got := vocab.RecordID(r); got != tt.id {
 				t.Errorf("ID = %q, want %q", got, tt.id)
 			}
-			if got := QualifiedID(r); got != tt.qualified {
+			if got := vocab.QualifiedRecordID(r); got != tt.qualified {
 				t.Errorf("QualifiedID = %q, want %q", got, tt.qualified)
 			}
-			if err := CheckID(ID(r)); err != nil {
+			if err := CheckID(vocab.RecordID(r)); err != nil {
 				t.Error(err)
 			}
-			if err := CheckID(QualifiedID(r)); err != nil {
+			if err := CheckID(vocab.QualifiedRecordID(r)); err != nil {
 				t.Error(err)
 			}
 		})
 	}
-	if ID(tracker.Ref{}) != "" || QualifiedID(tracker.Ref{}) != "" {
+	if vocab.RecordID(tracker.Ref{}) != "" || vocab.QualifiedRecordID(tracker.Ref{}) != "" {
 		t.Error("the zero ref has an id")
 	}
 }

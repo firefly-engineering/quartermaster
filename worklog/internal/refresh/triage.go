@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -21,7 +21,7 @@ import (
 // tracker (ADR 0017) when it has one, through [tracker.Tracker.Triage]:
 //
 //   - a candidate whose ref no record has is added as a TODO record of kind `triage` with the
-//     issue's ref and title, its id derived from the ref as every record's is (record.ID), so the
+//     issue's ref and title, its id derived from the ref as every record's is (vocab.RecordID), so the
 //     record keeps its place when the issue is later picked; a triage record already there is only
 //     retitled when the issue was renamed, and one that refresh itself moved to DONE (its summary
 //     starts [triagedPrefix]) is reopened when its issue needs triage again, as a reporter's reply
@@ -218,7 +218,7 @@ func left(is tracker.Issue, rec *record.Record) string {
 		}
 	}
 	if slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) }) {
-		_, answered := claim.Answer(rec.Summary)
+		_, answered := vocab.Answer(rec.Summary)
 		if rec.State == note.InProgress || rec.State == note.Waiting && (rec.Asks() || answered) {
 			return ""
 		}
@@ -249,7 +249,7 @@ func (p Plan) applyTriage(tx *record.Tx, date string) (applied []Applied, skippe
 			return nil, nil, err
 		}
 		if why != "" {
-			skipped = append(skipped, Skipped{Item: record.ID(o.ref), Ref: o.ref.String(), Reason: why})
+			skipped = append(skipped, Skipped{Item: vocab.RecordID(o.ref), Ref: o.ref.String(), Reason: why})
 			continue
 		}
 		if a != nil {

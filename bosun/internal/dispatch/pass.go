@@ -27,10 +27,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/resolve"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/stale"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
@@ -40,7 +40,7 @@ const LabelNeedsInfo = "needs-info"
 
 // Question is the summary of a `WAITING` item that asks the developer which repo an issue
 // belongs to. The `question:` prefix is what `attention` lists it by (spec §6).
-const Question = claim.QuestionPrefix + " which repo?"
+const Question = vocab.QuestionPrefix + " which repo?"
 
 // Notes is the worklog's CLI as the pass uses it; *worklog.Client is one.
 type Notes interface {
@@ -167,7 +167,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		if it.Ref != "" {
 			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
 		}
-		if it.State == "IN_PROGRESS" && (it.Ws != "" || r.triaging(ctx, it)) { // the agents running now
+		if it.State == vocab.InProgress && (it.Ws != "" || r.triaging(ctx, it)) { // the agents running now
 			r.live[it.Repo]++
 			r.liveAll++
 		}
@@ -198,7 +198,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 func (r *run) humanGated(repos []string) int {
 	seen := map[string]bool{}
 	for _, it := range r.day.Items {
-		if it.State == "IN_REVIEW" && slices.Contains(repos, it.Repo) && r.cfg.Projects[it.Repo].AutoMerge == nil {
+		if it.State == vocab.InReview && slices.Contains(repos, it.Repo) && r.cfg.Projects[it.Repo].AutoMerge == nil {
 			seen[cmp.Or(it.Batch, it.ID)] = true
 		}
 	}
@@ -282,7 +282,7 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 // unexpected. Every skip that is not said here is an expected one: a cap, a quota, a preflight,
 // an open blocker, a claimed record, a ritual, or its project switched off.
 func (r *run) skipped(ref tracker.Ref, repo, reason string) {
-	r.skips = append(r.skips, stale.Skip{Ref: ref.String(), ID: itemID(ref), Repo: repo, Reason: reason})
+	r.skips = append(r.skips, stale.Skip{Ref: ref.String(), ID: vocab.RecordID(ref), Repo: repo, Reason: reason})
 }
 
 // settleStale raises an event for each issue overdue among the skipped ones, and clears the open
@@ -684,7 +684,7 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 	m := member{candidate: candidate{kind: implement, repo: repo, issue: is, weight: pr.Dispatch.Weight}}
 	m.tier, _, _, _ = tierOf(is, pr.Dispatch.Tier)
 	for _, o := range r.day.Objectives {
-		if !worklog.Terminal(o.State) && mentions(o.Text, is) {
+		if !vocab.Terminal(o.State) && mentions(o.Text, is) {
 			m.objective = true
 		}
 	}
@@ -699,9 +699,9 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 			r.skipped(is.Ref, repo, "its record could not be read")
 			return member{}, false
-		case closed != nil && closed.Kind == worklog.KindTriage && closed.State == "DONE":
+		case closed != nil && closed.Kind == vocab.KindTriage && closed.State == vocab.Done:
 			m.reopen = true // the triage is finished, not the issue's work (ADR 0027)
-		case closed != nil && closed.Kind == worklog.KindIssue && closed.State == "DONE":
+		case closed != nil && closed.Kind == vocab.KindIssue && closed.State == vocab.Done:
 			// Its work is finished, unless the issue was reopened since (spec §4.3).
 			at, err := r.reopenedSince(ctx, is.Ref, *closed)
 			if err != nil {
@@ -719,7 +719,7 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			r.skipClaimed(repo, is.Ref, *closed)
 			return member{}, false
 		}
-	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked() && items[0].Kind == worklog.KindIssue:
+	case len(items) == 1 && items[0].State == vocab.Todo && !items[0].Marked() && items[0].Kind == vocab.KindIssue:
 		it := items[0] // the backlog's: a record made by a pick whose dispatch failed, or by hand
 		m.id, m.tier = it.ID, cmp.Or(it.Tier, m.tier)
 		if b, open := r.byID[it.Batch]; open {
@@ -735,11 +735,11 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			}
 			m.batch = b.ID
 		}
-	case len(items) == 1 && items[0].State == "TODO" && !items[0].Marked():
+	case len(items) == 1 && items[0].State == vocab.Todo && !items[0].Marked():
 		// A TODO record of another kind, a triage or a decision, is not work bosun starts. The issue
 		// is ready, so refresh should have closed a triage one: that is a fault.
 		why := fmt.Sprintf("is a TODO %s record, not an issue, so it is not bosun's to start", items[0].Kind)
-		if items[0].Kind == worklog.KindTriage {
+		if items[0].Kind == vocab.KindTriage {
 			why = "is a TODO triage record of a ready issue: its triage record was not closed"
 		}
 		if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s %s", ref, items[0].ID, why)); err != nil {
@@ -790,13 +790,13 @@ func (r *run) reopenedSince(ctx context.Context, ref tracker.Ref, it worklog.Ite
 // claimed reports whether an agent or the developer works record it, which is why an issue that
 // has it is expected to be left alone.
 func claimed(it worklog.Item) bool {
-	return it.State == "IN_PROGRESS" || it.State == "IN_REVIEW" || it.State == "WAITING"
+	return it.State == vocab.InProgress || it.State == vocab.InReview || it.State == vocab.Waiting
 }
 
 // runsAlone reports whether an agent works item it on its own, not as a member of a started batch.
 func (r *run) runsAlone(it worklog.Item) bool {
 	b, open := r.byID[it.Batch]
-	return it.State == "IN_PROGRESS" && (!open || !b.Claimed())
+	return it.State == vocab.InProgress && (!open || !b.Claimed())
 }
 
 // holds reports whether a due ritual or an account's quota holds back work of tier in project
@@ -862,7 +862,7 @@ func (r *run) ensureRecord(ctx context.Context, m member) (string, error) {
 	}
 	ref := m.issue.Ref.String()
 	n := worklog.NewItem{
-		Repo: m.repo, Kind: worklog.KindIssue, Title: title(m.issue.Title, ref), Ref: ref,
+		Repo: m.repo, Kind: vocab.KindIssue, Title: title(m.issue.Title, ref), Ref: ref,
 		Reopen: m.reopen, Unattended: m.reopen,
 	}
 	if !m.keepTier {
@@ -896,7 +896,7 @@ func (r *run) recordOf(ctx context.Context, by worklog.RecordBy) (*worklog.Item,
 // claimed, marked or finished. Only the first is expected.
 func (r *run) skipClaimed(repo string, ref tracker.Ref, it worklog.Item) {
 	why := it.State
-	if it.State == "TODO" {
+	if it.State == vocab.Todo {
 		switch {
 		case it.Ws != "":
 			why += " with ws " + it.Ws
@@ -904,7 +904,7 @@ func (r *run) skipClaimed(repo string, ref tracker.Ref, it worklog.Item) {
 			why += " with pane " + it.Pane + " from a send"
 		}
 	}
-	if worklog.Terminal(it.State) {
+	if vocab.Terminal(it.State) {
 		why += fmt.Sprintf(" (to start it: worklog note item '{\"id\":\"%s\",\"reopen\":true,\"kind\":\"issue\"}')", it.ID)
 	}
 	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, why)); err != nil {
@@ -981,7 +981,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	repo := enabled[0]
 	pr := r.cfg.Projects[repo]
 	ref := is.Ref.String()
-	id := "which-repo-" + itemID(is.Ref)
+	id := whichRepoID(is.Ref)
 	t, have := r.byID[id]
 	if !have {
 		// A closed triage record is not listed: the question is settled, or the developer dropped it.
@@ -999,18 +999,18 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	needsInfo := slices.Contains(is.Labels, LabelNeedsInfo)
 	ident := is.Ref.Team + "-" + strconv.Itoa(is.Ref.N)
 	switch {
-	case have && worklog.Terminal(t.State):
+	case have && vocab.Terminal(t.State):
 		r.skipped(is.Ref, repo, fmt.Sprintf("no project resolves it, and its triage ^%s is %s", t.ID, t.State))
 		return candidate{}, false
-	case have && t.State == "WAITING":
+	case have && t.State == vocab.Waiting:
 		return candidate{}, false
 	case needsInfo:
 		r.ask(ctx, repo, id, ident, is, have)
 		return candidate{}, false
-	case have && t.State == "IN_PROGRESS":
+	case have && t.State == vocab.InProgress:
 		moved, err := r.stalledTriage(ctx, t, ref)
 		if moved {
-			t.State, t.Phase = "WAITING", claim.PhaseStalled
+			t.State, t.Phase = vocab.Waiting, vocab.PhaseStalled
 			r.byID[id] = t
 		}
 		if err != nil {
@@ -1031,7 +1031,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	c.run = func(ctx context.Context) error {
 		if !have {
 			_, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-				ID: id, Repo: repo, Kind: worklog.KindIssue, Title: "Triage " + ident + ": which repo?",
+				ID: id, Repo: repo, Kind: vocab.KindIssue, Title: "Triage " + ident + ": which repo?",
 				Tier:   pr.Dispatch.Tier,
 				Prompt: &worklog.Prompt{To: repo, Text: triagePrompt(is, enabled)},
 			})
@@ -1056,7 +1056,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue, have bool) {
 	ref := is.Ref.String()
 	if !have {
-		it := worklog.NewItem{ID: id, Repo: repo, Kind: worklog.KindIssue,
+		it := worklog.NewItem{ID: id, Repo: repo, Kind: vocab.KindIssue,
 			Title: ident + ": " + title(is.Title, ident) + " (" + is.URL + ")"}
 		if _, err := r.Notes.UpsertItem(ctx, it); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
@@ -1064,12 +1064,12 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 			return
 		}
 	}
-	if err := r.Notes.Transition(ctx, id, "WAITING", Question); err != nil {
+	if err := r.Notes.Transition(ctx, id, vocab.Waiting, Question); err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: ^%s stays as it was: %w", ref, id, err))
 		r.skipped(is.Ref, repo, "no project resolves it, and the question could not be asked")
 		return
 	}
-	r.byID[id] = worklog.Item{Repo: repo, ID: id, State: "WAITING"}
+	r.byID[id] = worklog.Item{Repo: repo, ID: id, State: vocab.Waiting}
 	if err := r.say(fmt.Sprintf("dispatch: %s: no repo, and the triage could not decide; ^%s asks which", ref, id)); err != nil {
 		r.report(err)
 	}
@@ -1078,17 +1078,17 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 // closeAnswered closes the triage item of an issue that now has a repo, whether it was `WAITING`
 // or `IN_PROGRESS` with a stopped agent: the question is answered.
 func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) {
-	id := "which-repo-" + itemID(is.Ref)
+	id := whichRepoID(is.Ref)
 	t, ok := r.byID[id]
 	if !ok {
 		return
 	}
 	switch t.State {
-	case "WAITING":
-	case "IN_PROGRESS":
+	case vocab.Waiting:
+	case vocab.InProgress:
 		stopped, err := r.stopped(ctx, t.Pane)
 		if err != nil {
-			r.report(fmt.Errorf("dispatch: %s: ^%s stays IN_PROGRESS: %w", is.Ref, id, err))
+			r.report(fmt.Errorf("dispatch: %s: ^%s stays %s: %w", is.Ref, id, t.State, err))
 			return
 		}
 		if !stopped {
@@ -1097,11 +1097,11 @@ func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) 
 	default:
 		return
 	}
-	if err := r.Notes.Transition(ctx, id, "DONE", "answered: "+is.Ref.String()+" belongs to "+repo); err != nil {
+	if err := r.Notes.Transition(ctx, id, vocab.Done, "answered: "+is.Ref.String()+" belongs to "+repo); err != nil {
 		r.report(fmt.Errorf("dispatch: %s: ^%s stays %s: %w", is.Ref, id, t.State, err))
 		return
 	}
-	t.State = "DONE"
+	t.State = vocab.Done
 	r.byID[id] = t
 }
 
@@ -1121,9 +1121,6 @@ func triagePrompt(is tracker.Issue, repos []string) string {
 	return b.String()
 }
 
-// itemID is the id of the work item for ref (tracker.ItemID).
-func itemID(ref tracker.Ref) string { return tracker.ItemID(ref) }
-
 // title is an item title from an issue's: one line, without the ` — ` that separates a title
 // from the rest of the item's line. fallback stands in for an empty one.
 func title(t, fallback string) string {
@@ -1134,3 +1131,7 @@ func title(t, fallback string) string {
 	}
 	return t
 }
+
+// whichRepoID is the id of the record, one with no ref, that asks which repo a Linear issue
+// belongs to: named after the issue's identifier, `which-repo-eng-412`.
+func whichRepoID(ref tracker.Ref) string { return "which-repo-" + vocab.Branch(ref) }

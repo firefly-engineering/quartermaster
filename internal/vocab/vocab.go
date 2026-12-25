@@ -1,0 +1,72 @@
+// Package vocab is what the worklog and bosun both know about a record: the names of its states,
+// kinds and run phases, the texts that cross the worklog's CLI between them, and what follows
+// from a ref (its record's id, its branch) and from a `pr` value. Names and pure functions only:
+// it imports nothing of worklog/ or bosun/, which cannot import each other's internals
+// (ADR 0015).
+package vocab
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+)
+
+// The states of a record, as its `state` key and the record view name them (spec §4.2).
+const (
+	Todo       = "TODO"
+	InProgress = "IN_PROGRESS"
+	InReview   = "IN_REVIEW"
+	Waiting    = "WAITING"
+	Done       = "DONE"
+	Dropped    = "DROPPED"
+)
+
+// Terminal reports whether a record in state is finished: DONE or DROPPED.
+func Terminal(state string) bool { return state == Done || state == Dropped }
+
+// Claimed reports whether a record in state claims its issue: any state but TODO, which is the
+// backlog (ADR 0021).
+func Claimed(state string) bool { return state != Todo }
+
+// Kind is what a record is, its `kind` key (ADR 0021).
+type Kind string
+
+// The kinds a record has.
+const (
+	KindIssue    Kind = "issue"    // a tracker issue's work: it has a ref
+	KindBatch    Kind = "batch"    // several issues run by one agent: no ref, its members name it in `batch`
+	KindDecision Kind = "decision" // an entry of *Decisions for you*
+	KindTriage   Kind = "triage"   // an issue awaiting triage
+	KindAction   Kind = "action"   // a manual action, with a checkbox
+	KindRitual   Kind = "ritual"   // a due ritual
+	KindEvent    Kind = "event"    // something of a bosun tick that only the developer can settle (ADR 0018)
+	KindSend     Kind = "send"     // work sent to another repo
+)
+
+// Kinds lists every kind, in the order above.
+func Kinds() []Kind {
+	return []Kind{KindIssue, KindBatch, KindDecision, KindTriage, KindAction, KindRitual, KindEvent, KindSend}
+}
+
+// Valid reports whether k is one of Kinds.
+func (k Kind) Valid() bool { return slices.Contains(Kinds(), k) }
+
+// Refused is what a refused dispatch says: its record is IN_PROGRESS, DONE or DROPPED. bosun
+// finds it in the CLI's error text, to tell a dispatch of a record that someone else claimed
+// from a failure (ADR 0021).
+const Refused = "it is claimed or finished already"
+
+// The starts of the WAITING summaries that say why a record waits.
+const (
+	QuestionPrefix = "question:" // it asks the developer something
+	StuckPrefix    = "stuck:"    // its worker gave up
+	StalledPrefix  = "stalled:"  // its agent stopped without moving it
+)
+
+// Answer is the text of a summary by which the developer answers a triage's question on its
+// record, without [tracker.TriageAnswerPrefix]; false for any other summary.
+func Answer(summary string) (string, bool) {
+	rest, ok := strings.CutPrefix(summary, tracker.TriageAnswerPrefix)
+	return strings.TrimSpace(rest), ok
+}

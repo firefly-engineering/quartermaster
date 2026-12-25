@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 func red(name string) automerge.Check { return automerge.Check{Name: name, Why: "failure"} }
@@ -156,7 +157,7 @@ func (a *agents) Statuses(context.Context) (map[string]string, error) {
 // inReview is an IN_REVIEW item with a fresh dispatch in repo, on branch issue-N.
 func inReview(repo, id string, n int) worklog.Item {
 	return worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW", Ws: "/w/" + repo + "/issue-" + itoa(n), Pane: "s/" + id,
-		Ref: repo + "#" + itoa(n), Kind: worklog.KindIssue}
+		Ref: repo + "#" + itoa(n), Kind: vocab.KindIssue}
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -537,7 +538,7 @@ func TestUnblockCap(t *testing.T) {
 func TestUnblockPrivateTaskByBranch(t *testing.T) {
 	t.Parallel()
 	it := worklog.Item{Repo: "o/r", ID: "bw-a1b2", State: "IN_REVIEW", Ws: "/w/o/r/bw-a1b2", Pane: "s/bw-a1b2",
-		Ref: "beadwork:o/r/bw-a1b2", Kind: worklog.KindIssue}
+		Ref: "beadwork:o/r/bw-a1b2", Kind: vocab.KindIssue}
 	n := &notes{day: worklog.Day{Items: []worklog.Item{it}}}
 	open := automerge.Open{Number: 9, URL: "https://github.com/o/r/pull/9", Head: "bw-a1b2", HeadSHA: "sha9"}
 	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {open}},
@@ -677,7 +678,7 @@ func TestUnblockConflictNotYet(t *testing.T) {
 // batchItem is an IN_REVIEW batch whose checkout names no branch, with its PRs' branches.
 func batchItem(branches ...string) worklog.Item {
 	return worklog.Item{Repo: "o/r", ID: "b-1", State: "IN_REVIEW", Ws: "/w/o/r/bosun-batch-r-4", Pane: "s/b-1",
-		Kind: worklog.KindBatch, Branches: strings.Join(branches, " ")}
+		Kind: vocab.KindBatch, Branches: strings.Join(branches, " ")}
 }
 
 // TestUnblockBatch has a batch of the stack main <- #4 <- #5: one dispatch for the record, naming
@@ -740,7 +741,7 @@ func TestUnblockBatch(t *testing.T) {
 // pushes itself, by its members' branches.
 func TestUnblockBatchByMembers(t *testing.T) {
 	t.Parallel()
-	member := worklog.Item{Repo: "o/r", ID: "r-4", State: "IN_REVIEW", Batch: "b-1", Ref: "o/r#4", Kind: worklog.KindIssue}
+	member := worklog.Item{Repo: "o/r", ID: "r-4", State: "IN_REVIEW", Batch: "b-1", Ref: "o/r#4", Kind: vocab.KindIssue}
 	n := &notes{day: worklog.Day{Items: []worklog.Item{batchItem(), member}}}
 	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(4, "sha4")}},
 		checks: map[string][]automerge.Check{"sha4": {red("lint")}}}

@@ -46,6 +46,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -213,39 +214,22 @@ type job struct {
 	rec  *record.Record // nil for a ref with none
 }
 
-// name names a fresh dispatch's workspace directory, jj workspace and git branch: issue-<N>,
-// a Linear issue's lowercased identifier (eng-412), a beadwork task's id lowercased (bw-a1b2), or
-// a batch's item id.
+// name names a fresh dispatch's workspace directory, jj workspace and git branch: its ref's
+// (vocab.Branch), or a batch's item id.
 func (j job) name() string {
-	switch {
-	case j.ref == nil:
+	if j.ref == nil {
 		return j.rec.ID
-	case j.ref.Linear():
-		return linearName(*j.ref)
-	case j.ref.Beadwork():
-		return tracker.TaskName(j.ref.Task)
 	}
-	return wsPrefix + strconv.Itoa(j.ref.N)
+	return vocab.Branch(*j.ref)
 }
 
-// suffix ends the name of a fresh dispatch's agent, `<repo>-<suffix>`: the issue's number, a
-// Linear issue's lowercased identifier, a beadwork task's id lowercased, or a batch's item id.
+// suffix ends the name of a fresh dispatch's agent, `<repo>-<suffix>`: a GitHub issue's number,
+// else its name.
 func (j job) suffix() string {
-	switch {
-	case j.ref == nil:
-		return j.rec.ID
-	case j.ref.Linear():
-		return linearName(*j.ref)
-	case j.ref.Beadwork():
-		return tracker.TaskName(j.ref.Task)
+	if j.ref != nil && !j.ref.Linear() && !j.ref.Beadwork() {
+		return strconv.Itoa(j.ref.N)
 	}
-	return strconv.Itoa(j.ref.N)
-}
-
-// linearName is a Linear issue's identifier, lowercased: eng-412. Linear's own branch names
-// carry it so (ADR 0013), and its GitHub integration links a PR from it.
-func linearName(ref note.Ref) string {
-	return strings.ToLower(ref.Team + "-" + strconv.Itoa(ref.N))
+	return j.name()
 }
 
 // projectOf is the project ref's work is done in: a GitHub ref's repo, a Linear ref's the repo
@@ -635,7 +619,7 @@ func (j job) publish(ref note.Ref) string {
 	branch := j.name()
 	closes := fmt.Sprintf("a line `Fixes #%d`", ref.N)
 	if ref.Linear() {
-		closes = "the Linear issue " + linearName(ref) + " (" + ref.URL() + ")"
+		closes = "the Linear issue " + vocab.Branch(ref) + " (" + ref.URL() + ")"
 	}
 	return fmt.Sprintf("\n\nWhen the work is committed, publish it: create the bookmark `%[1]s` on its commit, push it with `jj git push -b %[1]s`, "+
 		"open a pull request from `%[1]s` on the default branch whose body carries %[2]s, "+
@@ -670,7 +654,7 @@ func (d Dispatcher) privatePrompt(ctx context.Context, ref note.Ref, instruction
 	if is.State != tracker.Open {
 		return "", fmt.Errorf("%s is closed: reopen it to dispatch it", ref)
 	}
-	name := tracker.TaskName(ref.Task)
+	name := vocab.Branch(ref)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Implement the private task %s of %s, in this checkout, on its branch `%s`, which is named for you: do not rename it.\n\n", ref.Task, ref.Repo, name)
 	fmt.Fprintf(&b, "Title: %s\n", is.Title)

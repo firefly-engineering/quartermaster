@@ -10,8 +10,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/breaker"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
-	"github.com/firefly-engineering/quartermaster/internal/claim"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // breakerPass runs the pass over o/r and o/s, both opted into triage, with the breaker's state
@@ -51,7 +51,7 @@ func running(n *notes, ids ...string) map[string]string {
 	n.day.Items = slices.DeleteFunc(n.day.Items, func(it worklog.Item) bool { return slices.Contains(ids, it.ID) })
 	for _, id := range ids {
 		num := strings.TrimPrefix(id, "r-")
-		n.day.Items = append(n.day.Items, worklog.Item{Repo: "o/r", Kind: worklog.KindTriage, ID: id, Ref: "o/r#" + num, State: "IN_PROGRESS", Pane: "p" + id})
+		n.day.Items = append(n.day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: id, Ref: "o/r#" + num, State: "IN_PROGRESS", Pane: "p" + id})
 		status["p"+id] = "idle"
 	}
 	return status
@@ -85,7 +85,7 @@ func TestBreakerStopsAProjectAfterTwoStalls(t *testing.T) {
 
 	// The event open, nothing changes and nothing is said again.
 	ev := events.ID(events.Stalls, "o/r", 1)
-	n.day.Items = []worklog.Item{{Repo: "o/r", Kind: worklog.KindEvent, ID: ev, State: "TODO"}}
+	n.day.Items = []worklog.Item{{Repo: "o/r", Kind: vocab.KindEvent, ID: ev, State: "TODO"}}
 	s, out = breakerPass(t, path, n, gh, nil)
 	if got := dispatched(n); slices.Contains(got, "dispatch r-3 session") || len(s.raised) != 0 || strings.Contains(out, "any more") {
 		t.Fatalf("dispatched %q, raised %q\n%s", got, s.raised, out)
@@ -93,7 +93,7 @@ func TestBreakerStopsAProjectAfterTwoStalls(t *testing.T) {
 
 	// The developer closes it: one candidate is tried, and only one while it runs.
 	n.day.Items = nil
-	n.closed = map[string]worklog.Item{ev: {Repo: "o/r", Kind: worklog.KindEvent, ID: ev, State: "DONE"}}
+	n.closed = map[string]worklog.Item{ev: {Repo: "o/r", Kind: vocab.KindEvent, ID: ev, State: "DONE"}}
 	gh.Add(stallIssue("o/r", 5))
 	breakerPass(t, path, n, gh, nil)
 	of := func() []string {
@@ -139,7 +139,7 @@ func TestBreakerReadsTheStallFromThePhase(t *testing.T) {
 	breakerPass(t, path, n, gh, nil)
 	running(n, "r-1", "r-2")
 	for i := range n.day.Items {
-		n.day.Items[i].State, n.day.Items[i].Phase, n.day.Items[i].Summary = "WAITING", claim.PhaseStalled, "reworded"
+		n.day.Items[i].State, n.day.Items[i].Phase, n.day.Items[i].Summary = "WAITING", vocab.PhaseStalled, "reworded"
 	}
 	s, out := breakerPass(t, path, n, gh, nil)
 	if s.raised[string(events.Stalls)+" o/r"] == "" {

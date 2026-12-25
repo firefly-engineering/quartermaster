@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
@@ -19,11 +20,11 @@ func under(is tracker.Issue, repo string, n int) tracker.Issue {
 }
 
 func todo(n int, batch string) worklog.Item {
-	return worklog.Item{Repo: "o/r", Kind: worklog.KindIssue, ID: fmt.Sprintf("r-%d", n), State: "TODO", Ref: fmt.Sprintf("o/r#%d", n), Batch: batch}
+	return worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: fmt.Sprintf("r-%d", n), State: "TODO", Ref: fmt.Sprintf("o/r#%d", n), Batch: batch}
 }
 
 func batchRec(id, state string) worklog.Item {
-	return worklog.Item{Repo: "o/r", Kind: worklog.KindBatch, ID: id, State: state}
+	return worklog.Item{Repo: "o/r", Kind: vocab.KindBatch, ID: id, State: state}
 }
 
 // writes is the log without the creation of issue records.

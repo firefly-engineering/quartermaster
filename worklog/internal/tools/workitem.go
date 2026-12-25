@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -298,7 +299,7 @@ func parseKind(s string) (record.Kind, error) {
 	case k == record.KindAction:
 		return "", errors.New("kind action: action_upsert writes manual actions")
 	case !k.Valid():
-		return "", fmt.Errorf("kind %q: want one of %v", s, record.Kinds())
+		return "", fmt.Errorf("kind %q: want one of %v", s, vocab.Kinds())
 	}
 	return k, nil
 }

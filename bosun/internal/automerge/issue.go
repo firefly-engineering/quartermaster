@@ -7,6 +7,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // TaskRef is the private task a dispatch branch names, `bw-a1b2`, as `beadwork:<repo>/<task>`.
@@ -27,7 +28,7 @@ func TaskRef(repo, branch string, private bool) (tracker.Ref, error) {
 
 // NoteTaskRef is the private task a note's work item names for branch, read from the ref the
 // item's title links (`beadwork:o/r/bw-a1b2.1`), for a dispatch branch that is no task id as it
-// stands: a child task's `.` is a `-` in its checkout and branch (tracker.TaskName), so
+// stands: a child task's `.` is a `-` in its checkout and branch (vocab.Branch), so
 // `bw-a1b2-1` alone cannot say `bw-a1b2.1`. ok is false for no ref, any other tracker's ref, a
 // task of another repo, or a task whose dispatch name is not the branch; the branch then maps
 // by its shape. The note is trusted only for the project's own repo's beadwork tasks.
@@ -36,7 +37,7 @@ func NoteTaskRef(repo, branch, noteRef string) (ref tracker.Ref, ok bool) {
 		return tracker.Ref{}, false
 	}
 	ref, err := tracker.ParseRef(noteRef, "")
-	if err != nil || ref.Task == "" || ref.Repo != repo || tracker.TaskName(ref.Task) != branch {
+	if err != nil || ref.Task == "" || ref.Repo != repo || vocab.Branch(ref) != branch {
 		return tracker.Ref{}, false
 	}
 	return ref, true
@@ -95,7 +96,7 @@ func (p Pass) readIssue(ctx context.Context, repo string, proj config.Project, p
 		if ref, err := tracker.ParseRef(noteRef, ""); err == nil {
 			switch {
 			case ref.Beadwork():
-				if proj.Private != nil && ref.Repo == repo && tracker.TaskName(ref.Task) == pr.Head {
+				if proj.Private != nil && ref.Repo == repo && vocab.Branch(ref) == pr.Head {
 					pr.IssueLabels, pr.IssueUnread = p.read(ctx, p.Beadwork, "private tracker", ref)
 					return
 				}

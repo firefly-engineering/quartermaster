@@ -3,7 +3,7 @@ package record
 import (
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/claim"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
@@ -11,9 +11,9 @@ import (
 // The starts of the summaries that say why a record waits. Their writers import them and every
 // reader decides from the stored phase; this file reads them for a record that stores none.
 const (
-	QuestionPrefix      = claim.QuestionPrefix
-	StuckPrefix         = claim.StuckPrefix
-	StalledPrefix       = claim.StalledPrefix
+	QuestionPrefix      = vocab.QuestionPrefix
+	StuckPrefix         = vocab.StuckPrefix
+	StalledPrefix       = vocab.StalledPrefix
 	ReportRefusedPrefix = StalledPrefix + " report skipped:"
 	ExitedPrefix        = "worker exited:"
 	RefusedPrefix       = "publish refused:"
@@ -26,8 +26,8 @@ const (
 // has it.
 const KeyOldPublish = "publish"
 
-// prefix starts the summary a record of phase p was given, "" for a phase with none.
-func (p Phase) prefix() string {
+// prefixOf starts the summary a record of phase p was given, "" for a phase with none.
+func prefixOf(p Phase) string {
 	switch p {
 	case PhaseQuestion:
 		return QuestionPrefix
@@ -46,14 +46,14 @@ func (p Phase) prefix() string {
 // Reason is r's summary without the words that say its phase: the question asked, what stopped
 // the worker or why the publish was refused.
 func (r *Record) Reason() string {
-	return strings.TrimSpace(strings.TrimPrefix(r.Summary, r.Phase.prefix()))
+	return strings.TrimSpace(strings.TrimPrefix(r.Summary, prefixOf(r.Phase)))
 }
 
 // restates reports whether summary, restating a WAITING record, gives it another reason rather
 // than rewording the one it has: it asks, escalates it, or answers a triage.
 func (r *Record) restates(summary string) bool {
 	_, asks := AskedPhase(summary)
-	_, answers := claim.Answer(summary)
+	_, answers := vocab.Answer(summary)
 	return asks || strings.HasPrefix(summary, EscalatedPrefix) ||
 		r.Kind == KindTriage && answers
 }

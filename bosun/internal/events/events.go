@@ -24,6 +24,7 @@ import (
 	"unicode"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // Kind is a kind of event. It is the middle of the item's id, `bosun-<kind>-<project>`, or its
@@ -72,7 +73,7 @@ func OpenStale(items []worklog.Item, repo string) []Kind {
 	var kinds []Kind
 	for _, i := range items {
 		rest, ok := strings.CutPrefix(i.ID, "bosun-")
-		if !ok || i.Repo != repo || i.Kind != worklog.KindEvent || !strings.HasPrefix(rest, stalePrefix) {
+		if !ok || i.Repo != repo || i.Kind != vocab.KindEvent || !strings.HasPrefix(rest, stalePrefix) {
 			continue
 		}
 		rest, _, _ = strings.Cut(rest, again)
@@ -192,7 +193,7 @@ func ID(kind Kind, repo string, n int) string {
 func open(day worklog.Day, kind Kind, repo string) (n int, it worklog.Item) {
 	base := ID(kind, repo, 1)
 	for _, i := range day.Items {
-		if i.Repo != repo || i.Kind != worklog.KindEvent {
+		if i.Repo != repo || i.Kind != vocab.KindEvent {
 			continue
 		}
 		m := 0
@@ -298,7 +299,7 @@ func (r *Recorder) write(ctx context.Context, notes Notes, day worklog.Day, e Ev
 		}
 	}
 	id := ID(e.Kind, e.Repo, n)
-	_, err := notes.UpsertItem(ctx, worklog.NewItem{ID: id, Repo: e.Repo, Kind: worklog.KindEvent, Title: e.Title})
+	_, err := notes.UpsertItem(ctx, worklog.NewItem{ID: id, Repo: e.Repo, Kind: vocab.KindEvent, Title: e.Title})
 	if err != nil {
 		r.say(id, e.Title)
 		return fmt.Errorf("events: ^%s: %w", id, err)
@@ -311,7 +312,7 @@ func (r *Recorder) close(ctx context.Context, notes Notes, day worklog.Day, k ke
 	if n == 0 {
 		return nil
 	}
-	if err := notes.Transition(ctx, it.ID, "DONE", summary(k.kind)); err != nil {
+	if err := notes.Transition(ctx, it.ID, vocab.Done, summary(k.kind)); err != nil {
 		return fmt.Errorf("events: ^%s stays open: %w", it.ID, err)
 	}
 	return nil

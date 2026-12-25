@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -208,7 +209,7 @@ func TestPromptBlock(t *testing.T) {
 // Every kind round-trips; a record read without one has none, and keeps the file as it was.
 func TestKindRoundTrips(t *testing.T) {
 	t.Parallel()
-	for _, k := range Kinds() {
+	for _, k := range vocab.Kinds() {
 		src := "---\nstate: TODO\nkind: " + string(k) + "\n---\n"
 		r, err := Parse("x", []byte(src))
 		if err != nil || r.Kind != k {

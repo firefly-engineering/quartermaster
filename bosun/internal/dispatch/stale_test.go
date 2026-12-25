@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // eventNotes is notes whose event records stay: written ones are open, closed ones are read by
@@ -25,7 +26,7 @@ type eventNotes struct {
 }
 
 func (n *eventNotes) UpsertItem(ctx context.Context, it worklog.NewItem) (worklog.Item, error) {
-	if it.Kind != worklog.KindEvent {
+	if it.Kind != vocab.KindEvent {
 		return n.notes.UpsertItem(ctx, it)
 	}
 	n.written = append(n.written, it.ID+": "+it.Title)
@@ -122,7 +123,7 @@ func TestStaleSkipRaisesOnceAndClosesOnDispatch(t *testing.T) {
 		t.Errorf("written %q, want once %q", s.n.written, wantTitle)
 	}
 
-	s.n.day.Items[0].Kind = worklog.KindIssue // the developer fixes the record
+	s.n.day.Items[0].Kind = vocab.KindIssue // the developer fixes the record
 	s.tick(5 * time.Minute)
 	if !slices.Contains(s.n.log, "dispatch r-1 fresh") {
 		t.Fatalf("log %q, want a dispatch", s.n.log)

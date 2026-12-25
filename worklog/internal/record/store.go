@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -92,8 +93,8 @@ func (s *Store) Get(id string) (*Record, error) {
 	return Parse(id, src)
 }
 
-// ByRef reads the record of ref: the file ID(ref) when its ref is ref, else QualifiedID(ref)
-// likewise; ErrNotFound when neither is. It reads at most two files, whatever the vault holds,
+// ByRef reads the record of ref: the file vocab.RecordID(ref) when its ref is ref, else
+// vocab.QualifiedRecordID(ref) likewise; ErrNotFound when neither is. It reads at most two files, whatever the vault holds,
 // so it finds a record by its derived name: one the developer renamed is not found.
 func (s *Store) ByRef(ref tracker.Ref) (*Record, error) {
 	ids, err := idsOf(ref)
@@ -173,8 +174,8 @@ func (s *Store) Mutate(ctx context.Context, date, tool string, fn func(tx *Tx) (
 }
 
 // Create writes the new record r in one mutation, `create <id>`: r.ID is derived from r.Ref by
-// the store (ID, then QualifiedID); a record with no ref names its own id, a valid slug. A zero
-// State is `TODO`. It returns the record as written, with its ID set.
+// the store (vocab.RecordID, then vocab.QualifiedRecordID); a record with no ref names its own id, a
+// valid slug. A zero State is `TODO`. It returns the record as written, with its ID set.
 func (s *Store) Create(ctx context.Context, date, tool string, r *Record) (*Record, error) {
 	var out *Record
 	_, err := s.Mutate(ctx, date, tool, func(tx *Tx) (string, error) {
@@ -293,8 +294,8 @@ func (tx *Tx) List(filter Filter) ([]*Record, error) {
 }
 
 // Create queues the new record r. Its id is derived as Store.Create says: the first of
-// ID(ref) and QualifiedID(ref) that is free; a record of the same ref is ErrExists, and both
-// ids taken by other refs is ErrCollision. A zero State is `TODO`. r.ID is set.
+// vocab.RecordID(ref) and vocab.QualifiedRecordID(ref) that is free; a record of the same ref is
+// ErrExists, and both ids taken by other refs is ErrCollision. A zero State is `TODO`. r.ID is set.
 func (tx *Tx) Create(r *Record) error {
 	if r.State == 0 {
 		r.State = note.Todo
@@ -307,7 +308,7 @@ func (tx *Tx) Create(r *Record) error {
 		return fmt.Errorf("%s: %w", r.ID, ErrNoKind)
 	}
 	if !r.Kind.Valid() {
-		return fmt.Errorf("%s: kind %q, want one of %v", r.ID, r.Kind, Kinds())
+		return fmt.Errorf("%s: kind %q, want one of %v", r.ID, r.Kind, vocab.Kinds())
 	}
 	if r.Ref != (tracker.Ref{}) {
 		var err error
@@ -410,8 +411,8 @@ func idsOf(ref tracker.Ref) ([]string, error) {
 	if !ref.Valid() {
 		return nil, fmt.Errorf("ref %+v is not valid", ref)
 	}
-	ids := []string{ID(ref)}
-	if q := QualifiedID(ref); q != ids[0] {
+	ids := []string{vocab.RecordID(ref)}
+	if q := vocab.QualifiedRecordID(ref); q != ids[0] {
 		ids = append(ids, q)
 	}
 	return ids, nil

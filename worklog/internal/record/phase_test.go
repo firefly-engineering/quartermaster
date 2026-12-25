@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -33,8 +34,8 @@ func TestPhaseTable(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", tt.phase, got, want)
 		}
 	}
-	if !slices.Equal(names, Phases()) {
-		t.Errorf("Phases() = %v, want %v", Phases(), names)
+	if !slices.Equal(names, vocab.Phases()) {
+		t.Errorf("vocab.Phases() = %v, want %v", vocab.Phases(), names)
 	}
 	if got := Phase("").Traits(); got != (PhaseTraits{}) || Phase("").Valid() {
 		t.Errorf("no run: %+v", got)
