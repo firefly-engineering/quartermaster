@@ -301,3 +301,11 @@ interval while it has lately seen or made a change, the **idle** one otherwise
 
 The file the worklog writes after a verb the developer ran by hand, which makes bosun tick at
 once. Only the developer's own actions write it, never bosun's or an agent's tools.
+
+## Decision
+
+One fixed question with fixed options about a **run**, put to a cheap model that answers with a
+probability; below a threshold, or with no model, the code's default applies
+([ADR 0030](docs/adr/0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md)).
+It may skip an optional step or end a loop early, never open a gate.
+
