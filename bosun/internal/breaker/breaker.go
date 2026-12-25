@@ -3,7 +3,7 @@
 // not ended, how many ended in a row stalled with no comment, and whether the pass stopped
 // triaging the project for it.
 //
-// The package reads neither the environment nor the cwd: main passes the file's path.
+// The package reads neither the environment nor the cwd: the caller passes the file's path.
 package breaker
 
 import (

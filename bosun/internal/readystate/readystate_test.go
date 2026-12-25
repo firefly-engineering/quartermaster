@@ -165,17 +165,6 @@ func TestFullWhenStateIsUnusable(t *testing.T) {
 	}
 }
 
-func TestNoPathKeepsNothing(t *testing.T) {
-	t.Parallel()
-	s := Open("", t0)
-	if _, err := s.List("k", "", func(time.Time) ([]tracker.Issue, error) { return nil, nil }); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Save(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestTruncatedChangesListFallsBackToFull: a changes list that fills its limit (ErrTruncated) is
 // followed, in the same List call, by the full list, which replaces the kept set and the
 // full-listing time. A full list that fails with it is the caller's error, with no second ask.

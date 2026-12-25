@@ -39,7 +39,7 @@ type Config struct {
 	// <root>/<owner>/<repo>, as the worklog's are. It is the same string beside the owner/repo
 	// tables in the file's projects table, so no owner/repo is named root. `~` is expanded.
 	ProjectsRoot string `toml:"-"`
-	// PrivateOff is the projects whose private tracker main turned off at startup, by
+	// PrivateOff is the projects whose private tracker the tick turned off, by
 	// owner/repo, each with why: its remote is not one of the checkout's (ADR 0017).
 	PrivateOff map[string]string `toml:"-"`
 	Filter     *Filter           `toml:"filter"` // every project's, unless it has its own
@@ -58,7 +58,7 @@ type Config struct {
 // Project is one project's entry in bosun.toml.
 type Project struct {
 	// Linear says which Linear issues belong to the project. It is not a bosun.toml key: the
-	// worklog's config declares it (projects."o/r".linear), and main sets it from `worklog note
+	// worklog's config declares it (projects."o/r".linear), and the tick sets it from `worklog note
 	// projects` through [Config.ResolveLinear]. Nil before that, and for a project with none.
 	Linear *LinearSource `toml:"-"`
 	// MovedLinear is the key's old home, which load refuses.
@@ -70,10 +70,10 @@ type Project struct {
 	// dispatch table, whose caps hold the triage agents too.
 	Triage bool `toml:"triage"`
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
-	// when it has none. Load checks the name; main checks the URL (private.Verify).
+	// when it has none. Load checks the name; the tick checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
 	// Accounts is the project's perimeter (ADR 0024): the accounts its work may use. It is not
-	// a bosun.toml key: the worklog's config declares it, and main sets it from `worklog note
+	// a bosun.toml key: the worklog's config declares it, and the tick sets it from `worklog note
 	// projects` through [Config.ResolveAccounts]. Nil before that (unrestricted).
 	Accounts []string `toml:"-"`
 }

@@ -3,7 +3,7 @@
 // its next check and the interval that follows it. A check that finds nothing new doubles the
 // interval up to a cap; any change resets it to the base, which is the tick interval.
 //
-// The package reads neither the environment nor the cwd: main passes the file's path.
+// The package reads neither the environment nor the cwd: the caller passes the file's path.
 package backoff
 
 import (

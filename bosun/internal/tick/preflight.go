@@ -1,4 +1,4 @@
-package main
+package tick
 
 import (
 	"context"
@@ -23,14 +23,15 @@ const warnedFile = "preflight-warned.json"
 // preflight asks the worklog, which runs with this tick's environment, what each sandboxed
 // harness lacks, raising one event per failing harness and clearing the others'. It returns the
 // failing ones with their lines. A warning raises and holds nothing: it is printed on out, once
-// a day per harness, which dir, the state directory, remembers. A config with no dispatch table
+// a day per harness, which the state directory remembers. A config with no dispatch table
 // dispatches nothing and checks nothing. A check that cannot run changes no event and holds
 // nothing: a fresh dispatch runs it again itself.
-func preflight(ctx context.Context, cfg config.Config, out io.Writer, h host, ev events.Sink, dir string) (map[string][]string, error) {
+func (r *run) preflight(ctx context.Context) (map[string][]string, error) {
+	cfg, out, ev := r.cfg, r.out, r.ev
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil, nil
 	}
-	wl, err := worklogClient(cfg, h)
+	wl, err := r.worklog()
 	var all map[string]worklog.Preflight
 	if err == nil {
 		all, err = wl.Preflight(ctx)
@@ -51,7 +52,7 @@ func preflight(ctx context.Context, cfg config.Config, out io.Writer, h host, ev
 		failing[name] = all[name].Failures
 		ev.Raise(events.PreflightFailed(name, all[name].Failures))
 	}
-	if err := warn(out, filepath.Join(dir, warnedFile), h.nowTime().Format(time.DateOnly), warnings); err != nil {
+	if err := warn(out, filepath.Join(r.state.dir, warnedFile), r.host.now().Format(time.DateOnly), warnings); err != nil {
 		return failing, fmt.Errorf("preflight: %w", err)
 	}
 	return failing, nil

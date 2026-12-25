@@ -16,14 +16,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
-	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/stale"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
-	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
@@ -850,36 +848,6 @@ func TestTickPrivateRemoteURL(t *testing.T) {
 	}
 }
 
-// TestBeadworkWiring builds the private tracker over bw run in the project's checkout, syncing
-// around a read; with no private project there is none.
-func TestBeadworkWiring(t *testing.T) {
-	t.Parallel()
-	cfgFile, checkout, h := privateConfig(t, "a", "b")
-	cfg, err := config.Load(config.Options{Home: h.home, Config: cfgFile})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bw := beadwork(cfg, h)
-	if bw == nil {
-		t.Fatal("no beadwork tracker for a project with a private remote")
-	}
-	if _, err := bw.Ready(t.Context(), "o/r", tracker.Filter{}); err == nil {
-		t.Fatal("the fake bw prints no JSON: want the read to fail after its sync")
-	}
-	bwPath, _ := h.lookPath("bw")
-	calls, err := os.ReadFile(filepath.Join(filepath.Dir(bwPath), "calls"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wd, _ := filepath.EvalSymlinks(checkout)
-	if got, want := strings.Fields(string(calls)), []string{wd, "sync", wd, "ready", "--json"}; !slices.Equal(got, want) {
-		t.Errorf("bw calls %q, want %q", got, want)
-	}
-	if beadwork(config.Config{}, h) != nil {
-		t.Error("a beadwork tracker with no private project")
-	}
-}
-
 // TestTickPrivateRemoteMissing turns a project's private tracker off, with a warning on the
 // pass's output, when its remote is not one of the checkout's: the tick still succeeds.
 func TestTickPrivateRemoteMissing(t *testing.T) {
@@ -892,19 +860,6 @@ func TestTickPrivateRemoteMissing(t *testing.T) {
 	want := `o/r: private remote "priv" does not exist in ` + checkout + `, so its private tracker is off`
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("output %q, want %q", out.String(), want)
-	}
-	cfg, err := config.Load(config.Options{Home: h.home, Config: cfgFile})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyPrivate(t.Context(), &cfg, h, &out); err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Projects["o/r"].Private != nil || cfg.PrivateOff["o/r"] == "" {
-		t.Errorf("config = %+v", cfg)
-	}
-	if beadwork(cfg, h) != nil {
-		t.Error("a beadwork tracker for a project whose private tracker is off")
 	}
 }
 
@@ -1061,12 +1016,12 @@ func TestTickWithoutWildcardsListsNoRepos(t *testing.T) {
 	}
 }
 
-// TestDispatchPassKeepsReadyState runs the dispatch pass twice with a fixed clock: the first lists
+// TestTickKeepsReadyState runs the tick twice with a fixed clock: the first lists
 // in full and leaves ready.json in the state directory, the second asks GitHub for the changes
 // since the first's start, five minutes before it.
-func TestDispatchPassKeepsReadyState(t *testing.T) {
+func TestTickKeepsReadyState(t *testing.T) {
 	t.Parallel()
-	bin, home, state := t.TempDir(), t.TempDir(), t.TempDir()
+	bin, home := t.TempDir(), t.TempDir()
 	log := filepath.Join(bin, "calls")
 	gh := script(t, bin, "gh", `echo "gh $*" >> `+log+`
 case "$*" in
@@ -1086,26 +1041,24 @@ esac
 	if err := os.WriteFile(cfgFile, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(config.Options{Home: home, Config: cfgFile})
-	if err != nil {
-		t.Fatal(err)
-	}
 	h := testHost(home)
 	h.lookPath = func(name string) (string, error) {
 		if name == "gh" {
 			return gh, nil
+		}
+		if filepath.IsAbs(name) {
+			return name, nil
 		}
 		return "", errors.New("not found: " + name)
 	}
 	t0 := time.Date(2026, 12, 19, 8, 0, 0, 0, time.UTC)
 	for _, now := range []time.Time{t0, t0.Add(time.Hour)} {
 		h.now = func() time.Time { return now }
-		var out bytes.Buffer
-		if err := dispatchPass(t.Context(), cfg, &out, h, events.Discard, state, nil, nil, nil, func() {}, quotaMeter(cfg, h)); err != nil {
-			t.Fatalf("%v\n%s", err, &out)
+		if code, out, errb := tickWithin([]string{"tick", "--config", cfgFile}, h, lockGrace); code != 0 {
+			t.Fatalf("tick = %d:\n%s%s", code, out, errb)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(state, "ready.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(stateDir(home), readystate.File)); err != nil {
 		t.Error(err)
 	}
 	calls, _ := os.ReadFile(log)
