@@ -22,7 +22,7 @@ func TestProtectedStore(t *testing.T) {
 			ctx := context.Background()
 			p, env := prepareFixture(t, "Dev", "dev@example.com")
 			project, ws := filepath.Join(t.TempDir(), "main"), filepath.Join(t.TempDir(), "issue-1")
-			jj := func(env []string, dir string, args ...string) { runTool(t, p.JJ, dir, env, args...) }
+			jj := func(env []string, dir string, args ...string) { runTool(t, onPath(t, "jj"), dir, env, args...) }
 			jj(env, t.TempDir(), "git", "init", layout, project)
 			jj(env, project, "describe", "-m", "trunk")
 			jj(env, project, "workspace", "add", "--name", "issue-1", ws)

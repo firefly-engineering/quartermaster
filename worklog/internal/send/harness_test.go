@@ -182,7 +182,7 @@ func TestSendAntigravity(t *testing.T) {
 	if !strings.Contains(calls, "label "+first.Pane+" trunk-agy-gem") || !strings.Contains(calls, "paste "+first.Pane+" agy --yolo --model m --effort low") {
 		t.Fatalf("antigravity not started as agy with its args:\n%s", calls)
 	}
-	agents, err := rex.New(s.Rex, s.Env).AgentList(context.Background())
+	agents, err := s.Host.Rex.AgentList(context.Background())
 	if err != nil || len(agents) != 1 || agents[0].Kind != "antigravity" {
 		t.Fatalf("agents %+v, %v: want one of kind antigravity", agents, err)
 	}

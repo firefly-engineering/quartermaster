@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,17 +25,34 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
-// TestDeps hands the tools the paths of jj, git, gh and rex found on PATH, and the environment.
+// TestDeps hands the tools jj, git, gh and rex as found on PATH, each run with the environment.
 func TestDeps(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)
 	h.environ = []string{"A=1"}
-	h.lookPath = func(name string) (string, error) { return "/bin/" + name, nil }
+	bin := t.TempDir()
+	for _, name := range []string{"jj", "git", "gh", "rex"} {
+		if err := exectest.WriteScript(filepath.Join(bin, name), "echo "+name+" \"$A\"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.lookPath = func(name string) (string, error) { return filepath.Join(bin, name), nil }
 	d := deps(config.Config{}, h)
-	if d.JJ != "/bin/jj" || d.Git != "/bin/git" || d.GH != "/bin/gh" || d.Rex != "/bin/rex" || len(d.Env) != 1 {
-		t.Errorf("deps %+v", d)
+	for name, x := range map[string]hosttools.Exec{
+		"jj": d.Host.JJ, "git": d.Host.Git, "gh": d.Host.GH,
+		"rex": func(ctx context.Context, _ string, args ...string) ([]byte, error) {
+			return d.Host.Rex.Run(ctx, args...)
+		},
+	} {
+		if out, err := x(t.Context(), ""); err != nil || string(out) != name+" 1\n" {
+			t.Errorf("%s: %q, %v", name, out, err)
+		}
+	}
+	if len(d.Host.Env) != 1 {
+		t.Errorf("env %v", d.Host.Env)
 	}
 	// The state directory's base, ~/.local/state with no XDG_STATE_HOME, holds the sandbox's state
 	// and the publisher's repositories side by side.

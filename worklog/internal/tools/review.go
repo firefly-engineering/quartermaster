@@ -8,7 +8,6 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/ghstack"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 )
 
@@ -27,18 +26,14 @@ func (d Deps) Review(ctx context.Context, date, id string, in io.Reader, out io.
 	if err != nil {
 		return review.Result{}, err
 	}
-	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env, Sandbox: d.Sandbox}
-	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
-		dd.Beadwork = d.Beadwork
-	}
 	v := review.Reviewer{
-		Config: d.Config, Engine: d.engine(), Rex: d.Rex, Env: d.Env,
-		Attach: d.Act, Capture: d.Capture, Fresh: dd, In: in, Out: out,
+		Config: d.Config, Engine: d.engine(), Host: d.Host,
+		Attach: d.Act, Capture: d.Capture, Fresh: d.dispatcher(), In: in, Out: out,
 	}
-	if d.GH != "" {
+	if d.Host.GH != nil {
 		// Not through the ETag cache: a merge reads the PRs as they are now.
 		v.GH = ghstack.New(func(ctx context.Context, args ...string) ([]byte, error) {
-			b, err := command.Run(ctx, d.GH, "", d.Env, args)
+			b, err := d.Host.GH(ctx, "", args...)
 			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 				return nil, fmt.Errorf("gh %s: %s", args[0], exit.Message())
 			}

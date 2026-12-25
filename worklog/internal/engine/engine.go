@@ -11,13 +11,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
@@ -38,11 +38,10 @@ var lockDir = filepath.Join(".quartermaster", "worklog", "locks")
 // Engine writes the notes of one vault. The caller resolves every field: nothing here reads the
 // environment or the cwd.
 type Engine struct {
-	Repo        string        // the repo holding the vault (vault.repo), absolute
-	Dir         string        // the Obsidian vault, relative to Repo (vault.dir)
-	JJ          string        // jj's path; needed only when Repo is a jj repo
-	Env         []string      // jj's environment
-	LockTimeout time.Duration // 0 is DefaultLockTimeout
+	Repo        string          // the repo holding the vault (vault.repo), absolute
+	Dir         string          // the Obsidian vault, relative to Repo (vault.dir)
+	Host        hosttools.Tools // jj, which is needed only when Repo is a jj repo
+	LockTimeout time.Duration   // 0 is DefaultLockTimeout
 
 	// Wrote, when set, is told of each file a mutation changed, by its path in the vault, once
 	// the change stands.
@@ -564,13 +563,8 @@ func (e *Engine) commit(ctx context.Context, timeout time.Duration, msg string, 
 		args = append(args, fileset(rel))
 	}
 	return signing.Retry(ctx, func() error {
-		cmd := exec.CommandContext(ctx, e.JJ, args...)
-		cmd.Env = e.Env
-		if cmd.Env == nil {
-			cmd.Env = []string{} // nil would hand jj this process's environment
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("jj commit %s: %w: %s", strings.Join(rels, " "), err, bytes.TrimSpace(out))
+		if _, err := e.Host.JJ(ctx, "", args...); err != nil {
+			return fmt.Errorf("jj commit %s: %w", strings.Join(rels, " "), err)
 		}
 		return nil
 	})

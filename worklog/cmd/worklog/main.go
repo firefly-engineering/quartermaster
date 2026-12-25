@@ -29,9 +29,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
@@ -246,20 +247,19 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		return sendRitual(cfg, args, stdout, stderr, h)
 	}
 	var jumped bool
+	var d tools.Deps
 	if err == nil {
+		d = deps(cfg, h)
 		// A record that waits in its pane is jumped to, not sent (spec §9.1).
 		var out tools.JumpOutput
-		out, jumped, err = deps(cfg, h).ClickJump(context.Background(), args[0], args[1], args[2])
+		out, jumped, err = d.ClickJump(context.Background(), args[0], args[1], args[2])
 		if jumped {
 			_, err = fmt.Fprintf(stdout, "jumped to %s (%s)\n", out.Item, out.Pane)
 		}
 	}
 	if err == nil && !jumped {
-		d := deps(cfg, h)
-		e := &engine.Engine{Repo: cfg.Vault.Repo, Dir: cfg.Vault.Dir, JJ: d.JJ, Env: d.Env, Wrote: d.Wrote}
 		var sent qmsend.Sent
-		sent, err = qmsend.Sender{Config: cfg, Meter: d.Meter, Engine: e, Rex: d.Rex, Env: d.Env, Exe: d.Exe}.
-			Send(context.Background(), args[0], args[1], args[2])
+		sent, err = d.Sender().Send(context.Background(), args[0], args[1], args[2])
 		if err == nil {
 			_, err = fmt.Fprintln(stdout, sent)
 		}
@@ -712,17 +712,19 @@ func deps(cfg config.Config, h host) tools.Deps {
 	jj, _ := h.lookPath("jj")
 	git, _ := h.lookPath("git")
 	gh, _ := h.lookPath("gh")
-	rex, _ := h.lookPath("rex")
+	rexPath, _ := h.lookPath("rex")
+	ht := hosttools.Tools{Rex: rex.New(rexPath, h.environ), Env: h.environ,
+		JJ: hosttools.Program(jj, h.environ), Git: hosttools.Program(git, h.environ), GH: hosttools.Program(gh, h.environ)}
 	var wrote func(string)
 	if h.wake != nil {
 		wrote = h.wake.wrote
 	}
-	return tools.Deps{Wrote: wrote, Config: cfg, Meter: quotaMeter(cfg, h), Now: h.now, JJ: jj, Git: git, GH: gh, Rex: rex, Env: h.environ,
+	return tools.Deps{Wrote: wrote, Config: cfg, Meter: quotaMeter(cfg, h), Now: h.now, Host: ht,
 		GHCache:  ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		CacheDir: cacheDir(h.getenv, h.home),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, jj, git), Format: formatter(h),
+		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, ht), Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher")}
 }
 
@@ -742,8 +744,8 @@ func stateDir(h host, elem ...string) string {
 // playpen prepares sandboxed fresh dispatches (ADR 0025): playpen.command found on PATH, nix,
 // the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's own
 // agent state directories under the same base, as playpen derives them.
-func playpen(cfg config.Config, h host, jj, git string) sandbox.Playpen {
-	p := sandbox.Playpen{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), JJ: jj, Git: git, Env: h.environ, Home: h.home}
+func playpen(cfg config.Config, h host, ht hosttools.Tools) sandbox.Playpen {
+	p := sandbox.Playpen{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), Host: ht, Home: h.home}
 	p.Dir = stateDir(h, "quartermaster", "worklog", "sandbox")
 	p.Agents = stateDir(h, "playpen", "agents")
 	return p

@@ -61,13 +61,8 @@ func (d Deps) taskDispatch(ctx context.Context, in TaskDispatchInput) (TaskDispa
 	if date == "" {
 		date = d.today().Format(time.DateOnly)
 	}
-	dd := dispatch.Dispatcher{
-		Config: d.Config, Meter: d.Meter, Engine: d.engine(), Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env,
-		Sandbox: d.Sandbox, Unattended: in.Unattended,
-	}
-	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
-		dd.Beadwork = d.Beadwork
-	}
+	dd := d.dispatcher()
+	dd.Unattended = in.Unattended
 	var res dispatch.Result
 	var err error
 	if in.Item != "" {

@@ -43,7 +43,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	switch {
 	case project == "":
 		return "", fmt.Errorf("the checkout of %s is not known", r.Repo)
-	case d.Rex == "":
+	case d.Host.Rex.Run == nil:
 		return "", errors.New("rex not found on PATH")
 	case d.Sandbox.Dir == "":
 		return "", errors.New("no sandbox state directory for the reviewer")

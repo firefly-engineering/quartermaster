@@ -64,7 +64,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		}
 	}
 
-	rc := rex.New(d.Rex, d.Env)
+	rc := d.Host.Rex
 	agents, err := rc.AgentList(ctx)
 	var labels map[string]string
 	if err == nil {

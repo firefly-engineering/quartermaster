@@ -27,7 +27,7 @@ type HarnessPreflight struct {
 func (d Deps) preflight(context.Context, PreflightInput) (PreflightOutput, error) {
 	out := PreflightOutput{Harnesses: []HarnessPreflight{}}
 	for _, name := range slices.Sorted(maps.Keys(d.Config.Harness)) {
-		failures, warnings := sandbox.Preflight(d.Config, d.Env, name)
+		failures, warnings := sandbox.Preflight(d.Config, d.Host.Env, name)
 		out.Harnesses = append(out.Harnesses, HarnessPreflight{Harness: name, Failures: failures, Warnings: warnings})
 	}
 	return out, nil

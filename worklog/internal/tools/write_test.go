@@ -108,7 +108,7 @@ func TestStatusSet(t *testing.T) {
 		!out.Committed || !out.Changed || out.Path == "" {
 		t.Errorf("out %+v", out)
 	}
-	if log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description"); !strings.HasPrefix(log, "worklog(2026-10-16): status_set: status at 18:05\n") {
+	if log := d.head(t); !strings.HasPrefix(log, "worklog(2026-10-16): status_set: status at 18:05\n") {
 		t.Errorf("commit %q", log)
 	}
 
@@ -174,7 +174,7 @@ func TestLazyOpen(t *testing.T) {
 	commitCount := func(t *testing.T, d Deps) int {
 		t.Helper()
 		// Count commits after the initial "init" commit.
-		out := d.jj(t, "log", "--no-graph", "-r", "root()..@-", "-T", `description.first_line() ++ "\n"`)
+		out := d.log(t)
 		var n int
 		for line := range strings.Lines(out) {
 			line = strings.TrimSpace(line)

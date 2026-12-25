@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -25,7 +24,7 @@ func (d Deps) workspaceOpen(ctx context.Context, in WorkspaceOpenInput) (Workspa
 	if !note.ValidRepo(in.Repo) {
 		return WorkspaceOpenOutput{}, fmt.Errorf("not an owner/repo: %q", in.Repo)
 	}
-	ws, root, err := send.ProjectWorkspace(ctx, rex.New(d.Rex, d.Env), d.Config.Projects, in.Repo)
+	ws, root, err := send.ProjectWorkspace(ctx, d.Host.Rex, d.Config.Projects, in.Repo)
 	if err != nil {
 		return WorkspaceOpenOutput{}, err
 	}

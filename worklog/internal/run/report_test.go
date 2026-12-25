@@ -10,6 +10,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 func okBookmark(string) error { return nil }
@@ -204,7 +205,7 @@ func TestBookmarkCheckNeverRunsTheCloneConfig(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "x")
 	git("branch", "feat")
 	git("config", "core.fsmonitor", script)
-	d := Deps{Git: Command("git", gitExe, env), Projects: config.Projects{Root: root}}
+	d := Deps{Git: Command("git", hosttools.Program(gitExe, env)), Projects: config.Projects{Root: root}}
 	if err := d.bookmarkOf(t.Context(), ws, "feat"); err != nil {
 		t.Errorf("feat: %v", err)
 	}

@@ -1,24 +1,22 @@
 package tools
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/firefly-engineering/quartermaster/internal/rex"
-	"github.com/firefly-engineering/quartermaster/internal/tracker"
-	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
-func webIssue(t *testing.T, n int) *trackertest.Fake {
+// webIssue is a gh that reads one issue, acme/web#n.
+func webIssue(t *testing.T, n int) hosttools.Exec {
 	t.Helper()
-	trk := trackertest.New(t)
-	trk.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: n}, Title: "flaky login test"})
-	return trk
+	return ghExec(ghFake(t, map[string]string{fmt.Sprintf("acme/web#%d", n): `{"state":"open","title":"flaky login test"}`}))
 }
 
 // TestClaimCreatesTheRecord claims a ref with no record: it is created, titled from the tracker,
@@ -26,7 +24,8 @@ func webIssue(t *testing.T, n int) *trackertest.Fake {
 func TestClaimCreatesTheRecord(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, nil)
-	out, err := d.claimWith(t.Context(), ClaimInput{Ref: "acme/web#9"}, webIssue(t, 9))
+	d.Host.GH = webIssue(t, 9)
+	out, err := d.claim(t.Context(), ClaimInput{Ref: "acme/web#9"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,27 +53,24 @@ func TestClaimMovesATodoRecord(t *testing.T) {
 		"web-24": issueRecord(t, "web-24", 24, "", "DONE"),
 		"web-25": issueRecord(t, "web-25", 25, "", "DROPPED"),
 	})
-	trk := trackertest.New(t) // a record needs no read of the tracker
-	if out, err := d.claimWith(t.Context(), ClaimInput{Ref: "acme/web#20", Summary: "pairing"}, trk); err != nil || out.Created || out.Item != "web-20" {
+	d.Host.GH = ghExec(noRun(t)) // a record needs no read of the tracker
+	if out, err := d.claim(t.Context(), ClaimInput{Ref: "acme/web#20", Summary: "pairing"}); err != nil || out.Created || out.Item != "web-20" {
 		t.Fatalf("by ref: %+v, %v", out, err)
 	}
 	if r := d.rec(t, "web-20"); r.State != note.InProgress || r.Summary != "pairing" {
 		t.Errorf("record %+v", r)
 	}
-	if _, err := d.claimWith(t.Context(), ClaimInput{Item: "web-21"}, trk); err != nil {
+	if _, err := d.claim(t.Context(), ClaimInput{Item: "web-21"}); err != nil {
 		t.Fatal(err)
 	}
-	if reads := trk.Reads(); len(reads) != 0 {
-		t.Errorf("the tracker was read: %v", reads)
-	}
-	before := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
+	before := len(d.commits(t))
 	for _, id := range []string{"web-20", "web-23", "web-24", "web-25"} {
-		_, err := d.claimWith(t.Context(), ClaimInput{Item: id}, trk)
+		_, err := d.claim(t.Context(), ClaimInput{Item: id})
 		if !errors.Is(err, record.ErrClaimed) || !strings.Contains(err.Error(), vocab.Refused) {
 			t.Errorf("%s: %v, want %q", id, err, vocab.Refused)
 		}
 	}
-	if after := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "commit_id"); after != before || d.rec(t, "web-23").Summary != "" {
+	if after := len(d.commits(t)); after != before || d.rec(t, "web-23").Summary != "" {
 		t.Errorf("a refused claim wrote")
 	}
 }
@@ -92,7 +88,7 @@ func TestClaimABatchMovesItsMembers(t *testing.T) {
 	d := vaultDeps(t, map[string]string{
 		"wave-1": batch("wave-1"), "web-20": member("web-20", 20, "TODO"), "web-21": member("web-21", 21, "TODO"),
 	})
-	out, err := d.claimWith(t.Context(), ClaimInput{Item: "wave-1"}, trackertest.New(t))
+	out, err := d.claim(t.Context(), ClaimInput{Item: "wave-1"})
 	if err != nil || out.Members != 2 {
 		t.Fatalf("%+v, %v", out, err)
 	}
@@ -105,7 +101,7 @@ func TestClaimABatchMovesItsMembers(t *testing.T) {
 	d = vaultDeps(t, map[string]string{
 		"wave-1": batch("wave-1"), "web-20": member("web-20", 20, "TODO"), "web-21": member("web-21", 21, "IN_PROGRESS"),
 	})
-	if _, err := d.claimWith(t.Context(), ClaimInput{Item: "wave-1"}, trackertest.New(t)); !errors.Is(err, record.ErrClaimed) {
+	if _, err := d.claim(t.Context(), ClaimInput{Item: "wave-1"}); !errors.Is(err, record.ErrClaimed) {
 		t.Fatalf("a member claimed by another: %v", err)
 	}
 	if d.rec(t, "wave-1").State != note.Todo || d.rec(t, "web-20").State != note.Todo {
@@ -118,7 +114,8 @@ func TestClaimABatchMovesItsMembers(t *testing.T) {
 func TestClaimThenDispatchAndRefresh(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, nil)
-	if _, err := d.claimWith(t.Context(), ClaimInput{Ref: "acme/web#14"}, webIssue(t, 14)); err != nil {
+	d.Host.GH = webIssue(t, 14)
+	if _, err := d.claim(t.Context(), ClaimInput{Ref: "acme/web#14"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"fresh", "session"} {
@@ -127,8 +124,8 @@ func TestClaimThenDispatchAndRefresh(t *testing.T) {
 			t.Errorf("%s dispatch: %v, want %q", mode, err, vocab.Refused)
 		}
 	}
-	rec := refresh.Reconciler{Tracker: tracker.NewGitHub(ghFake(t, map[string]string{"acme/web#14": openIssue})), Rex: rex.Client{Run: noRun(t)}}
-	out, err := d.refreshWith(t.Context(), RefreshInput{}, rec)
+	d.github(t, map[string]string{"acme/web#14": openIssue})
+	out, err := d.refresh(t.Context(), RefreshInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +137,7 @@ func TestClaimThenDispatchAndRefresh(t *testing.T) {
 func TestClaimRefuses(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, map[string]string{"ask": recordSrc(t, "ask", "state: TODO\nkind: decision\ntitle: x\nrepo: acme/web\n", "", "")})
-	trk := trackertest.New(t)
+	d.Host.GH = ghExec(func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no such issue") })
 	for _, c := range []struct {
 		in   ClaimInput
 		want string
@@ -154,7 +151,7 @@ func TestClaimRefuses(t *testing.T) {
 		{ClaimInput{Ref: "acme/web#99"}, "no record, and its title cannot be read"},
 		{ClaimInput{Ref: "acme/web#1", Date: "today"}, "not a date"},
 	} {
-		if _, err := d.claimWith(t.Context(), c.in, trk); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := d.claim(t.Context(), c.in); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%+v: %v, want %q", c.in, err, c.want)
 		}
 	}

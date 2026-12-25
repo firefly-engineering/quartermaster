@@ -6,9 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
@@ -35,43 +33,7 @@ type RefreshOutput struct {
 // `vault.lock` stays free during Gather for other mutations. The run lock (spec §7) is package
 // run's, held by the plan until the mutation is written.
 func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, error) {
-	return d.refreshWith(ctx, in, d.reconciler())
-}
-
-// reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved. A router
-// sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
-func (d Deps) reconciler() refresh.Reconciler {
-	trk := d.router()
-	// A publisher's reviewer (publish.review) writes no record: refresh records its pane.
-	reviewer := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Rex: d.Rex, JJ: d.JJ, Git: d.Git, Env: d.Env, Sandbox: d.Sandbox}
-	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
-	changes, _ := trk.GitHub.(tracker.ChangeReader)
-	return refresh.Reconciler{
-		Watch:   &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
-		Tracker: trk, Rex: rex.New(d.Rex, d.Env),
-		JJ: refresh.Command("jj", d.JJ, d.Env), Git: refresh.Command("git", d.Git, d.Env),
-		GH:       ghBudget(d),
-		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents,
-		Sources: trk,
-		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
-			PublisherDir: d.PublisherDir, Review: reviewer.Review},
-	}
-}
-
-// router sends each ref to its tracker: GitHub through gh, Linear and beadwork when built.
-func (d Deps) router() tracker.Router {
-	trk := tracker.Router{GitHub: tracker.NewGitHub(d.GHCache.Wrap(refresh.Command("gh", d.GH, d.Env)))}
-	if d.Linear != nil {
-		trk.Linear = d.Linear
-	}
-	if d.Beadwork != nil {
-		trk.Beadwork = d.Beadwork
-	}
-	return trk
-}
-
-// refreshWith is refresh asking GitHub, rex, jj and git through rec, which tests stand fakes in.
-func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reconciler) (RefreshOutput, error) {
+	rec := d.reconciler()
 	vault, err := d.vault()
 	if err != nil {
 		return RefreshOutput{}, err
@@ -81,12 +43,7 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 		return RefreshOutput{}, err
 	}
 	s := d.records()
-	if rec.Run.Store == nil {
-		rec.Run.Store = s
-	}
-	if rec.Run.Date == "" {
-		rec.Run.Date = date
-	}
+	rec.Run.Store, rec.Run.Date = s, date
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)
 	plan := rec.Gather(ctx, recs)
@@ -157,6 +114,38 @@ func (d Deps) refreshWith(ctx context.Context, in RefreshInput, rec refresh.Reco
 		Applied: applied, SkippedItems: skipped, Held: plan.Held(), Rituals: rituals, Warnings: warnings}, nil
 }
 
+// reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved. A router
+// sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
+func (d Deps) reconciler() refresh.Reconciler {
+	trk := d.router()
+	// A publisher's reviewer (publish.review) writes no record: refresh records its pane.
+	reviewer := d.dispatcher()
+	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
+	changes, _ := trk.GitHub.(tracker.ChangeReader)
+	return refresh.Reconciler{
+		Watch:   &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
+		Tracker: trk, Rex: d.Host.Rex,
+		JJ: refresh.Command("jj", d.Host.JJ), Git: refresh.Command("git", d.Host.Git),
+		GH:       ghBudget(d),
+		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents,
+		Sources: trk,
+		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
+			PublisherDir: d.PublisherDir, Review: reviewer.Review},
+	}
+}
+
+// router sends each ref to its tracker: GitHub through gh, Linear and beadwork when built.
+func (d Deps) router() tracker.Router {
+	trk := tracker.Router{GitHub: tracker.NewGitHub(d.GHCache.Wrap(refresh.Command("gh", d.Host.GH)))}
+	if d.Linear != nil {
+		trk.Linear = d.Linear
+	}
+	if d.Beadwork != nil {
+		trk.Beadwork = d.Beadwork
+	}
+	return trk
+}
+
 // ritualRunURL is the function that gives a ritual record's ▶ URL (note.RunURL): the vault's
 // Shell commands command run with the record's id. It gives "" when the vault names no command or
 // the config no vault name, so a ritual then has no ▶.
@@ -222,8 +211,8 @@ func headline(applied []refresh.Applied) string {
 // ghBudget is the runner refresh reads the rate-limit budget through; nil when gh was not found,
 // so a refresh without gh warns of nothing here.
 func ghBudget(d Deps) refresh.Runner {
-	if d.GH == "" {
+	if d.Host.GH == nil {
 		return nil
 	}
-	return refresh.Command("gh", d.GH, d.Env)
+	return refresh.Command("gh", d.Host.GH)
 }

@@ -3,8 +3,6 @@ package tools
 import (
 	"context"
 	"time"
-
-	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
 // PromptSendInput is prompt_send's input.
@@ -37,7 +35,7 @@ func (d Deps) promptSend(ctx context.Context, in PromptSendInput) (PromptSendOut
 	if date == "" {
 		date = d.today().Format(time.DateOnly)
 	}
-	sent, err := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Rex: d.Rex, Env: d.Env}.Send(ctx, vault, date, in.Item)
+	sent, err := d.Sender().Send(ctx, vault, date, in.Item)
 	if err != nil {
 		return PromptSendOutput{}, err
 	}

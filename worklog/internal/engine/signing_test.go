@@ -30,10 +30,10 @@ echo "Couldn't sign message (signer): communication with agent failed" >&2`)
 			if (err != nil) != c.fails || res.Committed == c.fails {
 				t.Fatalf("committed %v, %v", res.Committed, err)
 			}
-			if _, err := os.Stat(v.JJ + ".1"); err != nil {
+			if _, err := os.Stat(v.jjBin + ".1"); err != nil {
 				t.Error("no second try")
 			}
-			if _, err := os.Stat(v.JJ + ".2"); err == nil {
+			if _, err := os.Stat(v.jjBin + ".2"); err == nil {
 				t.Error("a third try")
 			}
 		})

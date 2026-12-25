@@ -50,6 +50,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -74,11 +75,10 @@ const (
 
 // Dispatcher dispatches refs and work items. The caller resolves every field.
 type Dispatcher struct {
-	Config       config.Config
-	Meter        quota.Meter    // reads the quotas a tier's channels draw on (ADR 0024); the zero Meter reads none
-	Engine       *engine.Engine // the records' only writer
-	Rex, JJ, Git string         // the executables' paths; "" when not found
-	Env          []string       // their environment
+	Config config.Config
+	Meter  quota.Meter     // reads the quotas a tier's channels draw on (ADR 0024); the zero Meter reads none
+	Engine *engine.Engine  // the records' only writer
+	Host   hosttools.Tools // rex, jj and git
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.
 	Beadwork tracker.Tracker
@@ -286,7 +286,7 @@ func (d Dispatcher) prompt(ctx context.Context, j job, instruction string, sandb
 // the second.
 func (d Dispatcher) session(ctx context.Context, date string, j job, instruction string, res Result) (Result, error) {
 	ref, rec := j.ref, j.rec
-	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Rex: d.Rex, Env: d.Env, Unattended: d.Unattended}
+	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Host: d.Host, Unattended: d.Unattended}
 	var sent send.Sent
 	var err error
 	p := (*note.Prompt)(nil)
@@ -328,7 +328,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, fmt.Errorf("neither projects.root nor projects.%q.path is set: a fresh dispatch needs the checkout", j.repo)
 	case d.Config.Dispatch.WorkspaceRoot == "":
 		return Result{}, errors.New("dispatch.workspace_root is not set")
-	case d.Rex == "":
+	case d.Host.Rex.Run == nil:
 		return Result{}, errors.New("rex not found on PATH")
 	}
 	// A record that ran before keeps its channel while it has headroom: an unblock goes back to
@@ -343,7 +343,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		res.Warnings = []string{w}
 	}
 	// What the launch lacks is said before anything is closed or made.
-	if lacks, _ := sandbox.Preflight(d.Config, d.Sandbox.Env, on.HarnessName); len(lacks) > 0 {
+	if lacks, _ := sandbox.Preflight(d.Config, d.Sandbox.Host.Env, on.HarnessName); len(lacks) > 0 {
 		return Result{}, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", rec.ID, strings.Join(lacks, "\n"))
 	}
 	sandboxCheckout := ""

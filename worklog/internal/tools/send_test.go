@@ -52,7 +52,7 @@ func sendDeps(t *testing.T, recs map[string]string, h fakeRex) Deps {
 		files["items/"+id+".md"] = src
 	}
 	d := newDeps(t, friday, files, true)
-	d.Rex = h.Bin
+	d.Host.Rex = h.Client()
 	d.Config.Projects.Repos = map[string]config.Project{"acme/web": {Path: "/src/web"}}
 	d.Config.Harness = map[string]config.Harness{
 		"claude": {Kind: "claude"},
@@ -238,7 +238,7 @@ func TestPromptSendRefuses(t *testing.T) {
 			src := sessionStore(t, "", "web")
 			d := sendDeps(t, map[string]string{"session-store": src, "bare": recordSrc(t, "bare", "state: DONE\nkind: send\ntitle: bare\n", "", "")}, h)
 			if c.agents == nil {
-				d.Rex = ""
+				d.Host.Rex = rex.Client{}
 			}
 			if c.fail != "" {
 				h.fail(c.fail, "")

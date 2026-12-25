@@ -12,11 +12,7 @@ import (
 // awaits publication or a review, or was refused, past the deny, size and verdict gates when
 // force is set. Not a tool: forcing is the developer's call, never an agent's.
 func (d Deps) Publish(ctx context.Context, date, id string, force bool) (refresh.Applied, error) {
-	return d.publishWith(ctx, date, id, force, d.reconciler())
-}
-
-// publishWith is Publish through rec, which tests stand fakes in.
-func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc refresh.Reconciler) (refresh.Applied, error) {
+	rc := d.reconciler()
 	if _, err := d.vault(); err != nil {
 		return refresh.Applied{}, err
 	}
@@ -25,12 +21,7 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 		return refresh.Applied{}, err
 	}
 	s := d.records()
-	if rc.Run.Store == nil {
-		rc.Run.Store = s
-	}
-	if rc.Run.Date == "" {
-		rc.Run.Date = date
-	}
+	rc.Run.Store, rc.Run.Date = s, date
 	rec, err := s.Get(id)
 	if err != nil {
 		return refresh.Applied{}, err

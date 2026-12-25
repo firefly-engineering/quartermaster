@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -25,7 +23,7 @@ import (
 var monday = time.Date(2026, 10, 19, 8, 30, 0, 0, time.UTC)
 
 // newDeps makes a vault at <repo>/worklog holding files, keyed by name, and Deps on it with the
-// clock stopped at now. With jj the repo is a jj repo.
+// clock stopped at now. With jj the repo passes for a jj repo, whose commits are recorded.
 func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps {
 	t.Helper()
 	repo := t.TempDir()
@@ -49,25 +47,12 @@ func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps
 	if !jj {
 		return d
 	}
-	bin, err := exec.LookPath("jj")
-	if err != nil {
-		t.Fatal("jj not found: run the tests in the dev shell")
+	// A .jj directory is what makes the engine commit; the committer records the commits.
+	if err := os.Mkdir(filepath.Join(repo, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	d.JJ, d.Env = bin, exectest.VCSEnv(t)
-	d.jj(t, "git", "init", repo)
-	d.jj(t, "-R", repo, "commit", "-m", "init")
+	d.Host.JJ = recordingJJ(t, repo, nil)
 	return d
-}
-
-func (d Deps) jj(t *testing.T, args ...string) string {
-	t.Helper()
-	cmd := exec.Command(d.JJ, args...)
-	cmd.Env, cmd.Dir = d.Env, d.Config.Vault.Repo
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("jj %v: %v\n%s", args, err, out)
-	}
-	return string(out)
 }
 
 func (d Deps) note(t *testing.T, date string) string {
@@ -122,7 +107,7 @@ func TestDayOpenAfterWeekend(t *testing.T) {
 	if n.Next != nil || n.CarryOver != nil || n.Process != nil || len(n.Projects) != 0 {
 		t.Fatalf("a journal holds no Next, carry-over, Process or buckets:\n%s", src)
 	}
-	log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description")
+	log := d.head(t)
 	if !strings.HasPrefix(log, "worklog(2026-10-19): day_open: open from 2026-10-16, 2 objectives carried") {
 		t.Fatalf("commit %q", log)
 	}
@@ -245,7 +230,7 @@ func TestDayOpenPrepared(t *testing.T) {
 	if got := d.note(t, "2026-10-19"); got != want {
 		t.Fatalf("note:\n%s\nwant:\n%s", got, want)
 	}
-	log := d.jj(t, "log", "--no-graph", "-r", "@-", "-T", "description")
+	log := d.head(t)
 	if !strings.HasPrefix(log, "worklog(2026-10-19): day_open: open the prepared note from 2026-10-16, 1 objectives added") {
 		t.Fatalf("commit %q", log)
 	}

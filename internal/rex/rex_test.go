@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 )
 
 const (
@@ -350,6 +353,36 @@ func TestBadID(t *testing.T) {
 	t.Parallel()
 	if _, err := (Client{Run: (&fakeRex{t: t}).run}).PaneGet(t.Context(), "w1:p1"); err == nil {
 		t.Fatal("a pane id with no session read")
+	}
+}
+
+// New runs the executable with exactly the environment given, and reports a failed call with
+// its standard error, else its standard output.
+func TestNewRunsTheExecutable(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ script, want string }{
+		{"echo out; echo 'no rex server running' >&2; exit 1\n", "rex api call session.list: no rex server running"},
+		{"echo \" $QM_PROBE \"; exit 1\n", "rex api call session.list: injected"},
+	} {
+		bin := filepath.Join(t.TempDir(), "rex")
+		if err := exectest.WriteScript(bin, c.script); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(bin, []string{"QM_PROBE=injected"}).WorkspaceList(t.Context()); err == nil || err.Error() != c.want {
+			t.Errorf("err %v, want %q", err, c.want)
+		}
+	}
+}
+
+// TestNewWithNoPath is rex not found, which every call reports.
+func TestNewWithNoPath(t *testing.T) {
+	t.Parallel()
+	c := New("", nil)
+	if c.Run != nil {
+		t.Error("a client with no rex has a runner")
+	}
+	if _, err := c.WorkspaceList(t.Context()); err == nil || err.Error() != "rex not found on PATH" {
+		t.Errorf("err %v", err)
 	}
 }
 

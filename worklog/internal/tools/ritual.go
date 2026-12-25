@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
@@ -135,7 +134,7 @@ func (d Deps) RitualOpen(ctx context.Context, date, name string) (RitualOpened, 
 		argv = append(argv, "--date", date)
 	}
 	argv = append(argv, name)
-	pane, err := rex.New(d.Rex, d.Env).TabRun(ctx, d.Home, "ritual "+name, argv)
+	pane, err := d.Host.Rex.TabRun(ctx, d.Home, "ritual "+name, argv)
 	if err != nil {
 		return RitualOpened{}, fmt.Errorf("ritual %s: %w", name, err)
 	}

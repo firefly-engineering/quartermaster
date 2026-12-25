@@ -28,6 +28,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -44,9 +45,8 @@ type Redispatcher interface {
 // Reviewer runs one review. The caller resolves every field.
 type Reviewer struct {
 	Config config.Config
-	Engine *engine.Engine // the records' only writer
-	Rex    string         // rex's path; "" when not found
-	Env    []string       // rex's environment
+	Engine *engine.Engine  // the records' only writer
+	Host   hosttools.Tools // rex
 	// Attach runs argv in the terminal this process holds, with its standard streams: tuicr.
 	// Capture runs argv and returns its standard output: tuicr's comments.
 	Attach  func(ctx context.Context, argv []string) error
@@ -228,7 +228,7 @@ func Instruction(pr PR, comments []Comment, sandboxed bool) string {
 func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, pr PR, comments []Comment) (Result, error) {
 	res := Result{Outcome: Sent, Comments: len(comments), PR: pr.URL()}
 	summary := fmt.Sprintf("review: %d comments sent", len(comments))
-	c := rex.New(v.Rex, v.Env)
+	c := v.Host.Rex
 	alive, status := false, ""
 	if r.Pane != "" {
 		p, err := c.PaneGet(ctx, r.Pane)

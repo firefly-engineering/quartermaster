@@ -14,6 +14,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -40,10 +41,11 @@ func newStore(t *testing.T, withJJ bool) (*Store, string) {
 		if err != nil {
 			t.Fatal("jj not found: run the tests in the dev shell")
 		}
-		e.JJ, e.Env = bin, exectest.VCSEnv(t)
+		env := exectest.VCSEnv(t)
+		e.Host.JJ, e.Host.Env = hosttools.Program(bin, env), env
 		for _, args := range [][]string{{"git", "init", repo}, {"-R", repo, "commit", "-m", "init"}} {
 			cmd := exec.Command(bin, args...)
-			cmd.Env = e.Env
+			cmd.Env = env
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("jj %v: %v\n%s", args, err, out)
 			}
@@ -224,8 +226,8 @@ func TestRecordAndJournalInOneCommit(t *testing.T) {
 	if err != nil || !res.Committed || len(res.Files) != 2 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	cmd := exec.Command(s.Engine.JJ, "-R", repo, "log", "--no-graph", "-r", "::@- ~ root()", "-T", `description.first_line() ++ "\n"`)
-	cmd.Env = s.Engine.Env
+	cmd := exec.Command("jj", "-R", repo, "log", "--no-graph", "-r", "::@- ~ root()", "-T", `description.first_line() ++ "\n"`)
+	cmd.Env = s.Engine.Host.Env
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
@@ -233,8 +235,8 @@ func TestRecordAndJournalInOneCommit(t *testing.T) {
 	if lines := strings.Split(strings.TrimSpace(string(out)), "\n"); lines[0] != "worklog(2026-12-19): task_dispatch: create r-1" {
 		t.Errorf("log %q", lines)
 	}
-	cmd = exec.Command(s.Engine.JJ, "-R", repo, "diff", "-r", "@-", "--name-only")
-	cmd.Env, cmd.Dir = s.Engine.Env, repo
+	cmd = exec.Command("jj", "-R", repo, "diff", "-r", "@-", "--name-only")
+	cmd.Env, cmd.Dir = s.Engine.Host.Env, repo
 	out, _ = cmd.Output()
 	files := strings.Fields(string(out))
 	slices.Sort(files)
@@ -255,8 +257,9 @@ func TestFailedCommitRestoresRecordAndJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".quartermaster/\n"), 0o644)
-	s.Engine.JJ = filepath.Join(t.TempDir(), "jj")
-	_ = exectest.WriteScript(s.Engine.JJ, "echo 'signing failed' >&2\nexit 1\n")
+	s.Engine.Host.JJ = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("signing failed")
+	}
 	_, err := s.Mutate(t.Context(), day, "t", func(tx *Tx) (string, error) {
 		if err := tx.Create(&Record{ID: "x", Kind: KindEvent}); err != nil {
 			return "", err
