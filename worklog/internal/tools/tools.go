@@ -64,7 +64,7 @@ type Deps struct {
 	// Capture runs argv, looked up on PATH, and returns its standard output: what a review reads
 	// of tuicr; nil runs none (Review).
 	Capture func(ctx context.Context, argv []string) ([]byte, error)
-	Exe     string          // the path of this worklog executable, which a ritual's tab runs; "" when unknown
+	Exe     string          // the path of this worklog executable, which a ritual's or review's tab runs; "" when unknown
 	Home    string          // the directory a ritual's tab starts in; "" for rex's default
 	Linear  *tracker.Linear // every configured Linear workspace's tracker; nil when not built
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced

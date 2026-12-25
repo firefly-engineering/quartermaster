@@ -434,3 +434,54 @@ func routeTiers(cfg *config.Config, tiers map[string]string) {
 		}
 	}
 }
+
+// TestPromptSendReview checks prompt_send on an IN_REVIEW record with a PR: with Deps.Exe set
+// it opens a rex tab running `<Exe> review ...`, and with Deps.Exe empty it refuses without
+// opening a tab or touching the record.
+func TestPromptSendReview(t *testing.T) {
+	t.Parallel()
+	const id = "review-me"
+	src := recordSrc(t, id, "state: IN_REVIEW\nkind: issue\ntitle: review me\nrepo: acme/web\nref: acme/web#14\npr: https://github.com/acme/web/pull/15\n", "", "")
+
+	t.Run("with Exe set", func(t *testing.T) {
+		t.Parallel()
+		h := newFakeRex(t)
+		d := sendDeps(t, map[string]string{id: src}, h)
+		d.Exe = "/bin/worklog"
+
+		var out bytes.Buffer
+		if err := RunVerb(t.Context(), All(d), "send", []byte(`{"item":"`+id+`"}`), &out); err != nil {
+			t.Fatal(err)
+		}
+		if want := "window run w1 review " + id + " /src/web /bin/worklog review --date " + fixtureDate + " " + id + "\n"; h.Writes() != want {
+			t.Errorf("rex got\n%s\nwant\n%s", h.Writes(), want)
+		}
+		for _, want := range []string{`"item": "` + id + `"`, `"to": "web"`, `"pane": "w1/p9"`, `"changed": false`, `"committed": false`} {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("output lacks %s:\n%s", want, out.String())
+			}
+		}
+		if got := d.recordFile(t, id); got != src {
+			t.Errorf("record changed:\n%s", got)
+		}
+	})
+
+	t.Run("with Exe empty", func(t *testing.T) {
+		t.Parallel()
+		h := newFakeRex(t)
+		d := sendDeps(t, map[string]string{id: src}, h)
+
+		var out bytes.Buffer
+		err := RunVerb(t.Context(), All(d), "send", []byte(`{"item":"`+id+`"}`), &out)
+		const want = "review: cannot find this worklog executable to run in the tab"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+		if calls := h.Writes(); calls != "" {
+			t.Errorf("rex was called:\n%s", calls)
+		}
+		if got := d.recordFile(t, id); got != src {
+			t.Errorf("record changed:\n%s", got)
+		}
+	})
+}
