@@ -46,7 +46,7 @@ func (tx *Tx) Claim(id, summary, date string, mark func(*Record)) ([]*Record, er
 		if err := m.Claim("dispatched in batch "+id, date); err != nil {
 			return nil, err
 		}
-		m.Pane = "" // a session's, from an earlier send: the member's worker is the batch's
+		m.SetPane("") // a session's, from an earlier send: the member's worker is the batch's
 		if err := tx.Update(m); err != nil {
 			return nil, err
 		}
@@ -63,7 +63,7 @@ func (s *Store) Unclaim(ctx context.Context, date, tool string, prev []*Record) 
 			if err != nil {
 				return "", err
 			}
-			r.Links = p.Links
+			r.Links, r.OldPanes = p.Links, p.OldPanes
 			r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = p.State, p.Summary, p.Closed, p.Next, p.Pane, p.WS
 			r.Model, r.Harness, r.Session, r.Account = p.Model, p.Harness, p.Session, p.Account
 			r.Report, r.WaitingSince = p.Report, p.WaitingSince

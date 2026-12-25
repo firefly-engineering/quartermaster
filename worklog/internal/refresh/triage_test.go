@@ -808,3 +808,55 @@ func TestWhichRepoTriageRefresh(t *testing.T) {
 		})
 	}
 }
+
+// A triage agent's pane the record no longer uses has its tab closed under the same guards,
+// whatever the record's kind and state; the record's current pane and its tab stay.
+func TestTriageClosesReplacedAgentsTabs(t *testing.T) {
+	t.Parallel()
+	const own = "r-triage-claude-default"
+	for name, c := range map[string]struct {
+		kind, state, agent, status string
+		closed, dropped            bool
+	}{
+		"reopened":        {kind: "triage", state: "TODO", agent: own, status: rex.Idle, closed: true, dropped: true},
+		"dispatched anew": {kind: "triage", state: "IN_PROGRESS", agent: own, status: rex.Done, closed: true, dropped: true},
+		"turned issue":    {kind: "issue", state: "IN_PROGRESS", agent: own, status: rex.Idle, closed: true, dropped: true},
+		"working":         {kind: "triage", state: "IN_PROGRESS", agent: own, status: rex.Working},
+		"blocked":         {kind: "issue", state: "TODO", agent: own, status: rex.Blocked},
+		"renamed":         {kind: "issue", state: "DONE", agent: "kept", status: rex.Idle, dropped: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gh := trackertest.New(t)
+			gh.Add(tracker.Issue{Ref: ghRef(1), Title: "one"})
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Name: c.agent, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: c.status})
+				s.Agent(rex.Agent{Kind: "claude", Name: own + "-2", Workspace: "w1", Tab: "w1/t2", Pane: "w1/p2", Status: rex.Idle})
+			})
+			v := newVault(t)
+			// w1/p9 is gone from rex.
+			v.add("r-1", "state: "+c.state+"\nkind: "+c.kind+"\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p2\nold_panes: [w1/p1, w1/p9, w1/p2]\n")
+			router := tracker.Router{GitHub: gh}
+			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos(),
+				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
+				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+			if _, _, err := v.apply(plan); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(rx.Writes(), "close w1/t1"); got != c.closed {
+				t.Errorf("closed %t, want %t:\n%s", got, c.closed, rx.Writes())
+			}
+			if strings.Contains(rx.Writes(), "close w1/t2") {
+				t.Errorf("the current pane's tab was closed:\n%s", rx.Writes())
+			}
+			want := []string{"w1/p2"}
+			if !c.dropped {
+				want = []string{"w1/p1", "w1/p2"}
+			}
+			if r := v.get("r-1"); r.Pane != "w1/p2" || !slices.Equal(r.OldPanes, want) {
+				t.Errorf("pane %q, old panes %q, want %q", r.Pane, r.OldPanes, want)
+			}
+		})
+	}
+}

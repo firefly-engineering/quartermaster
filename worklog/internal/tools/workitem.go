@@ -346,6 +346,10 @@ func applyFields(r *record.Record, in ItemUpsertInput, ref tracker.Ref) error {
 			}
 			return fmt.Errorf("%s is a %s %s record: %s", r.ID, r.State, r.Kind, fix)
 		}
+		// A triage's agent is of no use to another kind: refresh closes its tab.
+		if r.Kind == record.KindTriage && record.Kind(in.Kind) != record.KindTriage && r.WS == "" {
+			r.SetPane("")
+		}
 		r.Kind = record.Kind(in.Kind)
 	}
 	if in.Labels != nil {

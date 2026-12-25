@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,5 +28,19 @@ func TestTriageRecordIsDispatchedInASession(t *testing.T) {
 	}
 	if r := f.rec(t, "r-13"); r.State != note.InProgress || r.Pane != "w2/p1" || r.Kind != record.KindTriage {
 		t.Errorf("record %+v", r)
+	}
+}
+
+// A fresh dispatch by ref takes a triage record too: the triage agent's pane it replaces is kept
+// for refresh to close.
+func TestFreshByRefKeepsATriagePane(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.set(t, "r-11", func(r *record.Record) { r.Kind, r.Pane = record.KindTriage, "w2/p7" })
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); r.Pane != "w1/p9" || !slices.Equal(r.OldPanes, []string{"w2/p7"}) {
+		t.Errorf("pane %q, old panes %q", r.Pane, r.OldPanes)
 	}
 }

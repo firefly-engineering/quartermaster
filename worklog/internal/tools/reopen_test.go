@@ -307,3 +307,32 @@ func TestItemUpsertReopensAnExitedTriage(t *testing.T) {
 		t.Errorf("record %+v", out.Record)
 	}
 }
+
+// A triage record turned into an issue gives up its agent's pane, kept for refresh to close its
+// tab.
+func TestItemUpsertTurningATriageIntoAnIssueKeepsItsPane(t *testing.T) {
+	t.Parallel()
+	d := recordDeps(t)
+	ctx := t.Context()
+	up := func(in string) {
+		t.Helper()
+		if _, err := d.itemUpsert(ctx, upsertJSON(t, in)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up(`{"ref":"acme/web#9","title":"flaky","kind":"triage"}`)
+	if _, err := d.records().Update(ctx, "2026-10-01", "test", "web-9", func(r *record.Record) error {
+		r.Pane = "w1/p1"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	up(`{"ref":"acme/web#9","kind":"issue"}`)
+	r, err := d.records().Get("web-9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Pane != "" || !slices.Equal(r.OldPanes, []string{"w1/p1"}) {
+		t.Errorf("pane %q, old panes %q", r.Pane, r.OldPanes)
+	}
+}

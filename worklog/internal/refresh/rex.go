@@ -49,39 +49,93 @@ func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab, reason s
 	return tab, ""
 }
 
-// triageAgents closes the tab of each triage's own agent (ADR 0027) once the triage is over: its
-// record is DONE or DROPPED, or this refresh moves it there as its issue left triage. It plans
-// dropping the pane from the record. A record WAITING on the developer keeps both. An agent
-// that is working or blocked, or a tab with another pane, keeps the pane for a later refresh.
-// Another agent in the pane, one the developer renamed or a session's that a send reused, keeps
-// its tab for good, and the record only drops the pane.
+// triageAgents closes the tabs of triages' own agents (ADR 0027): that in a record's pane once
+// the triage is over, its record DONE or DROPPED, or this refresh moving it there as its issue
+// left triage, and those in its old panes, whatever its kind and state, as it uses them no
+// longer. It plans dropping each closed pane from the record. A record WAITING on the developer
+// keeps its pane and its tab.
 func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *Plan) {
 	cfg := config.Config{Harness: g.Run.Harnesses, Models: g.Models}
 	for _, rec := range recs {
+		ref := ""
+		if rec.Ref != (tracker.Ref{}) {
+			ref = rec.Ref.String()
+		}
+		for _, pane := range rec.OldPanes {
+			if pane == rec.Pane {
+				continue // current again, by hand: never closed as an old one
+			}
+			tab, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
+			if reason != "" {
+				p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
+				continue
+			}
+			p.oldPanes = append(p.oldPanes, oldPaneOp{id: rec.ID, pane: pane, tab: tab})
+		}
 		if rec.Kind != record.KindTriage || rec.Pane == "" || rec.WS != "" {
 			continue
 		}
 		if rec.Open() && !p.closes(rec.Ref) {
 			continue
 		}
-		m := move{Applied: Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String(), Pane: rec.Pane},
-			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane}
-		if rec.Ref != (tracker.Ref{}) {
-			m.Ref = rec.Ref.String()
-		}
-		tab, err := dispatch.CloseOwnTab(ctx, g.Rex, g.agents, rec.Pane, func(a agent) bool {
-			return send.IsTriageAgent(cfg, rec.Repo, a)
-		})
-		var kept *dispatch.Kept
-		switch {
-		case errors.As(err, &kept) && kept.Status == "": // not the triage's agent: the pane is dropped
-		case err != nil:
-			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: err.Error()})
+		tab, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
+		if reason != "" {
+			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
-		m.Tab = tab
-		p.moves = append(p.moves, m)
+		p.moves = append(p.moves, move{Applied: Applied{Item: rec.ID, Ref: ref, From: rec.State.String(), To: rec.State.String(), Pane: rec.Pane, Tab: tab},
+			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane})
 	}
+}
+
+// closeTriageTab closes the tab of pane, where a triage's own agent of project repo was. An empty
+// reason says the record is done with the pane: tab is the one closed, "" when it was gone
+// already, or when another agent is in the pane, one the developer renamed or a session's that a
+// send reused, which keeps its tab for good. Otherwise reason is why the pane stays for a later
+// refresh: the agent is working or blocked, the tab holds another pane, or rex failed.
+func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab, reason string) {
+	tab, err := dispatch.CloseOwnTab(ctx, g.Rex, g.agents, pane, func(a agent) bool {
+		return send.IsTriageAgent(cfg, repo, a)
+	})
+	var kept *dispatch.Kept
+	switch {
+	case errors.As(err, &kept) && kept.Status == "":
+		return "", ""
+	case err != nil:
+		return "", err.Error()
+	}
+	return tab, ""
+}
+
+// oldPaneOp drops pane from a record's old panes, its tab being closed or no longer ours.
+type oldPaneOp struct{ id, pane, tab string }
+
+// applyOldPanes drops the old panes Gather is done with, after the other changes: one that is
+// the record's pane again stays.
+func (p Plan) applyOldPanes(tx *record.Tx) (applied []Applied, skipped []Skipped, err error) {
+	for _, op := range p.oldPanes {
+		r, err := tx.Get(op.id)
+		if errors.Is(err, record.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			skipped = append(skipped, Skipped{Item: op.id, Reason: err.Error()})
+			continue
+		}
+		if r.Pane == op.pane || !slices.Contains(r.OldPanes, op.pane) {
+			continue
+		}
+		r.DropOldPane(op.pane)
+		if err := tx.Update(r); err != nil {
+			return applied, skipped, err
+		}
+		a := Applied{Item: r.ID, From: r.State.String(), To: r.State.String(), Pane: op.pane, Tab: op.tab}
+		if r.Ref != (tracker.Ref{}) {
+			a.Ref = r.Ref.String()
+		}
+		applied = append(applied, a)
+	}
+	return applied, skipped, nil
 }
 
 // closes reports whether the plan's triage step moves the record of ref to DONE. A record with no
