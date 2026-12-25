@@ -754,3 +754,57 @@ func TestTriageClosesItsAgentsTab(t *testing.T) {
 		})
 	}
 }
+
+// A which-repo triage record has kind triage and no tracker ref: refresh closes its own agent's
+// tab once it is DONE or DROPPED, and leaves an open one out of the tracker-ref triage reconcile.
+func TestWhichRepoTriageRefresh(t *testing.T) {
+	t.Parallel()
+	const own = "r-triage-claude-default"
+	for name, c := range map[string]struct {
+		state, status            string
+		closed, dropped, skipped bool
+	}{
+		"done closes idle tab":        {state: "DONE", status: rex.Idle, closed: true, dropped: true},
+		"dropped closes done tab":     {state: "DROPPED", status: rex.Done, closed: true, dropped: true},
+		"done keeps working tab":      {state: "DONE", status: rex.Working, skipped: true},
+		"in progress stays untouched": {state: "IN_PROGRESS", status: rex.Working},
+		"waiting stays untouched":     {state: "WAITING", status: rex.Idle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gh := trackertest.New(t)
+			lin := trackertest.New(t)
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Name: own, Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: c.status})
+			})
+			v := newVault(t)
+			fm := "state: " + c.state + "\nkind: triage\nrepo: o/r\ntitle: 'Triage ENG-1: which repo?'\npane: w1/p1\n"
+			if c.state == "WAITING" {
+				fm += "summary: 'question: which repo?'\n"
+			}
+			v.add("which-repo-eng-1", fm)
+			router := tracker.Router{GitHub: gh, Linear: lin}
+			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos(),
+				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
+				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+			_, skipped, err := v.apply(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(rx.Writes(), "close w1/t1"); got != c.closed {
+				t.Errorf("closed %t, want %t:\n%s", got, c.closed, rx.Writes())
+			}
+			r := v.get("which-repo-eng-1")
+			if got := r.Pane == ""; got != c.dropped {
+				t.Errorf("pane dropped %t, want %t (pane=%q)", got, c.dropped, r.Pane)
+			}
+			if r.State.String() != c.state {
+				t.Errorf("state = %s, want %s", r.State, c.state)
+			}
+			if got := len(skipped) > 0; got != c.skipped {
+				t.Errorf("skipped %+v, want one %t", skipped, c.skipped)
+			}
+		})
+	}
+}

@@ -466,7 +466,7 @@ func TestLinearUnresolvedDispatchesATriage(t *testing.T) {
 	}
 	// One triage item, in the first candidate's section, then its session dispatch. No
 	// implementation dispatch: there is no repo yet.
-	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item which-repo-eng-1 repo=o/api kind="issue" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
+	if len(n.log) != 2 || !strings.HasPrefix(n.log[0], `item which-repo-eng-1 repo=o/api kind="triage" ref= tier=design title="Triage ENG-1: which repo?" prompt-to=o/api`) ||
 		n.log[1] != "dispatch which-repo-eng-1 session" {
 		t.Fatalf("log %q", n.log)
 	}
@@ -503,7 +503,7 @@ func TestLinearTriageStates(t *testing.T) {
 		{"agent gave up: the question is written", []string{LabelNeedsInfo}, []worklog.Item{triageItem("TODO", true)},
 			[]string{`transition which-repo-eng-1 WAITING "question: which repo?"`}},
 		{"label without an item: the item is made waiting", []string{LabelNeedsInfo}, nil,
-			[]string{`item which-repo-eng-1 repo=o/api kind="issue" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
+			[]string{`item which-repo-eng-1 repo=o/api kind="triage" ref= tier= title="ENG-1: lin 1 (https://linear.app/acme/issue/ENG-1)"`,
 				`transition which-repo-eng-1 WAITING "question: which repo?"`}},
 		{"triage finished without a decision: nothing again", nil, []worklog.Item{triageItem("DONE", true)}, nil},
 	}
@@ -1372,4 +1372,75 @@ func TestTierLabelSetsItemTier(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A running which-repo triage (kind triage, IN_PROGRESS, working agent) holds one slot of the
+// global cap and one of its project's; an idle agent holds none.
+func TestLinearWhichRepoHoldsCap(t *testing.T) {
+	t.Parallel()
+	t.Run("global cap max=1 dispatches nothing else while working", func(t *testing.T) {
+		t.Parallel()
+		gh := trackertest.New(t)
+		gh.Add(ready("o/gh", 1))
+		lin := trackertest.New(t)
+		lin.Add(linReady(2, "repo:web"))
+		cfg := linearCfg(true)
+		cfg.Projects["o/gh"] = config.Project{Dispatch: &config.Dispatch{Tier: tier, Max: 1}}
+		cfg.Dispatch.Max = 1
+		n := &notes{day: worklog.Day{Items: []worklog.Item{
+			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Pane: "s/p"},
+		}}}
+		ag := &agents{status: map[string]string{"s/p": "working"}}
+		if err := (Pass{Notes: n, GitHub: gh, Linear: lin, Agents: ag}).Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(n.log) != 0 {
+			t.Errorf("log = %q, want nothing dispatched at global cap", n.log)
+		}
+	})
+	t.Run("project cap holds its project and leaves another with room", func(t *testing.T) {
+		t.Parallel()
+		lin := trackertest.New(t)
+		lin.Add(linReady(2, "repo:api"))
+		lin.Add(linReady(3, "repo:web"))
+		cfg := linearCfg(true)
+		cfg.Dispatch.Max = 2
+		cfg.Projects["o/api"].Dispatch.Max = 1
+		cfg.Projects["o/web"].Dispatch.Max = 1
+		n := &notes{day: worklog.Day{Items: []worklog.Item{
+			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Pane: "s/p"},
+		}}}
+		ag := &agents{status: map[string]string{"s/p": "working"}}
+		if err := (Pass{Notes: n, Linear: lin, Agents: ag}).Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			`item acme-eng-3 repo=o/web kind="issue" ref=acme/ENG-3 tier=design title="lin 3"`,
+			"dispatch acme-eng-3 fresh",
+		}
+		if !slices.Equal(n.log, want) {
+			t.Errorf("log\n got %q\nwant %q", n.log, want)
+		}
+	})
+	t.Run("idle agent holds no slot", func(t *testing.T) {
+		t.Parallel()
+		lin := trackertest.New(t)
+		lin.Add(linReady(2, "repo:web"))
+		cfg := linearCfg(true)
+		cfg.Dispatch.Max = 1
+		n := &notes{day: worklog.Day{Items: []worklog.Item{
+			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Pane: "s/p"},
+		}}}
+		ag := &agents{status: map[string]string{"s/p": "idle"}}
+		if err := (Pass{Notes: n, Linear: lin, Agents: ag}).Run(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			`item acme-eng-2 repo=o/web kind="issue" ref=acme/ENG-2 tier=design title="lin 2"`,
+			"dispatch acme-eng-2 fresh",
+		}
+		if !slices.Equal(n.log, want) {
+			t.Errorf("log\n got %q\nwant %q", n.log, want)
+		}
+	})
 }
