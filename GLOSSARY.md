@@ -133,15 +133,33 @@ to have published. The worklog reads it as untrusted input.
 
 ## Run
 
-One worker's attempt on a **record**, from its **dispatch** to its changes being published or
-given up. A record has at most one at a time; dispatching it again starts a new one.
+One attempt on a **record**, from its **dispatch** to its changes being published or given up,
+through its **stages**: several agents may take a turn in it. A record has at most one at a time;
+dispatching it again starts a new one.
 
 ## Phase
 
 How far a **run** has got: working, waiting on the developer, stalled, awaiting the **publisher**,
 under review, refused, published. Stored on the **record** and written by one module
 ([ADR 0028](docs/adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)).
-Not the record's state, which says whether the work is claimed and done. _Avoid_: status, stage.
+Not the record's state, which says whether the work is claimed and done, nor its **stage**, which
+says whose turn it is. _Avoid_: status.
+
+## Stage
+
+Which agent's turn it is in a **run**: implement, rework, review, respond, publish
+([ADR 0029](docs/adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)). A
+**phase** says how far that agent has got.
+
+## Rework
+
+The **stage** in which a second agent implements the ticket again, from the first implementation
+and its lessons. It runs once.
+
+## Recommendation
+
+What the reviewer asks of a **run**'s implementation: `blocking`, which stops the run until it is
+met or the developer overrules it, or `advice`, which the implementer may decline with a reason.
 
 ## Publisher
 

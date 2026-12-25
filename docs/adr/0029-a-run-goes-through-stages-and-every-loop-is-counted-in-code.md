@@ -1,0 +1,55 @@
+# A run goes through stages, and every loop is counted in code
+
+A sandboxed **run** went from one worker's report straight to the **publisher**. An optional
+reviewer ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md),
+`publish.review`) could only approve or refuse it: nothing went back to the worker, and the
+developer's review was the first place a second opinion changed the code. So (decided with the
+developer, 2026-12-25):
+
+- **A run goes through stages, in order: implement, rework, review, respond, publish.** A stage is
+  which agent's turn it is. The record keeps it as `stage`, beside `phase`
+  ([ADR 0028](0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)), with one
+  record for the whole run. The run module moves a run to its next stage during a reconcile; bosun
+  still decides only which issues start.
+- **Rework runs once.** A new agent in a new checkout gets the issue, the first implementation
+  read-only and the `lessons` its report gave, and writes its own. Its result replaces the first,
+  unless it reports that the first is better and should be kept. No agent judges between the two.
+- **Review recommends; it no longer gives a verdict.** The reviewer reads the final implementation
+  in a read-only sandbox with no route to GitHub, as before, against the project's design
+  documents as trunk has them, never the run's branch. It writes recommendations, each
+  `blocking` or `advice`. This replaces `publish.review`'s approve or refuse.
+- **Respond answers them.** A new agent in the run's checkout gets the recommendations as a file
+  and, for each, changes the code or says why not. Advice may be declined; a blocking one may not.
+- **Every loop is counted in code, and a run only moves forward.** Rework is a stage, so it cannot
+  repeat. Review rounds are a counter on the record with a cap, two by default. A round that
+  recommends nothing new ends the loop. The last round is not followed by a respond, so nothing is
+  published that no review read. No agent decides whether another round is due.
+- **At the cap, open advice is published; an open blocking recommendation stops the run** as
+  `refused`, waiting on the developer, whom `worklog publish --force` still obeys.
+- **Recommendations are hostile input.** The reviewer read code anyone may have written. They
+  cross as a file of a strict shape (a bounded count and length, a class, a file and a line), never
+  inside a prompt, and are rendered into the PR body as a report's text is.
+- **The stages are a project's choice**, with a tier each and a label that opts an issue out. A run
+  holds one dispatch slot while an agent of any stage runs, and none between stages. Only the last
+  implementer's report files follow-ups. A run that ends on a question or stuck goes no further. A
+  batch is reviewed as one run and is not reworked.
+
+## Considered options
+
+- **A judge picks between the first implementation and the rework.** A third agent, and a second
+  place a loop could start.
+- **Review before rework.** It reads code that is about to be rewritten.
+- **One record per stage.** The dashboard would show a ticket several times, and the counters
+  would have no single home.
+- **bosun advances the stages.** The run module is already the phase's only writer and starts the
+  reviewer; a second driver would have to agree with it.
+- **Keep the verdict beside the recommendations.** Two reviewers' outputs to reconcile; a
+  `blocking` recommendation is the verdict's refusal.
+
+## Consequences
+
+- A ticket with every stage on costs about three to four agent runs in place of one. Rework is the
+  largest part, and is built last.
+- The PR body lists each recommendation and what was done with it, so the developer's review
+  starts from the agents' disagreement, not from nothing.
+- `publish.review` and the verdict file go; a project that set it gets the review stage.
