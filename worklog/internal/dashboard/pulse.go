@@ -24,7 +24,7 @@ var callouts = map[string]string{VerdictAFK: "success", VerdictQuick: "warning",
 
 // Counts is what the records say of the pipeline and of what waits on the developer.
 type Counts struct {
-	Running  int // agents running: IN_PROGRESS records with a fresh dispatch's workspace
+	Running  int // agents running: IN_PROGRESS records with a fresh checkout whose phase runs an agent (vocab.AgentRunning)
 	Queue    int // the agent queue's depth: TODO issues with a route
 	InReview int // records IN_REVIEW
 	Quick    int // records waiting on the developer that are not Deep, a PR in review included
@@ -49,7 +49,7 @@ func Count(rs []*record.Record) Counts {
 	var c Counts
 	for _, r := range rs {
 		switch {
-		case r.State == note.InProgress && r.WS != "":
+		case r.AgentRunning():
 			c.Running++
 		case (r.Kind == record.KindIssue || r.Kind == record.KindBatch) && r.State == note.Todo && r.Route != "":
 			c.Queue++
