@@ -291,24 +291,8 @@ func sameWaiting(rec *record.Record, rep Report) bool {
 	return rec.State == note.Waiting && rep.State == ReportWaiting && rep.Summary == rec.Summary
 }
 
-// NewReports are the hashes, by record id, of the reports of recs that refresh would apply: one
-// that passes its checks and was not applied already. It reads the records' checkouts and
-// writes nothing.
-func (d Deps) NewReports(ctx context.Context, recs []*record.Record) map[string]string {
-	out := map[string]string{}
-	for _, rec := range recs {
-		if !d.Has(rec) {
-			continue
-		}
-		if read := d.readNewReport(ctx, rec); read.reason == "" {
-			out[rec.ID] = read.rep.Hash
-		}
-	}
-	return out
-}
-
 // readNewReport reads rec's checkout report and suppresses a WAITING report whose summary is
-// unchanged from rec's, so Look and NewReports agree on what would be applied.
+// unchanged from rec's, so a probe and a full look agree on what would be applied.
 func (d Deps) readNewReport(ctx context.Context, rec *record.Record) reportRead {
 	r := d.readReport(ctx, rec.WS, rec.Report)
 	if r.reason == "" && sameWaiting(rec, r.rep) {

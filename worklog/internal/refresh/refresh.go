@@ -3,8 +3,9 @@
 // says why it left every other record it checked as it was.
 //
 // Refresh runs in two steps, so nothing outside the vault runs under its lock:
-// [Reconciler.Gather] reads the records and asks gh and rex about them (the publisher, in package run, takes the
-// lock once per run, before its first push, to record the run's branch names on the record), and
+// [Reconciler.Gather] reads the records and asks gh and rex about them (from the first record with
+// a run on, under package run's lock, until [Plan.Close]; the publisher records a run's branch names
+// on its record before its first push), and
 // [Plan.Apply], inside a record mutation, applies what the evidence proved to the records as they
 // then are, skipping one that changed meanwhile. It reads no bucket and no day's note: a record
 // is one work item, whatever the day (ADR 0021).
@@ -172,7 +173,15 @@ type Plan struct {
 	triage   []triageOp          // the triage records' changes (triage.go), made after the moves
 	followed []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
 	watch    watched             // what was read of GitHub, kept by KeepRead (watch.go)
+	hold     *run.Hold           // the run lock, when a record had a run
 }
+
+// Err is why the plan could not be gathered: the run lock was not taken.
+func (p Plan) Err() error { return p.hold.Err() }
+
+// Close releases the run lock the plan holds (package run), if any. The caller calls it once the
+// plan is applied and written, or given up on.
+func (p Plan) Close() { p.hold.Close() }
 
 // Held returns the sandboxed runs whose publish Gather held for the signing agent, in record-id
 // order.
@@ -227,12 +236,12 @@ type gatherer struct {
 // order given, and returns what the answers prove. recs is every record of the vault: the
 // triage step looks a candidate's ref up among them. A DONE or DROPPED record's finished fresh
 // dispatch has its tab closed here, then its checkout removed, and its pane and ws dropped by
-// Apply; so does a record the plan moves to DONE or DROPPED.
+// Apply; so does a record the plan moves to DONE or DROPPED. The caller closes the plan.
 func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	members := map[string][]*record.Record{}
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
-	p := Plan{}
-	recs, p.followed, p.warnings = g.deps().RetryFollowups(ctx, recs)
+	p := Plan{hold: &run.Hold{}}
+	recs, p.followed, p.warnings = g.deps().RetryFollowups(ctx, p.hold, recs)
 	if g.Watch != nil {
 		var warnings []string
 		g.watched, warnings = g.Watch.read(ctx, recs)
@@ -372,12 +381,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		return
 	}
 	status := sentStatus(rec)
-	m := recordMove(rec)
-	if from == note.InReview && rec.PR == "" {
-		// The worker linked its PR in the summary only: any change refresh makes sets it as the
-		// record's pr, and a record it leaves gets a change of its own.
-		m.PR = rec.SummaryPR()
-	}
+	m := itemMove(rec)
 	reasons := append([]string(nil), extraReasons...)
 	checked := len(extraReasons) > 0
 	if rec.Ref != (note.Ref{}) {
@@ -406,7 +410,12 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	// which outranks its exiting.
 	if runs := g.runs(); runs.Has(rec) {
 		checked = true
-		l := runs.Look(ctx, rec, g.members[rec.ID])
+		l := runs.Look(ctx, p.hold, rec, g.members[rec.ID], run.Ask{})
+		if l.Record != nil {
+			// Read under the run lock: what is checked from here on is that record.
+			rec = l.Record
+			from, status, m = rec.State, sentStatus(rec), itemMove(rec)
+		}
 		p.warnings = append(p.warnings, l.Warnings...)
 		p.recordHeld(m, l.Held)
 		if l.Skipped != "" {
@@ -487,6 +496,17 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	if checked {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: strings.Join(reasons, "; ")})
 	}
+}
+
+// itemMove is recordMove for a record that is still open.
+func itemMove(rec *record.Record) move {
+	m := recordMove(rec)
+	if rec.State == note.InReview && rec.PR == "" {
+		// The worker linked its PR in the summary only: any change refresh makes sets it as the
+		// record's pr, and a record it leaves gets a change of its own.
+		m.PR = rec.SummaryPR()
+	}
+	return m
 }
 
 // todoPane checks a TODO record with a send's pane and no ws (spec §9.1): once rex no longer

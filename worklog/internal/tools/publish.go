@@ -25,11 +25,6 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 		return refresh.Applied{}, err
 	}
 	s := d.records()
-	unlock, err := s.Engine.LockRefresh(ctx)
-	if err != nil {
-		return refresh.Applied{}, err
-	}
-	defer unlock()
 	if rc.Run.Store == nil {
 		rc.Run.Store = s
 	}
@@ -46,7 +41,8 @@ func (d Deps) publishWith(ctx context.Context, date, id string, force bool, rc r
 			return refresh.Applied{}, err
 		}
 	}
-	plan, pubErr := rc.PublishOne(ctx, rec, members, force)
+	plan, pubErr := rc.Publish(ctx, rec, members, force)
+	defer func() { plan.Close() }() // on an error too: the plan may hold the run lock
 	var applied []refresh.Applied
 	var skipped []refresh.Skipped
 	if _, err := s.Mutate(ctx, date, "publish", func(tx *record.Tx) (string, error) {

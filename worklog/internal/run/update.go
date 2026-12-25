@@ -144,8 +144,22 @@ func (u *Update) Finish(r *record.Record) {
 	r.Followups = mergeFollowups(r.Followups, u.Followups)
 }
 
+// Ask says why a caller looks at a run. The zero value is the reconciler's.
+type Ask struct {
+	// Probe only reads which report a look would apply (Look.Report): no lock, nothing filed,
+	// published or planned. It is `worklog reports`.
+	Probe bool
+	// Publish is the developer's `worklog publish`: a run the publisher refused is tried again.
+	Publish bool
+	Force   bool // past the deny, size and verdict gates
+}
+
 // Look is what looking at a record's run found.
 type Look struct {
+	// Record is the record as looked at, read under the lock: the one Update is of. Nil when it
+	// was not read.
+	Record *record.Record
+	Report string  // for Ask.Probe: the hash of the report not applied yet; "" for none
 	Update *Update // the change to apply; nil is none
 	// Settled says the run settled the record: the caller checks nothing more of it.
 	Settled bool
@@ -158,14 +172,50 @@ type Look struct {
 	Refused string // why the report failed its checks; "" when it did not
 	// Awaiting says the run waits on the publisher: its worker's idling is no stall.
 	Awaiting bool
-	Warnings []string
+	// Unpublished is why a publish was tried, or asked for, and did not happen; "" otherwise.
+	Unpublished string
+	Warnings    []string
 }
 
-// Look looks at the run of rec, which [Deps.Has] one: it reads its report, files its follow-ups
-// and publishes its changes. members are a batch's, whose refs its PRs may close too.
-func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Record) (l Look) {
+// Look is the one way into a record's run: it reads its report, files its follow-ups and
+// publishes its changes, as ask says, under hold (nil for a probe). A record with no run to look
+// at is left alone. members are a batch's, whose refs its PRs may close too.
+func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members []*record.Record, ask Ask) (l Look) {
+	if ask.Probe {
+		if d.Has(rec) {
+			if r := d.readNewReport(ctx, rec); r.reason == "" {
+				l.Report = r.rep.Hash
+			}
+		}
+		return l
+	}
+	if !d.asked(rec, ask) {
+		return l
+	}
+	rec, err := hold.enter(ctx, d.Store, rec)
+	if err != nil {
+		why := "its run could not be looked at: " + err.Error()
+		return Look{Settled: true, Skipped: why, Unpublished: why}
+	}
+	l.Record = rec
+	switch {
+	case !d.asked(rec, ask):
+		return l
+	case ask.Publish && d.Publish == nil:
+		l.Unpublished = "publishing is not configured"
+		return l
+	}
+	tool := "refresh"
+	if ask.Publish {
+		tool = "publish"
+	}
 	u := newUpdate(rec)
-	r := d.readNewReport(ctx, rec)
+	// A refused run has no new report taken in: only the one applied is published again, below.
+	retry := ask.Publish && rec.Phase == record.PhaseRefused
+	r := reportRead{reason: "its publish was refused"}
+	if !retry {
+		r = d.readNewReport(ctx, rec)
+	}
 	// resumed is u starting from IN_PROGRESS, as the report's first read did.
 	resumed := func(why string) Update {
 		x := u
@@ -206,8 +256,8 @@ func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Re
 		}
 		if r.rep.State == ReportInReview && d.Publish != nil {
 			var reason string
-			if u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, "refresh", false); reason != "" {
-				l.Held, l.Skipped = u.pub.held, reason
+			if u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force); reason != "" {
+				l.Held, l.Skipped, l.Unpublished = u.pub.held, reason, reason
 				if u.pub.stale {
 					l.Settled = true
 					return l
@@ -220,29 +270,45 @@ func (d Deps) Look(ctx context.Context, rec *record.Record, members []*record.Re
 	if r.refused {
 		l.Refused = r.reason
 	}
+	if ask.Publish && !retry && !rec.AwaitsPublisher() {
+		if rec.State == note.InProgress {
+			l.Unpublished = r.reason // no report to publish
+		}
+		return l
+	}
 	// A worker that reported its changes ready has stopped on purpose: its idling is no stall.
 	l.Awaiting = rec.AwaitsPublisher()
-	if l.Awaiting && d.Publish != nil {
+	if (l.Awaiting || retry) && d.Publish != nil {
 		// Applied by an earlier refresh, its report waits on the publisher: read it again.
 		if r = d.readReport(ctx, rec.WS, ""); r.reason != "" {
+			l.Unpublished = r.reason
 			l.Reasons = append(l.Reasons, "not published: "+r.reason)
 		} else if r.rep.Hash != rec.Report || r.rep.State != ReportInReview {
-			l.Reasons = append(l.Reasons, "not published: the report changed since it was applied")
+			l.Unpublished = "the report changed since it was applied"
+			l.Reasons = append(l.Reasons, "not published: "+l.Unpublished)
 		} else {
 			u.To = u.From // no move of its own: a reviewer's dispatch or a failed publish plans none
-			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep.Changes, "refresh", false)
+			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force)
 			l.Held = pu.pub.held
-			if !pu.pub.stale && (pu.pub.phase != rec.Phase || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
+			// A refused run tried again that fails stays refused: refresh would not take it up.
+			if !pu.pub.stale && (!retry || reason == "") && (ask.Publish || pu.pub.phase != rec.Phase || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
 				l.Update = &pu
 			}
 			if reason == "" {
 				l.Settled = true
 				return l
 			}
+			l.Unpublished = reason
 			l.Reasons = append(l.Reasons, reason)
 		}
 	}
 	return l
+}
+
+// asked reports whether ask has anything to do with rec's run.
+func (d Deps) asked(rec *record.Record, ask Ask) bool {
+	open := rec.State == note.InProgress || rec.State == note.Waiting
+	return d.Has(rec) || ask.Publish && open && rec.WS != "" && (rec.AwaitsPublisher() || rec.Phase == record.PhaseRefused)
 }
 
 // mergeBranches is had with every branch of pushed it lacks, in order.

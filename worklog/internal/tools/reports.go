@@ -2,9 +2,6 @@ package tools
 
 import (
 	"context"
-
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // Reports is `worklog reports`: the hashes, by record id, of the sandboxed runs' report files
@@ -15,9 +12,9 @@ func (d Deps) Reports(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	// A record that does not parse is left out; refresh reports it.
-	recs, err := d.records().List(record.InState(note.InProgress, note.Waiting))
+	recs, err := d.records().List(nil)
 	if len(recs) == 0 && err != nil {
 		return nil, err
 	}
-	return d.reconciler().NewReports(ctx, recs), nil
+	return d.reconciler().Reports(ctx, recs), nil
 }

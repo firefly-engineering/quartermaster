@@ -109,13 +109,25 @@ func (f FollowupRetry) Apply(tx *record.Tx) (*record.Record, error) {
 }
 
 // RetryFollowups files the follow-ups records still owe, and links them in their PRs, and returns
-// recs with each such record as it will read, so a publish of the same refresh lists them.
-func (d Deps) RetryFollowups(ctx context.Context, recs []*record.Record) (out []*record.Record, retries []FollowupRetry, warnings []string) {
+// recs with each such record as it will read, so a publish of the same refresh lists them. It
+// files under hold, reading each record again there.
+func (d Deps) RetryFollowups(ctx context.Context, hold *Hold, recs []*record.Record) (out []*record.Record, retries []FollowupRetry, warnings []string) {
 	out = slices.Clone(recs)
 	for i, rec := range recs {
 		if !slices.ContainsFunc(rec.Followups, func(f record.Followup) bool { return f.Pending }) {
 			continue
 		}
+		rec, err := hold.enter(ctx, d.Store, rec)
+		switch {
+		case hold.Err() != nil:
+			return out, retries, warnings
+		case errors.Is(err, record.ErrNotFound):
+			continue
+		case err != nil:
+			warnings = append(warnings, fmt.Sprintf("%s: its follow-ups could not be retried: %s", out[i].ID, err))
+			continue
+		}
+		out[i] = rec
 		op := FollowupRetry{ID: rec.ID}
 		list := slices.Clone(rec.Followups)
 		run := rec.Repo
@@ -150,6 +162,10 @@ func (d Deps) RetryFollowups(ctx context.Context, recs []*record.Record) (out []
 		with := rec.Clone()
 		with.Followups = list
 		out[i] = with
+		if hold.retried == nil {
+			hold.retried = map[string][]record.Followup{}
+		}
+		hold.retried[rec.ID] = list
 	}
 	return out, retries, warnings
 }

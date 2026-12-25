@@ -13,8 +13,8 @@ import (
 // pollInterval is how often a waiting mutator retries the lock.
 const pollInterval = 20 * time.Millisecond
 
-// refreshLockFile is the lock serialising refresh and publish beside vault.lock (spec §7).
-const refreshLockFile = "refresh.lock"
+// runLockFile is the lock serialising runs' intake and publish beside vault.lock (spec §7).
+const runLockFile = "run.lock"
 
 // prep checks the vault path and jj availability, returning the vault directory, whether Repo
 // is a jj repo, and the lock timeout.
@@ -34,13 +34,13 @@ func (e *Engine) prep() (vault string, isJJ bool, timeout time.Duration, err err
 	return vault, isJJ, timeout, nil
 }
 
-// LockRefresh takes an exclusive flock on `<vault>/.quartermaster/worklog/locks/refresh.lock`
+// LockRun takes an exclusive flock on `<vault>/.quartermaster/worklog/locks/run.lock`
 // and waits until it is free or ctx ends, returning the function that releases it. It ensures
 // `.quartermaster/` is ignored before creating the lock file. The lock is separate from
 // vault.lock, so mutations proceed freely while it is held; its lock order with MutateFiles is
-// always refresh.lock first, then vault.lock. The OS frees the lock when its holder dies
+// always run.lock first, then vault.lock. The OS frees the lock when its holder dies
 // (spec §7, §11).
-func (e *Engine) LockRefresh(ctx context.Context) (func(), error) {
+func (e *Engine) LockRun(ctx context.Context) (func(), error) {
 	vault, isJJ, timeout, err := e.prep()
 	if err != nil {
 		return nil, err
@@ -60,7 +60,7 @@ func (e *Engine) LockRefresh(ctx context.Context) (func(), error) {
 			return nil, err
 		}
 	}
-	return lockWithWait(ctx, filepath.Join(vault, lockDir, refreshLockFile), 0, e.onLockWait)
+	return lockWithWait(ctx, filepath.Join(vault, lockDir, runLockFile), 0, e.onLockWait)
 }
 
 // lock takes an exclusive flock on the file at path, creating it and its directory, and

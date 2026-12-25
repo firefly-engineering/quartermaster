@@ -1001,12 +1001,15 @@ Step 5 narrows but cannot close the race with Obsidian, which writes without a l
 window is the time between 5 and 6. Section-scoped splicing ([§4]) keeps a lost race
 cheap to merge by hand, and the jj history keeps every version.
 
-`refresh` and `worklog publish` take `<vault>/.quartermaster/worklog/locks/refresh.lock`
-(`flock(LOCK_EX)`, waiting until it is free or the context ends) before reading the records and
-hold it past their mutation, so two refreshes (bosun's and one by hand, say) or a refresh and a
-publish never gather, file a follow-up or publish the same report at once. It is separate from
-`vault.lock`, so other tools still mutate the vault while a refresh gathers; the lock order is
-always `refresh.lock` then `vault.lock`.
+A sandboxed run's intake and publish ([§9.2]) are serialised by a second lock,
+`<vault>/.quartermaster/worklog/locks/run.lock` (`flock(LOCK_EX)`, waiting until it is free or
+the context ends), which the run module takes itself. `refresh` and `worklog publish` take it at
+the first record with a run to look at, or a follow-up to retry, read that record again under it,
+and hold it until what the run proved is written, so two refreshes (bosun's and one by hand, say)
+or a refresh and a publish never file a follow-up or publish the same report at once. A refresh
+that meets no run takes no lock, so two of them run at once; `worklog reports` takes none. It is
+separate from `vault.lock`, so other tools still mutate the vault while it is held; the lock order
+is always `run.lock` then `vault.lock`.
 
 ### 7.1 GitHub's ETag cache
 
@@ -1544,7 +1547,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      naming the run's record and linking its ticket, then a hidden marker (the report's hash and the
      follow-up's place), by which a retry finds the issue already filed among the repository's
      newest 100 (a list that fails creates nothing and leaves the follow-up pending). Each
-     follow-up is filed once per run: `refresh.lock` ([§7]) serialises concurrent refreshes and
+     follow-up is filed once per run: `run.lock` ([§7]) serialises concurrent refreshes and
      publishes so two never race on the same report, the marker deduplicates a retry after a
      crash before the record was written, and a follow-up the record holds already, by repository
      and title, is not filed again. The issue is labelled `needs-triage` and `followup_label` (§3),
@@ -1557,7 +1560,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      in the PR body.
      **The publisher** then publishes a record awaiting publication, in the same `refresh` or a
      later one, or for one record with `worklog publish [--force] <id>`, a command and not a tool,
-     since forcing is the developer's call. No model runs in it, and nothing of the worker's runs:
+     since forcing is the developer's call. It does for that record what a `refresh` does with its run
+     (a report not applied yet is taken in first) and, besides, tries a refused run again from the
+     report applied. No model runs in it, and nothing of the worker's runs:
      the commits, file names, bookmark names and report text are data. It works on a jj checkout
      of the project, with `--ignore-working-copy` but for the formatter's scratch workspaces. For
      a git project it works the same way on a jj repository of its own over the checkout's git

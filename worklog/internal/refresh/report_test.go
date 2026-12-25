@@ -247,8 +247,8 @@ func TestClaimClearsPublish(t *testing.T) {
 	}
 }
 
-// TestNewReports: what bosun's probe is told is what refresh would apply.
-func TestNewReports(t *testing.T) {
+// TestReports: what bosun's probe is told is what refresh would apply.
+func TestReports(t *testing.T) {
 	t.Parallel()
 	ws := sandboxedWS(t, reviewReport)
 	v := newVault(t)
@@ -257,15 +257,15 @@ func TestNewReports(t *testing.T) {
 	v.add("bad", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, `{"state":"DONE"}`)+"\n")
 	rec := sandboxedReconciler(t, bookmarks(t, "feat"))
 	news := func() map[string]string {
-		return rec.NewReports(t.Context(), []*record.Record{v.get("w"), v.get("p"), v.get("bad")})
+		return rec.Reports(t.Context(), []*record.Record{v.get("w"), v.get("p"), v.get("bad")})
 	}
 	got := news()
 	if len(got) != 1 || got["w"] == "" {
-		t.Fatalf("NewReports = %v, want w alone", got)
+		t.Fatalf("Reports = %v, want w alone", got)
 	}
 	v.run(rec)
 	if after := news(); len(after) != 0 {
-		t.Errorf("NewReports once applied = %v", after)
+		t.Errorf("Reports once applied = %v", after)
 	}
 }
 
@@ -314,8 +314,8 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec.Git = bookmarks(t, "feat")
-			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("NewReports = %v, want w", got)
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("Reports = %v, want w", got)
 			}
 			applied, skipped := v.run(rec)
 			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != c.state.String() {
@@ -366,9 +366,9 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 				t.Fatal("expected report hash on record")
 			}
 
-			// Unchanged WAITING report: NewReports is empty and refresh commits nothing.
-			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
-				t.Errorf("NewReports on unchanged file = %v, want empty", got)
+			// Unchanged WAITING report: Reports is empty and refresh commits nothing.
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
+				t.Errorf("Reports on unchanged file = %v, want empty", got)
 			}
 			before := v.all()
 			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
@@ -380,8 +380,8 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(sameSummary), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
-				t.Errorf("NewReports on same WAITING summary = %v, want empty", got)
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
+				t.Errorf("Reports on same WAITING summary = %v, want empty", got)
 			}
 			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
 				t.Errorf("same summary: applied %+v, vault changed", applied)
@@ -392,8 +392,8 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(nextWaiting), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("NewReports on new question = %v, want w", got)
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("Reports on new question = %v, want w", got)
 			}
 			applied, skipped = v.run(rec)
 			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" ||
@@ -409,8 +409,8 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(ws, run.ReportFile), []byte(reviewReport), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("NewReports on IN_REVIEW = %v, want w", got)
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
+				t.Errorf("Reports on IN_REVIEW = %v, want w", got)
 			}
 			applied, skipped = v.run(rec)
 			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
@@ -445,8 +445,8 @@ func TestWaitingRecordNotFromReportIsNotRead(t *testing.T) {
 			v := newVault(t)
 			v.add("w", c.fm)
 			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
-			if got := rec.NewReports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
-				t.Errorf("NewReports = %v, want empty", got)
+			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
+				t.Errorf("Reports = %v, want empty", got)
 			}
 			before := v.all()
 			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {

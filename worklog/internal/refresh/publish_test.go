@@ -3,6 +3,7 @@ package refresh
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -269,7 +270,36 @@ func (e *pubEnv) recordPushes() *[]string {
 	return &pushed
 }
 
-func TestPublishOneChange(t *testing.T) {
+// Two refreshes over the same reported run, started together, publish it once: the second waits
+// on the run lock and reads what the first wrote.
+func TestPublishConcurrentRefreshes(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(run.Change{Bookmark: "feat", Title: "one", Body: "body"})
+	recs, err := e.v.store.List(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := e.rec.Gather(t.Context(), recs)
+	second := make(chan Plan)
+	go func() { second <- e.rec.Gather(t.Context(), recs) }()
+	if applied, skipped, err := e.v.apply(first); err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+		t.Fatalf("first: applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	p := <-second
+	defer p.Close()
+	for _, m := range p.moves {
+		if m.run != nil {
+			t.Errorf("second plan publishes again: %+v", m.Applied)
+		}
+	}
+	if len(e.gh.prs) != 1 {
+		t.Errorf("PRs %+v", e.gh.prs)
+	}
+}
+
+func TestPublishChange(t *testing.T) {
 	t.Parallel()
 	e := newPubEnv(t)
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
@@ -524,7 +554,7 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	}
 	// Force never passes the branch gate.
 	e.do(e.git, "", "--git-dir", e.origin, "branch", "feat", "main")
-	plan, err := e.rec.PublishOne(t.Context(), r, nil, true)
+	plan, err := e.rec.Publish(t.Context(), r, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +563,15 @@ func TestPublishRefusedThenForced(t *testing.T) {
 	}
 	e.do(e.git, "", "--git-dir", e.origin, "branch", "-D", "feat")
 	r = e.v.get("r-7")
-	plan, err = e.rec.PublishOne(t.Context(), r, nil, true)
+	// A try that fails for no gate's sake leaves the run refused, to be tried again by hand.
+	broken := e.rec
+	broken.GH = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("gh is down") }
+	plan, err = broken.Publish(t.Context(), r, nil, true)
+	plan.Close()
+	if err == nil || len(plan.moves) != 0 {
+		t.Fatalf("publish with gh down: moves %+v, %v", plan.moves, err)
+	}
+	plan, err = e.rec.Publish(t.Context(), r, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +610,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	if len(applied) != 1 || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
 	}
-	plan, err := e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +667,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	if len(applied) != 1 || applied[0].Publish != run.PublishRefused {
 		t.Fatalf("applied %+v", applied)
 	}
-	plan, err = e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	plan, err = e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +693,7 @@ func TestPublishForcedLifecycle(t *testing.T) {
 	if len(applied) != 1 || applied[0].Publish != run.PublishAwaiting {
 		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
 	}
-	plan, err = e.rec.PublishOne(t.Context(), e.v.get("r-7"), nil, true)
+	plan, err = e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,7 +841,7 @@ func TestPublishRecordChangedBetweenGatherAndApply(t *testing.T) {
 }
 
 // A record that changes before the branch claim is skipped with why and nothing is pushed, both
-// through refresh (fresh report or awaiting) and through PublishOne (`worklog publish`).
+// through refresh (fresh report or awaiting) and through Publish (`worklog publish`).
 func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -837,7 +875,7 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 			wantWhy: "moved from IN_PROGRESS to WAITING",
 		},
 		{
-			name:     "PublishOne moved to WAITING",
+			name:     "Publish moved to WAITING",
 			awaiting: true,
 			pubOne:   true,
 			mutate:   func(r *record.Record) { r.State = note.Waiting; r.Summary = "question: wait" },
@@ -858,7 +896,7 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 					t.Fatalf("seed awaiting: applied %+v, skipped %+v", applied, skipped)
 				}
 			}
-			// Mutate the record during gather/PublishOne, before recordBranches runs (when gh reads
+			// Mutate the record during gather/Publish, before recordBranches runs (when gh reads
 			// the default branch, right before gates and recording).
 			origGH := e.rec.GH
 			mutated := false
@@ -877,9 +915,9 @@ func TestPublishRecordChangedBeforeClaim(t *testing.T) {
 
 			if tc.pubOne {
 				r := e.v.get("r-7")
-				plan, err := e.rec.PublishOne(t.Context(), r, nil, false)
+				plan, err := e.rec.Publish(t.Context(), r, nil, false)
 				if err == nil || !strings.Contains(err.Error(), tc.wantWhy) {
-					t.Fatalf("PublishOne err = %v, want %q", err, tc.wantWhy)
+					t.Fatalf("Publish err = %v, want %q", err, tc.wantWhy)
 				}
 				if applied, _, aerr := e.v.apply(plan); aerr != nil || len(applied) != 0 {
 					t.Fatalf("apply: applied %+v, err %v", applied, aerr)
@@ -955,7 +993,7 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		}
 	})
 
-	t.Run("second branch of stack fails then PublishOne succeeds", func(t *testing.T) {
+	t.Run("second branch of stack fails then Publish succeeds", func(t *testing.T) {
 		t.Parallel()
 		e := newPubEnv(t)
 		e.commit("main", "s1", map[string]string{"1.txt": "1\n"})
@@ -987,9 +1025,9 @@ func TestPublishPushFailsAfterClaim(t *testing.T) {
 		}
 
 		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
-		plan, err := e.rec.PublishOne(t.Context(), r, nil, false)
+		plan, err := e.rec.Publish(t.Context(), r, nil, false)
 		if err != nil {
-			t.Fatalf("PublishOne: %v", err)
+			t.Fatalf("Publish: %v", err)
 		}
 		applied, skipped, err = e.v.apply(plan)
 		if err != nil || len(applied) != 1 || applied[0].To != "IN_REVIEW" {
@@ -1370,8 +1408,8 @@ func TestPublishAfterWaitingReport(t *testing.T) {
 	// Developer answered in the worker's pane; worker commits and writes an IN_REVIEW report.
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.report(run.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
-	if got := e.rec.NewReports(t.Context(), []*record.Record{e.v.get("r-7")}); got["r-7"] == "" {
-		t.Errorf("NewReports = %v, want r-7", got)
+	if got := e.rec.Reports(t.Context(), []*record.Record{e.v.get("r-7")}); got["r-7"] == "" {
+		t.Errorf("Reports = %v, want r-7", got)
 	}
 
 	applied, skipped = e.v.run(e.rec)

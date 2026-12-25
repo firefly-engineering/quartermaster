@@ -223,6 +223,7 @@ func (v *vault) apply(plan Plan) (applied []Applied, skipped []Skipped, err erro
 // applyResult applies plan in one mutation and returns the engine's FilesResult too.
 func (v *vault) applyResult(plan Plan) (applied []Applied, skipped []Skipped, res engine.FilesResult, err error) {
 	v.t.Helper()
+	defer plan.Close()
 	res, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
 		var err error
 		applied, skipped, err = plan.Apply(tx, date)
