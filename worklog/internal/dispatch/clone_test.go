@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -575,5 +576,194 @@ func TestFreshCheckoutDropsSigning(t *testing.T) {
 				t.Fatalf("reuse dispatch: %+v, %v", res, err)
 			}
 		})
+	}
+}
+
+// Re-dispatching a sandboxed run into its checkout removes the previous run's report file
+// without running git or jj in the checkout, and clears the record's report hash.
+func TestFreshSandboxedAgainClearsReport(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		clone bool
+		setup func(t *testing.T, f *fixture)
+	}{
+		{
+			name:  "sandboxed clone",
+			clone: true,
+			setup: func(t *testing.T, f *fixture) { f.sandboxed(t) },
+		},
+		{
+			name: "sandboxed workspace",
+			setup: func(t *testing.T, f *fixture) {
+				f.sandboxed(t)
+				f.d.Sandbox.System = "aarch64-darwin"
+				f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.setup(t, f)
+
+			res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ws := res.Workspace
+			reportPath := filepath.Join(ws, ".quartermaster", "report.json")
+			write(t, reportPath, `{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"issue-11","title":"T","body":"B"}]}`)
+			var mark string
+			if tc.clone {
+				mark = filepath.Join(t.TempDir(), "ran")
+				f.run(t, f.gitBin, "-C", ws, "config", "core.fsmonitor", "touch "+mark)
+			}
+			f.set(t, "r-11", func(r *record.Record) {
+				r.State, r.Summary, r.Report = note.InReview, "https://github.com/o/r/pull/11", "prevhash"
+			})
+
+			res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "fix check")
+			if err != nil || !res.Reused {
+				t.Fatalf("re-dispatch: %+v, %v", res, err)
+			}
+			if _, err := os.Lstat(reportPath); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("report file still exists: %v", err)
+			}
+			if r := f.rec(t, "r-11"); r.Report != "" {
+				t.Errorf("record kept report hash %q", r.Report)
+			}
+			if mark != "" {
+				if _, err := os.Stat(mark); err == nil {
+					t.Error("git ran in the clone")
+				}
+			}
+		})
+	}
+}
+
+// A symlink or non-regular file at the report path, or a symlink at .quartermaster, is never
+// followed when a sandboxed re-dispatch clears the previous run's report.
+func TestFreshSandboxedAgainReportNotFollowed(t *testing.T) {
+	t.Parallel()
+	t.Run("symlink report file", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := res.Workspace
+		secret := filepath.Join(t.TempDir(), "secret")
+		write(t, secret, "keep me")
+		qmDir := filepath.Join(ws, ".quartermaster")
+		if err := os.MkdirAll(qmDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		reportPath := filepath.Join(qmDir, "report.json")
+		if err := os.Symlink(secret, reportPath); err != nil {
+			t.Fatal(err)
+		}
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Summary, r.Report = note.InReview, "https://github.com/o/r/pull/11", "prevhash"
+		})
+
+		if res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "fix check"); err != nil || !res.Reused {
+			t.Fatalf("re-dispatch: %+v, %v", res, err)
+		}
+		if _, err := os.Lstat(reportPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("report symlink still exists: %v", err)
+		}
+		if b, err := os.ReadFile(secret); err != nil || string(b) != "keep me" {
+			t.Errorf("symlink target altered: %q, %v", b, err)
+		}
+	})
+
+	t.Run("directory at report path containing symlink", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := res.Workspace
+		secret := filepath.Join(t.TempDir(), "secret")
+		write(t, secret, "keep me")
+		reportDir := filepath.Join(ws, ".quartermaster", "report.json")
+		if err := os.MkdirAll(reportDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secret, filepath.Join(reportDir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Summary, r.Report = note.InReview, "https://github.com/o/r/pull/11", "prevhash"
+		})
+
+		if res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "fix check"); err != nil || !res.Reused {
+			t.Fatalf("re-dispatch: %+v, %v", res, err)
+		}
+		if _, err := os.Lstat(reportDir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("report dir still exists: %v", err)
+		}
+		if b, err := os.ReadFile(secret); err != nil || string(b) != "keep me" {
+			t.Errorf("symlink target altered: %q, %v", b, err)
+		}
+	})
+
+	t.Run("symlink .quartermaster directory", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sandboxed(t)
+		f.d.Sandbox.System = "aarch64-darwin"
+		f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
+		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := res.Workspace
+		outside := t.TempDir()
+		outsideReport := filepath.Join(outside, "report.json")
+		write(t, outsideReport, "keep me")
+		if err := os.Symlink(outside, filepath.Join(ws, ".quartermaster")); err != nil {
+			t.Fatal(err)
+		}
+		f.set(t, "r-11", func(r *record.Record) {
+			r.State, r.Summary, r.Report = note.InReview, "https://github.com/o/r/pull/11", "prevhash"
+		})
+
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "fix check"); err == nil {
+			t.Fatal("re-dispatch succeeded with symlinked .quartermaster")
+		}
+		if b, err := os.ReadFile(outsideReport); err != nil || string(b) != "keep me" {
+			t.Errorf("outside report altered: %q, %v", b, err)
+		}
+	})
+}
+
+// A sandboxed re-dispatch whose prompt paste fails puts the record's report hash back.
+func TestFreshSandboxedPromptFailsKeepsReportHash(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(res.Workspace, ".quartermaster", "report.json"), `{}`)
+	f.set(t, "r-11", func(r *record.Record) {
+		r.State, r.Summary, r.Report = note.InReview, "https://github.com/o/r/pull/11", "prevhash"
+	})
+	f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} })
+
+	_, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "fix check")
+	if err == nil || !strings.Contains(err.Error(), "is not moved") {
+		t.Fatalf("err %v, want prompt failure leaving record unmoved", err)
+	}
+	r := f.rec(t, "r-11")
+	if r.State != note.InReview || r.Report != "prevhash" {
+		t.Errorf("record after failed paste: state=%s report=%q, want IN_REVIEW prevhash", r.State, r.Report)
 	}
 }
