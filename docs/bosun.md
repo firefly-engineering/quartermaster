@@ -837,15 +837,20 @@ since the read is a skip, never an error.
 A Linear issue whose team maps to several projects, and that none of the resolver's steps places,
 is triaged before anything is implemented; the implementation is never dispatched until a
 `repo:` label exists. Among the candidates that opted in, the first (sorted) handles it, through
-one work item of id `which-repo-<identifier>` (`which-repo-eng-412`) in its section, with no ref, so
-its section is never taken for the issue's repo:
+one triage record (`kind: triage`) of id `which-repo-<identifier>` (`which-repo-eng-412`) in its
+section, with no ref, so its section is never taken for the issue's repo and `refresh`'s triage
+reconcile leaves it alone:
 
 1. With no such item and no `needs-info` label, the pass creates the item, with a prompt and the
    project's tier, and dispatches it in session mode (`dispatch` with `"mode": "session"`):
    a short agent is told to read the issue and add a `repo:<repo>` label for the repo that
    clearly fits, or else to comment on the issue asking which repo it belongs to and add the
-   label `needs-info`. It does nothing else. A triage dispatch takes a global slot, not a
-   project's, and the item is retried if its dispatch failed.
+   label `needs-info`. It does nothing else. Because the record is of kind `triage`, its
+   unattended send starts an agent of its own ([spec §9.1](spec.md#91-the-button-and-worklog-send)),
+   `refresh` closes its tab once the record is `DONE` or `DROPPED`, and while its agent runs
+   (`IN_PROGRESS`, its pane `working` or `blocked` in rex) it holds one slot of the global cap
+   and one of its project's; starting it needs a global slot, not a project's, and the item is
+   retried if its dispatch failed.
 2. When the issue has `needs-info`, the pass moves the item to `WAITING` with the summary
    `question: which repo?` (creating it there if the note has none), so `attention` lists it for
    the developer. This is a note write, not a dispatch, so the caps do not hold it back.

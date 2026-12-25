@@ -1079,7 +1079,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	c.run = func(ctx context.Context) error {
 		if !have {
 			_, err := r.Notes.UpsertItem(ctx, worklog.NewItem{
-				ID: id, Repo: repo, Kind: vocab.KindIssue, Title: "Triage " + ident + ": which repo?",
+				ID: id, Repo: repo, Kind: vocab.KindTriage, Title: "Triage " + ident + ": which repo?",
 				Tier:   pr.Dispatch.Tier,
 				Prompt: &worklog.Prompt{To: repo, Text: triagePrompt(is, enabled)},
 			})
@@ -1104,7 +1104,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue, have bool) {
 	ref := is.Ref.String()
 	if !have {
-		it := worklog.NewItem{ID: id, Repo: repo, Kind: vocab.KindIssue,
+		it := worklog.NewItem{ID: id, Repo: repo, Kind: vocab.KindTriage,
 			Title: ident + ": " + title(is.Title, ident) + " (" + is.URL + ")"}
 		if _, err := r.Notes.UpsertItem(ctx, it); err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
@@ -1117,7 +1117,7 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 		r.skipped(is.Ref, repo, "no project resolves it, and the question could not be asked")
 		return
 	}
-	r.byID[id] = worklog.Item{Repo: repo, ID: id, State: vocab.Waiting}
+	r.byID[id] = worklog.Item{Repo: repo, Kind: vocab.KindTriage, ID: id, State: vocab.Waiting}
 	if err := r.say(fmt.Sprintf("dispatch: %s: no repo, and the triage could not decide; ^%s asks which", ref, id)); err != nil {
 		r.report(err)
 	}

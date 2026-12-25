@@ -1061,3 +1061,26 @@ func TestTriageAnswerKeepsItsChannel(t *testing.T) {
 		t.Errorf("sent to %s, record on %s/%s, want wZ/p7 on glm/glm", got.Pane, r.Harness, r.Model)
 	}
 }
+
+// TestWhichRepoStartsOwnAgent: an unattended dispatch of a which-repo triage record (kind triage,
+// no ref) starts a new triage agent even when an idle agent of the channel already sits in the
+// project's workspace.
+func TestWhichRepoStartsOwnAgent(t *testing.T) {
+	t.Parallel()
+	vault, s, f := setup(t, rex.Idle)
+	writeRecord(t, vault, "which-repo-eng-1", "state: TODO\nkind: triage\ntitle: 'Triage ENG-1: which repo?'\nrepo: o/trunk\n", "o/trunk", "Triage the Linear issue ENG-1.")
+	f.Edit(func(st *rextest.State) {
+		st.Agent(rex.Agent{Kind: "claude", Name: "trunk-claude-default", Workspace: "wZ", Tab: "wZ/t7", Pane: "wZ/p7", Cwd: "/src/trunk", Status: rex.Idle})
+	})
+	s.Unattended = true
+	got, err := s.Claim(context.Background(), vault, date, "which-repo-eng-1", "", "dispatched")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane != "wZ/p9" {
+		t.Errorf("pane = %s, want wZ/p9 (new agent); writes:\n%s", got.Pane, f.Writes())
+	}
+	if !strings.Contains(f.Writes(), "label wZ/p9 trunk-triage-claude-default\n") {
+		t.Errorf("want new triage agent started; writes:\n%s", f.Writes())
+	}
+}
