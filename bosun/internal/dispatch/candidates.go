@@ -352,11 +352,18 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	default:
 		return u, false, nil
 	}
+	skip := func(why string) (triageCandidate, bool, error) {
+		r.sayOnce("triage "+ref, fmt.Sprintf("triage: %s: not triaged: %s", ref, why))
+		return u, false, nil
+	}
 	if rec := u.record; rec != nil {
 		switch {
 		case rec.Kind != worklog.KindTriage:
 			return u, false, nil // the issue's own work, or another plan
 		case rec.State == "TODO" && rec.Marked():
+			if rec.Pane != "" {
+				return skip("sent by hand to pane " + rec.Pane)
+			}
 			return u, false, nil // the developer sent it somewhere
 		case rec.State == "IN_PROGRESS":
 			_, err := r.stalledTriage(ctx, *rec, ref)
@@ -364,10 +371,6 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 		case rec.State != "TODO" && !u.follows():
 			return u, false, nil
 		}
-	}
-	skip := func(why string) (triageCandidate, bool, error) {
-		r.sayOnce("triage "+ref, fmt.Sprintf("triage: %s: not triaged: %s", ref, why))
-		return u, false, nil
 	}
 	if is.SubIssues > 0 {
 		return skip("an epic parent")

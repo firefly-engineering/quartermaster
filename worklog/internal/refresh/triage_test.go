@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache/ghcachetest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
@@ -208,7 +209,13 @@ func TestTriageReopensItsOwnRecords(t *testing.T) {
 	gh.Add(tracker.Issue{Ref: ghRef(3), Title: "renamed"})
 	gh.Add(tracker.Issue{Ref: ghRef(4), Title: "dropped by the user"})
 	v := newVault(t)
-	v.add("r-1", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: old\nsummary: 'left triage: labelled wontfix'\nclosed: 2026-10-01\n")
+	v.add("r-1", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: old\ntier: design\nroute: /triage\nsummary: 'left triage: labelled wontfix'\nlinks: [https://example.com]\npane: w1/p1\nmodel: opus\nharness: claude\nclosed: 2026-10-01\n")
+	if _, err := v.store.Update(t.Context(), date, "test", "r-1", func(r *record.Record) error {
+		r.Body = "free notes\n"
+		return r.SetPrompt("o/r", "/triage https://github.com/o/r/issues/1")
+	}); err != nil {
+		t.Fatal(err)
+	}
 	v.add("r-2", "state: DONE\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: user done\nsummary: handled by hand\nclosed: 2026-10-01\n")
 	v.add("r-3", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#3\ntitle: old name\n")
 	v.add("r-4", "state: DROPPED\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: dropped by the user\nsummary: not now\nclosed: 2026-10-01\n")
@@ -220,8 +227,15 @@ func TestTriageReopensItsOwnRecords(t *testing.T) {
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v\nwant %+v", applied, want)
 	}
-	if r := v.get("r-1"); r.State != note.Todo || r.Summary != "" || r.Closed != "" || r.Title != "needs triage again" {
-		t.Errorf("r-1 %+v", r)
+	r1 := v.get("r-1")
+	p1, err := r1.Prompt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.State != note.Todo || r1.Summary != "" || len(r1.Links) != 0 || r1.Closed != "" || r1.Title != "needs triage again" ||
+		r1.Tier != "" || r1.Route != "" || r1.Pane != "" || r1.Model != "" || r1.Harness != "" || r1.Blocked || p1 != nil ||
+		strings.TrimSpace(r1.Body) != "free notes" {
+		t.Errorf("r-1 %+v, prompt=%v, body=%q", r1, p1, r1.Body)
 	}
 	if r := v.get("r-3"); r.Title != "renamed" || r.State != note.Todo {
 		t.Errorf("r-3 %+v", r)
@@ -445,4 +459,78 @@ func TestTriageKeepsWhatAwaitsTheReporter(t *testing.T) {
 	if !slices.Equal(ids(applied), want) || len(skipped) != 0 {
 		t.Errorf("applied %q, skipped %+v, want %q", ids(applied), skipped, want)
 	}
+}
+
+// A TODO triage record of a tracked ref drops a send pane rex no longer lists, keeps a live pane
+// with a skipped reason, and closes cleanly without a spurious skip when its issue leaves triage.
+func TestTriageTodoDeadSendPane(t *testing.T) {
+	t.Parallel()
+	t.Run("pane gone: dropped, record stays TODO", func(t *testing.T) {
+		t.Parallel()
+		gh := trackertest.New(t)
+		gh.Add(tracker.Issue{Ref: ghRef(1), Title: "one"})
+		v := newVault(t)
+		v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p1\n")
+		applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+		want := []Applied{{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO", Pane: "w1/p1"}}
+		if !slices.EqualFunc(applied, want, func(a, b Applied) bool {
+			return equalApplied(a, b) && a.Pane == b.Pane
+		}) {
+			t.Errorf("applied %+v, want %+v", applied, want)
+		}
+		if len(skipped) != 0 {
+			t.Errorf("skipped %+v, want none", skipped)
+		}
+		if r := v.get("r-1"); r.State != note.Todo || r.Pane != "" {
+			t.Errorf("r-1 %+v, want TODO with empty pane", r)
+		}
+	})
+	t.Run("pane alive: kept with skipped reason", func(t *testing.T) {
+		t.Parallel()
+		gh := trackertest.New(t)
+		gh.Add(tracker.Issue{Ref: ghRef(1), Title: "one"})
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Kind: "claude", Status: rex.Idle})
+		})
+		v := newVault(t)
+		v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p1\n")
+		before := v.all()
+		router := tracker.Router{GitHub: gh}
+		plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos()})
+		applied, skipped, err := v.apply(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(applied) != 0 || v.all() != before {
+			t.Errorf("applied %+v, record changed", applied)
+		}
+		if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "w1/p1") {
+			t.Errorf("skipped %+v, want reason naming w1/p1", skipped)
+		}
+		if r := v.get("r-1"); r.State != note.Todo || r.Pane != "w1/p1" {
+			t.Errorf("r-1 %+v, want TODO with pane w1/p1", r)
+		}
+	})
+	t.Run("issue left triage with live pane: closes without spurious skip", func(t *testing.T) {
+		t.Parallel()
+		gh := trackertest.New(t)
+		gh.Add(tracker.Issue{Ref: ghRef(1), Title: "one", Labels: []string{"ready-for-agent"}})
+		rx := rextest.New(t)
+		rx.Edit(func(s *rextest.State) {
+			s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1", Kind: "claude", Status: rex.Idle})
+		})
+		v := newVault(t)
+		v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p1\n")
+		router := tracker.Router{GitHub: gh}
+		plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos()})
+		applied, skipped, err := v.apply(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []Applied{{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"}}
+		if !slices.EqualFunc(applied, want, equalApplied) || len(skipped) != 0 {
+			t.Errorf("applied %+v, skipped %+v, want %+v", applied, skipped, want)
+		}
+	})
 }

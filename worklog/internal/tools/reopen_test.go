@@ -2,12 +2,18 @@ package tools
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
 // item_upsert's reopen brings a finished triage record back to TODO, so that the triaged issue
@@ -175,5 +181,88 @@ func TestItemUpsertReopensAStalledTriage(t *testing.T) {
 	r := out.Record
 	if r.State != "TODO" || r.Kind != "triage" || r.Summary != "" || r.Tier != "" || r.Route != "" || r.Prompt != nil || r.Dispatch != nil {
 		t.Errorf("record %+v", r)
+	}
+}
+
+// item_upsert's reopen and refresh's reopen clear the exact same fields on a finished triage
+// record.
+func TestReopenTriageAndRefreshClearSameFields(t *testing.T) {
+	t.Parallel()
+	const body = "notes to keep\n"
+	src := func(id string, n int) string {
+		r := &record.Record{
+			ID:           id,
+			State:        note.Done,
+			Kind:         record.KindTriage,
+			Title:        "needs triage",
+			Repo:         "acme/web",
+			Ref:          tracker.Ref{Repo: "acme/web", N: n},
+			Tier:         "design",
+			Route:        "/triage",
+			Summary:      "left triage: labelled ready-for-human",
+			Links:        []string{"https://example.com"},
+			Pane:         "w1/p1",
+			Model:        "opus",
+			Harness:      "claude",
+			Blocked:      true,
+			WaitingSince: "2026-10-01 10:00:00",
+			Created:      "2026-10-01",
+			Closed:       "2026-10-02",
+			Body:         body,
+		}
+		if err := r.SetPrompt("acme/web", "/triage https://github.com/acme/web/issues/"+strconv.Itoa(n)); err != nil {
+			t.Fatal(err)
+		}
+		b, err := r.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	d := vaultDeps(t, map[string]string{
+		"web-1": src("web-1", 1),
+		"web-2": src("web-2", 2),
+	})
+	ctx := t.Context()
+
+	// Reopen web-1 via item_upsert.
+	if _, err := d.itemUpsert(ctx, upsertJSON(t, `{"ref":"acme/web#1","reopen":true}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen web-2 via refresh (triageOp.apply).
+	gh := trackertest.New(t)
+	gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "acme/web", N: 2}, Title: "needs triage"})
+	router := tracker.Router{GitHub: gh}
+	rec := refresh.Reconciler{
+		Tracker:  router,
+		Sources:  router,
+		Rex:      rextest.New(t).Client(),
+		Projects: config.Projects{Repos: map[string]config.Project{"acme/web": {}}},
+	}
+	if _, err := d.refreshWith(ctx, RefreshInput{}, rec); err != nil {
+		t.Fatal(err)
+	}
+
+	r1, r2 := d.rec(t, "web-1"), d.rec(t, "web-2")
+	for _, r := range []*record.Record{r1, r2} {
+		p, err := r.Prompt()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.State != note.Todo || r.Kind != record.KindTriage || r.Title != "needs triage" ||
+			r.Summary != "" || len(r.Links) != 0 || r.Closed != "" ||
+			r.Tier != "" || r.Route != "" || r.Pane != "" || r.Model != "" || r.Harness != "" ||
+			r.Blocked || r.WaitingSince != "" || p != nil || strings.TrimSpace(r.Body) != "notes to keep" {
+			t.Errorf("%s not cleanly reopened: %+v, prompt=%v, body=%q", r.ID, r, p, r.Body)
+		}
+	}
+	// Assert every field (other than record identity and run URL) matches between the two paths.
+	if r1.State != r2.State || r1.Kind != r2.Kind || r1.Title != r2.Title || r1.Repo != r2.Repo ||
+		r1.Tier != r2.Tier || r1.Route != r2.Route || !slices.Equal(r1.Labels, r2.Labels) ||
+		r1.Summary != r2.Summary || !slices.Equal(r1.Links, r2.Links) || r1.Closed != r2.Closed ||
+		r1.Pane != r2.Pane || r1.Model != r2.Model || r1.Harness != r2.Harness ||
+		r1.Blocked != r2.Blocked || r1.WaitingSince != r2.WaitingSince || r1.Body != r2.Body {
+		t.Errorf("reopenTriage and refresh reopen diverged:\n  item_upsert: %+v\n  refresh:     %+v", r1, r2)
 	}
 }

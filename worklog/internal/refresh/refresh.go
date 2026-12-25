@@ -265,7 +265,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		g.watched, warnings = g.Watch.read(ctx, recs)
 		p.watch, p.warnings = g.watched, append(p.warnings, warnings...)
 	}
-	var batches []*record.Record
+	var batches, triagePanes []*record.Record
 	for _, rec := range recs {
 		if rec.Batch != "" {
 			members[rec.Batch] = append(members[rec.Batch], rec)
@@ -278,8 +278,12 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 			continue
 		}
 		// A triage record of a tracked ref is the triage step's, which closes it with the reason
-		// its issue left triage.
+		// its issue left triage. A TODO one with a send's pane still checks rex once triage has
+		// decided whether it stays open.
 		if rec.Kind == record.KindTriage && g.triaged() && g.covered(rec.Repo, rec.Ref) {
+			if rec.State == note.Todo && rec.Pane != "" && rec.WS == "" {
+				triagePanes = append(triagePanes, rec)
+			}
 			continue
 		}
 		g.item(ctx, &p, rec)
@@ -299,6 +303,16 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	g.panes(ctx, recs, &p)
 	g.sweepStaleBookmarks(ctx, recs, &p)
 	g.triage(ctx, recs, &p)
+	for _, rec := range triagePanes {
+		if slices.ContainsFunc(p.triage, func(o triageOp) bool {
+			return o.closing && strings.EqualFold(o.ref.String(), rec.Ref.String())
+		}) {
+			continue
+		}
+		if dropped, reason := g.todoPane(ctx, &p, rec); !dropped && reason != "" {
+			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: rec.Ref.String(), Reason: reason})
+		}
+	}
 	return p
 }
 
@@ -527,15 +541,10 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	// A TODO record with a pane and no ws was prompted by a send (spec §9.1). Once rex no longer
 	// lists the pane, drop it so bosun can pick the record; a live pane is kept, whatever its
 	// agent's status.
-	if rec.Pane != "" && rec.WS == "" && from == note.Todo {
+	if dropped, reason := g.todoPane(ctx, p, rec); dropped {
+		return
+	} else if reason != "" {
 		checked = true
-		gone, reason := g.paneGone(ctx, rec.Pane)
-		if gone {
-			c := m
-			c.To, c.state, c.Pane = from.String(), from, rec.Pane
-			p.moves = append(p.moves, c)
-			return
-		}
 		reasons = append(reasons, reason)
 	}
 	if rec.Kind == record.KindSend {
@@ -571,6 +580,26 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	if checked {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: strings.Join(reasons, "; ")})
 	}
+}
+
+// todoPane checks a TODO record with a send's pane and no ws (spec §9.1): once rex no longer
+// lists the pane, it plans dropping it while keeping the record TODO and returns true; otherwise
+// it returns why the pane stayed ("" when the record has no such pane).
+func (g *gatherer) todoPane(ctx context.Context, p *Plan, rec *record.Record) (dropped bool, reason string) {
+	if rec.Pane == "" || rec.WS != "" || rec.State != note.Todo {
+		return false, ""
+	}
+	gone, reason := g.paneGone(ctx, rec.Pane)
+	if gone {
+		m := move{Applied: Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String(), Pane: rec.Pane},
+			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
+		if rec.Ref != (note.Ref{}) {
+			m.Ref = rec.Ref.String()
+		}
+		p.moves = append(p.moves, m)
+		return true, ""
+	}
+	return false, reason
 }
 
 // finished releases the fresh dispatch of a DONE or DROPPED record, when its worker is done
