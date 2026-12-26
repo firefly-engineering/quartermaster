@@ -74,9 +74,9 @@ func (c *claude) calls() int {
 	return strings.Count(string(b), "call\n")
 }
 
-// TestClaudeAsks runs the configured command as a one-shot: no tools, no MCP servers, no
-// session, a fixed output shape, in an empty directory that is gone afterwards, with the input
-// on stdin only.
+// TestClaudeAsks runs the configured command as a one-shot: restricted mode, no tools, no MCP
+// servers, no session, a fixed output shape, in an empty directory that is gone afterwards, with
+// the input on stdin only.
 func TestClaudeAsks(t *testing.T) {
 	t.Parallel()
 	c := newClaude(t, envelope(sure), `cat "$OUT"`)
@@ -101,7 +101,7 @@ func TestClaudeAsks(t *testing.T) {
 		value("--disallowedTools") != "mcp__*" {
 		t.Errorf("args %q", args)
 	}
-	for _, flag := range []string{"-p", "--strict-mcp-config", "--no-session-persistence"} {
+	for _, flag := range []string{"-p", "--restricted", "--strict-mcp-config", "--no-session-persistence"} {
 		if !slices.Contains(args, flag) {
 			t.Errorf("no %s in %q", flag, args)
 		}

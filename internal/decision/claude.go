@@ -68,7 +68,7 @@ func (c *Claude) ask(ctx context.Context, l ledger, d Decision, input string) (r
 		return reply{}, err
 	}
 
-	call := c.Command.call(path, "-p", "--model", c.Model, "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*",
+	call := c.Command.call(path, "-p", "--restricted", "--model", c.Model, "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*",
 		"--no-session-persistence", "--output-format", "json", "--json-schema", string(schema),
 		"--system-prompt", d.prompt())
 	call.Dir, call.Stdin = dir, userPrompt(input)

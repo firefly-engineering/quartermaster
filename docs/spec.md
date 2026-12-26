@@ -2054,16 +2054,17 @@ a command's output. The input goes to the backend as it is: that none of it is a
 command runs once per call, once the cap has let the call through; the key goes in the request's
 `x-goog-api-key` header and nowhere else, and a redirect is not followed.
 
-**`claude`** runs the configured command with `-p`, `--model`, `--tools ""`, `--strict-mcp-config`
-and `--disallowedTools "mcp__*"` (Claude Code's built-in MCP server is not one the former skips),
-`--no-session-persistence`, `--output-format json`, a `--json-schema` of the reply and the question as
-`--system-prompt`, in a new empty directory that is removed afterwards. The input is on stdin only,
-after a line of its own, so it cannot open with a `/` command, and with a space after each `@`, as
-Claude Code would read the file an `@path` names. The variables that could bill the call by the token
-instead of the subscription, every `ANTHROPIC_*` but `ANTHROPIC_BASE_URL` and every
-`CLAUDE_CODE_USE_*`, are taken out of its environment. The user's own Claude Code settings, hooks and
-`CLAUDE.md` still load, so an `apiKeyHelper` there still bills by the token; further flags go in
-`command`.
+**`claude`** runs the configured command with `-p`, `--restricted`, `--model`, `--tools ""`,
+`--strict-mcp-config` and `--disallowedTools "mcp__*"` (Claude Code's built-in MCP server is not one
+the former skips), `--no-session-persistence`, `--output-format json`, a `--json-schema` of the reply
+and the question as `--system-prompt`, in a new empty directory that is removed afterwards. The input
+is on stdin only, after a line of its own, so it cannot open with a `/` command, and with a space
+after each `@`, as Claude Code would read the file an `@path` names. The variables that could bill
+the call by the token instead of the subscription, every `ANTHROPIC_*` but `ANTHROPIC_BASE_URL` and
+every `CLAUDE_CODE_USE_*`, are taken out of its environment. `--restricted` ignores user, project and
+local settings files, so an `apiKeyHelper` or API key there does not bill by the token; managed
+settings and `--settings` in `command` still apply. A `claude` too old to know `--restricted` fails
+like any other command error and gives no answer.
 
 **The caps** are counted in `decisions.json` in the worklog's state directory
 (`$XDG_STATE_HOME`, else `~/.local/state`, then `quartermaster/worklog`): the month and what was
