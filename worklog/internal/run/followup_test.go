@@ -1,6 +1,7 @@
-package refresh
+package run
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,10 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // reportOf writes the worker's report of rep in e's clone.
@@ -31,7 +34,7 @@ func followupEnv(t *testing.T) (*pubEnv, *trackertest.Fake) {
 	t.Helper()
 	e := newPubEnv(t)
 	f := trackertest.New(t)
-	e.rec.Run.Filer = f
+	e.rec.Filer = f
 	repos := map[string]config.Project{"o/other": {}, "o/lin": {Linear: &config.LinearTeam{Team: "acme/ENG"}}}
 	for k, v := range e.rec.Projects.Repos {
 		repos[k] = v
@@ -134,30 +137,68 @@ func TestRefreshFollowupsOfAWaitingReport(t *testing.T) {
 	}
 }
 
-// Two refreshes over the same reported run, started together, file one issue: the second waits on
+// Two callers over the same reported run, started together, file one issue: the second waits on
 // the run lock and reads what the first wrote.
-func TestRefreshTwoGatherersFileFollowupOnce(t *testing.T) {
+func TestConcurrentSettlesFileFollowupOnce(t *testing.T) {
 	t.Parallel()
 	e, f := followupEnv(t)
-	e.rec.Run.Store = e.v.store
 	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: x?",
 		Followups: []publish.ReportFollowup{{Title: "found bug", Body: "details"}}})
-	recs, err := e.v.store.List(nil)
+	recs := e.v.list()
+	second := make(chan settled)
+	go func() {
+		s, err := e.v.settleRead(t.Context(), e.rec, recs)
+		if err != nil {
+			t.Error(err)
+		}
+		second <- s
+	}()
+	one, err := e.v.settleRead(t.Context(), e.rec, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p1 := e.rec.Gather(t.Context(), recs)
-	second := make(chan Plan)
-	go func() { second <- e.rec.Gather(t.Context(), recs) }()
-	if applied, _, err := e.v.apply(p1); err != nil || len(applied) != 1 {
-		t.Fatalf("first: applied %+v, %v", applied, err)
-	}
-	p2 := <-second
-	defer p2.Close()
+	two := <-second
 	if got := f.Filed(); len(got) != 1 {
 		t.Fatalf("filed %d issues, want 1: %+v", len(got), got)
 	}
-	if len(p2.moves) != 0 {
-		t.Errorf("second plan moves %+v, want none", p2.moves)
+	if applied := append(one.applied, two.applied...); len(applied) != 1 {
+		t.Errorf("applied %+v, want one", applied)
+	}
+}
+
+// filerThen files as the fake does, then calls then.
+type filerThen struct {
+	*trackertest.Fake
+	then func()
+}
+
+func (f filerThen) File(ctx context.Context, project string, is tracker.NewIssue) (string, error) {
+	url, err := f.Fake.File(ctx, project, is)
+	f.then()
+	return url, err
+}
+
+// `worklog publish` files an owed follow-up of a record that is gone by the time it is written:
+// why nothing was published names the issue, which no record does.
+func TestPublishNamesAFollowupItCouldNotRecord(t *testing.T) {
+	t.Parallel()
+	e, f := followupEnv(t)
+	if _, err := e.v.store.Update(t.Context(), date, "test", "r-7", func(r *record.Record) error {
+		r.Followups = []record.Followup{{Key: "h/1", Repo: "o/r", Title: "found", Body: "b\nmarker\n", Pending: true}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.rec.Filer = filerThen{f, func() {
+		if err := os.Remove(e.v.store.Path("r-7")); err != nil {
+			t.Error(err)
+		}
+	}}
+	applied, err := e.v.publish(e.rec, false)
+	if len(f.Filed()) != 1 {
+		t.Fatalf("filed %+v", f.Filed())
+	}
+	if err == nil || len(applied) != 0 || !strings.Contains(err.Error(), "it is gone") || !strings.Contains(err.Error(), "filed "+f.Filed()[0].URL) {
+		t.Errorf("applied %+v, err %v", applied, err)
 	}
 }

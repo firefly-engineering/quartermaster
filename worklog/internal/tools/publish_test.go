@@ -15,7 +15,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
@@ -60,7 +59,7 @@ func testPublishRefusal(t *testing.T, applied bool) {
 		}
 		return noRun(t)(context.Background(), args...)
 	})
-	got, err := d.Publish(t.Context(), fixtureDate, "r-7", false)
+	got, _, err := d.Publish(t.Context(), fixtureDate, "r-7", false)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
 	}
@@ -80,24 +79,6 @@ func testPublishRefusal(t *testing.T, applied bool) {
 	}
 }
 
-func TestHeadlineForced(t *testing.T) {
-	t.Parallel()
-	base := refresh.Applied{Item: "quartermaster-485", From: "WAITING", To: "IN_REVIEW", PR: "https://github.com/o/r/pull/1", Publish: "published"}
-	if got, want := headline([]refresh.Applied{base}), "quartermaster-485 WAITING to IN_REVIEW pr set published"; got != want {
-		t.Errorf("plain: got %q, want %q", got, want)
-	}
-	one := base
-	one.Forced = []string{"deny"}
-	if got, want := headline([]refresh.Applied{one}), "quartermaster-485 WAITING to IN_REVIEW pr set published forced past deny"; got != want {
-		t.Errorf("one gate: got %q, want %q", got, want)
-	}
-	two := base
-	two.Forced = []string{"deny", "size"}
-	if got, want := headline([]refresh.Applied{two}), "quartermaster-485 WAITING to IN_REVIEW pr set published forced past deny, size"; got != want {
-		t.Errorf("two gates: got %q, want %q", got, want)
-	}
-}
-
 // TestPublishWaitsOnRunLock: publishing a run takes the run lock, so a running refresh and
 // `worklog publish` never publish the same run at once.
 func TestPublishWaitsOnRunLock(t *testing.T) {
@@ -114,7 +95,7 @@ func TestPublishWaitsOnRunLock(t *testing.T) {
 	defer unlock()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := d.Publish(ctx, fixtureDate, "r-7", false); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := d.Publish(ctx, fixtureDate, "r-7", false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Publish while the run lock is held: got %v, want context.DeadlineExceeded", err)
 	}
 }

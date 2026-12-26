@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"os"
@@ -107,7 +107,7 @@ func TestPublishGitProject(t *testing.T) {
 	if got := e.checkoutState(); got != before {
 		t.Errorf("the checkout changed:\n%s\nwas:\n%s", got, before)
 	}
-	pub := filepath.Join(e.rec.Run.PublisherDir, "o", "r")
+	pub := filepath.Join(e.rec.PublisherDir, "o", "r")
 	if names := entries(t, pub); !slices.Equal(names, []string{".jj"}) {
 		t.Errorf("the publisher's repository holds %v", names)
 	}

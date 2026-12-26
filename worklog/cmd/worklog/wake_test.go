@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -80,5 +81,38 @@ func TestWake(t *testing.T) {
 	}
 	if woke("publish", "--no-wake", "r-7") {
 		t.Error("bosun's publish woke")
+	}
+}
+
+// TestPublishPrintsWarnings: what a run warned of goes to stderr, here a follow-up it owes that gh
+// cannot file, also when nothing is published.
+func TestPublishPrintsWarnings(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	repo, bin := t.TempDir(), t.TempDir()
+	for path, content := range map[string]string{
+		filepath.Join(repo, "worklog", "items", "r-7.md"): "---\nstate: DONE\nkind: issue\ntitle: t\nrepo: o/r\nclosed: 2026-10-01\n" +
+			"followups:\n  - key: h/1\n    repo: o/r\n    title: found\n    body: b\n    pending: true\n---\n",
+		filepath.Join(h.home, ".config", "quartermaster", "worklog.toml"): "[vault]\nrepo = " + strconv.Quote(repo) + "\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script(t, bin, "gh", "echo 'HTTP 502' >&2\nexit 1\n")
+	h.lookPath = func(name string) (string, error) {
+		if name == "gh" {
+			return filepath.Join(bin, name), nil
+		}
+		return "", errors.New("not found")
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"publish", "r-7"}, &out, &errb, h)
+	if got := errb.String(); code != 1 || !strings.Contains(got, "worklog publish: warning: r-7: a follow-up could not be filed in o/r") ||
+		!strings.Contains(got, "worklog publish: r-7 has no checkout") {
+		t.Errorf("code %d, stderr %q", code, got)
 	}
 }

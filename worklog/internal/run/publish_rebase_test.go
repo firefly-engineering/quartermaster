@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"os"
@@ -9,7 +9,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // trunkMoves pushes a commit of files onto origin's main, as another PR merging does.
@@ -165,7 +164,7 @@ func TestPublishReviewBeforeRebase(t *testing.T) {
 	head := e.originHas("main")
 	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
 	commit := strings.TrimSpace(e.do(e.jj, "", "-R", e.ws, "log", "--no-graph", "-r", "feat", "-T", "commit_id"))
-	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
+	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != PublishReview {
 		t.Fatalf("applied %+v", applied)
 	}
 	e.reviewerWrites(recommendations(t, []string{commit}))

@@ -346,7 +346,7 @@ const BundleNote = "Your checkout cannot fetch: origin's branches as of this dis
 
 // originBundle writes origin's branches, as `refs/remotes/origin/*`, to OriginBundle in ws, a
 // sandboxed run's clone of project reused by a dispatch again, so its worker can rebase onto a base
-// that moved (ADR 0025): the sandbox cannot fetch. As cloneRemove in refresh, it runs no git or jj
+// that moved (ADR 0025): the sandbox cannot fetch. As cloneRemove in run, it runs no git or jj
 // in the clone, whose config and hooks are the worker's: a throwaway bare repository fetches origin
 // over HTTPS and writes the bundle, and only the file lands in ws.
 //

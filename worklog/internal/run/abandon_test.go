@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"path/filepath"
@@ -22,14 +22,13 @@ func (e *pubEnv) offTrunk(repo string) string {
 // repository its commits were visible in besides the project: "" for a jj project.
 func (e *pubEnv) close(jjProject bool) string {
 	e.t.Helper()
-	g := &gatherer{Reconciler: e.rec}
-	if reason := g.removeCheckout(e.t.Context(), e.ws); reason != "" {
+	if reason := e.rec.RemoveCheckout(e.t.Context(), e.v.get("r-7"), e.ws); reason != "" {
 		e.t.Fatalf("kept: %s", reason)
 	}
 	if jjProject {
 		return ""
 	}
-	return filepath.Join(e.rec.Run.PublisherDir, "o", "r")
+	return filepath.Join(e.rec.PublisherDir, "o", "r")
 }
 
 // Closing a published and merged run leaves none of its commits visible off trunk; until then,
@@ -52,7 +51,7 @@ func TestClosePublishedRunLeavesNoCommit(t *testing.T) {
 			}
 			repo := e.project
 			if !jjProject {
-				repo = filepath.Join(e.rec.Run.PublisherDir, "o", "r")
+				repo = filepath.Join(e.rec.PublisherDir, "o", "r")
 			}
 			// IN_REVIEW: the published commit is still there.
 			if got := e.do(e.jj, "", "-R", repo, "--ignore-working-copy", "log", "--no-graph", "-r", e.originHas("feat"), "-T", "description"); got != "feat\n" {
@@ -107,13 +106,13 @@ func TestCloseRefusedRunLeavesNoCommit(t *testing.T) {
 			}
 			repo := e.project
 			if !jjProject {
-				repo = filepath.Join(e.rec.Run.PublisherDir, "o", "r")
+				repo = filepath.Join(e.rec.PublisherDir, "o", "r")
 			}
 			if jjProject {
 				// The worker rewrites what was fetched, and it is fetched again.
 				e.do(e.jj, "", "-R", e.ws, "describe", "-r", "feat", "-m", "feat, reworded")
 				e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "bookmark", "create", "mine", "-r", "qm/issue-7/feat-") // the developer keeps "first"
-				if err := e.rec.deps().JJFetch(t.Context(), e.project, e.ws, "issue-7"); err != nil {
+				if err := e.rec.jjFetch(t.Context(), e.project, e.ws, "issue-7"); err != nil {
 					t.Fatal(err)
 				}
 				if got := e.offTrunk(repo); strings.Contains(got, "divergent") || !strings.Contains(got, "feat, reworded") {

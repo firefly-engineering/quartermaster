@@ -28,7 +28,7 @@ func TestBlockedPane(t *testing.T) {
 	r := Reconciler{Rex: rx.Client()}
 
 	applied, _ := v.run(r)
-	want := []Applied{{Item: "s", From: "IN_PROGRESS", To: "IN_PROGRESS", Blocked: paneBlocked}}
+	want := []Applied{{Applied: run.Applied{Item: "s", From: "IN_PROGRESS", To: "IN_PROGRESS"}, Blocked: paneBlocked}}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Fatalf("applied %+v", applied)
 	}
@@ -119,7 +119,6 @@ func TestBlockedPaneGracePeriod(t *testing.T) {
 			BlockedPanes: &BlockedPanes{Dir: dir, After: 2 * time.Minute, Now: func() time.Time { return now }},
 		}
 		plan := v.gather(r)
-		defer plan.Close()
 		var applied []Applied
 		if _, err := v.store.Mutate(t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
 			var err error
@@ -165,7 +164,7 @@ func TestBlockedPaneGracePeriod(t *testing.T) {
 	// At t0 + 2m20s (past 2m): now marked blocked.
 	now = t0.Add(2*time.Minute + 20*time.Second)
 	applied := reconcile()
-	want := []Applied{{Item: "boxed-unattended", From: "IN_PROGRESS", To: "IN_PROGRESS", Blocked: paneBlocked}}
+	want := []Applied{{Applied: run.Applied{Item: "boxed-unattended", From: "IN_PROGRESS", To: "IN_PROGRESS"}, Blocked: paneBlocked}}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Fatalf("at t0+2m20s: applied %+v, want %+v", applied, want)
 	}

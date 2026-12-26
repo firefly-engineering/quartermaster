@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 func bwRef(task string) tracker.Ref { return tracker.Ref{Repo: "o/r", Task: task} }
@@ -49,8 +50,7 @@ func TestGatherClosedTaskIsEvidenceForDone(t *testing.T) {
 	bw.Add(tracker.Issue{Ref: bwRef("bw-bbbb"), State: tracker.Closed})
 	bw.Add(tracker.Issue{Ref: bwRef("bw-dddd"), State: tracker.Closed})
 	_, applied, _ := gatherBW(t, tracker.Router{Beadwork: bw})
-	want := []Applied{{Item: "open1", Ref: "beadwork:o/r/bw-aaaa", From: "IN_PROGRESS", To: "DONE",
-		Summary: "beadwork state closed (completed): beadwork:o/r/bw-aaaa"}}
+	want := []Applied{{Applied: run.Applied{Item: "open1", Ref: "beadwork:o/r/bw-aaaa", From: "IN_PROGRESS", To: "DONE", Summary: "beadwork state closed (completed): beadwork:o/r/bw-aaaa"}}}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v", applied)
 	}

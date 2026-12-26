@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"context"
@@ -18,7 +18,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 const reworkerPane = "w1/p7"
@@ -41,19 +40,19 @@ func newReworkEnv(t *testing.T) *reworkEnv {
 	t.Helper()
 	e := &reworkEnv{pubEnv: newPubEnv(t), stages: config.Stages{Rework: &config.ReworkStage{}}}
 	e.first, e.second = e.ws, filepath.Join(filepath.Dir(e.ws), "issue-7+rework")
-	e.rec.Run.Stages = func(string) config.Stages { return e.stages }
-	e.rec.Run.OptOutLabel = config.DefaultOptOutLabel
+	e.rec.Stages = func(string) config.Stages { return e.stages }
+	e.rec.OptOutLabel = config.DefaultOptOutLabel
 	e.rec.SandboxDir = t.TempDir()
 	trk := trackertest.New(t)
 	trk.Add(tracker.Issue{Ref: ticketRef, Title: "Add a", Body: "Please add a."})
 	e.rec.Tracker, e.filer = trk, trk
-	e.rec.Run.Filer = trk
+	e.rec.Filer = trk
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t7", Pane: reworkerPane, Status: rex.Working})
 	})
 	e.rx, e.rec.Rex = rx, rx.Client()
-	e.rec.Run.Rework = func(_ context.Context, r dispatch.ReworkRun) (dispatch.Started, error) {
+	e.rec.Rework = func(_ context.Context, r dispatch.ReworkRun) (dispatch.Started, error) {
 		if err := e.fail; err != nil {
 			return dispatch.Started{}, err
 		}
@@ -93,7 +92,7 @@ func (e *reworkEnv) reworking() {
 	e.t.Helper()
 	e.reportIn(e.first, "first\n", publish.Report{Lessons: "the parser is [odd](https://x.example)", Followups: followup("first found")})
 	a, s := e.v.run(e.rec)
-	applied1(e.t, a, s, run.PublishRework)
+	applied1(e.t, a, s, PublishRework)
 }
 
 // refreshed refreshes, wanting one change that publishes as publishes says.
@@ -135,7 +134,7 @@ func TestReworkAdopted(t *testing.T) {
 
 	r := e.v.get("r-7")
 	if r.State != note.InProgress || r.Phase != record.PhaseWorking || r.Stage != record.StageRework || !r.AgentRunning() ||
-		r.WS != e.second || r.SpareWS != e.first || r.Pane != reworkerPane || r.Model != "m2" || r.Session != "s2" ||
+		r.WS != e.second || r.SpareWS != e.first || r.Pane != reworkerPane || !r.Unattended || r.Model != "m2" || r.Session != "s2" ||
 		r.Report != "" || r.Rework == nil || r.Rework.Outcome != "" || r.Rework.Report == "" {
 		t.Fatalf("record %+v, rework %+v", r, r.Rework)
 	}
@@ -152,7 +151,7 @@ func TestReworkAdopted(t *testing.T) {
 		t.Errorf("about:\n%s", got.About)
 	}
 	// `worklog publish` does not publish the first while the rework works.
-	if _, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, false); err == nil || e.originHas("feat") != "" {
+	if _, err := e.v.publish(e.rec, false); err == nil || e.originHas("feat") != "" {
 		t.Fatalf("published while reworking: %v", err)
 	}
 	// Nothing of the first's report is taken for the rework's, however often refreshed.
@@ -163,7 +162,7 @@ func TestReworkAdopted(t *testing.T) {
 	}
 
 	e.reportIn(e.second, "second\n", publish.Report{Followups: followup("second found"), Lessons: "ignored"})
-	e.refreshed(run.PublishDone)
+	e.refreshed(PublishDone)
 	r = e.v.get("r-7")
 	if r.State != note.InReview || r.WS != e.second || r.Rework.Outcome != publish.ReworkAdopted || len(e.calls) != 1 {
 		t.Fatalf("%d reworks, record %+v", len(e.calls), r)
@@ -178,18 +177,11 @@ func TestReworkAdopted(t *testing.T) {
 		t.Errorf("filed %v", got)
 	}
 
-	// The tab closes, then the spare checkout goes; the run's own goes once it is finished.
-	e.stop()
-	e.v.run(e.rec)
-	e.v.run(e.rec)
-	if r = e.v.get("r-7"); r.SpareWS != "" || r.Pane != "" {
-		t.Fatalf("record %+v", r)
+	// The spare checkout can go, then the run's own once it is finished.
+	e.released(e.first)
+	if reason := e.rec.RemoveCheckout(t.Context(), e.v.get("r-7"), e.second); reason != "" {
+		t.Error(reason)
 	}
-	if _, err := os.Stat(e.first); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the first checkout stays: %v", err)
-	}
-	e.move("r-7", note.Done, "merged: "+prURL(1))
-	e.v.run(e.rec)
 	if _, err := os.Stat(e.second); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the second checkout stays: %v", err)
 	}
@@ -210,20 +202,20 @@ func (e *reworkEnv) set(edit func(*record.Record)) {
 	}
 }
 
-func (e *reworkEnv) move(id string, to note.State, summary string) {
+// released does what the reconciler does of a published run: its tab closed, it removes the
+// spare checkout, which must be spare, and drops both from the record.
+func (e *reworkEnv) released(spare string) {
 	e.t.Helper()
-	if _, err := e.v.store.Mutate(e.t.Context(), date, "test", func(tx *record.Tx) (string, error) {
-		r, err := tx.Get(id)
-		if err != nil {
-			return "", err
-		}
-		if err := r.Move(to, summary, date); err != nil {
-			return "", err
-		}
-		return "moved", tx.Update(r)
-	}); err != nil {
-		e.t.Fatal(err)
+	if r := e.v.get("r-7"); r.SpareWS != spare {
+		e.t.Fatalf("the spare checkout is %q, want %q", r.SpareWS, spare)
 	}
+	if reason := e.rec.RemoveCheckout(e.t.Context(), e.v.get("r-7"), spare); reason != "" {
+		e.t.Fatal(reason)
+	}
+	if _, err := os.Stat(spare); !errors.Is(err, os.ErrNotExist) {
+		e.t.Errorf("the spare checkout stays: %v", err)
+	}
+	e.set(func(r *record.Record) { r.Pane, r.SpareWS = "", "" })
 }
 
 // keep_first publishes the first implementation, saying why, and files its follow-ups and the
@@ -233,14 +225,14 @@ func TestReworkKeepFirst(t *testing.T) {
 	e := newReworkEnv(t)
 	e.reworking()
 	e.reportIn(e.second, "", publish.Report{KeepFirst: "simpler, ask @mallory, fixes #3", Followups: followup("kept found")})
-	e.refreshed(run.PublishAwaiting)
+	e.refreshed(PublishAwaiting)
 	r := e.v.get("r-7")
 	if r.Phase != record.PhaseAwaiting || r.AgentRunning() || r.Stage != record.StageImplement || r.WS != e.first || r.SpareWS != e.second ||
 		r.Session != "" || r.Rework.Outcome != publish.ReworkKept || r.Report != r.Rework.Report {
 		t.Fatalf("record %+v, rework %+v", r, r.Rework)
 	}
 	e.stop()
-	e.refreshed(run.PublishDone)
+	e.refreshed(PublishDone)
 	if got := e.originFile("a.txt"); got != "first\n" {
 		t.Errorf("published %q", got)
 	}
@@ -253,14 +245,7 @@ func TestReworkKeepFirst(t *testing.T) {
 	if got := e.filedTitles(); !slices.Equal(got, []string{"kept found", "first found"}) || len(e.calls) != 1 {
 		t.Errorf("%d reworks, filed %v", len(e.calls), got)
 	}
-	e.v.run(e.rec)
-	e.v.run(e.rec)
-	if r := e.v.get("r-7"); r.SpareWS != "" {
-		t.Errorf("record %+v", r)
-	}
-	if _, err := os.Stat(e.second); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the rework's checkout stays: %v", err)
-	}
+	e.released(e.second)
 }
 
 // A rework's refused report falls back to the first implementation once its agent has stopped,
@@ -284,13 +269,13 @@ func TestReworkRefusedFallsBack(t *testing.T) {
 				t.Fatalf("applied %+v\nskipped %+v", a, s)
 			}
 			e.stop()
-			e.refreshed(run.PublishAwaiting)
+			e.refreshed(PublishAwaiting)
 			r := e.v.get("r-7")
 			if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.WS != e.first || r.Rework.Outcome != publish.ReworkRefused ||
 				r.Rework.Reason == "" || !strings.Contains(r.Summary, "the first implementation goes on") {
 				t.Fatalf("record %+v, rework %+v", r, r.Rework)
 			}
-			e.refreshed(run.PublishDone)
+			e.refreshed(PublishDone)
 			if got := e.originFile("a.txt"); got != "first\n" || len(e.calls) != 1 {
 				t.Errorf("%d reworks, published %q", len(e.calls), got)
 			}
@@ -337,11 +322,7 @@ func TestReworkDispatchFailure(t *testing.T) {
 			}
 			e.fail = nil
 			if force {
-				plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := e.v.apply(plan); err != nil {
+				if _, err := e.v.publish(e.rec, true); err != nil {
 					t.Fatal(err)
 				}
 				if r := e.v.get("r-7"); r.State != note.InReview || len(e.calls) != 0 || !slices.Equal(e.filedTitles(), []string{"first found"}) {
@@ -349,7 +330,7 @@ func TestReworkDispatchFailure(t *testing.T) {
 				}
 				return
 			}
-			e.refreshed(run.PublishRework)
+			e.refreshed(PublishRework)
 			if len(e.calls) != 1 {
 				t.Errorf("%d reworks", len(e.calls))
 			}
@@ -410,7 +391,7 @@ func TestReworkQuestion(t *testing.T) {
 		t.Fatalf("record %+v\napplied %+v\nskipped %+v", r, a, s)
 	}
 	e.reportIn(e.second, "second\n", publish.Report{})
-	e.refreshed(run.PublishDone)
+	e.refreshed(PublishDone)
 	if got := e.originFile("a.txt"); got != "second\n" || len(e.calls) != 1 {
 		t.Errorf("%d reworks, published %q", len(e.calls), got)
 	}
@@ -436,7 +417,7 @@ func TestReworkThenReview(t *testing.T) {
 	rounds := 2
 	e.stages.Review = &config.ReviewStage{Tier: config.ReviewTier, Rounds: &rounds}
 	var reviews []dispatch.ReviewRun
-	e.rec.Run.Review = func(_ context.Context, r dispatch.ReviewRun) (string, error) {
+	e.rec.Review = func(_ context.Context, r dispatch.ReviewRun) (string, error) {
 		reviews = append(reviews, r)
 		return reworkerPane, nil
 	}
@@ -445,7 +426,7 @@ func TestReworkThenReview(t *testing.T) {
 		t.Fatal("reviewed before the rework")
 	}
 	e.reportIn(e.second, "second\n", publish.Report{})
-	e.refreshed(run.PublishReview)
+	e.refreshed(PublishReview)
 	if len(reviews) != 1 || reviews[0].WS != e.second || !strings.Contains(string(reviews[0].Diff), "+second") ||
 		strings.Contains(string(reviews[0].Diff), "+first") || len(e.calls) != 1 {
 		t.Fatalf("%d reworks, reviews %+v", len(e.calls), reviews)
@@ -477,16 +458,12 @@ func TestReworkSurvivesAnUnblock(t *testing.T) {
 				t.Fatalf("record %+v", r)
 			}
 			// The spare checkout is removed by then, so it is not what stops a second rework.
-			e.v.run(e.rec)
-			e.v.run(e.rec)
-			if r = e.v.get("r-7"); r.SpareWS != "" {
-				t.Fatalf("record %+v", r)
-			}
+			e.released(r.SpareWS)
 			e.ws = r.WS
 			e.rerun()
 			e.commit("feat", "feat", map[string]string{"b.txt": "b\n"})
 			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a, again."})
-			e.refreshed(run.PublishDone)
+			e.refreshed(PublishDone)
 			if body := e.gh.prs[0].body; !strings.Contains(body, "Adds a, again.") || !strings.Contains(body, c.want) || len(e.calls) != 1 {
 				t.Errorf("%d reworks, body:\n%s", len(e.calls), body)
 			}

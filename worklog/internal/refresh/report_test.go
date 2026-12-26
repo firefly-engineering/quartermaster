@@ -2,14 +2,17 @@ package refresh
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -17,17 +20,17 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
+// What the reconciler does with the runs it has settled, end to end. How a run is settled is
+// package run's to test: nothing here publishes.
+
 // sandboxedWS is a checkout whose report file holds report ("" writes none).
 func sandboxedWS(t *testing.T, report string) string {
 	t.Helper()
 	ws := filepath.Join(t.TempDir(), "o", "r", "issue-1")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, publish.ReportDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if report != "" {
-		if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(report), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -35,177 +38,54 @@ func sandboxedWS(t *testing.T, report string) string {
 	return ws
 }
 
-// bookmarks is a fake git of a clone with the bookmarks given: it answers `ls-remote --heads <ws>`
-// run in the project's checkout, never in the clone.
-func bookmarks(t *testing.T, have ...string) Runner {
-	return func(_ context.Context, args ...string) ([]byte, error) {
-		if len(args) > 2 && args[2] == "worktree" {
-			return nil, nil // a finished record's checkout removal
-		}
-		if len(args) != 5 || args[0] != "-C" || args[1] != "/src/o/r" || args[2] != "ls-remote" || args[3] != "--heads" {
-			t.Errorf("git %v: want -C <project> ls-remote --heads <ws>", args)
-		}
-		var out strings.Builder
-		for _, h := range have {
-			out.WriteString("0123456789abcdef0123456789abcdef01234567\trefs/heads/" + h + "\n")
-		}
-		return []byte(out.String()), nil
-	}
+func sandboxedReconciler(t *testing.T) Reconciler {
+	return Reconciler{Rex: rextest.New(t).Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
+		Run: run.Settings{Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}}}
 }
 
-func sandboxedReconciler(t *testing.T, git Runner) Reconciler {
-	return Reconciler{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
-		Run: run.Settings{Harnesses: map[string]config.Harness{
-			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
-			"plain": {Kind: "claude"},
-		}}}
-}
-
-const waitingReport = `{"state":"WAITING","summary":"question: [which](https://x.example) db?"}`
-const reviewReport = `{"state":"IN_REVIEW","summary":"done, see <https://x.example>","changes":[{"bookmark":"feat","title":"T","body":"B"}]}`
-
-func TestRefreshAppliesWaitingReportOnce(t *testing.T) {
+// The runs are settled once and reported among the other changes in record-id order, a batch
+// after its members; what the plan applies is only the rest.
+func TestRefreshReportsTheRunsItSettled(t *testing.T) {
 	t.Parallel()
-	ws := sandboxedWS(t, waitingReport)
+	const asks = `{"state":"WAITING","summary":"question: which db?"}`
 	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
-	rec := sandboxedReconciler(t, bookmarks(t))
+	v.add("a-batch", "state: IN_PROGRESS\nkind: batch\ntitle: b\nharness: box\nws: "+sandboxedWS(t, asks)+"\n")
+	v.add("b-member", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\nbatch: a-batch\n")
+	v.add("c-closed", "state: IN_PROGRESS\nkind: issue\nref: o/r#2\n")
+	v.add("d-asks", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, asks)+"\n")
+	v.add("e-silent", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, "")+"\n")
+	rec := sandboxedReconciler(t)
+	rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{
+		"o/r#1": {out: issue("OPEN", "", "")}, "o/r#2": {out: issue("CLOSED", "COMPLETED", byPR)}}}).run)
 
-	applied, skipped := v.run(rec)
-	want := []Applied{{Item: "w", From: "IN_PROGRESS", To: "WAITING", Summary: "question: which db?"}}
-	if len(applied) != 1 || !equalApplied(applied[0], want[0]) || applied[0].Report == "" {
-		t.Errorf("applied %+v, want %+v", applied, want)
+	plan := v.gather(rec)
+	if r := v.get("d-asks"); r.State != note.Waiting || r.Phase != record.PhaseQuestion || r.Report == "" {
+		t.Errorf("the run did not write its record: %+v", r)
 	}
-	if len(skipped) != 0 {
-		t.Errorf("skipped %+v", skipped)
+	if r := v.get("c-closed"); r.State != note.InProgress {
+		t.Errorf("the plan's own change is written before it is applied: %+v", r)
 	}
-	r := v.get("w")
-	if r.State != note.Waiting || r.Summary != "question: which db?" || r.Report != applied[0].Report {
-		t.Errorf("record %+v", r)
-	}
-
-	// Moved back to IN_PROGRESS within the same run with the same file there: not applied twice.
-	r.State, r.Summary = note.InProgress, "back at it"
-	if _, err := v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) { return "t", tx.Update(r) }); err != nil {
+	applied, skipped, err := v.apply(plan)
+	if err != nil {
 		t.Fatal(err)
 	}
-	before := v.all()
-	applied, skipped = v.run(rec)
-	if len(applied) != 0 || v.all() != before {
-		t.Errorf("applied %+v, vault changed:\n%s", applied, v.all())
+	var got []string
+	for _, a := range applied {
+		got = append(got, a.Item+" "+a.To)
 	}
-	if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "applied already") {
+	if want := []string{"c-closed DONE", "d-asks WAITING", "a-batch WAITING"}; !slices.Equal(got, want) {
+		t.Errorf("applied %q, want %q", got, want)
+	}
+	if applied[1].Summary != "question: which db?" || applied[1].Report == "" || !applied[1].Settled {
+		t.Errorf("applied %+v", applied[1])
+	}
+	if !slices.ContainsFunc(skipped, func(s Skipped) bool { return s.Item == "e-silent" && s.Reason == "no report yet" }) {
 		t.Errorf("skipped %+v", skipped)
 	}
-}
 
-func TestRefreshMarksInReviewReportAwaitingPublication(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, reviewReport)
-	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
-	applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat")))
-	if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishAwaiting {
-		t.Fatalf("applied %+v", applied)
-	}
-	r := v.get("w")
-	if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Report == "" || r.Summary != "done, see" {
-		t.Errorf("record %+v", r)
-	}
-	// Applying it again in the same run changes nothing.
 	before := v.all()
-	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before ||
-		len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "applied already") {
-		t.Errorf("second refresh in same run: applied %+v, skipped %+v", applied, skipped)
-	}
-	// Claimed for a new run, the exact same report bytes are applied once more, and not twice.
-	if _, err := v.store.Mutate(t.Context(), date, "t", func(tx *record.Tx) (string, error) {
-		r, err := tx.Get("w")
-		if err != nil {
-			return "", err
-		}
-		if err := r.Move(note.InReview, "in review: r#1", date); err != nil {
-			return "", err
-		}
-		if err := r.Claim("again", date); err != nil {
-			return "", err
-		}
-		return "t", tx.Update(r)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	firstHash := r.Report
-	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 1 ||
-		applied[0].Publish != run.PublishAwaiting || applied[0].Report != firstHash {
-		t.Fatalf("after claim: applied %+v, skipped %+v", applied, skipped)
-	}
-	before = v.all()
-	if applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before ||
-		len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "applied already") {
-		t.Errorf("second refresh after claim: applied %+v, skipped %+v", applied, skipped)
-	}
-}
-
-func TestRefreshSkipsABadReport(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ name, report, why string }{
-		{"unknown field", `{"state":"WAITING","summary":"stuck: x","pwn":1}`, "unknown field"},
-		{"bad state", `{"state":"DONE","summary":"x"}`, "want IN_REVIEW or WAITING"},
-		{"no such bookmark", reviewReport, "the clone has no such bookmark"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ws := sandboxedWS(t, c.report)
-			v := newVault(t)
-			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
-			before := v.all()
-			applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t)))
-			if len(applied) != 0 || v.all() != before {
-				t.Errorf("applied %+v; record changed", applied)
-			}
-			if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "report skipped") || !strings.Contains(skipped[0].Reason, c.why) {
-				t.Errorf("skipped %+v, want a reason with %q", skipped, c.why)
-			}
-		})
-	}
-}
-
-func TestRefreshWithoutAReportLeavesTheRecord(t *testing.T) {
-	t.Parallel()
-	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, "")+"\n")
-	// An unsandboxed harness's report file is not read at all, whatever it says.
-	v.add("p", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: plain\nws: "+sandboxedWS(t, waitingReport)+"\n")
-	before := v.all()
-	applied, skipped := v.run(sandboxedReconciler(t, bookmarks(t)))
-	if len(applied) != 0 || v.all() != before {
-		t.Errorf("applied %+v", applied)
-	}
-	if len(skipped) != 1 || skipped[0].Item != "w" || !strings.Contains(skipped[0].Reason, "no report yet") {
-		t.Errorf("skipped %+v", skipped)
-	}
-}
-
-// A worker that reported its changes ready and stopped is not stalled: its idle agent leaves the
-// record awaiting publication as it is.
-func TestAwaitingPublicationIsNotStalled(t *testing.T) {
-	t.Parallel()
-	const ws = "/ws/o/r/issue-1"
-	rx := rextest.New(t)
-	rx.Edit(func(s *rextest.State) {
-		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
-	})
-	v := newVault(t)
-	v.add("i1", "state: IN_PROGRESS\nkind: issue\nharness: box\npane: w1/p1\nws: "+ws+"\nreport: abc\npublish: awaiting\n")
-	v.add("i2", "state: IN_PROGRESS\nkind: issue\nharness: box\npane: w1/p1\nws: "+ws+"\n")
-	rec := sandboxedReconciler(t, bookmarks(t))
-	rec.Rex = rx.Client()
-	applied, _ := v.run(rec)
-	if len(applied) != 1 || applied[0].Item != "i2" || applied[0].To != "WAITING" {
-		t.Errorf("applied %+v, want only i2 stalled", applied)
-	}
-	if r := v.get("i2"); r.Phase != record.PhaseStalled {
-		t.Errorf("i2 %+v", r)
+	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+		t.Errorf("refreshed again: applied %+v", applied)
 	}
 }
 
@@ -215,7 +95,7 @@ func TestRecordWithReportStillMoves(t *testing.T) {
 	v := newVault(t)
 	v.add("w", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\nharness: box\nws: "+sandboxedWS(t, "")+"\nreport: abc\npublish: awaiting\n")
 	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("CLOSED", "COMPLETED", "")}}}
-	rec := sandboxedReconciler(t, bookmarks(t))
+	rec := sandboxedReconciler(t)
 	rec.Tracker = tracker.NewGitHub(gh.run)
 	applied, skipped := v.run(rec)
 	if len(applied) != 1 || applied[0].To != "DONE" {
@@ -226,395 +106,181 @@ func TestRecordWithReportStillMoves(t *testing.T) {
 	}
 }
 
-// A later WAITING report ends the wait on the publisher.
-func TestWaitingReportClearsPublish(t *testing.T) {
+// The follow-ups a record still owes are filed before any record is checked, and reported after
+// the other changes.
+func TestRefreshFilesOwedFollowupsFirst(t *testing.T) {
 	t.Parallel()
 	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\nharness: box\nws: "+sandboxedWS(t, waitingReport)+"\nreport: old\npublish: awaiting\n")
-	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t))); len(applied) != 1 {
-		t.Fatalf("applied %+v", applied)
-	}
-	if r := v.get("w"); r.State != note.Waiting || r.Phase != record.PhaseQuestion {
-		t.Errorf("record %+v", r)
-	}
-}
-
-// Claiming a record again drops the mark of its earlier run.
-func TestClaimClearsPublish(t *testing.T) {
-	t.Parallel()
-	r := &record.Record{ID: "x", State: note.Waiting, Phase: record.PhaseAwaiting}
-	if err := r.Claim("again", date); err != nil || r.Phase != "" {
-		t.Errorf("%+v, %v", r, err)
-	}
-}
-
-// TestReports: what bosun's probe is told is what refresh would apply.
-func TestReports(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, reviewReport)
-	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
-	v.add("p", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: plain\nws: "+sandboxedWS(t, waitingReport)+"\n")
-	v.add("bad", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, `{"state":"DONE"}`)+"\n")
-	rec := sandboxedReconciler(t, bookmarks(t, "feat"))
-	news := func() map[string]string {
-		return rec.Reports(t.Context(), []*record.Record{v.get("w"), v.get("p"), v.get("bad")})
-	}
-	got := news()
-	if len(got) != 1 || got["w"] == "" {
-		t.Fatalf("Reports = %v, want w alone", got)
-	}
-	v.run(rec)
-	if after := news(); len(after) != 0 {
-		t.Errorf("Reports once applied = %v", after)
-	}
-}
-
-// A worker that idles on a report naming a bookmark it never made waits with that reason, and
-// the report is read until it passes.
-func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name, refused, fixed, why string
-		state                     note.State
-		phase                     record.Phase
-		summary                   string
-	}{
-		{"missing bookmark", reviewReport, reviewReport, `bookmark "feat": the clone has no such bookmark`,
-			note.InProgress, record.PhaseAwaiting, "done, see"},
-		{"report with no summary", reviewReport, `{"state":"IN_REVIEW","changes":[{"bookmark":"feat","title":"T"}]}`,
-			"no such bookmark", note.InProgress, record.PhaseAwaiting, "its report passes now"},
-		{"rewritten to a question", `{"state":"WAITING","summary":"which db?"}`, waitingReport, "must start with question:",
-			note.Waiting, record.PhaseQuestion, "question: which db?"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ws := sandboxedWS(t, c.refused)
-			rx := rextest.New(t)
-			rx.Edit(func(s *rextest.State) {
-				s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
-			})
-			v := newVault(t)
-			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
-			rec := sandboxedReconciler(t, bookmarks(t))
-			rec.Rex = rx.Client()
-
-			v.run(rec)
-			r := v.get("w")
-			if r.State != note.Waiting || !strings.HasPrefix(r.Summary, run.ReportRefusedPrefix) ||
-				!strings.Contains(r.Summary, c.why) || !r.Asks() || r.Phase != record.PhaseRefusedReport {
-				t.Fatalf("record %+v", r)
-			}
-			// Still refused for the same reason: nothing to write.
-			before := v.all()
-			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-				t.Errorf("applied %+v", applied)
-			}
-
-			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(c.fixed), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			rec.Git = bookmarks(t, "feat")
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("Reports = %v, want w", got)
-			}
-			applied, skipped := v.run(rec)
-			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != c.state.String() {
-				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
-			}
-			if r = v.get("w"); r.State != c.state || r.Phase != c.phase || r.Summary != c.summary || r.Report == "" {
-				t.Errorf("record %+v", r)
-			}
-		})
-	}
-}
-
-// A refused record whose report now fails another check says the new reason.
-func TestRefusedReportReasonFollowsTheFile(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, reviewReport)
-	v := newVault(t)
-	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \"stalled: report skipped: old; worker idle in pane w1/p1\"\n")
-	v.run(sandboxedReconciler(t, bookmarks(t)))
-	if r := v.get("w"); r.State != note.Waiting || !strings.Contains(r.Summary, `bookmark "feat"`) {
-		t.Errorf("record %+v", r)
-	}
-}
-
-// A record WAITING on its worker's question: or stuck: report has its report read again: an
-// unchanged WAITING summary writes nothing, a new question or reason rewrites the summary, and
-// an IN_REVIEW report resumes and marks it awaiting publication.
-func TestWaitingReportIsReadAgain(t *testing.T) {
-	t.Parallel()
-	for _, initial := range []struct{ name, report, summary string }{
-		{"question", waitingReport, "question: which db?"},
-		{"stuck", `{"state":"WAITING","summary":"stuck: missing fixture"}`, "stuck: missing fixture"},
-	} {
-		t.Run(initial.name, func(t *testing.T) {
-			t.Parallel()
-			ws := sandboxedWS(t, initial.report)
-			v := newVault(t)
-			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
-			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
-
-			// First refresh applies the worker's WAITING report.
-			applied, skipped := v.run(rec)
-			if len(applied) != 1 || applied[0].To != "WAITING" || len(skipped) != 0 {
-				t.Fatalf("initial: applied %+v, skipped %+v", applied, skipped)
-			}
-			firstHash := v.get("w").Report
-			if firstHash == "" {
-				t.Fatal("expected report hash on record")
-			}
-
-			// Unchanged WAITING report: Reports is empty and refresh commits nothing.
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
-				t.Errorf("Reports on unchanged file = %v, want empty", got)
-			}
-			before := v.all()
-			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-				t.Errorf("unchanged: applied %+v, vault changed", applied)
-			}
-
-			// Rewritten file with different bytes but the same WAITING summary: still writes nothing.
-			sameSummary := `{ "state": "WAITING", "summary": "` + initial.summary + `" }`
-			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(sameSummary), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
-				t.Errorf("Reports on same WAITING summary = %v, want empty", got)
-			}
-			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-				t.Errorf("same summary: applied %+v, vault changed", applied)
-			}
-
-			// Rewritten file with a different WAITING summary: rewrites summary and hash.
-			nextWaiting := `{"state":"WAITING","summary":"question: postgres or sqlite?"}`
-			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(nextWaiting), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("Reports on new question = %v, want w", got)
-			}
-			applied, skipped = v.run(rec)
-			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" ||
-				applied[0].Summary != "question: postgres or sqlite?" {
-				t.Fatalf("new waiting: applied %+v, skipped %+v", applied, skipped)
-			}
-			r := v.get("w")
-			if r.State != note.Waiting || r.Summary != "question: postgres or sqlite?" || r.Report == firstHash || r.Report == "" {
-				t.Errorf("record after new waiting = %+v", r)
-			}
-
-			// Answered in pane, worker writes IN_REVIEW: resumes to IN_PROGRESS awaiting publication.
-			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("Reports on IN_REVIEW = %v, want w", got)
-			}
-			applied, skipped = v.run(rec)
-			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
-				applied[0].Publish != run.PublishAwaiting {
-				t.Fatalf("in review: applied %+v, skipped %+v", applied, skipped)
-			}
-			r = v.get("w")
-			if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Summary != "done, see" || r.Report == "" {
-				t.Errorf("record after IN_REVIEW = %+v", r)
-			}
-		})
-	}
-}
-
-// A WAITING record whose summary did not come from a worker's report (set by hand,
-// escalated from, publish refused) or whose checkout is gone is not read.
-func TestWaitingRecordNotFromReportIsNotRead(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, reviewReport)
-	cases := []struct{ name, fm string }{
-		{"summary set by hand", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"waiting on design\"\n"},
-		{"question set by hand without report", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nsummary: \"question: set by hand\"\n"},
-		{"escalated from", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"escalated from basic-implementation; stuck: hard\"\n"},
-		{"publish refused", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\npublish: refused\nsummary: \"publish refused: size: too big\"\n"},
-		{"checkout gone", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nreport: oldhash\nsummary: \"question: which db?\"\n"},
-		{"checkout missing on disk", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + filepath.Join(t.TempDir(), "o", "r", "missing") + "\nreport: oldhash\nsummary: \"question: which db?\"\n"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			v := newVault(t)
-			v.add("w", c.fm)
-			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); len(got) != 0 {
-				t.Errorf("Reports = %v, want empty", got)
-			}
-			before := v.all()
-			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-				t.Errorf("applied %+v, vault changed:\n%s", applied, v.all())
-			}
-		})
-	}
-}
-
-// An answered WAITING worker that writes a bad report and goes idle surfaces the refusal reason,
-// and keeps having its report read once fixed.
-func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, waitingReport)
-	rx := rextest.New(t)
-	rx.Edit(func(s *rextest.State) {
-		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
-	})
-	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
-	rec := sandboxedReconciler(t, bookmarks(t))
-	rec.Rex = rx.Client()
-
-	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].To != "WAITING" {
-		t.Fatalf("initial waiting: applied %+v", applied)
-	}
-	// Worker writes an IN_REVIEW report whose bookmark does not exist and is idle.
-	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	applied, skipped := v.run(rec)
-	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "WAITING" || len(skipped) != 0 {
-		t.Fatalf("refused: applied %+v, skipped %+v", applied, skipped)
-	}
-	if r := v.get("w"); r.State != note.Waiting || !strings.HasPrefix(r.Summary, run.ReportRefusedPrefix) ||
-		!strings.Contains(r.Summary, `bookmark "feat"`) {
-		t.Fatalf("record after refusal = %+v", r)
-	}
-	// Once the bookmark exists, the report applies as usual.
-	rec.Git = bookmarks(t, "feat")
-	applied, skipped = v.run(rec)
-	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
-		applied[0].Publish != run.PublishAwaiting {
-		t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
-	}
-}
-
-// A question: summary reworded by hand is still a question: the phase stays, and the worker's
-// next report is read as before.
-func TestRewordedQuestionKeepsItsPhase(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, waitingReport)
-	v := newVault(t)
-	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+ws+"\n")
-	rec := sandboxedReconciler(t, bookmarks(t, "feat"))
-	v.run(rec)
-	if r := v.get("w"); r.Phase != record.PhaseQuestion {
-		t.Fatalf("record %+v", r)
-	}
-	if _, err := v.store.Update(t.Context(), date, "test", "w", func(r *record.Record) error {
-		r.Summary = "the database one" // reworded by hand
+	v.add("a", "state: IN_PROGRESS\nkind: issue\nref: o/r#1\n")
+	v.add("z", "state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\n")
+	if _, err := v.store.Update(t.Context(), date, "test", "z", func(r *record.Record) error {
+		r.Followups = []record.Followup{{Key: "h/1", Repo: "o/r", Title: "found", Body: "b\nmarker\n", Pending: true}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	before := v.all()
-	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+	filer := trackertest.New(t)
+	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("CLOSED", "COMPLETED", byPR)}}}
+	rec := sandboxedReconciler(t)
+	rec.Run.Filer = filer
+	rec.Tracker = tracker.NewGitHub(func(ctx context.Context, args ...string) ([]byte, error) {
+		if len(filer.Filed()) != 1 {
+			t.Error("a record was checked before the follow-ups were filed")
+		}
+		return gh.run(ctx, args...)
+	})
+	applied, _ := v.run(rec)
+	if len(applied) != 2 || applied[0].Item != "a" || applied[1].Item != "z" || len(applied[1].Followups) != 1 {
 		t.Fatalf("applied %+v", applied)
 	}
-	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
+	if f := v.get("z").Followups; len(f) != 1 || f[0].URL != applied[1].Followups[0] || f[0].Pending {
+		t.Errorf("record %+v", f)
+	}
+}
+
+// A record that reads but cannot be written is skipped with why, and stops no other's.
+func TestRefreshSkipsARunItCannotWrite(t *testing.T) {
+	t.Parallel()
+	const asks = `{"state":"WAITING","summary":"question: which db?"}`
+	v := newVault(t)
+	v.add("a", "state: IN_PROGRESS\nkind: issue\ntitle: t\nlabels: [\"\"]\nharness: box\nws: "+sandboxedWS(t, asks)+"\n")
+	v.add("b", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, asks)+"\n")
+	applied, skipped := v.run(sandboxedReconciler(t))
+	if len(applied) != 1 || applied[0].Item != "b" || applied[0].To != "WAITING" {
+		t.Errorf("applied %+v", applied)
+	}
+	if len(skipped) != 1 || skipped[0].Item != "a" || !strings.Contains(skipped[0].Reason, "label") {
+		t.Errorf("skipped %+v", skipped)
+	}
+}
+
+// A refresh that fails once runs are settled names them in its error: they are written.
+func TestInterruptedNamesTheSettledRuns(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("d", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, `{"state":"WAITING","summary":"question: which db?"}`)+"\n")
+	failed := errors.New("vault down")
+	err := v.gather(sandboxedReconciler(t)).Interrupted(failed)
+	if !errors.Is(err, failed) || err.Error() != "vault down (already written: d WAITING)" {
+		t.Errorf("err %v", err)
+	}
+	if err := v.gather(sandboxedReconciler(t)).Interrupted(failed); err != failed {
+		t.Errorf("nothing written: err %v", err)
+	}
+}
+
+// A run lock that cannot be had stops the refresh with why.
+func TestRefreshStopsWhenARunCannotBeSettled(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\nws: "+sandboxedWS(t, "")+"\n")
+	recs, err := v.store.List(nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	applied, skipped := v.run(rec)
-	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" {
-		t.Fatalf("applied %+v, skipped %+v", applied, skipped)
+	rec := sandboxedReconciler(t)
+	rec.Run.Store, rec.Run.Date = v.store, date
+	ctx, cancel := context.WithCancel(t.Context())
+	unlock, err := v.store.Engine.LockRun(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r := v.get("w"); r.Phase != record.PhaseAwaiting {
-		t.Errorf("record %+v", r)
-	}
-}
-
-// A record refresh moved to WAITING because its worker stalled or exited is read again: the
-// report its worker writes later is applied.
-func TestStoppedWorkersLaterReportIsApplied(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ name, summary string }{
-		{"stalled", "stalled: worker idle in pane w1/p1"},
-		{"exited", "worker exited: pane w1/p1 is gone"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ws := sandboxedWS(t, reviewReport)
-			v := newVault(t)
-			v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \""+c.summary+"\"\n")
-			rec := sandboxedReconciler(t, bookmarks(t, "feat"))
-			if got := rec.Reports(t.Context(), []*record.Record{v.get("w")}); got["w"] == "" {
-				t.Errorf("Reports = %v, want w", got)
-			}
-			applied, skipped := v.run(rec)
-			if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
-				applied[0].Publish != run.PublishAwaiting {
-				t.Fatalf("applied %+v, skipped %+v", applied, skipped)
-			}
-			if r := v.get("w"); r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Report == "" {
-				t.Errorf("record %+v", r)
-			}
-		})
+	defer unlock()
+	cancel()
+	if plan := rec.Gather(ctx, recs); !errors.Is(plan.Err(), context.Canceled) {
+		t.Errorf("err %v, want canceled", plan.Err())
 	}
 }
 
-// A worker that is gone, leaving a report that fails a check, waits with that reason, and the
-// report is read until it passes.
-func TestExitedWorkersRefusedReportSaysWhy(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct{ name, fm string }{
-		{"gone while in progress", "state: IN_PROGRESS\n"},
-		{"gone while stalled", "state: WAITING\nsummary: \"stalled: worker idle in pane w1/p1\"\n"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ws := sandboxedWS(t, reviewReport)
-			v := newVault(t)
-			v.add("w", c.fm+"kind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
-			rec := sandboxedReconciler(t, bookmarks(t))
-
-			v.run(rec)
-			r := v.get("w")
-			if r.State != note.Waiting || r.Phase != record.PhaseRefusedReport || !strings.HasPrefix(r.Summary, run.ReportRefusedPrefix) ||
-				!strings.Contains(r.Summary, `bookmark "feat": the clone has no such bookmark`) ||
-				!strings.HasSuffix(r.Summary, "worker exited: pane w1/p1 is gone") || !r.WaitsOnDeveloper() {
-				t.Fatalf("record %+v", r)
-			}
-			before := v.all()
-			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-				t.Errorf("applied %+v", applied)
-			}
-			rec.Git = bookmarks(t, "feat")
-			applied, skipped := v.run(rec)
-			if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishAwaiting {
-				t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
-			}
-		})
+// checkout makes an empty directory that reads as a sandboxed run's clone, or, for a project, a
+// checkout, of kind .jj or .git.
+func checkout(t *testing.T, path, kind string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(path, kind, "repo"), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	return path
 }
 
-// A WAITING record with a summary set by hand is left alone, whatever its checkout holds.
-func TestHandWrittenSummaryIsLeftAlone(t *testing.T) {
+// A clone whose commits cannot be fetched stays, and its record is skipped with why.
+func TestRefreshSkipsFailedCloneFetch(t *testing.T) {
 	t.Parallel()
-	ws := sandboxedWS(t, reviewReport)
+	ws := checkout(t, filepath.Join(t.TempDir(), "o", "r", "issue-1"), ".jj")
+	project := checkout(t, filepath.Join(t.TempDir(), "r"), ".jj")
 	v := newVault(t)
-	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: waiting on design\n")
-	before := v.all()
-	if applied, _ := v.run(sandboxedReconciler(t, bookmarks(t, "feat"))); len(applied) != 0 || v.all() != before {
-		t.Errorf("applied %+v, vault changed:\n%s", applied, v.all())
+	v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
+	_, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(), Git: noGit,
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
+		JJ: func(_ context.Context, args ...string) ([]byte, error) {
+			if slices.Contains(args, "fetch") {
+				return nil, errors.New("network down")
+			}
+			return nil, nil
+		}})
+	if len(skipped) != 1 || skipped[0].Item != "i1" || !strings.Contains(skipped[0].Reason, "network down") ||
+		!strings.Contains(skipped[0].Reason, "retried next refresh") {
+		t.Errorf("skipped %+v", skipped)
+	}
+	if _, err := os.Lstat(ws); err != nil {
+		t.Errorf("the clone is gone: %v", err)
+	}
+	if r := v.get("i1"); r.WS != ws {
+		t.Errorf("ws dropped: %+v", r)
 	}
 }
 
-// A rex that cannot say what the worker does leaves a refused record's summary as it is, rather
-// than calling a gone worker idle.
-func TestRefusedReportSummaryKeptWhenRexFails(t *testing.T) {
+// A refresh sweeps the fetch-back branches of the runs that are over, one whose checkout it
+// removes itself included, and keeps a live run's.
+func TestRefreshSweepsStaleBranches(t *testing.T) {
 	t.Parallel()
-	ws := sandboxedWS(t, reviewReport)
+	project := checkout(t, filepath.Join(t.TempDir(), "r"), ".git")
 	v := newVault(t)
-	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \"stalled: report skipped: old; worker exited: pane w1/p1 is gone\"\n")
-	rec := sandboxedReconciler(t, bookmarks(t))
-	rec.Rex = rex.New(filepath.Join(t.TempDir(), "no-rex"), nil)
-	before := v.all()
-	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-		t.Errorf("applied %+v, vault:\n%s", applied, v.all())
+	v.add("over", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nws: /ws/o/r/over-1\nclosed: 2026-10-01\n")
+	v.add("live", "state: IN_REVIEW\nkind: issue\nrepo: o/r\nref: o/r#2\nws: /ws/o/r/live-1\n")
+	var deleted []string
+	git := func(_ context.Context, args ...string) ([]byte, error) {
+		switch {
+		case slices.Contains(args, "for-each-ref"):
+			return []byte("refs/heads/qm/over-1/feat\nrefs/heads/qm/live-1/feat\nrefs/heads/qm/orphan/feat\n"), nil
+		case slices.Contains(args, "update-ref"):
+			deleted = append(deleted, args[len(args)-1])
+		}
+		return nil, nil
+	}
+	v.run(Reconciler{Rex: rextest.New(t).Client(), Git: git,
+		Tracker:  tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#2": {out: issue("OPEN", "", "")}}}).run),
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}})
+	if want := []string{"refs/heads/qm/over-1/feat", "refs/heads/qm/orphan/feat"}; !slices.Equal(deleted, want) {
+		t.Errorf("deleted %q, want %q", deleted, want)
+	}
+}
+
+// The checkout a rework left spare goes once its run is published and the run's tab is closed,
+// and the run's own once the record is finished.
+func TestRefreshRemovesTheSpareCheckout(t *testing.T) {
+	t.Parallel()
+	const own, spare = "/ws/o/r/issue-1+rework", "/ws/o/r/issue-1"
+	v := newVault(t)
+	v.add("r-1", "state: IN_REVIEW\nkind: issue\nref: o/r#1\npr: o/r#5\nphase: published\npane: w1/p1\nws: "+own+"\nspare_ws: "+spare+"\n")
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+	})
+	replies := map[string]reply{"o/r#1": {out: issue("OPEN", "", "")}}
+	rec := Reconciler{Rex: rx.Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
+		Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: replies}).run)}
+
+	applied, _ := v.run(rec)
+	if r := v.get("r-1"); r.Pane != "" || r.SpareWS != spare || rx.Writes() != "close w1/t1\n" {
+		t.Fatalf("applied %+v, record %+v", applied, r)
+	}
+	applied, _ = v.run(rec)
+	if r := v.get("r-1"); r.SpareWS != "" || r.WS != own || len(applied) != 1 || applied[0].Workspace != spare {
+		t.Fatalf("applied %+v, record %+v", applied, r)
+	}
+	replies["o/r#1"] = reply{out: issue("CLOSED", "COMPLETED", byPR)}
+	applied, _ = v.run(rec)
+	if r := v.get("r-1"); r.State != note.Done || r.WS != "" || len(applied) != 1 || applied[0].Workspace != own {
+		t.Fatalf("applied %+v, record %+v", applied, r)
 	}
 }

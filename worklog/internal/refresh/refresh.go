@@ -3,12 +3,12 @@
 // says why it left every other record it checked as it was.
 //
 // Refresh runs in two steps, so nothing outside the vault runs under its lock:
-// [Reconciler.Gather] reads the records and asks gh and rex about them (from the first record with
-// a run on, under package run's lock, until [Plan.Close]; the publisher records a run's branch names
-// on its record before its first push), and
+// [Reconciler.Gather] reads the records and asks gh and rex about them, and
 // [Plan.Apply], inside a record mutation, applies what the evidence proved to the records as they
-// then are, skipping one that changed meanwhile. It reads no bucket and no day's note: a record
-// is one work item, whatever the day (ADR 0021).
+// then are, skipping one that changed meanwhile. A record's run is not the plan's: package run
+// settles it during Gather, and writes the record itself (ADR 0028); the plan only reports it.
+// Refresh reads no bucket and no day's note: a record is one work item, whatever the day
+// (ADR 0021).
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
@@ -34,20 +34,20 @@
 //     member is DROPPED), closing its tab and removing its checkout in the same refresh. A batch
 //     with any open member, or with none, stays open.
 //   - the run, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025), which
-//     package run looks at and publishes: the worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
-//     input. A WAITING report moves the record with its sanitised summary; an IN_REVIEW
-//     one marks it `phase: awaiting` for the publisher, or `phase: review` while a project's
-//     reviewer reads it; one that fails a check, or was applied already (its hash is
+//     package run settles: the worker's `.quartermaster/report.json`, read from the checkout's
+//     working directory as hostile input. A WAITING report moves the record with its sanitised
+//     summary; an IN_REVIEW one marks it `phase: awaiting` for the publisher, or `phase: review`
+//     while a project's reviewer reads it; one that fails a check, or was applied already (its hash is
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
-//     because its report was refused ([run.ReportRefusedPrefix]) is read too, and moves on once the
+//     because its report was refused is read too, and moves on once the
 //     report passes; so is one WAITING in phase question or stuck on its worker's own report, once
 //     the worker writes another summary or an IN_REVIEW report; and so is one whose worker
 //     stalled or exited, once the worker writes a report.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
-//     since its dispatch: its pane gone, or no agent in it, is a worker that exited, and the
+//     since its dispatch, which package run asks about too: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
 //     the name the dispatch gave it stopped without moving its item: it goes to WAITING with
-//     [run.StalledPrefix], for attention to list. Either stopped worker's summary names why its
+//     a summary starting `stalled:`, for attention to list. Either stopped worker's summary names why its
 //     report was refused when it left one that failed a check. A working or renamed agent, and a session's, move nothing.
 //   - rex, for a TODO record with a pane and no ws (from a send): its pane gone from rex drops
 //     `pane` while keeping the record TODO, so bosun can pick it. A pane rex still lists is kept
@@ -91,6 +91,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -136,27 +137,20 @@ type Reconciler struct {
 	BlockedPanes *BlockedPanes
 }
 
-// Applied is one change refresh made to the note.
+// Applied is one change refresh made to the note: what a run may write too, as package run reports
+// it, and what only refresh does.
 type Applied struct {
-	Item    string   `json:"item" jsonschema:"the record's id"`
-	Ref     string   `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
-	From    string   `json:"from" jsonschema:"the state it was in"`
-	To      string   `json:"to" jsonschema:"the state it is in; the same as from for a reply"`
-	Summary string   `json:"summary,omitempty" jsonschema:"the evidence, written as its summary, its URLs moved to pr and links"`
-	Status  string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
-	Links   []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
-	Task    string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
-	Pane    string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch or triage, or a TODO record whose send pane is gone: the pane dropped from its marker, or from its old panes"`
-	Tab     string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch or triage: the tab closed with it; absent when it was gone already or is kept"`
+	run.Applied
+	Status string   `json:"status,omitempty" jsonschema:"an item sent to another repo: the status its reply set"`
+	Links  []string `json:"links,omitempty" jsonschema:"an item sent to another repo: the links from its reply added to its line"`
+	Task   string   `json:"task,omitempty" jsonschema:"a DONE item whose private task (ADR 0017) was open: the task closed, as beadwork:owner/repo/<task>"`
+	Pane   string   `json:"pane,omitempty" jsonschema:"a finished fresh dispatch or triage, or a TODO record whose send pane is gone: the pane dropped from its marker, or from its old panes"`
+	Tab    string   `json:"tab,omitempty" jsonschema:"a finished fresh dispatch or triage: the tab closed with it; absent when it was gone already or is kept"`
 	// Workspace is set with Pane, or alone for a record whose tab was closed already.
-	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
-	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
-	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's recommendations (the review stage); rework, a second agent implements the work again; respond, a new agent answers the review's recommendations; held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
-	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
-	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
-	Blocked   string   `json:"blocked,omitempty" jsonschema:"blocked or unblocked: its pane's agent now waits at a prompt, or no longer does"`
-	Followups []string `json:"followups,omitempty" jsonschema:"a sandboxed worker's follow-ups filed as issues: their URLs"`
+	Workspace string `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
+	Blocked   string `json:"blocked,omitempty" jsonschema:"blocked or unblocked: its pane's agent now waits at a prompt, or no longer does"`
+	// Settled says the record's run wrote this, in a commit of its own, before the plan was applied.
+	Settled bool `json:"-"`
 }
 
 // Skipped is a work item refresh checked and left as it was.
@@ -182,23 +176,39 @@ type Plan struct {
 	held         []Held
 	keptTabs     []KeptTab
 	warnings     []string
-	panes        []paneOp            // what records say of their panes (panes.go), changed after the moves
-	oldPanes     []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
-	triage       []triageOp          // the triage records' changes (triage.go), made after the moves
-	followed     []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
-	spares       []spare             // runs' spare checkouts removed (spare.go), made after the moves
-	watch        watched             // what was read of GitHub, kept by KeepRead (watch.go)
-	keptState    timeSnapshot        // kept-tab timestamps, saved by KeepKeptTabs (kept.go)
-	blockedState timeSnapshot        // blocked-pane timestamps, saved by KeepBlockedPanes (panes.go)
-	hold         *run.Hold           // the run lock, when a record had a run
+	panes        []paneOp             // what records say of their panes (panes.go), changed after the moves
+	oldPanes     []oldPaneOp          // triage agents' old panes to drop (rex.go), after the panes
+	triage       []triageOp           // the triage records' changes (triage.go), made after the moves
+	followed     []Applied            // follow-ups retried, written already (run.go), reported after the moves
+	spares       []spare              // runs' spare checkouts removed (spare.go), made after the moves
+	watch        watched              // what was read of GitHub, kept by KeepRead (watch.go)
+	keptState    timeSnapshot         // kept-tab timestamps, saved by KeepKeptTabs (kept.go)
+	blockedState timeSnapshot         // blocked-pane timestamps, saved by KeepBlockedPanes (panes.go)
+	runs         []engine.FilesResult // what the runs settled while gathering wrote (run.go)
+	err          error                // why gathering stopped; nil when it did not
 }
 
-// Err is why the plan could not be gathered: the run lock was not taken.
-func (p Plan) Err() error { return p.hold.Err() }
+// Err is why the plan could not be gathered: a run's lock was not taken, or what a run proved could
+// not be written. The runs settled before it are written.
+func (p Plan) Err() error { return p.err }
 
-// Close releases the run lock the plan holds (package run), if any. The caller calls it once the
-// plan is applied and written, or given up on.
-func (p Plan) Close() { p.hold.Close() }
+// Interrupted is err, which kept the plan from being applied, naming what the runs settled while it
+// was gathered wrote: it is on their records, and no later refresh reports it.
+func (p Plan) Interrupted(err error) error {
+	var done []string
+	for _, m := range p.moves {
+		if m.Settled {
+			done = append(done, strings.TrimSpace(m.Item+" "+m.To+" "+m.PR))
+		}
+	}
+	for _, a := range p.followed {
+		done = append(done, strings.TrimSpace(a.Item+" "+strings.Join(a.Followups, " ")))
+	}
+	if len(done) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w (already written: %s)", err, strings.Join(done, ", "))
+}
 
 // Held returns the sandboxed runs whose publish Gather held for the signing agent, in record-id
 // order.
@@ -211,12 +221,6 @@ func (p Plan) Held() []Held {
 // record-id order.
 func (p Plan) KeptTabs() []KeptTab {
 	return slices.Clone(p.keptTabs)
-}
-
-func (p *Plan) recordHeld(m move, held string) {
-	if held != "" {
-		p.held = append(p.held, Held{Item: m.Item, Ref: m.Ref, Reason: held})
-	}
 }
 
 // Warnings returns the findings Gather made that are not about one record's move, one line each:
@@ -236,13 +240,10 @@ type move struct {
 	from      note.State
 	state     note.State // the state it moves to
 	kind      record.Kind
-	summary   string      // the record's summary when read, which an acked status builds on
-	ack       string      // the summary an acked status writes
-	wasStatus string      // the sent status when read, which Status replaces
-	pane, ws  string      // the marker when read
-	run       *run.Update // what a sandboxed run proves (package run); nil for any other move
-	// followups are those of the report applied (run.Update.Followups).
-	followups []record.Followup
+	summary   string // the record's summary when read, which an acked status builds on
+	ack       string // the summary an acked status writes
+	wasStatus string // the sent status when read, which Status replaces
+	pane, ws  string // the marker when read
 }
 
 // gatherer is one Gather's state: what it asked once and reuses.
@@ -262,12 +263,19 @@ type gatherer struct {
 // order given, and returns what the answers prove. recs is every record of the vault: the
 // triage step looks a candidate's ref up among them. A DONE or DROPPED record's finished fresh
 // dispatch has its tab closed here, then its checkout removed, and its pane and ws dropped by
-// Apply; so does a record the plan moves to DONE or DROPPED. The caller closes the plan.
+// Apply; so does a record the plan moves to DONE or DROPPED.
+//
+// A record with a run is settled in its turn, and written then. What the order of that matters to
+// is kept by it: the follow-ups owed are filed before any record is checked, so a publish lists
+// them, and a batch comes after its members, whose moves it counts.
 func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	members := map[string][]*record.Record{}
 	g := &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, members: members}
-	p := Plan{hold: &run.Hold{}}
-	recs, p.followed, p.warnings = g.deps().RetryFollowups(ctx, p.hold, recs)
+	var p Plan
+	recs = g.retryFollowups(ctx, &p, recs)
+	if p.err != nil {
+		return p
+	}
 	if g.Watch != nil {
 		var warnings []string
 		g.watched, warnings = g.Watch.read(ctx, recs)
@@ -294,7 +302,9 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 			}
 			continue
 		}
-		g.item(ctx, &p, rec)
+		if g.item(ctx, &p, rec); p.err != nil {
+			return p
+		}
 	}
 	states := map[string]note.State{}
 	for _, rec := range recs {
@@ -306,11 +316,20 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		}
 	}
 	for _, rec := range batches {
-		g.batch(ctx, &p, rec, members[rec.ID], states)
+		if g.batch(ctx, &p, rec, members[rec.ID], states); p.err != nil {
+			return p
+		}
 	}
 	g.spares(ctx, recs, &p)
 	g.panes(ctx, recs, &p)
-	g.sweepStaleBookmarks(ctx, recs, &p)
+	removed := map[string]bool{}
+	for _, m := range p.moves {
+		removed[m.Workspace] = true
+	}
+	for _, s := range p.spares {
+		removed[s.ws] = true
+	}
+	p.warnings = append(p.warnings, g.deps().SweepBookmarks(ctx, recs, removed)...)
 	g.triage(ctx, recs, &p)
 	g.triageAgents(ctx, recs, &p)
 	for _, rec := range triagePanes {
@@ -344,7 +363,7 @@ func (g *gatherer) batch(ctx context.Context, p *Plan, rec *record.Record, ms []
 		g.item(ctx, p, rec, fmt.Sprintf("%d of %d members still open", open, len(ms)))
 		return
 	}
-	m := move{Applied: Applied{Item: rec.ID, From: from.String()}, from: from, kind: rec.Kind,
+	m := move{Applied: Applied{Applied: run.Applied{Item: rec.ID, From: from.String()}}, from: from, kind: rec.Kind,
 		summary: rec.Summary, pane: rec.Pane, ws: rec.WS}.transition(to, summary)
 	if rec.WS != "" {
 		var reason string
@@ -397,7 +416,7 @@ func sentStatus(r *record.Record) string {
 	return statusSent
 }
 
-// item checks one record: GitHub first, as the strongest evidence, then its worker, then a
+// item checks one record: GitHub first, as the strongest evidence, then its run, then a
 // reply. The first that proves a change wins.
 func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraReasons ...string) {
 	from := rec.State
@@ -433,41 +452,20 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		}
 		reasons = append(reasons, e.reason)
 	}
-	awaiting, refused := false, ""
-	// A sandboxed worker has no worklog tool: it says it is done, or stuck, in its report file,
-	// which outranks its exiting.
-	if runs := g.runs(); runs.Has(rec) {
-		checked = true
-		l := runs.Look(ctx, p.hold, rec, g.members[rec.ID], run.Ask{})
-		if l.Record != nil {
-			// Read under the run lock: what is checked from here on is that record.
-			rec = l.Record
-			from, status, m = rec.State, sentStatus(rec), itemMove(rec)
-		}
-		p.warnings = append(p.warnings, l.Warnings...)
-		p.recordHeld(m, l.Held)
-		if l.Skipped != "" {
-			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: l.Skipped})
-		}
-		if l.Update != nil {
-			p.moves = append(p.moves, m.with(l.Update))
-		}
-		if l.Settled {
+	// A fresh dispatch's record has a run: what the worker reported, or that it stopped. A
+	// session's pane, recorded by a send (no ws), is the user's agent, and its leaving says
+	// nothing of the record.
+	if rec.WS != "" {
+		now, why, settled := g.settle(ctx, p, rec)
+		if settled {
 			return
 		}
-		reasons = append(reasons, l.Reasons...)
-		awaiting, refused = l.Awaiting, l.Refused
-	}
-	// Only a fresh dispatch's worker (ws) exiting moves its record: a session's pane, recorded by
-	// a send, is the user's agent, and its leaving says nothing of the record.
-	if rec.Pane != "" && rec.WS != "" && from == note.InProgress && !awaiting {
-		checked = true
-		stopped, reason := g.runs().Worker(ctx, rec.Pane, rec.WS)
-		if stopped.Summary != "" {
-			p.moves = append(p.moves, m.with(run.StoppedUpdate(rec, stopped, refused)))
-			return
+		rec = now // what is checked from here on
+		from, status, m = rec.State, sentStatus(rec), itemMove(rec)
+		if why != "" {
+			checked = true
+			reasons = append(reasons, why)
 		}
-		reasons = append(reasons, reason)
 	}
 	// An IN_REVIEW record's worker has nothing left to do once its PR is up: its tab closes, and
 	// its checkout stays for unblock to reuse.
@@ -546,7 +544,7 @@ func (g *gatherer) todoPane(ctx context.Context, p *Plan, rec *record.Record) (d
 	}
 	gone, reason := g.paneGone(ctx, rec.Pane)
 	if gone {
-		m := move{Applied: Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String(), Pane: rec.Pane},
+		m := move{Applied: Applied{Applied: run.Applied{Item: rec.ID, From: rec.State.String(), To: rec.State.String()}, Pane: rec.Pane},
 			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
 		if rec.Ref != (note.Ref{}) {
 			m.Ref = rec.Ref.String()
@@ -565,7 +563,7 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 		return
 	}
 	from := rec.State
-	m := move{Applied: Applied{Item: rec.ID, From: from.String(), To: from.String()}, from: from, state: from,
+	m := move{Applied: Applied{Applied: run.Applied{Item: rec.ID, From: from.String(), To: from.String()}}, from: from, state: from,
 		kind: rec.Kind, pane: rec.Pane, ws: rec.WS}
 	if rec.Ref != (note.Ref{}) {
 		m.Ref = rec.Ref.String()
@@ -594,7 +592,7 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 		}
 		m.Pane, m.Tab = rec.Pane, tab
 	}
-	if reason := g.removeCheckout(ctx, rec.WS); reason != "" {
+	if reason := g.deps().RemoveCheckout(ctx, rec, rec.WS); reason != "" {
 		return m, reason
 	}
 	m.Workspace = rec.WS
@@ -653,7 +651,7 @@ func (g *gatherer) closeTask(ctx context.Context, p *Plan, rec *record.Record) {
 		return
 	}
 	done := note.Done
-	p.moves = append(p.moves, move{Applied: Applied{Item: rec.ID, Ref: ref.String(), From: done.String(), To: done.String(), Task: ref.String()},
+	p.moves = append(p.moves, move{Applied: Applied{Applied: run.Applied{Item: rec.ID, Ref: ref.String(), From: done.String(), To: done.String()}, Task: ref.String()},
 		from: done, state: done, kind: rec.Kind})
 }
 
@@ -664,24 +662,20 @@ func (m move) transition(s note.State, summary string) move {
 }
 
 // Apply applies the plan in tx, the records as they are now, one change at a time and in the
-// order of the plan. A change to a record that is gone, or whose state, ref, marker or sent
-// status changed since the plan's read, is skipped. date, YYYY-MM-DD, is the close date a move to
-// DONE or DROPPED writes and the creation date of a new triage record. It returns what it
-// applied, and every record it skipped, the plan's included.
+// order of the plan. What a run wrote already is only reported. A change to a record that is gone,
+// or whose state, ref, marker or sent status changed since the plan's read, is skipped. date,
+// YYYY-MM-DD, is the close date a move to DONE or DROPPED writes and the creation date of a new
+// triage record. It returns what it applied, and every record it skipped, the plan's included.
 func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Skipped, err error) {
 	skipped = append(skipped, p.skipped...)
 	for _, m := range p.moves {
-		if err := m.apply(tx, date); err != nil {
-			skipped = append(skipped, Skipped{Item: m.Item, Ref: m.Ref, Reason: err.Error()})
-			continue
-		}
-		a := m.Applied
-		for _, f := range m.followups {
-			if f.URL != "" {
-				a.Followups = append(a.Followups, f.URL)
+		if !m.Settled {
+			if err := m.apply(tx, date); err != nil {
+				skipped = append(skipped, Skipped{Item: m.Item, Ref: m.Ref, Reason: err.Error()})
+				continue
 			}
 		}
-		applied = append(applied, a)
+		applied = append(applied, m.Applied)
 	}
 	a, s, err := p.applyPanes(tx)
 	applied, skipped = append(applied, a...), append(skipped, s...)
@@ -698,11 +692,7 @@ func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Sk
 	if err != nil {
 		return applied, skipped, err
 	}
-	a, s, err = p.applyFollowups(tx)
-	applied, skipped = append(applied, a...), append(skipped, s...)
-	if err != nil {
-		return applied, skipped, err
-	}
+	applied = append(applied, p.followed...)
 	a, s, err = p.applyTriage(tx, date)
 	return append(applied, a...), append(skipped, s...), err
 }
@@ -716,12 +706,8 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if err != nil {
 		return err
 	}
-	was := m.from
-	if m.run != nil {
-		was = m.run.Was()
-	}
-	if r.State != was {
-		return fmt.Errorf("it moved from %s to %s since refresh read it", was, r.State)
+	if r.State != m.from {
+		return fmt.Errorf("it moved from %s to %s since refresh read it", m.from, r.State)
 	}
 	if m.Ref != "" && r.Ref.String() != m.Ref {
 		return fmt.Errorf("its ref changed from %s since refresh read it", m.Ref)
@@ -751,14 +737,6 @@ func (m move) apply(tx *record.Tx, date string) error {
 			return errors.New("its members changed since refresh read it")
 		}
 	}
-	if m.run != nil {
-		if err := m.run.Check(r); err != nil {
-			return err
-		}
-		if err := m.run.Begin(r, date); err != nil {
-			return err
-		}
-	}
 	if m.state != m.from {
 		if err := r.Move(m.state, m.Summary, date); err != nil {
 			return err
@@ -784,9 +762,6 @@ func (m move) apply(tx *record.Tx, date string) error {
 	}
 	if m.PR != "" && r.PR == "" {
 		r.PR = m.PR
-	}
-	if m.run != nil {
-		m.run.Finish(r)
 	}
 	return tx.Update(r)
 }

@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"context"
@@ -17,7 +17,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // respondEnv is reviewEnv with a cap of rounds and a fake dispatch of responders, whose agents
@@ -36,7 +35,7 @@ func newRespondEnv(t *testing.T, rounds int) *respondEnv {
 	e.rx.Edit(func(s *rextest.State) {
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t6", Pane: responderPane, Status: rex.Working})
 	})
-	e.rec.Run.Respond = func(_ context.Context, r dispatch.StageRun) (dispatch.Started, error) {
+	e.rec.Respond = func(_ context.Context, r dispatch.StageRun) (dispatch.Started, error) {
 		e.responses = append(e.responses, r)
 		return dispatch.Started{Pane: responderPane, Model: "m2", Harness: "box", Session: "s2", Account: "a"}, nil
 	}
@@ -85,10 +84,10 @@ func TestRespondLoop(t *testing.T) {
 	implementerModel := e.v.get("r-7").Harness
 
 	a, s := e.reviewed(advise("zebra"))
-	applied1(t, a, s, run.PublishRespond)
+	applied1(t, a, s, PublishRespond)
 	r := e.v.get("r-7")
 	if r.State != note.InProgress || r.Phase != record.PhaseWorking || r.Stage != record.StageRespond || r.ReviewRound != 1 ||
-		r.Pane != responderPane || r.Model != "m2" || r.Session != "s2" || r.Account != "a" || !r.AgentRunning() {
+		r.Pane != responderPane || !r.Unattended || r.Model != "m2" || r.Session != "s2" || r.Account != "a" || !r.AgentRunning() {
 		t.Fatalf("record %+v", r)
 	}
 	if len(e.responses) != 1 || e.originHas("feat") != "" {
@@ -111,7 +110,7 @@ func TestRespondLoop(t *testing.T) {
 
 	e.answers(publish.AnswerDeclined, 1)
 	a, s = e.v.run(e.rec)
-	applied1(t, a, s, run.PublishReview)
+	applied1(t, a, s, PublishReview)
 	if r := e.v.get("r-7"); r.Phase != record.PhaseReview || r.Stage != record.StageReview || r.ReviewRound != 2 ||
 		r.Recommendations[0].Answer != publish.AnswerDeclined {
 		t.Fatalf("record %+v", r)
@@ -122,7 +121,7 @@ func TestRespondLoop(t *testing.T) {
 	}
 
 	a, s = e.reviewed(advise("second"))
-	applied1(t, a, s, run.PublishDone)
+	applied1(t, a, s, PublishDone)
 	r = e.v.get("r-7")
 	if r.State != note.InReview || r.ReviewRound != 2 || r.Stage != record.StagePublish || len(r.Recommendations) != 2 ||
 		e.dispatched() != 2 || len(e.responses) != 1 {
@@ -142,7 +141,7 @@ func TestRespondCapOne(t *testing.T) {
 	for _, c := range []struct {
 		item    publish.Recommendation
 		publish string
-	}{{advise("first"), run.PublishDone}, {blocking, run.PublishRefused}} {
+	}{{advise("first"), PublishDone}, {blocking, PublishRefused}} {
 		t.Run(c.publish, func(t *testing.T) {
 			t.Parallel()
 			e := newRespondEnv(t, 1)
@@ -167,16 +166,16 @@ func TestRespondLoopEnds(t *testing.T) {
 		first, second []publish.Recommendation
 		publish       string
 	}{
-		{"repeated", []publish.Recommendation{advise("first")}, []publish.Recommendation{moved}, run.PublishDone},
-		{"nothing", []publish.Recommendation{blocking}, nil, run.PublishDone},
-		{"blocking repeated", []publish.Recommendation{blocking}, []publish.Recommendation{blocking}, run.PublishRefused},
+		{"repeated", []publish.Recommendation{advise("first")}, []publish.Recommendation{moved}, PublishDone},
+		{"nothing", []publish.Recommendation{blocking}, nil, PublishDone},
+		{"blocking repeated", []publish.Recommendation{blocking}, []publish.Recommendation{blocking}, PublishRefused},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			e := newRespondEnv(t, 3)
 			e.reviewing()
 			a, s := e.reviewed(c.first...)
-			applied1(t, a, s, run.PublishRespond)
+			applied1(t, a, s, PublishRespond)
 			e.answers(publish.AnswerDone, 1)
 			e.v.run(e.rec)
 			a, s = e.reviewed(c.second...)
@@ -200,7 +199,7 @@ func TestRespondBlockingAtCap(t *testing.T) {
 	other := blocking
 	other.Text = "still reads it"
 	a, s := e.reviewed(other)
-	applied1(t, a, s, run.PublishRefused)
+	applied1(t, a, s, PublishRefused)
 	if r := e.v.get("r-7"); r.State != note.Waiting || r.Phase != record.PhaseRefused || r.Gate != publish.GateReview {
 		t.Fatalf("record %+v", r)
 	}
@@ -257,8 +256,8 @@ func TestRespondReportRefused(t *testing.T) {
 func TestRespondDispatchFailureIsRetried(t *testing.T) {
 	t.Parallel()
 	e := newRespondEnv(t, 2)
-	respond := e.rec.Run.Respond
-	e.rec.Run.Respond = nil
+	respond := e.rec.Respond
+	e.rec.Respond = nil
 	e.reviewing()
 	if _, s := e.reviewed(advise("first")); !slices.ContainsFunc(s, func(s Skipped) bool { return strings.Contains(s.Reason, "no agent can be dispatched to respond") }) {
 		t.Fatalf("skipped %+v", s)
@@ -267,9 +266,9 @@ func TestRespondDispatchFailureIsRetried(t *testing.T) {
 	if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || r.AgentRunning() || r.Stage != record.StageReview || e.originHas("feat") != "" {
 		t.Fatalf("record %+v", r)
 	}
-	e.rec.Run.Respond = respond
+	e.rec.Respond = respond
 	a, s := e.v.run(e.rec)
-	applied1(t, a, s, run.PublishRespond)
+	applied1(t, a, s, PublishRespond)
 	if _, err := os.Stat(filepath.Join(e.ws, publish.ReportFile)); err != nil {
 		t.Errorf("the earlier report is gone: %v", err)
 	}
@@ -280,7 +279,7 @@ func TestRespondWaitsForARunningReviewer(t *testing.T) {
 	t.Parallel()
 	e := newRespondEnv(t, 2)
 	e.reviewing()
-	e.rec.Run.Respond = func(context.Context, dispatch.StageRun) (dispatch.Started, error) {
+	e.rec.Respond = func(context.Context, dispatch.StageRun) (dispatch.Started, error) {
 		return dispatch.Started{}, fmt.Errorf("the agent before is still running: %w", &dispatch.Kept{Pane: reviewerPane, Status: rex.Working})
 	}
 	e.reviewed(advise("first"))
@@ -293,20 +292,20 @@ func TestRespondWaitsForARunningReviewer(t *testing.T) {
 func TestRespondBetweenStagesRunsNoAgent(t *testing.T) {
 	t.Parallel()
 	e := newRespondEnv(t, 2)
-	review := e.rec.Run.Review
+	review := e.rec.Review
 	e.reviewing()
 	e.reviewed(advise("zebra"))
 	e.answers(publish.AnswerDone, 1)
-	e.rec.Run.Review = nil // the second review cannot start yet
+	e.rec.Review = nil // the second review cannot start yet
 	e.v.run(e.rec)
 	if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || r.Stage != record.StageRespond || r.AgentRunning() ||
 		r.Recommendations[0].Answer != publish.AnswerDone {
 		t.Fatalf("record %+v", r)
 	}
 	// Its report is read again, and the review starts.
-	e.rec.Run.Review = review
+	e.rec.Review = review
 	a, s := e.v.run(e.rec)
-	applied1(t, a, s, run.PublishReview)
+	applied1(t, a, s, PublishReview)
 	if r := e.v.get("r-7"); r.ReviewRound != 2 || !r.AgentRunning() {
 		t.Errorf("record %+v", r)
 	}
@@ -318,7 +317,7 @@ func TestRespondBetweenStagesRunsNoAgent(t *testing.T) {
 func TestRespondFollowups(t *testing.T) {
 	t.Parallel()
 	e := newRespondEnv(t, 2)
-	e.rec.Run.Filer = e.trk
+	e.rec.Filer = e.trk
 	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
 	e.reportOf(publish.Report{
 		State:     publish.ReportInReview,
@@ -327,13 +326,13 @@ func TestRespondFollowups(t *testing.T) {
 		Followups: []publish.ReportFollowup{{Title: "first found", Body: "secret first detail"}},
 	})
 	a, s := e.v.run(e.rec)
-	applied1(t, a, s, run.PublishReview)
+	applied1(t, a, s, PublishReview)
 	if got := e.trk.Filed(); len(got) != 1 || got[0].Title != "first found" {
 		t.Fatalf("after implement, filed %+v", got)
 	}
 
 	a, s = e.reviewed(advise("zebra"))
-	applied1(t, a, s, run.PublishRespond)
+	applied1(t, a, s, PublishRespond)
 	prompt := e.responses[0].Prompt
 	for _, want := range []string{"already filed", "`followups`", "newly found"} {
 		if !strings.Contains(prompt, want) {
@@ -358,10 +357,10 @@ func TestRespondFollowups(t *testing.T) {
 		},
 	})
 	a, s = e.v.run(e.rec)
-	applied1(t, a, s, run.PublishReview)
+	applied1(t, a, s, PublishReview)
 
 	a, s = e.reviewed()
-	applied1(t, a, s, run.PublishDone)
+	applied1(t, a, s, PublishDone)
 
 	got := e.trk.Filed()
 	if len(got) != 2 || got[0].Project != "o/r" || got[0].Title != "first found" || got[1].Project != "o/r" || got[1].Title != "second found" {
@@ -386,7 +385,7 @@ func (e *respondEnv) again() {
 	e.commit("feat", "feat", map[string]string{"b.txt": "b\n"})
 	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a, again."})
 	a, s := e.v.run(e.rec)
-	applied1(e.t, a, s, run.PublishReview)
+	applied1(e.t, a, s, PublishReview)
 }
 
 func (e *respondEnv) bodyHas(wants ...string) {
@@ -413,7 +412,7 @@ func TestRespondHistorySurvivesAnUnblock(t *testing.T) {
 			e.answers(publish.AnswerDone, 1)
 			e.v.run(e.rec)
 			a, s := e.reviewed()
-			applied1(t, a, s, run.PublishDone)
+			applied1(t, a, s, PublishDone)
 
 			e.rerun()
 			e.again()
@@ -422,17 +421,17 @@ func TestRespondHistorySurvivesAnUnblock(t *testing.T) {
 			}
 			if !repeated {
 				a, s = e.reviewed()
-				applied1(t, a, s, run.PublishDone)
+				applied1(t, a, s, PublishDone)
 				e.bodyHas("Adds a, again.", old)
 				return
 			}
 			a, s = e.reviewed(advise("zebra"))
-			applied1(t, a, s, run.PublishRespond)
+			applied1(t, a, s, PublishRespond)
 			e.answers(publish.AnswerDeclined, 1)
 			a, s = e.v.run(e.rec)
-			applied1(t, a, s, run.PublishReview)
+			applied1(t, a, s, PublishReview)
 			a, s = e.reviewed()
-			applied1(t, a, s, run.PublishDone)
+			applied1(t, a, s, PublishDone)
 			e.bodyHas(old + "- **advice** `a.txt:1` (round 1): zebra\n  - declined: because 1\n")
 		})
 	}
@@ -445,11 +444,11 @@ func TestRespondHistoryOfARefusedRun(t *testing.T) {
 	e := newRespondEnv(t, 1)
 	e.reviewing()
 	a, s := e.reviewed(blocking)
-	applied1(t, a, s, run.PublishRefused)
+	applied1(t, a, s, PublishRefused)
 	e.rerun()
 	e.again()
 	a, s = e.reviewed()
-	applied1(t, a, s, run.PublishDone)
+	applied1(t, a, s, PublishDone)
 	e.bodyHas("- **blocking** `a.txt:1` (earlier run, round 1): reads ~/.ssh\n  - open\n")
 }
 
@@ -463,12 +462,12 @@ func TestRespondHistoryOfUnchangedCommits(t *testing.T) {
 	e.rerun()
 	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a, again."})
 	a, s := e.v.run(e.rec)
-	applied1(t, a, s, run.PublishReview)
+	applied1(t, a, s, PublishReview)
 	if r := e.v.get("r-7"); e.dispatched() != 2 || r.ReviewRound != 1 || len(r.Recommendations) != 0 {
 		t.Fatalf("%d reviews, record %+v", e.dispatched(), r)
 	}
 	a, s = e.reviewed()
-	applied1(t, a, s, run.PublishDone)
+	applied1(t, a, s, PublishDone)
 	if n := strings.Count(e.gh.prs[0].body, "reads ~/.ssh"); n != 1 {
 		t.Errorf("listed %d times:\n%s", n, e.gh.prs[0].body)
 	}

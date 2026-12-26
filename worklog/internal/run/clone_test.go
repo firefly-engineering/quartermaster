@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"context"
@@ -9,16 +9,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
-	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
-	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // cloneEnv is a project o/r, a jj or git checkout cloned from a bare origin, a tool environment
-// that reads no user config, and the gatherer that removes checkouts, with real jj and git.
+// that reads no user config, and the deps that remove checkouts, with real jj and git.
 type cloneEnv struct {
 	t       *testing.T
 	env     []string
@@ -26,7 +27,7 @@ type cloneEnv struct {
 	root    string // the workspace root
 	project string
 	origin  string
-	g       *gatherer
+	d       Deps
 }
 
 func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
@@ -53,10 +54,11 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 	} else {
 		e.do(e.git, "", "clone", bare, e.project)
 	}
-	e.g = &gatherer{Reconciler: Reconciler{
+	e.d = Deps{
 		JJ: Command("jj", hosttools.Program(e.jj, e.env)), Git: Command("git", hosttools.Program(e.git, e.env)),
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: e.project}}},
-	}}
+		Settings: Settings{Store: newVault(t).store},
+	}
 	e.origin = bare
 	return e
 }
@@ -97,6 +99,14 @@ func (e *cloneEnv) write(path, body string) {
 	}
 }
 
+// remove removes ws, the checkout of a finished record.
+func (e *cloneEnv) remove(ws string) string {
+	e.t.Helper()
+	v := &vault{t: e.t, store: e.d.Store}
+	v.add("over", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: "+ws+"\n")
+	return e.d.RemoveCheckout(e.t.Context(), v.get("over"), ws)
+}
+
 // A jj clone's bookmarked commits reach the project before the clone is deleted, are abandoned
 // there (hidden, to be had by id), and the run's
 // qm/<name>/... bookmarks are removed with it (another live run's are kept); no workspace is
@@ -123,7 +133,7 @@ func TestRemoveCloneFetchesJJ(t *testing.T) {
 	before := jjp("workspace", "list")
 	mainBefore := jjp("bookmark", "list", "main")
 
-	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
+	if reason := e.remove(ws); reason != "" {
 		t.Fatalf("kept: %s", reason)
 	}
 	if _, err := os.Lstat(ws); err == nil {
@@ -190,7 +200,7 @@ func TestRemoveCloneRunsNothingOfTheClone(t *testing.T) {
 				e.write(filepath.Join(ws, ".jj", "repo", "config.toml"),
 					"[signing]\nbehavior = \"force\"\nbackend = \"ssh\"\n[signing.backends.ssh]\nprogram = \""+hook+"\"\n")
 			}
-			if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
+			if reason := e.remove(ws); reason != "" {
 				t.Fatalf("kept: %s", reason)
 			}
 			if _, err := os.Lstat(marker); err == nil {
@@ -212,14 +222,14 @@ func TestRemoveCloneFetchFailsJJ(t *testing.T) {
 	e.write(filepath.Join(ws, "a.txt"), "a\n")
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "work")
 	fail := true
-	real := e.g.JJ
-	e.g.JJ = func(ctx context.Context, args ...string) ([]byte, error) {
+	real := e.d.JJ
+	e.d.JJ = func(ctx context.Context, args ...string) ([]byte, error) {
 		if fail && slices.Contains(args, "fetch") {
 			return nil, errors.New("network down")
 		}
 		return real(ctx, args...)
 	}
-	reason := e.g.removeCheckout(t.Context(), ws)
+	reason := e.remove(ws)
 	if !strings.Contains(reason, "network down") || !strings.Contains(reason, "retried next refresh") {
 		t.Errorf("reason %q", reason)
 	}
@@ -230,7 +240,7 @@ func TestRemoveCloneFetchFailsJJ(t *testing.T) {
 		t.Errorf("a remote is left:\n%s", got)
 	}
 	fail = false
-	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
+	if reason := e.remove(ws); reason != "" {
 		t.Fatalf("retry kept it: %s", reason)
 	}
 	if _, err := os.Lstat(ws); err == nil {
@@ -250,7 +260,7 @@ func TestRemoveCloneGit(t *testing.T) {
 	e.do(e.git, ws, "add", ".")
 	e.do(e.git, ws, "commit", "-m", "work")
 	cid := strings.TrimSpace(e.do(e.git, ws, "rev-parse", "HEAD"))
-	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
+	if reason := e.remove(ws); reason != "" {
 		t.Fatalf("kept: %s", reason)
 	}
 	if _, err := os.Lstat(ws); err == nil {
@@ -283,7 +293,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", ws1, "commit", "-m", "one")
 		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "feat-1", "-r", "@-")
 		e.do(e.jj, "", "-R", ws1, "bookmark", "create", "qm/old/main", "-r", "main@origin")
-		if err := e.g.deps().JJFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
+		if err := e.d.jjFetch(t.Context(), e.project, ws1, "issue-1"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -293,7 +303,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", ws2, "commit", "-m", "two")
 		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "feat-2", "-r", "@-")
 		e.do(e.jj, "", "-R", ws2, "bookmark", "create", "qm/issue-1/feat-1", "-r", "main@origin")
-		if err := e.g.deps().JJFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
+		if err := e.d.jjFetch(t.Context(), e.project, ws2, "issue-2"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -313,18 +323,18 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 	t.Run("git", func(t *testing.T) {
 		t.Parallel()
 		e := newCloneEnv(t, false)
-		e.g.Run.PublisherDir = t.TempDir()
+		e.d.PublisherDir = t.TempDir()
 		ws1 := e.clone("issue-1", false)
 		e.write(filepath.Join(ws1, "a.txt"), "a\n")
 		e.do(e.git, ws1, "add", ".")
 		e.do(e.git, ws1, "commit", "-m", "one")
 		e.do(e.git, ws1, "branch", "qm/old/main", "HEAD")
 
-		pub, err := e.g.deps().PublisherRepo(t.Context(), "o/r", e.project)
+		pub, err := e.d.publisherRepo(t.Context(), "o/r", e.project)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.g.deps().FetchRun(t.Context(), e.project, pub, ws1, "issue-1"); err != nil {
+		if err := e.d.fetchRun(t.Context(), e.project, pub, ws1, "issue-1"); err != nil {
 			t.Fatal(err)
 		}
 		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")
@@ -347,7 +357,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		}
 
 		// Removing the checkout also removes qm/issue-1/... from both project and publisher repo.
-		if reason := e.g.removeCheckout(t.Context(), ws1); reason != "" {
+		if reason := e.remove(ws1); reason != "" {
 			t.Fatalf("kept: %s", reason)
 		}
 		if got := e.do(e.git, "", "-C", e.project, "for-each-ref", "refs/heads/qm/issue-1/"); got != "" {
@@ -372,7 +382,7 @@ func TestRemoveWorkspaceIsNoClone(t *testing.T) {
 	e.write(filepath.Join(ws, "work.txt"), "w\n")
 	e.do(e.jj, "", "-R", ws, "commit", "-m", "work")
 	e.do(e.jj, "", "-R", ws, "bookmark", "create", "issue-2", "-r", "@-")
-	if reason := e.g.removeCheckout(t.Context(), ws); reason != "" {
+	if reason := e.remove(ws); reason != "" {
 		t.Fatalf("kept: %s", reason)
 	}
 	if got := e.do(e.jj, "", "-R", e.project, "--ignore-working-copy", "workspace", "list"); strings.Contains(got, "issue-2") {
@@ -384,45 +394,9 @@ func TestRemoveWorkspaceIsNoClone(t *testing.T) {
 	}
 }
 
-// A fetch that fails is a skipped item of a full refresh, with the reason, and the clone stays.
-func TestRefreshSkipsFailedCloneFetch(t *testing.T) {
-	t.Parallel()
-	e := newCloneEnv(t, true)
-	ws := e.clone("issue-1", true)
-	e.write(filepath.Join(ws, "a.txt"), "a\n")
-	e.do(e.jj, "", "-R", ws, "commit", "-m", "work")
-	e.g.JJ = func(ctx context.Context, args ...string) ([]byte, error) {
-		if slices.Contains(args, "fetch") {
-			return nil, errors.New("network down")
-		}
-		return Command("jj", hosttools.Program(e.jj, e.env))(ctx, args...)
-	}
-	v := newVault(t)
-	v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
-	rec := e.g.Reconciler
-	rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run)
-	rec.Rex = rextest.New(t).Client()
-	_, skipped := v.run(rec)
-	var got string
-	for _, s := range skipped {
-		if s.Item == "i1" {
-			got = s.Reason
-		}
-	}
-	if !strings.Contains(got, "network down") || !strings.Contains(got, "retried next refresh") {
-		t.Errorf("skipped %q", got)
-	}
-	if _, err := os.Lstat(ws); err != nil {
-		t.Errorf("the clone is gone: %v", err)
-	}
-	if r := v.get("i1"); r.WS != ws {
-		t.Errorf("ws dropped: %+v", r)
-	}
-}
-
-// Refresh removes qm/... bookmarks left by an earlier version (including nested ones) the first
-// time it meets a project with no live run of that name, while keeping a live run's own bookmarks.
-func TestRefreshSweepsStaleQMBookmarks(t *testing.T) {
+// The sweep removes qm/... bookmarks left by an earlier version (including nested ones) of a
+// project with no live run of that name, while keeping a live run's own bookmarks.
+func TestSweepBookmarks(t *testing.T) {
 	t.Parallel()
 	t.Run("jj", func(t *testing.T) {
 		t.Parallel()
@@ -443,11 +417,11 @@ func TestRefreshSweepsStaleQMBookmarks(t *testing.T) {
 		v := newVault(t)
 		v.add("r-479", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#479\nclosed: 2026-10-01\n")
 		v.add("r-live", "state: IN_REVIEW\nkind: issue\nrepo: o/r\nref: o/r#2\nws: "+liveWS+"\n")
-		rec := e.g.Reconciler
-		rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#2": {out: issue("OPEN", "", "")}}}).run)
-		rec.Rex = rextest.New(t).Client()
+		rec := e.d
 
-		v.run(rec)
+		if warnings := rec.SweepBookmarks(t.Context(), v.list(), nil); len(warnings) != 0 {
+			t.Errorf("warnings %q", warnings)
+		}
 
 		bms := jjp("bookmark", "list", "-T", `if(!remote, name ++ "\n")`)
 		for _, gone := range []string{
@@ -481,11 +455,11 @@ func TestRefreshSweepsStaleQMBookmarks(t *testing.T) {
 		liveWS := filepath.Join(e.root, "o", "r", "live-1")
 		v := newVault(t)
 		v.add("r-live", "state: IN_REVIEW\nkind: issue\nrepo: o/r\nref: o/r#2\nws: "+liveWS+"\n")
-		rec := e.g.Reconciler
-		rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#2": {out: issue("OPEN", "", "")}}}).run)
-		rec.Rex = rextest.New(t).Client()
+		rec := e.d
 
-		v.run(rec)
+		if warnings := rec.SweepBookmarks(t.Context(), v.list(), nil); len(warnings) != 0 {
+			t.Errorf("warnings %q", warnings)
+		}
 
 		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")
 		for _, gone := range []string{
@@ -518,16 +492,107 @@ func TestRefreshSweepsStaleQMBookmarks(t *testing.T) {
 		e.do(e.jj, "", "-R", dst, "--ignore-working-copy", "bookmark", "create", "qm/old/main", "-r", "main@origin")
 		v := newVault(t)
 		v.add("r-1", "state: DONE\nkind: issue\nrepo: o/r\nref: o/r#1\nclosed: 2026-10-01\n")
-		rec := e.g.Reconciler
+		rec := e.d
 		rec.Projects = config.Projects{Root: projRoot}
-		rec.Tracker = tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run)
-		rec.Rex = rextest.New(t).Client()
 
-		v.run(rec)
+		if warnings := rec.SweepBookmarks(t.Context(), v.list(), nil); len(warnings) != 0 {
+			t.Errorf("warnings %q", warnings)
+		}
 
 		bms := e.do(e.jj, "", "-R", dst, "--ignore-working-copy", "bookmark", "list", "-T", `if(!remote, name ++ "\n")`)
 		if strings.Contains(bms, "qm/old/main") {
 			t.Errorf("stale bookmark was not removed:\n%s", bms)
 		}
 	})
+}
+
+// Removing a checkout and sweeping a project wait for the run lock, as another caller may be
+// publishing there; a sweep that finds nothing to remove takes none.
+func TestCheckoutsWaitOnRunLock(t *testing.T) {
+	t.Parallel()
+	project := t.TempDir()
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	branches, wrote := "refs/heads/qm/old/feat\n", 0
+	v := newVault(t)
+	v.add("over", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: /ws/o/r/issue-1\n")
+	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store},
+		Git: func(_ context.Context, args ...string) ([]byte, error) {
+			if slices.Contains(args, "for-each-ref") {
+				return []byte(branches), nil
+			}
+			wrote++
+			return nil, nil
+		}}
+	unlock, err := v.store.Engine.LockRun(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if reason := d.RemoveCheckout(ctx, v.get("over"), "/ws/o/r/issue-1"); !strings.Contains(reason, context.DeadlineExceeded.Error()) {
+		t.Errorf("removal while the lock is held: %q", reason)
+	}
+	if w := d.SweepBookmarks(ctx, nil, nil); len(w) != 1 || !strings.Contains(w[0], context.DeadlineExceeded.Error()) {
+		t.Errorf("sweep while the lock is held: %q", w)
+	}
+	if wrote != 0 {
+		t.Errorf("%d writes without the lock", wrote)
+	}
+	branches = ""
+	if w := d.SweepBookmarks(t.Context(), nil, nil); len(w) != 0 {
+		t.Errorf("sweep with nothing to remove: %q", w)
+	}
+	unlock()
+	branches = "refs/heads/qm/old/feat\n"
+	if w := d.SweepBookmarks(t.Context(), nil, nil); len(w) != 0 || wrote != 1 {
+		t.Errorf("sweep: %q, %d writes", w, wrote)
+	}
+	if reason := d.RemoveCheckout(t.Context(), v.get("over"), "/ws/o/r/issue-1"); reason != "" {
+		t.Errorf("removal: %s", reason)
+	}
+}
+
+// A checkout whose record changed since its caller judged it stays, with why: the record may have
+// been reopened, and a run be at work there again, while the removal waited for the run lock.
+func TestRemoveCheckoutOfAChangedRecord(t *testing.T) {
+	t.Parallel()
+	const own, spare = "/ws/o/r/issue-1+rework", "/ws/o/r/issue-1"
+	cases := []struct {
+		name, ws, want string
+		edit           func(*record.Record)
+	}{
+		{"dispatched again", own, "it moved from DONE to IN_PROGRESS", func(r *record.Record) { r.State, r.Pane = note.InProgress, "w1/p9" }},
+		{"another checkout", own, "its marker changed", func(r *record.Record) { r.WS = "/ws/o/r/issue-1-2" }},
+		{"no longer spare", spare, "it no longer records that checkout", func(r *record.Record) { r.SpareWS = "" }},
+		{"unchanged", spare, "", func(*record.Record) {}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := newVault(t)
+			v.add("r-1", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: "+own+"\nspare_ws: "+spare+"\n")
+			ran := 0
+			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store},
+				Git: func(context.Context, ...string) ([]byte, error) { ran++; return nil, nil }}
+			judged := v.get("r-1")
+			if _, err := v.store.Update(t.Context(), date, "test", "r-1", func(r *record.Record) error {
+				tc.edit(r)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reason := d.RemoveCheckout(t.Context(), judged, tc.ws)
+			if tc.want == "" {
+				if reason != "" || ran == 0 {
+					t.Errorf("kept: %q, %d git calls", reason, ran)
+				}
+				return
+			}
+			if !strings.Contains(reason, tc.want) || !strings.Contains(reason, "retried next refresh") || ran != 0 {
+				t.Errorf("reason %q, want %q; %d git calls", reason, tc.want, ran)
+			}
+		})
+	}
 }

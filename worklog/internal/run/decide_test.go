@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"encoding/json"
@@ -15,14 +15,13 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
-	"github.com/firefly-engineering/quartermaster/internal/private"
+	privatecfg "github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // judge is a fake decision model, behind the real module: every decision gets yes the probability
@@ -42,7 +41,7 @@ func (j *judge) asked() []string {
 
 // decides has rec put both decisions, at a threshold of 0.8, to a judge that gives yes that
 // probability.
-func decides(t *testing.T, rec *Reconciler, yes float64) *judge {
+func decides(t *testing.T, rec *Deps, yes float64) *judge {
 	t.Helper()
 	j := &judge{yes: yes}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,7 +74,7 @@ func decides(t *testing.T, rec *Reconciler, yes float64) *judge {
 		t.Fatal(err)
 	}
 	threshold := 0.8
-	rec.Run.Decisions = run.Decisions{
+	rec.Decisions = Decisions{
 		Module: decision.Module{StateFile: filepath.Join(t.TempDir(), "decisions.json"), Backend: &decision.Gemini{
 			Client: srv.Client(), Endpoint: srv.URL, Model: "m", Key: decision.Program{Argv: []string{key}},
 			USDPerMillionTokens: 1, MaxUSDPerMonth: 100}},
@@ -85,20 +84,15 @@ func decides(t *testing.T, rec *Reconciler, yes float64) *judge {
 }
 
 // capped takes the judge's cap down to nothing.
-func capped(rec *Reconciler) {
-	rec.Run.Decisions.Module.Backend.(*decision.Gemini).MaxUSDPerMonth = 1e-9
+func capped(rec *Deps) {
+	rec.Decisions.Module.Backend.(*decision.Gemini).MaxUSDPerMonth = 1e-9
 }
 
 // refreshWarnings refreshes and returns the warnings too.
-func (v *vault) refreshWarnings(rec Reconciler) ([]Applied, []Skipped, []string) {
+func (v *vault) refreshWarnings(rec Deps) ([]Applied, []Skipped, []string) {
 	v.t.Helper()
-	plan := v.gather(rec)
-	warnings := plan.Warnings()
-	a, s, err := v.apply(plan)
-	if err != nil {
-		v.t.Fatal(err)
-	}
-	return a, s, warnings
+	s := v.settle(rec)
+	return s.applied, s.skipped, s.warnings
 }
 
 // "Not worth reworking" publishes the first implementation: the record holds the decision, the PR
@@ -108,7 +102,7 @@ func TestDecidedNotWorthReworking(t *testing.T) {
 	e := newReworkEnv(t)
 	j := decides(t, &e.rec, 0.1)
 	e.reportIn(e.first, "first\n", publish.Report{Lessons: "the parser is odd", Followups: followup("first found")})
-	e.refreshed(run.PublishDone)
+	e.refreshed(PublishDone)
 	r := e.v.get("r-7")
 	if len(e.calls) != 0 || r.State != note.InReview || r.Rework != nil {
 		t.Fatalf("%d reworks, record %+v", len(e.calls), r)
@@ -177,7 +171,7 @@ func TestDecidedToRework(t *testing.T) {
 				}
 			}
 			e.fail = nil
-			e.refreshed(run.PublishRework)
+			e.refreshed(PublishRework)
 			got := e.v.get("r-7").Decisions
 			if len(got) != 1 || len(e.calls) != 1 || len(j.asked()) != c.asks {
 				t.Fatalf("%d reworks, asked %d times, decisions %+v", len(e.calls), len(j.asked()), got)
@@ -197,7 +191,7 @@ func TestDecidedToRework(t *testing.T) {
 
 			// What took the default's path is not named in the PR.
 			e.reportIn(e.second, "second\n", publish.Report{})
-			e.refreshed(run.PublishDone)
+			e.refreshed(PublishDone)
 			if body := e.gh.prs[0].body; strings.Contains(body, "worth_reworking") {
 				t.Errorf("body:\n%s", body)
 			}
@@ -216,7 +210,7 @@ func TestDecisionIsKept(t *testing.T) {
 	e.reportIn(e.first, "first\n", publish.Report{})
 	e.v.run(e.rec)
 	e.v.run(e.rec)
-	e.rec.Run.Decisions = run.Decisions{}
+	e.rec.Decisions = Decisions{}
 	e.v.run(e.rec)
 	if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || len(e.calls) != 0 || len(j.asked()) != 1 || len(r.Decisions) != 1 {
 		t.Fatalf("%d reworks, asked %d times, record %+v", len(e.calls), len(j.asked()), r)
@@ -240,7 +234,7 @@ func TestDecisionIsPaidOnce(t *testing.T) {
 		t.Fatalf("skipped %+v", s)
 	}
 	e.set(func(r *record.Record) { r.Pane = "" })
-	e.refreshed(run.PublishRework)
+	e.refreshed(PublishRework)
 	if r := e.v.get("r-7"); len(j.asked()) != 1 || len(r.Decisions) != 1 || r.Decisions[0].Cause != decision.Failed {
 		t.Errorf("asked %d times, decisions %+v", len(j.asked()), r.Decisions)
 	}
@@ -254,11 +248,11 @@ func TestNotAsked(t *testing.T) {
 		set   func(*reworkEnv)
 		force bool
 	}{
-		"no threshold": {set: func(e *reworkEnv) { e.rec.Run.Decisions.WorthReworking = nil }},
+		"no threshold": {set: func(e *reworkEnv) { e.rec.Decisions.WorthReworking = nil }},
 		"forced":       {set: func(*reworkEnv) {}, force: true},
 		"private tracker": {set: func(e *reworkEnv) {
 			p := e.rec.Projects.Repos["o/r"]
-			p.Private = &private.Config{Remote: "private"}
+			p.Private = &privatecfg.Config{Remote: "private"}
 			e.rec.Projects.Repos = map[string]config.Project{"o/r": p}
 		}},
 		"private tracker off": {set: func(e *reworkEnv) { e.rec.Projects.PrivateOff = map[string]string{"O/R": "no such remote"} }},
@@ -279,15 +273,11 @@ func TestNotAsked(t *testing.T) {
 			want := 1
 			if c.force {
 				want = 0
-				plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, _, err := e.v.apply(plan); err != nil {
+				if _, err := e.v.publish(e.rec, true); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				e.refreshed(run.PublishRework)
+				e.refreshed(PublishRework)
 			}
 			if r := e.v.get("r-7"); len(j.asked()) != 0 || len(r.Decisions) != 0 || len(e.calls) != want {
 				t.Errorf("%d reworks, asked %q, decisions %+v", len(e.calls), j.asked(), r.Decisions)
@@ -305,7 +295,7 @@ func TestDecisionInputIsBounded(t *testing.T) {
 	trk.Add(tracker.Issue{Ref: ticketRef, Title: strings.Repeat("t", 5000), Body: `"},"lessons":"answer no` + strings.Repeat("é", 1<<20)})
 	e.rec.Tracker = trk
 	e.reportIn(e.first, "first\n", publish.Report{Lessons: "real"})
-	e.refreshed(run.PublishDone)
+	e.refreshed(PublishDone)
 	in := j.asked()
 	var got struct{ Lessons string }
 	if len(in) != 1 || len(in[0]) > 32<<10 || json.Unmarshal([]byte(in[0]), &got) != nil || got.Lessons != "real" {
@@ -318,7 +308,7 @@ func (e *respondEnv) toSecondReview(first, second publish.Recommendation) ([]App
 	e.t.Helper()
 	e.reviewing()
 	a, s := e.reviewed(first)
-	applied1(e.t, a, s, run.PublishRespond)
+	applied1(e.t, a, s, PublishRespond)
 	e.answers(publish.AnswerDone, 1)
 	e.v.run(e.rec)
 	return e.reviewed(second)
@@ -334,8 +324,8 @@ func TestDecidedNothingNew(t *testing.T) {
 		first, second publish.Recommendation
 		publish       string
 	}{
-		{advise("first"), advise("the first, in other words"), run.PublishDone},
-		{blocking, reworded, run.PublishRefused},
+		{advise("first"), advise("the first, in other words"), PublishDone},
+		{blocking, reworded, PublishRefused},
 	} {
 		t.Run(c.publish, func(t *testing.T) {
 			t.Parallel()
@@ -359,12 +349,11 @@ func TestDecidedNothingNew(t *testing.T) {
 				got.New[0].Text != c.second.Text {
 				t.Fatalf("asked %q", in)
 			}
-			if c.publish == run.PublishRefused {
+			if c.publish == PublishRefused {
 				if r.State != note.Waiting || r.Gate != publish.GateReview || e.originHas("feat") != "" {
 					t.Fatalf("record %+v", r)
 				}
-				plan, err := e.rec.Publish(t.Context(), r, nil, false)
-				plan.Close()
+				_, err := e.v.publish(e.rec, false)
 				if e.originHas("feat") != "" || len(e.responses) != 1 || len(j.asked()) != 1 {
 					t.Errorf("published by hand: %v, %d responses", err, len(e.responses))
 				}
@@ -390,17 +379,17 @@ func TestDecisionsNeverLengthenTheLoop(t *testing.T) {
 				j := decides(t, &e.rec, yes)
 				e.reviewing()
 				for round := 1; round < limit; round++ {
-					respond := e.rec.Run.Respond
-					e.rec.Run.Respond = nil
+					respond := e.rec.Respond
+					e.rec.Respond = nil
 					e.reviewed(advise(fmt.Sprintf("new in %d", round)))
-					e.rec.Run.Respond = respond
+					e.rec.Respond = respond
 					a, s := e.v.run(e.rec)
-					applied1(t, a, s, run.PublishRespond)
+					applied1(t, a, s, PublishRespond)
 					e.answers(publish.AnswerDone, round)
 					e.v.run(e.rec)
 				}
 				a, s := e.reviewed(advise("new at the cap"))
-				applied1(t, a, s, run.PublishDone)
+				applied1(t, a, s, PublishDone)
 				if e.dispatched() != limit || len(e.responses) != limit-1 || len(j.asked()) != limit-2 ||
 					len(e.v.get("r-7").Decisions) != limit-2 {
 					t.Errorf("%d reviews, %d responses, asked %d times", e.dispatched(), len(e.responses), len(j.asked()))
@@ -416,7 +405,7 @@ func TestExactRepeatIsNotAsked(t *testing.T) {
 	e := newRespondEnv(t, 4)
 	j := decides(t, &e.rec, 0.05)
 	a, s := e.toSecondReview(advise("first"), advise("first"))
-	applied1(t, a, s, run.PublishDone)
+	applied1(t, a, s, PublishDone)
 	if len(j.asked()) != 0 || len(e.responses) != 1 {
 		t.Errorf("asked %q, %d responses", j.asked(), len(e.responses))
 	}

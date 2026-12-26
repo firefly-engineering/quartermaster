@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // What a change to a record's `blocked` key says, in Applied.Blocked.
@@ -207,7 +208,7 @@ func (p Plan) applyPanes(tx *record.Tx) (applied []Applied, skipped []Skipped, e
 		if r.Pane != op.pane || op.blocked && !r.Open() {
 			continue
 		}
-		a := Applied{Item: r.ID, From: r.State.String(), To: r.State.String()}
+		a := Applied{Applied: run.Applied{Item: r.ID, From: r.State.String(), To: r.State.String()}}
 		if r.Ref != (note.Ref{}) {
 			a.Ref = r.Ref.String()
 		}

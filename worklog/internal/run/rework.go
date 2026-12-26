@@ -90,29 +90,23 @@ func reworkPrompt(first string, private bool) string {
 	return b.String()
 }
 
-// switchBack makes u the return of rec's run to its first implementation, whose report the next
-// refresh publishes: outcome says why, reason with it. The rework's checkout is the spare from
-// then, and its session is not one to resume in the first's.
-func switchBack(u Update, rec *record.Record, outcome, reason string) Update {
-	u.Publish = PublishAwaiting
-	u.pub = &publishApply{was: rec.Phase, report: rec.Report, phase: record.PhaseAwaiting, stage: record.StageImplement,
-		back: &publish.Rework{Outcome: outcome, Reason: reason, Report: rec.Rework.Report}}
-	return u
+// switchBack has o return the run to its first implementation, whose report the next refresh
+// publishes: became says why, reason with it. The rework's checkout is the spare from then.
+func (o *outcome) switchBack(became, reason string) {
+	o.publish, o.phase, o.stage = PublishAwaiting, record.PhaseAwaiting, record.StageImplement
+	o.back = &publish.Rework{Outcome: became, Reason: reason, Report: o.was.Rework.Report}
 }
 
-// fallBack is the move of rec, a rework whose report was refused for reason and whose agent
-// stopped, back to the first implementation.
-func fallBack(rec *record.Record, reason string) Update {
+// fallBack has o return the run, a rework whose report was refused for reason and whose agent
+// stopped, to the first implementation.
+func (o *outcome) fallBack(reason string) {
 	reason = publish.PlainText(reason)
 	why := "the rework's report was refused, so the first implementation goes on: " + reason
-	u := newUpdate(rec)
-	if rec.State == note.Waiting {
-		u.From, u.resume = note.InProgress, why
+	if o.was.State == note.Waiting {
+		o.resumed(why)
 	}
-	u.To, u.Summary = note.InProgress, why
-	u = switchBack(u, rec, publish.ReworkRefused, reason)
-	u.pub.summary = why
-	return u
+	o.moves(note.InProgress, why)
+	o.switchBack(publish.ReworkRefused, reason)
 }
 
 // reworking reports whether rec's rework is at work, or waiting: nothing has become of it.

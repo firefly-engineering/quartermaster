@@ -55,6 +55,7 @@ func TestKeptTabs(t *testing.T) {
 		Rex:      rx.Client(),
 		Git:      gitOK,
 		Projects: config.Projects{Root: "/src"},
+		Run:      run.Settings{Store: newVault(t).store, Date: date},
 		KeptTabs: &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
 	}
 	recs := []*record.Record{
@@ -68,7 +69,6 @@ func TestKeptTabs(t *testing.T) {
 	// First refresh at t0: idle agent's tab closes; working/blocked tabs start their clocks and
 	// are not reported yet (under 15m).
 	p1 := rec.Gather(t.Context(), recs)
-	p1.Close()
 	if err := p1.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,6 @@ func TestKeptTabs(t *testing.T) {
 	// At t0 + 15m (not past 15m): still none reported.
 	now = t0.Add(15 * time.Minute)
 	p2 := rec.Gather(t.Context(), recs)
-	p2.Close()
 	if err := p2.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +101,6 @@ func TestKeptTabs(t *testing.T) {
 	// renamed (web-5) do not.
 	now = t0.Add(16 * time.Minute)
 	p3 := rec.Gather(t.Context(), recs)
-	p3.Close()
 	if err := p3.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +119,6 @@ func TestKeptTabs(t *testing.T) {
 	rx.Edit(func(s *rextest.State) { s.Fail = map[string]string{"session.list_blocks": "rex down"} })
 	now = t0.Add(18 * time.Minute)
 	p4 := rec.Gather(t.Context(), recs)
-	p4.Close()
 	if err := p4.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +130,6 @@ func TestKeptTabs(t *testing.T) {
 	rx.Edit(func(s *rextest.State) { s.Fail = nil })
 	now = t0.Add(20 * time.Minute)
 	p5 := rec.Gather(t.Context(), recs)
-	p5.Close()
 	if err := p5.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +141,6 @@ func TestKeptTabs(t *testing.T) {
 	setStatus("p1", rex.Idle)
 	now = t0.Add(21 * time.Minute)
 	p6 := rec.Gather(t.Context(), recs)
-	p6.Close()
 	if err := p6.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +177,6 @@ func TestKeptTabsTriage(t *testing.T) {
 	}
 
 	p1 := rec.Gather(t.Context(), recs)
-	p1.Close()
 	if err := p1.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +186,6 @@ func TestKeptTabsTriage(t *testing.T) {
 
 	now = t0.Add(16 * time.Minute)
 	p2 := rec.Gather(t.Context(), recs)
-	p2.Close()
 	if err := p2.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +235,6 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 
 	// At t0: working agent starts clock at t0.
 	p1 := rec.Gather(t.Context(), recs)
-	p1.Close()
 	if err := p1.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +243,6 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 	setStatus("p1", rex.Idle)
 	now = t0.Add(10 * time.Minute)
 	p2 := rec.Gather(t.Context(), recs)
-	p2.Close()
 	if err := p2.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +255,6 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 	tRestart := t0.Add(12 * time.Minute)
 	now = tRestart
 	p3 := rec.Gather(t.Context(), recs)
-	p3.Close()
 	if err := p3.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +262,6 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 	// At t0+20m (only 8m after restart): must not report, proving t0 was cleared.
 	now = t0.Add(20 * time.Minute)
 	p4 := rec.Gather(t.Context(), recs)
-	p4.Close()
 	if err := p4.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +272,6 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 	// At t0+28m (16m after restart): reported with Since == tRestart.
 	now = t0.Add(28 * time.Minute)
 	p5 := rec.Gather(t.Context(), recs)
-	p5.Close()
 	if err := p5.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +327,6 @@ func TestKeptTabsOldPanes(t *testing.T) {
 
 	// At t0: web-1's old pane w1/p1 starts its clock at t0.
 	p1 := rec.Gather(t.Context(), recs)
-	p1.Close()
 	if err := p1.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +336,6 @@ func TestKeptTabsOldPanes(t *testing.T) {
 	now = tPane2
 	recs[0].Pane, recs[0].WS = "w1/p2", wsDone
 	p2 := rec.Gather(t.Context(), recs)
-	p2.Close()
 	if err := p2.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +344,6 @@ func TestKeptTabsOldPanes(t *testing.T) {
 	// oldest pane (w1/p1, Since t0), and open web-2 is not reported.
 	now = t0.Add(22 * time.Minute)
 	p3 := rec.Gather(t.Context(), recs)
-	p3.Close()
 	if err := p3.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +358,6 @@ func TestKeptTabsOldPanes(t *testing.T) {
 	setStatus("p1", rex.Idle)
 	now = t0.Add(23 * time.Minute)
 	p4 := rec.Gather(t.Context(), recs)
-	p4.Close()
 	if err := p4.KeepKeptTabs(); err != nil {
 		t.Fatal(err)
 	}
