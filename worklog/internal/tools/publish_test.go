@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -116,6 +118,62 @@ func TestRefreshWithNoRunTakesNoLock(t *testing.T) {
 	defer cancel()
 	if _, err := d.refresh(ctx, RefreshInput{Date: fixtureDate}); err != nil {
 		t.Fatalf("refresh with the run lock held: %v", err)
+	}
+}
+
+// A run settled past its review has its reviewer's tab closed and its pane dropped, by the refresh
+// or the `worklog publish` that settled it. The project is no jj checkout, which refuses the run.
+func TestSettlingClosesTheReadReviewer(t *testing.T) {
+	t.Parallel()
+	for name, settle := range map[string]func(Deps) error{
+		"refresh": func(d Deps) error {
+			_, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+			return err
+		},
+		"publish": func(d Deps) error {
+			_, _, err := d.Publish(t.Context(), fixtureDate, "r-7", false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
+			report := []byte(`{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`)
+			if err := os.MkdirAll(filepath.Join(ws, publish.ReportDir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), report, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(report)
+			d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
+				"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\nws: "+ws+"\npane: w1/p5\nphase: review\nreview_round: 1\n"+
+					"report: "+hex.EncodeToString(sum[:])+"\n", "", "")})
+			d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: t.TempDir()}}}
+			d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+			d.Host.GH = ghExec(func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no gh") })
+			d.Host.JJ = recordingJJ(t, d.Config.Vault.Repo, ghExec(noRun(t)))
+			d.Host.Git = ghExec(func(_ context.Context, args ...string) ([]byte, error) {
+				if len(args) >= 4 && args[2] == "ls-remote" {
+					return []byte("abc\trefs/heads/feat\n"), nil
+				}
+				return noRun(t)(context.Background(), args...)
+			})
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t5", Pane: "w1/p5", Status: rex.Idle})
+			})
+			d.Host.Rex = rx.Client()
+			if err := settle(d); err != nil {
+				t.Fatal(err)
+			}
+			if r := d.rec(t, "r-7"); r.Phase != record.PhaseRefused || r.Pane != "" {
+				t.Errorf("phase %q, pane %q (%s)", r.Phase, r.Pane, r.Summary)
+			}
+			if w := rx.Writes(); !strings.Contains(w, "close w1/t5\n") {
+				t.Errorf("rex got %q", w)
+			}
+		})
 	}
 }
 
