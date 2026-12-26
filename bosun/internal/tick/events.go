@@ -11,7 +11,7 @@ import (
 // no worklog to call, they go to the output alone.
 func (t *Tick) flushEvents(ctx context.Context, rec *events.Recorder) error {
 	if rec.Empty() {
-		return nil // no pass ran: no worklog to look up
+		return nil // no pass ran: nothing to write
 	}
 	wl, err := t.worklog()
 	if err != nil {

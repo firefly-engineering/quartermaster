@@ -2,7 +2,7 @@
 // the second tool of the quartermaster suite (ADR 0009, ADR 0015).
 //
 // main is the one place that reads the process's environment and home; it resolves the config
-// and state paths and passes them down.
+// and state paths and the programs (clients.go), and passes them down.
 package main
 
 import (
@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
-	"github.com/firefly-engineering/quartermaster/bosun/internal/pace"
 	ticker "github.com/firefly-engineering/quartermaster/bosun/internal/tick"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -34,12 +33,6 @@ type host struct {
 	usage    string                       // Claude's usage endpoint
 	isDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
 	now      func() time.Time             // the clock; nil is time.Now
-}
-
-// tickHost is h as the tick takes it.
-func (h host) tickHost() ticker.Host {
-	return ticker.Host{Getenv: h.getenv, Home: h.home, Environ: h.environ, LookPath: h.lookPath,
-		Linear: h.linear, Usage: h.usage, IsDir: h.isDir, Now: h.now}
 }
 
 func osHost() host {
@@ -146,8 +139,8 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	return 0
 }
 
-// tick runs one pass. With a [pace] table it first probes whether one is due (probe), and
-// exits 0 having printed nothing when not. It takes the pass lock first: a pass that finds
+// tick runs one pass. With a [pace] table it first asks whether one is due, and exits 0
+// having printed nothing when not. It takes the pass lock first: a pass that finds
 // another running says so and exits 0, since the timer will fire again. Every tick writes a tick-start line first and a
 // tick-end line last on stdout, on every path out (docs/bosun.md).
 func tick(args []string, stdout, stderr io.Writer, h host) int {
@@ -163,17 +156,16 @@ func tick(args []string, stdout, stderr io.Writer, h host) int {
 	start := h.nowTime()
 	cfg, err := loadConfig(*cfgFile, h)
 	why := ""
-	dir := stateDir(h.home)
-	var t *ticker.Tick // one for the probe and the passes: it holds the worklog client
+	var t *ticker.Tick
 	if err == nil {
-		t = ticker.New(cfg, h.tickHost(), dir)
-	}
-	if err == nil && cfg.Pace != nil && dir != "" {
-		reason := probe(context.Background(), cfg, t, dir, start)
-		if reason == "" {
+		t = ticker.New(cfg, clients(cfg, h), stateDir(h.home))
+		reason, due := t.Due(context.Background(), start)
+		if !due {
 			return 0
 		}
-		why = " reason=" + reason
+		if reason != "" {
+			why = " reason=" + reason
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "tick-start %s pid=%d%s\n", start.UTC().Format(time.RFC3339), os.Getpid(), why)
 	code := 0
@@ -187,21 +179,4 @@ func tick(args []string, stdout, stderr io.Writer, h host) int {
 	end := h.nowTime()
 	_, _ = fmt.Fprintf(stdout, "tick-end %s duration=%s exit=%d\n", end.UTC().Format(time.RFC3339), end.Sub(start).Round(time.Millisecond), code)
 	return code
-}
-
-// probe is why a full tick is due at now, or "" when none is (docs/bosun.md, "Pace"). It
-// reads local state only: bosun's state directory and, through `worklog reports`, the records
-// and the runs' directories. It takes no lock.
-func probe(ctx context.Context, cfg config.Config, t *ticker.Tick, dir string, now time.Time) string {
-	if pace.Pending(filepath.Join(dir, pace.WakeFile)) {
-		return pace.Wake
-	}
-	st := pace.Load(filepath.Join(dir, pace.File))
-	for id, hash := range t.Reports(ctx) {
-		if st.Reports[id] != hash {
-			return pace.Report
-		}
-	}
-	active, idle, hold := cfg.Pace.Durations()
-	return st.Due(now, active, idle, hold)
 }

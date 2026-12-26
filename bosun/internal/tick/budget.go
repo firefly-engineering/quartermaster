@@ -36,7 +36,7 @@ var passResources = map[string][]tracker.Resource{
 // above the floor. A budget it cannot read holds nothing and changes no event: the passes run,
 // as they did before the check.
 func (r *run) holdForBudget(ctx context.Context) map[string]bool {
-	cfg, h, stdout, ev := r.cfg, r.host, r.out, r.ev
+	cfg, c, stdout, ev := r.cfg, r.clients, r.out, r.ev
 	floor := cfg.GitHub.Floor()
 	var active []string // the passes that call GitHub
 	for _, name := range []string{"refresh", "auto-merge", "dispatch"} {
@@ -57,11 +57,10 @@ func (r *run) holdForBudget(ctx context.Context) map[string]bool {
 	if floor == 0 || len(active) == 0 {
 		return nil // nothing to protect
 	}
-	gh, err := h.LookPath("gh")
-	if err != nil {
+	if c.GitHubErr != nil {
 		return nil // nothing to check with: the passes report a missing gh
 	}
-	budgets, err := tracker.ReadBudgets(ctx, runner(gh, h.Environ))
+	budgets, err := tracker.ReadBudgets(ctx, c.GitHub)
 	if err != nil {
 		_, _ = fmt.Fprintf(stdout, "bosun: GitHub rate-limit budget unknown, running the passes: %v\n", err)
 		return nil

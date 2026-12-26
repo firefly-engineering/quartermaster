@@ -2,8 +2,8 @@
 // effective project set ([Projects]), holds the state directory and one worklog client, and
 // hands them finished to the passes, in the order of ADR 0015.
 //
-// The package reads neither the environment nor the cwd: main passes them in a [Host], with the
-// state directory's path.
+// The package reads neither the environment nor the cwd, and finds no program: main resolves them
+// and hands the tick ready [Clients], with the state directory's path.
 package tick
 
 import (
@@ -13,123 +13,63 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
-	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 )
 
-// Host is what main reads from the process.
-type Host struct {
-	Getenv   func(string) string
-	Home     string                       // "" when unknown
-	Environ  []string                     // the whole environment, which gh and the worklog run with
-	LookPath func(string) (string, error) // finds an executable on PATH
-	Linear   string                       // Linear's GraphQL endpoint
-	Usage    string                       // Claude's usage endpoint
-	IsDir    func(string) bool            // whether a directory exists, for the checkouts of a wildcard's repos
-	Now      func() time.Time             // the clock; nil is time.Now
-}
-
-// now is the current time from h.Now, or time.Now when h.Now is nil.
-func (h Host) now() time.Time {
-	if h.Now != nil {
-		return h.Now()
-	}
-	return time.Now()
-}
-
-// path is the executable name found on PATH, "" when it is not.
-func (h Host) path(name string) string {
-	p, _ := h.LookPath(name)
-	return p
+// Clients are the host's programs and services, which main makes ready once a process. The tick
+// looks nothing up: a program main did not find is said by its Err field for gh and the worklog,
+// by each run for git and bw, by the zero Client for rex and by a nil Meter.Agy for agy.
+type Clients struct {
+	// GitHub runs gh, uncached: the ETag cache is in the state directory, so the tick puts it in
+	// front under the pass lock. GitHubErr is why there is no gh.
+	GitHub    tracker.Runner
+	GitHubErr error
+	// Worklog is the one client of the worklog's CLI. WorklogErr is why there is none.
+	Worklog    *worklog.Client
+	WorklogErr error
+	Git        private.Git            // reports a git that was not found at each run
+	Beadwork   tracker.BeadworkRunner // runs bw, as Git; the tick knows which checkouts have a private tracker
+	Linear     tracker.Tracker        // nil when the config has no Linear workspace
+	Rex        rex.Client             // the zero Client when rex was not found
+	Meter      quota.Meter            // reads the accounts' usage
+	IsDir      func(string) bool      // whether a directory exists, for the checkouts of a wildcard's repos
+	Now        func() time.Time       // the clock
 }
 
 // Tick is one tick over a loaded config.
 type Tick struct {
-	cfg  config.Config
-	host Host
-	dir  string // bosun's state directory; "" when it cannot be placed
-	// worklog is the tick's one client of the worklog's CLI, looked up when first needed: a config
-	// with no pass looks up none.
-	worklog func() (*worklog.Client, error)
+	cfg     config.Config
+	clients Clients
+	dir     string // bosun's state directory; "" when it cannot be placed
 }
 
-// New is the tick of cfg, with its state in dir.
-func New(cfg config.Config, h Host, dir string) *Tick {
-	return &Tick{cfg: cfg, host: h, dir: dir, worklog: sync.OnceValues(func() (*worklog.Client, error) { return worklogClient(cfg, h) })}
+// New is the tick of cfg over the clients c, with its state in dir.
+func New(cfg config.Config, c Clients, dir string) *Tick {
+	return &Tick{cfg: cfg, clients: c, dir: dir}
 }
 
-// worklogClient is the client of the worklog's CLI that cfg names: [worklog] command, an absolute
-// path or a name looked up on PATH, and its --config.
-func worklogClient(cfg config.Config, h Host) (*worklog.Client, error) {
-	name := cfg.Worklog.Command
-	if name == "" {
-		name = config.WorklogCommand
-	}
-	path := name
-	if !filepath.IsAbs(path) {
-		var err error
-		if path, err = h.LookPath(name); err != nil {
-			return nil, fmt.Errorf("worklog: %w", err)
-		}
-	}
-	return worklog.New(runner(path, h.Environ), cfg.Worklog.Config), nil
-}
-
-// runner runs the executable at path with env, as gh's and the worklog's callers want: standard
-// output back, and what the command wrote on standard error in the error.
-func runner(path string, env []string) func(context.Context, ...string) ([]byte, error) {
-	return func(ctx context.Context, args ...string) ([]byte, error) {
-		out, err := command.Run(ctx, path, "", env, args)
-		if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-			return nil, errors.New(exit.Message())
-		}
-		return out, err
-	}
-}
-
-// Reports are the hashes of the reports no record has applied, by record id. A worklog that
-// cannot say has none: the next tick due by the clock runs its refresh, which reports why.
-func (t *Tick) Reports(ctx context.Context) map[string]string {
-	wl, err := t.worklog()
-	if err != nil {
-		return nil
-	}
-	reports, err := wl.Reports(ctx)
-	if err != nil {
-		return nil
-	}
-	return reports
-}
+// worklog is the tick's client of the worklog's CLI, or why there is none.
+func (t *Tick) worklog() (*worklog.Client, error) { return t.clients.Worklog, t.clients.WorklogErr }
 
 // sources are what [Projects] asks on this host.
 func (t *Tick) sources() Sources {
-	h := t.host
-	has := h.IsDir
-	if has == nil {
-		has = func(string) bool { return false }
+	gh := t.clients.GitHub
+	if err := t.clients.GitHubErr; err != nil {
+		gh = func(context.Context, ...string) ([]byte, error) { return nil, err }
 	}
 	return Sources{
-		// gh is looked up at the listing: a config with no wildcard needs none.
-		Repos: tracker.NewGitHub(func(ctx context.Context, args ...string) ([]byte, error) {
-			gh, err := h.LookPath("gh")
-			if err != nil {
-				return nil, err
-			}
-			return runner(gh, h.Environ)(ctx, args...)
-		}),
-		HasCheckout: has,
-		Git: func() private.Git {
-			return private.GitRunner(h.path("git"), h.Environ)
-		},
+		Repos:       tracker.NewGitHub(gh),
+		HasCheckout: t.clients.IsDir,
+		Git:         t.clients.Git,
 		Worklog: func() (ProjectReader, error) {
 			wl, err := t.worklog()
 			if err != nil {
@@ -177,10 +117,10 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 		}
 		changed = woke
 		_, _, hold := t.cfg.Pace.Durations()
-		active = woke || st.pace.IsActive(t.host.now(), hold)
-		st.pace.Reports = t.Reports(ctx)
+		active = woke || st.pace.IsActive(t.clients.Now(), hold)
+		st.pace.Reports = t.reports(ctx)
 		defer func() {
-			err = errors.Join(err, st.savePace(t.host.now(), low, changed))
+			err = errors.Join(err, st.savePace(t.clients.Now(), low, changed))
 		}()
 	}
 	rec := events.New(out)
@@ -212,7 +152,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// What the sandboxed harnesses lack is checked once, before any pass (docs/bosun.md,
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
-	qm := newQuotaLog(func() quota.Meter { return quotaMeter(r.cfg, t.host) })
+	qm := newQuotaLog(t.clients.Meter)
 	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx) })
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),

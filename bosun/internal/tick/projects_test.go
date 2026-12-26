@@ -44,17 +44,15 @@ func (f *fakeWorklog) Projects(context.Context) (worklog.ProjectConfigs, error) 
 }
 
 // fakeGit is a checkout with remotes origin and priv, at the URLs given.
-func fakeGit(origin, priv string) func() private.Git {
-	return func() private.Git {
-		return func(_ context.Context, args ...string) ([]byte, error) {
-			switch strings.Join(args[2:], " ") {
-			case "remote":
-				return []byte("origin\npriv\n"), nil
-			case "remote get-url origin":
-				return []byte(origin), nil
-			}
-			return []byte(priv), nil
+func fakeGit(origin, priv string) private.Git {
+	return func(_ context.Context, args ...string) ([]byte, error) {
+		switch strings.Join(args[2:], " ") {
+		case "remote":
+			return []byte("origin\npriv\n"), nil
+		case "remote get-url origin":
+			return []byte(origin), nil
 		}
+		return []byte(priv), nil
 	}
 }
 
@@ -77,7 +75,7 @@ func TestProjects(t *testing.T) {
 		wildcard map[string]config.Project
 		repos    fakeRepos
 		worklog  fakeWorklog
-		git      func() private.Git
+		git      private.Git
 
 		want       map[string]int // each effective project's dispatch max, 0 without a table
 		off        []string
@@ -189,7 +187,7 @@ func TestProjects(t *testing.T) {
 			if !slices.Equal(set.Off, tt.off) {
 				t.Errorf("off = %v, want %v", set.Off, tt.off)
 			}
-			if len(tt.privateOff) > 0 && beadwork(set.Config, Host{}) != nil {
+			if len(tt.privateOff) > 0 && beadwork(set.Config, nil) != nil {
 				t.Error("a beadwork tracker for a project whose private tracker is off")
 			}
 			if !slices.Equal(privateOff, tt.privateOff) {

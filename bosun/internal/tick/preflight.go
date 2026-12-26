@@ -52,7 +52,7 @@ func (r *run) preflight(ctx context.Context) (map[string][]string, error) {
 		failing[name] = all[name].Failures
 		ev.Raise(events.PreflightFailed(name, all[name].Failures))
 	}
-	if err := warn(out, filepath.Join(r.state.dir, warnedFile), r.host.now().Format(time.DateOnly), warnings); err != nil {
+	if err := warn(out, filepath.Join(r.state.dir, warnedFile), r.clients.Now().Format(time.DateOnly), warnings); err != nil {
 		return failing, fmt.Errorf("preflight: %w", err)
 	}
 	return failing, nil
