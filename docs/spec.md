@@ -672,8 +672,9 @@ A reopen is no `item_transition`. Who may reopen what is one table, which one fu
 The developer may also reopen a `triage` record that is `WAITING` because its agent stalled or
 exited (phase `stalled`, `exited` or `refused-report`). A manual action is never reopened, as nothing unticks one ([§4.4]). A reopened record
 has nothing of its last run: no summary or links, no `closed` date, no `pane` (a triage agent's moves to `old_panes`, [§4.5]), `ws`, `model`,
-`harness`, `session` or `account`, no `report`, `phase`, `stage`, `rework`, `review_round`, `recommendations`, `decisions`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `left_triage` or `acked`. Its `pr` and `branches`
-are kept only when the pr is still open. A `triage` record also loses its `tier`, `route` and
+`harness`, `session` or `account`, no `report`, `phase`, `stage`, `review_round`, `recommendations`, `decisions`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `left_triage` or `acked`. Its `pr` and `branches`
+are kept only when the pr is still open, and with `branches` its history, as a claim keeps it ([§4.5]); otherwise `rework` and
+`earlier_recommendations` go too. A `triage` record also loses its `tier`, `route` and
 prompt, which were its triage's. bosun starts the issue on its own, so its reopen also takes the record out of its `batch`. A finished record's `kind` cannot change but by reopening it:
 `item_upsert` refuses a `kind` change on any record that is not `TODO`.
 
@@ -713,10 +714,11 @@ no view shows. Code: `worklog/internal/record`.
 | `report` | string | the content hash (hex SHA-256) of the last report `refresh` applied from a sandboxed worker ([§9.2]) |
 | `phase` | one of the run phases below | how far the worker's **run** has got ([ADR 0028]); absent with no run |
 | `stage` | `implement`, `rework`, `review`, `respond` or `publish` | which agent's turn the run is at ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)); absent with no run |
-| `rework` | mapping | the run's rework ([§9.2]): `outcome` (`reworked`, `kept-first` or `refused`; absent while it works), `reason` (why the first was kept, or the report refused) and `report` (the first implementation's applied report hash). Absent with none |
+| `rework` | mapping | the run's rework ([§9.2]): `outcome` (`reworked`, `kept-first` or `refused`; absent while it works), `reason` (why the first was kept, or the report refused) and `report` (the first implementation's applied report hash). Absent with none. One with an `outcome` outlives a claim, so it may be an earlier run's |
 | `spare_ws` | string | the run's other checkout beside `ws`, the one a rework left unused; `refresh` removes it once the run is published or the record finished, and a claim keeps it |
 | `review_round` | number | how many reviewers the run has been given, one review each: what caps the loop of review and respond ([§9.2]); absent with none |
-| `recommendations` | list | every review's recommendations: each one's `round`, `class`, `file`, `line`, `text`, and `answer` (`done` or `declined`) with its `reason` once a response gave one. An item's number is its place in the list, from 1 |
+| `recommendations` | list | the recommendations of every review of this run: each one's `round`, `class`, `file`, `line`, `text`, and `answer` (`done` or `declined`) with its `reason` once a response gave one. An item's number is its place in the list, from 1 |
+| `earlier_recommendations` | list | the recommendations of the record's runs before this one, of the same shape, oldest first and at most 100, the oldest dropped: a claim moves `recommendations` here. Only the PR's body reads them ([§9.2]) |
 | `decisions` | list | the decisions the run asked of a model ([§9.4]), in order, no answer included: each one's `name` (`worth_reworking` or `nothing_new`), `round` (the review round, for `nothing_new`), `question`, `answer` (`yes` or `no`) with its `probability`, or the `cause` of there being none (`capped`, `unsure` or `failed`) with a `reason` of one line, and `backend`. It holds no text of what was judged. Absent with none |
 | `gate`, `reviewer_stopped` | string | only with `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
@@ -757,8 +759,17 @@ waits on a reviewer, or refuses the run at gate `review`; `respond`, with phase 
 dispatches the agent that answers a review; `publish` once the changes pass the gates,
 or another gate refuses those of a run with no review stage (a refusal before the review leaves the
 stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
-and closing drops it, `rework`, `review_round`, `recommendations` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
+and closing drops it, `rework`, `review_round`, `recommendations`, `earlier_recommendations` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
 and `attention` show it.
+
+**The run's history** outlives a claim, so that a PR published again still shows it
+([#629](https://github.com/firefly-engineering/quartermaster/issues/629)). A claim starts a new
+loop of review, with no `review_round` and no `recommendations`: those it finds move to the end of
+`earlier_recommendations`, which count in no round, number no item and answer nothing for the new
+loop. The file the last reviewer left is not read again either: even on the same commits, the new
+loop starts with a reviewer of its own. A `rework` with an `outcome` stays, so the run is not
+reworked again; one still at work goes. A claim of a `TODO` record with no `branches` starts from nothing, and clears all of it.
+`decisions` are no part of the history: a claim clears them, for the new run to ask anew.
 
 An `IN_PROGRESS` record's report is read whatever its phase. This table is the one list of why a
 record waits: the summary keeps the wording shown, for people, and `refresh`, the publisher,
@@ -1889,10 +1900,12 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 
      So with `rounds = 2` a run gets at most review, respond, review, and nothing is published that
      no review read. The bottom PR's body lists, under *Review recommendations*, every
-     recommendation with its round and its response (`done`, `declined: <reason>` or `open`), under
+     recommendation with its round and its response (`done`, `declined: <reason>` or `open`), those
+     of earlier runs (`earlier_recommendations`) first and marked `earlier run`, under
      the same text rules as the report's body; a `--force` past a blocking one lists them too, and
      dispatches no response. So that the body stays under GitHub's 65536 characters, a long list
-     has its texts and reasons cut short, and then its oldest items left out, saying how many. The
+     has its texts and reasons cut short, and then its oldest items left out, saying how many: the
+     earlier runs' first, and this run's own only once none of those is left. The
      publisher never builds or tests the changes: that is CI's.
 
      **The response** (the respond stage): the publisher starts a new agent in the run's checkout,

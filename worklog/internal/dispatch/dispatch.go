@@ -544,11 +544,11 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 // asksLessons reports whether the run of j's record will be reworked (spec §9.2), so its
 // worker is asked for lessons: the project has the rework stage, the record is no batch and no
-// run of it was published or reworked, and it carries no opt-out label.
+// run of it was published or reworked (a rework the claim keeps included), and it carries no opt-out label.
 func (d Dispatcher) asksLessons(j job) bool {
 	rec := j.rec
 	opt := d.Config.Stages.OptOutLabel
-	return d.Config.StagesFor(j.repo).Rework != nil && rec.Kind != record.KindBatch && len(rec.Branches) == 0 && rec.SpareWS == "" &&
+	return d.Config.StagesFor(j.repo).Rework != nil && rec.Kind != record.KindBatch && len(rec.Branches) == 0 && rec.SpareWS == "" && !rec.KeepsRework() &&
 		(opt == "" || !slices.ContainsFunc(rec.Labels, func(l string) bool { return strings.EqualFold(l, opt) }))
 }
 

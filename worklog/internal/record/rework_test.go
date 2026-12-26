@@ -8,8 +8,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
-// The rework and the spare checkout are keys of the record. A claim drops the rework, a new
-// run's, and keeps the spare, which is still on disk.
+// The rework and the spare checkout are keys of the record. A claim keeps a rework that has an
+// outcome, drops one still at work, and keeps the spare, which is still on disk.
 func TestReworkKeys(t *testing.T) {
 	t.Parallel()
 	r, err := Parse("a", []byte("---\nstate: WAITING\nsummary: \"question: q\"\nspare_ws: /w/o/r/issue-1\nrework:\n  report: abc\n---\n"))
@@ -25,6 +25,13 @@ func TestReworkKeys(t *testing.T) {
 	if err != nil || *back.Rework != *r.Rework {
 		t.Fatalf("%s: %+v, %v", b, back.Rework, err)
 	}
+	if !back.KeepsRework() {
+		t.Error("a claim would drop a settled rework")
+	}
+	if err := back.Claim("go", "2026-12-26"); err != nil || back.Rework == nil || *back.Rework != *r.Rework || back.State != note.InProgress {
+		t.Fatalf("%+v, %v", back, err)
+	}
+	back.State, back.Rework = note.Waiting, &publish.Rework{Report: "abc"}
 	if err := back.Claim("go", "2026-12-26"); err != nil || back.Rework != nil || back.SpareWS == "" || back.State != note.InProgress {
 		t.Fatalf("%+v, %v", back, err)
 	}
