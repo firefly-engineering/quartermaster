@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -48,6 +49,54 @@ func TestWritesStampChanged(t *testing.T) {
 	want("a", "2026-12-26") // a rank with anything else is a change
 	update("2026-12-27", func(r *Record) error { return r.Move(note.Done, "", "2026-12-27") })
 	want("a", "2026-12-26") // closing is `closed`'s
+}
+
+// A write of housekeeping keys alone, as refresh makes on its own, is no day's change.
+func TestHousekeepingKeepsChanged(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*Record){
+		"old pane dropped":      func(r *Record) { r.DropOldPane("p1") },
+		"last old pane dropped": func(r *Record) { r.OldPanes = nil },
+		"spare checkout gone":   func(r *Record) { r.SpareWS = "" },
+		"run link backfilled":   func(r *Record) { r.Run = "obsidian://run" },
+		"all, and a rank":       func(r *Record) { r.OldPanes, r.SpareWS, r.Run, r.Next = nil, "", "obsidian://run", 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newStore(t, false)
+			write := func(date string, fn func(*Record)) *Record {
+				t.Helper()
+				r, err := s.Update(t.Context(), date, "test", "a", func(r *Record) error { fn(r); return nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			if _, err := s.Create(t.Context(), "2026-12-24", "test", &Record{
+				ID: "a", Kind: KindTriage, State: note.InProgress, Title: "a",
+				OldPanes: []string{"p1", "p2"}, SpareWS: "/ws/spare",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.Get("a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := write("2026-12-25", edit)
+			b0, _ := before.Bytes()
+			b1, _ := r.Bytes()
+			if bytes.Equal(b0, b1) {
+				t.Fatal("the edit wrote nothing")
+			}
+			if r.Changed != "2026-12-24" {
+				t.Errorf("housekeeping: changed %q", r.Changed)
+			}
+			r = write("2026-12-26", func(r *Record) { r.Run, r.Title = "obsidian://other", "b" })
+			if r.Changed != "2026-12-26" {
+				t.Errorf("with a title: changed %q", r.Changed)
+			}
+		})
+	}
 }
 
 // A claim that is put back leaves no trace, `changed` included.

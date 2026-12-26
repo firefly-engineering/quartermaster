@@ -180,7 +180,7 @@ type Record struct {
 	Created      string // YYYY-MM-DD
 	Closed       string // YYYY-MM-DD
 	// Changed is the last day, YYYY-MM-DD, a write changed the record while it was open, one of
-	// `next` alone aside: put stamps it. "" for a record no such write has changed since it was
+	// housekeeping keys alone aside (housekeepingOnly): put stamps it. "" for a record no such write has changed since it was
 	// created TODO.
 	Changed string
 	// Reopened is the time, RFC 3339, of the reopening on the tracker that bosun last answered by

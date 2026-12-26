@@ -369,7 +369,7 @@ func (tx *Tx) put(r *Record) error {
 	if err != nil {
 		return err
 	}
-	if tx.stamp(r, existed, !bytes.Equal(disk, src) && !rankOnly(r, disk, src)) {
+	if tx.stamp(r, existed, !bytes.Equal(disk, src) && !housekeepingOnly(r, disk, src)) {
 		return tx.putUnstamped(r)
 	}
 	return nil
@@ -389,21 +389,23 @@ func (tx *Tx) putUnstamped(r *Record) error {
 	return nil
 }
 
-// rankOnly reports whether src, r as it is to be written, differs from disk in `next` alone.
-// Ranking one record shifts the others' ranks: that says nothing about the work on them.
-func rankOnly(r *Record, disk, src []byte) bool {
+// housekeepingOnly reports whether src, r as it is to be written, differs from disk only in the
+// keys that say nothing about the work on it: `next`, as ranking one record shifts the others,
+// and those refresh tidies on its own, `run`, `old_panes` and `spare_ws`.
+func housekeepingOnly(r *Record, disk, src []byte) bool {
 	old, err := Parse(r.ID, disk)
-	if err != nil || old.Next == r.Next {
+	if err != nil {
 		return false
 	}
-	old.Next = r.Next
+	old.Next, old.Run, old.OldPanes, old.SpareWS = r.Next, r.Run, r.OldPanes, r.SpareWS
 	b, err := old.Bytes()
 	return err == nil && bytes.Equal(b, src)
 }
 
-// stamp sets `changed` to the mutation's date when it changes r, an open record, beyond its rank
-// (rankOnly), and reports whether it did. A record created TODO has not moved yet: only its creation is the day's. The
-// date never goes back, for a write that names an earlier day.
+// stamp sets `changed` to the mutation's date when it changes r, an open record, beyond
+// housekeeping (housekeepingOnly), and reports whether it did. A record created TODO has not
+// moved yet: only its creation is the day's. The date never goes back, for a write that names an
+// earlier day.
 func (tx *Tx) stamp(r *Record, existed, differs bool) bool {
 	moved := differs && (existed || r.State != note.Todo)
 	if !moved || !r.Open() || r.Changed >= tx.date {
