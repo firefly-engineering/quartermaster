@@ -114,7 +114,10 @@ func (e *recordChangedError) Error() string { return e.reason }
 // true when the record changed before recording, so nothing is applied to the record.
 // A signing agent that would not sign holds the publish: the record's phase stays.
 // Either way a run whose review has passed the gates leaves phase review for awaiting: its
-// reviewer is done. One still in review keeps it, and with it the reviewer's slot (ADR 0028).
+// reviewer is done. One still in review keeps it, and with it the reviewer's slot (ADR 0028);
+// a WAITING record that waits on a review (a retry that dispatches a reviewer, or one left
+// WAITING in phase review) moves back to IN_PROGRESS so refresh reads the answer and the slot
+// is held.
 // u is the update so far: the report's, or none. members are a batch's.
 // A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever phase an earlier report left.
@@ -136,7 +139,14 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 	case errors.As(err, &refusal) && refusal.Pending:
 		// The review gate waits: on the reviewer dispatched now, or on the one the report has.
 		u.pub.phase, u.Publish = record.PhaseReview, PublishReview
+		resumed := u.From == note.Waiting
+		if resumed {
+			u = u.resumed(refusal.Reason).transition(note.InProgress, refusal.Reason)
+		}
 		if res.reviewer == "" {
+			if resumed {
+				return u, ""
+			}
 			return u, refusal.Reason
 		}
 		u.pub.pane = res.reviewer
