@@ -408,3 +408,37 @@ func TestPreflightHoldsTheResolvedHarness(t *testing.T) {
 		}
 	}
 }
+
+// A record decoded from the worklog's JSON carries the harness it last ran on, so a preflight that
+// fails for that harness holds the unblock, though a new pick would run on another. That the
+// worklog writes this shape is for the client's TestRealWorklog to say.
+func TestPreflightHoldsTheHarnessARecordRanOn(t *testing.T) {
+	t.Parallel()
+	for harness, want := range map[string][]string{"agy": nil, "claude": {"dispatch r-5 fresh instruction"}} {
+		t.Run(harness, func(t *testing.T) {
+			t.Parallel()
+			read := func(context.Context, ...string) ([]byte, error) {
+				return fmt.Appendf(nil, `{"note":null,"records":[{"id":"r-5","kind":"issue","state":"IN_REVIEW","repo":"o/r","ref":"o/r#5",
+"dispatch":{"pane":"s/r-5","ws":"/w/o/r/issue-5","model":"opus-high","harness":%q}}]}`, harness), nil
+			}
+			day, err := worklog.New(read, "").Day(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := &notes{day: day}
+			rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+			var out strings.Builder
+			p := Pass{Notes: n, Reviews: rv, GitHub: trackertest.New(t), Out: &out, Rituals: quotaRituals,
+				Preflight: map[string][]string{"agy": {"harness agy: x"}}}
+			if err := p.Run(t.Context(), ghCfg(4, "o/r")); err != nil {
+				t.Fatal(err)
+			}
+			if got := dispatched(n); !slices.Equal(got, want) {
+				t.Errorf("dispatches %q, want %q; out:\n%s", got, want, &out)
+			}
+			if held := strings.Contains(out.String(), "held back work for harness agy"); held != (want == nil) {
+				t.Errorf("said held: %v; out:\n%s", held, &out)
+			}
+		})
+	}
+}

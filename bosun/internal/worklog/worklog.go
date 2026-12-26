@@ -69,11 +69,11 @@ type recordView struct {
 	Summary  string      `json:"summary"`
 	Phase    vocab.Phase `json:"phase"`
 	PR       string      `json:"pr"`
-	Model    string      `json:"model"`
-	Harness  string      `json:"harness"`
 	Dispatch *struct {
-		Pane string `json:"pane"`
-		Ws   string `json:"ws"`
+		Pane    string `json:"pane"`
+		Ws      string `json:"ws"`
+		Model   string `json:"model"`
+		Harness string `json:"harness"`
 	} `json:"dispatch"`
 	Branches []string `json:"branches"`
 	Closed   string   `json:"closed"`
@@ -303,10 +303,10 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 
 // item is r as bosun's Item.
 func (r recordView) item() Item {
-	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier, Model: r.Model, Harness: r.Harness,
+	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier,
 		Summary: r.Summary, Phase: r.Phase, Branches: strings.Join(r.Branches, " "), Closed: r.Closed, Reopened: r.Reopened}
 	if r.Dispatch != nil {
-		i.Pane, i.Ws = r.Dispatch.Pane, r.Dispatch.Ws
+		i.Pane, i.Ws, i.Model, i.Harness = r.Dispatch.Pane, r.Dispatch.Ws, r.Dispatch.Model, r.Dispatch.Harness
 	}
 	return i
 }
