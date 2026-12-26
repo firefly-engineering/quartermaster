@@ -105,11 +105,12 @@ func TestRecommendationsFormat(t *testing.T) {
 	}
 }
 
-// A final reviewer is offered the blocking class alone.
+// A final reviewer is offered the blocking class alone, and told to use no other: one that
+// ParseRecommendations does not know refuses the whole file.
 func TestRecommendationsFormatFinal(t *testing.T) {
 	t.Parallel()
 	got := RecommendationsFormat(true)
-	if !strings.Contains(got, `"class": "blocking", `) || strings.Contains(got, string(Advice)) || strings.Contains(got, "%!") {
+	if !strings.Contains(got, `"class": "blocking", `) || !strings.Contains(got, "use no other class") || strings.Contains(got, string(Advice)) || strings.Contains(got, "%!") {
 		t.Errorf("format %q", got)
 	}
 }

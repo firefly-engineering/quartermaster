@@ -56,7 +56,7 @@ func RecommendationsFormat(final bool) string {
 	weight := fmt.Sprintf("A %s item must be fixed before the changes are published; an %s item is listed for the developer. ", Blocking, Advice)
 	if final {
 		classes = fmt.Sprintf("%q", Blocking)
-		weight = fmt.Sprintf("A %s item stops the changes from being published; an item of any other class is not kept. ", Blocking)
+		weight = fmt.Sprintf("A %s item stops the changes from being published; use no other class. ", Blocking)
 	}
 	return fmt.Sprintf(
 		"When you have read the changes, write your recommendations to `%s` in your working directory, "+
