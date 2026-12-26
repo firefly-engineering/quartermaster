@@ -43,6 +43,8 @@ type outcome struct {
 
 	round int                  // the review round
 	items []publish.ReviewItem // every round's recommendations
+	// notKept is the advice of the final review that items leaves out; written with items.
+	notKept int
 	// reviewer is the pane of the reviewer dispatched, and agent the one dispatched to respond to
 	// the review or to rework the run: the record's worker from then.
 	reviewer string
@@ -156,10 +158,13 @@ func (o *outcome) apply(r *record.Record, date string) error {
 	}
 	r.Branches = mergeBranches(r.Branches, o.pushed)
 	if o.round > 0 {
+		if o.round != r.ReviewRound {
+			r.AdviceNotKept = 0 // the count is the last round's
+		}
 		r.ReviewRound = o.round
 	}
 	if o.items != nil {
-		r.Recommendations = o.items
+		r.Recommendations, r.AdviceNotKept = o.items, o.notKept
 	}
 	if o.rework != nil {
 		r.Rework = o.rework

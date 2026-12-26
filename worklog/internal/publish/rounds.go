@@ -75,6 +75,36 @@ func ResponseDue(items []ReviewItem, round int) bool {
 	return slices.ContainsFunc(items, func(i ReviewItem) bool { return i.Round == round && !answered(i.Recommendation) })
 }
 
+// FinalReview reports whether the review of round, of a run capped at rounds of them, is its final
+// one (ADR 0029): the last the cap allows, and one that follows a response, an item of an earlier
+// round with an answer. Nobody answers it, so it keeps blocking recommendations only. A review that
+// follows no response, a project's only one too, is not final: its advice is the only advice given.
+func FinalReview(items []ReviewItem, round, rounds int) bool {
+	return round >= rounds && len(LastAnswered(items, round)) > 0
+}
+
+// answeredItem is one entry of what AnsweredRecommendations makes.
+type answeredItem struct {
+	asked
+	Round  int    `json:"round"`
+	Answer Answer `json:"did"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// AnsweredRecommendations is what a final review of round is given of the rounds before it, as a
+// file: each item that was answered, with its answer.
+func AnsweredRecommendations(items []ReviewItem, round int) ([]byte, error) {
+	var out struct {
+		Recommendations []answeredItem `json:"recommendations"`
+	}
+	for n, i := range items {
+		if i.Round < round && i.Answer != "" {
+			out.Recommendations = append(out.Recommendations, answeredItem{asked{n + 1, i.Recommendation}, i.Round, i.Answer, i.Reason})
+		}
+	}
+	return json.MarshalIndent(out, "", "  ")
+}
+
 // asked is one entry of AskedFile.
 type asked struct {
 	Item int `json:"item"`
@@ -183,14 +213,15 @@ const (
 // run's own, each with its round and its response, under the publisher's text rules: no mention,
 // no closing of an issue, no raw HTML. Two empty lists leave body as it is. Lists that would take
 // the body past GitHub's limit have the earlier items' texts cut short, then the oldest of those
-// left out, and only then the same done to the run's own, saying how many are left out.
-func WithRecommendations(body string, earlier, items []ReviewItem) string {
-	if len(earlier)+len(items) == 0 {
+// left out, and only then the same done to the run's own, saying how many are left out. notKept is
+// how much advice of the run's final review was not kept, said in a line when there was any.
+func WithRecommendations(body string, earlier, items []ReviewItem, notKept int) string {
+	if len(earlier)+len(items)+notKept == 0 {
 		return body
 	}
 	body = strings.TrimRight(body, "\r\n") + "\n\n"
 	room := maxBody - followupsRoom - utf8.RuneCountInString(body)
-	for s := range sections(earlier, items) {
+	for s := range sections(earlier, items, notKept) {
 		if utf8.RuneCountInString(s) <= room {
 			return body + s
 		}
@@ -200,26 +231,26 @@ func WithRecommendations(body string, earlier, items []ReviewItem) string {
 
 // sections yields the "Review recommendations" section of the lists, each one no longer than
 // the one before.
-func sections(earlier, items []ReviewItem) iter.Seq[string] {
+func sections(earlier, items []ReviewItem, notKept int) iter.Seq[string] {
 	const full, short, shortest = MaxRecommendationText, 200, 60
 	return func(yield func(string) bool) {
 		for _, cut := range []int{full, short, shortest} {
-			if !yield(section(earlier, items, cut, full, 0)) {
+			if !yield(section(earlier, items, notKept, cut, full, 0)) {
 				return
 			}
 		}
 		for left := 1; left <= len(earlier); left++ {
-			if !yield(section(earlier[left:], items, shortest, full, left)) {
+			if !yield(section(earlier[left:], items, notKept, shortest, full, left)) {
 				return
 			}
 		}
 		for _, cut := range []int{short, shortest} {
-			if !yield(section(nil, items, 0, cut, len(earlier))) {
+			if !yield(section(nil, items, notKept, 0, cut, len(earlier))) {
 				return
 			}
 		}
 		for left := 1; left <= len(items); left++ {
-			if !yield(section(nil, items[left:], 0, shortest, len(earlier)+left)) {
+			if !yield(section(nil, items[left:], notKept, 0, shortest, len(earlier)+left)) {
 				return
 			}
 		}
@@ -227,8 +258,9 @@ func sections(earlier, items []ReviewItem) iter.Seq[string] {
 }
 
 // section is the "Review recommendations" section listing earlier, each text and reason cut to
-// earlierCut runes, then items, theirs cut to cut, after left older ones left out.
-func section(earlier, items []ReviewItem, earlierCut, cut, left int) string {
+// earlierCut runes, then items, theirs cut to cut, after left older ones left out, and before the
+// count of advice not kept.
+func section(earlier, items []ReviewItem, notKept, earlierCut, cut, left int) string {
 	var b strings.Builder
 	b.WriteString(recommendationsStart + "\n## Review recommendations\n\n")
 	if left > 0 {
@@ -236,6 +268,9 @@ func section(earlier, items []ReviewItem, earlierCut, cut, left int) string {
 	}
 	writeItems(&b, earlier, "earlier run, ", earlierCut)
 	writeItems(&b, items, "", cut)
+	if notKept > 0 {
+		fmt.Fprintf(&b, "\nfinal review: %d advice not kept\n", notKept)
+	}
 	b.WriteString(recommendationsEnd + "\n")
 	return b.String()
 }

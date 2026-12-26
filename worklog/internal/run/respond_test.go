@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // respondEnv is reviewEnv with a cap of rounds and a fake dispatch of responders, whose agents
@@ -76,7 +78,8 @@ func applied1(t *testing.T, applied []Applied, skipped []Skipped, publishes stri
 }
 
 // With a cap of 2 and a reviewer that always has something new, the run gets two reviews and one
-// response, and is published with the advice still open. Between the two it runs as a worker does.
+// response, and is published. The second review is final: its advice is counted, not kept.
+// Between the two it runs as a worker does.
 func TestRespondLoop(t *testing.T) {
 	t.Parallel()
 	e := newRespondEnv(t, 2)
@@ -120,19 +123,58 @@ func TestRespondLoop(t *testing.T) {
 		t.Fatalf("%d reviews", e.dispatched())
 	}
 
-	a, s = e.reviewed(advise("second"))
+	// The final review is told what it is for, and given the answers as a file.
+	first, last := e.reviews[0], e.reviews[1]
+	if first.Answered != nil || strings.Contains(first.Prompt, "last review") {
+		t.Errorf("the first review is final: %s\n%s", first.Answered, first.Prompt)
+	}
+	if !strings.Contains(last.Prompt, "This is the last review of this run") || !strings.Contains(last.Prompt, "give no advice") ||
+		!strings.Contains(last.Prompt, sandbox.AnsweredFile) || strings.Contains(last.Prompt, "zebra") || strings.Contains(last.Prompt, "because 1") ||
+		!strings.Contains(string(last.Answered), `"text": "zebra"`) || !strings.Contains(string(last.Answered), `"reason": "because 1"`) {
+		t.Errorf("answered %s\nprompt:\n%s", last.Answered, last.Prompt)
+	}
+
+	a, s = e.reviewed(advise("second"), advise("third"), advise("fourth"))
 	applied1(t, a, s, PublishDone)
 	r = e.v.get("r-7")
-	if r.State != note.InReview || r.ReviewRound != 2 || r.Stage != record.StagePublish || len(r.Recommendations) != 2 ||
+	if r.State != note.InReview || r.ReviewRound != 2 || r.Stage != record.StagePublish || len(r.Recommendations) != 1 || r.AdviceNotKept != 3 ||
 		e.dispatched() != 2 || len(e.responses) != 1 {
 		t.Fatalf("%d reviews, %d responses, record %+v", e.dispatched(), len(e.responses), r)
 	}
-	for _, want := range []string{"- **advice** `a.txt:1` (round 1): zebra\n  - declined: because 1\n",
-		"- **advice** `a.txt:1` (round 2): second\n  - open\n"} {
-		if !strings.Contains(e.gh.prs[0].body, want) {
-			t.Errorf("the body lacks %q:\n%s", want, e.gh.prs[0].body)
-		}
+	e.bodyHas("- **advice** `a.txt:1` (round 1): zebra\n  - declined: because 1\n", "\nfinal review: 3 advice not kept\n")
+	if body := e.gh.prs[0].body; strings.Contains(body, "- open") || strings.Contains(body, "second") {
+		t.Errorf("the final review's advice is listed:\n%s", body)
 	}
+}
+
+// A second review after one that recommended nothing follows no response, so it is not final: its
+// advice is kept. It takes a publish that failed and a new report since.
+func TestRespondSecondReviewWithNoResponse(t *testing.T) {
+	t.Parallel()
+	e := newRespondEnv(t, 2)
+	e.reviewing()
+	gh := e.rec.GH
+	e.rec.GH = func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "/pulls") }) {
+			return nil, errors.New("GitHub is down")
+		}
+		return gh(ctx, args...)
+	}
+	e.reviewed()
+	if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || r.ReviewRound != 1 {
+		t.Fatalf("record %+v", r)
+	}
+	e.rec.GH = gh
+	e.again()
+	if rv := e.reviews[1]; rv.Answered != nil || strings.Contains(rv.Prompt, "last review") {
+		t.Errorf("the review is final:\n%s", rv.Prompt)
+	}
+	a, s := e.reviewed(advise("zebra"))
+	applied1(t, a, s, PublishDone)
+	if r := e.v.get("r-7"); r.ReviewRound != 2 || len(r.Recommendations) != 1 || r.AdviceNotKept != 0 {
+		t.Errorf("record %+v", r)
+	}
+	e.bodyHas("- **advice** `a.txt:1` (round 2): zebra\n  - open\n")
 }
 
 // With a cap of 1 nothing responds: advice is published, a blocking item refuses the run.
@@ -148,8 +190,11 @@ func TestRespondCapOne(t *testing.T) {
 			e.reviewing()
 			a, s := e.reviewed(c.item)
 			applied1(t, a, s, c.publish)
-			if len(e.responses) != 0 || e.v.get("r-7").ReviewRound != 1 {
-				t.Errorf("%d responses", len(e.responses))
+			if r := e.v.get("r-7"); len(e.responses) != 0 || r.ReviewRound != 1 || len(r.Recommendations) != 1 || r.AdviceNotKept != 0 {
+				t.Errorf("%d responses, record %+v", len(e.responses), r)
+			}
+			if c.publish == PublishDone {
+				e.bodyHas("- **advice** `a.txt:1` (round 1): first\n  - open\n")
 			}
 		})
 	}
@@ -198,16 +243,24 @@ func TestRespondBlockingAtCap(t *testing.T) {
 	e.v.run(e.rec)
 	other := blocking
 	other.Text = "still reads it"
-	a, s := e.reviewed(other)
+	a, s := e.reviewed(advise("left out"), other)
 	applied1(t, a, s, PublishRefused)
-	if r := e.v.get("r-7"); r.State != note.Waiting || r.Phase != record.PhaseRefused || r.Gate != publish.GateReview {
+	if r := e.v.get("r-7"); r.State != note.Waiting || r.Phase != record.PhaseRefused || r.Gate != publish.GateReview ||
+		len(r.Recommendations) != 2 || r.Recommendations[1].Round != 2 || r.Recommendations[1].Class != publish.Blocking || r.AdviceNotKept != 1 {
 		t.Fatalf("record %+v", r)
 	}
 	if e.originHas("feat") != "" || len(e.responses) != 1 {
 		t.Errorf("pushed %q, %d responses", e.originHas("feat"), len(e.responses))
 	}
+	// Read again, the file gives the same record.
+	if _, err := e.v.publish(e.rec, false); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.v.get("r-7"); len(r.Recommendations) != 2 || r.AdviceNotKept != 1 {
+		t.Fatalf("published again by hand: %+v", r)
+	}
 	e.force()
-	for _, want := range []string{"(round 1): reads ~/.ssh\n  - done: because 1\n", "(round 2): still reads it\n  - open\n"} {
+	for _, want := range []string{"(round 1): reads ~/.ssh\n  - done: because 1\n", "(round 2): still reads it\n  - open\n", "\nfinal review: 1 advice not kept\n"} {
 		if !strings.Contains(e.gh.prs[0].body, want) {
 			t.Errorf("the body lacks %q:\n%s", want, e.gh.prs[0].body)
 		}

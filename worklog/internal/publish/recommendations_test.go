@@ -88,7 +88,7 @@ func TestParseRecommendations(t *testing.T) {
 // The example RecommendationsFormat shows parses, for both classes.
 func TestRecommendationsFormat(t *testing.T) {
 	t.Parallel()
-	got := RecommendationsFormat()
+	got := RecommendationsFormat(false)
 	_, obj, ok := strings.Cut(got, "renamed into place: ")
 	obj, _, ok2 := strings.Cut(obj, ". A blocking item")
 	if !ok || !ok2 || !strings.Contains(got, "`"+RecommendationsFile+"`") || !strings.Contains(got, strconv.Itoa(MaxRecommendations)+" items") {
@@ -105,18 +105,40 @@ func TestRecommendationsFormat(t *testing.T) {
 	}
 }
 
+// A final reviewer is offered the blocking class alone.
+func TestRecommendationsFormatFinal(t *testing.T) {
+	t.Parallel()
+	got := RecommendationsFormat(true)
+	if !strings.Contains(got, `"class": "blocking", `) || strings.Contains(got, string(Advice)) || strings.Contains(got, "%!") {
+		t.Errorf("format %q", got)
+	}
+}
+
+// The advice a final review gave is counted in one line after the items, and not mentioned when
+// there was none.
+func TestWithRecommendationsNotKept(t *testing.T) {
+	t.Parallel()
+	items := []ReviewItem{{Round: 1, Recommendation: advise, Answer: AnswerDone}}
+	if got := WithRecommendations("body", nil, items, 3); !strings.Contains(got, "  - done\n\nfinal review: 3 advice not kept\n"+recommendationsEnd) {
+		t.Errorf("body:\n%s", got)
+	}
+	if got := WithRecommendations("body", nil, items, 0); strings.Contains(got, "final review") {
+		t.Errorf("body:\n%s", got)
+	}
+}
+
 // Every item is listed in the PR's body, with its round and its response, under the publisher's
 // text rules.
 func TestWithRecommendations(t *testing.T) {
 	t.Parallel()
-	if got := WithRecommendations("body\n", nil, nil); got != "body\n" {
+	if got := WithRecommendations("body\n", nil, nil, 0); got != "body\n" {
 		t.Errorf("empty: %q", got)
 	}
 	got := WithRecommendations("body\n", nil, []ReviewItem{
 		{Round: 1, Recommendation: Recommendation{Class: Blocking, File: "a.go", Line: 2, Text: "ask @alice, this fixes #9"}, Answer: AnswerDone},
 		{Round: 1, Recommendation: Recommendation{Class: Advice, File: "b/c.go", Line: 4, Text: "rename"}, Answer: AnswerDeclined, Reason: "cc @bob"},
 		{Round: 2, Recommendation: Recommendation{Class: Advice, File: "b/c.go", Line: 5, Text: "shorter"}},
-	})
+	}, 0)
 	for _, want := range []string{"body\n\n", "## Review recommendations",
 		"- **blocking** `a.go:2` (round 1): ask `@alice`, this fixes `#9`\n  - done\n",
 		"- **advice** `b/c.go:4` (round 1): rename\n  - declined: cc `@bob`\n",
@@ -133,12 +155,12 @@ func TestWithRecommendationsOfEarlierRuns(t *testing.T) {
 	earlier := []ReviewItem{{Round: 2, Answer: AnswerDeclined, Reason: "cc @bob",
 		Recommendation: Recommendation{Class: Advice, File: "a.go", Line: 2, Text: "fixes #9"}}}
 	const old = "- **advice** `a.go:2` (earlier run, round 2): fixes `#9`\n  - declined: cc `@bob`\n"
-	if got := WithRecommendations("body", earlier, nil); !strings.Contains(got, old) {
+	if got := WithRecommendations("body", earlier, nil, 0); !strings.Contains(got, old) {
 		t.Errorf("no %q in:\n%s", old, got)
 	}
 	own := []ReviewItem{{Round: 1, Recommendation: Recommendation{Class: Advice, File: "b.go", Line: 1, Text: "rename"}}}
 	want := old + "- **advice** `b.go:1` (round 1): rename\n  - open\n"
-	if got := WithRecommendations("body", earlier, own); !strings.Contains(got, want) {
+	if got := WithRecommendations("body", earlier, own, 0); !strings.Contains(got, want) {
 		t.Errorf("no %q in:\n%s", want, got)
 	}
 }
@@ -166,7 +188,7 @@ func TestWithRecommendationsShortensEarlierRunsFirst(t *testing.T) {
 		{"left out", strings.Repeat("b", 40000), 100, 20, -1, 40},
 		{"own cut too", strings.Repeat("b", 50000), 100, 20, 100, 0},
 	} {
-		got := WithRecommendations(c.body, list("old.go", c.earlier), list("new.go", c.own))
+		got := WithRecommendations(c.body, list("old.go", c.earlier), list("new.go", c.own), 0)
 		if n := utf8.RuneCountInString(got); n > maxBody-followupsRoom {
 			t.Errorf("%s: %d characters", c.name, n)
 		}
@@ -207,7 +229,7 @@ func TestWithRecommendationsFitsGitHub(t *testing.T) {
 		{report, 40, false},
 		{report, 1000, true},
 	} {
-		got := WithRecommendations(c.body, nil, list(c.items))
+		got := WithRecommendations(c.body, nil, list(c.items), 0)
 		last := "`a.go:" + strconv.Itoa(c.items) + "`"
 		if n := utf8.RuneCountInString(got); n > maxBody-followupsRoom || !strings.Contains(got, last) {
 			t.Errorf("%d items: %d characters, or the last is gone", c.items, n)

@@ -65,17 +65,20 @@ func TestReviewRounds(t *testing.T) {
 	r := &Record{ID: "a", State: note.Todo}
 	want := []runlog.ReviewItem{{Round: 1, Answer: runlog.AnswerDeclined, Reason: "no: it's\nfine",
 		Recommendation: runlog.Recommendation{Class: runlog.Advice, File: "a.go", Line: 3, Text: "#rename: \"x\""}}}
-	r.ReviewRound, r.Recommendations = 2, want
+	r.ReviewRound, r.Recommendations, r.AdviceNotKept = 2, want, 3
 	b, err := r.Bytes()
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := Parse("a", b)
-	if err != nil || got.ReviewRound != 2 || !slices.Equal(got.Recommendations, want) {
+	if err != nil || got.ReviewRound != 2 || got.AdviceNotKept != 3 || !slices.Equal(got.Recommendations, want) {
 		t.Fatalf("%+v, %v\n%s", got, err, b)
 	}
 	if again, err := got.Bytes(); err != nil || string(again) != string(b) {
 		t.Errorf("rewritten:\n%s", again)
+	}
+	if err := got.SetProperty(KeyNotKept, "1"); err == nil {
+		t.Error("the count can be set as a property")
 	}
 	for name, drop := range map[string]func(*Record) error{
 		"claim": func(r *Record) error { return r.Claim("go", "2026-12-25") },
@@ -86,8 +89,20 @@ func TestReviewRounds(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, c, err)
 		}
 		b, err := c.Bytes()
-		if err != nil || strings.Contains(string(b), "review_round") || strings.Contains(string(b), "recommendations") {
+		if err != nil || strings.Contains(string(b), "review_round") || strings.Contains(string(b), KeyNotKept) || strings.Contains(string(b), "recommendations") {
 			t.Errorf("%s: %v\n%s", name, err, b)
 		}
+	}
+}
+
+// A final review whose advice was all left out is still a review on record.
+func TestReviewedByAdviceNotKept(t *testing.T) {
+	t.Parallel()
+	r := &Record{ReviewRound: 2, Recommendations: []runlog.ReviewItem{{Round: 1, Answer: runlog.AnswerDone}}}
+	if r.Reviewed() {
+		t.Error("answered items alone are a review of the changes since")
+	}
+	if r.AdviceNotKept = 2; !r.Reviewed() {
+		t.Error("the final review is not one")
 	}
 }

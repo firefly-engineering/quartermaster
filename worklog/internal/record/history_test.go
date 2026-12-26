@@ -15,17 +15,17 @@ func item(round, line int) runlog.ReviewItem {
 }
 
 func withHistory(state note.State) *Record {
-	return &Record{ID: "r-1", Kind: KindIssue, State: state, Summary: "s", PR: "o/r#2", AgentRun: AgentRun{Branches: []string{"issue-1"}, ReviewRound: 2, Earlier: []runlog.ReviewItem{item(1, 1)}, Recommendations: []runlog.ReviewItem{item(1, 2), item(2, 3)}, Rework: &runlog.Rework{Outcome: runlog.ReworkAdopted, Report: "abc"}, Decisions: []runlog.Decision{{Name: runlog.NothingNew, Round: 2, Question: "q?", Answer: runlog.DecidedYes, Probability: 0.9, Backend: "claude"}}}}
+	return &Record{ID: "r-1", Kind: KindIssue, State: state, Summary: "s", PR: "o/r#2", AgentRun: AgentRun{Branches: []string{"issue-1"}, ReviewRound: 2, AdviceNotKept: 4, Earlier: []runlog.ReviewItem{item(1, 1)}, Recommendations: []runlog.ReviewItem{item(1, 2), item(2, 3)}, Rework: &runlog.Rework{Outcome: runlog.ReworkAdopted, Report: "abc"}, Decisions: []runlog.Decision{{Name: runlog.NothingNew, Round: 2, Question: "q?", Answer: runlog.DecidedYes, Probability: 0.9, Backend: "claude"}}}}
 }
 
 // kept reports whether r's history is what withHistory's becomes when a new loop starts.
 func kept(r *Record) bool {
-	return r.ReviewRound == 0 && r.Recommendations == nil && r.Decisions == nil && r.Rework != nil &&
+	return r.ReviewRound == 0 && r.AdviceNotKept == 0 && r.Recommendations == nil && r.Decisions == nil && r.Rework != nil &&
 		slices.Equal(r.Earlier, []runlog.ReviewItem{item(1, 1), item(1, 2), item(2, 3)})
 }
 
 func cleared(r *Record) bool {
-	return r.ReviewRound == 0 && r.Recommendations == nil && r.Rework == nil && r.Earlier == nil && r.Decisions == nil
+	return r.ReviewRound == 0 && r.AdviceNotKept == 0 && r.Recommendations == nil && r.Rework == nil && r.Earlier == nil && r.Decisions == nil
 }
 
 // A claim starts a new loop and keeps the history, but for a backlog record with nothing pushed.
