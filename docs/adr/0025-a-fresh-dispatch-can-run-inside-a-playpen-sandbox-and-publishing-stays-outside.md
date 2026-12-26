@@ -30,8 +30,11 @@ So (settled with the developer on 2026-12-21, epic
     `[sandbox_devshell]` library instead, picked by its trunk's root files and cached by locked
     revision: the source is still the config and the trunk, never a run's branch
     ([#455](https://github.com/firefly-engineering/quartermaster/issues/455)). The library's
-    `always` entries join every run, behind the others, and a run left with no VCS tool of the
-    project's is refused ([#472](https://github.com/firefly-engineering/quartermaster/issues/472));
+    `always` entries join every worker's run, behind the others, and one left with no VCS tool of
+    the project's is refused ([#472](https://github.com/firefly-engineering/quartermaster/issues/472)).
+    A reviewer's run gets no devshell and no identity config (amended 2026-12-26,
+    [#671](https://github.com/firefly-engineering/quartermaster/issues/671): see
+    [ADR 0029](0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md));
   - an explicit `PATH` of the closure's `bin` directories;
   - `HOME` set to a per-project area, so every tool's default cache and config directory
     lands inside, with no variable per language and nothing read from the host's;
