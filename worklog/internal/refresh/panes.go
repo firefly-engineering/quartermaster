@@ -25,8 +25,15 @@ const blockedPanesFile = "blocked-panes.json"
 // BlockedPanes tracks since when each sandboxed, unattended record's pane has reported blocked,
 // so self-expiring prompts do not mark the record blocked until they have lasted longer than
 // After (spec §6, §9.2).
+//
+// The clock is sampled only when refresh runs: a pane seen blocked by two refreshes in a row
+// counts as blocked since the first, whatever it did between them, as rex's status carries no
+// time. Two separate prompts, each caught by one of two refreshes further apart than After,
+// read as one long block and are reported (spec §4.5, `blocked`).
 type BlockedPanes struct {
-	// Dir holds the state file (blocked-panes.json); "" keeps nothing across refreshes.
+	// Dir holds the state file (blocked-panes.json); "" keeps nothing across refreshes, so no
+	// time can be kept and a sandboxed, unattended pane is marked blocked at once, as an
+	// attended one is.
 	Dir string
 	// After is how long a sandboxed, unattended pane must report blocked before it counts as
 	// waiting on the developer; config.DefaultBlockedAfter when <= 0.
@@ -39,15 +46,18 @@ type BlockedPanes struct {
 // blocked, read from blocked-panes.json.
 type BlockedState struct {
 	entries map[string]map[string]time.Time
+	// kept is whether a state directory keeps the times; without one, nothing delays a pane.
+	kept bool
 }
 
 // LoadBlockedPanes reads blocked-panes.json from dir. A missing, empty or unreadable file is an
-// empty state.
+// empty state; dir "" is a state that keeps no time, under which every blocked pane counts at
+// once.
 func LoadBlockedPanes(dir string) BlockedState {
 	if dir == "" {
 		return BlockedState{}
 	}
-	return BlockedState{entries: loadPaneTimes(filepath.Join(dir, blockedPanesFile)).Entries}
+	return BlockedState{entries: loadPaneTimes(filepath.Join(dir, blockedPanesFile)).Entries, kept: true}
 }
 
 // SandboxedUnattended reports whether r's current agent runs inside a sandbox and was started
@@ -57,11 +67,11 @@ func SandboxedUnattended(harnesses map[string]config.Harness, r *record.Record) 
 }
 
 // WaitsOnDeveloper reports whether r's currently blocked pane counts as waiting on the
-// developer at now: immediately for an attended or unsandboxed agent (or nil record), and for a
-// sandboxed, unattended agent once r.Blocked is already set or refresh has seen the pane
-// blocked longer than after (config.DefaultBlockedAfter when <= 0).
+// developer at now: immediately for an attended or unsandboxed agent (or nil record), or when s
+// keeps no time, and for a sandboxed, unattended agent once r.Blocked is already set or refresh
+// has seen the pane blocked longer than after (config.DefaultBlockedAfter when <= 0).
 func (s BlockedState) WaitsOnDeveloper(r *record.Record, harnesses map[string]config.Harness, now time.Time, after time.Duration) bool {
-	if !SandboxedUnattended(harnesses, r) {
+	if !SandboxedUnattended(harnesses, r) || !s.kept {
 		return true
 	}
 	if r.Blocked {
@@ -75,6 +85,18 @@ func (s BlockedState) WaitsOnDeveloper(r *record.Record, harnesses map[string]co
 		after = config.DefaultBlockedAfter
 	}
 	return now.Sub(since) > after
+}
+
+// Untimed reports whether r's blocked pane is one WaitsOnDeveloper holds back with no time
+// recorded for it: sandboxed and unattended, not yet blocked: true, and no refresh has seen it
+// blocked. That is so until the next refresh, and for good while refresh is not running or
+// cannot write blocked-panes.json.
+func (s BlockedState) Untimed(r *record.Record, harnesses map[string]config.Harness) bool {
+	if !s.kept || r == nil || r.Blocked || !SandboxedUnattended(harnesses, r) {
+		return false
+	}
+	_, ok := s.entries[r.ID][r.Pane]
+	return !ok
 }
 
 // KeepBlockedPanes persists the blocked-pane timestamps gathered in p. The caller calls it once
@@ -151,7 +173,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 				}
 				next.set(rec.ID, rec.Pane, since)
 			}
-			blocked = (BlockedState{entries: next.Entries}).WaitsOnDeveloper(rec, g.Run.Harnesses, now, after)
+			blocked = (BlockedState{entries: next.Entries, kept: path != ""}).WaitsOnDeveloper(rec, g.Run.Harnesses, now, after)
 		}
 		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: blocked}
 		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Phase == record.PhaseRefused {

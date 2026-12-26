@@ -131,7 +131,8 @@ type Reconciler struct {
 	// working or blocked (kept.go); nil reports none.
 	KeptTabs *KeptTabs
 	// BlockedPanes tracks since when each sandboxed, unattended record's pane has reported
-	// blocked (panes.go); nil uses the default duration with no state kept across refreshes.
+	// blocked (panes.go); nil, or an empty Dir, keeps no time across refreshes, so such a pane is
+	// marked blocked at once, as an attended one is.
 	BlockedPanes *BlockedPanes
 }
 

@@ -1089,7 +1089,9 @@ func TestRemovedCheckoutIsUntrusted(t *testing.T) {
 }
 
 // TestRemovedCheckoutDropsItsSandbox: the refresh that removes a checkout removes its run's
-// sandbox directory, its policy and GC root, and leaves another run's; a kept checkout keeps it.
+// sandbox directory, its policy and GC root, and the reviewer's work directory inside it, and
+// leaves another run's; a kept checkout keeps it. The worker's $TMPDIR is not among them: it is
+// playpen's run scratch, which playpen removes (TestPolicyLeavesTMPDIRToPlaypen in sandbox).
 func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
 	t.Parallel()
 	const ws = "/ws/o/r/issue-1"

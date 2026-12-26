@@ -197,3 +197,29 @@ func TestBlockedPaneGracePeriod(t *testing.T) {
 		t.Fatalf("at t1+2m1s: boxed-unattended should be blocked: %+v", got)
 	}
 }
+
+// TestBlockedPaneNoStateDir: with no state directory no time can be kept, so a sandboxed,
+// unattended record's blocked pane is marked on the first reconcile, as an attended one is,
+// rather than restarting its clock at every refresh and never being marked.
+func TestBlockedPaneNoStateDir(t *testing.T) {
+	t.Parallel()
+	harnesses := map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	for _, c := range []struct {
+		name string
+		bp   *BlockedPanes
+	}{{"nil", nil}, {"empty dir", &BlockedPanes{After: time.Hour}}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rx := rextest.New(t)
+			rx.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Blocked})
+			})
+			v := newVault(t)
+			v.add("boxed", "state: IN_PROGRESS\nkind: issue\npane: w1/p1\nws: /ws/o/r/issue-1\nharness: box\nunattended: true\n")
+			v.run(Reconciler{Rex: rx.Client(), Run: run.Settings{Harnesses: harnesses}, BlockedPanes: c.bp})
+			if got := v.get("boxed"); !got.Blocked {
+				t.Fatalf("boxed = %+v, want blocked", got)
+			}
+		})
+	}
+}

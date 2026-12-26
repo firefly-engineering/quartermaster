@@ -3,6 +3,7 @@ package tools
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,11 +115,28 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
+	untimed := func() []string {
+		t.Helper()
+		out, err := d.attention(t.Context(), AttentionInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ws []string
+		for _, w := range out.Warnings {
+			if strings.Contains(w, "no refresh has timed it") {
+				ws = append(ws, w)
+			}
+		}
+		return ws
+	}
 
 	// Before any refresh at t0: attended and unsandboxed are listed immediately; sandboxed
-	// unattended is not.
+	// unattended is not, and a warning says no refresh has timed it yet.
 	if got, want := inSessionItems(), []string{"boxed-attended", "plain-unattended"}; !slices.Equal(got, want) {
 		t.Fatalf("before refresh: in_session = %v, want %v", got, want)
+	}
+	if ws := untimed(); len(ws) != 1 || !strings.Contains(ws[0], "w1/p1 of boxed-unattended") {
+		t.Fatalf("before refresh: untimed warnings = %q", ws)
 	}
 
 	// First refresh at t0: attended and unsandboxed become blocked: true; sandboxed unattended
@@ -150,6 +168,9 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 	if r := d.rec(t, "boxed-unattended"); r.Blocked || r.WaitsOnDeveloper() {
 		t.Fatalf("at t0+1m: boxed-unattended should still read as working: %+v", r)
 	}
+	if ws := untimed(); len(ws) != 0 {
+		t.Fatalf("at t0+1m: a timed pane is still warned of: %q", ws)
+	}
 
 	// At t0 + 2m1s (past 2m): attention lists it even before the next refresh, and refresh sets
 	// blocked: true so the dashboard waiting view and pulse list it too.
@@ -168,5 +189,30 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 	}
 	if got, want := inSessionItems(), []string{"boxed-attended", "boxed-unattended", "plain-unattended"}; !slices.Equal(got, want) {
 		t.Fatalf("at t0+2m1s (after refresh): in_session = %v, want %v", got, want)
+	}
+}
+
+// TestSandboxedUnattendedBlockedNoStateDir: with no state directory no time can be kept, so
+// attention lists a sandboxed, unattended record's blocked pane at once.
+func TestSandboxedUnattendedBlockedNoStateDir(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/acme/web/issue-1"
+	h := newFakeRex(t, rexAgent("claude", "web-1", "blocked", ws, 1))
+	recs := map[string]string{
+		"boxed-unattended": recordSrc(t, "boxed-unattended",
+			"state: IN_PROGRESS\nkind: issue\ntitle: unattended worker\nrepo: acme/web\npane: w1/p1\nws: "+ws+"\nharness: box\nphase: working\nunattended: true\n", "", ""),
+	}
+	d := sendDeps(t, recs, h)
+	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	d.StateDir = ""
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.InSession) != 1 || out.InSession[0].Item != "boxed-unattended" {
+		t.Fatalf("in_session = %+v, want boxed-unattended", out.InSession)
+	}
+	if len(out.Warnings) != 0 {
+		t.Fatalf("warnings = %q", out.Warnings)
 	}
 }
