@@ -151,6 +151,10 @@ func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.
 				return res, err
 			}
 			rec, res.Warnings = r.Record, r.Warnings
+			if r.Why != "" { // the record is gone or cannot be written: nothing more of its run can be
+				res.Settled, res.Why = true, r.Why
+				return res, nil
+			}
 		}
 		res.Record = rec
 		o = d.judge(ctx, rec, members, ask, &res)

@@ -5,7 +5,10 @@
 //
 // [Deps.Settle] is the one way in: it takes a record and leaves it written, under the run lock
 // (ADR 0028, spec §7). The reconciler (package refresh), `worklog publish` and `worklog reports`
-// are its callers, and hold none of a run's fields.
+// are its callers, and hold none of a run's fields. The reconciler alone makes three more calls, each
+// for the order of a refresh: [Deps.RetryFollowups] before any record is settled, which writes the
+// follow-ups owed as Settle does, and [Deps.RemoveCheckout] and [Deps.SweepBookmarks] once a tab is
+// closed, which write no record.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: everything
 // comes in through [Deps].
