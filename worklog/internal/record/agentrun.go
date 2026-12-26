@@ -83,6 +83,12 @@ func (a *AgentRun) AwaitsPublisher() bool {
 	return a.Phase == PhaseAwaiting || a.Phase == PhaseReview
 }
 
+// Progress is how far r's run has got, for the rule that says what it does next.
+func (r *Record) Progress() runlog.Progress {
+	return runlog.Progress{Batch: r.Kind == KindBatch, Phase: r.Phase, Stage: r.Stage, Rework: r.Rework, Spare: r.SpareWS != "",
+		Branches: r.Branches, Round: r.ReviewRound, Recommendations: r.Recommendations}
+}
+
 // StartRun marks a record just claimed for a dispatch as having a run at work, at its first stage.
 func (a *AgentRun) StartRun() { a.Phase, a.Stage = PhaseWorking, StageImplement }
 

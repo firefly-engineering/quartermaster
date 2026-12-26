@@ -14,7 +14,7 @@ import (
 )
 
 // The respond stage (spec §9.2, ADR 0029): a new implementer answers a review's recommendations
-// in the run's checkout. The loop's rule is publishRun's.
+// in the run's checkout. The loop's rule is publish.Next's.
 
 // respond starts the implementer that answers the recommendations of round in rec's checkout, on
 // the implement stage's tier, the record's. They go to it as a file, never in its prompt.

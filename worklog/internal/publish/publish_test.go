@@ -32,13 +32,12 @@ func TestCheck(t *testing.T) {
 	review := Policy{Publish: config.Publish{Deny: deny.Deny}, Review: true}
 	force := Policy{Review: true, Force: true}
 	for _, tc := range []struct {
-		name    string
-		facts   Facts
-		pol     Policy
-		gate    string // "" passes
-		why     string
-		pending bool
-		forced  []Refusal // gates passed by force, in gate order
+		name   string
+		facts  Facts
+		pol    Policy
+		gate   string // "" passes
+		why    string
+		forced []Refusal // gates passed by force, in gate order
 	}{
 		{name: "pass", facts: good, pol: Policy{Publish: deny}},
 		{name: "missing bookmark", facts: with(func(f *Facts) { f.Heads[1].Commit = "" }), gate: GateBookmarks, why: `no bookmark "b"`},
@@ -71,21 +70,21 @@ func TestCheck(t *testing.T) {
 		{name: "force never passes bookmarks", facts: with(func(f *Facts) { f.Heads[0].Commit = "" }), pol: Policy{Force: true}, gate: GateBookmarks},
 		{name: "force never passes branch", facts: with(func(f *Facts) { f.Taken = []string{"a"} }), pol: Policy{Force: true}, gate: GateBranch},
 		{name: "review off reads no recommendations", facts: good, pol: Policy{Publish: deny}},
-		{name: "no recommendations wait", facts: reviewed(nil), pol: review, gate: GateReview, why: "awaiting the reviewer's recommendations", pending: true},
+		{name: "no recommendations wait", facts: reviewed(nil), pol: review, gate: GateReview, why: "awaiting the reviewer's recommendations"},
 		{name: "nothing to recommend", facts: reviewed(on()), pol: review},
 		{name: "advice alone", facts: reviewed(on(advice)), pol: review},
 		{name: "blocking", facts: reviewed(on(advice, blocking)), pol: review, gate: GateReview, why: blocked},
 		{name: "recommendations for other commits wait", facts: reviewed(&Recommendations{Commits: []string{"1", "3"}}), pol: review,
-			gate: GateReview, why: "awaiting", pending: true},
+			gate: GateReview, why: "awaiting"},
 		{name: "recommendations for fewer commits wait", facts: reviewed(&Recommendations{Commits: []string{"1"}}), pol: review,
-			gate: GateReview, why: "awaiting", pending: true},
+			gate: GateReview, why: "awaiting"},
 		{name: "a faulty file refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewFault = []string{"1", "2"}, "do not decode: not valid JSON" }),
 			pol: review, gate: GateReview, why: "the reviewer's recommendations do not decode"},
 		{name: "deny before review", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "k.pem") }), pol: review, gate: GateDeny},
 		{name: "force passes blocking", facts: reviewed(on(blocking)), pol: force,
 			forced: []Refusal{{Gate: GateReview, Reason: blocked}}},
 		{name: "force passes no recommendations", facts: reviewed(nil), pol: force,
-			forced: []Refusal{{Gate: GateReview, Reason: "awaiting the reviewer's recommendations", Pending: true}}},
+			forced: []Refusal{{Gate: GateReview, Reason: "awaiting the reviewer's recommendations"}}},
 		{name: "stopped reviewer refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
 			pol: review, gate: GateReview, why: "the reviewer stopped with no recommendations for these commits: worker exited"},
 		{name: "force passes stopped reviewer", facts: with(func(f *Facts) { f.Commits, f.ReviewerStopped = []string{"1", "2"}, "worker exited" }),
@@ -122,8 +121,6 @@ func TestCheck(t *testing.T) {
 				t.Fatalf("passed, want a refusal of %s", tc.gate)
 			case r.Gate != tc.gate || !strings.Contains(r.Reason, tc.why):
 				t.Fatalf("refused %v, want %s containing %q", r, tc.gate, tc.why)
-			case r.Pending != tc.pending:
-				t.Fatalf("refused %v pending=%v, want pending=%v", r, r.Pending, tc.pending)
 			case len(forced) != 0:
 				t.Fatalf("refused %v with forced %+v", r, forced)
 			}

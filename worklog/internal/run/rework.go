@@ -15,36 +15,15 @@ import (
 )
 
 // The rework stage (spec §9.2, ADR 0029): after a valid first report, a second implementer
-// writes the ticket again in a checkout of its own. It runs once: a record that holds a rework,
-// or the checkout one left, is given no other. publishRun starts it, before any review; its
-// report either replaces the first implementation or keeps it, and one that is refused falls
-// back to it.
-
-// reworkStage is the rework stage of rec's run in repo, nil when it has none: the project runs
-// none, the run is a batch, its issue carries the opt-out label, or the record is past it, being
-// reworked already or published once.
-func (d Deps) reworkStage(ctx context.Context, rec *record.Record, members []*record.Record, repo string) (*config.ReworkStage, error) {
-	if d.Stages == nil || rec.Kind == record.KindBatch || len(members) > 0 || rec.Rework != nil || rec.SpareWS != "" ||
-		len(rec.Branches) > 0 || rec.Stage != "" && rec.Stage != record.StageImplement {
-		return nil, nil
-	}
-	stage := d.Stages(repo).Rework
-	if stage == nil {
-		return nil, nil
-	}
-	out, err := d.optedOut(ctx, rec, members)
-	if err != nil || out {
-		return nil, err
-	}
-	return stage, nil
-}
+// writes the ticket again in a checkout of its own. It runs once, before any review: when is
+// publish.Next's rule. Its report either replaces the first implementation or keeps it, and one that
+// is refused falls back to it.
 
 // mayRework reports whether rec's first report may yet be superseded by a rework, so its
-// follow-ups wait to be filed until publishRun knows. A tracker that cannot be asked may.
-func (d Deps) mayRework(ctx context.Context, rec *record.Record, members []*record.Record) bool {
+// follow-ups wait to be filed until the publishing knows.
+func (d Deps) mayRework(ctx context.Context, rec *record.Record) bool {
 	owner, name, _ := dispatch.SplitCheckout(rec.WS)
-	stage, err := d.reworkStage(ctx, rec, members, owner+"/"+name)
-	return stage != nil || err != nil
+	return dispatch.MayRework(ctx, d.Tracker, d.stages(owner+"/"+name), d.OptOutLabel, rec)
 }
 
 // rework starts the second implementer of rec's run, whose first implementation is fork..top in

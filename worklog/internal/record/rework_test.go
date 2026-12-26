@@ -25,9 +25,6 @@ func TestReworkKeys(t *testing.T) {
 	if err != nil || *back.Rework != *r.Rework {
 		t.Fatalf("%s: %+v, %v", b, back.Rework, err)
 	}
-	if !back.KeepsRework() {
-		t.Error("a claim would drop a settled rework")
-	}
 	if err := back.Claim("go", "2026-12-26"); err != nil || back.Rework == nil || *back.Rework != *r.Rework || back.State != note.InProgress {
 		t.Fatalf("%+v, %v", back, err)
 	}

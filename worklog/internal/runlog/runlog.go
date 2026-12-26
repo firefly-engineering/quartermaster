@@ -9,7 +9,21 @@ import (
 	"strconv"
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
+
+// Progress is what of a run's record decides what the run does next (publish.Next), its phase and
+// stage included.
+type Progress struct {
+	Batch           bool // it is a batch's
+	Phase           vocab.Phase
+	Stage           vocab.Stage
+	Rework          *Rework
+	Spare           bool     // it has the other checkout a rework leaves
+	Branches        []string // published before
+	Round           int      // the reviewers it was given
+	Recommendations []ReviewItem
+}
 
 // Class is how much a recommendation weighs.
 type Class string

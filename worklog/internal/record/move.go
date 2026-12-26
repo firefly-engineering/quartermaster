@@ -86,9 +86,6 @@ func (r *Record) Claim(summary, date string) error {
 // a backlog record with nothing pushed starts from nothing.
 func (r *Record) claimKeepsHistory() bool { return r.State != note.Todo || len(r.Branches) > 0 }
 
-// KeepsRework reports whether r's rework survives a claim, so that the next run gets no other.
-func (r *Record) KeepsRework() bool { return r.claimKeepsHistory() && r.reworkSettled() }
-
 // restore puts back what a claim changed on r, was being r before it. What a claim leaves alone
 // stays as it is now.
 func (r *Record) restore(was *Record) {

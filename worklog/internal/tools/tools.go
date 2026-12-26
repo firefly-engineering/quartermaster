@@ -453,7 +453,7 @@ func (d Deps) engine() *engine.Engine {
 
 // dispatcher starts work on records (spec §9.2). Every dispatcher of the tools is this one.
 func (d Deps) dispatcher() dispatch.Dispatcher {
-	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Sandbox: d.Sandbox}
+	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Sandbox: d.Sandbox, Tracker: d.router()}
 	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
 		dd.Beadwork = d.Beadwork
 	}
