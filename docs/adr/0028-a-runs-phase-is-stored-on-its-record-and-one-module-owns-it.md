@@ -40,3 +40,23 @@ report to its PRs. So (decided with the developer, 2026-12-25):
 - The dashboard's views of what waits on the developer filter on `phase`.
 - The stage pipeline's `stage` key, if it is built, sits beside `phase`, not in it: a stage is which
   agent's turn it is, a phase how far that agent's run got.
+
+## Amendment: a run writes its own record (2026-12-26)
+
+The run module moved to its package, but a run's outcome stayed half a write: the reconciler
+finished it in five ordered steps, with the test of "did the record change since it was read" kept
+in three places, and the run's own tests stayed in the reconciler's package. So (decided with the
+developer):
+
+- **A run settles its record in its own mutation**, under its hold: one staleness check, one
+  place that turns an outcome into record fields. The reconciler's single mutation after its gather
+  ([ADR 0003](0003-reconcile-on-read.md)) covers what is not a run. Each write still goes through
+  the lock, check, rename and commit sequence ([ADR 0006](0006-mutations-lock-check-rename-commit.md)).
+- **Removing a finished run's checkout is the run module's**, with the fetch and abandon it needs.
+  The reconciler keeps closing tabs.
+- **A wait written by hand gets its phase at the transition.** An agent that moves a record to
+  `WAITING` with `question:` or `stuck:` speaks the agents' protocol; the move reads that prefix
+  once and stores the phase. Nothing derives a phase from a summary afterwards, so "the summary is
+  for people" holds with no exception.
+- **The run's fields are one value on the record**, with its own start, end and restore. A claim,
+  a reopen and a move name no run field. The record's keys on disk are unchanged.
