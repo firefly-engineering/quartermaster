@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
@@ -146,8 +147,7 @@ func TestPolicyReviewer(t *testing.T) {
 	r := Run{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Review: review, Shared: true, Account: config.Account{
 		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
 	}}
-	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env"}}
-	got, err := policy(ReviewProfile(r.Repo), r, c, "/opt/homebrew/bin/claude", "", "/state/runs/o/r/issue-1/review/jj.toml", "")
+	got, err := policy(ReviewProfile(r.Repo), r, closureOf{}, "/opt/homebrew/bin/claude", "", "/state/runs/o/r/issue-1/review/jj.toml", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,6 @@ profiles:
   qm-o-r-review:
     workspaces: [qm-o-r-review]
     toolchain:
-      - path: /nix/store/aaa-shell-env
       - path: /opt/homebrew/bin/claude
       - path: /state/runs/o/r/issue-1/review/jj.toml
     env:
@@ -872,6 +871,66 @@ func TestPrepareVCS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A reviewer gets no devshell, neither the project's nor an always entry's: nix is never asked for
+// one, one that holds no VCS tool refuses nothing, and PATH is the system's. The harness keeps its
+// program and its sandbox_toolchain. A worker of the same project has them all.
+func TestPrepareReviewerHasNoDevshell(t *testing.T) {
+	t.Parallel()
+	p, env := prepareFixture(t, "Dev", "dev@example.com")
+	proj := originProject(t, p, env)
+	store := t.TempDir()
+	own := vcsBin(t, filepath.Join(store, "default-bin", "bin"))
+	base := vcsBin(t, filepath.Join(store, "base-bin", "bin"))
+	var log string
+	p.Nix, log = fakeShells(t, store)
+	worker := Run{
+		Repo: "o/r", Project: proj, Checkout: filepath.Join(t.TempDir(), "issue-1"), Name: "issue-1", Program: "claude",
+		Toolchain: []string{"/opt/harness-libexec"},
+		Library:   map[string]config.Devshell{"base": {Flake: "github:o/t#base", Always: true}},
+	}
+	reviewer := worker
+	reviewer.Review = ReviewDir(p.Dir, worker.Repo, worker.Name)
+	prepared := func(r Run, dir string) profile {
+		t.Helper()
+		if _, err := p.Prepare(context.Background(), r); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "policy.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Profiles map[string]profile `yaml:"profiles"`
+		}
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Profiles[r.profile()]
+	}
+
+	run := filepath.Dir(reviewer.Review)
+	got := prepared(reviewer, run)
+	if path := got.Env.Set["PATH"]; path != hostPath {
+		t.Errorf("the reviewer's PATH is %v, want %s", path, hostPath)
+	}
+	exe, err := lookPath("claude", p.Host.Env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []root{{Path: exe}, {Path: "/opt/harness-libexec"}, {Path: filepath.Join(run, "jj.toml")}, {Path: filepath.Join(run, "gitconfig")}}
+	if !reflect.DeepEqual(got.Toolchain, want) {
+		t.Errorf("the reviewer's toolchain is %+v, want %+v", got.Toolchain, want)
+	}
+	if b, err := os.ReadFile(log); err == nil {
+		t.Errorf("nix was run for a reviewer:\n%s", b)
+	}
+
+	vcsBin(t, base, "git")
+	if path, want := prepared(worker, RunDir(p.Dir, worker.Repo, worker.Name)).Env.Set["PATH"], own+":"+base+":"+hostPath; path != want {
+		t.Errorf("the worker's PATH is %v, want %s", path, want)
 	}
 }
 
