@@ -21,7 +21,8 @@ barrier to action**. Someone glancing at it sees what to do next, what waits on 
 what is running, and starts the next action with one click on its ▶.
 
 One **journal** per working day, `YYYY-MM-DD.md`, says what the day was: a status line, the
-day's objectives and its Parts, which link the records they concern. It is a **living
+day's objectives, views of the records that landed, opened and moved that day, and its Parts,
+which link the records they concern. It is a **living
 document**: each update rewrites it into the current state, and the vault's jj history keeps
 the timeline.
 
@@ -34,7 +35,8 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 
 | Tool | Use it to |
 |---|---|
-| `day_open` | create today's journal: the status line, and the previous note's unmet objectives |
+| `day_open` | create today's journal: the status line, the previous note's unmet objectives, and the views of the day's records |
+| `day_sections` | add those day sections to the note of an earlier day, only when the developer asks |
 | `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first; optional `repo` (`owner/repo`) filters both to one project (keeping status and objectives) |
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
@@ -214,7 +216,7 @@ A record's ▶ is its `run` property, a URL that renders as a link a click opens
 button works in a view. Run `dashboard` once per vault, then open `Dashboard` in Obsidian;
 the views refresh as the records change. The files are the developer's once they edit them:
 a later `dashboard` keeps an edited file unless `force` is given, only inserting *Waiting on
-you* into a page and base that lack it.
+you* into a page and base that lack it, and the day sections into the base.
 
 ## The journal
 
@@ -222,7 +224,10 @@ The journal's layout comes from [`template.md`](template.md), and the server ren
 
 1. **Status**: one line, where the day stands.
 2. **Objectives**: each with its progress (`2/3 decisions`, `stack in review`) and state.
-3. One `##` section per project worked on today, in the order they first appear. Each holds
+3. ***Landed***, ***Opened*** and ***Still moving***: views of the records closed, created and
+   changed that day, read by the note's `date`. Nobody writes in them: no line per item, by you or
+   by any tool. `day_read` leaves them out.
+4. One `##` section per project worked on today, in the order they first appear. Each holds
    the day's Parts. The first `part_write` for a project writes its section.
 
 It holds no *Next*, no buckets and no carry-over: an open record is open on the dashboard until
@@ -262,14 +267,14 @@ result, then `status_set` and `next_set`.
 ### Open
 
 1. Call `day_open`. It writes today's journal: the status line, and the previous note's
-   **unmet objectives** as written, the rows not `DONE` or `DROPPED`. Nothing else is
+   **unmet objectives** as written, the rows not `DONE` or `DROPPED`, then the day sections. Nothing else is
    carried over: the open work is already on the dashboard, and one record stays open
    until it closes. When today's note already exists — prepared ahead, or opened lazily by an
    earlier write — `day_open` keeps it: it adds only the objectives the note does not carry
-   yet (`added` counts them, `0` after a lazy open) and rewrites the status line as `open`,
+   yet (`added` counts them, `0` after a lazy open) and the day sections it lacks, and rewrites the status line as `open`,
    leaving the rest as written. A note that does not parse is refused with its errors: fix
-   them through the tools, then call `day_open` again. Open once a day: a later call rewrites
-   the status line as `open` again.
+   them through the tools, then call `day_open` again. Open once a day: a call after
+   another `status_set` rewrites the status line as `open` again.
    Review findings left as judgement calls in prose are not carried: read the previous
    note and capture them.
 2. Call `day_read`. Its `records` are the open work. Check each record the day touches

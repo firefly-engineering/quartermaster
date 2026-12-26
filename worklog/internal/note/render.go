@@ -641,7 +641,7 @@ func frontMatter(date, previous string, repos []string) (string, error) {
 }
 
 // Journal is a day's journal, as day_open writes it (ADR 0021): the status line, the day's
-// objectives and, as the day goes, its Parts. It holds no Next, no buckets and no carry-over:
+// objectives, the sections of its own records and, as the day goes, its Parts. It holds no Next, no buckets and no carry-over:
 // the open work items are records.
 type Journal struct {
 	Date       string // YYYY-MM-DD
@@ -650,7 +650,9 @@ type Journal struct {
 	Objectives []ObjectiveUnit
 	// Rows are objectives rows carried over as written, whole lines ending in "\n", after
 	// Objectives.
-	Rows     [][]byte
+	Rows [][]byte
+	// Day are the sections under the objectives (DaySections), each whole and ending in "\n".
+	Day      []string
 	Projects []ProjectUnit // each with its Parts and no buckets
 }
 
@@ -690,6 +692,7 @@ func (r Renderer) Journal(j Journal) ([]byte, error) {
 		objectives += string(row)
 	}
 	blocks := []string{fm, "# Worklog — " + j.Date + "\n", string(status), "## Objectives\n", objectives}
+	blocks = append(blocks, j.Day...)
 	for _, p := range j.Projects {
 		b, err := r.project(p)
 		if err != nil {

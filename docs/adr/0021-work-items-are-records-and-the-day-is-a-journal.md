@@ -42,6 +42,10 @@ So:
   day's Parts, which link the records they concern. It holds no buckets, no *Next* and no
   carry-over: an open record is open on the dashboard until it closes. Tomorrow's note starts
   with the unmet objectives only.
+  Amended ([#661](https://github.com/firefly-engineering/quartermaster/issues/661)): it also embeds
+  views of the records that landed, opened and moved that day, read by its `date`, so the day's
+  history needs no Part, and no agent writes a line per item. An earlier note gains them only
+  when the developer runs `worklog note sections`.
 - **Finished records stay** in `items/` with `state: DONE` or `DROPPED` and a `closed` date;
   views filter them out, and the Part of the day that closed one links it.
 - **One write path.** A mutation takes one vault-wide lock and writes one or more files (a

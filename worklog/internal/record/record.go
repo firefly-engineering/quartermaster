@@ -64,6 +64,7 @@ const (
 	KeySince      = "waiting_since"
 	KeyCreated    = "created"
 	KeyClosed     = "closed"
+	KeyChanged    = "changed"
 	KeyReopen     = "reopened"
 	KeyDone       = "done"
 )
@@ -178,6 +179,9 @@ type Record struct {
 	WaitingSince string
 	Created      string // YYYY-MM-DD
 	Closed       string // YYYY-MM-DD
+	// Changed is the last day, YYYY-MM-DD, a write changed the record while it was open: put
+	// stamps it. "" for a record no write has changed since it was created TODO.
+	Changed string
 	// Reopened is the time, RFC 3339, of the reopening on the tracker that bosun last answered by
 	// reopening the record, so that one reopening starts the issue once; "" for none.
 	Reopened string
@@ -296,7 +300,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 		}
 	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
-	r.Reopened = str(KeyReopen)
+	r.Changed, r.Reopened = str(KeyChanged), str(KeyReopen)
 	if s := str(KeyRef); s != "" {
 		if r.Ref, err = tracker.ParseRef(s, ""); err != nil {
 			return fmt.Errorf("%s: %w", KeyRef, err)
@@ -441,6 +445,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeySince, r.WaitingSince, false))
 	set(setStr(m, KeyCreated, r.Created, true))
 	set(setStr(m, KeyClosed, r.Closed, true))
+	set(setStr(m, KeyChanged, r.Changed, true))
 	set(setStr(m, KeyReopen, r.Reopened, false))
 	set(setDone(m, r.Done, r.Checkbox))
 	for _, p := range r.props {
@@ -508,7 +513,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

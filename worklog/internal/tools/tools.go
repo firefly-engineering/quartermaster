@@ -165,13 +165,21 @@ func All(d Deps) []Tool {
 			Name: "day_open", Verb: "open",
 			Description: "Create today's journal (ADR 0021): the status line and the previous note's unmet objectives, as " +
 				"written. No Next, no buckets, no carry-over: the open work items are records, on the dashboard. A note " +
-				"prepared ahead is kept: it gains only the unmet objectives it lacks, and its status line reads open. " +
+				"prepared ahead is kept: it gains only the unmet objectives and the sections (Landed, Opened, Still moving: " +
+				"views of the day's records) it lacks, and its status line reads open. " +
 				"One that does not parse is refused.",
 			Run: d.dayOpen,
 		},
+		Def[DaySectionsInput, DaySectionsOutput]{
+			Name: "day_sections", Verb: "sections",
+			Description: "Add to the note of a date the sections Landed, Opened and Still moving it lacks, under its " +
+				"objectives: each embeds a view of that day's records. day_open does it for today's note; this is for a " +
+				"note of an earlier day, which gains them only when the developer asks. A note that has them is left alone.",
+			Run: d.daySectionsAdd,
+		},
 		Def[DayReadInput, DayReadOutput]{
 			Name: "day_read", Verb: "read", ReadOnly: true,
-			Description: "Return the day's journal as structured data (status, objectives, Parts, parse errors) and the open " +
+			Description: "Return the day's journal as structured data (status, objectives, Parts, parse errors; not the Landed, Opened and Still moving sections, which only embed views) and the open " +
 				"records: those in Next first, by rank, then by project and id, each with its state, ref, tier, route, " +
 				"summary, rank, ▶ link, prompt and dispatch marker. Optional repo (owner/repo) filters records to that " +
 				"project and the journal to status, objectives and that project's section, dropping bosun, carry_over and " +
@@ -278,10 +286,10 @@ func All(d Deps) []Tool {
 		Def[DashboardInput, DashboardOutput]{
 			Name: "dashboard", Verb: "dashboard",
 			Description: "Write Work items.base (the Bases views over the records: Waiting on you, Next, Quick feedback, Design session, " +
-				"In progress, In review, Agent queue, Backlog) and Dashboard.md (which embeds them) at the vault's root, " +
+				"In progress, In review, Agent queue, Backlog; and Landed, Opened, Still moving, which a day's note embeds) and Dashboard.md (which embeds the others) at the vault's root, " +
 				"beside the dated notes, Projects.md (one checkbox property per project, which switches it on or off), and the CSS " +
 				"snippet .obsidian/snippets/quartermaster-dashboard.css, which the developer enables once in Obsidian. A file the " +
-				"developer edited is kept unless force, but a page and base lacking Waiting on you gain it by insertion; one already as generated is left alone. Projects.md is only completed: " +
+				"developer edited is kept unless force, but a page and base lacking Waiting on you, and a base lacking a day's view, gain it by insertion; one already as generated is left alone. Projects.md is only completed: " +
 				"a project it lacks is added ticked and a value is never flipped, force or not.",
 			Run: d.dashboard,
 		},

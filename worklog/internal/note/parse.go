@@ -63,6 +63,7 @@ const (
 	secNone section = iota // before the title
 	secPreamble
 	secObjectives
+	secDay
 	secNext
 	secRituals
 	secBosun
@@ -477,7 +478,10 @@ func (p *parser) section2(txt string, icon Icon, iconSpan Span, rest string, who
 		RitualsSection: p.n.Rituals != nil, BosunSection: p.n.Bosun != nil,
 		"Carry-over": p.n.CarryOver != nil, ProcessSection: p.n.Process != nil,
 	}
-	if seen, ok := fixed[txt]; ok && seen {
+	for _, s := range p.n.Day {
+		fixed[s.Name] = true
+	}
+	if fixed[txt] {
 		p.errorf(line, "repeated section %q", txt)
 		p.sec = secSkip
 		return
@@ -487,6 +491,11 @@ func (p *parser) section2(txt string, icon Icon, iconSpan Span, rest string, who
 		p.n.Objectives = &Objectives{Span: whole}
 		p.open(2, &p.n.Objectives.Span)
 		p.sec = secObjectives
+	case LandedSection, OpenedSection, MovingSection:
+		s := &DaySection{Span: whole, Name: txt}
+		p.n.Day = append(p.n.Day, s)
+		p.open(2, &s.Span)
+		p.sec = secDay
 	case "Next":
 		p.n.Next = &Next{Span: whole}
 		p.open(2, &p.n.Next.Span)

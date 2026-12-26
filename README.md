@@ -90,7 +90,8 @@ worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in 
 
 | Verb | Tool | Does |
 |---|---|---|
-| `open` | `day_open` | creates today's journal, with the previous note's unmet objectives |
+| `open` | `day_open` | creates today's journal, with the previous note's unmet objectives and the views of the day's records |
+| `sections` | `day_sections` | adds those views to the note of an earlier day |
 | `read` | `day_read` | returns a journal as structured data, and the open records |
 | `record` | `record_read` | returns one record by id or ref, in any state |
 | `preflight` | `preflight` | checks, on the process's `PATH`, that each sandboxed harness can be launched |
@@ -144,9 +145,11 @@ writes the records, and leaves every note as history.
 
 `day_open` — or today's first journal write (`objective_set`, `part_write`, `status_set`) — writes
 today's journal (UTC) from the template: the status line and the previous note's unmet objectives,
-copied as written. Nothing else is carried over; the open work is on the dashboard. A journal that
+copied as written, then *Landed*, *Opened* and *Still moving*, views of the records closed, created
+and changed that day (run `worklog dashboard` once after an upgrade, so an existing base has them).
+Nothing else is carried over; the open work is on the dashboard. A journal that
 already exists (prepared ahead or opened lazily) is kept by `day_open`, which adds only the unmet
-objectives it lacks. A journal has no buckets, no *Next* and no carry-over:
+objectives and views it lacks; `worklog note sections` adds the views to an earlier day's note. A journal has no buckets, no *Next* and no carry-over:
 its Parts link the records they concern, which `item_transition` with `part` files.
 
 `refresh` reconciles the records on demand ([ADR 0003](docs/adr/0003-no-daemon-reconcile-on-read.md),
