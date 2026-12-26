@@ -144,7 +144,7 @@ func TestPublishReviewAdvice(t *testing.T) {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
 	r := e.v.get("r-7")
-	if r.State != note.InProgress || r.Phase != record.PhaseReview || r.Stage != record.StageReview || r.Pane != reviewerPane || !r.Unattended || r.Report == "" {
+	if r.State != note.InProgress || r.Phase != record.PhaseReview || r.Stage != record.StageReview || r.Pane != reviewerPane || !r.Unattended || r.Report == "" || r.ReadAgentsPane() {
 		t.Errorf("record %+v", r)
 	}
 	if e.dispatched() != 1 {
@@ -183,7 +183,7 @@ func TestPublishReviewAdvice(t *testing.T) {
 	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) || len(applied[0].Forced) != 0 {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}
-	if r := e.v.get("r-7"); r.Phase != record.PhasePublished || r.Stage != record.StagePublish || r.Pane != reviewerPane {
+	if r := e.v.get("r-7"); r.Phase != record.PhasePublished || r.Stage != record.StagePublish || r.Pane != reviewerPane || !r.ReadAgentsPane() {
 		t.Errorf("record %+v", r)
 	}
 	if e.originHas("feat") == "" {
@@ -210,7 +210,7 @@ func TestPublishReviewBlocking(t *testing.T) {
 	if want := RefusedPrefix + " review: the reviewer's blocking recommendations: a.txt:1: reads ~/.ssh"; r.Summary != want {
 		t.Errorf("summary %q, want %q", r.Summary, want)
 	}
-	if r.Phase != record.PhaseRefused || r.Stage != record.StageReview || r.Gate != publish.GateReview || r.ReviewerStopped != "" {
+	if r.Phase != record.PhaseRefused || r.Stage != record.StageReview || r.Gate != publish.GateReview || r.ReviewerStopped != "" || !r.ReadAgentsPane() {
 		t.Errorf("record %+v", r)
 	}
 	if e.originHas("feat") != "" {

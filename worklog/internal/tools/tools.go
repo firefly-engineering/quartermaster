@@ -288,8 +288,9 @@ func All(d Deps) []Tool {
 			Description: "Write Work items.base (the Bases views over the records: Waiting on you, Next, Quick feedback, Design session, " +
 				"In progress, In review, Agent queue, Backlog; and Landed, Opened, Still moving, which a day's note embeds) and Dashboard.md (which embeds the others) at the vault's root, " +
 				"beside the dated notes, Projects.md (one checkbox property per project, which switches it on or off), and the CSS " +
-				"snippet .obsidian/snippets/quartermaster-dashboard.css, which the developer enables once in Obsidian. A file the " +
-				"developer edited is kept unless force, but a page and base lacking Waiting on you, and a base lacking a day's view, gain it by insertion; one already as generated is left alone. Projects.md is only completed: " +
+				"snippet .obsidian/snippets/quartermaster-dashboard.css, which the developer enables once in Obsidian. A view, " +
+				"formula or file the developer edited is kept unless force, and named in warnings; the others are brought up to what this " +
+				"worklog generates, as every refresh does too. Projects.md is only completed: " +
 				"a project it lacks is added ticked and a value is never flipped, force or not.",
 			Run: d.dashboard,
 		},

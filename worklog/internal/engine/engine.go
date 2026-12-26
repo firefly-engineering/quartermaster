@@ -424,11 +424,15 @@ func (r *reader) stale() (string, error) {
 // dashboard's CSS snippet.
 var writableExts = []string{".md", ".base", ".css"}
 
+// DashboardManifest is what the dashboard's files were generated as (package dashboard). It is
+// the one JSON file the engine writes: the others beside it are Obsidian's.
+const DashboardManifest = ".obsidian/quartermaster-dashboard.json"
+
 // checkRel refuses a path that is not a vault-relative, slash-separated `.md`, `.base` or `.css` file
-// outside the suite's own directory.
+// outside the suite's own directory, nor DashboardManifest.
 func checkRel(rel string) error {
 	base := path.Base(rel)
-	named := slices.ContainsFunc(writableExts, func(ext string) bool {
+	named := rel == DashboardManifest || slices.ContainsFunc(writableExts, func(ext string) bool {
 		return strings.HasSuffix(base, ext) && base != ext
 	})
 	if err := checkDir(path.Dir(rel)); err != nil || !named || path.Clean(rel) != rel || strings.Contains(path.Base(rel), ".tmp.") {

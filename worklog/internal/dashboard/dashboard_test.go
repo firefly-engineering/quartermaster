@@ -57,7 +57,7 @@ var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
 	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPhase, record.KeyStage, record.KeyOldPublish,
-	record.KeyBranch, record.KeyForced, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
+	record.KeyBranch, record.KeyForced, record.KeyGate, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
 }
 
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).
@@ -318,6 +318,22 @@ func TestActionFormula(t *testing.T) {
 	}
 }
 
+// A refused run's row links its two choices, each where record.Choices has it, and never jumps.
+func TestChoiceFormulas(t *testing.T) {
+	t.Parallel()
+	const refusal = `(state == "WAITING" && (phase == "refused" || publish == "refused") && ws.isEmpty() == false)`
+	const gates = `(gate == "deny" || gate == "size" || gate == "review")`
+	if f, want := publishAnyway(), `if(run.isEmpty() || !(`+refusal+` && `+gates+`), "", link(run + "--publish-anyway", "⏫ publish anyway"))`; f != want {
+		t.Errorf("publish anyway:\n%s\nwant\n%s", f, want)
+	}
+	if f, want := action(), `if(`+refusal+`, link(run + "--send-back", "↩ send back"), link(run, `; !strings.Contains(f, want) {
+		t.Errorf("action:\n%s\nlacks\n%s", f, want)
+	}
+	if f, want := ask(), `if(`+refusal+`, "Send it back" + if(`+gates+`, ", or publish it anyway", "") + ". " + summary, `; !strings.HasPrefix(f, want) {
+		t.Errorf("ask:\n%s\nlacks\n%s", f, want)
+	}
+}
+
 func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 	t.Parallel()
 	var b struct {
@@ -332,7 +348,7 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 	for _, v := range b.Views[:len(Views)] {
 		cols := []string{record.KeyRepo, formulaAction, formulaModel, formulaAge}
 		if v.Name == ViewWaiting {
-			cols = []string{formulaWait, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}
+			cols = []string{formulaWait, formulaPublish, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}
 		}
 		for _, col := range cols {
 			if !slices.Contains(v.Order, col) {

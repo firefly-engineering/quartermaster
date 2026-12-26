@@ -87,3 +87,8 @@ during the day; the config file stays the bound of what bosun may ever touch.
 - Amended by [#491](https://github.com/firefly-engineering/quartermaster/issues/491): *Waiting on
   you* comes first on the page, one row per agent or publish waiting on the developer; the pulse
   counts its rows; and a ▶ on a record that waits in its pane jumps there.
+- Amended by [#660](https://github.com/firefly-engineering/quartermaster/issues/660): a ▶ jumps
+  only to a blocked agent's pane. A run the publisher refused waits on a choice, not in a pane, so
+  its row has no jump and links the two choices instead: `↩ send back`, a new run in the same
+  checkout, and `⏫ publish anyway`, only at a gate `--force` passes, which asks before it
+  publishes.

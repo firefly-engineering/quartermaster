@@ -48,7 +48,9 @@ type AsyncView struct {
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
-	Scope   string `json:"scope,omitempty" jsonschema:"why ritual: what a lapse blocks, global, harness:<name> or project:<owner/repo>"`
+	// Choices are record.Choices, as a developer or their agent makes them.
+	Choices []string `json:"choices,omitempty" jsonschema:"why publish refused: what the developer can do with the run: send back (a new agent takes up what was refused, in the same checkout) and, where --force passes the gate, publish anyway (worklog publish --force <id>); each is a link of the item's row on the dashboard, and only the developer's to make"`
+	Scope   string   `json:"scope,omitempty" jsonschema:"why ritual: what a lapse blocks, global, harness:<name> or project:<owner/repo>"`
 }
 
 // attention lists what waits on the user (ADR 0014): blocked agent panes, read from rex, and
@@ -105,6 +107,9 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		switch {
 		case r.Phase == record.PhaseRefused:
 			v.Why, v.Text = "publish refused", r.Reason()
+			for _, c := range r.Choices() {
+				v.Choices = append(v.Choices, c.Label())
+			}
 		case waiting && r.Phase == record.PhaseQuestion:
 			v.Why, v.Text = "question", r.Reason()
 		case waiting && r.Phase == record.PhaseStuck:

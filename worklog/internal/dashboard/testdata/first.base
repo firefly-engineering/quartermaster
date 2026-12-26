@@ -1,0 +1,55 @@
+filters:
+  and:
+    - file.inFolder("items")
+formulas:
+  icon: "if(state == \"TODO\", \"⬜\", if(state == \"IN_PROGRESS\", \"\U0001F504\", if(state == \"IN_REVIEW\", \"\U0001F50D\", if(state == \"WAITING\", \"⏳\", if(state == \"DONE\", \"✅\", \"❌\")))))"
+views:
+  - type: table
+    name: Next
+    filters:
+      and:
+        - next.isEmpty() == false
+        - state != "DONE"
+        - state != "DROPPED"
+    sort:
+      - property: next
+        direction: ASC
+    order: [formula.icon, title, run, summary, next]
+  - type: table
+    name: Waiting on you
+    filters:
+      and:
+        - state != "DONE"
+        - state != "DROPPED"
+        - ((state == "WAITING" && (summary.startsWith("question:") || summary.startsWith("stuck:") || summary.startsWith("stalled:"))) || kind == "decision" || kind == "triage" || kind == "action" || kind == "ritual" || kind == "event")
+    order: [formula.icon, title, run, summary, pr]
+  - type: table
+    name: In progress
+    filters:
+      and:
+        - state == "IN_PROGRESS"
+    order: [formula.icon, title, run, summary, pr]
+  - type: table
+    name: In review
+    filters:
+      and:
+        - state == "IN_REVIEW"
+    order: [formula.icon, title, run, summary, pr]
+  - type: table
+    name: Agent queue
+    filters:
+      and:
+        - kind == "issue"
+        - state == "TODO"
+        - route.isEmpty() == false
+    order: [formula.icon, title, run, summary, pr]
+  - type: table
+    name: Backlog
+    filters:
+      and:
+        - state != "DONE"
+        - state != "DROPPED"
+    groupBy:
+      property: repo
+      direction: ASC
+    order: [formula.icon, title, run, summary, pr]

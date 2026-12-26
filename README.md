@@ -23,8 +23,8 @@ Built today:
   ([spec §6](docs/spec.md#6-mcp-tools)).
 - `worklog note <verb>`: the same tools from the command line.
 - `worklog dashboard [--force]`: write `Work items.base` and `Dashboard.md` into the vault
-  (beside the dated notes), then open `Dashboard` in Obsidian: the views over the records, kept
-  if you edit them unless `--force`.
+  (beside the dated notes), then open `Dashboard` in Obsidian: the views over the records. `refresh`
+  keeps them up to date with the binary, but for the parts you edit, which only `--force` replaces.
 - `worklog migrate [--date <date>]`: a one-off that turns the open work of the latest note of the
   old layout into records ([spec §4.7](docs/spec.md#47-the-journal-and-worklog-migrate)).
 - `worklog quota record --account <name>`: keep an account's usage from a status line's JSON on stdin,
@@ -137,8 +137,8 @@ at the vault's root. The page embeds the views of the base, each a filter over t
 review, then `question:`/`stuck:`, then decisions and triage, then `next` pins), *Quick feedback* and *Design
 session* (what waits on you, split by tier `design`/`architecture` or a `stuck:` summary), *In progress*, *In review*,
 *Agent queue* and *Backlog*. A record's action column is a link built from its `run` property (`🔍 review`,
-`▶ <route>` or `💬 discuss`). Open `Dashboard` in Obsidian once and the views refresh as the records change. The files are yours once you edit them: a later
-run keeps an edited file unless `--force` is given ([spec §4.6](docs/spec.md#46-the-dashboard)).
+`▶ <route>`, `💬 discuss`, or `↩ send back` for a run the publisher refused). Open `Dashboard` in Obsidian once and the views refresh as the records change. A view or
+formula is yours once you edit it: `refresh` and a later run bring the others up to date and keep yours, unless `--force` is given ([spec §4.6](docs/spec.md#46-the-dashboard)).
 
 A vault of the old layout, where every open item lived in the day's note, moves over once: `worklog migrate`
 writes the records, and leaves every note as history.
@@ -146,7 +146,7 @@ writes the records, and leaves every note as history.
 `day_open` — or today's first journal write (`objective_set`, `part_write`, `status_set`) — writes
 today's journal (UTC) from the template: the status line and the previous note's unmet objectives,
 copied as written, then *Landed*, *Opened* and *Still moving*, views of the records closed, created
-and changed that day (run `worklog dashboard` once after an upgrade, so an existing base has them).
+and changed that day.
 Nothing else is carried over; the open work is on the dashboard. A journal that
 already exists (prepared ahead or opened lazily) is kept by `day_open`, which adds only the unmet
 objectives and views it lacks; `worklog note sections` adds the views to an earlier day's note. A journal has no buckets, no *Next* and no carry-over:

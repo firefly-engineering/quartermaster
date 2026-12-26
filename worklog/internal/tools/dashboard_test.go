@@ -306,8 +306,47 @@ func TestDashboardNeverEmbedsAMissingView(t *testing.T) {
 	t.Parallel()
 	old := strings.Replace(string(dashboard.Page()), "\n## Waiting on you\n\n![[Work items.base#Waiting on you]]\n", "", 1)
 	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), map[string]string{
-		dashboard.PageFile: old, dashboard.BaseFile: "views: []\n"}, true)
+		dashboard.PageFile: old, dashboard.BaseFile: "views: 3\n"}, true)
 	if got := results(runDashboard(t, d, "")); got[0] != DashboardKept || got[1] != DashboardKept {
 		t.Errorf("results: %v", got)
+	}
+}
+
+// A refresh brings the dashboard an older worklog wrote up to date, says what it keeps of the
+// developer's, and makes no dashboard where there is none.
+func TestRefreshKeepsTheDashboard(t *testing.T) {
+	t.Parallel()
+	d := newDeps(t, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), map[string]string{dashboard.SnippetFile: "mine {}\n"}, true)
+	vault := filepath.Join(d.Config.Vault.Repo, d.Config.Vault.Dir)
+	warnings := d.keepDashboard(t.Context(), fixtureDate)
+	if len(warnings) != 1 || !strings.HasPrefix(warnings[0], dashboard.SnippetFile+" keeps the developer's snippet") {
+		t.Errorf("warnings %q", warnings)
+	}
+	if _, err := os.Stat(filepath.Join(vault, dashboard.BaseFile)); !os.IsNotExist(err) {
+		t.Errorf("a refresh made a base: %v", err)
+	}
+	runDashboard(t, d, "")
+	if warnings = d.keepDashboard(t.Context(), fixtureDate); len(warnings) != 0 {
+		t.Errorf("warnings after the command: %q", warnings)
+	}
+	log, d0 := d.log(t), d.Config
+	d.Config.Models = []config.Model{{Name: "a"}, {Name: "b"}}
+	d.Config.TierMinimum = map[string]string{config.DefaultTier: "a"}
+	if warnings = d.keepDashboard(t.Context(), fixtureDate); len(warnings) != 0 {
+		t.Errorf("warnings: %q", warnings)
+	}
+	if b, _ := os.ReadFile(filepath.Join(vault, dashboard.BaseFile)); !bytes.Equal(b, dashboard.Base(d.Config)) {
+		t.Errorf("the base was not regenerated:\n%s", b)
+	}
+	// The config goes back to what it was: its formula is no older worklog's.
+	d.Config.Models, d.Config.TierMinimum = d0.Models, d0.TierMinimum
+	if warnings = d.keepDashboard(t.Context(), fixtureDate); len(warnings) != 0 {
+		t.Errorf("warnings: %q", warnings)
+	}
+	if b, _ := os.ReadFile(filepath.Join(vault, dashboard.BaseFile)); !bytes.Equal(b, dashboard.Base(d.Config)) {
+		t.Errorf("the base keeps the other config's formula:\n%s", b)
+	}
+	if d.log(t) == log {
+		t.Error("the regeneration was not committed")
 	}
 }
