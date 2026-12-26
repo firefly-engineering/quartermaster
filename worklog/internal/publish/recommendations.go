@@ -8,7 +8,6 @@ import (
 	"io"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"unicode"
 )
@@ -31,28 +30,6 @@ const (
 	MaxRecommendationPath  = 200 // bytes
 	MaxRecommendationLine  = 10_000_000
 )
-
-// Class is how much a recommendation weighs.
-type Class string
-
-// The classes: a blocking recommendation stops the run, advice is only listed.
-const (
-	Blocking Class = "blocking"
-	Advice   Class = "advice"
-)
-
-// Recommendation is one thing the reviewer asks of a run's changes.
-type Recommendation struct {
-	Class Class  `json:"class"`
-	File  string `json:"file"` // slash-separated, relative to the checkout's root
-	Line  int    `json:"line"` // from 1
-	Text  string `json:"text"` // plain text, its links removed, after ParseRecommendations
-}
-
-// String is r on one line, `file:line: text`.
-func (r Recommendation) String() string {
-	return r.File + ":" + strconv.Itoa(r.Line) + ": " + r.Text
-}
 
 // Recommendations is a reviewer's file, decoded and checked by ParseRecommendations.
 type Recommendations struct {

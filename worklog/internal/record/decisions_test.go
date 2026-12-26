@@ -7,7 +7,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The decisions a run asked are a key of the record, beside the developer's own. A write that
@@ -19,14 +19,14 @@ func TestDecisionsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := publish.Decision{Name: publish.WorthReworking, Question: "q?", Answer: publish.DecidedNo, Probability: 0.9, Backend: "claude"}
-	if !slices.Equal(r.Decisions, []publish.Decision{first}) {
+	first := runlog.Decision{Name: runlog.WorthReworking, Question: "q?", Answer: runlog.DecidedNo, Probability: 0.9, Backend: "claude"}
+	if !slices.Equal(r.Decisions, []runlog.Decision{first}) {
 		t.Fatalf("%+v", r.Decisions)
 	}
 	if b, err := r.Bytes(); err != nil || string(b) != src {
 		t.Errorf("%s, %v", b, err)
 	}
-	second := publish.Decision{Name: publish.NothingNew, Round: 2, Question: "r?", Cause: decision.Unsure, Reason: `gemini: "no" at 0.6 is under the threshold 0.8`, Backend: "gemini"}
+	second := runlog.Decision{Name: runlog.NothingNew, Round: 2, Question: "r?", Cause: decision.Unsure, Reason: `gemini: "no" at 0.6 is under the threshold 0.8`, Backend: "gemini"}
 	c := r.Clone()
 	c.Decisions = append(c.Decisions, second)
 	b, err := c.Bytes()
@@ -34,7 +34,7 @@ func TestDecisionsKey(t *testing.T) {
 		t.Fatalf("%s, %v", b, err)
 	}
 	back, err := Parse("a", b)
-	if err != nil || !slices.Equal(back.Decisions, []publish.Decision{first, second}) {
+	if err != nil || !slices.Equal(back.Decisions, []runlog.Decision{first, second}) {
 		t.Fatalf("%s: %+v, %v", b, back.Decisions, err)
 	}
 	if err := r.SetProperty(KeyDecisions, "x"); err == nil {
@@ -46,7 +46,7 @@ func TestDecisionsKey(t *testing.T) {
 // published run keeps them.
 func TestDecisionsAreTheRuns(t *testing.T) {
 	t.Parallel()
-	asked := []publish.Decision{{Name: publish.WorthReworking, Question: "q?", Backend: "claude", Cause: decision.Capped}}
+	asked := []runlog.Decision{{Name: runlog.WorthReworking, Question: "q?", Backend: "claude", Cause: decision.Capped}}
 	for name, c := range map[string]struct {
 		from  note.State
 		phase Phase
@@ -60,7 +60,7 @@ func TestDecisionsAreTheRuns(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := &Record{ID: "a", State: c.from, Kind: KindIssue, Phase: c.phase, Decisions: asked}
+			r := &Record{ID: "a", State: c.from, Kind: KindIssue, AgentRun: AgentRun{Phase: c.phase, Decisions: asked}}
 			if err := c.do(r); err != nil || (len(r.Decisions) == 1) != c.keeps {
 				t.Errorf("%+v, %v", r.Decisions, err)
 			}

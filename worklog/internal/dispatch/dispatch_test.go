@@ -43,7 +43,7 @@ var testRecords = []struct{ id, fm, to, prompt string }{
 	{"beadwork-bw-c3d4", "state: TODO\nkind: issue\ntitle: private, in the wrong project\nrepo: o/r\nref: beadwork:o/g/bw-c3d4\n", "", ""},
 	{"r-13", "state: TODO\nkind: issue\ntitle: with a prompt\nrepo: o/r\nref: o/r#13\n", "iac", "Please do it."},
 	{"batch", "state: TODO\nkind: send\ntitle: a batch\nrepo: o/r\n", "r", "/mass-implement o/r #1 #2"},
-	{"waiting", "state: WAITING\nkind: issue\ntitle: stuck\nrepo: o/r\nref: o/r#15\nsummary: 'stuck: needs more'\n", "", ""},
+	{"waiting", "state: WAITING\nkind: issue\ntitle: stuck\nrepo: o/r\nref: o/r#15\nsummary: 'stuck: needs more'\nphase: stuck\n", "", ""},
 }
 
 // fixture is a vault holding testNote, a jj project o/r and a git project o/g, a workspace

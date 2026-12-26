@@ -116,12 +116,12 @@ func TestReadAgentsPane(t *testing.T) {
 		r    record.Record
 		want bool
 	}{
-		{record.Record{Pane: "p", WS: "w", Phase: record.PhaseRefused}, false},
-		{record.Record{Pane: "p", WS: "w", Phase: record.PhaseReview, ReviewRound: 1}, false},
-		{record.Record{Pane: "p", WS: "w", Phase: record.PhaseQuestion, ReviewRound: 1}, false},
-		{record.Record{Pane: "p", WS: "w", Phase: record.PhaseRefused, ReviewRound: 1, ReviewerStopped: "it is idle"}, false},
-		{record.Record{WS: "w", Phase: record.PhaseRefused, ReviewRound: 1}, false},
-		{record.Record{Pane: "p", WS: "w", Phase: record.PhaseAwaiting, ReviewRound: 2}, true},
+		{record.Record{AgentRun: record.AgentRun{Pane: "p", WS: "w", Phase: record.PhaseRefused}}, false},
+		{record.Record{AgentRun: record.AgentRun{Pane: "p", WS: "w", Phase: record.PhaseReview, ReviewRound: 1}}, false},
+		{record.Record{AgentRun: record.AgentRun{Pane: "p", WS: "w", Phase: record.PhaseQuestion, ReviewRound: 1}}, false},
+		{record.Record{AgentRun: record.AgentRun{Pane: "p", WS: "w", Phase: record.PhaseRefused, ReviewRound: 1, ReviewerStopped: "it is idle"}}, false},
+		{record.Record{AgentRun: record.AgentRun{WS: "w", Phase: record.PhaseRefused, ReviewRound: 1}}, false},
+		{record.Record{AgentRun: record.AgentRun{Pane: "p", WS: "w", Phase: record.PhaseAwaiting, ReviewRound: 2}}, true},
 	} {
 		if got := c.r.ReadAgentsPane(); got != c.want {
 			t.Errorf("%+v: %v", c.r, got)

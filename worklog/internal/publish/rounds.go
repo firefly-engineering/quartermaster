@@ -24,15 +24,6 @@ const AskedFile = ReportDir + "/recommendations.json"
 // developer sent back.
 const RefusalFile = ReportDir + "/refusal.txt"
 
-// Answer is what an implementer did with a recommendation.
-type Answer string
-
-// The answers: the code was changed, or it was not, for a reason.
-const (
-	AnswerDone     Answer = "done"
-	AnswerDeclined Answer = "declined"
-)
-
 // MaxReason is the runes of a response's reason.
 const MaxReason = 500
 
@@ -41,15 +32,6 @@ type Response struct {
 	Item   int    `json:"item"`
 	Answer Answer `json:"did"`
 	Reason string `json:"reason"` // plain text with no link, after ParseReport
-}
-
-// ReviewItem is a recommendation as the record keeps it: the round of the review that made it,
-// and what was done with it, "" when nothing was.
-type ReviewItem struct {
-	Round          int `yaml:"round"`
-	Recommendation `yaml:",inline"`
-	Answer         Answer `yaml:"answer,omitempty"`
-	Reason         string `yaml:"reason,omitempty"`
 }
 
 // SetRound is items with recs, a review's, as those of round, the last one.
@@ -97,12 +79,6 @@ func ResponseDue(items []ReviewItem, round int) bool {
 type asked struct {
 	Item int `json:"item"`
 	Recommendation
-}
-
-// OpenBlocking reports whether i, of a run whose last review is of round, is what refuses it: a
-// blocking item of that review, which nothing answered.
-func (i ReviewItem) OpenBlocking(round int) bool {
-	return i.Round == round && i.Class == Blocking && i.Answer == ""
 }
 
 // AskedRecommendations is AskedFile's content for the recommendations of round.

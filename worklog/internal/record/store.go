@@ -397,6 +397,9 @@ func housekeepingOnly(r *Record, disk, src []byte) bool {
 	if err != nil {
 		return false
 	}
+	if old.State == note.Waiting {
+		old.waits(old.Summary) // as settle has r's: a phase stored at last is no change of the work
+	}
 	old.Next, old.Run, old.OldPanes, old.SpareWS = r.Next, r.Run, r.OldPanes, r.SpareWS
 	b, err := old.Bytes()
 	return err == nil && bytes.Equal(b, src)

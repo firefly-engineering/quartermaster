@@ -3,37 +3,7 @@ package publish
 import (
 	"fmt"
 	"strings"
-
-	"github.com/firefly-engineering/quartermaster/internal/decision"
 )
-
-// The decisions of a run (ADR 0030, spec §9.2), by the name its record and the config know each by.
-const (
-	WorthReworking = "worth_reworking" // is this ticket worth a second implementation?
-	NothingNew     = "nothing_new"     // does this review only repeat what was answered?
-)
-
-// The answers of a decision, its options' ids.
-const (
-	DecidedYes = "yes"
-	DecidedNo  = "no"
-)
-
-// Decision is one decision a run asked, as its record keeps it. It holds the decision's fixed words
-// and numbers alone: no text of what was judged.
-type Decision struct {
-	Name        string         `yaml:"name"`
-	Round       int            `yaml:"round,omitempty"` // the review round it was about, 0 for none
-	Question    string         `yaml:"question"`
-	Answer      string         `yaml:"answer,omitempty"` // "" for no answer, on which the code's default applies
-	Probability float64        `yaml:"probability,omitempty"`
-	Cause       decision.Cause `yaml:"cause,omitempty"`  // why there is no answer
-	Reason      string         `yaml:"reason,omitempty"` // the same in a line (decision.Answer.Reason)
-	Backend     string         `yaml:"backend"`
-}
-
-// Same reports whether o is of the same decision, about the same round.
-func (d Decision) Same(o Decision) bool { return d.Name == o.Name && d.Round == o.Round }
 
 const (
 	decisionsStart = "<!-- quartermaster-decisions -->"

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The stage is a key of the record: read, written and refused when it is none.
@@ -30,7 +30,7 @@ func TestStageKey(t *testing.T) {
 // on a published run.
 func TestStageAcrossMoves(t *testing.T) {
 	t.Parallel()
-	r := &Record{State: note.Todo, Stage: StagePublish}
+	r := &Record{State: note.Todo, AgentRun: AgentRun{Stage: StagePublish}}
 	if err := r.Claim("go", "2026-12-25"); err != nil || r.Stage != "" {
 		t.Fatalf("claimed: %q, %v", r.Stage, err)
 	}
@@ -52,7 +52,7 @@ func TestStageAcrossMoves(t *testing.T) {
 			t.Fatalf("to %s: %q, %v", c.to, r.Stage, err)
 		}
 	}
-	published := &Record{State: note.InReview, Phase: PhasePublished, Stage: StagePublish}
+	published := &Record{State: note.InReview, AgentRun: AgentRun{Phase: PhasePublished, Stage: StagePublish}}
 	if err := published.Move(note.Done, "merged", "2026-12-25"); err != nil || published.Stage != StagePublish {
 		t.Errorf("published: %q, %v", published.Stage, err)
 	}
@@ -63,8 +63,8 @@ func TestStageAcrossMoves(t *testing.T) {
 func TestReviewRounds(t *testing.T) {
 	t.Parallel()
 	r := &Record{ID: "a", State: note.Todo}
-	want := []publish.ReviewItem{{Round: 1, Answer: publish.AnswerDeclined, Reason: "no: it's\nfine",
-		Recommendation: publish.Recommendation{Class: publish.Advice, File: "a.go", Line: 3, Text: "#rename: \"x\""}}}
+	want := []runlog.ReviewItem{{Round: 1, Answer: runlog.AnswerDeclined, Reason: "no: it's\nfine",
+		Recommendation: runlog.Recommendation{Class: runlog.Advice, File: "a.go", Line: 3, Text: "#rename: \"x\""}}}
 	r.ReviewRound, r.Recommendations = 2, want
 	b, err := r.Bytes()
 	if err != nil {

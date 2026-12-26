@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The rework and the spare checkout are keys of the record. A claim keeps a rework that has an
@@ -16,7 +16,7 @@ func TestReworkKeys(t *testing.T) {
 	if err != nil || r.SpareWS != "/w/o/r/issue-1" || r.Rework == nil || r.Rework.Report != "abc" {
 		t.Fatalf("%+v, %v", r, err)
 	}
-	r.Rework = &publish.Rework{Outcome: publish.ReworkKept, Reason: "a: \"b\"", Report: "abc"}
+	r.Rework = &runlog.Rework{Outcome: runlog.ReworkKept, Reason: "a: \"b\"", Report: "abc"}
 	b, err := r.Bytes()
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +31,7 @@ func TestReworkKeys(t *testing.T) {
 	if err := back.Claim("go", "2026-12-26"); err != nil || back.Rework == nil || *back.Rework != *r.Rework || back.State != note.InProgress {
 		t.Fatalf("%+v, %v", back, err)
 	}
-	back.State, back.Rework = note.Waiting, &publish.Rework{Report: "abc"}
+	back.State, back.Rework = note.Waiting, &runlog.Rework{Report: "abc"}
 	if err := back.Claim("go", "2026-12-26"); err != nil || back.Rework != nil || back.SpareWS == "" || back.State != note.InProgress {
 		t.Fatalf("%+v, %v", back, err)
 	}

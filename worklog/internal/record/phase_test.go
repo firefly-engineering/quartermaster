@@ -42,8 +42,8 @@ func TestPhaseTable(t *testing.T) {
 	}
 }
 
-// A record written before the phase was a key reads as the phase it means, and its next write
-// stores that in place of `publish`.
+// A record written before the phase was a key reads the phase its `publish` key means, and one that
+// only its summary says from its next write, which stores either in place of `publish`.
 func TestOldShapes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -75,10 +75,14 @@ func TestOldShapes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r.Phase != tt.want || r.Gate != tt.gate || r.ReviewerStopped != tt.stopped {
-				t.Fatalf("read phase %q, gate %q, stopped %q", r.Phase, r.Gate, r.ReviewerStopped)
+			if keyed := strings.Contains(tt.front, "publish: ") || strings.Contains(tt.front, "phase: "); !keyed && r.Phase != "" {
+				t.Fatalf("read phase %q from the summary", r.Phase)
 			}
 			r.Title = "written"
+			r.settle(nil)
+			if r.Phase != tt.want || r.Gate != tt.gate || r.ReviewerStopped != tt.stopped {
+				t.Fatalf("phase %q, gate %q, stopped %q", r.Phase, r.Gate, r.ReviewerStopped)
+			}
 			b, err := r.Bytes()
 			if err != nil {
 				t.Fatal(err)
@@ -117,7 +121,7 @@ func TestPhaseAcrossMoves(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r := &Record{State: tt.from, Phase: tt.phase}
+			r := &Record{State: tt.from, AgentRun: AgentRun{Phase: tt.phase}}
 			if err := r.Move(tt.to, "because", "2026-12-25"); err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +130,7 @@ func TestPhaseAcrossMoves(t *testing.T) {
 			}
 		})
 	}
-	r := &Record{State: note.Waiting, Phase: PhaseRefused}
+	r := &Record{State: note.Waiting, AgentRun: AgentRun{Phase: PhaseRefused}}
 	if err := r.Claim("again", "2026-12-25"); err != nil || r.Phase != "" {
 		t.Errorf("claimed: %q, %v", r.Phase, err)
 	}

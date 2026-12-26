@@ -12,7 +12,7 @@ report to its PRs. So (decided with the developer, 2026-12-25):
 
 - **The phase is a record key, `phase`**, with one value per phase: `working`, `question`, `stuck`,
   `stalled`, `exited`, `refused-report`, `awaiting`, `review`, `refused`, `published`. It replaces
-  `publish`. A record with neither key reads as it did; an old one is rewritten on its next write.
+  `publish`. A record with neither key reads as having no phase (amended below); an old one is rewritten on its next write.
   Not `run`, which is already the record's action link.
 - **One module, the run module, is its only writer**, and owns a sandboxed run end to end: which
   records have one to look at, the report, the follow-ups, the reviewer, the gates, the push, the

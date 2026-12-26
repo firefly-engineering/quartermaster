@@ -36,10 +36,12 @@ type back struct {
 }
 
 // unjudged reports whether rec was refused for want of a review, not for what one found: its
-// reviewer stopped, or left a file that failed a check.
+// reviewer stopped, or left a file that failed a check. What the run keeps says so, whatever its
+// summary was reworded to; only one from before the record kept recommendations has its blocking
+// ones in the summary alone.
 func unjudged(rec *record.Record) bool {
-	why, ok := strings.CutPrefix(rec.Reason(), publish.GateReview+": ")
-	return ok && (strings.HasPrefix(why, publish.ReviewerStoppedReason) || strings.HasPrefix(why, publish.FaultReason))
+	return rec.Gate == publish.GateReview && (rec.ReviewerStopped != "" ||
+		!rec.Reviewed() && !strings.HasPrefix(rec.Reason(), publish.GateReview+": "+publish.BlockingReason))
 }
 
 // sentBack is what rec's next run is told of its refusal. The instruction quotes nothing of it.

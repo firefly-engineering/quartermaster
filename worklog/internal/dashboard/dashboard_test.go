@@ -218,18 +218,18 @@ func TestRank(t *testing.T) {
 		want int
 	}{
 		"in review, no next":        {record.Record{State: note.InReview}, RankReview},
-		"in review, pinned":         {record.Record{State: note.InReview, Next: 1, Phase: record.PhaseQuestion}, RankReview},
-		"question":                  {record.Record{State: note.Waiting, Phase: record.PhaseQuestion}, RankAsked},
-		"stuck":                     {record.Record{State: note.Waiting, Phase: record.PhaseStuck}, RankAsked},
-		"stalled":                   {record.Record{State: note.Waiting, Phase: record.PhaseStalled}, RankAsked},
-		"exited":                    {record.Record{State: note.Waiting, Phase: record.PhaseExited}, RankAsked},
+		"in review, pinned":         {record.Record{State: note.InReview, Next: 1, AgentRun: record.AgentRun{Phase: record.PhaseQuestion}}, RankReview},
+		"question":                  {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseQuestion}}, RankAsked},
+		"stuck":                     {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseStuck}}, RankAsked},
+		"stalled":                   {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseStalled}}, RankAsked},
+		"exited":                    {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseExited}}, RankAsked},
 		"decision":                  {record.Record{State: note.Waiting, Kind: record.KindDecision}, RankDecision},
 		"triage":                    {record.Record{State: note.Todo, Kind: record.KindTriage}, RankDecision},
 		"pinned":                    {record.Record{State: note.Todo, Next: 3}, RankPinned},
 		"plain":                     {record.Record{State: note.Todo, Kind: record.KindIssue, Summary: "queued"}, NotRanked},
 		"action kind is not ranked": {record.Record{State: note.Waiting, Kind: record.KindAction}, NotRanked},
 		"done and pinned":           {record.Record{State: note.Done, Next: 1}, NotRanked},
-		"dropped in review":         {record.Record{State: note.Dropped, Phase: record.PhaseStuck}, NotRanked},
+		"dropped in review":         {record.Record{State: note.Dropped, AgentRun: record.AgentRun{Phase: record.PhaseStuck}}, NotRanked},
 	} {
 		if got := Rank(tc.r); got != tc.want {
 			t.Errorf("%s: rank %d, want %d", name, got, tc.want)
@@ -242,7 +242,7 @@ func TestInReviewWithNoNextComesFirst(t *testing.T) {
 	t.Parallel()
 	review := Rank(record.Record{State: note.InReview})
 	for _, r := range []record.Record{
-		{State: note.Waiting, Phase: record.PhaseQuestion}, {State: note.Waiting, Kind: record.KindDecision}, {State: note.Todo, Next: 1},
+		{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseQuestion}}, {State: note.Waiting, Kind: record.KindDecision}, {State: note.Todo, Next: 1},
 	} {
 		if got := Rank(r); got <= review {
 			t.Errorf("%+v ranks %d, not after IN_REVIEW's %d", r, got, review)

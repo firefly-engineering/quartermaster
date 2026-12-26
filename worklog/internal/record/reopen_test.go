@@ -22,8 +22,8 @@ func TestCheckReopen(t *testing.T) {
 		{"dropped issue", Record{Kind: KindIssue, State: note.Dropped}, ByBosun, false},
 		{"done event", Record{Kind: KindEvent, State: note.Done}, ByBosun, false},
 		{"ticked", Record{Kind: KindIssue, State: note.Done, Done: true}, ByDeveloper, false},
-		{"stalled triage", Record{Kind: KindTriage, State: note.Waiting, Phase: PhaseStalled}, ByDeveloper, true},
-		{"asking triage", Record{Kind: KindTriage, State: note.Waiting, Phase: PhaseQuestion}, ByDeveloper, false},
+		{"stalled triage", Record{Kind: KindTriage, State: note.Waiting, AgentRun: AgentRun{Phase: PhaseStalled}}, ByDeveloper, true},
+		{"asking triage", Record{Kind: KindTriage, State: note.Waiting, AgentRun: AgentRun{Phase: PhaseQuestion}}, ByDeveloper, false},
 	} {
 		if err := tt.r.CheckReopen(tt.by); (err == nil) != tt.ok || err != nil && !errors.Is(err, ErrNoReopen) {
 			t.Errorf("%s by %s: %v, want reopenable %v or ErrNoReopen", tt.name, tt.by, err, tt.ok)
@@ -45,8 +45,7 @@ func TestReopenBatchMember(t *testing.T) {
 func TestReopen(t *testing.T) {
 	finished := func() *Record {
 		return &Record{ID: "x", Kind: KindIssue, State: note.Done, Tier: "design", Summary: "s", Links: []string{"u"},
-			Closed: "2026-10-01", Pane: "p", WS: "w", Model: "m", Harness: "h", Session: "se", Account: "a", Report: "r",
-			Phase: PhaseRefused, Gate: "size", ReviewerStopped: "why", Forced: []string{"size"}, Blocked: true, Unattended: true, LeftTriage: true, Acked: true, PR: "o/r#2", Branches: []string{"issue-1"}}
+			Closed: "2026-10-01", AgentRun: AgentRun{Pane: "p", WS: "w", Model: "m", Harness: "h", Session: "se", Account: "a", Report: "r", Phase: PhaseRefused, Gate: "size", ReviewerStopped: "why", Forced: []string{"size"}, Blocked: true, Unattended: true, Branches: []string{"issue-1"}}, LeftTriage: true, Acked: true, PR: "o/r#2"}
 	}
 	for _, open := range []bool{true, false} {
 		r := finished()

@@ -56,6 +56,12 @@ const (
 // is held. members are a batch's.
 func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (reason string) {
 	fresh := o.report != ""
+	// What the publish was last held for stays with the summary that says so: a later hold for the
+	// same reason then leaves a summary reworded by hand. A report applied now replaces both.
+	held := ""
+	if !fresh && rec.AwaitsPublisher() {
+		held = rec.Gate
+	}
 	gated, err := d.publishRun(ctx, o, rec, members, rep, ask)
 	var refusal *publish.Refusal
 	var gone *notWrittenError
@@ -76,6 +82,7 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 			o.summary = refusal.Reason
 			return ""
 		}
+		o.gate = held
 		if o.reviewer == "" {
 			return refusal.Reason
 		}
@@ -89,15 +96,18 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 		return "publish: " + alreadyDone(gone.Error(), o.did()) + "; retried next refresh"
 	case err != nil && signing.Unavailable(err.Error()):
 		// Held: the record stays as it was, or awaiting when its report is applied now, with its
-		// summary naming the hold.
+		// summary naming the hold, written once for each reason.
 		o.held = "signing failed: " + signing.Line(err.Error())
-		o.summary, o.publish, o.phase = HeldPrefix+" "+o.held, PublishHeld, rec.Phase
+		o.gate, o.publish, o.phase = o.held, PublishHeld, rec.Phase
+		if fresh || o.held != rec.Gate {
+			o.summary = HeldPrefix + " " + o.held
+		}
 		if fresh || rec.Phase == record.PhaseReview && gated {
 			o.phase = record.PhaseAwaiting
 		}
-		return o.summary + "; retried next refresh"
+		return HeldPrefix + " " + o.held + "; retried next refresh"
 	case err != nil:
-		o.phase, o.publish = record.PhaseAwaiting, PublishAwaiting
+		o.phase, o.publish, o.gate = record.PhaseAwaiting, PublishAwaiting, held
 		if !fresh && rec.Phase == record.PhaseReview && !gated {
 			o.phase = record.PhaseReview
 		}
@@ -214,7 +224,7 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 	judged := rec // the record as the review gate sees it
 	if fresh {
 		r := *rec
-		r.Phase = record.PhaseAwaiting
+		r.Reach(record.PhaseAwaiting, "", "")
 		judged = &r
 	}
 	asks := &asker{Deps: d, was: o.was, rec: rec, members: members, repo: repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}

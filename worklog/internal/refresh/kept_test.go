@@ -59,11 +59,11 @@ func TestKeptTabs(t *testing.T) {
 		KeptTabs: &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
 	}
 	recs := []*record.Record{
-		{ID: "web-1", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 1}, Pane: "w1/p1", WS: wsDone},
-		{ID: "web-2", State: note.Dropped, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 2}, Pane: "w1/p2", WS: wsDrop},
-		{ID: "web-3", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 3}, Pane: "w1/p3", WS: wsIdle},
-		{ID: "web-4", State: note.InReview, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 4}, Pane: "w1/p4", WS: wsReview},
-		{ID: "web-5", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 5}, Pane: "w1/p5", WS: wsRenamed},
+		{ID: "web-1", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 1}, AgentRun: record.AgentRun{Pane: "w1/p1", WS: wsDone}},
+		{ID: "web-2", State: note.Dropped, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 2}, AgentRun: record.AgentRun{Pane: "w1/p2", WS: wsDrop}},
+		{ID: "web-3", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 3}, AgentRun: record.AgentRun{Pane: "w1/p3", WS: wsIdle}},
+		{ID: "web-4", State: note.InReview, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 4}, AgentRun: record.AgentRun{Pane: "w1/p4", WS: wsReview}},
+		{ID: "web-5", State: note.Done, Kind: record.KindIssue, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 5}, AgentRun: record.AgentRun{Pane: "w1/p5", WS: wsRenamed}},
 	}
 
 	// First refresh at t0: idle agent's tab closes; working/blocked tabs start their clocks and
@@ -173,7 +173,7 @@ func TestKeptTabsTriage(t *testing.T) {
 		KeptTabs: &KeptTabs{Dir: dir, Now: func() time.Time { return now }},
 	}
 	recs := []*record.Record{
-		{ID: "web-9", State: note.Done, Kind: record.KindTriage, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 9}, Pane: "w1/p1"},
+		{ID: "web-9", State: note.Done, Kind: record.KindTriage, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 9}, AgentRun: record.AgentRun{Pane: "w1/p1"}},
 	}
 
 	p1 := rec.Gather(t.Context(), recs)
@@ -230,7 +230,7 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 		KeptTabs: &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
 	}
 	recs := []*record.Record{
-		{ID: "web-9", State: note.Done, Kind: record.KindTriage, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 9}, Pane: "w1/p1"},
+		{ID: "web-9", State: note.Done, Kind: record.KindTriage, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 9}, AgentRun: record.AgentRun{Pane: "w1/p1"}},
 	}
 
 	// At t0: working agent starts clock at t0.

@@ -33,22 +33,6 @@ func reportWaiting(rec *record.Record) bool {
 		(!asked || rec.Report != "")
 }
 
-// sameWaiting reports whether rep still says WAITING with rec's current summary, so applying it
-// would change nothing.
-func sameWaiting(rec *record.Record, rep publish.Report) bool {
-	return rec.State == note.Waiting && rep.State == publish.ReportWaiting && rep.Summary == rec.Summary
-}
-
-// readNewReport reads rec's checkout report and suppresses a WAITING report whose summary is
-// unchanged from rec's, so a probe and a full look agree on what would be applied.
-func (d Deps) readNewReport(ctx context.Context, rec *record.Record) reportRead {
-	r := d.readReport(ctx, rec, rec.Report)
-	if r.reason == "" && sameWaiting(rec, r.rep) {
-		return reportRead{reason: "its waiting summary is unchanged"}
-	}
-	return r
-}
-
 // reportRead is what reading a checkout's report file found.
 type reportRead struct {
 	rep publish.Report

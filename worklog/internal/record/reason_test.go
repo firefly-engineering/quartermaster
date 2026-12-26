@@ -33,7 +33,7 @@ func TestEveryReason(t *testing.T) {
 		covered = append(covered, tt.want)
 		t.Run(tt.summary, func(t *testing.T) {
 			t.Parallel()
-			r := &Record{State: note.InProgress, Phase: PhaseWorking}
+			r := &Record{State: note.InProgress, AgentRun: AgentRun{Phase: PhaseWorking}}
 			if err := r.Move(note.Waiting, tt.summary, "2026-12-25"); err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +92,7 @@ func TestRestateWithAnotherReason(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			r := &Record{Kind: tt.kind, State: note.Waiting, Phase: tt.from}
+			r := &Record{Kind: tt.kind, State: note.Waiting, AgentRun: AgentRun{Phase: tt.from}}
 			if err := r.Move(note.Waiting, tt.summary, "2026-12-25"); err != nil {
 				t.Fatal(err)
 			}

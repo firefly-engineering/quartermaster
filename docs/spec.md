@@ -747,7 +747,7 @@ no view shows. Code: `worklog/internal/record`.
 | `recommendations` | list | the recommendations of every review of this run: each one's `round`, `class`, `file`, `line`, `text`, and `answer` (`done` or `declined`) with its `reason` once a response gave one. An item's number is its place in the list, from 1 |
 | `earlier_recommendations` | list | the recommendations of the record's runs before this one, of the same shape, oldest first and at most 100, the oldest dropped: a claim moves `recommendations` here. Only the PR's body reads them ([§9.2]) |
 | `decisions` | list | the decisions the run asked of a model ([§9.4]), in order, no answer included: each one's `name` (`worth_reworking` or `nothing_new`), `round` (the review round, for `nothing_new`), `question`, `answer` (`yes` or `no`) with its `probability`, or the `cause` of there being none (`capped`, `unsure` or `failed`) with a `reason` of one line, and `backend`. It holds no text of what was judged. Absent with none |
-| `gate`, `reviewer_stopped` | string | only with `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why |
+| `gate`, `reviewer_stopped` | string | what stops the run. With `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why. Otherwise `gate` alone, the reason the summary was written for, so that it is written once for each: with `phase: refused-report` why the report was refused (`report skipped: …`), with `awaiting` or `review` what the publish was last held for (`signing failed: …`) |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `reopened` | RFC 3339 time | when the issue was reopened on its tracker, as bosun last answered by reopening the record, so that one reopening starts it once |
 | `followups` | list | the issues a sandboxed worker's reports suggested ([§9.2]): each one's `key` (report hash and place), `repo`, `title` as filed and `url` once filed; `body` until it is filed, and `pending` while the filing, or its link in the PR, is owed |
@@ -763,7 +763,7 @@ no view shows. Code: `worklog/internal/record`.
 
 **The run's phase** (`phase`, `record.Phase`, one table in `worklog/internal/record`). The
 publisher and `refresh` set it, a dispatch sets `working`, and a claim, a reopen or a change of
-`state` by anything else drops it (`awaiting` and `review` stay, and `published` stays on a
+`state` by anything else drops it (`awaiting` and `review` stay but for a wait that asks, and `published` stays on a
 record that closes). A publish that fails or is held once the review has passed leaves `review`
 for `awaiting`:
 
@@ -803,14 +803,30 @@ reworked again; one still at work goes. A claim of a `TODO` record with no `bran
 An `IN_PROGRESS` record's report is read whatever its phase. This table is the one list of why a
 record waits: the summary keeps the wording shown, for people, and `refresh`, the publisher,
 `attention`, the dashboard, `item_upsert`'s `reopen` and bosun decide from `phase`, which the
-record view gives, never from the summary. A write of a `WAITING` record with no phase, moved
-there by hand, by its worker or by bosun, takes the one its summary asks with (the words shown);
-a summary that starts with none waits by hand. Rewording it later changes nothing, unless the
-new words give another reason: a restate starting `question:` or `stuck:` takes that phase, and
+record view gives, never from the summary. A transition to `WAITING`, by hand, by the worker or by
+bosun, stores the phase its summary starts with (`question:`, `stuck:`, or, when the record does not
+wait on the publisher, the other words shown); a summary that starts with none waits by hand. Once
+the record has a phase, rewording the summary changes nothing, unless the
+transition gives another reason: a restate starting `question:` or `stuck:` takes that phase, and
 one starting `escalated from`, or `answer:` on a `triage` record, leaves the record waiting by
-hand (a `refused` record stays refused). A
-record written before the key is read the same way, or from its old `publish` key (`awaiting`,
-`review`, `refused`), and its next write stores `phase` and drops `publish`.
+hand (a `refused` record stays refused). No decision compares a summary with the one a tool would
+write. A record written before the key is read from its old `publish` key (`awaiting`, `review`,
+`refused`), and its next write stores `phase` and drops `publish`. A `WAITING` record with such a
+summary and neither key, one written before them or given the summary in Obsidian, reads as having
+no phase until its next write stores it, `refresh`'s if no other comes first; the dashboard's views
+list it meanwhile.
+
+**What outlives a run.** The run's keys, from `pane` to `unattended` but for `old_panes` and `reopened`, are one value
+in the code (`record.AgentRun`), and its methods alone decide what each event keeps of it:
+
+| Event | Kept |
+|---|---|
+| claim | the marker (until the dispatch sets its own), `spare_ws`, `branches`, `forced`, `followups`, and the history (below) |
+| unclaim | all of it, as before the claim |
+| change of `state`, still open | all but the `phase`, with its `gate` and `reviewer_stopped`; `awaiting` and `review` stay, unless the record moves to `WAITING` to ask |
+| close, published | all but `forced`, `blocked` and `unattended` |
+| close, not published | the marker, `report`, `spare_ws`, `branches`, `followups`, and a phase of `awaiting` or `review` |
+| reopen | `spare_ws`, `followups`, and with the pr still open `branches` and the history |
 
 **Every open record has a `run`** ([ADR 0022]): on a vault with a Shell commands id and name, a
 write that leaves a record not `DONE` or `DROPPED` without one sets it, and `refresh` and
@@ -1756,13 +1772,14 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      skipped: <why>; worker idle in pane <pane>` (the reason cut to plain text as a summary is), or,
      for a worker already gone, `stalled: report skipped: <why>; worker exited: …`, and
      `refresh` keeps reading its report: when it passes, the record goes back to `IN_PROGRESS` and the
-     report is applied as below; when it fails for another reason, the summary names that one. A
+     report is applied as below; when it fails for another reason than the one its `gate`
+     keeps, the summary names that one, and until then a summary reworded by hand stays. A
      record `WAITING` in phase `question` or `stuck` that its worker's report gave it (with a
      `report` hash), or in phase `stalled` or `exited`, is read again too while its checkout stays
      (`ws` set):
-     answering in the worker's pane is enough, without moving the record by hand. A report that
-     still says `WAITING` with the same summary changes nothing and writes nothing; one with
-     another question or reason rewrites the summary; one that now says `IN_REVIEW` goes back to
+     answering in the worker's pane is enough, without moving the record by hand. A report
+     file that has not changed writes nothing; a new one that says `WAITING` rewrites the summary,
+     even with the same words; one that now says `IN_REVIEW` goes back to
      `IN_PROGRESS` and is handled as below (gates, publisher, `IN_REVIEW`). A `WAITING` record
      in any other phase, or none (set by hand, `escalated from`, a refused
      publish) has no report read; rewording a summary changes no phase. `WAITING`
@@ -1867,8 +1884,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      **held**. Nothing is pushed, the record stays as it was, awaiting publication (`phase: awaiting`
      if it was `review` and the review has passed; no
      `WAITING`, no `phase: refused`), its summary is set once to `publish held: signing failed:`
-     with the agent's own line (a later `refresh` held for the same reason writes nothing to the
-     vault, and publishing or refusing replaces the summary as usual), and `refresh` reports the
+     with the agent's own line and that reason kept as `gate` (a later `refresh` held for the same
+     reason writes nothing to the vault, so a summary reworded by hand stays, and publishing or refusing replaces the summary as usual), and `refresh` reports the
      run in `held` and as a skipped item, which is why a run in `IN_PROGRESS` with a
      report has no PR. The next `refresh` tries again from the same report, taking up what an
      earlier step left rewritten as after any failure part way; `worklog publish` does the same,

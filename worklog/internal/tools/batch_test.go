@@ -19,7 +19,7 @@ func batchDeps(t *testing.T) Deps {
 		"web-23":  issueRecord(t, "web-23", 23, "", "IN_PROGRESS"),
 		"api-1":   recordSrc(t, "api-1", "state: TODO\nkind: issue\ntitle: x\nrepo: acme/api\nref: acme/api#1\n", "", ""),
 		"ask":     recordSrc(t, "ask", "state: TODO\nkind: decision\ntitle: x\nrepo: acme/web\n", "", ""),
-		"stuck":   recordSrc(t, "stuck", "state: WAITING\nkind: batch\ntitle: x\nrepo: acme/web\nsummary: 'stuck: x'\n", "", ""),
+		"stuck":   recordSrc(t, "stuck", "state: WAITING\nkind: batch\ntitle: x\nrepo: acme/web\nsummary: 'stuck: x'\nphase: stuck\n", "", ""),
 		"web-24":  issueRecord(t, "web-24", 24, "", "DONE"),
 		"running": recordSrc(t, "running", "state: IN_PROGRESS\nkind: batch\ntitle: x\nrepo: acme/web\n", "", ""),
 	})

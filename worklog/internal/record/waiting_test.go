@@ -16,16 +16,16 @@ func TestWaitsOnDeveloper(t *testing.T) {
 		r    Record
 		want bool
 	}{
-		{"question", Record{State: note.Waiting, Phase: PhaseQuestion}, true},
-		{"stuck", Record{State: note.Waiting, Phase: PhaseStuck}, true},
-		{"stalled", Record{State: note.Waiting, Phase: PhaseStalled}, true},
-		{"refused", Record{State: note.Waiting, Summary: "publish refused: deny: x", Phase: PhaseRefused}, true},
-		{"refused, whatever its state", Record{State: note.InProgress, Phase: PhaseRefused}, true},
-		{"blocked", Record{State: note.InProgress, Blocked: true}, true},
-		{"exited", Record{State: note.Waiting, Phase: PhaseExited}, true},
+		{"question", Record{State: note.Waiting, AgentRun: AgentRun{Phase: PhaseQuestion}}, true},
+		{"stuck", Record{State: note.Waiting, AgentRun: AgentRun{Phase: PhaseStuck}}, true},
+		{"stalled", Record{State: note.Waiting, AgentRun: AgentRun{Phase: PhaseStalled}}, true},
+		{"refused", Record{State: note.Waiting, Summary: "publish refused: deny: x", AgentRun: AgentRun{Phase: PhaseRefused}}, true},
+		{"refused, whatever its state", Record{State: note.InProgress, AgentRun: AgentRun{Phase: PhaseRefused}}, true},
+		{"blocked", Record{State: note.InProgress, AgentRun: AgentRun{Blocked: true}}, true},
+		{"exited", Record{State: note.Waiting, AgentRun: AgentRun{Phase: PhaseExited}}, true},
 		{"a summary alone", Record{State: note.Waiting, Summary: "question: which?"}, false},
-		{"done", Record{State: note.Done, Phase: PhaseQuestion, Blocked: true}, false},
-		{"event", Record{State: note.Waiting, Kind: KindEvent, Phase: PhaseStuck}, false},
+		{"done", Record{State: note.Done, AgentRun: AgentRun{Phase: PhaseQuestion, Blocked: true}}, false},
+		{"event", Record{State: note.Waiting, Kind: KindEvent, AgentRun: AgentRun{Phase: PhaseStuck}}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -44,7 +44,7 @@ func TestWritesKeepWaitingSince(t *testing.T) {
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	s := &Store{Engine: &engine.Engine{Repo: t.TempDir()}, Now: func() time.Time { return now }}
 	ctx := context.Background()
-	if _, err := s.Create(ctx, "2026-12-24", "test", &Record{ID: "a", Kind: KindSend, Pane: "s/b"}); err != nil {
+	if _, err := s.Create(ctx, "2026-12-24", "test", &Record{ID: "a", Kind: KindSend, AgentRun: AgentRun{Pane: "s/b"}}); err != nil {
 		t.Fatal(err)
 	}
 	step := func(mut func(*Record)) *Record {
@@ -84,7 +84,7 @@ func TestUnattendedFlag(t *testing.T) {
 	t.Parallel()
 	s := &Store{Engine: &engine.Engine{Repo: t.TempDir()}}
 	ctx := context.Background()
-	if _, err := s.Create(ctx, "2026-12-26", "test", &Record{ID: "u", Kind: KindIssue, State: note.InProgress, Pane: "s/b", Unattended: true}); err != nil {
+	if _, err := s.Create(ctx, "2026-12-26", "test", &Record{ID: "u", Kind: KindIssue, State: note.InProgress, AgentRun: AgentRun{Pane: "s/b", Unattended: true}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get("u")
@@ -129,7 +129,7 @@ func TestUnattendedFlag(t *testing.T) {
 		t.Errorf("Unclaim did not restore Unattended and Blocked: %+v", got)
 	}
 	// Changing to a different pane clears Blocked; setting the same pane keeps it.
-	r := &Record{Pane: "s/b1", Blocked: true}
+	r := &Record{AgentRun: AgentRun{Pane: "s/b1", Blocked: true}}
 	r.SetPane("s/b1")
 	if !r.Blocked {
 		t.Error("SetPane to the same pane cleared Blocked")
@@ -143,7 +143,7 @@ func TestUnattendedFlag(t *testing.T) {
 // Leaving WAITING ends a refusal, and an old event keeps the day it was raised.
 func TestRefusalAndOldEvent(t *testing.T) {
 	t.Parallel()
-	r := &Record{State: note.Waiting, Summary: "publish refused: deny: x", Phase: PhaseRefused}
+	r := &Record{State: note.Waiting, Summary: "publish refused: deny: x", AgentRun: AgentRun{Phase: PhaseRefused}}
 	if err := r.Move(note.InProgress, "fixing", "2026-12-24"); err != nil || r.Phase != "" {
 		t.Errorf("moved: phase %q, %v", r.Phase, err)
 	}

@@ -5,11 +5,10 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // The starts of the summaries that say why a record waits. Their writers import them and every
-// reader decides from the stored phase; this file reads them for a record that stores none.
+// reader decides from the stored phase, which AgentRun.waits takes from them once.
 const (
 	QuestionPrefix      = vocab.QuestionPrefix
 	StuckPrefix         = vocab.StuckPrefix
@@ -77,56 +76,6 @@ func AskedPhase(summary string) (Phase, bool) {
 		return PhaseStuck, true
 	}
 	return "", false
-}
-
-// meantPhase sets the phase of r, which stores none, to what its old `publish` key, else its
-// WAITING summary, means.
-func (r *Record) meantPhase(publishKey string) {
-	switch p := Phase(publishKey); p {
-	case PhaseAwaiting, PhaseReview:
-		r.Phase = p
-		return
-	case PhaseRefused:
-		r.Phase = p
-		r.meantRefusal()
-		return
-	}
-	if r.State != note.Waiting {
-		return
-	}
-	if p, ok := AskedPhase(r.Summary); ok {
-		r.Phase = p
-		return
-	}
-	switch {
-	case strings.HasPrefix(r.Summary, RefusedPrefix):
-		r.Phase = PhaseRefused
-		r.meantRefusal()
-	case strings.HasPrefix(r.Summary, ReportRefusedPrefix):
-		r.Phase = PhaseRefusedReport
-	case strings.HasPrefix(r.Summary, StalledPrefix):
-		r.Phase = PhaseStalled
-	case strings.HasPrefix(r.Summary, ExitedPrefix):
-		r.Phase = PhaseExited
-	}
-}
-
-// meantRefusal reads the gate of a refusal, and why its reviewer stopped, out of its summary.
-func (r *Record) meantRefusal() {
-	rest, ok := strings.CutPrefix(r.Summary, RefusedPrefix+" ")
-	if !ok {
-		return
-	}
-	gate, reason, ok := strings.Cut(rest, ": ")
-	if !ok {
-		return
-	}
-	r.Gate = gate
-	if gate == publish.GateReview {
-		if why, ok := strings.CutPrefix(reason, publish.ReviewerStoppedReason); ok {
-			r.ReviewerStopped = why
-		}
-	}
 }
 
 // meantFlags sets LeftTriage and Acked on a record written before those keys existed (the key

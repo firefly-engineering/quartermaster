@@ -312,7 +312,7 @@ func TestBytesTwice(t *testing.T) {
 // and clears when the record closes (DONE or DROPPED).
 func TestForcedKey(t *testing.T) {
 	t.Parallel()
-	r := &Record{ID: "r-7", State: note.InReview, Kind: KindIssue, Forced: []string{"deny", "size"}}
+	r := &Record{ID: "r-7", State: note.InReview, Kind: KindIssue, AgentRun: AgentRun{Forced: []string{"deny", "size"}}}
 	if err := r.SetProperty(KeyForced, "deny"); err == nil {
 		t.Error("SetProperty accepted known key forced")
 	}
