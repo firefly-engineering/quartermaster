@@ -379,9 +379,11 @@ func dayDropped() string {
 	return fmt.Sprintf("if(%s, \"dropped: \" + %s, \"\")", is(record.KeyState, note.Dropped), record.KeySummary)
 }
 
-// dayWhy is why a record waits on the developer, "" for one that does not.
+// dayWhy is why a record waits on the developer, "" for one that does not: its summary, else its
+// agent's prompt, else its kind, since a triage or a manual action often has no summary.
 func dayWhy() string {
-	return fmt.Sprintf("if(%s || %s, %s, if(%s, %q, \"\"))", asks(), waitsByKind(), record.KeySummary, blocked(), askBlocked)
+	return fmt.Sprintf("if((%s || %s) && %s.isEmpty() == false, %s, if(%s, %q, if(%s, %s, \"\")))",
+		asks(), waitsByKind(), record.KeySummary, record.KeySummary, blocked(), askBlocked, waitsByKind(), record.KeyKind)
 }
 
 // dayViews are the views a day's note embeds, in its sections' order.

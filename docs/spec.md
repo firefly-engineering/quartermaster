@@ -918,7 +918,8 @@ against):
     *Landed* is `closed` that day, `DONE` or `DROPPED`, a dropped one saying `dropped: <reason>`.
     *Opened* is `created` that day, whatever became of it since.
     *Still moving* is `changed` that day, not finished (nor a ticked manual action), with its state
-    and, when it waits on the developer (a phase that asks, a kind that waits, or `blocked`), why.
+    and, when it waits on the developer (a phase that asks, a kind that waits, or `blocked`), why:
+    its summary, else that its agent waits at a prompt, else its kind.
     The views are live: a record shows its state of now, and one that changes again, or closes,
     leaves an earlier day's *Still moving* for the later day.
 

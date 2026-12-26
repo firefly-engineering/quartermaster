@@ -77,6 +77,17 @@ func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 	}
 }
 
+// A record that waits by its kind often has no summary: *Still moving* then says the prompt its
+// agent waits at, else the kind, never nothing.
+func TestDayWhyWithoutSummary(t *testing.T) {
+	t.Parallel()
+	got := dayWhy()
+	fallback := `summary.isEmpty() == false, summary, if(` + blocked() + `, "` + askBlocked + `", if(` + waitsByKind() + `, kind, "")))`
+	if !strings.HasSuffix(got, fallback) {
+		t.Errorf("day_why is\n%s\nwant it to end in\n%s", got, fallback)
+	}
+}
+
 func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 	t.Parallel()
 	configs := map[string]config.Config{
