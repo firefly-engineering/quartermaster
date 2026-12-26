@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -961,5 +962,21 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 	}
 	if len(got) != 1 || got["r-asked"] == "" {
 		t.Errorf("Reports = %v, want only r-asked", got)
+	}
+}
+
+// refresh, publish and reports look at a run with the one reconciler, which has the decision module
+// and each decision's own threshold.
+func TestReconcilerDecisions(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, nil)
+	if got := d.reconciler().Run.Decisions; got.Module.Backend != nil || got.WorthReworking != nil || got.NothingNew != nil {
+		t.Errorf("by default: %+v", got)
+	}
+	worth, nothing := 0.7, 0.9
+	d.Decisions = decision.Module{Backend: &decision.Claude{}}
+	d.Config.Decisions = config.Decisions{WorthReworking: &worth, NothingNew: &nothing}
+	if got := d.reconciler().Run.Decisions; got.Module.Backend != d.Decisions.Backend || *got.WorthReworking != worth || *got.NothingNew != nothing {
+		t.Errorf("configured: %+v", got)
 	}
 }

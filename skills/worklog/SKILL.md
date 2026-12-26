@@ -576,7 +576,7 @@ boundary:
   It runs every gate step that needs no `nix` (here `just lint`, `just test` and
   `gofmt -s -l .`) and names each step it skipped, CI-only ones included, in the summary.
 
-A closing line that also asks for `lessons` means another agent will implement the ticket again:
+A closing line that also asks for `lessons` means another agent may implement the ticket again:
 the worker says in plain text what was harder than it expected and what it would do differently.
 
 ## Reworkers

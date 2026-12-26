@@ -50,6 +50,7 @@ const (
 	KeySpareWS    = "spare_ws"
 	KeyRound      = "review_round"
 	KeyRecs       = "recommendations"
+	KeyDecisions  = "decisions"
 	KeyGate       = "gate"
 	KeyStopped    = "reviewer_stopped"
 	KeyBranch     = "branches"
@@ -139,6 +140,9 @@ type Record struct {
 	// package writes both.
 	ReviewRound     int
 	Recommendations []publish.ReviewItem
+	// Decisions are those the run put to a model (ADR 0030), in the order asked. The run package
+	// writes them.
+	Decisions []publish.Decision
 	// Gate is the gate that refused a run in PhaseRefused, and ReviewerStopped why its reviewer
 	// stopped with no recommendations when that is the refusal; no other phase has either.
 	Gate            string
@@ -271,6 +275,11 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 			return fmt.Errorf("%s: want a list of recommendations", KeyRecs)
 		}
 	}
+	if v := value(m, KeyDecisions); v != nil && !isNull(v) {
+		if err := v.Decode(&r.Decisions); err != nil {
+			return fmt.Errorf("%s: want a list of the run's decisions", KeyDecisions)
+		}
+	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Reopened = str(KeyReopen)
 	if s := str(KeyRef); s != "" {
@@ -401,7 +410,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setInt(m, KeyRound, r.ReviewRound))
 	set(setRework(m, r.Rework))
 	set(setStr(m, KeySpareWS, r.SpareWS, false))
-	set(setRecs(m, r.Recommendations))
+	set(setItems(m, KeyRecs, r.Recommendations))
+	set(setItems(m, KeyDecisions, r.Decisions))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
 	set(setList(m, KeyBranch, r.Branches))
@@ -477,7 +487,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -552,6 +562,7 @@ func (r *Record) Clone() *Record {
 	c.Forced = slices.Clone(r.Forced)
 	c.Followups = slices.Clone(r.Followups)
 	c.Recommendations = slices.Clone(r.Recommendations)
+	c.Decisions = slices.Clone(r.Decisions)
 	if r.Rework != nil {
 		rw := *r.Rework
 		c.Rework = &rw
@@ -769,12 +780,12 @@ func setFollowups(m *yaml.Node, vals []Followup) bool {
 	return setStructs(m, KeyFollow, vals, err == nil && slices.Equal(old, vals))
 }
 
-// setRecs writes key recommendations, as setFollowups does.
-func setRecs(m *yaml.Node, vals []publish.ReviewItem) bool {
-	var old []publish.ReviewItem
-	v := value(m, KeyRecs)
+// setItems writes key, a list of mappings, as setFollowups does.
+func setItems[T comparable](m *yaml.Node, key string, vals []T) bool {
+	var old []T
+	v := value(m, key)
 	same := (v == nil || isNull(v) || v.Decode(&old) == nil) && slices.Equal(old, vals)
-	return setStructs(m, KeyRecs, vals, same)
+	return setStructs(m, key, vals, same)
 }
 
 // setRework writes rw as a mapping, removing the key for nil. Its text is double-quoted, as

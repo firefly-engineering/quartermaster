@@ -25,7 +25,8 @@ import (
 // The publisher (spec §9.2, ADR 0025) publishes a sandboxed run's reported changes from outside
 // the sandbox: it fetches them, judges them with publish.Check, formats them with the project's
 // trunk formatter, signs them with the developer's jj config, pushes each under the name the
-// worker reported and opens or updates one PR each. No model runs in it, and nothing of the
+// worker reported and opens or updates one PR each. No model runs in it (a decision, decide.go, may
+// only spare the run an agent before the gates judge it), and nothing of the
 // worker's runs: jj and git read the commits as data, from the project, never from the clone,
 // and never from a checkout of the worker's tree, except the formatter's scratch checkouts.
 
@@ -102,14 +103,14 @@ func (p *publishApply) warnings() []string {
 }
 
 // recordChangedError is returned when the record changed before the publisher could record its
-// branch names: nothing was pushed, and the run is skipped for the next refresh to retry.
+// branch names, or a decision: nothing was pushed or dispatched, and the run is skipped for the next refresh to retry.
 type recordChangedError struct{ reason string }
 
 func (e *recordChangedError) Error() string { return e.reason }
 
 // publishUpdate publishes rep's changes, for rec and plans the record's change: IN_REVIEW
 // with the bottom PR once published, WAITING with the refusal when a gate refuses. A failure
-// that is no refusal (a fetch, a record that changed before its branches were recorded, a push,
+// that is no refusal (a fetch, a record that changed before its branches or a decision were recorded, a push,
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
 // true when the record changed before recording, so nothing is applied to the record.
 // A signing agent that would not sign holds the publish: the record's phase stays.
@@ -286,6 +287,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		r.Phase = record.PhaseAwaiting
 		judged = &r
 	}
+	ask := &asker{Deps: d, rec: rec, members: members, repo: repo, tool: tool, outcomes: rec.Decisions, warnings: &out.warnings}
 	// The rework comes first: a review reads what it leaves. As a response, it is dispatched
 	// only for a record at work, and never past a force. It waits on the gates no force passes.
 	if complete && !force && (fresh || judged.State == note.InProgress) && len(facts.Taken) == 0 {
@@ -295,19 +297,27 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		}
 		if rework != nil {
 			if r, _ := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches}); r == nil || r.Gate == publish.GateDeny || r.Gate == publish.GateSize {
-				agent, err := d.rework(ctx, judged, repo, *rework, gitDir, facts.Fork, below, rep.Lessons)
+				worth, err := ask.worthReworking(ctx, len(facts.Paths), facts.Lines, rep.Lessons)
 				if err != nil {
-					return out, fmt.Errorf("dispatching the rework: %w", err)
+					return out, err
 				}
-				out.agent, out.stage = &agent, record.StageRework
-				return out, &publish.Refusal{Gate: string(record.StageRework), Reason: "awaiting the rework", Pending: true}
+				if worth {
+					agent, err := d.rework(ctx, judged, repo, *rework, gitDir, facts.Fork, below, rep.Lessons)
+					if err != nil {
+						return out, fmt.Errorf("dispatching the rework: %w", err)
+					}
+					out.agent, out.stage = &agent, record.StageRework
+					return out, &publish.Refusal{Gate: string(record.StageRework), Reason: "awaiting the rework", Pending: true}
+				}
 			}
 		}
 	}
 	// No rework supersedes this report now: its follow-ups are filed, those held back too
 	// (followUps leaves out what the record has).
 	if len(rep.Followups) > 0 && (judged.Stage == "" || judged.Stage == record.StageImplement) {
-		out.followups, out.warnings = d.followUps(ctx, judged, rep)
+		var warnings []string
+		out.followups, warnings = d.followUps(ctx, judged, rep)
+		out.warnings = append(out.warnings, warnings...)
 		with := judged.Clone()
 		with.Followups = mergeFollowups(judged.Followups, out.followups)
 		judged = with
@@ -333,15 +343,22 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		// one this update moves back there, is given an agent: never a refused one.
 		if !force && (fresh || judged.State == note.InProgress) && (r == nil || r.Gate == publish.GateReview) &&
 			out.round < stage.MaxRounds() && publish.ResponseDue(out.items, out.round) {
-			agent, err := d.respond(ctx, judged, members, repo, out.items, out.round)
+			// Only a review whose response is due is asked about, so an answer never makes one due.
+			ended, err := ask.nothingNew(ctx, out.items, out.round)
 			if err != nil {
-				// The run is between two stages, and holds no slot, unless the reviewer still runs.
-				var kept *dispatch.Kept
-				out.gated = !errors.As(err, &kept) || !kept.Running()
-				return out, fmt.Errorf("dispatching the response: %w", err)
+				return out, err
 			}
-			out.agent, out.stage = &agent, record.StageRespond
-			return out, &publish.Refusal{Gate: publish.GateReview, Reason: "awaiting the response to the review", Pending: true}
+			if !ended {
+				agent, err := d.respond(ctx, judged, members, repo, out.items, out.round)
+				if err != nil {
+					// The run is between two stages, and holds no slot, unless the reviewer still runs.
+					var kept *dispatch.Kept
+					out.gated = !errors.As(err, &kept) || !kept.Running()
+					return out, fmt.Errorf("dispatching the response: %w", err)
+				}
+				out.agent, out.stage = &agent, record.StageRespond
+				return out, &publish.Refusal{Gate: publish.GateReview, Reason: "awaiting the response to the review", Pending: true}
+			}
 		}
 	}
 	if r != nil {
@@ -471,6 +488,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 				listed = judged.Recommendations
 			}
 			body = publish.WithRework(body, rec.Rework, private(rec, members))
+			body = publish.WithDecisions(body, ask.outcomes, max(out.round, judged.ReviewRound))
 			body = publish.WithRecommendations(body, listed)
 			body = publish.WithFollowups(body, followupLinks(judged.Followups))
 		}
@@ -490,11 +508,22 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	return out, nil
 }
 
-// recordBranches adds names to rec's `branches` (merged with those it has) in one engine
-// mutation before the first push, only while the record still matches what was read: same state,
-// ref, marker, report hash, phase, and (when WAITING) summary. If the record changed
-// meanwhile, nothing is written and a *recordChangedError says why.
+// recordBranches adds names to rec's `branches` (merged with those it has) before the first push,
+// as recordUnchanged does.
 func (d Deps) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
+	return d.recordUnchanged(ctx, rec, tool, "branches recorded", func(r *record.Record) bool {
+		merged := mergeBranches(r.Branches, names)
+		same := slices.Equal(merged, r.Branches)
+		r.Branches = merged
+		return !same
+	})
+}
+
+// recordUnchanged makes edit on rec's record in one engine mutation, whose headline is what, only
+// while the record still matches what was read: same state, ref, marker, report hash, phase, and
+// (when WAITING) summary. If the record changed meanwhile, nothing is written and a
+// *recordChangedError says why. edit reports whether it changed the record.
+func (d Deps) recordUnchanged(ctx context.Context, rec *record.Record, tool, what string, edit func(*record.Record) bool) error {
 	_, err := d.Store.Mutate(ctx, d.Date, tool, func(tx *record.Tx) (string, error) {
 		r, err := tx.Get(rec.ID)
 		if errors.Is(err, record.ErrNotFound) {
@@ -521,14 +550,12 @@ func (d Deps) recordBranches(ctx context.Context, rec *record.Record, tool strin
 		if r.Phase != rec.Phase {
 			return "", &recordChangedError{"its phase changed since refresh read it"}
 		}
-		merged := mergeBranches(r.Branches, names)
-		if !slices.Equal(merged, r.Branches) {
-			r.Branches = merged
+		if edit(r) {
 			if err := tx.Update(r); err != nil {
 				return "", err
 			}
 		}
-		return rec.ID + " branches recorded", nil
+		return rec.ID + " " + what, nil
 	})
 	return err
 }

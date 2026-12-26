@@ -217,6 +217,8 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # [decisions]
 # backend = "claude"            # "gemini" or "claude": the one of the two tables below that is used
 # timeout = "1m"                # of one decision (the default)
+# worth_reworking = 0.8         # ask it before a rework: the least probability an answer needs; not asked when absent
+# nothing_new = 0.8             # ask it after a review that answers a response, likewise
 #
 # [decisions.gemini]            # a Gemini Decision model, billed by the token; every key is required
 # model = "gemini-decision-2"
@@ -302,7 +304,7 @@ running when its table is there (a repo's `stages` replaces its owner's; an inhe
 rework's `tier` is its second implementer's, the record's own by default; one that is set needs a
 channel on a harness that sets `sandbox`. The review's `tier`, `security-review` by default, is the reviewer's, so a model that
 may run it needs a channel on a harness that sets `sandbox`. Its `rounds`, 2 by default and at
-least 1, caps the reviews of a run: a response (§9.2) follows every review but the last. Its `docs` are the design documents
+least 1, caps the reviews of a run: a response (§9.2) may follow every review but the last. Its `docs` are the design documents
 the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
 `AGENTS.md` and `docs/adr` by default, those that exist. `publish = { review = true }`, the
 deprecated form, is read as the review stage on, and `worklog config check` and `refresh` warn,
@@ -533,9 +535,11 @@ decisions are off, whatever tables there are. `timeout`, a positive Go duration,
 decision, `1m` by default. Every key of a table that is there is required, and one left out is a
 load error: quartermaster assumes no model, price or cap. The amounts and `max_calls_per_day` are
 above 0, so there is no way to say "no cap". The first word of `api_key_command` and `command` is
-looked up on `PATH`, and neither is a shell line. Each decision's threshold
-becomes a key here with the decision itself; the module holds none
-([#626](https://github.com/firefly-engineering/quartermaster/issues/626)).
+looked up on `PATH`, and neither is a shell line. Each decision (§9.2) has a key here, its threshold:
+`worth_reworking` and `nothing_new`, the least probability, above 0 and at most 1, that an answer
+needs. There is no default threshold, and a decision without one is not asked: a backend alone
+changes no run. One out of that range, or a misspelt key, is a load error; one with no `backend` is
+kept, and off.
 
 A **ritual** is something only the developer can renew, and agents stall when it lapses: a
 harness's login, a cloud CLI's reauthentication ([ADR 0019]). Each is a `[[rituals]]` entry, in
@@ -668,7 +672,7 @@ A reopen is no `item_transition`. Who may reopen what is one table, which one fu
 The developer may also reopen a `triage` record that is `WAITING` because its agent stalled or
 exited (phase `stalled`, `exited` or `refused-report`). A manual action is never reopened, as nothing unticks one ([§4.4]). A reopened record
 has nothing of its last run: no summary or links, no `closed` date, no `pane` (a triage agent's moves to `old_panes`, [§4.5]), `ws`, `model`,
-`harness`, `session` or `account`, no `report`, `phase`, `stage`, `rework`, `review_round`, `recommendations`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `left_triage` or `acked`. Its `pr` and `branches`
+`harness`, `session` or `account`, no `report`, `phase`, `stage`, `rework`, `review_round`, `recommendations`, `decisions`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `left_triage` or `acked`. Its `pr` and `branches`
 are kept only when the pr is still open. A `triage` record also loses its `tier`, `route` and
 prompt, which were its triage's. bosun starts the issue on its own, so its reopen also takes the record out of its `batch`. A finished record's `kind` cannot change but by reopening it:
 `item_upsert` refuses a `kind` change on any record that is not `TODO`.
@@ -713,6 +717,7 @@ no view shows. Code: `worklog/internal/record`.
 | `spare_ws` | string | the run's other checkout beside `ws`, the one a rework left unused; `refresh` removes it once the run is published or the record finished, and a claim keeps it |
 | `review_round` | number | how many reviewers the run has been given, one review each: what caps the loop of review and respond ([§9.2]); absent with none |
 | `recommendations` | list | every review's recommendations: each one's `round`, `class`, `file`, `line`, `text`, and `answer` (`done` or `declined`) with its `reason` once a response gave one. An item's number is its place in the list, from 1 |
+| `decisions` | list | the decisions the run asked of a model ([§9.4]), in order, no answer included: each one's `name` (`worth_reworking` or `nothing_new`), `round` (the review round, for `nothing_new`), `question`, `answer` (`yes` or `no`) with its `probability`, or the `cause` of there being none (`capped`, `unsure` or `failed`) with a `reason` of one line, and `backend`. It holds no text of what was judged. Absent with none |
 | `gate`, `reviewer_stopped` | string | only with `phase: refused`: the gate that refused ([§9.2]) and, when the reviewer stopped with no recommendations, why |
 | `branches` | list | a sandboxed run's branches the publisher pushed, bottom of the stack first: a later report of the run may update them ([§9.2]) |
 | `reopened` | RFC 3339 time | when the issue was reopened on its tracker, as bosun last answered by reopening the record, so that one reopening starts it once |
@@ -752,7 +757,7 @@ waits on a reviewer, or refuses the run at gate `review`; `respond`, with phase 
 dispatches the agent that answers a review; `publish` once the changes pass the gates,
 or another gate refuses those of a run with no review stage (a refusal before the review leaves the
 stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
-and closing drops it, `rework`, `review_round` and `recommendations` unless the run was published. The record view, the dashboard's `stage` column
+and closing drops it, `rework`, `review_round`, `recommendations` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
 and `attention` show it.
 
 An `IN_PROGRESS` record's report is read whatever its phase. This table is the one list of why a
@@ -1089,7 +1094,9 @@ and hold it until what the run proved is written, so two refreshes (bosun's and 
 or a refresh and a publish never file a follow-up or publish the same report at once. A refresh
 that meets no run takes no lock, so two of them run at once; `worklog reports` takes none. It is
 separate from `vault.lock`, so other tools still mutate the vault while it is held; the lock order
-is always `run.lock` then `vault.lock`.
+is always `run.lock` then `vault.lock`. A run's decision ([§9.4]) is asked under `run.lock`, as a
+fetch or a dispatch is, so another `refresh` or `publish` may wait for it, at most `[decisions]
+timeout` each; it is never asked inside a mutation, under `vault.lock`.
 
 ### 7.1 GitHub's ETag cache
 
@@ -1657,7 +1664,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      later one, or for one record with `worklog publish [--force] <id>`, a command and not a tool,
      since forcing is the developer's call. It does for that record what a `refresh` does with its run
      (a report not applied yet is taken in first) and, besides, tries a refused run again from the
-     report applied. No model runs in it, and nothing of the worker's runs:
+     report applied. No model runs in it (a decision,
+     below, may spare the run a stage, never pass a gate), and nothing of the worker's runs:
      the commits, file names, bookmark names and report text are data. It works on a jj checkout
      of the project, with `--ignore-working-copy` but for the formatter's scratch workspaces. For
      a git project it works the same way on a jj repository of its own over the checkout's git
@@ -1798,6 +1806,32 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      report was refused. The unused checkout is `spare_ws`, removed as a finished checkout is
      (step 8) once the run is published; the other once the record is `DONE` or `DROPPED`.
 
+     **Worth reworking** ([ADR 0030]): with a `worth_reworking` threshold (§3), the run first asks a
+     model ([§9.4]) whether the ticket is worth a second implementation. It is asked where the rework
+     would start, never under `--force`, on the issue's title and body (cut to 300 and 6000
+     characters), the files and lines the first implementation changed, and its `lessons`. `no`
+     skips the rework: the run goes on with its first implementation, whose follow-ups are filed.
+     `yes`, or no answer, reworks it as above.
+
+     **What holds for each decision** of a run, this one and *nothing new* (below):
+     - it is asked once, *worth reworking* per run and *nothing new* per round. The attempt is written
+       to the record's `decisions` before the call, as `failed`, and the outcome, no answer
+       included, over it before anything acts on it, each in a mutation of its own. So a dispatch or
+       a write that fails and is tried again by each `refresh` asks and pays for nothing again, and a
+       cap or a failing model costs the run one try and holds nothing up. The
+       outcome stands if the config changes meanwhile; a claim starts a new run, which asks anew;
+     - no answer because of a cap or a failure is a `warnings` line of that `refresh`, which bosun's
+       tick prints. `worklog publish` prints none, but the record has the `cause` and `reason`;
+     - its input is JSON, so no part of it passes for another. An issue that cannot be read is not
+       asked about: a `warnings` line, and the code's default;
+     - **nothing is asked of a run that may hold a private tracker's text** ([ADR 0017]): a private
+       task's, or one of a project whose config has a `private` tracker, also one turned off at
+       startup, whatever the run's own issue is, since a report or a recommendation may quote a
+       task. One such member is enough for a batch;
+     - the bottom PR's body names each that changed the run's path (a rework skipped, the loop ended
+       at its last round),
+       with its answer, probability and backend.
+
      **The reviewer** (the review stage, §3): when the changes pass every other gate and no
      recommendations name exactly their commits, the publisher dispatches one reviewer per report,
      the record takes `phase: review`, `stage: review`, the reviewer's pane and one more
@@ -1829,14 +1863,20 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      is ignored before the report has one (an earlier report's); once the reviewer has stopped it
      is a refusal (gate `review`), as is a reviewer that stops (idle under its name, or gone) with
      none for the commits. The review's items are then kept on the record (`recommendations`),
-     and what follows them is decided by the counter and these rules alone, by no agent:
+     and what follows them is decided by the counter and these rules, by no agent:
      - a response follows when the round is under the stage's `rounds` and the review holds an
        item that the last response did not answer, told by class, file and text (not line); the last
        response is the latest one given, whatever reviews were replaced since. It
        comes before the refusal and before the publish, when every other gate passes. Only a record
        at work is given one: `worklog publish` on a `WAITING` record dispatches none;
+     - with a `nothing_new` threshold (§3), a review that by this comparison is due a response, and
+       that follows an earlier one, is first put to a model ([ADR 0030]): do all its items only
+       repeat, in other words, those the last response answered? It gets both lists (class, file,
+       line and text). `yes` ends the loop; `no`, or no answer, leaves it to the comparison. A review
+       the comparison ends, the last round's and the first are not asked about, so no answer adds a
+       response or a round;
      - otherwise the loop ends. An open `blocking` item, one the last review holds (a repeated one
-       too), is a refusal (gate `review`), its summary naming each one (`publish refused: review:
+       too, whoever judged it so), is a refusal (gate `review`), its summary naming each one (`publish refused: review:
        the reviewer's blocking recommendations: <file>:<line>: <text>; …`); advice, or no item,
        publishes the run.
 
@@ -1981,8 +2021,8 @@ Releasing a claim is `item_transition`'s.
 returns an option or nothing ([ADR 0030]). It is given the decision (a name, a question, 2 to 255
 options with their descriptions, a threshold) and the input text it is about, and returns the option
 chosen, its probability and the backend, or no answer with a cause and a reason of one line. It holds
-no decision of its own, and nothing uses it yet
-([#626](https://github.com/firefly-engineering/quartermaster/issues/626)).
+no decision of its own: the run module asks two, *worth reworking* and *nothing new* (§9.2), each
+only when its threshold is set (§3).
 
 | Cause | No answer because |
 |---|---|

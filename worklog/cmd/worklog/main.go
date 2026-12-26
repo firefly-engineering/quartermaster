@@ -800,7 +800,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, ht), Format: formatter(h),
-		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher")}
+		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), Decisions: decisionModule(cfg, h)}
 }
 
 // stateDir is elem joined under $XDG_STATE_HOME, else ~/.local/state; "" when neither is

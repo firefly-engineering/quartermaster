@@ -114,3 +114,18 @@ max_calls_per_day = 20
 		t.Errorf("a corrupt file: code %d, stdout %q, stderr %q", code, out, errs)
 	}
 }
+
+// TestDepsHaveTheDecisionModule: what every verb, and serve, is built from asks the backend
+// configured, and none by default.
+func TestDepsHaveTheDecisionModule(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	cfg := config.Config{}
+	if d := deps(cfg, h).Decisions; d.Backend != nil {
+		t.Errorf("by default: %+v", d)
+	}
+	cfg.Decisions = config.Decisions{Backend: decision.ClaudeName, Claude: &config.ClaudeDecisions{Command: []string{"claude"}, Model: "small", MaxCallsPerDay: 1}}
+	if d := deps(cfg, h).Decisions; d.Backend == nil || d.Backend.Name() != decision.ClaudeName || d.StateFile == "" {
+		t.Errorf("configured: %+v", d)
+	}
+}
