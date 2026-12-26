@@ -94,7 +94,34 @@ func TestSentBackWithNoRecommendations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.files) != 1 || string(b.files[publish.RefusalFile]) != "deny: .github/x\n" || strings.Contains(b.instruction, publish.AskedFile) {
+	if len(b.files) != 2 || b.files[publish.AskedFile] != nil || string(b.files[publish.RefusalFile]) != "deny: .github/x\n" || strings.Contains(b.instruction, publish.AskedFile) {
 		t.Errorf("%+v", b)
+	}
+}
+
+// The recommendations an earlier response answered are still in the checkout: a run sent back
+// with nothing blocking does not find them.
+func TestSendBackRemovesAnsweredRecommendations(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	first, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := filepath.Join(first.Workspace, publish.AskedFile)
+	write(t, asked, `{"recommendations":[]}`)
+	f.set(t, "r-11", func(r *record.Record) {
+		r.State, r.Phase, r.Gate = note.Waiting, record.PhaseRefused, publish.GateDeny
+		r.Summary = record.RefusedPrefix + " deny: .github/x"
+	})
+	if _, err := f.d.SendBack(context.Background(), date, "r-11"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(asked); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", asked, err)
+	}
+	if _, err := os.Stat(filepath.Join(first.Workspace, publish.RefusalFile)); err != nil {
+		t.Error(err)
 	}
 }

@@ -1156,7 +1156,7 @@ func TestSendPublishAnyway(t *testing.T) {
 		h.stdin = strings.NewReader(answer)
 		var out, errb bytes.Buffer
 		if code := run([]string{"publish", "--force", "--confirm", "web-1"}, &out, &errb, h); code != 0 ||
-			!strings.Contains(out.String(), "publish refused: size: x\npublish web-1 anyway, past size? [y/N] ") {
+			!strings.Contains(out.String(), "publish refused: size: x\nno review of these changes is on record\npublish web-1 anyway, past every gate --force passes (deny, size, review)? [y/N] ") {
 			t.Errorf("%q: code %d, %q %q", answer, code, out.String(), errb.String())
 		}
 		if after, _ := os.ReadFile(at("web-1")); !bytes.Equal(after, before) {

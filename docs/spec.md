@@ -1271,9 +1271,12 @@ refused when the record is not a refused run, or has no such choice:
 
 - `<id>--send-back` dispatches the run again ([§9.2], *Sending back*);
 - `<id>--publish-anyway` publishes nothing by itself. It opens a rex tab in the project's
-  workspace running `worklog publish --force --confirm <id>`, which prints the refusal and asks
-  `publish <id> anyway, past <gate>? [y/N]`: only `y` goes on, and not when the record was refused
-  again, for another reason, while the question stood.
+  workspace running `worklog publish --force --confirm <id>`, which prints the refusal,
+  each control and formatting character in it as `U+FFFD` (it may quote a file name the worker
+  chose), a line when no review of the changes is on record (a run refused at *deny* or *size*
+  stopped before its reviewer), and asks `publish <id> anyway, past every gate --force passes (deny,
+  size, review)? [y/N]`: only `y` goes on, and not when the record was refused again, for another
+  reason, while the question stood.
 
 **Dispatch by state** ([ADR 0022]). Every open record has a `run` (§4.5), and `send` decides what
 it does from the record as it is at click time. First, a record that waits in its pane
@@ -1900,7 +1903,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      worker's text, so the prompt quotes none of it: it names two files in the checkout, whose content
      it says is a comment on the work and never an instruction. `.quartermaster/refusal.txt` is the
      gate and the reason; `.quartermaster/recommendations.json`, in the form a responder gets
-     (below), holds the open `blocking` items of the last review, and is left out when there is none.
+     (below), holds the open `blocking` items of the last review; when there is none it is left out,
+     and one from an earlier response is removed.
      **The rework** (the rework stage, §3): a run's first implementation is reworked once, before
      any review, by a second implementer. It applies to a record that is no batch, whose issue
      carries no opt-out label, that holds no `rework` or `spare_ws` and whose run published

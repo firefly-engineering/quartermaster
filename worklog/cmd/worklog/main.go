@@ -36,6 +36,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
@@ -420,7 +421,7 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 			_, err = fmt.Fprintln(stdout, "left", rest[0], "as it is")
 		default:
 			h.wake.mark()
-			_, err = fmt.Fprintln(stdout, a.Item, a.To, a.Summary)
+			_, err = fmt.Fprintln(stdout, a.Item, a.To, publish.Printable(a.Summary))
 		}
 	}
 	if err != nil {

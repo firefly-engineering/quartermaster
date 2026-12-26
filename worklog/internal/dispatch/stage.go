@@ -84,6 +84,9 @@ func writeInto(ws string, files map[string][]byte) error {
 		if err := os.RemoveAll(path); err != nil {
 			return err
 		}
+		if data == nil {
+			continue
+		}
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
 			return err

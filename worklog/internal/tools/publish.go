@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -86,7 +87,12 @@ func (d Deps) PublishAnyway(ctx context.Context, date, id string, in io.Reader, 
 	if err != nil {
 		return a, nil, false, err
 	}
-	if _, err := fmt.Fprintf(out, "%s\n%s\npublish %s anyway, past %s? [y/N] ", asked.Title, asked.Summary, id, asked.Gate); err != nil {
+	unread := ""
+	if !asked.Reviewed() {
+		unread = "no review of these changes is on record\n"
+	}
+	if _, err := fmt.Fprintf(out, "%s\n%s\n%spublish %s anyway, past every gate --force passes (%s)? [y/N] ",
+		publish.Printable(asked.Title), publish.Printable(asked.Summary), unread, id, strings.Join(publish.ForceGates, ", ")); err != nil {
 		return a, nil, false, err
 	}
 	var line string

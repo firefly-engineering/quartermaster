@@ -85,6 +85,15 @@ func (r *Record) Choices() []Choice {
 	return []Choice{ChoiceSendBack}
 }
 
+// Reviewed reports whether the record holds a review of the changes last reported: an item of the
+// last round that no response answered, as an answer comes with changes nobody reviewed yet. A
+// review that asked for nothing leaves no item, but then the review gate refuses nothing.
+func (r *Record) Reviewed() bool {
+	return slices.ContainsFunc(r.Recommendations, func(i publish.ReviewItem) bool {
+		return i.Round == r.ReviewRound && i.Answer == ""
+	})
+}
+
 // ReadAgentsPane reports whether the agent in r's pane is a reviewer, or an implementer that
 // answered one, whose file was read: the run went past it, and the tab may close. After a first
 // reviewer (ReviewRound) no other agent of the run is given a pane. One that stopped with no

@@ -118,3 +118,47 @@ func TestRefreshWithNoRunTakesNoLock(t *testing.T) {
 		t.Fatalf("refresh with the run lock held: %v", err)
 	}
 }
+
+// The question before a forced publish shows no control character of the refusal, which may quote a
+// file name the worker chose, names every gate it passes, and says when nobody reviewed the changes.
+func TestPublishAnywayAsks(t *testing.T) {
+	t.Parallel()
+	d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
+		"state: WAITING\nkind: issue\ntitle: \"t\\e[2J\"\nrepo: o/r\nref: o/r#7\nws: /ws/x\nphase: refused\ngate: deny\n"+
+			"summary: \"publish refused: deny: a\\e[2J\\e[H\\r\\x9b2J\\u202eb matches the deny glob a*\"\n", "", "")})
+	ask := func() string {
+		t.Helper()
+		var out strings.Builder
+		if _, _, ok, err := d.PublishAnyway(t.Context(), fixtureDate, "r-7", strings.NewReader("n\n"), &out); ok || err != nil {
+			t.Fatalf("ok %v, %v", ok, err)
+		}
+		return out.String()
+	}
+	const unread = "no review of these changes is on record\n"
+	want := "t\uFFFD[2J\npublish refused: deny: a\uFFFD[2J\uFFFD[H\uFFFD\uFFFD2J\uFFFDb matches the deny glob a*\n" + unread +
+		"publish r-7 anyway, past every gate --force passes (deny, size, review)? [y/N] "
+	if got := ask(); got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+
+	set := func(a publish.Answer) {
+		t.Helper()
+		if _, err := d.records().Mutate(t.Context(), fixtureDate, "test", func(tx *record.Tx) (string, error) {
+			r := d.rec(t, "r-7")
+			r.ReviewRound = 1
+			r.Recommendations = []publish.ReviewItem{{Round: 1, Answer: a,
+				Recommendation: publish.Recommendation{Class: publish.Blocking, File: "a.go", Line: 1, Text: "x"}}}
+			return "test", tx.Update(r)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("")
+	if got := ask(); strings.Contains(got, unread) {
+		t.Errorf("a reviewed run: %q", got)
+	}
+	set(publish.AnswerDone) // the changes that answer it were not reviewed
+	if got := ask(); !strings.Contains(got, unread) {
+		t.Errorf("an answered review: %q", got)
+	}
+}

@@ -331,3 +331,15 @@ func splice(src []byte, edits []edit) []byte {
 	}
 	return append(out, src[at:]...)
 }
+
+// Printable is s for a terminal: every control and formatting character, a line break too, is
+// U+FFFD, so text someone else chose, such as a file name in a refusal, cannot move the cursor,
+// clear the screen or reorder what is shown.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return unicode.ReplacementChar
+		}
+		return r
+	}, s)
+}

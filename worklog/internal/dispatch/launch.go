@@ -38,7 +38,8 @@ type launch struct {
 	review string
 	// readOnly are directories the agent may read beside its checkout.
 	readOnly []string
-	// files are written into the checkout before the agent starts (writeInto).
+	// files are written into the checkout before the agent starts, and one with nil content is
+	// removed from it (writeInto).
 	files map[string][]byte
 	// prompt is what the agent is told, in its unattended form, and closing the paragraphs after
 	// it, as written; "" for none.

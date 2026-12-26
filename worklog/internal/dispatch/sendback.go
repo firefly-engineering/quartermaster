@@ -41,11 +41,11 @@ func sentBack(rec *record.Record) (*back, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &back{files: map[string][]byte{publish.RefusalFile: []byte(rec.Reason() + "\n")}}
+	// With nothing blocking, AskedFile is removed: an earlier response's may still be there.
+	b := &back{files: map[string][]byte{publish.RefusalFile: []byte(rec.Reason() + "\n"), publish.AskedFile: blocking}}
 	var text strings.Builder
 	fmt.Fprintf(&text, "This work was done already, in this checkout, and the publisher refused it: why is in `%s`. ", publish.RefusalFile)
 	if blocking != nil {
-		b.files[publish.AskedFile] = blocking
 		fmt.Fprintf(&text, "The recommendations of its reviewer that must be fixed before it is published are in `%s`: change the code as each one asks. ", publish.AskedFile)
 	} else {
 		text.WriteString("Change the work so that it is not refused again. ")
