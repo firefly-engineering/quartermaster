@@ -26,6 +26,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -79,6 +80,9 @@ type Deps struct {
 	// PublisherDir holds the publisher's own jj repositories of git projects (spec §9.2), under
 	// the worklog's state directory; "" has none.
 	PublisherDir string
+	// Decisions is the model a run's decisions are put to (spec §9.4), at the config's thresholds;
+	// the zero Module is off.
+	Decisions decision.Module
 }
 
 // Tool is one operation, servable over MCP and runnable from the CLI.

@@ -71,6 +71,8 @@ type Settings struct {
 	// Rework makes the second checkout of a run's rework stage and starts its agent
 	// (dispatch.Dispatcher.Rework); nil starts none, and such a run waits.
 	Rework func(ctx context.Context, r dispatch.ReworkRun) (dispatch.Started, error)
+	// Decisions is what a run may put to a cheap model (decide.go); the zero value asks nothing.
+	Decisions Decisions
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
 	// on GitHub through GH.
 	Filer tracker.Filer

@@ -131,7 +131,8 @@ func (d Deps) reconciler() refresh.Reconciler {
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,
 		Sources: trk,
 		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor, OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(),
-			PublisherDir: d.PublisherDir, Review: reviewer.Review, Respond: reviewer.Stage, Rework: reviewer.Rework},
+			PublisherDir: d.PublisherDir, Review: reviewer.Review, Respond: reviewer.Stage, Rework: reviewer.Rework,
+			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
 	}
 }
 

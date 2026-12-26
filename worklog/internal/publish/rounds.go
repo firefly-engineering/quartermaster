@@ -56,20 +56,33 @@ func SetRound(items []ReviewItem, round int, recs []Recommendation) []ReviewItem
 	return out
 }
 
-// ResponseDue reports whether the review of round asks something new: an item that the last
-// response did not answer, told by class, file and text (a line moves as code does). The last
-// response is that of the latest earlier round with an answer: a review replaced before it was
-// answered has none. A review with nothing new ends the loop.
-func ResponseDue(items []ReviewItem, round int) bool {
+// LastAnswered is the recommendations the last response before round answered, none when there was
+// no response. The last response is that of the latest earlier round with an answer: a review
+// replaced before it was answered has none.
+func LastAnswered(items []ReviewItem, round int) []Recommendation {
 	last := 0
 	for _, i := range items {
 		if i.Round < round && i.Answer != "" {
 			last = max(last, i.Round)
 		}
 	}
+	var out []Recommendation
+	for _, i := range items {
+		if i.Round == last && i.Answer != "" {
+			out = append(out, i.Recommendation)
+		}
+	}
+	return out
+}
+
+// ResponseDue reports whether the review of round asks something new: an item that the last
+// response did not answer, told by class, file and text (a line moves as code does). A review with
+// nothing new ends the loop.
+func ResponseDue(items []ReviewItem, round int) bool {
+	last := LastAnswered(items, round)
 	answered := func(r Recommendation) bool {
-		return slices.ContainsFunc(items, func(i ReviewItem) bool {
-			return i.Round == last && i.Answer != "" && i.Class == r.Class && i.File == r.File && i.Text == r.Text
+		return slices.ContainsFunc(last, func(l Recommendation) bool {
+			return l.Class == r.Class && l.File == r.File && l.Text == r.Text
 		})
 	}
 	return slices.ContainsFunc(items, func(i ReviewItem) bool { return i.Round == round && !answered(i.Recommendation) })

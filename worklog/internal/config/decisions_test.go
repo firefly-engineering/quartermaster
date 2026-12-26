@@ -75,3 +75,33 @@ func TestDecisionsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestDecisionThresholds: each decision is asked only once its own threshold is set, a
+// probability above 0 and at most 1.
+func TestDecisionThresholds(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	load := func(in string) (Decisions, error) {
+		cfg, err := Load(Options{Home: home, Config: write(t, in)})
+		return cfg.Decisions, err
+	}
+	d, err := load("[decisions]\nbackend = \"claude\"\n" + claudeDecisions)
+	if err != nil || d.WorthReworking != nil || d.NothingNew != nil {
+		t.Errorf("a backend alone: %+v, %v", d, err)
+	}
+	d, err = load("[decisions]\nworth_reworking = 0.8\nnothing_new = 1.0\n")
+	if err != nil || d.WorthReworking == nil || *d.WorthReworking != 0.8 || d.NothingNew == nil || *d.NothingNew != 1 {
+		t.Errorf("set: %+v, %v", d, err)
+	}
+	for in, want := range map[string]string{
+		"worth_rework = 0.8":     "unknown key",
+		"worth_reworking = 0.0":  "decisions.worth_reworking",
+		"worth_reworking = -0.1": "decisions.worth_reworking",
+		"nothing_new = 1.01":     "decisions.nothing_new",
+		"nothing_new = nan":      "decisions.nothing_new",
+	} {
+		if _, err := load("[decisions]\n" + in + "\n"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
+	}
+}

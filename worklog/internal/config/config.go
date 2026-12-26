@@ -66,7 +66,7 @@ type Config struct {
 }
 
 // Decisions is the [decisions] table (ADR 0030, spec §9.4): which backend answers a decision.
-// There is no default backend, model, price or cap.
+// There is no default backend, model, price, cap or threshold.
 type Decisions struct {
 	// Backend is decision.GeminiName or decision.ClaudeName, whose table is then required; "" is
 	// off.
@@ -74,6 +74,10 @@ type Decisions struct {
 	Timeout Duration         `toml:"timeout"` // of one decision; decision.DefaultTimeout when unset
 	Gemini  *GeminiDecisions `toml:"gemini"`
 	Claude  *ClaudeDecisions `toml:"claude"`
+	// The decisions about a run, each by its threshold: the least probability, above 0 and at most
+	// 1, that an answer needs. Nil does not ask it (spec §9.2).
+	WorthReworking *float64 `toml:"worth_reworking"`
+	NothingNew     *float64 `toml:"nothing_new"`
 }
 
 // GeminiDecisions is the [decisions.gemini] table: a Gemini Decision model, billed by the token.
@@ -699,6 +703,13 @@ func (p Projects) owner(repo string) (Project, bool) {
 	return lookupFold(p.Wildcards, owner)
 }
 
+// HasPrivate reports whether the config gives repo a private tracker (ADR 0017), one main turned
+// off (PrivateOff) included: its text may still be in the project's records and reports.
+func (p Projects) HasPrivate(repo string) bool {
+	_, off := lookupFold(p.PrivateOff, repo)
+	return off || p.Project(repo).Private != nil
+}
+
 // Project resolves repo, an owner/repo: starting from its owner's `<owner>/*` table when one
 // exists, its own entry in Repos overrides each field key by key (both matched exact first, then
 // case-insensitively). Its checkout is its entry's path, else <Root>/<owner>/<repo> ("" when
@@ -1194,14 +1205,22 @@ func validateDevshells(cfg Config) error {
 	})
 }
 
-// validateDecisions checks [decisions]: a known backend with its table, and in each table every
-// key, as what a call costs and how many are made is the developer's to say.
+// validateDecisions checks [decisions]: a known backend with its table, in each table every key, as
+// what a call costs and how many are made is the developer's to say, and each threshold there is.
 func validateDecisions(d Decisions) error {
 	switch {
 	case d.Backend != "" && d.Backend != decision.GeminiName && d.Backend != decision.ClaudeName:
 		return fmt.Errorf("decisions.backend %q: want %q or %q", d.Backend, decision.GeminiName, decision.ClaudeName)
 	case d.Backend == decision.GeminiName && d.Gemini == nil, d.Backend == decision.ClaudeName && d.Claude == nil:
 		return fmt.Errorf("decisions.backend is %q: configure it in [decisions.%s]", d.Backend, d.Backend)
+	}
+	for _, t := range []struct {
+		key string
+		is  *float64
+	}{{"worth_reworking", d.WorthReworking}, {"nothing_new", d.NothingNew}} {
+		if t.is != nil && !(*t.is > 0 && *t.is <= 1) { // a NaN too
+			return fmt.Errorf("decisions.%s is %v: want the least probability an answer needs, above 0 and at most 1", t.key, *t.is)
+		}
 	}
 	noProgram := func(argv []string) bool { return len(argv) == 0 || argv[0] == "" }
 	notAmount := func(f float64) bool { return !(f > 0) || math.IsInf(f, 0) } // a NaN too
