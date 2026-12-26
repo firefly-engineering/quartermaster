@@ -167,7 +167,7 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 		return "", err
 	}
 	return d.Review(ctx, dispatch.ReviewRun{
-		Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier,
+		ID: rec.ID, Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier,
 		Prompt: reviewPrompt(repo, rec.WS, tickets, fork, top, docs, changes, commits),
 	})
 }

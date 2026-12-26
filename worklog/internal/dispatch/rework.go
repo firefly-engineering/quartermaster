@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -42,13 +41,6 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 	var none Started
 	rec := r.Record
 	first := rec.WS
-	project := d.Config.Projects.Project(r.Repo).Path
-	switch {
-	case project == "":
-		return none, fmt.Errorf("the checkout of %s is not known", r.Repo)
-	case d.Host.Rex.Run == nil:
-		return none, errors.New("rex not found on PATH")
-	}
 	if fi, err := os.Stat(first); err != nil || !fi.IsDir() {
 		return none, fmt.Errorf("the first implementation's checkout %s is gone", first)
 	}
@@ -60,47 +52,39 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 	if err != nil {
 		return none, err
 	}
-	// The first implementer's tab goes before the second starts.
-	c := d.client()
-	if rec.Pane != "" {
-		_, err := CloseTab(ctx, c, c.AgentList, rec.Pane, first)
-		var kept *Kept
-		switch {
-		case errors.As(err, &kept) && kept.Running():
-			return none, fmt.Errorf("the first implementer is still running: %w", kept)
-		case err != nil:
-			return none, err
-		}
-	}
 	name := j.name() + reworkSuffix
 	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, r.Repo, name)
 	if ws == first {
 		return none, fmt.Errorf("%s is the first implementation's checkout", ws)
 	}
-	_, repo, _ := strings.Cut(r.Repo, "/")
-	// An agent an earlier try left at work there refuses the try.
-	if _, err := d.closeNamed(ctx, rec, repo, agentSuffix(name), ws); err != nil {
-		return none, err
-	}
-	if err := os.RemoveAll(ws); err != nil {
-		return none, err
-	}
-	// A git clone starts on a branch: the one the prompt names, as the first's, not the
-	// checkout's name.
-	if _, err := d.cloneWorkspace(ctx, project, ws, j.name()); err != nil {
-		return none, err
-	}
-	out, err := d.Stage(ctx, StageRun{
-		ID: rec.ID, Repo: r.Repo, WS: ws, Tier: r.Tier, Previous: r.Previous, Files: r.Files,
-		Prompt: text + "\n\n" + r.About + "\n\n" + ClosingRework(), ReadOnly: []string{first},
+	made := false
+	out, err := d.launch(ctx, &launch{
+		id: rec.ID, repo: r.Repo, ws: ws, pane: rec.Pane, prevWS: first,
+		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true,
+		readOnly: []string{first}, files: r.Files, prompt: text + "\n\n" + r.About + "\n\n" + ClosingRework(),
+		prepare: func(channel.Resolved) (bool, error) {
+			made = true
+			if err := os.RemoveAll(ws); err != nil {
+				return false, err
+			}
+			// A git clone starts on a branch: the one the prompt names, as the first's, not the
+			// checkout's name.
+			_, err := d.cloneWorkspace(ctx, d.Config.Projects.Project(r.Repo).Path, ws, j.name())
+			return false, err
+		},
 	})
 	if err != nil {
+		// Before prepare, ws is not this try's: an agent of an earlier one may be at work there.
+		if !made {
+			return none, err
+		}
 		// An agent that started and was not prompted is idle: its tab goes with the checkout.
-		if _, cerr := d.closeNamed(ctx, rec, repo, agentSuffix(name), ws); cerr != nil {
+		_, repo, wsName := SplitCheckout(ws)
+		if _, cerr := d.closeNamed(ctx, rec.ID, repo, agentSuffix(wsName), ws); cerr != nil {
 			return none, errors.Join(err, cerr)
 		}
 		return none, errors.Join(err, os.RemoveAll(ws))
 	}
 	out.Workspace = ws
-	return out, nil
+	return out.Started, nil
 }

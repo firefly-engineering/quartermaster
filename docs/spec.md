@@ -271,7 +271,7 @@ for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has n
 `playpen` when absent.
 
 `[dispatch] unattended_label_prefix`, optional, is the prefix put before a space on the label of
-any tab an unattended dispatch spawns ([§9.1], [§9.2]). Absent, it is `"🤖"`; set to `""`, there
+any tab an unattended dispatch, or a run's rework, review or response, spawns ([§9.1], [§9.2]). Absent, it is `"🤖"`; set to `""`, there
 is no prefix.
 
 `[bosun] wake`, optional, is an absolute path (`~` expanded): a verb the developer runs by hand
@@ -1442,7 +1442,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
   3. A new tab (`rex window new --focus=false`) in the project's workspace, cwd at the new
      checkout, labelled with the agent's name (step 4), led by `<unattended_label_prefix> `
      (`send.PrefixTabLabel`, `"🤖 "` by default, none when `""`) when the dispatch is
-     `unattended: true`; the pane's label stays the agent's name. Before it, when the harness has a
+     `unattended: true`, and always for a later stage's agent (a rework's, a reviewer's, a
+     responder's), which nobody chose; the pane's label stays the agent's name. Before it, when the harness has a
      `trust_file` (§3) and no `sandbox`, the checkout's path is added to the array `trustedWorkspaces` of that JSON
      file, unless it is there: agy asks about every folder it does not know, and a trusted parent
      does not cover it. Every other key and entry is kept, the file is replaced atomically, and
@@ -1491,7 +1492,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      one continued.
      A harness with `sandbox = "playpen"` ([ADR 0025]) starts its agent through playpen instead.
      Its `preflight` (§6) runs first, as soon as the channel is known: a failing one refuses the
-     dispatch with its lines, before any tab is closed or checkout made.
+     dispatch with its lines, before any tab is closed or checkout made. A rework, a review and a
+     response start through the same code (`dispatch.launch`): a failing preflight holds each
+     likewise, and a later `refresh` tries again.
      Before the start, outside the boundary, the dispatch reads the trunk of the project's main
      checkout (jj's `trunk()`, or git's `origin/HEAD`), never the run's branch, and picks the
      run's devshells by §3's order: with none, the dispatch fails, saying so. For the project's
@@ -1864,7 +1867,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      --no-textconv` on the project's store) and, under `design/`, the stage's `docs` **as
      `origin`'s trunk has them**, never as the run's commits or checkout do, at their paths in the
      repository (a symlink in trunk as the file or directory it names, one trunk lacks left out). It closes the
-     worker's tab first; the reviewer is named as the checkout's worker, so its tab closes as the
+     worker's tab first, and any a fresh dispatch of the checkout named, one still running postponing
+     the review; the reviewer is named as the checkout's worker, so its tab closes as the
      worker's would. Its prompt gives the ticket (its issue's title and body, from its tracker),
      the checkout, the commit range and the commits, the design documents, and the PR text the
      worker wrote, fenced, and asks what should change. Its closing line, which holds

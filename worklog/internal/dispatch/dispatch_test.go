@@ -1686,6 +1686,90 @@ func TestReviewSandboxed(t *testing.T) {
 	}
 }
 
+// Nobody chooses a review, so its tab is labelled and its prompt worded as an unattended
+// dispatch's, whoever ran the refresh; the pane keeps the agent's name.
+func TestReviewIsUnattended(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	f.d.Config.Dispatch.UnattendedLabelPrefix = "[bot]"
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane, err := f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "/judge it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rex.Edit(func(s *rextest.State) {
+		b := s.Block(pane)
+		if tab := s.TabLabel("w1/" + b.Window); tab != "[bot] r-11" || b.Label != "r-11" {
+			t.Errorf("tab label %q, pane label %q", tab, b.Label)
+		}
+	})
+	want := "Follow the `judge` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. " +
+		"What it is given follows.\n\nit\n\n" + ClosingReviewer()
+	if w := f.rex.Writes(); !strings.Contains(w, "paste "+pane+" "+want) {
+		t.Errorf("rex writes:\n%s\nwant the prompt:\n%s", w, want)
+	}
+}
+
+// A failing preflight holds a reviewer before anything is closed or made.
+func TestReviewPreflight(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, _, dir := f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
+		t.Fatal(err)
+	}
+	before := f.rex.Writes()
+	_, err = f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."})
+	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") {
+		t.Fatalf("err %v, want the preflight's line", err)
+	}
+	if w := f.rex.Writes(); w != before {
+		t.Errorf("rex was written to:\n%s", strings.TrimPrefix(w, before))
+	}
+	if _, err := os.Stat(sandbox.ReviewDir(dir, "o/r", "issue-11")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the reviewer's directory was made: %v", err)
+	}
+}
+
+// An agent still at work in the run's checkout refuses a review and a rework, as a *Kept, and a
+// second checkout that is not this try's stays.
+func TestLaterStagesWaitForTheAgentBefore(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rex.Edit(func(s *rextest.State) { s.Block(res.Pane).Status = rex.Working })
+	mine := filepath.Join(res.Workspace+"+rework", "mine")
+	write(t, mine, "x")
+	before := f.rex.Writes()
+	_, review := f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."})
+	_, rework := f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"})
+	_, stage := f.d.Stage(context.Background(), StageRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Answer."})
+	for name, err := range map[string]error{"review": review, "rework": rework, "respond": stage} {
+		var kept *Kept
+		if !errors.As(err, &kept) || !kept.Running() {
+			t.Errorf("%s: err %v, want the running agent", name, err)
+		}
+	}
+	if w := f.rex.Writes(); w != before {
+		t.Errorf("rex was written to:\n%s", strings.TrimPrefix(w, before))
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Errorf("the second checkout is gone: %v", err)
+	}
+}
+
 // A later stage's agent is a new one, though the implementer's pane is still open: its tab
 // closes first, the files are in the checkout, and the run stays sandboxed, with no record
 // written.
