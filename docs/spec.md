@@ -63,12 +63,13 @@ One binary, several subcommands:
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
 | `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
+| `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
 
 Each process is **stateless**: every call reads the vault, does its work under the vault's
 lock, and exits or waits for the next call. All durable state is the records and the journal, GitHub and
-rex ([ADR 0003]).
+rex ([ADR 0003]), and the count of what decisions cost ([§9.4]).
 
 ## 3. Configuration
 
@@ -211,6 +212,22 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # [sandbox_devshell.base]
 # flake = "github:firefly-engineering/toolbox#base"  # no markers: when no entry with markers matches
 # always = true                                      # every sandboxed run gets it too, behind the others
+
+# Optional: a cheap model that decisions about a run are put to (§9.4, ADR 0030); off by default.
+# [decisions]
+# backend = "claude"            # "gemini" or "claude": the one of the two tables below that is used
+# timeout = "1m"                # of one decision (the default)
+#
+# [decisions.gemini]            # a Gemini Decision model, billed by the token; every key is required
+# model = "gemini-decision-2"
+# api_key_command = ["op", "read", "op://Work/Gemini/api-key"]  # prints the API key
+# usd_per_million_tokens = 0.10 # the model's price for input tokens, by which the spend is counted
+# max_usd_per_month = 5.0       # the cap
+#
+# [decisions.claude]            # a one-shot of a Claude model on the subscription; every key is required
+# command = ["claude"]          # the claude command, an argv; the one-shot's own flags follow it
+# model = "haiku"
+# max_calls_per_day = 50        # the cap
 
 # Optional: one table per Linear workspace, keyed by its URL key (linear.app/<workspace>).
 # [linear.acme]
@@ -509,6 +526,16 @@ environment, at most once per process and only when a Linear call first needs th
 key is never written in config, and no package reads it from the environment. An empty
 `api_key_command` is a load error. A command that fails, or a Linear ref whose workspace has
 no table, is an error naming the workspace.
+
+`[decisions]` names the model a **decision** is put to ([§9.4], [ADR 0030]). `backend` is `gemini` or
+`claude`, and then its table, `[decisions.gemini]` or `[decisions.claude]`, is required; absent,
+decisions are off, whatever tables there are. `timeout`, a positive Go duration, bounds one
+decision, `1m` by default. Every key of a table that is there is required, and one left out is a
+load error: quartermaster assumes no model, price or cap. The amounts and `max_calls_per_day` are
+above 0, so there is no way to say "no cap". The first word of `api_key_command` and `command` is
+looked up on `PATH`, and neither is a shell line. Each decision's threshold
+becomes a key here with the decision itself; the module holds none
+([#626](https://github.com/firefly-engineering/quartermaster/issues/626)).
 
 A **ritual** is something only the developer can renew, and agents stall when it lapses: a
 harness's login, a cloud CLI's reauthentication ([ADR 0019]). Each is a `[[rituals]]` entry, in
@@ -1948,6 +1975,69 @@ refused as claimed, and so is bosun's.
 no worker for it to see exit, so only GitHub's evidence (its PR merged, its issue closed) moves it.
 Releasing a claim is `item_transition`'s.
 
+### 9.4 Decisions
+
+`internal/decision` puts a **decision**, one fixed question with fixed options, to a cheap model and
+returns an option or nothing ([ADR 0030]). It is given the decision (a name, a question, 2 to 255
+options with their descriptions, a threshold) and the input text it is about, and returns the option
+chosen, its probability and the backend, or no answer with a cause and a reason of one line. It holds
+no decision of its own, and nothing uses it yet
+([#626](https://github.com/firefly-engineering/quartermaster/issues/626)).
+
+| Cause | No answer because |
+|---|---|
+| `off` | no `[decisions] backend` is set; nothing is run, sent or written |
+| `capped` | the cap is reached, or the call may cost more than is left of it |
+| `unsure` | the likeliest option is under the decision's threshold |
+| `failed` | anything else: a bad decision, a command that fails, an HTTP error, the timeout, a malformed reply, a state file that cannot be read |
+
+**The input and the reply are hostile.** A reply counts only when it gives every option of the
+decision, and no other, a probability from 0 to 1, these sum to 1 (within 0.05, as they are rounded),
+and it chooses the likeliest; the probability returned is the chosen option's own, not the reply's
+`confidence`. At most 1 MiB of a reply is read. A reason holds no text of the input, of a reply or of
+a command's output. The input goes to the backend as it is: that none of it is a private tracker's text
+([ADR 0030]) is up to whoever asks.
+
+**`gemini`** sends one `choice` question to the
+[Decisions API](https://aistudio.google.com/api-reference/decisions/create-decision). The key
+command runs once per call, once the cap has let the call through; the key goes in the request's
+`x-goog-api-key` header and nowhere else, and a redirect is not followed.
+
+**`claude`** runs the configured command with `-p`, `--model`, `--tools ""`, `--strict-mcp-config`
+and `--disallowedTools "mcp__*"` (Claude Code's built-in MCP server is not one the former skips),
+`--no-session-persistence`, `--output-format json`, a `--json-schema` of the reply and the question as
+`--system-prompt`, in a new empty directory that is removed afterwards. The input is on stdin only,
+after a line of its own, so it cannot open with a `/` command, and with a space after each `@`, as
+Claude Code would read the file an `@path` names. The variables that could bill the call by the token
+instead of the subscription, every `ANTHROPIC_*` but `ANTHROPIC_BASE_URL` and every
+`CLAUDE_CODE_USE_*`, are taken out of its environment. The user's own Claude Code settings, hooks and
+`CLAUDE.md` still load, so an `apiKeyHelper` there still bills by the token; further flags go in
+`command`.
+
+**The caps** are counted in `decisions.json` in the worklog's state directory
+(`$XDG_STATE_HOME`, else `~/.local/state`, then `quartermaster/worklog`): the month and what was
+spent in it, in billionths of a dollar, and the day and its calls, both in UTC. Processes share it:
+each change is made under a lock (`decisions.json.lock`), never held during a call, and replaces the
+file whole.
+
+- A call is counted before it is made. A one-shot counts as one, however it ends. For the API, the
+  most the call may cost is counted: a token is at least a byte, so that is the request's length in
+  bytes, and 1024 for the API's own formatting, at the configured price. A call that may cost more
+  than is left is not made, so the last of a month's cap may go unused.
+- The API's `usage.total_input_tokens` then replaces that amount. An HTTP 4xx or 5xx is
+  [not billed](https://aistudio.google.com/docs/billing) and takes it back. When no usage came back
+  (a timeout, a lost connection, a malformed reply) the call may have been billed, and the whole
+  amount stays: calls that keep failing reach the cap.
+- A new month or day starts from zero. The count never goes back to an earlier one, so a clock behind
+  the file's keeps counting in the file's period. After a call made while the clock was far ahead,
+  the count starts over only once that date is past, or when the developer removes the file.
+- A file that cannot be read or is not such a count is no answer, never a count of zero; the
+  developer repairs or removes it. No file yet is zero.
+
+`worklog decisions [--config <file>]` prints the backend, this month's spend and today's calls, each
+with its cap, also when nothing is configured. It asks nothing and writes nothing, and exits 1 when
+the count cannot be read. It is a CLI command only, not a tool.
+
 ## 10. Packaging
 
 The flake exports:
@@ -2080,6 +2170,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0024]: adr/0024-a-tier-names-its-weakest-model-and-dispatch-picks-the-channel-with-headroom.md
 [ADR 0025]: adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md
 [ADR 0027]: adr/0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md
+[ADR 0030]: adr/0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md
 [ADR 0028]: adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal
@@ -2097,6 +2188,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [§9.1]: #91-worklog-send--buttons
 [§9.2]: #92-task_dispatch
 [§9.3]: #93-claim
+[§9.4]: #94-decisions
 [§10]: #10-packaging
 [§10.1]: #101-home-manager-module
 [§11]: #11-failure-modes

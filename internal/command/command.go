@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Run runs the executable at path with args, in dir ("" for this process's), and with env as
@@ -22,25 +23,71 @@ import (
 // refused rather than looked up on this process's PATH. Each caller names the call in its own
 // error text.
 func Run(ctx context.Context, path, dir string, env, args []string) ([]byte, error) {
-	if !strings.ContainsRune(path, filepath.Separator) {
-		return nil, fmt.Errorf("%q is not a path: Run looks nothing up on PATH", path)
+	return Call{Path: path, Dir: dir, Env: env, Args: args}.Run(ctx)
+}
+
+// ErrOutput is a run that wrote more than its MaxOutput.
+var ErrOutput = errors.New("wrote more output than allowed")
+
+// Call is a run with more to it than Run's: its zero options are Run.
+type Call struct {
+	Path, Dir string
+	Env, Args []string
+	// Stdin is the child's standard input; nil is an empty one. A child need not read it.
+	Stdin []byte
+	// WaitDelay bounds how long the run waits, once the context ends or the child exits, for a
+	// descendant that still holds its output; 0 waits for as long as it does.
+	WaitDelay time.Duration
+	// MaxOutput is the most bytes read of each output stream; 0 is no limit. A run that writes
+	// more to standard output returns ErrOutput; standard error is cut there.
+	MaxOutput int
+}
+
+// Run runs c as the function Run does.
+func (c Call) Run(ctx context.Context) ([]byte, error) {
+	if !strings.ContainsRune(c.Path, filepath.Separator) {
+		return nil, fmt.Errorf("%q is not a path: Run looks nothing up on PATH", c.Path)
 	}
-	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Dir = dir
-	cmd.Env = env
+	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	cmd.Dir = c.Dir
+	cmd.Env = c.Env
 	if cmd.Env == nil {
 		cmd.Env = []string{} // nil would hand the child this process's environment
 	}
-	var stdout, stderr bytes.Buffer
+	if c.Stdin != nil {
+		cmd.Stdin = bytes.NewReader(c.Stdin)
+	}
+	cmd.WaitDelay = c.WaitDelay
+	stdout, stderr := output{max: c.MaxOutput}, output{max: c.MaxOutput}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-		return nil, &ExitError{Args: args, Stderr: stderr.Bytes(), Stdout: stdout.Bytes()}
+		return nil, &ExitError{Args: c.Args, Stderr: stderr.b.Bytes(), Stdout: stdout.b.Bytes()}
 	}
 	if err != nil {
 		return nil, err
 	}
-	return stdout.Bytes(), nil
+	if stdout.over {
+		return nil, ErrOutput
+	}
+	return stdout.b.Bytes(), nil
+}
+
+// output keeps the first max bytes written to it, all of them when max is 0, and drops the rest,
+// so a child that writes too much is drained rather than blocked.
+type output struct {
+	b    bytes.Buffer
+	max  int
+	over bool
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	keep := p
+	if room := o.max - o.b.Len(); o.max > 0 && len(p) > room {
+		keep, o.over = p[:room], true
+	}
+	o.b.Write(keep)
+	return len(p), nil
 }
 
 // ExitError is a run that exited non-zero, with its args and what it wrote.

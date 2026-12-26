@@ -24,6 +24,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/glob"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/projects"
@@ -55,11 +56,43 @@ type Config struct {
 	// Stages is what every project's stages share (ADR 0029); which stages run is a project's
 	// `stages` table.
 	Stages StageSettings `toml:"stages"`
+	// Decisions is the model decisions are put to, and its cap (ADR 0030, spec §9.4); off by default.
+	Decisions Decisions `toml:"decisions"`
 	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
 	Warnings []string `toml:"-"`
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
 	// run of a project with no flake of its own picks from (spec §3). None by default.
 	SandboxDevshell map[string]Devshell `toml:"sandbox_devshell"`
+}
+
+// Decisions is the [decisions] table (ADR 0030, spec §9.4): which backend answers a decision.
+// There is no default backend, model, price or cap.
+type Decisions struct {
+	// Backend is decision.GeminiName or decision.ClaudeName, whose table is then required; "" is
+	// off.
+	Backend string           `toml:"backend"`
+	Timeout Duration         `toml:"timeout"` // of one decision; decision.DefaultTimeout when unset
+	Gemini  *GeminiDecisions `toml:"gemini"`
+	Claude  *ClaudeDecisions `toml:"claude"`
+}
+
+// GeminiDecisions is the [decisions.gemini] table: a Gemini Decision model, billed by the token.
+// Every key is required.
+type GeminiDecisions struct {
+	Model string `toml:"model"`
+	// APIKeyCommand is the argv of a command that prints the API key. main hands it on, and it
+	// runs once per call; the key is never written in config.
+	APIKeyCommand       []string `toml:"api_key_command"`
+	USDPerMillionTokens float64  `toml:"usd_per_million_tokens"` // the model's price for input tokens
+	MaxUSDPerMonth      float64  `toml:"max_usd_per_month"`      // the cap
+}
+
+// ClaudeDecisions is the [decisions.claude] table: a one-shot of a Claude model on the
+// subscription. Every key is required.
+type ClaudeDecisions struct {
+	Command        []string `toml:"command"` // the claude command, an argv; the one-shot's flags follow
+	Model          string   `toml:"model"`
+	MaxCallsPerDay int      `toml:"max_calls_per_day"` // the cap
 }
 
 // Devshell is a [sandbox_devshell.<name>] entry: a devshell by flake reference, and the files
@@ -870,6 +903,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateDevshells(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateDecisions(cfg.Decisions); err != nil {
+		return Config{}, err
+	}
 	if err := validateRituals(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -900,23 +936,24 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	// by key. vault and dispatch decode into cfg in place, keeping the defaults the file omits;
 	// harness, model and tier_minimum, when the file has them, replace the built-in tables whole.
 	file := struct {
-		Vault    *Vault                    `toml:"vault"`
-		Dispatch *Dispatch                 `toml:"dispatch"`
-		Harness  map[string]Harness        `toml:"harness"`
-		Models   []Model                   `toml:"model"`
-		Minimum  map[string]string         `toml:"tier_minimum"`
-		Account  map[string]Account        `toml:"account"`
-		Quota    *Quota                    `toml:"quota"`
-		Projects map[string]toml.Primitive `toml:"projects"`
-		Linear   map[string]Linear         `toml:"linear"`
-		Rituals  []Ritual                  `toml:"rituals"`
-		Review   *Review                   `toml:"review"`
-		Playpen  *Playpen                  `toml:"playpen"`
-		Publish  *Publish                  `toml:"publish"`
-		Devshell map[string]Devshell       `toml:"sandbox_devshell"`
-		Bosun    *Bosun                    `toml:"bosun"`
-		Stages   *StageSettings            `toml:"stages"`
-	}{Stages: &cfg.Stages, Bosun: &cfg.Bosun, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+		Vault     *Vault                    `toml:"vault"`
+		Dispatch  *Dispatch                 `toml:"dispatch"`
+		Harness   map[string]Harness        `toml:"harness"`
+		Models    []Model                   `toml:"model"`
+		Minimum   map[string]string         `toml:"tier_minimum"`
+		Account   map[string]Account        `toml:"account"`
+		Quota     *Quota                    `toml:"quota"`
+		Projects  map[string]toml.Primitive `toml:"projects"`
+		Linear    map[string]Linear         `toml:"linear"`
+		Rituals   []Ritual                  `toml:"rituals"`
+		Review    *Review                   `toml:"review"`
+		Playpen   *Playpen                  `toml:"playpen"`
+		Publish   *Publish                  `toml:"publish"`
+		Devshell  map[string]Devshell       `toml:"sandbox_devshell"`
+		Bosun     *Bosun                    `toml:"bosun"`
+		Stages    *StageSettings            `toml:"stages"`
+		Decisions *Decisions                `toml:"decisions"`
+	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -1155,6 +1192,42 @@ func validateDevshells(cfg Config) error {
 		}
 		return nil
 	})
+}
+
+// validateDecisions checks [decisions]: a known backend with its table, and in each table every
+// key, as what a call costs and how many are made is the developer's to say.
+func validateDecisions(d Decisions) error {
+	switch {
+	case d.Backend != "" && d.Backend != decision.GeminiName && d.Backend != decision.ClaudeName:
+		return fmt.Errorf("decisions.backend %q: want %q or %q", d.Backend, decision.GeminiName, decision.ClaudeName)
+	case d.Backend == decision.GeminiName && d.Gemini == nil, d.Backend == decision.ClaudeName && d.Claude == nil:
+		return fmt.Errorf("decisions.backend is %q: configure it in [decisions.%s]", d.Backend, d.Backend)
+	}
+	noProgram := func(argv []string) bool { return len(argv) == 0 || argv[0] == "" }
+	notAmount := func(f float64) bool { return !(f > 0) || math.IsInf(f, 0) } // a NaN too
+	if g := d.Gemini; g != nil {
+		switch {
+		case g.Model == "":
+			return errors.New("decisions.gemini.model is not set: name the decision model")
+		case noProgram(g.APIKeyCommand):
+			return errors.New("decisions.gemini.api_key_command is not set: name a command that prints the API key")
+		case notAmount(g.USDPerMillionTokens):
+			return errors.New("decisions.gemini.usd_per_million_tokens is not set above 0: the spend is counted at the model's price")
+		case notAmount(g.MaxUSDPerMonth):
+			return errors.New("decisions.gemini.max_usd_per_month is not set above 0: the API is billed by the token, so say the most it may cost")
+		}
+	}
+	if c := d.Claude; c != nil {
+		switch {
+		case noProgram(c.Command):
+			return errors.New("decisions.claude.command is not set: name the claude command")
+		case c.Model == "":
+			return errors.New("decisions.claude.model is not set: name the model")
+		case c.MaxCallsPerDay <= 0:
+			return errors.New("decisions.claude.max_calls_per_day is not set above 0: say the most calls a day may make")
+		}
+	}
+	return nil
 }
 
 // eachProject calls fn for every declared `<owner>/*` wildcard and `owner/repo` entry in sorted
