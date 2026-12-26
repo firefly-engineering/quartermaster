@@ -57,7 +57,7 @@ var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
 	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPhase, record.KeyStage, record.KeyOldPublish,
-	record.KeyBranch, record.KeyForced, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyDone,
+	record.KeyBranch, record.KeyForced, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
 }
 
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).
@@ -74,6 +74,17 @@ func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 		if !strings.Contains(base, want) {
 			t.Errorf("no %s in:\n%s", want, base)
 		}
+	}
+}
+
+// A record that waits by its kind often has no summary: *Still moving* then says the prompt its
+// agent waits at, else the kind, never nothing.
+func TestDayWhyWithoutSummary(t *testing.T) {
+	t.Parallel()
+	got := dayWhy()
+	fallback := `summary.isEmpty() == false, summary, if(` + blocked() + `, "` + askBlocked + `", if(` + waitsByKind() + `, kind, "")))`
+	if !strings.HasSuffix(got, fallback) {
+		t.Errorf("day_why is\n%s\nwant it to end in\n%s", got, fallback)
 	}
 }
 
@@ -105,12 +116,13 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 		if err := yaml.Unmarshal(Base(cfg), &b); err != nil {
 			t.Fatalf("%s: %v", cfgName, err)
 		}
-		if len(b.Views) != len(Views) {
-			t.Fatalf("%s: %d views, want %d", cfgName, len(b.Views), len(Views))
+		want := slices.Concat(Views, note.DaySections)
+		if len(b.Views) != len(want) {
+			t.Fatalf("%s: %d views, want %d", cfgName, len(b.Views), len(want))
 		}
 		check := func(where, expr string) {
 			t.Helper()
-			for _, name := range properties(expr) {
+			for _, name := range properties(strings.ReplaceAll(expr, thisDate, "file")) {
 				if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" && name != "date" && name != "relative" && name != "mtime" {
 					t.Errorf("%s %s: %q names %q, which is not a record property", cfgName, where, expr, name)
 				}
@@ -123,8 +135,8 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 			check("formula "+name, expr)
 		}
 		for i, v := range b.Views {
-			if v.Name != Views[i] {
-				t.Errorf("%s: view %d is %q, want %q", cfgName, i, v.Name, Views[i])
+			if v.Name != want[i] {
+				t.Errorf("%s: view %d is %q, want %q", cfgName, i, v.Name, want[i])
 			}
 			for _, e := range v.Filters.And {
 				check(v.Name, e)
@@ -317,7 +329,7 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range b.Views {
+	for _, v := range b.Views[:len(Views)] {
 		cols := []string{record.KeyRepo, formulaAction, formulaModel, formulaAge}
 		if v.Name == ViewWaiting {
 			cols = []string{formulaWait, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}

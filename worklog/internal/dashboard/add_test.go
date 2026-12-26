@@ -61,14 +61,17 @@ func TestAddWaitingToAnExistingVault(t *testing.T) {
 			t.Fatalf("%v:\n%s", err, src)
 		}
 	}
-	for _, name := range []string{ageFormula, askFormula, waitingActionFormula} {
+	for _, name := range []string{ageFormula, askFormula, waitingActionFormula, dayItemFormula, dayPRFormula, dayDroppedFormula, dayWhyFormula} {
 		if got.Formulas[name] == "" || got.Formulas[name] != want.Formulas[name] {
 			t.Errorf("formula %s = %q", name, got.Formulas[name])
 		}
 	}
-	last := got.Views[len(got.Views)-1]
-	if len(got.Views) != len(Views) || last["name"] != ViewWaiting {
-		t.Errorf("views: %v", got.Views)
+	var added []any
+	for _, v := range got.Views[len(Views)-1:] {
+		added = append(added, v["name"])
+	}
+	if !slices.Equal(added, []any{ViewWaiting, ViewLanded, ViewOpened, ViewMoving}) {
+		t.Errorf("added views: %v", added)
 	}
 }
 
@@ -84,11 +87,50 @@ func TestAddToBaseKeepsTheDevelopersLayout(t *testing.T) {
 	if err := yaml.Unmarshal(got, &b); err != nil {
 		t.Fatalf("%v:\n%s", err, got)
 	}
-	if b.Formulas[ageFormula] != "mine" || b.Formulas[askFormula] == "" || len(b.Views) != 2 || b.Views[1].Name != ViewWaiting {
+	if b.Formulas[ageFormula] != "mine" || b.Formulas[askFormula] == "" || len(b.Views) != 5 || b.Views[1].Name != ViewWaiting {
 		t.Errorf("got:\n%s", got)
 	}
 	if !strings.Contains(string(got), "# the end") {
 		t.Errorf("lost a comment:\n%s", got)
+	}
+}
+
+// A base that has *Waiting on you* from an earlier version gains the day's views alone.
+func TestAddTheDaysViews(t *testing.T) {
+	t.Parallel()
+	src := "views:\n  - type: table\n    name: " + ViewWaiting + "\n  - type: table\n    name: " + ViewOpened + "\n    limit: 3\n"
+	got := AddToBase([]byte(src), config.Defaults())
+	var b struct {
+		Formulas map[string]string
+		Views    []struct {
+			Name  string
+			Limit int
+		}
+	}
+	if err := yaml.Unmarshal(got, &b); err != nil {
+		t.Fatalf("%v:\n%s", err, got)
+	}
+	if len(b.Views) != 4 || b.Views[1].Limit != 3 || b.Views[2].Name != ViewLanded || b.Views[3].Name != ViewMoving {
+		t.Errorf("views: %+v", b.Views)
+	}
+	if b.Formulas[iconFormula] == "" || b.Formulas[dayWhyFormula] == "" || b.Formulas[askFormula] != "" {
+		t.Errorf("formulas: %v", b.Formulas)
+	}
+}
+
+// Each view of a day reads its own date key, against the embedding note's, and no event.
+func TestDayViewsFilterOnTheNotesDate(t *testing.T) {
+	t.Parallel()
+	keys := map[string]string{ViewLanded: "closed", ViewOpened: "created", ViewMoving: "changed"}
+	for _, v := range dayViews() {
+		for _, want := range []string{"this.date.isEmpty() == false", keys[v.Name] + " == this.date", `kind != "event"`} {
+			if !slices.Contains(v.Filters.And, want) {
+				t.Errorf("%s lacks %s: %v", v.Name, want, v.Filters.And)
+			}
+		}
+		if !slices.Contains(v.Order, formulaDayPR) || !slices.Contains(v.Order, formulaDayItem) {
+			t.Errorf("%s columns: %v", v.Name, v.Order)
+		}
 	}
 }
 

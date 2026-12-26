@@ -81,6 +81,8 @@ func TestGoldenJournal(t *testing.T) {
 		Objectives: []ObjectiveUnit{
 			{Objective: "Ship the parser (quartermaster)", DoneWhen: "#2 closed", Icon: IconTodo, Progress: "0/1"},
 		},
+		Day: []string{"## Landed\n\n![[Work items.base#Landed]]\n", "## Opened\n\n![[Work items.base#Opened]]\n",
+			"## Still moving\n\n![[Work items.base#Still moving]]\n"},
 		Projects: []ProjectUnit{{
 			Icon: IconTodo, Repo: "firefly-engineering/quartermaster",
 			Parts: []PartUnit{{Icon: IconTodo, N: 1, Kind: "Human session", Title: "spec, done",

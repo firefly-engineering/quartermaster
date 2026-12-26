@@ -79,6 +79,17 @@ const RitualsSection = "Rituals"
 // to no project (spec §4.1).
 const BosunSection = "Bosun"
 
+// The sections of the day's own records, under a journal's objectives (spec §4.1): each embeds the
+// view of `Work items.base` of its name, so the note holds no copy of a record.
+const (
+	LandedSection = "Landed"
+	OpenedSection = "Opened"
+	MovingSection = "Still moving"
+)
+
+// DaySections are the names of those sections, in the note's order.
+var DaySections = []string{LandedSection, OpenedSection, MovingSection}
+
 // RitualPrefix starts the id of a ritual's work item: `ritual-<name>`.
 const RitualPrefix = "ritual-"
 
@@ -101,6 +112,7 @@ type Note struct {
 	Title       Title
 	Status      *Status
 	Objectives  *Objectives
+	Day         []*DaySection // the DaySections it has, in note order
 	Next        *Next
 	Rituals     *Rituals
 	Bosun       *Bosun
@@ -143,6 +155,21 @@ type Objective struct {
 	Span
 	Objective, DoneWhen, Progress string
 	Icon                          Icon // Progress's leading icon
+}
+
+// DaySection is a section of DaySections. What it holds is no unit: an embed, and any prose.
+type DaySection struct {
+	Span
+	Name string
+}
+
+// DaySection returns the section of DaySections called name, or nil.
+func (n *Note) DaySection(name string) *DaySection {
+	i := slices.IndexFunc(n.Day, func(s *DaySection) bool { return s.Name == name })
+	if i < 0 {
+		return nil
+	}
+	return n.Day[i]
 }
 
 // Next is the `## Next` section; Items are its ordered list's items.

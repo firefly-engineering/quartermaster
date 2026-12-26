@@ -30,7 +30,7 @@ type DayOpenOutput struct {
 	Previous   string          `json:"previous,omitempty" jsonschema:"the previous note's date, absent when there is none"`
 	Status     StatusView      `json:"status"`
 	Objectives []ObjectiveView `json:"objectives" jsonschema:"the journal's objectives: for a new one, the previous note's unmet objectives, as written"`
-	Prepared   bool            `json:"prepared" jsonschema:"today's note was prepared ahead: it was kept, and gained only the objectives it lacked"`
+	Prepared   bool            `json:"prepared" jsonschema:"today's note was prepared ahead: it was kept, and gained only the objectives and day sections it lacked"`
 	Added      int             `json:"added" jsonschema:"the objectives this open wrote"`
 	Committed  bool            `json:"committed" jsonschema:"the note was committed as one jj change"`
 	Skipped    string          `json:"skipped,omitempty" jsonschema:"why the note was not committed"`
@@ -40,8 +40,8 @@ type DayOpenOutput struct {
 // objectives, the rows not DONE or DROPPED, as written. It holds no Next, bucket or carry-over:
 // the open work items are records, and the dashboard shows them. The previous note may be of the
 // old layout or a journal. A note prepared ahead, one that exists and holds more than
-// whitespace, is kept: it gains the unmet objectives it lacks, and its status line reads open
-// (openPrepared).
+// whitespace, is kept: it gains the unmet objectives and the day sections it lacks, and its status
+// line reads open (openPrepared).
 func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error) {
 	vault, err := d.vault()
 	if err != nil {
@@ -104,8 +104,8 @@ func (d Deps) freshJournal(vault string, now time.Time) (fresh []byte, prevDate 
 	}
 	r := note.Renderer{Vault: d.Config.Vault.Name, Date: today}
 	fresh, err = r.Journal(note.Journal{
-		Date: today, Previous: prevDate, Rows: rows,
-		Status: note.StatusUnit{Time: now.Format(note.ClockLayout), Label: "open", Text: openStatus(prevDate, len(rows))},
+		Date: today, Previous: prevDate, Rows: rows, Day: daySections(),
+		Status: note.StatusUnit{Time: now.Format(note.ClockLayout), Label: openLabel, Text: openStatus(prevDate, len(rows))},
 	})
 	if err != nil {
 		return nil, "", nil, err
@@ -175,9 +175,10 @@ func objectiveViews(n *note.Note) []ObjectiveView {
 
 // openPrepared opens n, today's note prepared ahead, from src: it adds each of rows, the previous
 // note's unmet objectives (of date prev), that n does not hold yet, by its objective's text
-// without a refined stamp, after its last row, and rewrites its status line as open at clock,
-// HH:MM. A note with no objectives table gains one after its status line. Nothing else is
-// written: the Parts and the front matter stay as prepared.
+// without a refined stamp, after its last row, and the day sections it lacks (addDaySections),
+// and rewrites its status line as open at clock, HH:MM. A note with no objectives table gains
+// one after its status line. Nothing else is written: the Parts and the front matter stay as
+// prepared. A note open already, which lacks nothing, stays as it is.
 func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string, rows [][]byte) ([]byte, string, int, error) {
 	held := map[string]bool{}
 	if n.Objectives != nil {
@@ -219,11 +220,17 @@ func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string,
 			out = note.InsertBlock(out, at, []byte("## Objectives\n\n"+objectivesHeader+string(add)))
 		}
 	}
-	line, err := r.Status(note.StatusUnit{Time: clock, Label: "open", Text: preparedStatus(prev, added)})
+	m, err := reparse(out)
 	if err != nil {
 		return nil, "", 0, err
 	}
-	m, err := reparse(out)
+	if m, out, err = addDaySections(m, out); err != nil {
+		return nil, "", 0, err
+	}
+	if bytes.Equal(out, src) && n.Status != nil && n.Status.Label == openLabel {
+		return src, "already open", 0, nil
+	}
+	line, err := r.Status(note.StatusUnit{Time: clock, Label: openLabel, Text: preparedStatus(prev, added)})
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -239,6 +246,9 @@ func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string,
 	}
 	return out, headline, added, nil
 }
+
+// openLabel is the status line's label of a day just opened.
+const openLabel = "open"
 
 // objectivesHeader is an objectives table's header and delimiter rows.
 const objectivesHeader = "| Objective | Done when | Progress |\n|---|---|---|\n"

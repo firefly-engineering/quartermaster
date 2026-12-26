@@ -43,7 +43,15 @@ const (
 	ViewBacklog    = "Backlog"
 )
 
-// Views lists the views in the order the page shows them.
+// The views a day's note embeds, named as its sections. Each shows the records of the embedding
+// note's `date`, so the page, which has none, does not embed them.
+const (
+	ViewLanded = note.LandedSection
+	ViewOpened = note.OpenedSection
+	ViewMoving = note.MovingSection
+)
+
+// Views lists the views of the page in the order it shows them.
 var Views = []string{ViewWaiting, ViewNext, ViewQuick, ViewDesign, ViewInProgress, ViewInReview, ViewQueue, ViewBacklog}
 
 // nextLimit caps *Next*: the page answers "what first", not "everything".
@@ -67,17 +75,26 @@ const (
 	// waitingActionFormula is the action column of *Waiting on you*: the action under its own
 	// name, so adding the view to an edited base does not depend on that base's `action`.
 	waitingActionFormula = "waiting_action"
-	formulaPrefix        = "formula."
-	formulaIcon          = formulaPrefix + iconFormula
-	formulaAction        = formulaPrefix + actionFormula
-	formulaRank          = formulaPrefix + rankFormula
-	formulaPR            = formulaPrefix + prFormula
-	formulaModel         = formulaPrefix + modelFormula
-	formulaAge           = formulaPrefix + ageFormula
-	formulaAsk           = formulaPrefix + askFormula
-	formulaWait          = formulaPrefix + waitingActionFormula
-	notePrefix           = "note."
-	sortAsc              = "ASC"
+	// The day views' own columns, under their own names for the same reason.
+	dayItemFormula    = "day_item"
+	dayPRFormula      = "day_pr"
+	dayDroppedFormula = "day_dropped"
+	dayWhyFormula     = "day_why"
+	formulaPrefix     = "formula."
+	formulaIcon       = formulaPrefix + iconFormula
+	formulaAction     = formulaPrefix + actionFormula
+	formulaRank       = formulaPrefix + rankFormula
+	formulaPR         = formulaPrefix + prFormula
+	formulaModel      = formulaPrefix + modelFormula
+	formulaAge        = formulaPrefix + ageFormula
+	formulaAsk        = formulaPrefix + askFormula
+	formulaWait       = formulaPrefix + waitingActionFormula
+	formulaDayItem    = formulaPrefix + dayItemFormula
+	formulaDayPR      = formulaPrefix + dayPRFormula
+	formulaDayDropped = formulaPrefix + dayDroppedFormula
+	formulaDayWhy     = formulaPrefix + dayWhyFormula
+	notePrefix        = "note."
+	sortAsc           = "ASC"
 )
 
 // The action labels: the arrow-style text of the link a record's `run` URL is shown as.
@@ -188,12 +205,17 @@ func deep() string {
 // by its phase or by its kind, not finished. *Quick feedback* and *Design session* split it
 // by Deep.
 func waiting() []string {
+	return append(open(), fmt.Sprintf("((%s && %s) || %s)",
+		is(record.KeyState, note.Waiting), asked(), waitsByKind()))
+}
+
+// waitsByKind is the expression for a record of waitingKinds.
+func waitsByKind() string {
 	var kinds []string
 	for _, k := range waitingKinds {
 		kinds = append(kinds, fmt.Sprintf("%s == %q", record.KeyKind, k))
 	}
-	return append(open(), fmt.Sprintf("((%s && %s) || %s)",
-		is(record.KeyState, note.Waiting), asked(), strings.Join(kinds, " || ")))
+	return strings.Join(kinds, " || ")
 }
 
 // action is the formula of the action column: nothing for a finished record or one with no
@@ -318,7 +340,7 @@ func modelDisplay(cfg config.Config) string {
 func waitingView() view {
 	return view{
 		Type: "table", Name: ViewWaiting,
-		Filters: &filter{And: append(open(), fmt.Sprintf("%s != %q", record.KeyKind, record.KindEvent),
+		Filters: &filter{And: append(open(), notEvent(),
 			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
 		Order: []string{formulaWait, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
 		ColumnSize: map[string]int{
@@ -326,6 +348,67 @@ func waitingView() view {
 			formulaAsk: 520, formulaAge: 120, notePrefix + record.KeyStage: 90,
 		},
 	}
+}
+
+// thisDate is the `date` property of the note that embeds the view: `this` is the embedding file.
+const thisDate = "this.date"
+
+// notEvent is the filter that leaves out bosun's events.
+func notEvent() string { return fmt.Sprintf("%s != %q", record.KeyKind, record.KindEvent) }
+
+// onDay is the filter of a record, no event, whose date key is the embedding note's. A base opened
+// by itself has no `date`, which an absent key would equal.
+func onDay(key string) []string {
+	return []string{thisDate + ".isEmpty() == false", key + " == " + thisDate,
+		notEvent()}
+}
+
+// dayItem is a record's title as a link to it.
+func dayItem() string {
+	return fmt.Sprintf("if(%[1]s.isEmpty(), file.asLink(), file.asLink(%[1]s))", record.KeyTitle)
+}
+
+// dayPR is a record's `pr` as a link, `owner/repo#N` too.
+func dayPR() string {
+	return fmt.Sprintf("if(%[1]s.isEmpty(), \"\", link(if(%[1]s.startsWith(\"https://\"), %[1]s, \"https://github.com/\" + %[1]s.replace(\"#\", \"/pull/\")), %[2]q))",
+		record.KeyPR, labelPR)
+}
+
+// dayDropped says that a record was dropped, and why.
+func dayDropped() string {
+	return fmt.Sprintf("if(%s, \"dropped: \" + %s, \"\")", is(record.KeyState, note.Dropped), record.KeySummary)
+}
+
+// dayWhy is why a record waits on the developer, "" for one that does not: its summary, else its
+// agent's prompt, else its kind, since a triage or a manual action often has no summary.
+func dayWhy() string {
+	return fmt.Sprintf("if((%s || %s) && %s.isEmpty() == false, %s, if(%s, %q, if(%s, %s, \"\")))",
+		asks(), waitsByKind(), record.KeySummary, record.KeySummary, blocked(), askBlocked, waitsByKind(), record.KeyKind)
+}
+
+// dayViews are the views a day's note embeds, in its sections' order.
+func dayViews() []view {
+	table := func(name string, and, cols []string) view {
+		return view{
+			Type: "table", Name: name, Filters: &filter{And: and}, Order: cols,
+			GroupBy: &groupBy{Property: record.KeyRepo, Direction: sortAsc},
+			ColumnSize: map[string]int{
+				formulaIcon: 40, formulaDayItem: 420, formulaDayPR: 90, notePrefix + record.KeyRepo: 200,
+			},
+		}
+	}
+	landed := table(ViewLanded, append(onDay(record.KeyClosed),
+		fmt.Sprintf("(%s || %s)", is(record.KeyState, note.Done), is(record.KeyState, note.Dropped))),
+		[]string{formulaIcon, formulaDayItem, formulaDayPR, record.KeyRepo, formulaDayDropped})
+	landed.ColumnSize[formulaDayDropped] = 420
+	opened := table(ViewOpened, onDay(record.KeyCreated),
+		[]string{formulaIcon, formulaDayItem, formulaDayPR, record.KeyRepo})
+	// A manual action ticked in Obsidian is finished, whatever its state says (spec §4.4).
+	moving := table(ViewMoving, append(append(onDay(record.KeyChanged), open()...), record.KeyDone+" != true"),
+		[]string{formulaIcon, record.KeyState, formulaDayItem, formulaDayPR, record.KeyRepo, formulaDayWhy})
+	moving.ColumnSize[notePrefix+record.KeyState] = 120
+	moving.ColumnSize[formulaDayWhy] = 420
+	return []view{landed, opened, moving}
 }
 
 func build(cfg config.Config) base {
@@ -359,8 +442,13 @@ func build(cfg config.Config) base {
 			askFormula:    ask(),
 
 			waitingActionFormula: action(),
+
+			dayItemFormula:    dayItem(),
+			dayPRFormula:      dayPR(),
+			dayDroppedFormula: dayDropped(),
+			dayWhyFormula:     dayWhy(),
 		},
-		Views: []view{
+		Views: append([]view{
 			waitingView(),
 			next,
 			table(ViewQuick, append(waiting(), "!"+deep())...),
@@ -370,7 +458,7 @@ func build(cfg config.Config) base {
 			table(ViewQueue, fmt.Sprintf("(%[1]s == %[2]q || %[1]s == %[3]q)", record.KeyKind, record.KindIssue, record.KindBatch), is(record.KeyState, note.Todo),
 				record.KeyRoute+".isEmpty() == false"),
 			backlog,
-		},
+		}, dayViews()...),
 	}
 }
 

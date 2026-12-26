@@ -22,9 +22,14 @@ of its skill.
 ## Note
 
 One markdown file per working day, `YYYY-MM-DD.md` in the vault: the day's **journal**. It
-holds the status line, the day's objectives and its Parts, which link the **work items** they
-concern; what is open lives in their **records**, not in the note. The **previous note** is
+holds the status line, the day's objectives, views of the **records** that landed, opened or moved
+that day, and its Parts, which link the **work items** they concern; what is open lives in their **records**, not in the note. The **previous note** is
 the latest dated note before today.
+
+## Day section
+
+One of a **note**'s *Landed*, *Opened* and *Still moving*: a live view of the **records** closed,
+created or changed on the note's date, never a copy of them.
 
 ## Objective
 

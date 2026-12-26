@@ -22,6 +22,10 @@ import (
 // monday is 2026-10-19, the Monday after the fixture's Friday.
 var monday = time.Date(2026, 10, 19, 8, 30, 0, 0, time.UTC)
 
+// sections are the day sections of a journal, as day_open writes them under its objectives.
+const sections = "\n## Landed\n\n![[Work items.base#Landed]]\n\n## Opened\n\n![[Work items.base#Opened]]\n\n" +
+	"## Still moving\n\n![[Work items.base#Still moving]]\n"
+
 // newDeps makes a vault at <repo>/worklog holding files, keyed by name, and Deps on it with the
 // clock stopped at now. With jj the repo passes for a jj repo, whose commits are recorded.
 func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps {
@@ -96,7 +100,7 @@ func TestDayOpenAfterWeekend(t *testing.T) {
 		"# Worklog — 2026-10-19\n\n**08:30 UTC, open:** Opened from 2026-10-16: 2 unmet objectives carried, then set the day's objectives. " +
 		"The open work is on the dashboard.\n\n## Objectives\n\n| Objective | Done when | Progress |\n|---|---|---|\n" +
 		"| Ship the login page (acme/web) | [web#12](https://github.com/acme/web/issues/12) closed | 🔍 stack in review |\n" +
-		"| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n"
+		"| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n" + sections
 	if src != want {
 		t.Fatalf("journal:\n%s\nwant:\n%s", src, want)
 	}
@@ -225,7 +229,7 @@ func TestDayOpenPrepared(t *testing.T) {
 	const row = "| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n"
 	want := strings.NewReplacer(
 		"**16:00 UTC:** Prepared on Friday.", status,
-		"| ⬜ not started |\n", "| ⬜ not started |\n"+row,
+		"| ⬜ not started |\n", "| ⬜ not started |\n"+row+sections,
 	).Replace(prepared)
 	if got := d.note(t, "2026-10-19"); got != want {
 		t.Fatalf("note:\n%s\nwant:\n%s", got, want)
@@ -235,13 +239,18 @@ func TestDayOpenPrepared(t *testing.T) {
 		t.Fatalf("commit %q", log)
 	}
 
-	// A second open finds every objective held, and adds none.
+	// A second open, later in the day, finds everything held: the note stays as it is.
+	opened := d.note(t, "2026-10-19")
+	d.Now = func() time.Time { return monday.Add(3 * time.Hour) }
 	again, err := d.dayOpen(t.Context(), DayOpenInput{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !again.Prepared || again.Added != 0 || len(again.Objectives) != 2 {
 		t.Fatalf("second open %+v", again)
+	}
+	if got := d.note(t, "2026-10-19"); got != opened || again.Committed {
+		t.Fatalf("a second open changed the note:\n%s", got)
 	}
 }
 
@@ -256,11 +265,11 @@ func TestDayOpenPreparedObjectivesPlace(t *testing.T) {
 		second = "| Upgrade the runner (acme/infra) | runner on v3 | ⏳ waits on the vendor |\n"
 	)
 	for name, c := range map[string]struct{ src, want string }{
-		"no rows":      {head + "\n## Objectives\n\n" + table, head + "\n## Objectives\n\n" + table + first + second},
-		"a blank row":  {head + "\n## Objectives\n\n" + table + "| | | |\n", head + "\n## Objectives\n\n" + table + first + second},
-		"no table":     {head + "\n## Objectives\n\nNone yet.\n", head + "\n## Objectives\n\nNone yet.\n\n" + table + first + second},
-		"no section":   {head, head + "\n## Objectives\n\n" + table + first + second},
-		"before Parts": {head + "\n## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: x\n\n- y\n", head + "\n## Objectives\n\n" + table + first + second + "\n## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: x\n\n- y\n"},
+		"no rows":      {head + "\n## Objectives\n\n" + table, head + "\n## Objectives\n\n" + table + first + second + sections},
+		"a blank row":  {head + "\n## Objectives\n\n" + table + "| | | |\n", head + "\n## Objectives\n\n" + table + first + second + sections},
+		"no table":     {head + "\n## Objectives\n\nNone yet.\n", head + "\n## Objectives\n\nNone yet.\n\n" + table + first + second + sections},
+		"no section":   {head, head + "\n## Objectives\n\n" + table + first + second + sections},
+		"before Parts": {head + "\n## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: x\n\n- y\n", head + "\n## Objectives\n\n" + table + first + second + sections + "\n## 🔄 acme/web\n\n### 🔄 Part 1 — Agent batch: x\n\n- y\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -280,8 +289,8 @@ func TestDayOpenPreparedObjectivesPlace(t *testing.T) {
 	}
 }
 
-// TestDayOpenPreparedNoPrevious rewrites only the status line of a prepared note when there is
-// no previous note.
+// TestDayOpenPreparedNoPrevious rewrites the status line of a prepared note and adds the day
+// sections when there is no previous note.
 func TestDayOpenPreparedNoPrevious(t *testing.T) {
 	t.Parallel()
 	const today = "# Worklog — 2026-10-19\n\n**08:00 UTC:** opened by hand.\n"
@@ -290,7 +299,7 @@ func TestDayOpenPreparedNoPrevious(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "# Worklog — 2026-10-19\n\n**08:30 UTC, open:** Opened the note prepared ahead. No previous note.\n"
+	const want = "# Worklog — 2026-10-19\n\n**08:30 UTC, open:** Opened the note prepared ahead. No previous note.\n" + sections
 	if got := d.note(t, "2026-10-19"); got != want || !out.Prepared || out.Added != 0 || out.Objectives == nil {
 		t.Fatalf("got %+v, note:\n%s", out, got)
 	}
@@ -556,7 +565,7 @@ func TestMCP(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"action_upsert", "attention", "batch_upsert", "carryover_verdict", "claim", "dashboard", "day_open", "day_read", "item_transition",
+	if !slices.Equal(names, []string{"action_upsert", "attention", "batch_upsert", "carryover_verdict", "claim", "dashboard", "day_open", "day_read", "day_sections", "item_transition",
 		"item_upsert", "migrate", "next_set", "objective_set", "part_write", "preflight", "private_task", "process_set", "projects_active", "projects_read", "prompt_send", "pulse", "record_read", "refresh", "rituals",
 		"status_set", "task_dispatch", "workspace_open"}) {
 		t.Fatalf("tools %v", names)
@@ -638,7 +647,7 @@ func TestRunVerb(t *testing.T) {
 	t.Parallel()
 	d := newDeps(t, monday, map[string]string{"2026-10-16.md": string(readFixture(t))}, false)
 	ts := All(d)
-	if got := Verbs(ts); !slices.Equal(got, []string{"open", "read", "attention", "objective", "item", "batch", "transition", "part", "action", "process", "next", "status", "verdict", "migrate", "dashboard", "pulse",
+	if got := Verbs(ts); !slices.Equal(got, []string{"open", "sections", "read", "attention", "objective", "item", "batch", "transition", "part", "action", "process", "next", "status", "verdict", "migrate", "dashboard", "pulse",
 		"refresh", "rituals", "preflight", "record", "projects", "active", "send", "dispatch", "workspace", "claim", "private_task"}) {
 		t.Fatalf("verbs %v", got)
 	}

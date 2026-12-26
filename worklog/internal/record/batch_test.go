@@ -3,6 +3,7 @@ package record
 import (
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -180,7 +181,9 @@ func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 			if err := s.Unclaim(t.Context(), day, "test", prev); err != nil {
 				t.Fatal(err)
 			}
-			if got := dump(t, s); got != before {
+			// A key put back goes last: the lines are compared, not their order.
+			lines := func(s string) []string { return slices.Sorted(strings.SplitSeq(s, "\n")) }
+			if got := dump(t, s); !slices.Equal(lines(got), lines(before)) {
 				t.Errorf("unclaimed:\n%s\nwant:\n%s", got, before)
 			}
 		})

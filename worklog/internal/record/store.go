@@ -1,6 +1,7 @@
 package record
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -358,7 +359,24 @@ func (tx *Tx) Update(r *Record) error {
 	return tx.put(r)
 }
 
+// put queues r, with `changed` stamped when the write moves it (stamp).
 func (tx *Tx) put(r *Record) error {
+	if err := tx.putUnstamped(r); err != nil {
+		return err
+	}
+	src := tx.pending[rel(r.ID)]
+	disk, existed, err := tx.r.Read(rel(r.ID))
+	if err != nil {
+		return err
+	}
+	if tx.stamp(r, existed, !bytes.Equal(disk, src) && !housekeepingOnly(r, disk, src)) {
+		return tx.putUnstamped(r)
+	}
+	return nil
+}
+
+// putUnstamped is put for a write that is no day's change of r.
+func (tx *Tx) putUnstamped(r *Record) error {
 	if err := CheckID(r.ID); err != nil {
 		return err
 	}
@@ -369,6 +387,32 @@ func (tx *Tx) put(r *Record) error {
 	}
 	tx.queue(engine.Write{Rel: rel(r.ID), Src: src})
 	return nil
+}
+
+// housekeepingOnly reports whether src, r as it is to be written, differs from disk only in the
+// keys that say nothing about the work on it: `next`, as ranking one record shifts the others,
+// and those refresh tidies on its own, `run`, `old_panes` and `spare_ws`.
+func housekeepingOnly(r *Record, disk, src []byte) bool {
+	old, err := Parse(r.ID, disk)
+	if err != nil {
+		return false
+	}
+	old.Next, old.Run, old.OldPanes, old.SpareWS = r.Next, r.Run, r.OldPanes, r.SpareWS
+	b, err := old.Bytes()
+	return err == nil && bytes.Equal(b, src)
+}
+
+// stamp sets `changed` to the mutation's date when it changes r, an open record, beyond
+// housekeeping (housekeepingOnly), and reports whether it did. A record created TODO has not
+// moved yet: only its creation is the day's. The date never goes back, for a write that names an
+// earlier day.
+func (tx *Tx) stamp(r *Record, existed, differs bool) bool {
+	moved := differs && (existed || r.State != note.Todo)
+	if !moved || !r.Open() || r.Changed >= tx.date {
+		return false
+	}
+	r.Changed = tx.date
+	return true
 }
 
 // Journal queues an edit of the day's journal, the note of the mutation's date, in the same
