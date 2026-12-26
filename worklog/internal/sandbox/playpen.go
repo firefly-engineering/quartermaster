@@ -686,6 +686,11 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 		"PATH":                path,
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"JJ_CONFIG":           jjConfig,
+		"PAGER":               "cat",
+		"GIT_PAGER":           "cat",
+		"JJ_PAGER":            "cat",
+		"GH_PAGER":            "cat",
+		"GH_PROMPT_DISABLED":  "1",
 	}
 	var areas map[string]area
 	if !agy {

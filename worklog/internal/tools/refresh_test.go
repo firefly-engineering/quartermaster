@@ -980,3 +980,63 @@ func TestReconcilerDecisions(t *testing.T) {
 		t.Errorf("configured: %+v", got)
 	}
 }
+
+// TestRefreshReportsKeptTabs checks the wiring through the refresh verb: a DONE record whose
+// agent is working past refresh.kept_tab_after appears in KeptTabs with its reason and Since
+// without making a vault commit; one under the time does not; one whose agent is idle has its
+// tab closed.
+func TestRefreshReportsKeptTabs(t *testing.T) {
+	t.Parallel()
+	const ws = "/ws/acme/web/issue-13"
+	t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	now := t0
+	h := newFakeRex(t)
+	h.agents(rexAgent("claude", "web-13", "working", ws, 1))
+
+	d := vaultDeps(t, map[string]string{"old-form": finished(t, "DONE", "w1/p1", ws)})
+	d.github(t, nil)
+	d.Host.Rex = h.Client()
+	d.Host.Git = ghExec(func(context.Context, ...string) ([]byte, error) { return nil, nil })
+	d.Config.Projects = config.Projects{Root: "/src"}
+	d.Config.Refresh.KeptTabAfter = config.Duration(10 * time.Minute)
+	d.StateDir = t.TempDir()
+	d.Now = func() time.Time { return now }
+
+	out1, err := d.refresh(t.Context(), RefreshInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out1.KeptTabs) != 0 || out1.Changed {
+		t.Fatalf("at t0: %+v", out1)
+	}
+	commitsAfterFirst := len(d.commits(t))
+
+	now = t0.Add(11 * time.Minute)
+	out2, err := d.refresh(t.Context(), RefreshInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []refresh.KeptTab{{
+		Item:   "old-form",
+		Ref:    "acme/web#13",
+		Reason: "its worker web-13 in pane w1/p1 is working: its tab closes once it is idle or done",
+		Since:  t0,
+	}}
+	if len(out2.KeptTabs) != 1 || out2.KeptTabs[0].Item != want[0].Item || out2.KeptTabs[0].Ref != want[0].Ref ||
+		out2.KeptTabs[0].Reason != want[0].Reason || !out2.KeptTabs[0].Since.Equal(want[0].Since) {
+		t.Fatalf("at t0+11m: KeptTabs = %+v, want %+v", out2.KeptTabs, want)
+	}
+	if out2.Changed || out2.Committed || len(d.commits(t)) != commitsAfterFirst {
+		t.Errorf("reporting a kept tab made a vault commit: %+v", out2)
+	}
+
+	h.agents(rexAgent("claude", "web-13", "idle", ws, 1))
+	now = t0.Add(12 * time.Minute)
+	out3, err := d.refresh(t.Context(), RefreshInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out3.KeptTabs) != 0 || !strings.Contains(h.Writes(), "close w1/t1\n") {
+		t.Fatalf("once idle: KeptTabs = %+v, writes:\n%s", out3.KeptTabs, h.Writes())
+	}
+}

@@ -52,6 +52,7 @@ type Config struct {
 	Review      Review             `toml:"review"`  // how `worklog review` runs the review of a PR (spec §9.1)
 	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
 	Publish     Publish            `toml:"publish"` // the publisher's gates for every project (spec §9.2); a project's own add to them
+	Refresh     Refresh            `toml:"refresh"` // `refresh` settings (spec §3, §9.2)
 	Bosun       Bosun              `toml:"bosun"`   // the bosun a verb run by hand wakes; none by default
 	// Stages is what every project's stages share (ADR 0029); which stages run is a project's
 	// `stages` table.
@@ -326,6 +327,17 @@ type Review struct {
 	// and the rest are arguments put before tuicr's own (`pr <url>`, `review comments ...`).
 	// Empty until set, which `worklog review` reports.
 	Command []string `toml:"command"`
+}
+
+// DefaultKeptTabAfter is how long a finished record's tab may stay open for a working or
+// blocked agent before refresh reports it (spec §9.2).
+const DefaultKeptTabAfter = 15 * time.Minute
+
+// Refresh configures `refresh` (spec §3, §9.2).
+type Refresh struct {
+	// KeptTabAfter is how long a DONE or DROPPED record's tab may stay open because its agent is
+	// working or blocked before refresh names it in its result. DefaultKeptTabAfter when unset.
+	KeptTabAfter Duration `toml:"kept_tab_after"`
 }
 
 // Bosun is what the worklog knows of the bosun that runs beside it (docs/bosun.md, "Pace").
@@ -857,6 +869,7 @@ func Defaults() Config {
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{tracker.Me}},
+		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter)},
 		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
 	}
 }
@@ -960,11 +973,12 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Review    *Review                   `toml:"review"`
 		Playpen   *Playpen                  `toml:"playpen"`
 		Publish   *Publish                  `toml:"publish"`
+		Refresh   *Refresh                  `toml:"refresh"`
 		Devshell  map[string]Devshell       `toml:"sandbox_devshell"`
 		Bosun     *Bosun                    `toml:"bosun"`
 		Stages    *StageSettings            `toml:"stages"`
 		Decisions *Decisions                `toml:"decisions"`
-	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)

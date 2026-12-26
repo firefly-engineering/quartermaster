@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -37,16 +38,15 @@ func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason
 // agent, under dispatch.CloseTab's guards. It returns the tab it closed, "" when the pane or its
 // tab was gone already; or why the pane stays, for this refresh, or for good when its agent was
 // renamed.
-func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab, reason string) {
+func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab string, kept *dispatch.Kept, reason string) {
 	tab, err := dispatch.CloseTab(ctx, g.Rex, g.agents, pane, ws)
-	var kept *dispatch.Kept
 	switch {
 	case errors.As(err, &kept):
-		return "", err.Error()
+		return "", kept, err.Error()
 	case err != nil:
-		return "", err.Error() + "; retried next refresh"
+		return "", nil, err.Error() + "; retried next refresh"
 	}
-	return tab, ""
+	return tab, nil, ""
 }
 
 // triageAgents closes the tabs of triages' own agents (ADR 0027): that in a record's pane once
@@ -61,12 +61,16 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Ref != (tracker.Ref{}) {
 			ref = rec.Ref.String()
 		}
+		finished := !rec.Open() || (rec.Kind == record.KindTriage && p.closes(rec.Ref)) || p.movesToFinished(rec.ID)
 		for _, pane := range rec.OldPanes {
 			if pane == rec.Pane {
 				continue // current again, by hand: never closed as an old one
 			}
-			tab, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
+			tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
 			if reason != "" {
+				if finished {
+					g.noteKeptTab(rec, pane, kept, unknown, reason)
+				}
 				p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 				continue
 			}
@@ -78,8 +82,9 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Open() && !p.closes(rec.Ref) {
 			continue
 		}
-		tab, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
+		tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
 		if reason != "" {
+			g.noteKeptTab(rec, rec.Pane, kept, unknown, reason)
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
@@ -92,19 +97,23 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 // reason says the record is done with the pane: tab is the one closed, "" when it was gone
 // already, or when another agent is in the pane, one the developer renamed or a session's that a
 // send reused, which keeps its tab for good. Otherwise reason is why the pane stays for a later
-// refresh: the agent is working or blocked, the tab holds another pane, or rex failed.
-func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab, reason string) {
+// refresh: the agent is working or blocked (kept != nil), the tab holds another pane
+// (unknown == false), or rex failed (unknown == true).
+func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab string, kept *dispatch.Kept, unknown bool, reason string) {
 	tab, err := dispatch.CloseOwnTab(ctx, g.Rex, g.agents, pane, func(a agent) bool {
 		return send.IsTriageAgent(cfg, repo, a)
 	})
-	var kept *dispatch.Kept
 	switch {
 	case errors.As(err, &kept) && kept.Status == "":
-		return "", ""
+		return "", nil, false, ""
+	case errors.As(err, &kept):
+		return "", kept, false, err.Error()
+	case errors.Is(err, dispatch.ErrOtherPanes):
+		return "", nil, false, err.Error()
 	case err != nil:
-		return "", err.Error()
+		return "", nil, true, err.Error()
 	}
-	return tab, ""
+	return tab, nil, false, ""
 }
 
 // oldPaneOp drops pane from a record's old panes, its tab being closed or no longer ours.
@@ -143,6 +152,13 @@ func (p Plan) applyOldPanes(tx *record.Tx) (applied []Applied, skipped []Skipped
 func (p Plan) closes(ref tracker.Ref) bool {
 	return ref != (tracker.Ref{}) && slices.ContainsFunc(p.triage, func(o triageOp) bool {
 		return o.closing && strings.EqualFold(o.ref.String(), ref.String())
+	})
+}
+
+// movesToFinished reports whether the plan moves record id to DONE or DROPPED.
+func (p Plan) movesToFinished(id string) bool {
+	return slices.ContainsFunc(p.moves, func(m move) bool {
+		return m.Item == id && (m.state == note.Done || m.state == note.Dropped)
 	})
 }
 

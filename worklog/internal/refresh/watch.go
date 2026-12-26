@@ -3,7 +3,6 @@ package refresh
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -172,22 +171,7 @@ func (w watched) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(w.path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(w.path), watchFile+".*")
-	if err != nil {
-		return err
-	}
-	_, werr := tmp.Write(b)
-	err = errors.Join(werr, tmp.Close())
-	if err == nil {
-		err = os.Rename(tmp.Name(), w.path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp.Name())
-	}
-	return err
+	return writeFileAtomic(w.path, watchFile+".*", b)
 }
 
 // KeepRead keeps what Gather read of GitHub, moving its watermarks. The caller calls it once the
