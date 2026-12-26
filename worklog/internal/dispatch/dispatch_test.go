@@ -162,6 +162,12 @@ func (f *fixture) run(t *testing.T, bin string, args ...string) string {
 	return string(out)
 }
 
+// tabLabel is the label of the tab holding pane.
+func (f *fixture) tabLabel(pane string) (label string) {
+	f.rex.Edit(func(s *rextest.State) { label = s.TabLabel("w1/" + s.Block(pane).Window) })
+	return label
+}
+
 // started reports whether dispatch made anything in rex: finding a workspace only reads.
 func (f *fixture) started() bool { return f.rex.Writes() != "" }
 
@@ -1782,6 +1788,7 @@ func TestRework(t *testing.T) {
 	_, _, dir := f.sandboxed(t)
 	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, Stages: &config.Stages{Rework: &config.ReworkStage{}},
 		SandboxCheckout: config.CheckoutClone}
+	f.d.Config.Dispatch.UnattendedLabelPrefix = "[bot]"
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1802,6 +1809,9 @@ func TestRework(t *testing.T) {
 		Files: map[string][]byte{publish.LessonsFile: []byte("lessons\n")}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if tab := f.tabLabel(got.Pane); tab != "[bot] r-11" {
+		t.Errorf("tab label %q", tab)
 	}
 	second := res.Workspace + "+rework"
 	if got.Workspace != second || got.Pane == res.Pane || !IsClone(second) {
@@ -1859,33 +1869,51 @@ func TestRework(t *testing.T) {
 	}
 }
 
-// A rework that cannot start leaves no checkout behind.
+// A rework that fails once its checkout is made leaves neither that nor an agent behind.
 func TestReworkFailureLeavesNoCheckout(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	playpen, _, _ := f.sandboxed(t)
-	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.rex.Edit(func(s *rextest.State) {
-		for _, sess := range s.Sessions {
-			for i := range sess.Blocks {
-				sess.Blocks[i].Status = rex.Idle
+	line := "playpen: refusal.cwd.ungranted: cwd /x is outside every granted root — run 01J9"
+	for _, tc := range []struct {
+		name string
+		fail func(s *rextest.State, playpen string)
+		want string // in the error
+	}{
+		{"refused start", func(s *rextest.State, playpen string) { s.Exits = map[string]string{playpen: line + "\n"} }, line},
+		{"prompt not taken", func(s *rextest.State, _ string) { s.Fail = map[string]string{"prompt": ""} }, "prompt failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			playpen, _, _ := f.sandboxed(t)
+			res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-	})
-	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"}); err == nil {
-		t.Fatal("started with no nix")
-	}
-	if _, err := os.Stat(res.Workspace + "+rework"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the checkout stays: %v", err)
-	}
-	if _, err := os.Stat(res.Workspace); err != nil {
-		t.Errorf("the first is gone: %v", err)
+			second := res.Workspace + "+rework"
+			f.rex.Edit(func(s *rextest.State) {
+				s.Block(res.Pane).Status = rex.Idle
+				tc.fail(s, playpen)
+			})
+			before := len(f.rex.Writes())
+			_, err = f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+			// The tab opens in the second checkout, so it was made.
+			_, after, opened := strings.Cut(f.rex.Writes()[before:], "window new w1 r-11 "+second+"\n")
+			if !opened {
+				t.Fatalf("no tab opened in the second checkout:\n%s", f.rex.Writes()[before:])
+			}
+			if !strings.Contains(after, "close w1/") {
+				t.Errorf("the second agent's tab stays:\n%s", after)
+			}
+			if _, err := os.Stat(second); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the checkout stays: %v", err)
+			}
+			if _, err := os.Stat(res.Workspace); err != nil {
+				t.Errorf("the first is gone: %v", err)
+			}
+		})
 	}
 }
 
@@ -1920,6 +1948,7 @@ func TestStageStartsANewAgent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	playpen, claude, dir := f.sandboxed(t)
+	f.d.Config.Dispatch.UnattendedLabelPrefix = "[bot]"
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1946,6 +1975,9 @@ func TestStageStartsANewAgent(t *testing.T) {
 	}
 	if got.Pane == "" || got.Pane == res.Pane || got.Harness == "" || got.Model == "" || got.Session == "" {
 		t.Errorf("started %+v, implementer in %s", got, res.Pane)
+	}
+	if tab := f.tabLabel(got.Pane); tab != "[bot] r-11" {
+		t.Errorf("tab label %q", tab)
 	}
 	policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
 	start := "paste " + got.Pane + " " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " + claude
