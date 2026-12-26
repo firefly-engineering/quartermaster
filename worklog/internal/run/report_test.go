@@ -571,6 +571,23 @@ func TestOldRefusalKeepsItsSummary(t *testing.T) {
 	}
 }
 
+// `worklog publish` on such a record says why nothing was published, on the call that writes the
+// reason too, which leaves the summary as it is.
+func TestPublishOfAnOldRefusalSaysWhy(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("r-7", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nphase: refused-report\nsummary: mine\n")
+	d := sandboxedDeps(t, bookmarks(t))
+	d.Publish = func(string) config.Publish { return config.Publish{} }
+	if _, err := v.publish(d, false); err == nil || !strings.Contains(err.Error(), `bookmark "feat"`) {
+		t.Errorf("publish: %v, want the report's refusal", err)
+	}
+	if r := v.get("r-7"); r.Summary != "mine" || r.Phase != record.PhaseRefusedReport || !strings.Contains(r.Gate, `bookmark "feat"`) {
+		t.Errorf("record %+v", r)
+	}
+}
+
 // A refusal keeps the hash of the report applied before it: once that file passes again, as when a
 // check that failed for no fault of its own does, it is not applied a second time.
 func TestRefusalKeepsTheAppliedReport(t *testing.T) {
