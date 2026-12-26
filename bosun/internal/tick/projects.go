@@ -27,7 +27,7 @@ type ProjectReader interface {
 type Sources struct {
 	Repos       tracker.RepoLister            // lists the repos of an <owner>/* table's owner
 	HasCheckout func(dir string) bool         // whether a listed repo is checked out
-	Git         func() private.Git            // git, for the private remotes
+	Git         private.Git                   // git, for the private remotes
 	Worklog     func() (ProjectReader, error) // the worklog
 }
 
@@ -118,16 +118,12 @@ func expand(ctx context.Context, cfg config.Config, src Sources, out io.Writer, 
 // nor written, and the pass says so on out, as it does its other per-project reports.
 func verifyPrivate(ctx context.Context, cfg *config.Config, src Sources, out io.Writer) error {
 	var errs []error
-	var git private.Git // looked up at the first private project: a config with none needs no git
 	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		p := cfg.Projects[repo].Private
 		if p == nil {
 			continue
 		}
-		if git == nil {
-			git = src.Git()
-		}
-		err := private.Verify(ctx, git, cfg.Checkout(repo), p.Remote)
+		err := private.Verify(ctx, src.Git, cfg.Checkout(repo), p.Remote)
 		if private.Off(err) {
 			pr := cfg.Projects[repo]
 			pr.Private = nil

@@ -1,0 +1,349 @@
+package tick
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/pace"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/pass"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
+)
+
+func TestTickTakesAndReleasesLock(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "")
+	f.mustRun()
+	release, err := pass.Lock(filepath.Join(f.dir, "pass.lock"))
+	if err != nil {
+		t.Fatalf("lock not released after tick: %v", err)
+	}
+	release()
+}
+
+func TestTickWhileAnotherPassRuns(t *testing.T) {
+	t.Parallel()
+	f := setup(t, mergeTOML("o/r"))
+	release, err := pass.Lock(filepath.Join(f.dir, "pass.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if out := f.mustRun(); out != "bosun: another pass is running; nothing to do\n" {
+		t.Errorf("output = %q, want it to say another pass is running", out)
+	}
+	if n := len(f.calls.all()); n != 0 {
+		t.Errorf("%d calls, want none:\n%s", n, f.calls)
+	}
+}
+
+// TestTickWithoutPolicyCallsNothing needs neither gh nor the worklog.
+func TestTickWithoutPolicyCallsNothing(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "[projects.\"o/r\"]\n")
+	f.clients.GitHubErr, f.clients.WorklogErr = errors.New("no gh"), errors.New("no worklog")
+	if out := f.mustRun(); out != "" || len(f.calls.all()) != 0 {
+		t.Errorf("output %q, calls:\n%s", out, f.calls)
+	}
+}
+
+// TestTickStepOrder runs a tick that has every step to do and checks their order: the lock, the
+// pace, the projects, the budget hold, the preflight, the refresh, the merge pass, the dispatch
+// pass, the save of the state (the backoff has a test of its own), the events, the pulse, and the pace state last.
+func TestTickStepOrder(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "[pace]\nactive = \"60s\"\nidle = \"5m\"\nhold = \"15m\"\n"+webTOML(t)+mergeTOML("o/m"))
+	f.web()
+	f.repo("o/m", `[]`)
+	f.wl.on("preflight ", `{"harnesses":[{"harness":"boxed","failures":["no nix"]}]}`)
+	in := func(name string) string { return filepath.Join(f.dir, name) }
+	exists := func(name string) bool {
+		_, err := os.Stat(in(name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Error(err)
+		}
+		return err == nil
+	}
+	if err := os.WriteFile(in(pace.WakeFile), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		dispatch = "worklog dispatch "
+		event    = `worklog item {"id":"bosun-preflight-boxed"`
+		pulse    = "worklog pulse "
+	)
+	f.calls.on = func(line string) {
+		if release, err := pass.Lock(in("pass.lock")); !errors.Is(err, pass.ErrBusy) {
+			t.Errorf("%s: called without the pass lock (%v)", line, err)
+			if err == nil {
+				release()
+			}
+		}
+		if exists(pace.WakeFile) {
+			t.Errorf("%s: called before the wake was taken", line)
+		}
+		if exists(pace.File) {
+			t.Errorf("%s: called after the pace state was written", line)
+		}
+		switch {
+		case strings.HasPrefix(line, dispatch) && exists(readystate.File):
+			t.Error("the state was saved before the dispatch pass was done")
+		case strings.HasPrefix(line, event) && !exists(readystate.File):
+			t.Error("the events were written before the state was saved")
+		}
+	}
+	f.mustRun()
+
+	before, last := "the start", -1
+	for _, step := range []string{
+		"worklog reports",
+		"worklog active ", "worklog projects ",
+		"gh api rate_limit",
+		"worklog preflight ",
+		"worklog refresh ",
+		"gh api repos/o/m",
+		"gh issue list -R o/web ", dispatch,
+		event,
+		pulse,
+	} {
+		at := f.calls.index(step)
+		if at <= last {
+			t.Errorf("%q is call %d, want it after %q, call %d:\n%s", step, at, before, last, f.calls)
+		}
+		before, last = step, at
+	}
+	if n := len(f.calls.all()); last != n-1 {
+		t.Errorf("the pulse is call %d of %d, want the last:\n%s", last, n, f.calls)
+	}
+	if !exists(pace.File) {
+		t.Error("the pace state was not written")
+	}
+}
+
+// The backoff state is opened between the projects and the budget hold: one that cannot be read
+// stops the tick there.
+func TestTickOpensBackoffBeforeTheBudgetHold(t *testing.T) {
+	t.Parallel()
+	f := setup(t, mergeTOML("o/r"))
+	if err := os.Mkdir(filepath.Join(f.dir, backoff.File), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.run()
+	wantError(t, err, backoff.File)
+	f.calls.want(t, "worklog projects ")
+	f.calls.lack(t, "gh ", "worklog refresh ")
+}
+
+// TestTickHoldsPassesBelowBudgetFloor reads the rate-limit budget: below the floor no pass calls
+// GitHub, one line is printed and one event is raised into the note; once the budget has
+// recovered the passes run again and the event closes.
+func TestTickHoldsPassesBelowBudgetFloor(t *testing.T) {
+	t.Parallel()
+	f := setup(t, mergeTOML("o/r"))
+	f.repo("o/r", `[]`)
+	f.wl.on("read ", `{"note":{"projects":[{"repo":"o/r","parts":[]}]},"records":[{"id":"bosun-budget","kind":"event","title":"bosun holds its GitHub passes, the rate-limit budget is low (core 100/5000 left, resets 15:00 UTC); nothing to do, the first tick after the reset resumes","state":"TODO"}]}`)
+
+	f.rest.Set("rate_limit", "", low)
+	wantOutput(t, f.mustRun(), "GitHub rate-limit budget is low (core 100/5000 left", "skipping the auto-merge, refresh pass(es)")
+	f.calls.lack(t, "gh api repos/", "gh api --paginate", "worklog refresh", `"id":"bosun-budget","repo":"o/r"`)
+	if n := len(f.calls.starting(`worklog item {"id":"bosun-budget","title":"`)); n != 1 {
+		t.Errorf("the event was upserted %d times, want once, naming no project:\n%s", n, f.calls)
+	}
+
+	// The budget has recovered: the passes run, and the open event closes.
+	f.rest.Set("rate_limit", "", plenty)
+	f.mustRun()
+	f.calls.want(t, "gh api repos/o/r\n", `"item":"bosun-budget"`, `"to":"DONE"`, "cleared: GitHub's rate-limit budget recovered")
+
+	// A floor of 0 reads no budget.
+	f.rest.Set("rate_limit", "", low)
+	f.load(mergeTOML("o/r") + "[github]\nbudget_floor = 0\n")
+	f.calls.reset()
+	f.mustRun()
+	f.calls.lack(t, "rate_limit")
+	f.calls.want(t, "gh api repos/o/r")
+}
+
+// TestTickRefreshes runs the worklog's refresh once, before the merge pass: a refresh that fails
+// is an event and fails the tick, and the passes still run. It needs no journal, so a day with no
+// note is not a case.
+func TestTickRefreshes(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		refresh string // the worklog's reply to `refresh`
+		fail    string // or its failure
+		out     string
+		err     string
+	}{
+		{name: "a refresh that changes things", refresh: `{"applied":[{"id":"a"},{"id":"b"}],"skipped_items":[],"warnings":["a tab waits on its guard"]}`,
+			out: "bosun: refreshed the note: 2 change(s)\nbosun: refresh: a tab waits on its guard\n"},
+		{name: "a refresh that holds a publish", refresh: `{"applied":[],"skipped_items":[{"item":"quartermaster-486","reason":"publish held: signing failed: Couldn't sign message (signer): agent refused operation; retried next refresh"}],"held":[{"item":"quartermaster-486","ref":"o/m#486","reason":"signing failed: Couldn't sign message (signer): agent refused operation"}]}`,
+			out: "bosun: refresh: quartermaster-486: publish held: signing failed: Couldn't sign message (signer): agent refused operation\n"},
+		{name: "a refresh that reports a kept tab", refresh: `{"applied":[],"skipped_items":[],"kept_tabs":[{"item":"quartermaster-638","ref":"o/m#638","reason":"its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done","since":"2026-12-26T12:00:00Z"}]}`,
+			out: "bosun: refresh: quartermaster-638: tab kept since 2026-12-26T12:00:00Z: its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done\n"},
+		{name: "a refresh that changes nothing", refresh: `{"applied":[],"skipped_items":[{"id":"a"}]}`},
+		{name: "a failing refresh", fail: "gh exploded", err: "refresh: worklog note refresh: gh exploded"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, mergeTOML("o/m"))
+			f.repo("o/m", `[]`)
+			f.wl.on("refresh ", tt.refresh)
+			if tt.fail != "" {
+				f.wl.fail("refresh ", tt.fail)
+			}
+			out, err := f.run()
+			wantOutput(t, out, tt.out)
+			if tt.err == "" && err != nil {
+				t.Errorf("tick: %v", err)
+			}
+			if tt.err != "" {
+				wantError(t, err, tt.err)
+			}
+			refresh, merge := f.calls.index("worklog refresh "), f.calls.index("gh api repos/o/m")
+			if n := len(f.calls.starting("worklog refresh ")); n != 1 || merge < 0 || refresh > merge {
+				t.Errorf("refresh ran %d time(s) at %d, the merge pass at %d:\n%s", n, refresh, merge, f.calls)
+			}
+			if wrote := strings.Contains(f.calls.String(), "bosun could not refresh the note"); wrote != (tt.err != "") {
+				t.Errorf("event written = %v:\n%s", wrote, f.calls)
+			}
+		})
+	}
+}
+
+// TestTickPreflight: a harness whose preflight fails raises one event and takes no work, work on
+// another harness is dispatched, and the next passing tick closes the event.
+func TestTickPreflight(t *testing.T) {
+	t.Parallel()
+	weak, strong := tiers(t)[0], tiers(t)[1]
+	f := setup(t, "[dispatch]\nmax = 4\n"+dispatchTOML("o/web", weak, 2)+dispatchTOML("o/api", strong, 2))
+	f.issues("o/web", `[{"number":5,"title":"Web","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}]}]`)
+	f.issues("o/api", `[{"number":7,"title":"Api","url":"https://github.com/o/api/issues/7","labels":[{"name":"ready-for-agent"}]}]`)
+	f.wl.on("preflight ", `{"harnesses":[{"harness":"boxed","failures":["harness boxed: tool nix not found on PATH (1 entries)"]},{"harness":"plain"}]}`)
+	f.wl.on("rituals ", `{"models":[{"name":"weak","channels":[{"harness":"boxed","quota":{"account":"a"}}]},{"name":"strong","channels":[{"harness":"plain","quota":{"account":"b"}}]}],"tier_minimum":{"default":"weak","`+strong+`":"strong"},"harnesses":{"boxed":{"kind":"claude","account":"a"},"plain":{"kind":"claude","account":"b"}}}`)
+	f.wl.on("record ", `{"record":null}`)
+	f.wl.on(`item {"repo":"o/api","ref":"o/api#7"`, `{"record":{"id":"api-7","state":"TODO","kind":"issue"}}`)
+
+	const event = `worklog item {"id":"bosun-preflight-boxed"`
+	out := f.mustRun()
+	if n := len(f.calls.starting(event)); n != 1 {
+		t.Errorf("%d events for boxed, want one:\n%s", n, f.calls)
+	}
+	f.calls.want(t, dispatched("api-7"))
+	f.calls.lack(t, "bosun-preflight-plain", `o/web#5",`)
+	if n := strings.Count(out, "held back work for harness boxed"); n != 1 {
+		t.Errorf("want the hold said once:\n%s", out)
+	}
+	if f.calls.index("worklog preflight") > f.calls.index("worklog refresh") {
+		t.Errorf("want the preflight before any pass:\n%s", f.calls)
+	}
+
+	f.wl.on("preflight ", `{"harnesses":[{"harness":"boxed","warnings":["harness boxed: a script"]},{"harness":"plain"}]}`)
+	f.wl.on("read ", `{"records":[{"id":"bosun-preflight-boxed","kind":"event","state":"TODO","title":"x"}]}`)
+	f.calls.reset()
+	out = f.mustRun()
+	f.calls.want(t, `transition {"item":"bosun-preflight-boxed","summary":"cleared: the preflight passes","to":"DONE"}`)
+	// boxed now only warns: its work goes, and nothing is raised.
+	f.calls.want(t, `"ref":"o/web#5"`)
+	f.calls.lack(t, event)
+	if strings.Contains(out, "held back work") {
+		t.Errorf("want a warning to hold nothing:\n%s", out)
+	}
+	const warning = "bosun: preflight warning: harness boxed: a script\n"
+	wantOutput(t, out, warning)
+	if out = f.mustRun(); strings.Contains(out, warning) {
+		t.Errorf("want the warning once a day:\n%s", out)
+	}
+	f.now = f.now.AddDate(0, 0, 1)
+	wantOutput(t, f.mustRun(), warning)
+}
+
+// TestTickPace fires the timer against a [pace] table with an injected clock: each step says
+// which firing runs a full tick, and why.
+func TestTickPace(t *testing.T) {
+	t.Parallel()
+	f := setup(t, "[pace]\nactive = \"60s\"\nidle = \"5m\"\nhold = \"15m\"\n"+mergeTOML("o/r"))
+	f.repo("o/r", `[]`)
+	const quiet, merged = `{"applied":[]}`, `{"applied":[{}]}`
+	f.wl.on("reports", `{"reports":{}}`)
+	f.wl.on("refresh ", quiet)
+	wakeFile := filepath.Join(f.dir, pace.WakeFile)
+	wake := func() {
+		t.Helper()
+		if err := os.WriteFile(wakeFile, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// fire moves the clock by after, fires the timer and checks the reason of the full tick, ""
+	// for a firing that runs none.
+	fire := func(step string, after time.Duration, want string) {
+		t.Helper()
+		f.now = f.now.Add(after)
+		f.calls.reset()
+		reason, due := New(f.cfg, f.clients, f.dir).Due(t.Context(), f.now)
+		if reason != want || due != (want != "") {
+			t.Errorf("%s: due = %v, reason %q, want %q", step, due, reason, want)
+		}
+		for _, c := range f.calls.all() {
+			if c != "worklog reports" {
+				t.Errorf("%s: want only the probe's call, got %q", step, c)
+			}
+		}
+		if due {
+			f.mustRun()
+		}
+	}
+
+	fire("the first firing", 0, "idle")
+	fire("idle, 30s on", 30*time.Second, "")
+	fire("idle, 300s on", 270*time.Second, "idle")
+
+	f.wl.on("refresh ", merged)
+	fire("the tick that sees a merge", 5*time.Minute, "idle")
+	f.wl.on("refresh ", quiet)
+	fire("active, 30s on", 30*time.Second, "")
+	fire("active, 60s on", 30*time.Second, "active")
+	fire("still active", time.Minute, "active")
+	fire("the hold is over", 14*time.Minute, "idle")
+	fire("idle again", time.Minute, "")
+
+	wake()
+	f.calls.on = func(line string) { // a wake written while the tick runs
+		if strings.HasPrefix(line, "worklog refresh ") {
+			f.calls.on = nil
+			wake()
+		}
+	}
+	fire("a wake", time.Second, "wake")
+	fire("a wake written during that tick", time.Second, "wake")
+	if _, err := os.Stat(wakeFile); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the wake was not cleared: %v", err)
+	}
+	fire("the wake is served", time.Second, "")
+
+	f.wl.on("reports", `{"reports":{"r-1":"h1"}}`)
+	fire("a new report", time.Second, "report")
+	fire("the same report", time.Second, "")
+
+	f.rest.Set("rate_limit", "", low)
+	wake()
+	fire("a wake under a low budget", time.Second, "wake")
+	fire("low budget, an active interval on", time.Minute, "")
+	fire("low budget, the idle interval on", 4*time.Minute, "idle")
+}
+
+// With no [pace] table every firing is due, for no reason said, and nothing is asked.
+func TestDueWithoutPace(t *testing.T) {
+	t.Parallel()
+	f := setup(t, mergeTOML("o/r"))
+	if reason, due := New(f.cfg, f.clients, f.dir).Due(t.Context(), f.now); !due || reason != "" || len(f.calls.all()) != 0 {
+		t.Errorf("due = %v, reason %q, calls:\n%s", due, reason, f.calls)
+	}
+}

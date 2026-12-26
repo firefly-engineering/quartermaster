@@ -8,7 +8,7 @@ import (
 
 // pulseStep is the tick's last step (docs/bosun.md, The pulse): after the passes and their
 // events are written, it has the worklog rewrite the dashboard's pulse block. With no project
-// that has a pass, no pass ran and there is no worklog to look up.
+// that has a pass, no pass ran and the worklog is not called.
 func (r *run) pulseStep(ctx context.Context, budgets pulse.Budgets) error {
 	cfg := r.cfg
 	if !hasPass(cfg) {

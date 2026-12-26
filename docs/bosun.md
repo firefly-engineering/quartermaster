@@ -374,7 +374,7 @@ shell's `PATH`.
 
 [ADR 0015](adr/0015-bosun-dispatches-and-merges-on-a-timer.md) steps 2, 3 and 4 are this pass; it
 runs after the merge pass, and [unblocks](#unblock) before it picks. Like `auto_merge`, it is opt in per project: a project with no
-`dispatch` table is never picked from, and `tick` looks up neither `gh`, Linear nor the worklog
+`dispatch` table is never picked from, and `tick` calls neither `gh`, Linear nor the worklog
 when no project has one.
 
 ```toml
@@ -1280,7 +1280,7 @@ tell one tick from the next. An agent waiting on a tick watches the file for the
 
 [ADR 0016](adr/0016-auto-merge-is-a-per-project-policy.md) is the decision; this is what exists.
 `tick` runs the merge pass first, for every project with an `auto_merge` table. A project
-without one is never touched, and neither `gh` nor the worklog is looked up when no project has
+without one is never touched, and neither `gh` nor the worklog is called when no project has
 one. An error on one project is reported on stderr, the others still run, and `tick` exits 1.
 
 ```toml
