@@ -84,6 +84,22 @@ func TestProjectWithoutJournal(t *testing.T) {
 	}
 }
 
+// The checkout a run is reworked in bears a suffix its branch does not (ADR 0029).
+func TestProjectReworkedRun(t *testing.T) {
+	t.Parallel()
+	run := func(context.Context, ...string) ([]byte, error) {
+		return []byte(`{"path":"","errors":[],"note":null,"records":[
+ {"id":"r-7","state":"IN_REVIEW","repo":"o/r","ref":"o/r#7","pr":"o/r#8","dispatch":{"ws":"/w/o/r/issue-7+rework"}}]}`), nil
+	}
+	p, err := New(run, "").Project(t.Context(), "o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(p.Branches, map[string]bool{"issue-7": true}) || p.Refs["issue-7"] != "o/r#7" {
+		t.Errorf("project = %+v", p)
+	}
+}
+
 // TestProjectBatch: a fresh-dispatched batch watches its checkout name (with its members' refs),
 // its members' own issue branches, and its IN_REVIEW members' PRs; a batch with no ws watches none.
 func TestProjectBatch(t *testing.T) {

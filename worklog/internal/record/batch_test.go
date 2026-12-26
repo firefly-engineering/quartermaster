@@ -187,6 +187,31 @@ func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 	}
 }
 
+// A dispatch into the spare checkout makes it the run's; unclaiming makes it the spare again, so
+// refresh still removes it (ADR 0029).
+func TestUnclaimRestoresSpareCheckout(t *testing.T) {
+	t.Parallel()
+	s, _ := newStore(t, false)
+	rec, err := s.Create(t.Context(), day, "test", &Record{Ref: ref(t, "o/r#1"), State: note.Todo, SpareWS: "/ws/1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := dump(t, s)
+	var prev []*Record
+	if _, err := s.Mutate(t.Context(), day, "test", func(tx *Tx) (_ string, err error) {
+		prev, err = tx.Claim(rec.ID, "again", day, func(r *Record) { r.Pane, r.WS, r.SpareWS = "p9", r.SpareWS, "" })
+		return "claim", err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Unclaim(t.Context(), day, "test", prev); err != nil {
+		t.Fatal(err)
+	}
+	if got := dump(t, s); got != before {
+		t.Errorf("unclaimed:\n%s\nwant:\n%s", got, before)
+	}
+}
+
 // dump is every record of s as written, what a test compares to see that nothing changed.
 func dump(t *testing.T, s *Store) string {
 	t.Helper()

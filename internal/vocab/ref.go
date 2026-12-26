@@ -2,6 +2,7 @@ package vocab
 
 import (
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -83,6 +84,17 @@ func Branch(ref tracker.Ref) string {
 		return strings.ToLower(ref.Team) + "-" + strconv.Itoa(ref.N)
 	}
 	return IssueBranchPrefix + strconv.Itoa(ref.N)
+}
+
+// ReworkCheckoutSuffix ends the name of the checkout a run is reworked in (ADR 0029), beside the
+// first one, which bears the branch's name alone. No record id and no branch of a ref holds a
+// `+`.
+const ReworkCheckoutSuffix = "+rework"
+
+// CheckoutBranch is the branch the work in the fresh dispatch's checkout ws is published on: the
+// checkout's name, a rework's without its suffix.
+func CheckoutBranch(ws string) string {
+	return strings.TrimSuffix(filepath.Base(ws), ReworkCheckoutSuffix)
 }
 
 // PRNumber is the number of the PR of repo that pr names, a record's `pr`: a URL

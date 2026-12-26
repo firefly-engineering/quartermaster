@@ -1566,6 +1566,7 @@ func TestStages(t *testing.T) {
 	}
 	for _, c := range []struct{ in, want string }{
 		{"[stages]\nopt_out_label = \"a,b\"\n", "stages.opt_out_label"},
+		{"[projects.\"o/r\".stages.rework]\ntier = \"nope\"\n", "stages.rework.tier"},
 		{"[projects.\"o/r\".stages.review]\ntier = \"nope\"\n", "not a tier"},
 		{"[projects.\"o/r\".stages.review]\ndocs = [\"../x\"]\n", "not a path inside the repository"},
 		{"[projects.\"o/r\".stages.review]\ndocs = [\":(top)x\"]\n", "not a path inside the repository"},

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -86,7 +85,7 @@ type recordView struct {
 type Watch struct {
 	ID     string
 	State  string
-	Branch string // the checkout's last path element, the dispatch's branch; "" for none
+	Branch string // the branch of its checkout (vocab.CheckoutBranch); "" for none
 	PR     int    // the PR of an IN_REVIEW record's `pr`; 0 for none
 	Ref    string // the record's ref; "" for none
 }
@@ -151,7 +150,7 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	batchWS := map[string]string{}
 	for _, r := range v.Records {
 		if r.Repo == repo && r.Kind == vocab.KindBatch && r.Dispatch != nil && r.Dispatch.Ws != "" {
-			b := filepath.Base(r.Dispatch.Ws)
+			b := vocab.CheckoutBranch(r.Dispatch.Ws)
 			batchWS[r.ID] = b
 			p.Batches[b] = nil
 		}
@@ -164,7 +163,7 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 		dispatched := false
 		if r.Dispatch != nil && r.Dispatch.Ws != "" {
 			dispatched = true
-			w.Branch = filepath.Base(r.Dispatch.Ws)
+			w.Branch = vocab.CheckoutBranch(r.Dispatch.Ws)
 			p.Branches[w.Branch] = true
 			if r.Ref != "" {
 				p.Refs[w.Branch] = r.Ref

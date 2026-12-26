@@ -46,6 +46,8 @@ const (
 	KeyReport     = "report"
 	KeyPhase      = "phase"
 	KeyStage      = "stage"
+	KeyRework     = "rework"
+	KeySpareWS    = "spare_ws"
 	KeyRound      = "review_round"
 	KeyRecs       = "recommendations"
 	KeyGate       = "gate"
@@ -127,6 +129,11 @@ type Record struct {
 	// Stage is which agent's turn the run is at, "" for none. The run package writes it, as it
 	// does Phase (ADR 0029).
 	Stage Stage
+	// Rework is the run's rework (ADR 0029), nil for none. The run package writes it.
+	Rework *publish.Rework
+	// SpareWS is the run's other checkout beside WS, the one a rework left unused, which refresh
+	// removes once the run is published or the record finished. A claim keeps it.
+	SpareWS string
 	// ReviewRound is how many reviewers the run has been given, 0 for none: what caps the loop of
 	// review and respond. Recommendations are every round's, with what was done with each. The run
 	// package writes both.
@@ -251,6 +258,12 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if s := str(KeyRound); s != "" {
 		if r.ReviewRound, err = strconv.Atoi(s); err != nil || r.ReviewRound < 0 {
 			return fmt.Errorf("%s: %q is not a number of rounds", KeyRound, s)
+		}
+	}
+	r.SpareWS = str(KeySpareWS)
+	if v := value(m, KeyRework); v != nil && !isNull(v) {
+		if err := v.Decode(&r.Rework); err != nil {
+			return fmt.Errorf("%s: want a mapping of the rework", KeyRework)
 		}
 	}
 	if v := value(m, KeyRecs); v != nil && !isNull(v) {
@@ -386,6 +399,8 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyOldPublish, "", false))
 	set(setStr(m, KeyStage, string(r.Stage), false))
 	set(setInt(m, KeyRound, r.ReviewRound))
+	set(setRework(m, r.Rework))
+	set(setStr(m, KeySpareWS, r.SpareWS, false))
 	set(setRecs(m, r.Recommendations))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
@@ -462,7 +477,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRound, KeyRecs, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -537,6 +552,10 @@ func (r *Record) Clone() *Record {
 	c.Forced = slices.Clone(r.Forced)
 	c.Followups = slices.Clone(r.Followups)
 	c.Recommendations = slices.Clone(r.Recommendations)
+	if r.Rework != nil {
+		rw := *r.Rework
+		c.Rework = &rw
+	}
 	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)
@@ -756,6 +775,38 @@ func setRecs(m *yaml.Node, vals []publish.ReviewItem) bool {
 	v := value(m, KeyRecs)
 	same := (v == nil || isNull(v) || v.Decode(&old) == nil) && slices.Equal(old, vals)
 	return setStructs(m, KeyRecs, vals, same)
+}
+
+// setRework writes rw as a mapping, removing the key for nil. Its text is double-quoted, as
+// setStructs writes an agent's.
+func setRework(m *yaml.Node, rw *publish.Rework) bool {
+	i := keyIndex(m, KeyRework)
+	if rw == nil {
+		if i < 0 {
+			return false
+		}
+		remove(m, i)
+		return true
+	}
+	if v := value(m, KeyRework); v != nil && !isNull(v) {
+		var old publish.Rework
+		if v.Decode(&old) == nil && old == *rw {
+			return false
+		}
+	}
+	var n yaml.Node
+	if err := n.Encode(rw); err != nil {
+		return false // a plain struct always encodes
+	}
+	for k := 1; k < len(n.Content); k += 2 {
+		n.Content[k].Style = yaml.DoubleQuotedStyle
+	}
+	if i < 0 {
+		appendKey(m, KeyRework, &n)
+	} else {
+		m.Content[i+1] = &n
+	}
+	return true
 }
 
 // setStructs writes key as a list of mappings, removing it when vals is empty, and nothing when

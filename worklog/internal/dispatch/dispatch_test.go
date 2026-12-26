@@ -1689,6 +1689,149 @@ func TestReviewSandboxed(t *testing.T) {
 // A later stage's agent is a new one, though the implementer's pane is still open: its tab
 // closes first, the files are in the checkout, and the run stays sandboxed, with no record
 // written.
+// A rework gets a second checkout, a clone, that it may write, the first granted read-only; its
+// prompt is the issue's, then what it is told of the first, then its closing. A dispatch again
+// of the record works in the second.
+func TestRework(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	_, _, dir := f.sandboxed(t)
+	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, Stages: &config.Stages{Rework: &config.ReworkStage{}},
+		SandboxCheckout: config.CheckoutClone}
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := f.rex.Writes(); !strings.Contains(w, publish.LessonsFormat()) {
+		t.Errorf("the worker is not asked for lessons:\n%s", w)
+	}
+	f.rex.Edit(func(s *rextest.State) {
+		for _, sess := range s.Sessions {
+			for i := range sess.Blocks {
+				sess.Blocks[i].Status = rex.Idle
+			}
+		}
+	})
+	rec := f.rec(t, "r-11")
+	before := len(f.rex.Writes())
+	got, err := f.d.Rework(context.Background(), ReworkRun{Record: rec, Repo: "o/r", Tier: rec.Tier, About: "About the first.",
+		Files: map[string][]byte{publish.LessonsFile: []byte("lessons\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := res.Workspace + "+rework"
+	if got.Workspace != second || got.Pane == res.Pane || !IsClone(second) {
+		t.Fatalf("started %+v", got)
+	}
+	if b, err := os.ReadFile(filepath.Join(second, publish.LessonsFile)); err != nil || string(b) != "lessons\n" {
+		t.Errorf("lessons %q, %v", b, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "runs", "o", "r", "issue-11+rework", "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"path: " + second + "\n        mode: readwrite", "path: " + res.Workspace + "\n        mode: read\n"} {
+		if !strings.Contains(string(b), w) {
+			t.Errorf("policy lacks %q:\n%s", w, b)
+		}
+	}
+	prompt := f.rex.Writes()[before:]
+	for _, w := range []string{"https://github.com/o/r/issues/11", "create the bookmark `issue-11`", "About the first.", ClosingRework()} {
+		if !strings.Contains(prompt, w) {
+			t.Errorf("the prompt lacks %q:\n%s", w, prompt)
+		}
+	}
+	if !IsFreshAgent("r-11", second) || !IsFreshAgent("r-11", res.Workspace) {
+		t.Error("the agents of the two checkouts are named apart")
+	}
+
+	// A dispatch again, as after a question, goes on in the second checkout.
+	f.rex.Edit(func(s *rextest.State) {
+		for _, sess := range s.Sessions {
+			for i := range sess.Blocks {
+				sess.Blocks[i].Status = rex.Idle
+			}
+		}
+	})
+	if _, err := f.d.store().Mutate(context.Background(), date, "test", func(tx *record.Tx) (string, error) {
+		r, err := tx.Get("r-11")
+		if err != nil {
+			return "", err
+		}
+		r.SpareWS, r.WS, r.Pane = r.WS, second, got.Pane
+		if err := r.Move(note.Waiting, "question: which?", date); err != nil {
+			return "", err
+		}
+		return "moved", tx.Update(r)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); again.Workspace != second || r.WS != second || r.SpareWS != res.Workspace {
+		t.Errorf("dispatched in %s, record %+v", again.Workspace, r)
+	}
+}
+
+// A rework that cannot start leaves no checkout behind.
+func TestReworkFailureLeavesNoCheckout(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, _, _ := f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.rex.Edit(func(s *rextest.State) {
+		for _, sess := range s.Sessions {
+			for i := range sess.Blocks {
+				sess.Blocks[i].Status = rex.Idle
+			}
+		}
+	})
+	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"}); err == nil {
+		t.Fatal("started with no nix")
+	}
+	if _, err := os.Stat(res.Workspace + "+rework"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the checkout stays: %v", err)
+	}
+	if _, err := os.Stat(res.Workspace); err != nil {
+		t.Errorf("the first is gone: %v", err)
+	}
+}
+
+// A git project's rework starts on the branch its prompt names, as the first did, not on one
+// named after its checkout.
+func TestReworkOfAGitProjectKeepsTheBranch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	write(t, filepath.Join(f.gitRepo, "flake.nix"), "{ outputs = _: {}; }\n")
+	write(t, filepath.Join(f.gitRepo, "flake.lock"), "{}\n")
+	f.run(t, f.gitBin, "-C", f.gitRepo, "add", ".")
+	f.run(t, f.gitBin, "-C", f.gitRepo, "commit", "-m", "flake")
+	f.withOrigin(t, f.gitRepo, "o/g")
+	head := strings.TrimSpace(f.run(t, f.gitBin, "-C", f.gitRepo, "branch", "--show-current"))
+	f.run(t, f.gitBin, "-C", f.gitRepo, "update-ref", "refs/remotes/origin/"+head, "HEAD")
+	f.run(t, f.gitBin, "-C", f.gitRepo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+head)
+	rec, err := record.Parse("g-5", []byte("---\nstate: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/g\nref: o/g#5\nws: "+t.TempDir()+"\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.d.Rework(context.Background(), ReworkRun{Record: rec, Repo: "o/g"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := strings.TrimSpace(f.run(t, f.gitBin, "-C", got.Workspace, "branch", "--show-current")); b != "issue-5" {
+		t.Errorf("on branch %q", b)
+	}
+}
+
 func TestStageStartsANewAgent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

@@ -68,6 +68,9 @@ type Settings struct {
 	// Respond starts the agent that answers a review's recommendations in the run's checkout
 	// (dispatch.Dispatcher.Stage); nil starts none, and such a run waits.
 	Respond func(ctx context.Context, r dispatch.StageRun) (dispatch.Started, error)
+	// Rework makes the second checkout of a run's rework stage and starts its agent
+	// (dispatch.Dispatcher.Rework); nil starts none, and such a run waits.
+	Rework func(ctx context.Context, r dispatch.ReworkRun) (dispatch.Started, error)
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
 	// on GitHub through GH.
 	Filer tracker.Filer

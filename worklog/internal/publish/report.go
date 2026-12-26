@@ -75,6 +75,12 @@ type Report struct {
 	Followups []ReportFollowup `json:"followups"`
 	// Responses answer the recommendations in AskedFile; only an IN_REVIEW report has them.
 	Responses []Response `json:"responses"`
+	// Lessons is what an implementer would tell the next one (the rework stage), plain text
+	// after ParseReport.
+	Lessons string `json:"lessons"`
+	// KeepFirst is why a rework keeps the first implementation: an IN_REVIEW report with it has
+	// no changes of its own. Plain text after ParseReport.
+	KeepFirst string `json:"keep_first"`
 	// Hash is the hex SHA-256 of the file as read. ParseReport sets it; it is not in the file.
 	Hash string `json:"-"`
 }
@@ -128,16 +134,26 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 		return Report{}, fmt.Errorf("state %q: want %s or %s", clip(rep.State, 20), ReportInReview, ReportWaiting)
 	}
 	rep.Summary = PlainText(rep.Summary)
+	rep.Lessons = plainText(rep.Lessons, MaxLessons)
+	keeps := rep.KeepFirst != ""
+	if keeps {
+		if rep.KeepFirst = plainText(rep.KeepFirst, MaxReason); rep.KeepFirst == "" {
+			return Report{}, errors.New("keep_first needs a reason")
+		}
+	}
 	switch rep.State {
 	case ReportWaiting:
 		if !IsWaitingSummary(rep.Summary) {
 			return Report{}, fmt.Errorf("a %s summary must start with %s", ReportWaiting, backtickOr(waitingPrefixes))
 		}
-		if len(rep.Changes) > 0 || len(rep.Responses) > 0 {
-			return Report{}, fmt.Errorf("a %s report has no changes and no responses", ReportWaiting)
+		if len(rep.Changes) > 0 || len(rep.Responses) > 0 || keeps {
+			return Report{}, fmt.Errorf("a %s report has no changes, no responses and no keep_first", ReportWaiting)
 		}
 	case ReportInReview:
-		if len(rep.Changes) == 0 {
+		switch {
+		case keeps && (len(rep.Changes) > 0 || len(rep.Responses) > 0):
+			return Report{}, errors.New("a report that keeps the first implementation has no changes and no responses")
+		case !keeps && len(rep.Changes) == 0:
 			return Report{}, fmt.Errorf("an %s report needs at least one change", ReportInReview)
 		}
 	}

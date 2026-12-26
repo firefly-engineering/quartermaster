@@ -37,12 +37,16 @@ type StageRun struct {
 	// Files are written into the checkout before the agent starts, by their slash-separated
 	// path, each directly under publish.ReportDir.
 	Files map[string][]byte
+	// ReadOnly are directories the agent may read beside its checkout.
+	ReadOnly []string
 }
 
 // Started is the agent a stage started: what its record keeps of it.
 type Started struct {
 	Pane, Model, Harness, Session, Account string
-	Warnings                               []string
+	// Workspace is the checkout made for the agent, a rework's; "" when it works in the run's.
+	Workspace string
+	Warnings  []string
 }
 
 // Stage starts a new agent on r in the run's checkout, sandboxed as the run's worker was. It
@@ -76,7 +80,7 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 	}
 	sandboxCheckout := d.Config.Projects.Project(r.Repo).Checkout()
 	_, repo, wsName := SplitCheckout(r.WS)
-	suffix := strings.TrimPrefix(wsName, wsPrefix)
+	suffix := agentSuffix(wsName)
 
 	c := d.client()
 	if r.Pane != "" {
@@ -102,7 +106,7 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 		Shared:  sandboxCheckout == config.CheckoutWorkspace && !IsClone(r.WS),
 		Program: harness.SandboxProgram(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
 		Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
-		Devshells: d.Config.DevshellRefs(r.Repo), Library: d.Config.SandboxDevshell,
+		Devshells: d.Config.DevshellRefs(r.Repo), Library: d.Config.SandboxDevshell, ReadOnly: r.ReadOnly,
 	}
 	// The profile's launch lock is held until the agent has reported its first status.
 	unlock, err := d.Sandbox.Lock(ctx, run)

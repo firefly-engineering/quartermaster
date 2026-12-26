@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -530,7 +529,7 @@ func recordPRs(items []worklog.Item, repo string, it worklog.Item, opens []autom
 		}
 	}
 	if len(branches) == 0 {
-		branches = []string{filepath.Base(it.Ws)}
+		branches = []string{vocab.CheckoutBranch(it.Ws)}
 	}
 	var prs []automerge.Open
 	for _, b := range branches {
