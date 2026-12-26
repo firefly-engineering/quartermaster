@@ -1266,7 +1266,11 @@ tick ran. A firing that runs no tick prints nothing.
 
 Times are RFC 3339 in UTC, `duration` is how long the tick ran, and `exit` is the process's exit
 status. The lines between them are unchanged, plus one `bosun: quota <account>: …` line per account
-bosun judged in the tick (see [Quota](#quota)); a probe that runs no full tick prints nothing. Any
+bosun judged in the tick (see [Quota](#quota)) and one
+`bosun: refresh: <id>: tab kept since <RFC3339>: <reason>` line per `DONE` or `DROPPED` record
+whose tab `refresh` could not close because its agent is working or blocked past
+`[refresh] kept_tab_after` (default 15 minutes; [spec §9.2](spec.md#92-task_dispatch), not an
+event); a probe that runs no full tick prints nothing. Any
 `bosun tick:` error on stderr is written before `tick-end`, so `tick-end` is always the tick's last
 line in `tick.log`. Both lines start with a fixed word (`tick-start` and `tick-end`) so a reader can
 tell one tick from the next. An agent waiting on a tick watches the file for the `tick-end` line (a

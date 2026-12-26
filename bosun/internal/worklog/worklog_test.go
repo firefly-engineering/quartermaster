@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -279,15 +280,17 @@ func TestUpsertBatch(t *testing.T) {
 
 func TestRefresh(t *testing.T) {
 	t.Parallel()
+	since := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	c := New(func(context.Context, ...string) ([]byte, error) {
-		return []byte(`{"applied":[{"item":"a"}],"held":[{"item":"quartermaster-486","ref":"o/r#486","reason":"signing failed: agent refused operation"}],"warnings":["w"]}`), nil
+		return []byte(`{"applied":[{"item":"a"}],"held":[{"item":"quartermaster-486","ref":"o/r#486","reason":"signing failed: agent refused operation"}],"kept_tabs":[{"item":"quartermaster-638","ref":"o/r#638","reason":"its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done","since":"2026-12-26T12:00:00Z"}],"warnings":["w"]}`), nil
 	}, "")
 	r, err := c.Refresh(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantHeld := []Held{{Item: "quartermaster-486", Reason: "signing failed: agent refused operation"}}
-	if r.Applied != 1 || !slices.Equal(r.Held, wantHeld) || !slices.Equal(r.Warnings, []string{"w"}) {
+	wantKept := []KeptTab{{Item: "quartermaster-638", Reason: "its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done", Since: since}}
+	if r.Applied != 1 || !slices.Equal(r.Held, wantHeld) || !slices.Equal(r.KeptTabs, wantKept) || !slices.Equal(r.Warnings, []string{"w"}) {
 		t.Errorf("refresh = %+v", r)
 	}
 }

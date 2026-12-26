@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/skills"
@@ -42,6 +43,7 @@ func wantDefaults() Config {
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{"me"}},
+		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter)},
 		Stages:      StageSettings{OptOutLabel: "no-stages"},
 	}
 }
@@ -1581,5 +1583,29 @@ func TestStages(t *testing.T) {
 	_, err = Load(Options{Home: home, Config: write(t, "[projects.\"o/r\".stages.review]\n")})
 	if err == nil || !strings.Contains(err.Error(), "the reviewer runs sandboxed") {
 		t.Errorf("an unsandboxed review: %v", err)
+	}
+}
+
+func TestRefreshConfig(t *testing.T) {
+	t.Parallel()
+	if DefaultKeptTabAfter != 15*time.Minute {
+		t.Fatalf("DefaultKeptTabAfter = %v, want 15m", DefaultKeptTabAfter)
+	}
+	cfg, err := Load(Options{Home: home, Config: write(t, "[refresh]\nkept_tab_after = \"5m\"\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(cfg.Refresh.KeptTabAfter) != 5*time.Minute {
+		t.Errorf("kept_tab_after = %v, want 5m", time.Duration(cfg.Refresh.KeptTabAfter))
+	}
+	for _, bad := range []string{
+		"[refresh]\nkept_tab_after = \"0s\"\n",
+		"[refresh]\nkept_tab_after = \"-5m\"\n",
+		"[refresh]\nkept_tab_after = \"nope\"\n",
+		"[refresh]\nother = \"1m\"\n",
+	} {
+		if _, err := Load(Options{Home: home, Config: write(t, bad)}); err == nil {
+			t.Errorf("%q: loaded without error", bad)
+		}
 	}
 }

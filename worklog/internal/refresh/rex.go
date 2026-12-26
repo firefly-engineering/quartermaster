@@ -37,16 +37,15 @@ func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason
 // agent, under dispatch.CloseTab's guards. It returns the tab it closed, "" when the pane or its
 // tab was gone already; or why the pane stays, for this refresh, or for good when its agent was
 // renamed.
-func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab, reason string) {
+func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab string, kept *dispatch.Kept, reason string) {
 	tab, err := dispatch.CloseTab(ctx, g.Rex, g.agents, pane, ws)
-	var kept *dispatch.Kept
 	switch {
 	case errors.As(err, &kept):
-		return "", err.Error()
+		return "", kept, err.Error()
 	case err != nil:
-		return "", err.Error() + "; retried next refresh"
+		return "", nil, err.Error() + "; retried next refresh"
 	}
-	return tab, ""
+	return tab, nil, ""
 }
 
 // triageAgents closes the tabs of triages' own agents (ADR 0027): that in a record's pane once
@@ -65,7 +64,7 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 			if pane == rec.Pane {
 				continue // current again, by hand: never closed as an old one
 			}
-			tab, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
+			tab, _, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
 			if reason != "" {
 				p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 				continue
@@ -78,8 +77,11 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Open() && !p.closes(rec.Ref) {
 			continue
 		}
-		tab, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
+		tab, kept, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
 		if reason != "" {
+			// CloseOwnTab refuses a multi-pane tab only after confirming the agent is idle or done.
+			unknown := kept == nil && !strings.Contains(reason, "holds other panes")
+			g.noteKeptTab(rec, rec.Pane, kept, unknown, reason)
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
@@ -93,18 +95,19 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 // already, or when another agent is in the pane, one the developer renamed or a session's that a
 // send reused, which keeps its tab for good. Otherwise reason is why the pane stays for a later
 // refresh: the agent is working or blocked, the tab holds another pane, or rex failed.
-func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab, reason string) {
+func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab string, kept *dispatch.Kept, reason string) {
 	tab, err := dispatch.CloseOwnTab(ctx, g.Rex, g.agents, pane, func(a agent) bool {
 		return send.IsTriageAgent(cfg, repo, a)
 	})
-	var kept *dispatch.Kept
 	switch {
 	case errors.As(err, &kept) && kept.Status == "":
-		return "", ""
+		return "", nil, ""
+	case errors.As(err, &kept):
+		return "", kept, err.Error()
 	case err != nil:
-		return "", err.Error()
+		return "", nil, err.Error()
 	}
-	return tab, ""
+	return tab, nil, ""
 }
 
 // oldPaneOp drops pane from a record's old panes, its tab being closed or no longer ours.

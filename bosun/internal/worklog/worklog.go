@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
@@ -504,11 +505,20 @@ type Held struct {
 	Reason string `json:"reason"`
 }
 
+// KeptTab is one DONE or DROPPED record whose tab `refresh` could not close because its agent is
+// working or blocked, once that has lasted longer than the configured time.
+type KeptTab struct {
+	Item   string    `json:"item"`
+	Reason string    `json:"reason"`
+	Since  time.Time `json:"since"`
+}
+
 // Refreshed is what bosun reads of a `refresh`'s result.
 type Refreshed struct {
-	Applied  int      // the changes the evidence proved and refresh wrote: a merged PR's DONE, a closed tab
-	Held     []Held   // the sandboxed runs whose publish refresh held, and why
-	Warnings []string // one line each, as the worklog says them
+	Applied  int       // the changes the evidence proved and refresh wrote: a merged PR's DONE, a closed tab
+	Held     []Held    // the sandboxed runs whose publish refresh held, and why
+	KeptTabs []KeptTab // finished records whose tabs stayed open past the configured time
+	Warnings []string  // one line each, as the worklog says them
 }
 
 // Refresh reconciles the records with GitHub, Linear and rex (`refresh`, ADR 0011): merged work
@@ -523,12 +533,13 @@ func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
 	var v struct {
 		Applied  []json.RawMessage `json:"applied"`
 		Held     []Held            `json:"held"`
+		KeptTabs []KeptTab         `json:"kept_tabs"`
 		Warnings []string          `json:"warnings"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Refreshed{}, fmt.Errorf("worklog note refresh: %w", err)
 	}
-	return Refreshed{Applied: len(v.Applied), Held: v.Held, Warnings: v.Warnings}, nil
+	return Refreshed{Applied: len(v.Applied), Held: v.Held, KeptTabs: v.KeptTabs, Warnings: v.Warnings}, nil
 }
 
 func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, error) {

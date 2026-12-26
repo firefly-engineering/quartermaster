@@ -79,8 +79,13 @@ profiles:
       - path: /state/jj.toml
     env:
       set:
+        GH_PAGER: cat
+        GH_PROMPT_DISABLED: "1"
         GIT_CONFIG_NOSYSTEM: "1"
+        GIT_PAGER: cat
         JJ_CONFIG: /state/jj.toml
+        JJ_PAGER: cat
+        PAGER: cat
         PATH: /nix/store/aaa-shell-env/bin:/usr/bin:/bin:/usr/sbin:/sbin
     credentials:
 ` + routes + `      - host: api.github.com
