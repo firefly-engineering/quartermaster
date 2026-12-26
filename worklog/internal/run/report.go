@@ -50,7 +50,7 @@ func sameWaiting(rec *record.Record, rep publish.Report) bool {
 // readNewReport reads rec's checkout report and suppresses a WAITING report whose summary is
 // unchanged from rec's, so a probe and a full look agree on what would be applied.
 func (d Deps) readNewReport(ctx context.Context, rec *record.Record) reportRead {
-	r := d.readReport(ctx, rec.WS, rec.Report)
+	r := d.readReport(ctx, rec, rec.Report)
 	if r.reason == "" && sameWaiting(rec, r.rep) {
 		return reportRead{reason: "its waiting summary is unchanged"}
 	}
@@ -67,10 +67,11 @@ type reportRead struct {
 	refused bool
 }
 
-// readReport reads and checks the report in checkout ws, from its working directory: never from a
+// readReport reads and checks the report in rec's checkout, from its working directory: never from a
 // commit. A symlink anywhere on its path is refused, so the worker cannot make run read
 // another file.
-func (d Deps) readReport(ctx context.Context, ws, applied string) reportRead {
+func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string) reportRead {
+	ws := rec.WS
 	data, err := readReportFile(ws)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -84,6 +85,12 @@ func (d Deps) readReport(ctx context.Context, ws, applied string) reportRead {
 	}
 	if rep.Hash == applied {
 		return reportRead{reason: "its report was applied already"}
+	}
+	// A report of the respond stage answers every recommendation it was asked.
+	if rec.Stage == record.StageRespond && rep.State == publish.ReportInReview {
+		if _, err := publish.ApplyResponses(rec.Recommendations, rec.ReviewRound, rep.Responses); err != nil {
+			return reportRead{reason: "report skipped: " + err.Error(), refused: true}
+		}
 	}
 	return reportRead{rep: rep}
 }
@@ -145,6 +152,8 @@ func (d Deps) bookmarkOf(ctx context.Context, ws, name string) error {
 type reportApply struct {
 	hash, was string
 	awaiting  bool
+	// items are the record's recommendations with the report's responses; nil leaves them.
+	items []publish.ReviewItem
 }
 
 // reportUpdate plans applying rep to rec, in progress with a sandboxed harness: WAITING moves it

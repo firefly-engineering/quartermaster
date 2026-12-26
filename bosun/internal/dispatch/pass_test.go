@@ -1053,7 +1053,8 @@ func (f *flushNotes) OpenWorkspace(context.Context, string) (bool, error)      {
 func (f *flushNotes) Transition(context.Context, string, string, string) error { return nil }
 
 // The caps count the agents that run (ADR 0028): a run that waits on the publisher has none, so
-// it holds no slot, and one that waits on the reviewer holds the reviewer's.
+// it holds no slot, and one that waits on the reviewer holds the reviewer's. So a run between two
+// stages (ADR 0029), which is awaiting, holds none, and one whose responder works holds one.
 func TestCapsCountRunningAgentsByPhase(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

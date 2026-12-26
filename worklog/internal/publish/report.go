@@ -73,6 +73,8 @@ type Report struct {
 	Changes []Change `json:"changes"` // bottom of the stack first
 	// Followups are filed whatever becomes of the changes.
 	Followups []ReportFollowup `json:"followups"`
+	// Responses answer the recommendations in AskedFile; only an IN_REVIEW report has them.
+	Responses []Response `json:"responses"`
 	// Hash is the hex SHA-256 of the file as read. ParseReport sets it; it is not in the file.
 	Hash string `json:"-"`
 }
@@ -131,8 +133,8 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 		if !IsWaitingSummary(rep.Summary) {
 			return Report{}, fmt.Errorf("a %s summary must start with %s", ReportWaiting, backtickOr(waitingPrefixes))
 		}
-		if len(rep.Changes) > 0 {
-			return Report{}, fmt.Errorf("a %s report has no changes", ReportWaiting)
+		if len(rep.Changes) > 0 || len(rep.Responses) > 0 {
+			return Report{}, fmt.Errorf("a %s report has no changes and no responses", ReportWaiting)
 		}
 	case ReportInReview:
 		if len(rep.Changes) == 0 {
@@ -161,6 +163,9 @@ func ParseReport(data []byte, bookmark func(name string) error) (Report, error) 
 			return Report{}, fmt.Errorf("change %d: %w", i+1, err)
 		}
 		rep.Changes[i].Title = title
+	}
+	if err := parseResponses(rep.Responses); err != nil {
+		return Report{}, err
 	}
 	if len(rep.Followups) > MaxFollowups {
 		return Report{}, fmt.Errorf("%d followups, at most %d", len(rep.Followups), MaxFollowups)

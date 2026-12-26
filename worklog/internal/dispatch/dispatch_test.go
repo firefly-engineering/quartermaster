@@ -1686,6 +1686,56 @@ func TestReviewSandboxed(t *testing.T) {
 	}
 }
 
+// A later stage's agent is a new one, though the implementer's pane is still open: its tab
+// closes first, the files are in the checkout, and the run stays sandboxed, with no record
+// written.
+func TestStageStartsANewAgent(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	playpen, claude, dir := f.sandboxed(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := f.records(t)
+	// The implementer left its recommendations file as a link out of the checkout.
+	outside := filepath.Join(t.TempDir(), "victim")
+	write(t, outside, "kept")
+	at := filepath.Join(res.Workspace, publish.AskedFile)
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, at); err != nil {
+		t.Fatal(err)
+	}
+	// And a directory where a second file goes.
+	second := publish.ReportDir + "/second"
+	write(t, filepath.Join(res.Workspace, second, "in-the-way"), "x")
+
+	got, err := f.d.Stage(context.Background(), StageRun{ID: "r-11", Repo: "o/r", WS: res.Workspace,
+		Prompt: "Answer them.", Files: map[string][]byte{publish.AskedFile: []byte("asked\n"), second: []byte("2\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane == "" || got.Pane == res.Pane || got.Harness == "" || got.Model == "" || got.Session == "" {
+		t.Errorf("started %+v, implementer in %s", got, res.Pane)
+	}
+	policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
+	start := "paste " + got.Pane + " " + playpen + " run --policy " + policy + " --profile qm-o-r --agent claude -- " + claude
+	if w := f.rex.Writes(); !strings.Contains(w, "close w1/t9\n") || !strings.Contains(w, start) || !strings.Contains(w, "Answer them.") {
+		t.Errorf("rex writes:\n%s\nwant the start:\n%s", w, start)
+	}
+	if b, err := os.ReadFile(at); err != nil || string(b) != "asked\n" {
+		t.Errorf("file %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "kept" {
+		t.Errorf("written through the link: %q, %v", b, err)
+	}
+	if f.records(t) != records {
+		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}
+
 // A reviewer never runs unsandboxed: with no sandboxed channel for its tier, nothing starts.
 func TestReviewNeedsASandbox(t *testing.T) {
 	t.Parallel()

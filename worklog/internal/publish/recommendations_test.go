@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const (
@@ -104,20 +105,56 @@ func TestRecommendationsFormat(t *testing.T) {
 	}
 }
 
-// Every item is listed in the PR's body, under the publisher's text rules.
+// Every item is listed in the PR's body, with its round and its response, under the publisher's
+// text rules.
 func TestWithRecommendations(t *testing.T) {
 	t.Parallel()
 	if got := WithRecommendations("body\n", nil); got != "body\n" {
 		t.Errorf("empty: %q", got)
 	}
-	got := WithRecommendations("body\n", []Recommendation{
-		{Class: Blocking, File: "a.go", Line: 2, Text: "ask @alice, this fixes #9"},
-		{Class: Advice, File: "b/c.go", Line: 4, Text: "rename"},
+	got := WithRecommendations("body\n", []ReviewItem{
+		{Round: 1, Recommendation: Recommendation{Class: Blocking, File: "a.go", Line: 2, Text: "ask @alice, this fixes #9"}, Answer: AnswerDone},
+		{Round: 1, Recommendation: Recommendation{Class: Advice, File: "b/c.go", Line: 4, Text: "rename"}, Answer: AnswerDeclined, Reason: "cc @bob"},
+		{Round: 2, Recommendation: Recommendation{Class: Advice, File: "b/c.go", Line: 5, Text: "shorter"}},
 	})
-	for _, want := range []string{"body\n\n", "## Review recommendations", "- **blocking** `a.go:2`: ask `@alice`, this fixes `#9`\n",
-		"- **advice** `b/c.go:4`: rename\n"} {
+	for _, want := range []string{"body\n\n", "## Review recommendations",
+		"- **blocking** `a.go:2` (round 1): ask `@alice`, this fixes `#9`\n  - done\n",
+		"- **advice** `b/c.go:4` (round 1): rename\n  - declined: cc `@bob`\n",
+		"- **advice** `b/c.go:5` (round 2): shorter\n  - open\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+}
+
+// The body stays under GitHub's limit: the texts are cut, then the oldest items left out.
+func TestWithRecommendationsFitsGitHub(t *testing.T) {
+	t.Parallel()
+	list := func(n int) []ReviewItem {
+		out := make([]ReviewItem, n)
+		for i := range out {
+			out[i] = ReviewItem{Round: i/MaxRecommendations + 1, Answer: AnswerDeclined, Reason: strings.Repeat("é", MaxReason),
+				Recommendation: Recommendation{Class: Advice, File: "a.go", Line: i + 1, Text: strings.Repeat("é", MaxRecommendationText)}}
+		}
+		return out
+	}
+	report := strings.Repeat("b", MaxChangeBody)
+	for _, c := range []struct {
+		body    string
+		items   int
+		dropped bool
+	}{
+		{"short", 40, false},
+		{report, 40, false},
+		{report, 1000, true},
+	} {
+		got := WithRecommendations(c.body, list(c.items))
+		last := "`a.go:" + strconv.Itoa(c.items) + "`"
+		if n := utf8.RuneCountInString(got); n > maxBody-followupsRoom || !strings.Contains(got, last) {
+			t.Errorf("%d items: %d characters, or the last is gone", c.items, n)
+		}
+		if strings.Contains(got, "do not fit here") != c.dropped || !c.dropped && !strings.Contains(got, "`a.go:1`") {
+			t.Errorf("%d items: dropped %v wanted %v", c.items, !c.dropped, c.dropped)
 		}
 	}
 }

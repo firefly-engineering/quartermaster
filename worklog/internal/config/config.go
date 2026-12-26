@@ -141,6 +141,21 @@ type ReviewStage struct {
 	// directories, relative to the repository's root. DefaultReviewDocs when nil; those that do
 	// not exist are left out.
 	Docs []string `toml:"docs"`
+	// Rounds is how many reviews a run gets, at least 1: the last is never followed by a
+	// response. DefaultReviewRounds when nil.
+	Rounds *int `toml:"rounds"`
+}
+
+// DefaultReviewRounds is a review stage's cap of rounds unless `stages.review.rounds` says
+// otherwise.
+const DefaultReviewRounds = 2
+
+// MaxRounds is the stage's cap of review rounds.
+func (r ReviewStage) MaxRounds() int {
+	if r.Rounds == nil {
+		return DefaultReviewRounds
+	}
+	return *r.Rounds
 }
 
 // ReviewTier is the tier a reviewer runs at unless `stages.review.tier` says otherwise.
@@ -1388,6 +1403,9 @@ func validateStages(cfg Config) error {
 			return nil
 		}
 		from = "." + from
+		if r.MaxRounds() < 1 {
+			return fmt.Errorf("%s%s.rounds: %d, want at least 1 review", where, from, r.MaxRounds())
+		}
 		tier := cmp.Or(r.Tier, ReviewTier)
 		if !slices.Contains(tiers, tier) {
 			return fmt.Errorf("%s%s.tier %q: not a tier; want one of %s", where, from, tier, strings.Join(tiers, ", "))

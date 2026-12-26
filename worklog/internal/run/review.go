@@ -65,11 +65,16 @@ func (d Deps) issue(ctx context.Context, ref note.Ref) (tracker.Issue, error) {
 // reviewer has stopped: one left by an earlier report's is ignored, and one the reviewer is still
 // writing waits.
 func (d Deps) reviewFacts(ctx context.Context, f *publish.Facts, rec *record.Record, repo, run string) error {
-	if d.SandboxDir == "" {
-		return errors.New("review: no sandbox state directory to read recommendations from")
-	}
 	for _, h := range f.Heads {
 		f.Commits = append(f.Commits, h.Commit)
+	}
+	// A response is read by a new review: what the last one wrote is not of it, even when the
+	// response changed no commit.
+	if rec.Stage == record.StageRespond {
+		return nil
+	}
+	if d.SandboxDir == "" {
+		return errors.New("review: no sandbox state directory to read recommendations from")
 	}
 	f.Recommendations, f.ReviewFault = readRecommendations(sandbox.ReviewDir(d.SandboxDir, repo, run))
 	// Commits that are not the run's refuse the file as a whole.
@@ -139,20 +144,30 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 	if err != nil {
 		return "", err
 	}
+	tickets, err := d.tickets(ctx, rec, members)
+	if err != nil {
+		return "", err
+	}
+	return d.Review(ctx, dispatch.ReviewRun{
+		Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier,
+		Prompt: reviewPrompt(repo, rec.WS, tickets, fork, top, docs, changes, commits),
+	})
+}
+
+// tickets is the text of the work rec's run was given: each member's of a batch, else its own.
+func (d Deps) tickets(ctx context.Context, rec *record.Record, members []*record.Record) (string, error) {
 	of := members
 	if len(of) == 0 {
 		of = []*record.Record{rec}
 	}
-	tickets := make([]string, len(of))
+	out := make([]string, len(of))
+	var err error
 	for i, r := range of {
-		if tickets[i], err = d.ticket(ctx, r); err != nil {
+		if out[i], err = d.ticket(ctx, r); err != nil {
 			return "", err
 		}
 	}
-	return d.Review(ctx, dispatch.ReviewRun{
-		Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier,
-		Prompt: reviewPrompt(repo, rec.WS, strings.Join(tickets, "\n\n"), fork, top, docs, changes, commits),
-	})
+	return strings.Join(out, "\n\n"), nil
 }
 
 // ticket is the text of the work rec was given: its issue's title and body, read from its
@@ -163,7 +178,7 @@ func (d Deps) ticket(ctx context.Context, rec *record.Record) (string, error) {
 	}
 	is, err := d.issue(ctx, rec.Ref)
 	if err != nil {
-		return "", fmt.Errorf("the ticket %s for the reviewer: %w", rec.Ref, err)
+		return "", fmt.Errorf("the ticket %s: %w", rec.Ref, err)
 	}
 	return "The ticket, " + rec.Ref.String() + ", titled " + quoted(is.Title) + ":\n\n" + fenced(is.Body), nil
 }
