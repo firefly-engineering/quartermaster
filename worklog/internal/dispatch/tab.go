@@ -2,11 +2,16 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
+
+// ErrOtherPanes is wrapped in the error CloseOwnTab returns when the pane's tab holds other panes
+// too, so the tab stays open until only that pane remains.
+var ErrOtherPanes = errors.New("holds other panes")
 
 // Kept is why CloseTab leaves a fresh dispatch's tab open: its agent was renamed, or is not idle
 // or done.
@@ -42,7 +47,8 @@ func CloseTab(ctx context.Context, c rex.Client, agents func(context.Context) ([
 
 // CloseOwnTab is CloseTab for the tab of an agent started in the project's own checkout, as a
 // triage's is: ours says whether the agent in pane is the one started there, by its name, and a
-// tab that holds another pane too stays, since the developer arranged it.
+// tab that holds another pane too stays (returning an error wrapping ErrOtherPanes), since the
+// developer arranged it.
 func CloseOwnTab(ctx context.Context, c rex.Client, agents func(context.Context) ([]rex.Agent, error), pane string, ours func(rex.Agent) bool) (tab string, err error) {
 	return closeTab(ctx, c, agents, pane, ours, true)
 }
@@ -79,7 +85,7 @@ func closeTab(ctx context.Context, c rex.Client, agents func(context.Context) ([
 		case err != nil:
 			return "", err
 		case len(panes) != 1:
-			return "", fmt.Errorf("the tab of pane %s holds other panes: it closes once it holds only that one", pane)
+			return "", fmt.Errorf("the tab of pane %s %w: it closes once it holds only that one", pane, ErrOtherPanes)
 		}
 	}
 	err = c.TabClose(ctx, p.Tab)

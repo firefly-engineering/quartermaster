@@ -46,6 +46,9 @@ func (r *run) refreshNote(ctx context.Context) error {
 	for _, held := range done.Held {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s: publish held: %s\n", held.Item, held.Reason)
 	}
+	for _, kept := range done.KeptTabs {
+		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s: tab kept since %s: %s\n", kept.Item, kept.Since.UTC().Format(time.RFC3339), kept.Reason)
+	}
 	for _, w := range done.Warnings {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s\n", w)
 	}

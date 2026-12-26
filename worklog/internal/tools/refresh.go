@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -25,6 +26,7 @@ type RefreshOutput struct {
 	Applied      []refresh.Applied `json:"applied" jsonschema:"what the evidence proved and refresh changed, in record-id order"`
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the records refresh checked and left as they were, and why"`
 	Held         []refresh.Held    `json:"held,omitempty" jsonschema:"the sandboxed runs whose publish was held for the signing agent, and why"`
+	KeptTabs     []refresh.KeptTab `json:"kept_tabs,omitempty" jsonschema:"the DONE or DROPPED records whose tabs refresh could not close because their agents are working or blocked, once that has lasted longer than the configured time"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
 	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a deprecated config key; none when all is well"`
 }
@@ -104,6 +106,9 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if err := plan.KeepRead(); err != nil {
 		warnings = append(warnings, err.Error())
 	}
+	if err := plan.KeepKeptTabs(); err != nil {
+		warnings = append(warnings, err.Error())
+	}
 	if listErr != nil {
 		warnings = append(warnings, "records that could not be read: "+listErr.Error())
 	}
@@ -112,7 +117,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	}
 	w := recordWritten(filepath.Join(vault, record.Dir), res)
 	return RefreshOutput{Written: Written(w),
-		Applied: applied, SkippedItems: skipped, Held: plan.Held(), Rituals: rituals, Warnings: warnings}, nil
+		Applied: applied, SkippedItems: skipped, Held: plan.Held(), KeptTabs: plan.KeptTabs(), Rituals: rituals, Warnings: warnings}, nil
 }
 
 // reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved. A router
@@ -124,8 +129,9 @@ func (d Deps) reconciler() refresh.Reconciler {
 	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
 	changes, _ := trk.GitHub.(tracker.ChangeReader)
 	return refresh.Reconciler{
-		Watch:   &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
-		Tracker: trk, Rex: d.Host.Rex,
+		Watch:    &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
+		KeptTabs: &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
+		Tracker:  trk, Rex: d.Host.Rex,
 		JJ: refresh.Command("jj", d.Host.JJ), Git: refresh.Command("git", d.Host.Git),
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,

@@ -57,6 +57,9 @@ type Deps struct {
 	// CacheDir is where refresh keeps what it read of GitHub, beside the ETag cache; "" keeps
 	// nothing, so every refresh reads every open record.
 	CacheDir string
+	// StateDir is the worklog's state directory, where refresh keeps kept-tab timestamps
+	// (kept-tabs.json); "" keeps nothing across refreshes.
+	StateDir string
 	Ritual   ritual.Runner // runs a ritual's check, stdout discarded; nil fails every check to start
 	// Act runs a ritual's action, or a review's tuicr, in the terminal it is called from, with
 	// the standard streams of that process, so the developer can answer it; nil runs none

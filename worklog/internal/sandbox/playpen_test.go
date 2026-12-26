@@ -100,9 +100,14 @@ profiles:
       - path: /state/runs/o/r/issue-1/jj.toml
     env:
       set:
+        GH_PAGER: cat
+        GH_PROMPT_DISABLED: "1"
         GIT_CONFIG_NOSYSTEM: "1"
+        GIT_PAGER: cat
         HOME: !area qm-o-r/home
         JJ_CONFIG: /state/runs/o/r/issue-1/jj.toml
+        JJ_PAGER: cat
+        PAGER: cat
         PATH: /nix/store/bbb-go/bin:/usr/bin:/bin:/usr/sbin:/sbin
     credentials:
       - host: api.anthropic.com
@@ -169,9 +174,14 @@ profiles:
       - path: /state/runs/o/r/issue-1/review/jj.toml
     env:
       set:
+        GH_PAGER: cat
+        GH_PROMPT_DISABLED: "1"
         GIT_CONFIG_NOSYSTEM: "1"
+        GIT_PAGER: cat
         HOME: !area qm-o-r-review/home
         JJ_CONFIG: /state/runs/o/r/issue-1/review/jj.toml
+        JJ_PAGER: cat
+        PAGER: cat
         PATH: /usr/bin:/bin:/usr/sbin:/sbin
     credentials:
       - host: api.anthropic.com

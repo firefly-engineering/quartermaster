@@ -1185,6 +1185,8 @@ func TestTickRefreshes(t *testing.T) {
 			0, "refreshed the note: 2 change(s)", "", false},
 		{"a refresh that holds a publish", `echo '{"applied":[],"skipped_items":[{"item":"quartermaster-486","reason":"publish held: signing failed: Couldn'\''t sign message (signer): agent refused operation; retried next refresh"}],"held":[{"item":"quartermaster-486","ref":"o/m#486","reason":"signing failed: Couldn'\''t sign message (signer): agent refused operation"}]}'`,
 			0, "bosun: refresh: quartermaster-486: publish held: signing failed: Couldn't sign message (signer): agent refused operation\n", "", false},
+		{"a refresh that reports a kept tab", `echo '{"applied":[],"skipped_items":[],"kept_tabs":[{"item":"quartermaster-638","ref":"o/m#638","reason":"its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done","since":"2026-12-26T12:00:00Z"}]}'`,
+			0, "bosun: refresh: quartermaster-638: tab kept since 2026-12-26T12:00:00Z: its worker quartermaster-638 in pane w1/p1 is working: its tab closes once it is idle or done\n", "", false},
 		{"a refresh that changes nothing", `echo '{"applied":[],"skipped_items":[{"id":"a"}]}'`, 0, "", "", false},
 		{"a failing refresh", `echo "gh exploded" >&2; exit 1`, 1, "", "refresh: worklog note refresh", true},
 	}

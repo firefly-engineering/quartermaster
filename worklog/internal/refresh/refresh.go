@@ -127,6 +127,9 @@ type Reconciler struct {
 	// Watch reads the records' GitHub issues by what changed (watch.go); nil reads each through
 	// Tracker.
 	Watch *Watch
+	// KeptTabs tracks DONE or DROPPED records whose tabs stay open because their agents are
+	// working or blocked (kept.go); nil reports none.
+	KeptTabs *KeptTabs
 }
 
 // Applied is one change refresh made to the note.
@@ -170,17 +173,19 @@ type Held struct {
 // Plan is the evidence gathered from one read of the records: the changes it proves, and the
 // records it proves nothing about.
 type Plan struct {
-	moves    []move
-	skipped  []Skipped
-	held     []Held
-	warnings []string
-	panes    []paneOp            // what records say of their panes (panes.go), changed after the moves
-	oldPanes []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
-	triage   []triageOp          // the triage records' changes (triage.go), made after the moves
-	followed []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
-	spares   []spare             // runs' spare checkouts removed (spare.go), made after the moves
-	watch    watched             // what was read of GitHub, kept by KeepRead (watch.go)
-	hold     *run.Hold           // the run lock, when a record had a run
+	moves     []move
+	skipped   []Skipped
+	held      []Held
+	keptTabs  []KeptTab
+	warnings  []string
+	panes     []paneOp            // what records say of their panes (panes.go), changed after the moves
+	oldPanes  []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
+	triage    []triageOp          // the triage records' changes (triage.go), made after the moves
+	followed  []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
+	spares    []spare             // runs' spare checkouts removed (spare.go), made after the moves
+	watch     watched             // what was read of GitHub, kept by KeepRead (watch.go)
+	keptState keptSnapshot        // kept-tab timestamps, saved by KeepKeptTabs (kept.go)
+	hold      *run.Hold           // the run lock, when a record had a run
 }
 
 // Err is why the plan could not be gathered: the run lock was not taken.
@@ -194,6 +199,13 @@ func (p Plan) Close() { p.hold.Close() }
 // order.
 func (p Plan) Held() []Held {
 	return slices.Clone(p.held)
+}
+
+// KeptTabs returns the DONE or DROPPED records whose tabs Gather could not close because their
+// agents are working or blocked, once that has lasted longer than the configured time, in
+// record-id order.
+func (p Plan) KeptTabs() []KeptTab {
+	return slices.Clone(p.keptTabs)
 }
 
 func (p *Plan) recordHeld(m move, held string) {
@@ -231,12 +243,14 @@ type move struct {
 // gatherer is one Gather's state: what it asked once and reuses.
 type gatherer struct {
 	Reconciler
-	refs       map[note.Ref]evidence
-	members    map[string][]*record.Record // a batch's members, by the batch's id
-	agentList  []agent
-	agentsErr  error
-	agentsRead bool
-	watched    watched
+	refs        map[note.Ref]evidence
+	members     map[string][]*record.Record // a batch's members, by the batch's id
+	agentList   []agent
+	agentsErr   error
+	agentsRead  bool
+	watched     watched
+	keptRunning []keptObservation
+	keptUnknown map[keptKey]bool
 }
 
 // Gather asks GitHub and rex about every record of recs that is not DONE or DROPPED, in the
@@ -302,6 +316,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: rec.Ref.String(), Reason: reason})
 		}
 	}
+	g.settleKeptTabs(&p)
 	return p
 }
 
@@ -456,7 +471,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		c := m
 		c.To, c.state, c.Pane = from.String(), from, rec.Pane
 		var reason string
-		if c.Tab, reason = g.closeTab(ctx, c.Pane, rec.WS); reason == "" {
+		if c.Tab, _, reason = g.closeTab(ctx, c.Pane, rec.WS); reason == "" {
 			p.moves = append(p.moves, c)
 			return
 		}
@@ -567,8 +582,9 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 // same. rec has a ws.
 func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Record) (move, string) {
 	if rec.Pane != "" {
-		tab, reason := g.closeTab(ctx, rec.Pane, rec.WS)
+		tab, kept, reason := g.closeTab(ctx, rec.Pane, rec.WS)
 		if reason != "" {
+			g.noteKeptTab(rec, rec.Pane, kept, kept == nil, reason)
 			return m, reason
 		}
 		m.Pane, m.Tab = rec.Pane, tab

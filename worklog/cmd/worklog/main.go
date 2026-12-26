@@ -797,6 +797,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 	return tools.Deps{Wrote: wrote, Config: cfg, Meter: quotaMeter(cfg, h), Now: h.now, Host: ht,
 		GHCache:  ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		CacheDir: cacheDir(h.getenv, h.home),
+		StateDir: stateDir(h, "quartermaster", "worklog"),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, ht), Format: formatter(h),
