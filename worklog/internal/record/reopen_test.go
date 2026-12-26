@@ -2,57 +2,31 @@ package record
 
 import (
 	"errors"
-	"slices"
 	"testing"
 
-	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
-// Every (kind, state) pair, and who may reopen it.
+// The table itself is vocab's, tested there: here, that a record's own state, kind, phase and
+// checkbox reach it, and what a refusal is.
 func TestCheckReopen(t *testing.T) {
-	states := []note.State{note.Todo, note.InProgress, note.InReview, note.Waiting, note.Done, note.Dropped}
-	all := []Requester{ByDeveloper, ByBosun, ByClaim, ByRefresh, ByRituals}
-	dev := []Requester{ByDeveloper}
-	type pair struct {
-		kind  Kind
-		state note.State
-	}
-	want := map[pair][]Requester{
-		{KindIssue, note.Done}:       {ByDeveloper, ByBosun},
-		{KindIssue, note.Dropped}:    dev,
-		{KindBatch, note.Done}:       dev,
-		{KindBatch, note.Dropped}:    dev,
-		{KindDecision, note.Done}:    dev,
-		{KindDecision, note.Dropped}: dev,
-		{KindTriage, note.Done}:      {ByDeveloper, ByBosun, ByClaim, ByRefresh},
-		{KindTriage, note.Dropped}:   dev,
-		{KindRitual, note.Done}:      {ByDeveloper, ByRituals},
-		{KindRitual, note.Dropped}:   dev,
-		{KindEvent, note.Done}:       dev,
-		{KindEvent, note.Dropped}:    dev,
-		{KindSend, note.Done}:        dev,
-		{KindSend, note.Dropped}:     dev,
-		// a manual action: none
-	}
-	for _, kind := range vocab.Kinds() {
-		for _, state := range states {
-			for _, by := range all {
-				r := &Record{ID: "x", Kind: kind, State: state, Summary: "why"}
-				err := r.CheckReopen(by)
-				if ok := slices.Contains(want[pair{kind, state}], by); ok != (err == nil) {
-					t.Errorf("%s %s by %s: %v, want reopens %v", state, kind, by, err, ok)
-				}
-				if err != nil && !errors.Is(err, ErrNoReopen) {
-					t.Errorf("%s %s: %v is not ErrNoReopen", state, kind, err)
-				}
-			}
-		}
-	}
-	stalled := &Record{ID: "x", Kind: KindTriage, State: note.Waiting, Summary: "stalled: idle", Phase: PhaseStalled}
-	for _, by := range all {
-		if err := stalled.CheckReopen(by); (err == nil) != (by == ByDeveloper) {
-			t.Errorf("stalled triage by %s: %v", by, err)
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		r    Record
+		by   Requester
+		ok   bool
+	}{
+		{"done issue", Record{Kind: KindIssue, State: note.Done}, ByBosun, true},
+		{"done record with no kind", Record{State: note.Done}, ByBosun, true},
+		{"dropped issue", Record{Kind: KindIssue, State: note.Dropped}, ByBosun, false},
+		{"done event", Record{Kind: KindEvent, State: note.Done}, ByBosun, false},
+		{"ticked", Record{Kind: KindIssue, State: note.Done, Done: true}, ByDeveloper, false},
+		{"stalled triage", Record{Kind: KindTriage, State: note.Waiting, Phase: PhaseStalled}, ByDeveloper, true},
+		{"asking triage", Record{Kind: KindTriage, State: note.Waiting, Phase: PhaseQuestion}, ByDeveloper, false},
+	} {
+		if err := tt.r.CheckReopen(tt.by); (err == nil) != tt.ok || err != nil && !errors.Is(err, ErrNoReopen) {
+			t.Errorf("%s by %s: %v, want reopenable %v or ErrNoReopen", tt.name, tt.by, err, tt.ok)
 		}
 	}
 }

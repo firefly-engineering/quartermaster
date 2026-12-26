@@ -280,9 +280,9 @@ func TestTriageCaps(t *testing.T) {
 	t.Run("running agents hold it, a triage agent among them", func(t *testing.T) {
 		t.Parallel()
 		running := triageRecord(9, "IN_PROGRESS", "")
-		running.Pane = "p9"
+		running.Dispatch = &vocab.Marker{Pane: "p9"}
 		n := &notes{day: worklog.Day{Items: []worklog.Item{running,
-			{Repo: "o/r", ID: "r-8", State: "IN_PROGRESS", Ws: "/ws/issue-8"}}}}
+			{Repo: "o/r", ID: "r-8", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/ws/issue-8"}}}}}
 		cfg := triageCfg(4, "o/r") // the project's max is 3
 		if _, err := exec(t, n, gh, nil, cfg); err != nil {
 			t.Fatal(err)
@@ -325,7 +325,7 @@ func TestTriageStalledAgent(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			rec := triageRecord(1, "IN_PROGRESS", "")
-			rec.Pane = "s/p"
+			rec.Dispatch = &vocab.Marker{Pane: "s/p"}
 			n := &notes{day: worklog.Day{Items: []worklog.Item{rec}}}
 			p := Pass{Notes: n, GitHub: triageGH(t, newIssue(1, "ann")), Agents: &agents{status: map[string]string{"s/p": status}}}
 			if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
@@ -415,7 +415,7 @@ func TestRepeatedTriagePreflight(t *testing.T) {
 			is := newIssue(1, "ann")
 			is.Comments = []tracker.Comment{said("ann", disclaimer), said("ann", "approve")}
 			rec := triageRecord(1, c.state, "")
-			rec.Model, rec.Harness = "opus-high", "claude"
+			rec.Dispatch = &vocab.Marker{Model: "opus-high", Harness: "claude"}
 			n := &notes{}
 			if c.state == "DONE" {
 				n.closed = map[string]worklog.Item{rec.ID: rec}
@@ -584,7 +584,7 @@ func TestTriageOpensAWorkspaceATickAhead(t *testing.T) {
 func TestTriageSkipsHandSentRecordOnce(t *testing.T) {
 	t.Parallel()
 	rec := triageRecord(1, "TODO", "")
-	rec.Pane = "w1/p1"
+	rec.Dispatch = &vocab.Marker{Pane: "w1/p1"}
 	n := &notes{day: worklog.Day{Items: []worklog.Item{rec}}}
 	gh := triageGH(t, newIssue(1, "ann"))
 	ready := readystate.Open("", time.Now())
@@ -608,7 +608,7 @@ func TestTriageSkipsHandSentRecordOnce(t *testing.T) {
 	}
 
 	// Once refresh drops the dead pane, the next pass dispatches it.
-	n.day.Items[0].Pane = ""
+	n.day.Items[0].Dispatch = &vocab.Marker{Pane: ""}
 	if err := (Pass{Notes: n, GitHub: gh, Ready: ready}).Run(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}

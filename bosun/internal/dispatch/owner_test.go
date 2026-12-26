@@ -9,6 +9,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // wildcardCfg is a config whose acme/* wildcard is expanded over the repos, of which only those
@@ -107,7 +108,7 @@ func TestWildcardAtCapsSearchesNothing(t *testing.T) {
 	f.Add(ready("acme/web", 1))
 	cfg := wildcardCfg(t, nil, nil)
 	cfg.Dispatch.Max = 1
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "acme/web", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "acme/web", ID: "x", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w"}}}}}
 	if _, err := exec(t, n, f, nil, cfg); err != nil {
 		t.Fatal(err)
 	}

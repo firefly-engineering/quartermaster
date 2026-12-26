@@ -64,11 +64,11 @@ func (n *note) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item, 
 	return n.items[len(n.items)-1], nil
 }
 
-func (n *note) Transition(_ context.Context, id, to, summary string) error {
+func (n *note) Transition(_ context.Context, id, to, summary string) (worklog.Item, error) {
 	n.log = append(n.log, fmt.Sprintf("transition %s %s %q", id, to, summary))
 	i := slices.IndexFunc(n.items, func(x worklog.Item) bool { return x.ID == id })
 	n.items[i].State = to
-	return nil
+	return n.items[i], nil
 }
 
 // tick is one tick: the reports go to a new recorder, then are flushed.

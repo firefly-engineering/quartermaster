@@ -659,7 +659,8 @@ terminal but for that restatement and a **reopen**, back to `TODO`
 removing its checkout and dropping `ws` ([§9.2]), is not a transition: its state stays.
 
 A reopen is no `item_transition`. Who may reopen what is one table, which one function enforces
-(`worklog/internal/record`); a pair it does not list is refused:
+(`vocab.Record.Reopenable`, which bosun asks too); a pair it does not list is refused, and a
+record with no kind counts as an `issue`:
 
 | Requester | From | Kinds |
 |---|---|---|

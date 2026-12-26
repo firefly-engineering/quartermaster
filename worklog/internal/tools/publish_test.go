@@ -68,7 +68,7 @@ func testPublishRefusal(t *testing.T, applied bool) {
 		t.Errorf("got %+v", got)
 	}
 	r := d.rec(t, "r-7")
-	if v, err := recordView(r); err != nil || v.Phase != string(record.PhaseRefused) {
+	if v, err := recordView(r); err != nil || v.Phase != record.PhaseRefused {
 		t.Errorf("view %+v, %v", v, err)
 	}
 	if r.State != note.Waiting || r.Phase != record.PhaseRefused {

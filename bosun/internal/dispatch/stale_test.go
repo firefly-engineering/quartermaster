@@ -35,7 +35,7 @@ func (n *eventNotes) UpsertItem(ctx context.Context, it worklog.NewItem) (worklo
 	return rec, nil
 }
 
-func (n *eventNotes) Transition(ctx context.Context, id, to, summary string) error {
+func (n *eventNotes) Transition(ctx context.Context, id, to, summary string) (worklog.Item, error) {
 	i := slices.IndexFunc(n.day.Items, func(it worklog.Item) bool { return it.ID == id })
 	if i >= 0 && to == "DONE" {
 		it := n.day.Items[i]
@@ -180,7 +180,7 @@ func TestStaleSkipClosesWhenTheProjectIsSwitchedOff(t *testing.T) {
 func TestStaleSkipReasons(t *testing.T) {
 	t.Parallel()
 	rec := func(state, pane string) worklog.Item {
-		return worklog.Item{Repo: "o/r", Kind: "issue", ID: "r-1", State: state, Ref: "o/r#1", Pane: pane}
+		return worklog.Item{Repo: "o/r", Kind: "issue", ID: "r-1", State: state, Ref: "o/r#1", Dispatch: &vocab.Marker{Pane: pane}}
 	}
 	for _, tt := range []struct {
 		name  string
@@ -189,7 +189,7 @@ func TestStaleSkipReasons(t *testing.T) {
 	}{
 		{"full cap", func(s *staleTicks) {
 			s.cfg.Dispatch.Max = 1
-			s.n.day.Items = []worklog.Item{{Repo: "o/z", ID: "z", State: "IN_PROGRESS", Ws: "/w/z"}}
+			s.n.day.Items = []worklog.Item{{Repo: "o/z", ID: "z", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w/z"}}}
 		}, false},
 		{"open blocker", func(s *staleTicks) {
 			s.gh = trackertest.New(t)

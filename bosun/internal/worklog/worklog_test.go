@@ -190,7 +190,7 @@ func TestUpsertItem(t *testing.T) {
 	if err := c.Dispatch(t.Context(), it.ID, Fresh); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Transition(t.Context(), it.ID, "WAITING", "question: x"); err != nil {
+	if _, err := c.Transition(t.Context(), it.ID, "WAITING", "question: x"); err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"item":"acme-eng-412","mode":"fresh","unattended":true}`; got[1][2] != "dispatch" || got[1][3] != want {

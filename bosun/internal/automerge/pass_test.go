@@ -63,9 +63,9 @@ type fakeNotes struct {
 	moveErr error
 }
 
-func (f *fakeNotes) Transition(_ context.Context, id, to, summary string) error {
+func (f *fakeNotes) Transition(_ context.Context, id, to, summary string) (worklog.Item, error) {
 	f.moves = append(f.moves, id+" "+to+" "+summary)
-	return f.moveErr
+	return worklog.Item{ID: id, State: to, Summary: summary}, f.moveErr
 }
 
 func (f *fakeNotes) Project(context.Context, string) (worklog.Project, error) {

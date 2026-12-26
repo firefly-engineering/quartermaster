@@ -1,7 +1,8 @@
-// Package vocab is what the worklog and bosun both know about a record: the names of its states,
-// kinds and run phases, the texts that cross the worklog's CLI between them, and what follows
-// from a ref (its record's id, its branch) and from a `pr` value. Names and pure functions only:
-// it imports nothing of worklog/ or bosun/, which cannot import each other's internals
+// Package vocab is what the worklog and bosun both know about a record: its shape as the
+// worklog's CLI prints it, with who claims and who may reopen it, the names of its states,
+// kinds and run phases, the texts that cross that CLI between them, and what follows
+// from a ref (its record's id, its branch) and from a `pr` value. Names, plain types and pure
+// functions only: it imports nothing of worklog/ or bosun/, which cannot import each other's internals
 // (ADR 0015).
 package vocab
 
@@ -24,10 +25,6 @@ const (
 
 // Terminal reports whether a record in state is finished: DONE or DROPPED.
 func Terminal(state string) bool { return state == Done || state == Dropped }
-
-// Claimed reports whether a record in state claims its issue: any state but TODO, which is the
-// backlog (ADR 0021).
-func Claimed(state string) bool { return state != Todo }
 
 // Kind is what a record is, its `kind` key (ADR 0021).
 type Kind string

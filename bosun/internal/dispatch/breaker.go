@@ -56,18 +56,17 @@ func (r *run) breakerState(ctx context.Context, reader tracker.Triager, repo str
 		}
 		// A record that became the issue's work, or went back to TODO, ended some other way.
 		if rec.Kind == vocab.KindTriage && rec.State == vocab.InProgress {
-			moved, err := r.stalledTriage(ctx, rec, t.Ref.String())
-			if err != nil {
+			var moved bool
+			if rec, moved, err = r.stalledTriage(ctx, rec, t.Ref.String()); err != nil {
 				return err
 			}
 			if !moved {
 				continue
 			}
-			rec.State, rec.Phase = vocab.Waiting, vocab.PhaseStalled
 			// The pass's own copy too, so that it is not moved again.
 			for i, it := range r.byRef[rec.Ref] {
 				if it.ID == rec.ID {
-					r.byRef[rec.Ref][i].State, r.byRef[rec.Ref][i].Phase = rec.State, rec.Phase
+					r.byRef[rec.Ref][i] = rec
 				}
 			}
 		}

@@ -509,7 +509,7 @@ An issue is never picked when:
   closed one: the issue is skipped, and the pass says so, with the command that starts it
   (`skipped: ^id is DONE (to start it: worklog note item '{"id":"id","reopen":true,"kind":"issue"}')`).
   The exceptions are a `DONE` triage record, which finished the triage and not the work, and a
-  `DONE` issue record whose issue was **reopened on its tracker** since: bosun reopens the record
+  `DONE` issue record (or one with no kind) whose issue was **reopened on its tracker** since: bosun reopens the record
   ([spec §4.3](spec.md#43-transitions)) and dispatches it. That is a GitHub `reopened` event, a
   Linear move from a closed workflow state to an open one, or a beadwork history `reopen` entry,
   dated on or after the day the record closed and later than the one bosun last reopened it for
@@ -517,8 +517,8 @@ An issue is never picked when:
   that finishes and leaves its issue open and ready is not started again. A `DROPPED` record is
   the developer's to reopen. A `TODO` record
   is the backlog: it is dispatched as it is, with no second record and its own tier, whether a
-  failed pass left it or the developer filed it, as long as it is of kind `issue`; a `TODO`
-  record of another kind (a triage, a decision) is not work to start, and the issue is skipped
+  failed pass left it or the developer filed it, as long as it says kind `issue`; a `TODO`
+  record of another kind (a triage, a decision), or of none, is not work to start, and the issue is skipped
   with that said (`skipped: ^id is a TODO decision record, not an issue`). `refresh` closes a
   triage record once its issue is ready, so a `TODO` one left is a fault, and reads as one
   (`skipped: ^id is a TODO triage record of a ready issue: its triage record was not closed`). A dispatch the worklog

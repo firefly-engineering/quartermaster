@@ -177,5 +177,6 @@ func (r *run) dropBatch(ctx context.Context, id string) error {
 	if err != nil || !ok || it.Claimed() {
 		return err
 	}
-	return r.Notes.Transition(ctx, id, vocab.Dropped, "never started: its issues were grouped anew")
+	_, err = r.Notes.Transition(ctx, id, vocab.Dropped, "never started: its issues were grouped anew")
+	return err
 }
