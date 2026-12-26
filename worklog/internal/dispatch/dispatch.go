@@ -40,9 +40,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -88,7 +86,8 @@ type Dispatcher struct {
 	Sandbox sandbox.Playpen
 	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
 	// (send.Sender.Unattended), and any tab a fresh or session dispatch spawns gets
-	// Config.Dispatch.UnattendedLabelPrefix before its label.
+	// Config.Dispatch.UnattendedLabelPrefix before its label. A later stage (Review, Stage,
+	// Rework) is always unattended, whatever this says.
 	Unattended bool
 	// patience is how long a fresh dispatch waits for its agent to start; zero is rex's own.
 	patience time.Duration
@@ -225,15 +224,6 @@ func (j job) name() string {
 	return vocab.Branch(*j.ref)
 }
 
-// suffix ends the name of a fresh dispatch's agent, `<repo>-<suffix>`: a GitHub issue's number,
-// else its name.
-func (j job) suffix() string {
-	if j.ref != nil && !j.ref.Linear() && !j.ref.Beadwork() {
-		return strconv.Itoa(j.ref.N)
-	}
-	return j.name()
-}
-
 // projectOf is the project ref's work is done in: a GitHub ref's repo, a Linear ref's the repo
 // of its record, which a Linear ref must have (ADR 0013). A beadwork ref names its repo, and its
 // record, if it has one, must name that project: a private task is dispatched where it lives
@@ -330,215 +320,128 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, fmt.Errorf("neither projects.root nor projects.%q.path is set: a fresh dispatch needs the checkout", j.repo)
 	case d.Config.Dispatch.WorkspaceRoot == "":
 		return Result{}, errors.New("dispatch.workspace_root is not set")
-	case d.Host.Rex.Run == nil:
-		return Result{}, errors.New("rex not found on PATH")
-	}
-	// A record that ran before keeps its channel while it has headroom: an unblock goes back to
-	// the model that began the work.
-	on, err := channel.Resolver{Config: d.Config, Meter: d.Meter}.Tier(ctx, j.repo, rec.Tier, channel.Previous{Model: rec.Model, Harness: rec.Harness})
-	if err != nil {
-		return Result{}, fmt.Errorf("%s: a fresh dispatch needs the program to start: %w", rec.ID, err)
-	}
-	harness := on.Harness
-	res.Model, res.Harness = on.Model, on.HarnessName
-	if w := on.Warning(); w != "" {
-		res.Warnings = []string{w}
-	}
-	// What the launch lacks is said before anything is closed or made.
-	if lacks, _ := sandbox.Preflight(d.Config, d.Sandbox.Host.Env, on.HarnessName); len(lacks) > 0 {
-		return Result{}, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", rec.ID, strings.Join(lacks, "\n"))
-	}
-	sandboxCheckout := ""
-	if harness.Sandbox != "" {
-		sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
-	}
-	// Refused here, before anything is closed or made.
-	if sandboxCheckout == config.CheckoutWorkspace {
-		if err := d.Sandbox.CheckShared(); err != nil {
-			return Result{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
-		}
 	}
 	wsName := j.name()
 	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName)
 	// A record whose run was reworked works in the rework's checkout: a dispatch again goes on
 	// there.
-	suffix := j.suffix()
 	if at := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName+reworkSuffix); rec.WS == at {
 		wsName, ws = wsName+reworkSuffix, at
 	}
-	// The marker must be writable before anything is made that it would record.
-	if err := (note.Dispatch{Pane: "-", Workspace: ws}).Check(); err != nil {
-		return Result{}, fmt.Errorf("dispatch.workspace_root: %w", err)
+	// A record that ran before keeps its channel while it has headroom: an unblock goes back to
+	// the model that began the work.
+	l := &launch{
+		id: rec.ID, repo: j.repo, ws: ws, pane: rec.Pane, prevWS: rec.WS, rec: rec,
+		tier: rec.Tier, previous: channel.Previous{Model: rec.Model, Harness: rec.Harness}, unattended: d.Unattended,
 	}
-	if fi, err := os.Stat(checkout); err != nil || !fi.IsDir() {
-		return Result{}, fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
-	}
-	// The prompt is read first: a private task that cannot be read leaves nothing behind.
-	text, err := d.prompt(ctx, j, instruction, harness.Sandbox != "")
-	if err != nil {
-		return Result{}, err
-	}
-	// A dispatch again starts its worker where the last one stopped: that one's tab goes before
-	// anything is created, so two agents never write in one checkout, a refusal leaves nothing
-	// behind, and its name is free again.
-	if res.Closed, err = d.closePrevious(ctx, rec); err != nil {
-		return Result{}, err
-	}
-	// The marker is only one way to find that worker: a record whose marker was lost has none.
-	// Rex knows the agent by the name this dispatch is about to give.
-	_, repo, _ := strings.Cut(j.repo, "/")
-	named, err := d.closeNamed(ctx, rec, repo, suffix, ws)
-	if err != nil {
-		return Result{}, err
-	}
-	if named != "" {
-		if res.Closed != "" {
-			res.Closed += ", "
+	sandboxCheckout, bundled := "", false
+	l.check = func(on channel.Resolved) (err error) {
+		if on.Harness.Sandbox != "" {
+			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
 		}
-		res.Closed += named
-	}
-	// The project's workspace, created when it has none, goes before the checkout is made.
-	project, _, err := send.ProjectWorkspace(ctx, d.client(), d.Config.Projects, j.repo)
-	if err != nil {
-		return Result{}, err
-	}
-	// Naming the agent only reads, after the close that frees the name. Another agent may take
-	// the name before this one starts: nothing here guards that race.
-	taken, err := d.agentNames(ctx)
-	if err != nil {
-		return Result{}, err
-	}
-	agentName := send.AgentName(repo, suffix, taken)
-	if res.Reused, err = d.workspace(ctx, j.repo, checkout, ws, wsName, sandboxCheckout); err != nil {
-		return Result{}, err
-	}
-	res.Workspace = ws
-	// A sandboxed run starts with no report from the run before, so refresh never confuses an
-	// earlier report with this run's.
-	if res.Reused && harness.Sandbox != "" {
-		if err := removeReport(ws); err != nil {
-			return Result{}, fmt.Errorf("removing the previous run's report: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
-		}
-	}
-	// A clone reused for a sandboxed run cannot fetch: origin's branches go in as a file.
-	bundled := res.Reused && harness.Sandbox != "" && IsClone(ws)
-	if bundled {
-		if err := d.originBundle(ctx, checkout, ws); err != nil {
-			return Result{}, fmt.Errorf("bringing origin's branches into the clone: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
-		}
-	}
-
-	// agy asks about a folder it does not know, and the agent would wait on the answer. A
-	// sandboxed agy trusts it in its profile's own file (sandbox.Prepare), never the host's.
-	if harness.TrustFile != "" && harness.Sandbox == "" {
-		if err := trust.Add(harness.TrustFile, ws); err != nil {
-			return Result{}, fmt.Errorf("trusting the checkout in trust_file: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
-		}
-	}
-
-	// A claude or antigravity worker's session is resumed, or a new one started to resume later.
-	s := newSession(rec, on, ws, res.Reused)
-
-	// A sandboxed harness starts through playpen, its program and arguments after playpen's. Its
-	// profile's launch lock is held until the agent has reported its first status.
-	args := on.Argv()
-	release := func() {}
-	defer func() { release() }()
-	if harness.Sandbox != "" {
-		run := sandbox.Run{
-			Repo: j.repo, Project: checkout, Checkout: ws, Name: wsName,
-			// A clone kept from before the project's mode changed shares nothing.
-			Shared:  sandboxCheckout == config.CheckoutWorkspace && !IsClone(ws),
-			Program: harness.SandboxProgram(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
-			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
-			Devshells: d.Config.DevshellRefs(j.repo), Library: d.Config.SandboxDevshell,
-		}
-		unlock, err := d.Sandbox.Lock(ctx, run)
-		if err != nil {
-			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
-		}
-		release = sync.OnceFunc(unlock)
-		argv, err := d.Sandbox.Prepare(ctx, run)
-		if err != nil {
-			return Result{}, fmt.Errorf("sandboxing the run: %w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
-		}
-		harness.Command, args = argv[0], argv[1:]
-	}
-
-	// The agent starts idle, with nothing to work on: the claim goes to disk before it is told.
-	c := d.client()
-	// playpen refuses with one line and exits, which rex sees as an agent not started yet: its
-	// line on the screen ends the wait.
-	var over []func([]byte) error
-	if harness.Sandbox != "" {
-		over = append(over, refused)
-	}
-	tabLabel := agentName
-	if d.Unattended {
-		tabLabel = send.PrefixTabLabel(d.Config.Dispatch.UnattendedLabelPrefix, tabLabel)
-	}
-	start := func() (string, error) {
-		return send.Start(ctx, c, harness, s.argv(args), project.ID, ws, agentName, tabLabel, over...)
-	}
-	pane, err := start()
-	// A session that cannot be resumed gets a new agent, once, in its place; a refused launch
-	// would be refused again. Its tab is closed first, so two agents never write in one checkout.
-	var gave *send.GivenUp
-	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, errRefused) && ctx.Err() == nil {
-		s = s.lost()
-		pane, err = start()
-	}
-	release()
-	if err != nil {
-		return Result{}, fmt.Errorf("%w; workspace %s is left in place, and %s is not moved", err, ws, rec.ID)
-	}
-	res.To, res.Pane = project.Label, pane
-
-	var prev []*record.Record
-	res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
-		prev, err = tx.Claim(rec.ID, s.summary(), date, func(r *record.Record) {
-			r.StartRun()
-			r.SetPane(pane) // before ws is set
-			r.WS, r.Model, r.Harness = ws, on.Model, on.HarnessName
-			r.Session, r.Account = s.id, s.account
-			// A spare checkout the run now works in is one no longer.
-			if r.SpareWS == ws {
-				r.SpareWS = ""
+		if sandboxCheckout == config.CheckoutWorkspace {
+			if err := d.Sandbox.CheckShared(); err != nil {
+				return fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
 			}
+		}
+		// The marker must be writable before anything is made that it would record.
+		if err := (note.Dispatch{Pane: "-", Workspace: ws}).Check(); err != nil {
+			return fmt.Errorf("dispatch.workspace_root: %w", err)
+		}
+		if fi, err := os.Stat(checkout); err != nil || !fi.IsDir() {
+			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
+		}
+		// The prompt is read here: a private task that cannot be read leaves nothing behind.
+		l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != "")
+		return err
+	}
+	// left is what a failure leaves, once there is something and until the record is claimed.
+	left := ""
+	l.prepare = func(on channel.Resolved) (reused bool, err error) {
+		boxed := on.Harness.Sandbox != ""
+		if reused, err = d.workspace(ctx, j.repo, checkout, ws, wsName, sandboxCheckout); err != nil {
+			return false, err
+		}
+		res.Reused = reused
+		left = "workspace " + ws + " is left in place"
+		// A sandboxed run starts with no report from the run before, so refresh never confuses an
+		// earlier report with this run's.
+		if reused && boxed {
+			if err := removeReport(ws); err != nil {
+				return false, fmt.Errorf("removing the previous run's report: %w", err)
+			}
+		}
+		// A clone reused for a sandboxed run cannot fetch: origin's branches go in as a file.
+		if bundled = reused && boxed && IsClone(ws); bundled {
+			if err := d.originBundle(ctx, checkout, ws); err != nil {
+				return false, fmt.Errorf("bringing origin's branches into the clone: %w", err)
+			}
+		}
+		// agy asks about a folder it does not know, and the agent would wait on the answer. A
+		// sandboxed agy trusts it in its profile's own file (sandbox.Prepare), never the host's.
+		if on.Harness.TrustFile != "" && !boxed {
+			if err := trust.Add(on.Harness.TrustFile, ws); err != nil {
+				return false, fmt.Errorf("trusting the checkout in trust_file: %w", err)
+			}
+		}
+		return reused, nil
+	}
+	var prev []*record.Record
+	l.claim = func(a launched) (err error) {
+		left = "" // the errors from here say it themselves
+		res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
+			prev, err = tx.Claim(rec.ID, a.session.summary(), date, func(r *record.Record) {
+				r.StartRun()
+				r.SetPane(a.Pane) // before ws is set
+				r.WS, r.Model, r.Harness = ws, a.Model, a.Harness
+				r.Session, r.Account = a.Session, a.Account
+				// A spare checkout the run now works in is one no longer.
+				if r.SpareWS == ws {
+					r.SpareWS = ""
+				}
+			})
+			return "claim " + rec.ID + " for pane " + a.Pane, err
 		})
-		return "claim " + rec.ID + " for pane " + pane, err
-	})
-	if err != nil {
-		return Result{}, fmt.Errorf("the agent started in pane %s, workspace %s, but %s is not claimed: %w; it was not prompted",
-			pane, ws, rec.ID, err)
+		if err != nil {
+			return fmt.Errorf("the agent started in pane %s, workspace %s, but %s is not claimed: %w; it was not prompted",
+				a.Pane, ws, rec.ID, err)
+		}
+		l.closing = send.Closing(send.Item(rec.ID), res.Path)
+		if d.Config.Harness[a.Harness].Sandbox != "" {
+			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
+			if d.asksLessons(j) {
+				l.closing += " " + publish.LessonsFormat()
+			}
+		}
+		if bundled {
+			l.closing = BundleNote + "\n\n" + l.closing
+		}
+		// A resumed session has the work already.
+		if a.session.resume {
+			l.prompt, err = d.followUp(j, instruction)
+		}
+		return err
 	}
 
-	closing := send.Closing(send.Item(rec.ID), res.Path)
-	if harness.Sandbox != "" {
-		closing = send.ClosingSandboxed() // no worklog tool inside the boundary
-		if d.asksLessons(j) {
-			closing += " " + publish.LessonsFormat()
-		}
-	}
-	// A resumed session has the work already.
-	if s.resume {
-		if text, err = d.followUp(j, instruction); err != nil {
-			return Result{}, err
-		}
-	}
-	// Every fresh dispatch pastes into a new agent nobody types into.
-	prompt := harness.UnattendedPrompt(text)
-	if bundled {
-		prompt += "\n\n" + BundleNote
-	}
-	prompt += "\n\n" + closing
-	if err := c.AgentPrompt(ctx, pane, prompt); err != nil {
-		left := "workspace " + ws + " is left in place, with its tab, pane " + pane
+	a, err := d.launch(ctx, l)
+	var kept *Kept
+	var untold *unprompted
+	switch {
+	case errors.As(err, &untold):
+		tab := "workspace " + ws + " is left in place, with its tab, pane " + untold.pane
 		if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
-			return Result{}, fmt.Errorf("%w; %s, and %s is still claimed: %v", err, left, rec.ID, uerr)
+			return Result{}, fmt.Errorf("%w; %s, and %s is still claimed: %v", untold.err, tab, rec.ID, uerr)
 		}
+		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", untold.err, tab, rec.ID)
+	case errors.As(err, &kept) && kept.Running():
+		return Result{}, fmt.Errorf("%w; dispatch it again once it is idle or done", err)
+	case err != nil && left != "":
 		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", err, left, rec.ID)
+	case err != nil:
+		return Result{}, err
 	}
+	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
+	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
 	return res, nil
 }
 
@@ -564,23 +467,34 @@ func refused(screen []byte) error {
 	return nil
 }
 
-// closePrevious closes the tab of the worker a fresh dispatch of it started before, under
-// CloseTab's guards, and returns the tab it closed. A marker with no ws= records a session
-// send's pane, never closed. It refuses while that worker is working or blocked, and while its
-// tab stays for any other reason.
-func (d Dispatcher) closePrevious(ctx context.Context, rec *record.Record) (string, error) {
-	if rec.Pane == "" || rec.WS == "" {
+// stillRunning is an agent before that is working or blocked, so nothing starts in its place.
+type stillRunning struct {
+	id   string // the record's
+	kept *Kept
+}
+
+func (e *stillRunning) Error() string {
+	return fmt.Sprintf("%s: its worker is still running: %s in pane %s is %s", e.id, e.kept.Name, e.kept.Pane, e.kept.Status)
+}
+
+func (e *stillRunning) Unwrap() error { return e.kept }
+
+// closePrevious closes the tab of the agent started before on record id, in pane and checkout ws,
+// under CloseTab's guards, and returns the tab it closed. A marker with no ws= records a session
+// send's pane, never closed. It refuses while that agent is working or blocked (*stillRunning),
+// and while its tab stays for any other reason.
+func (d Dispatcher) closePrevious(ctx context.Context, id, pane, ws string) (string, error) {
+	if pane == "" || ws == "" {
 		return "", nil
 	}
 	c := d.client()
-	tab, err := CloseTab(ctx, c, c.AgentList, rec.Pane, rec.WS)
+	tab, err := CloseTab(ctx, c, c.AgentList, pane, ws)
 	var kept *Kept
 	switch {
 	case errors.As(err, &kept) && kept.Running():
-		return "", fmt.Errorf("%s: its worker is still running: %s in pane %s is %s; dispatch it again once it is idle or done",
-			rec.ID, kept.Name, kept.Pane, kept.Status)
+		return "", &stillRunning{id: id, kept: kept}
 	case err != nil:
-		return "", fmt.Errorf("%s: not dispatched again: %w", rec.ID, err)
+		return "", fmt.Errorf("%s: not dispatched again: %w", id, err)
 	}
 	return tab, nil
 }
@@ -589,7 +503,7 @@ func (d Dispatcher) closePrevious(ctx context.Context, rec *record.Record) (stri
 // suffix gives (send.IsAgentName), whatever their counter and whatever the item records, under
 // CloseTab's guards in ws. It returns the tabs it closed, joined by ", ". It refuses while one
 // is working or blocked, naming its pane, and while a tab stays for any other reason.
-func (d Dispatcher) closeNamed(ctx context.Context, rec *record.Record, repo, suffix, ws string) (string, error) {
+func (d Dispatcher) closeNamed(ctx context.Context, id, repo, suffix, ws string) (string, error) {
 	c := d.client()
 	all, err := c.AgentList(ctx)
 	if err != nil {
@@ -609,9 +523,9 @@ func (d Dispatcher) closeNamed(ctx context.Context, rec *record.Record, repo, su
 		switch {
 		case errors.As(err, &kept) && kept.Running():
 			return "", fmt.Errorf("%s: an agent of the name this dispatch uses is still running: %s in pane %s is %s; dispatch it again once it is idle or done",
-				rec.ID, kept.Name, kept.Pane, kept.Status)
+				id, kept.Name, kept.Pane, kept.Status)
 		case err != nil:
-			return "", fmt.Errorf("%s: not dispatched again: %w", rec.ID, err)
+			return "", fmt.Errorf("%s: not dispatched again: %w", id, err)
 		case tab != "":
 			closed = append(closed, tab)
 		}
