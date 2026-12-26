@@ -239,8 +239,10 @@ to a private remote and never to the project's own. _Avoid_: local tracker, pers
 
 ## Attention
 
-What waits on the developer: an agent **pane** reporting `blocked`, a work item waiting on a
-`question:`, a `stuck:` or a decision, or an issue needing triage
+What waits on the developer: an agent **pane** reporting `blocked` (a sandboxed agent started
+unattended only once it has been blocked longer than `[refresh] blocked_after`, as its prompts
+may expire on their own), a work item waiting on a `question:`, a `stuck:` or a decision, or an
+issue needing triage
 ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md),
 [ADR 0018](docs/adr/0018-attention-reads-triage-and-events-from-the-note.md)).
 

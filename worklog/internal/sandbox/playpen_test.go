@@ -17,6 +17,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
@@ -889,6 +890,31 @@ func TestMissingTool(t *testing.T) {
 	} {
 		if got := missingTool(c.path, []string{c.tool}); got != c.want {
 			t.Errorf("missingTool(%q, %s) = %q, want %q", c.path, c.tool, got, c.want)
+		}
+	}
+}
+
+// The policy never names TMPDIR, nor an agent's own spelling of it: a sandboxed agent's scratch
+// is playpen's run scratch, new for every run and removed by playpen's teardown, or by its run
+// record eviction for a run killed before it (playpen spec §4.2, §5.7, §14.1). The skill tells a
+// sandboxed worker to leave its scratch files there for that reason.
+func TestPolicyLeavesTMPDIRToPlaypen(t *testing.T) {
+	t.Parallel()
+	account := config.Account{ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"}}
+	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env"}}
+	for _, r := range []Run{
+		{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Account: account},
+		{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Account: account, Kind: quota.KindAntigravity},
+		{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Account: account, Review: ReviewDir("/state", "o/r", "issue-1"), Shared: true},
+	} {
+		got, err := policy(r.profile(), r, c, "/bin/agent", "", "/state/jj.toml", "/state/gitconfig")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"TMPDIR", "TMPPREFIX"} {
+			if strings.Contains(string(got), name) {
+				t.Errorf("kind %q review %q: the policy names %s:\n%s", r.Kind, r.Review, name, got)
+			}
 		}
 	}
 }

@@ -334,11 +334,18 @@ type Review struct {
 // blocked agent before refresh reports it (spec §9.2).
 const DefaultKeptTabAfter = 15 * time.Minute
 
+// DefaultBlockedAfter is how long a sandboxed, unattended record's pane must stay blocked before
+// refresh marks it blocked and attention lists it in in_session (spec §6, §9.2).
+const DefaultBlockedAfter = 2 * time.Minute
+
 // Refresh configures `refresh` (spec §3, §9.2).
 type Refresh struct {
 	// KeptTabAfter is how long a DONE or DROPPED record's tab may stay open because its agent is
 	// working or blocked before refresh names it in its result. DefaultKeptTabAfter when unset.
 	KeptTabAfter Duration `toml:"kept_tab_after"`
+	// BlockedAfter is how long a sandboxed, unattended record's pane must report blocked before
+	// it counts as waiting on the developer. DefaultBlockedAfter when unset.
+	BlockedAfter Duration `toml:"blocked_after"`
 }
 
 // Bosun is what the worklog knows of the bosun that runs beside it (docs/bosun.md, "Pace").
@@ -932,7 +939,7 @@ func Defaults() Config {
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{tracker.Me}},
-		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter)},
+		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter)},
 		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
 	}
 }

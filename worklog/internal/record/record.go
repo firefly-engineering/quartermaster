@@ -58,6 +58,7 @@ const (
 	KeyForced     = "forced"
 	KeyFollow     = "followups"
 	KeyBlocked    = "blocked"
+	KeyUnattended = "unattended"
 	KeyLeftTriage = vocab.KeyLeftTriage
 	KeyAcked      = vocab.KeyAcked
 	KeySince      = "waiting_since"
@@ -164,6 +165,9 @@ type Record struct {
 	Followups []Followup
 	// Blocked is set by refresh while the agent in Pane waits at a prompt.
 	Blocked bool
+	// Unattended records that the agent in Pane was started unattended (task_dispatch with
+	// unattended: true, or a sandboxed run's rework, review or respond stage).
+	Unattended bool
 	// LeftTriage records that refresh closed this `triage` record because its issue left triage,
 	// so refresh reopens it when the issue needs triage again (spec §4.5).
 	LeftTriage bool
@@ -306,6 +310,7 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	r.WaitingSince = str(KeySince)
 	// Anything but true is false: refresh writes these keys, and rewrites them.
 	r.Blocked = str(KeyBlocked) == "true"
+	r.Unattended = str(KeyUnattended) == "true"
 	r.LeftTriage = str(KeyLeftTriage) == "true"
 	r.Acked = str(KeyAcked) == "true"
 	r.Checkbox = value(m, KeyDone) != nil
@@ -430,6 +435,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setList(m, KeyForced, r.Forced))
 	set(setFollowups(m, r.Followups))
 	set(setBool(m, KeyBlocked, r.Blocked))
+	set(setBool(m, KeyUnattended, r.Unattended))
 	set(setFlag(m, KeyLeftTriage, r.LeftTriage, r.oldLeftTriage()))
 	set(setFlag(m, KeyAcked, r.Acked, r.oldAcked()))
 	set(setStr(m, KeySince, r.WaitingSince, false))
@@ -480,6 +486,9 @@ func (r *Record) SetPane(pane string) {
 	if r.Kind == KindTriage && r.WS == "" && r.Pane != "" && !slices.Contains(r.OldPanes, r.Pane) {
 		r.OldPanes = append(r.OldPanes, r.Pane)
 	}
+	if pane != r.Pane {
+		r.Blocked = false
+	}
 	r.Pane = pane
 	r.DropOldPane(pane)
 }
@@ -499,7 +508,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

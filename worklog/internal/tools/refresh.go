@@ -109,6 +109,9 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if err := plan.KeepKeptTabs(); err != nil {
 		warnings = append(warnings, err.Error())
 	}
+	if err := plan.KeepBlockedPanes(); err != nil {
+		warnings = append(warnings, err.Error())
+	}
 	if listErr != nil {
 		warnings = append(warnings, "records that could not be read: "+listErr.Error())
 	}
@@ -129,9 +132,10 @@ func (d Deps) reconciler() refresh.Reconciler {
 	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
 	changes, _ := trk.GitHub.(tracker.ChangeReader)
 	return refresh.Reconciler{
-		Watch:    &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
-		KeptTabs: &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
-		Tracker:  trk, Rex: d.Host.Rex,
+		Watch:        &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
+		KeptTabs:     &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
+		BlockedPanes: &refresh.BlockedPanes{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.BlockedAfter), Now: d.Now},
+		Tracker:      trk, Rex: d.Host.Rex,
 		JJ: refresh.Command("jj", d.Host.JJ), Git: refresh.Command("git", d.Host.Git),
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,

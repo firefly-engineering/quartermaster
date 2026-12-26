@@ -130,6 +130,10 @@ type Reconciler struct {
 	// KeptTabs tracks DONE or DROPPED records whose tabs stay open because their agents are
 	// working or blocked (kept.go); nil reports none.
 	KeptTabs *KeptTabs
+	// BlockedPanes tracks since when each sandboxed, unattended record's pane has reported
+	// blocked (panes.go); nil, or an empty Dir, keeps no time across refreshes, so such a pane is
+	// marked blocked at once, as an attended one is.
+	BlockedPanes *BlockedPanes
 }
 
 // Applied is one change refresh made to the note.
@@ -173,19 +177,20 @@ type Held struct {
 // Plan is the evidence gathered from one read of the records: the changes it proves, and the
 // records it proves nothing about.
 type Plan struct {
-	moves     []move
-	skipped   []Skipped
-	held      []Held
-	keptTabs  []KeptTab
-	warnings  []string
-	panes     []paneOp            // what records say of their panes (panes.go), changed after the moves
-	oldPanes  []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
-	triage    []triageOp          // the triage records' changes (triage.go), made after the moves
-	followed  []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
-	spares    []spare             // runs' spare checkouts removed (spare.go), made after the moves
-	watch     watched             // what was read of GitHub, kept by KeepRead (watch.go)
-	keptState keptSnapshot        // kept-tab timestamps, saved by KeepKeptTabs (kept.go)
-	hold      *run.Hold           // the run lock, when a record had a run
+	moves        []move
+	skipped      []Skipped
+	held         []Held
+	keptTabs     []KeptTab
+	warnings     []string
+	panes        []paneOp            // what records say of their panes (panes.go), changed after the moves
+	oldPanes     []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
+	triage       []triageOp          // the triage records' changes (triage.go), made after the moves
+	followed     []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
+	spares       []spare             // runs' spare checkouts removed (spare.go), made after the moves
+	watch        watched             // what was read of GitHub, kept by KeepRead (watch.go)
+	keptState    timeSnapshot        // kept-tab timestamps, saved by KeepKeptTabs (kept.go)
+	blockedState timeSnapshot        // blocked-pane timestamps, saved by KeepBlockedPanes (panes.go)
+	hold         *run.Hold           // the run lock, when a record had a run
 }
 
 // Err is why the plan could not be gathered: the run lock was not taken.

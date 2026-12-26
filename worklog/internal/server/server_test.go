@@ -124,6 +124,9 @@ func TestWorkflowRules(t *testing.T) {
 	if got := texts(t, res); !slices.Equal(got, want) {
 		t.Fatalf("got %d messages, want SKILL.md then template.md", len(got))
 	}
+	if !strings.Contains(want[0], "Its scratch files go under `$TMPDIR` and are left there") {
+		t.Error("workflow_rules prompt does not tell sandboxed workers to leave scratch files under $TMPDIR")
+	}
 }
 
 func TestPhase(t *testing.T) {

@@ -80,6 +80,66 @@ func TestWritesKeepWaitingSince(t *testing.T) {
 	}
 }
 
+func TestUnattendedFlag(t *testing.T) {
+	t.Parallel()
+	s := &Store{Engine: &engine.Engine{Repo: t.TempDir()}}
+	ctx := context.Background()
+	if _, err := s.Create(ctx, "2026-12-26", "test", &Record{ID: "u", Kind: KindIssue, State: note.InProgress, Pane: "s/b", Unattended: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get("u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Unattended {
+		t.Fatalf("Unattended not persisted: %+v", got)
+	}
+	if err := got.SetProperty(KeyUnattended, "true"); err == nil {
+		t.Error("SetProperty accepted known key unattended")
+	}
+	// Dropping pane clears Unattended.
+	if _, err := s.Update(ctx, "2026-12-26", "test", "u", func(r *Record) error { r.Pane = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get("u"); got.Unattended {
+		t.Errorf("Unattended kept without pane: %+v", got)
+	}
+	// Claim resets Unattended and Blocked unless mark sets them; Unclaim restores them.
+	if _, err := s.Update(ctx, "2026-12-26", "test", "u", func(r *Record) error {
+		r.State, r.Pane, r.Blocked, r.Unattended = note.Waiting, "s/b", true, true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var prev []*Record
+	if _, err := s.Mutate(ctx, "2026-12-26", "test", func(tx *Tx) (string, error) {
+		var err error
+		prev, err = tx.Claim("u", "by hand", "2026-12-26", func(r *Record) { r.SetPane("s/b2") })
+		return "claim", err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get("u"); got.Unattended || got.Blocked {
+		t.Errorf("Claim kept prior Unattended or Blocked: %+v", got)
+	}
+	if err := s.Unclaim(ctx, "2026-12-26", "test", prev); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Get("u"); !got.Unattended || !got.Blocked {
+		t.Errorf("Unclaim did not restore Unattended and Blocked: %+v", got)
+	}
+	// Changing to a different pane clears Blocked; setting the same pane keeps it.
+	r := &Record{Pane: "s/b1", Blocked: true}
+	r.SetPane("s/b1")
+	if !r.Blocked {
+		t.Error("SetPane to the same pane cleared Blocked")
+	}
+	r.SetPane("s/b2")
+	if r.Blocked {
+		t.Error("SetPane to a different pane kept stale Blocked")
+	}
+}
+
 // Leaving WAITING ends a refusal, and an old event keeps the day it was raised.
 func TestRefusalAndOldEvent(t *testing.T) {
 	t.Parallel()

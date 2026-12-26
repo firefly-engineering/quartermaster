@@ -468,6 +468,7 @@ func (s Sender) record(ctx context.Context, p Prompt, pane string, on channel.Re
 			prev, err = tx.Claim(p.Item, p.Claim, p.Date, func(r *record.Record) {
 				r.SetPane(pane)
 				r.Model, r.Harness = on.Model, on.HarnessName
+				r.Unattended = s.Unattended
 				r.StartRun()
 			})
 			return "claim " + p.Item + " to pane " + pane, err
@@ -478,6 +479,7 @@ func (s Sender) record(ctx context.Context, p Prompt, pane string, on channel.Re
 		if r.WS == "" {
 			r.SetPane(pane)
 			r.Model, r.Harness = on.Model, on.HarnessName
+			r.Unattended = s.Unattended
 		}
 		if err := tx.Update(r); err != nil {
 			return "", err

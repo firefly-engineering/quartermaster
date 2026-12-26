@@ -45,7 +45,7 @@ func wantDefaults() Config {
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{"me"}},
-		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter)},
+		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter)},
 		Stages:      StageSettings{OptOutLabel: "no-stages"},
 	}
 }
@@ -1729,17 +1729,26 @@ func TestRefreshConfig(t *testing.T) {
 	if DefaultKeptTabAfter != 15*time.Minute {
 		t.Fatalf("DefaultKeptTabAfter = %v, want 15m", DefaultKeptTabAfter)
 	}
-	cfg, err := Load(Options{Home: home, Config: write(t, "[refresh]\nkept_tab_after = \"5m\"\n")})
+	if DefaultBlockedAfter != 2*time.Minute {
+		t.Fatalf("DefaultBlockedAfter = %v, want 2m", DefaultBlockedAfter)
+	}
+	cfg, err := Load(Options{Home: home, Config: write(t, "[refresh]\nkept_tab_after = \"5m\"\nblocked_after = \"90s\"\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if time.Duration(cfg.Refresh.KeptTabAfter) != 5*time.Minute {
 		t.Errorf("kept_tab_after = %v, want 5m", time.Duration(cfg.Refresh.KeptTabAfter))
 	}
+	if time.Duration(cfg.Refresh.BlockedAfter) != 90*time.Second {
+		t.Errorf("blocked_after = %v, want 90s", time.Duration(cfg.Refresh.BlockedAfter))
+	}
 	for _, bad := range []string{
 		"[refresh]\nkept_tab_after = \"0s\"\n",
 		"[refresh]\nkept_tab_after = \"-5m\"\n",
 		"[refresh]\nkept_tab_after = \"nope\"\n",
+		"[refresh]\nblocked_after = \"0s\"\n",
+		"[refresh]\nblocked_after = \"-1m\"\n",
+		"[refresh]\nblocked_after = \"nope\"\n",
 		"[refresh]\nother = \"1m\"\n",
 	} {
 		if _, err := Load(Options{Home: home, Config: write(t, bad)}); err == nil {

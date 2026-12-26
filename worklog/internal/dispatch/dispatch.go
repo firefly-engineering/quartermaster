@@ -396,6 +396,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				r.SetPane(a.Pane) // before ws is set
 				r.WS, r.Model, r.Harness = ws, a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
+				r.Unattended = d.Unattended
 				// A spare checkout the run now works in is one no longer.
 				if r.SpareWS == ws {
 					r.SpareWS = ""

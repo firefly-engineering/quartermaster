@@ -1128,7 +1128,9 @@ func TestRemovedCheckoutIsUntrusted(t *testing.T) {
 }
 
 // TestRemovedCheckoutDropsItsSandbox: the refresh that removes a checkout removes its run's
-// sandbox directory, its policy and GC root, and leaves another run's; a kept checkout keeps it.
+// sandbox directory, its policy and GC root, and the reviewer's work directory inside it, and
+// leaves another run's; a kept checkout keeps it. The worker's $TMPDIR is not among them: it is
+// playpen's run scratch, which playpen removes (TestPolicyLeavesTMPDIRToPlaypen in sandbox).
 func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
 	t.Parallel()
 	const ws = "/ws/o/r/issue-1"
@@ -1141,10 +1143,14 @@ func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
 			dir := t.TempDir()
 			for _, name := range []string{"issue-1", "issue-10"} {
 				run := sandbox.RunDir(dir, "o/r", name)
-				if err := os.MkdirAll(run, 0o755); err != nil {
+				reviewWork := sandbox.ReviewDir(dir, "o/r", name)
+				if err := os.MkdirAll(reviewWork, 0o755); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(run, "policy.yaml"), []byte("version: 1\n"), 0o444); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(reviewWork, "scratch.tmp"), []byte("temp\n"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1169,6 +1175,9 @@ func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
 			}
 			if _, err := os.Stat(sandbox.RunDir(dir, "o/r", "issue-1")); (err == nil) != (c.git != nil) {
 				t.Errorf("issue-1's run directory: %v", err)
+			}
+			if _, err := os.Stat(sandbox.ReviewDir(dir, "o/r", "issue-1")); (err == nil) != (c.git != nil) {
+				t.Errorf("issue-1's review work directory: %v", err)
 			}
 			if _, err := os.Stat(sandbox.RunDir(dir, "o/r", "issue-10")); err != nil {
 				t.Errorf("issue-10's run directory: %v", err)

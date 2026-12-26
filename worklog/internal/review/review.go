@@ -252,6 +252,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		}
 		res.Pane = r.Pane
 		if _, err := store.Update(ctx, date, tool, r.ID, func(r *record.Record) error {
+			r.Unattended = false
 			return r.Move(note.InProgress, summary, date)
 		}); err != nil {
 			return res, fmt.Errorf("sent the comments to pane %s, but %s is not moved to IN_PROGRESS: %w", r.Pane, r.ID, err)

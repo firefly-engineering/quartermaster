@@ -37,7 +37,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `day_open` | create today's journal: the status line, and the previous note's unmet objectives |
 | `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first; optional `repo` (`owner/repo`) filters both to one project (keeping status and objectives) |
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
-| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
+| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
 | `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` because its agent stalled or exited, back to `TODO`; a `kind` changes on a `TODO` record only |
 | `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
@@ -198,7 +198,8 @@ second copy:
   the user for something specific, with the ask and how long it has waited: a `WAITING` record
   asking a `question:`, `stuck:` or `stalled:`, whose worker exited or whose publish was
   refused, and a record whose
-  pane waits at a prompt (`blocked`, which `refresh` keeps).
+  pane waits at a prompt (`blocked`, which `refresh` keeps; a sandboxed, unattended record's
+  pane only once blocked longer than `[refresh] blocked_after`, default 2m).
 - ***Next***: derived, by rank: `IN_REVIEW` records, then a summary that asks (`question:`,
   `stuck:`, `stalled:`, `worker exited:`), then `decision` and `triage` records, then those pinned with a `next`
   rank (`next_set` pins).
@@ -571,7 +572,8 @@ boundary:
 - It escalates through the report: `state` `WAITING`, no changes, and the summary in an
   [Escalation](#escalation) form, `question: …` or `stuck: …`.
 - The summary is one line of plain text, cut to 500 characters, its links removed.
-- Its scratch files go under `$TMPDIR`; `/tmp` is outside the boundary.
+- Its scratch files go under `$TMPDIR` and are left there — do not delete them, as the
+  directory is removed with the run; `/tmp` is outside the boundary.
 - `nix` is unavailable, its formatter too (quartermaster's `just check` fails at `nix fmt`).
   It runs every gate step that needs no `nix` (here `just lint`, `just test` and
   `gofmt -s -l .`) and names each step it skipped, CI-only ones included, in the summary.
