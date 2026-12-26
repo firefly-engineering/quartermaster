@@ -30,9 +30,12 @@ developer, 2026-12-25):
   cross as a file of a strict shape (a bounded count and length, a class, a file and a line), never
   inside a prompt, and are rendered into the PR body as a report's text is.
 - **The stages are a project's choice**, with a tier each and a label that opts an issue out. A run
-  holds one dispatch slot while an agent of any stage runs, and none between stages. Only the last
-  implementer's report files follow-ups. A run that ends on a question or stuck goes no further. A
-  batch is reviewed as one run and is not reworked.
+  holds one dispatch slot while an agent of any stage runs, and none between stages. A rework's
+  report supersedes the first implementation's follow-ups, unless the first is kept or the rework is
+  refused, because a rework replaces the work; a response's report adds to those of the
+  implementation it answers, because a response amends it (amended 2026-12-26,
+  [#630](https://github.com/firefly-engineering/quartermaster/issues/630)). A run that ends on a
+  question or stuck goes no further. A batch is reviewed as one run and is not reworked.
 
 ## Considered options
 

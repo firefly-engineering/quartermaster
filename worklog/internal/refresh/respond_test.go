@@ -311,3 +311,70 @@ func TestRespondBetweenStagesRunsNoAgent(t *testing.T) {
 		t.Errorf("record %+v", r)
 	}
 }
+
+// Across implement, review and respond, each implementer's follow-ups are filed once, deduplicated
+// by repository and title; the responder's prompt tells it earlier follow-ups are already filed
+// without quoting the earlier report.
+func TestRespondFollowups(t *testing.T) {
+	t.Parallel()
+	e := newRespondEnv(t, 2)
+	e.rec.Run.Filer = e.trk
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.reportOf(publish.Report{
+		State:     publish.ReportInReview,
+		Summary:   "done",
+		Changes:   []publish.Change{{Bookmark: "feat", Title: "feat: a", Body: "Adds a."}},
+		Followups: []publish.ReportFollowup{{Title: "first found", Body: "secret first detail"}},
+	})
+	a, s := e.v.run(e.rec)
+	applied1(t, a, s, run.PublishReview)
+	if got := e.trk.Filed(); len(got) != 1 || got[0].Title != "first found" {
+		t.Fatalf("after implement, filed %+v", got)
+	}
+
+	a, s = e.reviewed(advise("zebra"))
+	applied1(t, a, s, run.PublishRespond)
+	prompt := e.responses[0].Prompt
+	for _, want := range []string{"already filed", "`followups`", "newly found"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("responder prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+	for _, forbid := range []string{"first found", "secret first detail"} {
+		if strings.Contains(prompt, forbid) {
+			t.Errorf("responder prompt quotes earlier report (%q):\n%s", forbid, prompt)
+		}
+	}
+
+	// The responder repeats the earlier follow-up (same repo and title) and adds a new one.
+	e.reportOf(publish.Report{
+		State:     publish.ReportInReview,
+		Summary:   "answered",
+		Changes:   []publish.Change{{Bookmark: "feat", Title: "feat: a", Body: "Adds a."}},
+		Responses: []publish.Response{{Item: 1, Answer: publish.AnswerDone, Reason: "fixed"}},
+		Followups: []publish.ReportFollowup{
+			{Title: "first found", Body: "repeated with different wording"},
+			{Title: "second found", Body: "new detail"},
+		},
+	})
+	a, s = e.v.run(e.rec)
+	applied1(t, a, s, run.PublishReview)
+
+	a, s = e.reviewed()
+	applied1(t, a, s, run.PublishDone)
+
+	got := e.trk.Filed()
+	if len(got) != 2 || got[0].Project != "o/r" || got[0].Title != "first found" || got[1].Project != "o/r" || got[1].Title != "second found" {
+		t.Fatalf("filed %+v", got)
+	}
+	r := e.v.get("r-7")
+	if len(r.Followups) != 2 || r.Followups[0].URL != got[0].URL || r.Followups[1].URL != got[1].URL ||
+		r.Followups[0].Pending || r.Followups[1].Pending {
+		t.Errorf("record followups %+v", r.Followups)
+	}
+	for _, want := range []string{"## Follow-ups", got[0].URL, got[1].URL} {
+		if !strings.Contains(e.gh.prs[0].body, want) {
+			t.Errorf("PR body lacks %q:\n%s", want, e.gh.prs[0].body)
+		}
+	}
+}

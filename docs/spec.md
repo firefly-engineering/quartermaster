@@ -1642,7 +1642,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      beside its ticket that deserves its own issue, not a part of the ticket left undone. A fourth,
      a title or body over a change's limits, or a `repo` that is no `owner/repo` refuses the report,
      the reason echoing none of it. `refresh` files each when it applies the report, whatever becomes
-     of the changes (but for a first implementation a rework may replace, below). The target is the run's project, or `repo` when the config reaches it (its own
+     of the changes, with one exception: a rework's report supersedes the first implementation's
+     follow-ups unless the first is kept or the rework is refused (below), because a rework replaces
+     the work, whereas a response's report adds to those of the implementation it answers, because a
+     response amends it. The target is the run's project, or `repo` when the config reaches it (its own
      entry, or an `<owner>/*` table with a checkout) and its issues are GitHub's; any other `repo`
      is filed in the run's project, the body naming the one meant. Title and body are neutralised as
      a PR body's text is, with no issue a closing keyword may name. The body starts with a line
@@ -1797,8 +1800,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      - a report that fails a check, once its agent has stopped, makes the run go back to the first
        implementation (`refused`, with why on the record and in its summary).
 
-     A first implementation a rework replaces files no follow-ups: only the last implementer's
-     do ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)). Its
+     A rework's report supersedes the first implementation's follow-ups, because a rework replaces
+     the work ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)):
+     a first implementation a rework replaces files no follow-ups. Its
      follow-ups are held back until the publisher knows no rework replaces it, and filed then: on
      `keep_first` (beside the rework report's own), a refused rework, a `--force` publish, or a run
      that gets no rework. The bottom PR's body says that the change was reworked, that the rework
@@ -1900,13 +1904,17 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      stays in `review` while the reviewer still runs. The review's items go to it as
      a file in the checkout, `.quartermaster/recommendations.json`
      (`{"recommendations": [{"item": <n>, "class", "file", "line", "text"}, …]}`), never in its
-     prompt, which gives the tickets and asks for a change or a reason on each. The record takes
+     prompt, which gives the tickets, asks for a change or a reason on each, and says that
+     follow-ups in the report it replaces are already filed so its own `followups` holds only what
+     it newly found (quoting none of the earlier report's text). The record takes
      `phase: working`, `stage: respond` and the agent's `pane`, `model`, `harness`, `session` and
      `account`, so it holds a dispatch slot as a worker does; between two stages (`awaiting`) no
      agent runs and it holds none. Its report is a worker's (step 5), with `responses`:
      `[{"item": <n>, "did": "done" | "declined", "reason": "<text>"}, …]`, exactly one per item of
      the file, a reason (plain text, cut to 500 characters) required to decline. One that misses or
-     adds an item, or declines a `blocking` one, is a report that fails a check. The report is then
+     adds an item, or declines a `blocking` one, is a report that fails a check. Its follow-ups add
+     to those of the implementation it answers, because a response amends the work (one the record
+     holds already, by repository and title, is not filed again). The report is then
      published as any: a new reviewer reads it, even when it changed no commit. A response ending
      in `question:` or `stuck:` waits on the developer and goes no further.
   6. Claim the record, before the prompt reaches the agent: one write through the engine
