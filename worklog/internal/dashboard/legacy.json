@@ -1,0 +1,152 @@
+{
+  "parts": {
+    "filters": [
+      "9d2c67b7e20836deaf48975fd5364207",
+      "ac993c772335dbb3ea6abe54e9c1ff2c"
+    ],
+    "formula \"action\"": [
+      "4fd0abf6b6015c5e55cf938744b992c4",
+      "a4762c0e34aa209dd5a8be7c8fc13611",
+      "71b7eef866c6ebc3cd518384f87c5ddf"
+    ],
+    "formula \"age\"": [
+      "3c3e2369df43de1e6b5628bf646f9ca6"
+    ],
+    "formula \"ask\"": [
+      "43c1ec6de8b55b1366f2c43247aa3d24",
+      "29dbb6d97f6a24816c44ba8d91111f0a",
+      "3f23af097ce42681e79ef59c3d04716d",
+      "51b83e3ebde66dcbe6f0f1ed3ae39326"
+    ],
+    "formula \"day_dropped\"": [
+      "d93d1ad15a04a2ae1db51e772c6d3c7f"
+    ],
+    "formula \"day_item\"": [
+      "4122e1516cf224b3535757984b4999b6"
+    ],
+    "formula \"day_pr\"": [
+      "407530ef234064c63417dc562d0506d2"
+    ],
+    "formula \"day_why\"": [
+      "9738ec635ad53dcb97ca76468f3ec95b",
+      "cb2b41ba48e70068b59c9a948917fde3"
+    ],
+    "formula \"icon\"": [
+      "83145b1bdf7ba388bd0e9806a6126331"
+    ],
+    "formula \"model\"": [
+      "fc5f48da74fdcef561adc99d072c18ea"
+    ],
+    "formula \"pr\"": [
+      "dd9fcd4b3b7d58e616d4a0fc9d7fa456"
+    ],
+    "formula \"rank\"": [
+      "78c3585e0c0b3f2c6154678e85c0de3f",
+      "ac27006f40d1ed53cce392896b0c8c9b",
+      "af939b5efb753a151bad8687c6e748ed"
+    ],
+    "formula \"waiting_action\"": [
+      "a4762c0e34aa209dd5a8be7c8fc13611",
+      "71b7eef866c6ebc3cd518384f87c5ddf"
+    ],
+    "page": [
+      "52ea80133d09ecbae089c47827cd0302",
+      "e9124b31424597139a39a1d722fefd7c",
+      "77b3a0ded223de0fb51d45f084a6a55b"
+    ],
+    "snippet": [
+      "091c6ab3f8ce38d6de186ceef189bef8",
+      "e7811256d98cc10ce55c4afb14baaf41",
+      "b9ed83a31ae3706a3f68bac4e1e47cda"
+    ],
+    "view \"Agent queue\"": [
+      "0ab2caaa4c3b98698dda00ed3ce9aaaf",
+      "498d95443b1e0a305ff08ca0b54f9004",
+      "df2612ea10ac4c40cc9de78cc454c53f",
+      "14925f384d53b5640b377ddbc78e676f",
+      "c644f2938bf372f95b1ad610194e40a1",
+      "8421b0013d01f19b915fd979fcf1e122",
+      "fd8ace9206f530268560fbf3da5b2505",
+      "fa1c15f3066e3c0895a079032a95e734"
+    ],
+    "view \"Backlog\"": [
+      "7fd7cc72cff95a47f9341e89f8ee1153",
+      "2fb667e7acd7e66c6c59884591861759",
+      "e803640f4251a0f0598a6438bedda438",
+      "cd8f72559a5117bf8ad4129f144e55b9",
+      "54b359a2c43932bd89ada88c906ad8b9",
+      "966ede368567036e7b9ee8314303fb21",
+      "0164e6b1ac6eb575b2573ca1fb7133c0",
+      "247ba5e1a8a90ac5b4090f5215b0e6fe"
+    ],
+    "view \"Design session\"": [
+      "a33741ea7f3d5c49166ec771f603600b",
+      "7c84d16b6bcffd896066d4ef8081be95",
+      "b7b55cca37431e12f72b7e1e06b6e63b",
+      "eba229f9207533cb910f0f328c1aa8b5",
+      "8e40e45d87410893cddfc76cc9fc2142",
+      "890047c3fb72452d72df5abc03ff39f1",
+      "f2db9f0f2d21ee1773735b87a81586ff",
+      "f703d12dbc9111388005b2124b130245",
+      "088443d1e7cb7983bd4860537b2962d5"
+    ],
+    "view \"In progress\"": [
+      "0e2e4c38cb8251790e300da50a1e3bf1",
+      "ed2d85fdab41ec8c8d51ee7feab9d06e",
+      "d77d1055a3ab1379d44fc5f466ba98d2",
+      "890cf618bb59d47c971094de98421c6b",
+      "efa37c1184de88f178f932c09e2b782b",
+      "a59dcad508d7c27a935a00b2a6c043da",
+      "4d511f5bc7b035f1576d066148e6298a",
+      "a6d6d2ed8bcd69aff753db16ac006743"
+    ],
+    "view \"In review\"": [
+      "c4880097c825d964c8fe6547037fa5f6",
+      "626daf8c422e27286f611ec840d475fe",
+      "548a37615943a51728f022b06c647f6c",
+      "04094861948fc36c3b46f4c522c7cb99",
+      "aa10bc61d90c5063a8b3bdb0e66fd4cb",
+      "6306c5d359cce958a2cb068eaeb39b43",
+      "81fd666c7aab5e333b1796610e48e184",
+      "522e6eeb49e0c45f6e36dc51a6ac1ae5"
+    ],
+    "view \"Landed\"": [
+      "795cac7e56a633baca0e471532ec4f6d"
+    ],
+    "view \"Next\"": [
+      "187b7e9ecd21d30505477af95affa473",
+      "ae53bdb0db87aa8384ee61aa6827a35f",
+      "fae5745193c13c80cf65ed7332612955",
+      "7b07200ec8249cc0adaffdb97fae9b53",
+      "c52577353d1c139ea29973de18d94bb0",
+      "f380652b558a14df6cc67198b68d4d4f",
+      "64e8948568e3d15f486662ed234c1716",
+      "62da9474356237eba9c1fdc4075f96d3"
+    ],
+    "view \"Opened\"": [
+      "0b05be8daaf40e350b0e565aa69dd51a"
+    ],
+    "view \"Quick feedback\"": [
+      "295b3a17aeaf3602986ef3019f1ceccb",
+      "f48a26ea7f3bd9daa6256996ba4640a9",
+      "a5222f89d3f919d18c159308a40090af",
+      "83e51f0c479f7ba58bb82d5fabbc3197",
+      "2a1c2ffc28f9b56b5d6f8cc7287226aa",
+      "48c902b92645a0137c96c0328ea6c61b",
+      "ac698f6dfab98103d20c64e093d04d7f",
+      "95c827774047d60414fa184345afc410",
+      "6128046e4a95d6233fbbbf944b11ed56"
+    ],
+    "view \"Still moving\"": [
+      "00eb45873cb7ef192bf72536e16d4177"
+    ],
+    "view \"Waiting on you\"": [
+      "8ae787732888d2a730910c17497a0c2e",
+      "c2c8c1d9701978ef32a5161df462d82e",
+      "63fc5e9b956f82e3012281880f88fe11",
+      "a5be1d89e692beabe16ea7fc95585ebe",
+      "b63814ea56a6f5595adc44862140c3c0",
+      "5fdfac4583f105d22be10336496f6b87"
+    ]
+  }
+}

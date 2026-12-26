@@ -18,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -75,6 +76,8 @@ const (
 	// waitingActionFormula is the action column of *Waiting on you*: the action under its own
 	// name, so adding the view to an edited base does not depend on that base's `action`.
 	waitingActionFormula = "waiting_action"
+	// publishAnywayFormula is the second choice of a refused run, beside the action, its first.
+	publishAnywayFormula = "publish_anyway"
 	// The day views' own columns, under their own names for the same reason.
 	dayItemFormula    = "day_item"
 	dayPRFormula      = "day_pr"
@@ -89,6 +92,7 @@ const (
 	formulaAge        = formulaPrefix + ageFormula
 	formulaAsk        = formulaPrefix + askFormula
 	formulaWait       = formulaPrefix + waitingActionFormula
+	formulaPublish    = formulaPrefix + publishAnywayFormula
 	formulaDayItem    = formulaPrefix + dayItemFormula
 	formulaDayPR      = formulaPrefix + dayPRFormula
 	formulaDayDropped = formulaPrefix + dayDroppedFormula
@@ -104,6 +108,9 @@ const (
 	labelDiscuss = "💬 discuss"
 	labelPR      = "🔗 PR"
 	labelJump    = "⤴ jump"
+
+	iconSendBack = "↩ "
+	iconPublish  = "⏫ "
 )
 
 type base struct {
@@ -219,12 +226,40 @@ func waitsByKind() string {
 }
 
 // action is the formula of the action column: nothing for a finished record or one with no
-// `run`, else the `run` URL as a link whose label says what clicking does.
+// `run`, else the `run` URL as a link whose label says what clicking does. A refused run's is
+// the choice to send it back.
 func action() string {
 	label := fmt.Sprintf("if(%s, %q, if(%s, %q, if(%s.isEmpty() == false, %q + %s, %q)))",
 		jumps(), labelJump, is(record.KeyState, note.InReview), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
-	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", link(%s, %s))",
-		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), record.KeyRun, label)
+	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", if(%s, %s, link(%s, %s)))",
+		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped),
+		chooses(), choiceLink(record.ChoiceSendBack, iconSendBack), record.KeyRun, label)
+}
+
+// chooses is the Bases twin of a record that has record.Choices.
+func chooses() string {
+	return fmt.Sprintf("(%s && %s && %s.isEmpty() == false)", is(record.KeyState, note.Waiting), refused(), record.KeyWS)
+}
+
+// forceable is the Bases twin of publish.Forceable, of the record's gate.
+func forceable() string {
+	var or []string
+	for _, g := range publish.ForceGates {
+		or = append(or, fmt.Sprintf("%s == %q", record.KeyGate, g))
+	}
+	return "(" + strings.Join(or, " || ") + ")"
+}
+
+// choiceLink is the link that makes choice c of a refused run: the record's `run` URL ends with
+// its id (note.RunURL), which the choice follows.
+func choiceLink(c record.Choice, icon string) string {
+	return fmt.Sprintf("link(%s + %q, %q)", record.KeyRun, c.Suffix(), icon+c.Label())
+}
+
+// publishAnyway is the formula of a refused run's second choice, "" where --force passes nothing.
+func publishAnyway() string {
+	return fmt.Sprintf("if(%s.isEmpty() || !(%s && %s), \"\", %s)",
+		record.KeyRun, chooses(), forceable(), choiceLink(record.ChoicePublish, iconPublish))
 }
 
 // asks and blocked are the two ways a record waits on the developer, the parts of
@@ -243,15 +278,23 @@ func refused() string {
 
 // jumps is the Bases twin of record.JumpsToPane, for an open record.
 func jumps() string {
-	return fmt.Sprintf("(%s.isEmpty() == false && (%s || %s))", record.KeyPane, blocked(), refused())
+	return fmt.Sprintf("(%s.isEmpty() == false && %s && !%s)", record.KeyPane, blocked(), refused())
 }
 
 // askBlocked is what a row asks when only its pane says it waits.
 const askBlocked = "its agent waits at a prompt"
 
-// ask is what a row of *Waiting on you* asks: the summary in full, or askBlocked.
+// What a refused run's row asks, before its summary, which names the gate and what it refused.
+const (
+	askSendBack = "Send it back"
+	askPublish  = ", or publish it anyway"
+)
+
+// ask is what a row of *Waiting on you* asks: the summary in full, after the choices of a refused
+// run, or askBlocked.
 func ask() string {
-	return fmt.Sprintf("if(%s, %s, %q)", asks(), record.KeySummary, askBlocked)
+	return fmt.Sprintf("if(%s, %q + if(%s, %q, \"\") + \". \" + %s, if(%s, %s, %q))",
+		chooses(), askSendBack, forceable(), askPublish, record.KeySummary, asks(), record.KeySummary, askBlocked)
 }
 
 // age is how long ago a record started to wait. A waiting record or an event written before
@@ -342,9 +385,9 @@ func waitingView() view {
 		Type: "table", Name: ViewWaiting,
 		Filters: &filter{And: append(open(), notEvent(),
 			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
-		Order: []string{formulaWait, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
+		Order: []string{formulaWait, formulaPublish, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
 		ColumnSize: map[string]int{
-			formulaWait: 130, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
+			formulaWait: 130, formulaPublish: 150, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
 			formulaAsk: 520, formulaAge: 120, notePrefix + record.KeyStage: 90,
 		},
 	}
@@ -442,6 +485,7 @@ func build(cfg config.Config) base {
 			askFormula:    ask(),
 
 			waitingActionFormula: action(),
+			publishAnywayFormula: publishAnyway(),
 
 			dayItemFormula:    dayItem(),
 			dayPRFormula:      dayPR(),

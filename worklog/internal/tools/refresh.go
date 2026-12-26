@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +28,7 @@ type RefreshOutput struct {
 	Held         []refresh.Held    `json:"held,omitempty" jsonschema:"the sandboxed runs whose publish was held for the signing agent, and why"`
 	KeptTabs     []refresh.KeptTab `json:"kept_tabs,omitempty" jsonschema:"the DONE or DROPPED records whose tabs refresh could not close because their agents are working or blocked, once that has lasted longer than the configured time"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
-	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a deprecated config key; none when all is well"`
+	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a deprecated config key, or a dashboard file with the developer's edits of what is now generated differently, or lacking a view or formula; none when all is well"`
 }
 
 // refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11).
@@ -96,9 +97,21 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if skipped == nil {
 		skipped = []refresh.Skipped{}
 	}
+	closed, kept, err := rec.CloseRead(ctx, s, date, "refresh", func(*record.Record) bool { return true })
+	applied = append(applied, closed...)
+	for _, k := range kept {
+		// An IN_REVIEW record's is skipped by the plan already.
+		if !slices.ContainsFunc(skipped, func(s refresh.Skipped) bool { return s.Item == k.Item }) {
+			skipped = append(skipped, k)
+		}
+	}
 	warnings := append(budget, d.Config.Warnings...)
 	warnings = append(warnings, rec.PrivateWarnings(ctx)...)
 	warnings = append(warnings, plan.Warnings()...)
+	if err != nil {
+		warnings = append(warnings, err.Error())
+	}
+	warnings = append(warnings, d.keepDashboard(ctx, date)...)
 	if err := plan.KeepRead(); err != nil {
 		warnings = append(warnings, err.Error())
 	}

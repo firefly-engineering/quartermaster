@@ -39,6 +39,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
+	qmrun "github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
@@ -131,7 +132,7 @@ func usage(stderr io.Writer) int {
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
 		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] <record-id>\n"+
-		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force] <record-id>\n"+
+		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force [--confirm]] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog config check [--config <file>]\n"+
@@ -253,6 +254,18 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		// A ritual record's ▶ button shares the prompt buttons' one Shell command, which hands its
 		// vault, date and record id to send (spec §9.1): its id opens the ritual's tab.
 		return sendRitual(cfg, args, stdout, stderr, h)
+	}
+	if id, choice := record.CutChoice(args[2]); err == nil && choice != "" {
+		// A choice of a refused run shares that command too: it follows the record id.
+		var done string
+		if done, err = deps(cfg, h).Choose(context.Background(), args[0], args[1], id, choice); err == nil {
+			_, err = fmt.Fprintln(stdout, done)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "worklog send:", err)
+			return 1
+		}
+		return 0
 	}
 	var jumped bool
 	var d tools.Deps
@@ -376,24 +389,36 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // publishVerb is `worklog publish [--force] <id>` (spec §9.2): the publisher on one sandboxed
-// run awaiting publication, a review or refused; --force passes the deny, size and verdict
-// gates. Not a tool: forcing is the developer's call.
+// run awaiting publication, a review or refused; --force passes the deny, size and review
+// gates, and --confirm asks on the terminal first. Not a tool: forcing is the developer's call.
 func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
-	var force bool
+	var force, confirm bool
 	cfg, rest, err := configFlagsWith("publish", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
-		fs.BoolVar(&force, "force", false, "publish past the deny, size and verdict gates")
+		fs.BoolVar(&force, "force", false, "publish past the deny, size and review gates")
+		fs.BoolVar(&confirm, "confirm", false, "with --force: show why the run was refused, and ask before publishing")
 	})
-	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
+	if errors.Is(err, errUsage) || err == nil && (len(rest) != 1 || confirm && !force) {
 		return usage(stderr)
 	}
 	if err == nil {
-		a, warnings, pubErr := deps(cfg, h).Publish(context.Background(), date, rest[0], force)
+		var a qmrun.Applied
+		var warnings []string
+		yes := true
+		if confirm {
+			a, warnings, yes, err = deps(cfg, h).PublishAnyway(context.Background(), date, rest[0], h.stdin, stdout)
+		} else {
+			a, warnings, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force)
+		}
 		for _, w := range warnings {
 			_, _ = fmt.Fprintln(stderr, "worklog publish: warning:", w)
 		}
-		if err = pubErr; err == nil {
+		switch {
+		case err != nil:
+		case !yes:
+			_, err = fmt.Fprintln(stdout, "left", rest[0], "as it is")
+		default:
 			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, a.Item, a.To, a.Summary)
 		}

@@ -120,7 +120,7 @@ type paneOp struct {
 // you* shows an agent at a prompt (the same fact attention lists as in_session). A sandboxed,
 // unattended record's pane stays out of *Waiting on you* until it has been blocked past
 // BlockedPanes.After; an attended or unsandboxed one is marked at once. It plans only a change.
-// It also drops the pane of a refused publish whose tab is closed, as its ▶ would jump to it.
+// It also drops the pane of a refused publish whose tab is closed, which is nobody's any more.
 // A rex failure leaves every record and stored blocked timestamp as it is, with a warning.
 func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 	nowFn := time.Now

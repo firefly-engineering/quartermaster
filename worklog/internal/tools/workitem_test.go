@@ -7,12 +7,14 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -745,7 +747,13 @@ func TestAttentionReadsRecords(t *testing.T) {
 	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-41", func(r *record.Record) error { r.Phase = record.PhaseReview; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	move("web-42", "WAITING", "publish refused: verdict: the reviewer refused: a new network call")
+	move("web-42", "WAITING", "publish refused: review: the reviewer's blocking recommendations: a.go:1: a new network call")
+	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-42", func(r *record.Record) error {
+		r.WS, r.Gate = "/ws/web-42", publish.GateReview
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.records().Update(ctx, fixtureDate, "t", "web-20", func(r *record.Record) error { r.Pane = "w1/p1"; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -775,13 +783,14 @@ func TestAttentionReadsRecords(t *testing.T) {
 		{Project: "acme/web", Item: "web-22", Title: "port the cache", State: "WAITING", Why: "stuck", Text: "the agent cannot build it", Tier: "design", Ref: "acme/web#22"},
 		{Project: "acme/web", Item: "web-24", Title: "idle worker", State: "WAITING", Why: "stalled", Text: "the worker went idle"},
 		{Project: "acme/web", Item: "web-30", Title: "flaky test", State: "TODO", Why: "triage", Ref: "acme/web#30"},
-		{Project: "acme/web", Item: "web-42", Title: "reviewer refused", State: "WAITING", Why: "publish refused", Text: "verdict: the reviewer refused: a new network call"},
+		{Project: "acme/web", Item: "web-42", Title: "reviewer refused", State: "WAITING", Why: "publish refused", Text: "review: the reviewer's blocking recommendations: a.go:1: a new network call",
+			Choices: []string{"send back", "publish anyway"}},
 		{Project: "acme/web", Item: "web-43", Title: "closed tab", State: "WAITING", Why: "exited", Text: "pane w1/p9 is gone"},
 		{Item: "ritual-login", Title: "login", State: "TODO", Why: "ritual"},
 	}
 	slices.SortFunc(got.Async, func(a, b AsyncView) int { return strings.Compare(a.Item, b.Item) })
 	slices.SortFunc(wantAsync, func(a, b AsyncView) int { return strings.Compare(a.Item, b.Item) })
-	if !slices.Equal(got.Async, wantAsync) {
+	if !reflect.DeepEqual(got.Async, wantAsync) {
 		t.Errorf("async:\n%+v\nwant\n%+v", got.Async, wantAsync)
 	}
 	if len(got.Warnings) != 0 {

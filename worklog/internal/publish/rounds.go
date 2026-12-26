@@ -20,6 +20,10 @@ import (
 // AskedFile is the file in the run's checkout holding the recommendations an implementer answers.
 const AskedFile = ReportDir + "/recommendations.json"
 
+// RefusalFile is the file in the run's checkout saying why the publisher refused a run that the
+// developer sent back.
+const RefusalFile = ReportDir + "/refusal.txt"
+
 // Answer is what an implementer did with a recommendation.
 type Answer string
 
@@ -95,13 +99,33 @@ type asked struct {
 	Recommendation
 }
 
+// OpenBlocking reports whether i, of a run whose last review is of round, is what refuses it: a
+// blocking item of that review, which nothing answered.
+func (i ReviewItem) OpenBlocking(round int) bool {
+	return i.Round == round && i.Class == Blocking && i.Answer == ""
+}
+
 // AskedRecommendations is AskedFile's content for the recommendations of round.
 func AskedRecommendations(items []ReviewItem, round int) ([]byte, error) {
+	return askedFile(items, func(i ReviewItem) bool { return i.Round == round })
+}
+
+// BlockingRecommendations is AskedFile's content for the open blocking items of round, nil when
+// there is none.
+func BlockingRecommendations(items []ReviewItem, round int) ([]byte, error) {
+	open := func(i ReviewItem) bool { return i.OpenBlocking(round) }
+	if !slices.ContainsFunc(items, open) {
+		return nil, nil
+	}
+	return askedFile(items, open)
+}
+
+func askedFile(items []ReviewItem, of func(ReviewItem) bool) ([]byte, error) {
 	var out struct {
 		Recommendations []asked `json:"recommendations"`
 	}
 	for n, i := range items {
-		if i.Round == round {
+		if of(i) {
 			out.Recommendations = append(out.Recommendations, asked{n + 1, i.Recommendation})
 		}
 	}

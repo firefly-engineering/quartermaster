@@ -150,6 +150,11 @@ under review, refused, published. Stored on the **record** and written by one mo
 Not the record's state, which says whether the work is claimed and done, nor its **stage**, which
 says whose turn it is. _Avoid_: status.
 
+## Choice
+
+What the developer can make of a refused **run**: *send back*, which dispatches it again with what
+was refused, or *publish anyway*, which publishes past the gate.
+
 ## Stage
 
 Which agent's turn it is in a **run**: implement, rework, review, respond, publish

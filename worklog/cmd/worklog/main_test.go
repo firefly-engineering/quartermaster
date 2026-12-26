@@ -1061,8 +1061,8 @@ func TestConfigCheckUsage(t *testing.T) {
 	}
 }
 
-// A ▶ on a record that waits in its pane, an agent at a prompt or a refused publish, jumps
-// there instead of sending (spec §9.1); one whose pane is gone sends as before.
+// A ▶ on a record that waits in its pane, an agent at a prompt, jumps there instead of sending
+// (spec §9.1); a refused run's does not, and one whose pane is gone sends as before.
 func TestSendJumpsToAWaitingPane(t *testing.T) {
 	t.Parallel()
 	h, vault, fake := ritualHost(t)
@@ -1082,18 +1082,21 @@ func TestSendJumpsToAWaitingPane(t *testing.T) {
 	add("refused", "state: WAITING\npane: w1/p2\npublish: refused\nsummary: 'publish refused: deny: x'\n")
 	add("gone", "state: IN_PROGRESS\npane: w1/p9\nblocked: true\n")
 
-	for _, id := range []string{"prompted", "refused"} {
-		fake.ClearCalls()
-		var out, errb bytes.Buffer
-		if code := run([]string{"send", vault, "2026-10-16", id}, &out, &errb, h); code != 0 {
-			t.Fatalf("%s: code %d, stderr %q", id, code, errb.String())
-		}
-		if got := fake.Writes(); got != "focus w1/p2\n" {
-			t.Errorf("%s wrote %q", id, got)
-		}
+	var out, errb bytes.Buffer
+	if code := run([]string{"send", vault, "2026-10-16", "prompted"}, &out, &errb, h); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errb.String())
+	}
+	if got := fake.Writes(); got != "focus w1/p2\n" {
+		t.Errorf("wrote %q", got)
 	}
 	fake.ClearCalls()
-	var out, errb bytes.Buffer
+	run([]string{"send", vault, "2026-10-16", "refused"}, &out, &errb, h)
+	if got := fake.Writes(); strings.Contains(got, "focus") {
+		t.Errorf("a refused run's button focused its pane: %q", got)
+	}
+	fake.ClearCalls()
+	out.Reset()
+	errb.Reset()
 	run([]string{"send", vault, "2026-10-16", "gone"}, &out, &errb, h)
 	if strings.Contains(errb.String(), "jump") || strings.Contains(out.String(), "jumped") {
 		t.Errorf("a gone pane did not fall back to the send: %q %q", out.String(), errb.String())
@@ -1101,5 +1104,72 @@ func TestSendJumpsToAWaitingPane(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"send", t.TempDir(), "2026-10-16", "prompted"}, &out, &errb, h); code != 1 {
 		t.Errorf("another vault: code %d", code)
+	}
+}
+
+// A refused run's *publish anyway* link opens a tab, which shows the refusal and publishes only on
+// `y`; another vault's link, an unknown choice and a gate --force does not pass open none.
+func TestSendPublishAnyway(t *testing.T) {
+	t.Parallel()
+	h, vault, fake := ritualHost(t)
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	at := func(id string) string { return filepath.Join(vault, "items", id+".md") }
+	add := func(id, gate string) {
+		t.Helper()
+		src := "---\nstate: WAITING\nkind: issue\ntitle: the thing\nrepo: o/web\nws: /ws/x\nphase: refused\ngate: " + gate +
+			"\nsummary: 'publish refused: " + gate + ": x'\n---\n"
+		if err := os.WriteFile(at(id), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("web-1", "size")
+	add("web-2", "branch")
+
+	send := func(vault, item string) (int, string) {
+		fake.ClearCalls()
+		var out, errb bytes.Buffer
+		return run([]string{"send", vault, "2026-10-16", item}, &out, &errb, h), out.String() + errb.String()
+	}
+	if code, said := send(vault, "web-1--publish-anyway"); code != 0 {
+		t.Fatalf("code %d, %q", code, said)
+	}
+	if w := fake.Writes(); !strings.Contains(w, "window run w1 publish web-1 ") ||
+		!strings.HasSuffix(w, "/bin/worklog publish --force --confirm --date 2026-10-16 web-1\n") {
+		t.Errorf("rex got %q", w)
+	}
+	for _, c := range []struct{ vault, item string }{
+		{t.TempDir(), "web-1--publish-anyway"}, {vault, "web-2--publish-anyway"}, {vault, "web-1--merge"}, {vault, "Web 1--publish-anyway"},
+		{t.TempDir(), "web-1--send-back"}, {vault, "web-9--send-back"},
+	} {
+		if code, said := send(c.vault, c.item); code != 1 || fake.Writes() != "" {
+			t.Errorf("%s: code %d, %q, rex got %q", c.item, code, said, fake.Writes())
+		}
+	}
+
+	before, err := os.ReadFile(at("web-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []string{"", "\n", "n\n", "yes please\n"} {
+		h.stdin = strings.NewReader(answer)
+		var out, errb bytes.Buffer
+		if code := run([]string{"publish", "--force", "--confirm", "web-1"}, &out, &errb, h); code != 0 ||
+			!strings.Contains(out.String(), "publish refused: size: x\npublish web-1 anyway, past size? [y/N] ") {
+			t.Errorf("%q: code %d, %q %q", answer, code, out.String(), errb.String())
+		}
+		if after, _ := os.ReadFile(at("web-1")); !bytes.Equal(after, before) {
+			t.Errorf("%q changed the record:\n%s", answer, after)
+		}
+	}
+	h.stdin = strings.NewReader("y\n")
+	var out, errb bytes.Buffer
+	// Past the question it is `worklog publish --force`, which finds no run here.
+	if code := run([]string{"publish", "--force", "--confirm", "web-1"}, &out, &errb, h); code == 0 || !strings.Contains(errb.String(), "worklog publish:") {
+		t.Errorf("y: code %d, %q %q", code, out.String(), errb.String())
+	}
+	if code := run([]string{"publish", "--confirm", "web-1"}, &out, &errb, h); code == 0 {
+		t.Error("--confirm without --force ran")
 	}
 }

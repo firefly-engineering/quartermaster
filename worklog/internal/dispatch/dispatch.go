@@ -133,44 +133,47 @@ func (d Dispatcher) Dispatch(ctx context.Context, date string, ref note.Ref, mod
 // its ref. A batch, a record with none, is dispatched in its project (`repo`), with its prompt;
 // its fresh workspace, jj workspace, git branch and agent are named after id.
 func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instruction string) (Result, error) {
-	return d.dispatch(ctx, date, mode, instruction, func(s *record.Store) (job, error) {
-		rec, err := s.Get(id)
-		if errors.Is(err, record.ErrNotFound) {
-			return job{}, fmt.Errorf("no record %s", id)
+	return d.dispatch(ctx, date, mode, instruction, func(s *record.Store) (job, error) { return d.itemJob(s, id, mode) })
+}
+
+// itemJob is the job of record id, for a dispatch in mode.
+func (d Dispatcher) itemJob(s *record.Store, id, mode string) (job, error) {
+	rec, err := s.Get(id)
+	if errors.Is(err, record.ErrNotFound) {
+		return job{}, fmt.Errorf("no record %s", id)
+	}
+	if err != nil {
+		return job{}, err
+	}
+	switch rec.Kind {
+	case record.KindDecision, record.KindAction, record.KindRitual, record.KindEvent:
+		return job{}, fmt.Errorf("%s is a %s, not work to start", id, rec.Kind)
+	case record.KindTriage:
+		// A triage is settled in the project's session, where its agent labels and comments
+		// (bosun's triage pass); it has no code of its own to check out.
+		if mode == Fresh {
+			return job{}, fmt.Errorf("%s is a %s, which is dispatched in %s mode only", id, rec.Kind, Session)
 		}
-		if err != nil {
-			return job{}, err
-		}
-		switch rec.Kind {
-		case record.KindDecision, record.KindAction, record.KindRitual, record.KindEvent:
-			return job{}, fmt.Errorf("%s is a %s, not work to start", id, rec.Kind)
-		case record.KindTriage:
-			// A triage is settled in the project's session, where its agent labels and comments
-			// (bosun's triage pass); it has no code of its own to check out.
-			if mode == Fresh {
-				return job{}, fmt.Errorf("%s is a %s, which is dispatched in %s mode only", id, rec.Kind, Session)
-			}
-		}
-		if !rec.Open() {
-			return job{}, fmt.Errorf("not dispatched: %s is %s: %w", id, rec.State, record.ErrClaimed)
-		}
-		if rec.Ref != (note.Ref{}) {
-			repo, err := projectOf(rec.Ref, rec)
-			return job{ref: &rec.Ref, repo: repo, rec: rec}, err
-		}
-		p, err := rec.Prompt()
-		switch {
-		case err != nil:
-			return job{}, err
-		case p == nil || send.Text(p) == "":
-			return job{}, fmt.Errorf("%s has no ref and no prompt to start it with: item_upsert its prompt", id)
-		case strings.HasPrefix(id, "-") || strings.HasPrefix(id, wsPrefix):
-			return job{}, fmt.Errorf("%s names a batch's workspace and branch, so it cannot start with - or %s", id, wsPrefix)
-		case rec.Repo == "":
-			return job{}, fmt.Errorf("%s has no repo: item_upsert its project", id)
-		}
-		return job{repo: rec.Repo, rec: rec}, nil
-	})
+	}
+	if !rec.Open() {
+		return job{}, fmt.Errorf("not dispatched: %s is %s: %w", id, rec.State, record.ErrClaimed)
+	}
+	if rec.Ref != (note.Ref{}) {
+		repo, err := projectOf(rec.Ref, rec)
+		return job{ref: &rec.Ref, repo: repo, rec: rec}, err
+	}
+	p, err := rec.Prompt()
+	switch {
+	case err != nil:
+		return job{}, err
+	case p == nil || send.Text(p) == "":
+		return job{}, fmt.Errorf("%s has no ref and no prompt to start it with: item_upsert its prompt", id)
+	case strings.HasPrefix(id, "-") || strings.HasPrefix(id, wsPrefix):
+		return job{}, fmt.Errorf("%s names a batch's workspace and branch, so it cannot start with - or %s", id, wsPrefix)
+	case rec.Repo == "":
+		return job{}, fmt.Errorf("%s has no repo: item_upsert its project", id)
+	}
+	return job{repo: rec.Repo, rec: rec}, nil
 }
 
 // dispatch starts work on the job find picks from the records. A record that cannot be claimed
@@ -199,6 +202,9 @@ func (d Dispatcher) dispatch(ctx context.Context, date, mode, instruction string
 		}
 		res.Item, res.Path = j.rec.ID, d.store().Path(j.rec.ID)
 	}
+	if j.back != nil {
+		instruction = j.back.instruction
+	}
 	if mode == Session {
 		return d.session(ctx, date, j, instruction, res)
 	}
@@ -213,6 +219,7 @@ type job struct {
 	ref  *note.Ref      // nil for a batch
 	repo string         // the project, owner/repo
 	rec  *record.Record // nil for a ref with none
+	back *back          // what a refused run is sent back with; nil for any other dispatch
 }
 
 // name names a fresh dispatch's workspace directory, jj workspace and git branch: its ref's
@@ -334,6 +341,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		id: rec.ID, repo: j.repo, ws: ws, pane: rec.Pane, prevWS: rec.WS, rec: rec,
 		tier: rec.Tier, previous: channel.Previous{Model: rec.Model, Harness: rec.Harness},
 		unattended: d.Unattended, role: config.RoleImplement,
+	}
+	if j.back != nil {
+		l.sandboxed, l.files = true, j.back.files
 	}
 	sandboxCheckout, bundled := "", false
 	l.check = func(on channel.Resolved) (err error) {

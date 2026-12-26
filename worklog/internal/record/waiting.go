@@ -7,6 +7,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
 // AskedPrefixes are the summary starts of the phases that ask, as a record that stores no phase
@@ -39,10 +40,58 @@ func (r *Record) WaitsOnDeveloper() bool {
 		(r.State == note.Waiting && r.Phase.Traits().WaitsOnDeveloper || r.Phase == PhaseRefused || r.Blocked)
 }
 
-// JumpsToPane reports whether what r waits for is in its pane: a blocked agent, or a refused
-// publish whose tab is open. Its ▶ then focuses that pane.
+// JumpsToPane reports whether what r waits for is in its pane: a blocked agent. Its ▶ then
+// focuses that pane. A refused run's pane holds nothing to act on, whatever its agent does: the run
+// waits on a [Choice].
 func (r *Record) JumpsToPane() bool {
-	return r.Open() && r.Pane != "" && (r.Blocked || r.Phase == PhaseRefused)
+	return r.Open() && r.Pane != "" && r.Blocked && r.Phase != PhaseRefused
+}
+
+// Choice is what the developer can make of a refused run (spec §9.2): a link of its row on the
+// dashboard, whose URL is the record's ▶ with Suffix after the id.
+type Choice string
+
+// The choices.
+const (
+	ChoiceSendBack Choice = "send-back"      // the run goes back to an implementer, with what was refused
+	ChoicePublish  Choice = "publish-anyway" // `worklog publish --force`, once confirmed
+)
+
+// choiceMark parts a record's id from a choice. No id holds it (CheckID).
+const choiceMark = "--"
+
+// Suffix is what follows a record's id to name c of it.
+func (c Choice) Suffix() string { return choiceMark + string(c) }
+
+// Label is c in words.
+func (c Choice) Label() string { return strings.ReplaceAll(string(c), "-", " ") }
+
+// CutChoice is the record id and the choice that item, what a ▶ hands to `worklog send`, names;
+// "" for no choice.
+func CutChoice(item string) (id string, c Choice) {
+	id, after, _ := strings.Cut(item, choiceMark)
+	return id, Choice(after)
+}
+
+// Choices are the ones r waits on, none unless it is a run the publisher refused: publishing
+// anyway is one only where a gate that `--force` passes refused.
+func (r *Record) Choices() []Choice {
+	switch {
+	case r.State != note.Waiting || r.Phase != PhaseRefused || r.WS == "":
+		return nil
+	case publish.Forceable(r.Gate):
+		return []Choice{ChoiceSendBack, ChoicePublish}
+	}
+	return []Choice{ChoiceSendBack}
+}
+
+// ReadAgentsPane reports whether the agent in r's pane is a reviewer, or an implementer that
+// answered one, whose file was read: the run went past it, and the tab may close. After a first
+// reviewer (ReviewRound) no other agent of the run is given a pane. One that stopped with no
+// recommendations (ReviewerStopped) was not read: its pane says why.
+func (r *Record) ReadAgentsPane() bool {
+	return r.Pane != "" && r.WS != "" && r.ReviewRound > 0 && r.ReviewerStopped == "" &&
+		(r.Phase == PhaseAwaiting || r.Phase == PhaseRefused || r.Phase == PhasePublished)
 }
 
 // settle keeps the keys that follow from the others, on every write: a WAITING record with no
