@@ -382,7 +382,9 @@ func (r Role) Valid() bool { return slices.Contains(roles, r) }
 const DefaultUnattendedLabelPrefix = "🤖"
 
 // DefaultUnattendedLabelPrefixes returns the built-in tab label prefix for each unattended
-// agent role (spec §3, §9.1, §9.2): implement, rework, review, respond and triage.
+// agent role (spec §3, §9.1, §9.2): implement, rework, review, respond and triage. It is the one
+// table of defaults; Defaults puts implement's in Dispatch.UnattendedLabelPrefix and the
+// others in Dispatch.UnattendedLabelPrefixes, so each is held once.
 func DefaultUnattendedLabelPrefixes() map[Role]string {
 	return map[Role]string{
 		RoleImplement: DefaultUnattendedLabelPrefix,
@@ -393,6 +395,14 @@ func DefaultUnattendedLabelPrefixes() map[Role]string {
 	}
 }
 
+// defaultRolePrefixes is DefaultUnattendedLabelPrefixes without implement's, which
+// Dispatch.UnattendedLabelPrefix holds.
+func defaultRolePrefixes() map[Role]string {
+	m := DefaultUnattendedLabelPrefixes()
+	delete(m, RoleImplement)
+	return m
+}
+
 // Dispatch configures task dispatch.
 type Dispatch struct {
 	WorkspaceRoot string `toml:"workspace_root"` // <root>/<owner>/<repo>/issue-<n>, or <item-id> for a batch
@@ -400,8 +410,9 @@ type Dispatch struct {
 	// spawns, followed by a space (spec §3, §9.1, §9.2). DefaultUnattendedLabelPrefix when
 	// absent; "" turns it off. UnattendedLabelPrefixes[RoleImplement] wins when set.
 	UnattendedLabelPrefix string `toml:"unattended_label_prefix"`
-	// UnattendedLabelPrefixes maps each unattended agent role (Roles) to the prefix that
-	// leads its tab's label, followed by a space (spec §3, §9.1, §9.2); "" turns that role's off.
+	// UnattendedLabelPrefixes maps an unattended agent role (Roles) to the prefix that leads
+	// its tab's label, followed by a space (spec §3, §9.1, §9.2); "" turns that role's off.
+	// Defaults fills every role but implement, which is in the map only when the file sets it.
 	UnattendedLabelPrefixes map[Role]string `toml:"unattended_label_prefixes"`
 }
 
@@ -911,7 +922,7 @@ func Defaults() Config {
 		Dispatch: Dispatch{
 			WorkspaceRoot:           "~/.local/share/quartermaster/worklog/workspaces",
 			UnattendedLabelPrefix:   DefaultUnattendedLabelPrefix,
-			UnattendedLabelPrefixes: DefaultUnattendedLabelPrefixes(),
+			UnattendedLabelPrefixes: defaultRolePrefixes(),
 		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
@@ -1034,13 +1045,6 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
-	}
-	if md.IsDefined("dispatch", "unattended_label_prefix") &&
-		!md.IsDefined("dispatch", "unattended_label_prefixes", string(RoleImplement)) {
-		if cfg.Dispatch.UnattendedLabelPrefixes == nil {
-			cfg.Dispatch.UnattendedLabelPrefixes = DefaultUnattendedLabelPrefixes()
-		}
-		cfg.Dispatch.UnattendedLabelPrefixes[RoleImplement] = cfg.Dispatch.UnattendedLabelPrefix
 	}
 	if md.IsDefined("harness") {
 		cfg.Harness = file.Harness

@@ -34,7 +34,7 @@ func wantDefaults() Config {
 		Dispatch: Dispatch{
 			WorkspaceRoot:           "/home/u/.local/share/quartermaster/worklog/workspaces",
 			UnattendedLabelPrefix:   DefaultUnattendedLabelPrefix,
-			UnattendedLabelPrefixes: DefaultUnattendedLabelPrefixes(),
+			UnattendedLabelPrefixes: map[Role]string{RoleRework: "♻️", RoleReview: "🔍", RoleRespond: "💬", RoleTriage: "🏷️"},
 		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
@@ -1574,6 +1574,18 @@ func TestUnattendedLabelPrefixes(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertPrefixes(t, cfg.Dispatch, wantDefaults)
+	})
+
+	t.Run("implement's prefix is held once, in UnattendedLabelPrefix", func(t *testing.T) {
+		t.Parallel()
+		d := Defaults().Dispatch
+		if _, ok := d.UnattendedLabelPrefixes[RoleImplement]; ok {
+			t.Errorf("Defaults' UnattendedLabelPrefixes holds implement: %q", d.UnattendedLabelPrefixes)
+		}
+		d.UnattendedLabelPrefix = "X"
+		want := DefaultUnattendedLabelPrefixes()
+		want[RoleImplement] = "X"
+		assertPrefixes(t, d, want)
 	})
 
 	t.Run("empty string turns off one role without affecting others", func(t *testing.T) {
