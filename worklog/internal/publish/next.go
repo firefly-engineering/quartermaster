@@ -108,10 +108,13 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 	}
 
 	step := Step{Followups: run.implementing()}
-	// Changes that are not whole are refused before any review is thought of.
-	policy.Review, policy.Force = run.Reviews() && f.Whole(), run.Force
+	// Changes that are not whole are refused before any review is thought of. The review gate judges a
+	// review that is over: one still to come is waited for, once the other gates pass, unless forced.
+	reviews := run.Reviews() && f.Whole()
+	awaits := reviews && !run.Force && f.awaitsReview()
+	policy.Review, policy.Force = reviews && !awaits, run.Force
 	refusal, forced := Check(f, policy)
-	if policy.Review && f.Reviewed() {
+	if reviews && f.Reviewed() {
 		rounds := run.Stages.Review.MaxRounds()
 		step.Read = readReview(run, f, rounds)
 		// A response comes before a blocking item refuses the run, and before advice is published.
@@ -131,9 +134,7 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 		}
 	}
 	switch {
-	case refusal == nil:
-		step.Do, step.Stage, step.Forced = DoPublish, vocab.StagePublish, forced
-	case refusal.Gate == GateReview && f.awaitsReview():
+	case refusal == nil && awaits:
 		step.Stage = vocab.StageReview
 		if run.Phase == vocab.PhaseReview {
 			step.Do = DoWait
@@ -141,6 +142,8 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 		}
 		step.Do, step.Round = DoReview, run.Round+1
 		step.Final = FinalReview(run.Recommendations, step.Round, run.Stages.Review.MaxRounds())
+	case refusal == nil:
+		step.Do, step.Stage, step.Forced = DoPublish, vocab.StagePublish, forced
 	default:
 		step.Do, step.Refusal = DoRefuse, refusal
 		switch {
@@ -149,7 +152,7 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 			if f.reviewerGaveNone() {
 				step.ReviewerStopped = f.ReviewerStopped
 			}
-		case !policy.Review: // with a review still to come, the stage stays where it is
+		case !reviews: // with a review still to come, the stage stays where it is
 			step.Stage = vocab.StagePublish
 		}
 	}

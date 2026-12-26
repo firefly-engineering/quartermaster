@@ -45,8 +45,7 @@ func OptedOut(ctx context.Context, trk tracker.Tracker, label string, rec *recor
 }
 
 // MayRework reports whether the first report of rec's run may yet be reworked (publish.Run), in a
-// project of these stages: its worker is then asked for lessons, and its follow-ups wait. An issue
-// that cannot be read may: lessons nobody uses cost little.
+// project of these stages: its follow-ups then wait. One whose issue cannot be read may.
 func MayRework(ctx context.Context, trk tracker.Tracker, stages config.Stages, label string, rec *record.Record) bool {
 	run := publish.Run{Progress: rec.Progress(), Stages: stages}
 	if !run.WillRework() {

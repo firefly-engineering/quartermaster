@@ -34,7 +34,8 @@ const FaultReason = "the reviewer's recommendations "
 // blocking items follow.
 const BlockingReason = "the reviewer's blocking recommendations: "
 
-// AwaitingReview is what a run says while the review gate waits on a reviewer's recommendations.
+// AwaitingReview is what a run says while it waits on a reviewer's recommendations, and the review
+// gate's reason when a force passes it with none.
 const AwaitingReview = "awaiting the reviewer's recommendations"
 
 // Head is one reported change as the project's store has it.
@@ -85,9 +86,8 @@ type Refusal struct{ Gate, Reason string }
 
 func (r *Refusal) Error() string { return r.Gate + ": " + r.Reason }
 
-// Check evaluates the gates in order and returns the first refusal, nil when every gate passes. The
-// review gate says no with [AwaitingReview] while no recommendations are on these commits: that it
-// then waits, rather than refuses the run, is [Next]'s to say.
+// Check evaluates the gates in order and returns the first refusal, nil when every gate passes.
+// [Next] asks for the review gate only once the review is over, or is forced past.
 // Force passes deny, size and review; it never passes bookmarks or branch. When Force passes
 // one or more gates that refused, forced holds every such refusal in gate order (nil when none
 // refused or when Check itself refuses).
@@ -144,13 +144,12 @@ func review(f Facts, p Policy) *Refusal {
 		return nil
 	}
 	switch {
+	case f.awaitsReview():
+		return &Refusal{Gate: GateReview, Reason: AwaitingReview}
 	case f.ReviewFault != "":
 		return &Refusal{Gate: GateReview, Reason: FaultReason + f.ReviewFault}
 	case !f.Reviewed():
-		if f.ReviewerStopped != "" {
-			return &Refusal{Gate: GateReview, Reason: ReviewerStoppedReason + f.ReviewerStopped}
-		}
-		return &Refusal{Gate: GateReview, Reason: AwaitingReview}
+		return &Refusal{Gate: GateReview, Reason: ReviewerStoppedReason + f.ReviewerStopped}
 	}
 	var blocking []string
 	for _, r := range f.Recommendations.Blocking() {
@@ -167,8 +166,8 @@ func (f Facts) Reviewed() bool {
 	return f.Recommendations != nil && sameSet(f.Recommendations.Commits, f.Commits)
 }
 
-// awaitsReview reports whether the review gate's no is only that no reviewer has read these commits
-// yet, or that one still does.
+// awaitsReview reports whether no reviewer has read these commits yet, or one still does: there is
+// nothing for the review gate to judge.
 func (f Facts) awaitsReview() bool {
 	return f.reviewerGaveNone() && f.ReviewerStopped == ""
 }

@@ -81,7 +81,7 @@ type Dispatcher struct {
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.
 	Beadwork tracker.Tracker
-	// Tracker reads the labels of a run's issue, one of which opts it out of the rework (MayRework).
+	// Tracker reads the labels of a run's issue, one of which opts it out of the rework (OptedOut).
 	Tracker tracker.Tracker
 	// Sandbox prepares the fresh dispatch of a harness with sandbox = "playpen" (ADR 0025).
 	Sandbox sandbox.Playpen
@@ -351,6 +351,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		l.sandboxed, l.files = true, j.back.files
 	}
 	sandboxCheckout, bundled := "", false
+	stages, optedOut := d.Config.StagesFor(j.repo), false
 	l.check = func(on channel.Resolved) (err error) {
 		if on.Harness.Sandbox != "" {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
@@ -368,8 +369,16 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
 		}
 		// The prompt is read here: a private task that cannot be read leaves nothing behind.
-		l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != "")
-		return err
+		if l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != ""); err != nil {
+			return err
+		}
+		// So is the opt-out, for the closing: a read after the claim would leave the record at work
+		// with an idle agent meanwhile, which refresh takes for a stalled one. An issue that cannot be
+		// read did not opt out: lessons nobody uses cost little.
+		if on.Harness.Sandbox != "" && stages.Rework != nil {
+			optedOut, _ = OptedOut(ctx, d.Tracker, d.Config.Stages.OptOutLabel, rec, nil)
+		}
+		return nil
 	}
 	// left is what a failure leaves, once there is something and until the record is claimed.
 	left := ""
@@ -426,7 +435,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		if d.Config.Harness[a.Harness].Sandbox != "" {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 			// The run's first report is judged from the record as claimed.
-			if MayRework(ctx, d.Tracker, d.Config.StagesFor(j.repo), d.Config.Stages.OptOutLabel, claimed) {
+			if (publish.Run{Progress: claimed.Progress(), Stages: stages, OptedOut: optedOut}).WillRework() {
 				l.closing += " " + publish.LessonsFormat()
 			}
 		}

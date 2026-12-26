@@ -1964,8 +1964,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      nothing (`branches` empty), so never to an unblock of an open PR. The closing line of such a
      run's first worker also asks for `lessons` in its report: plain text with no link, cut to
      4000 characters, on what was harder than expected and what it would do differently. The same
-     rule says so at the dispatch, from the record as claimed and the issue's labels read then,
-     not those the record keeps; an issue that cannot be read has its worker asked. Once that
+     rule says so at the dispatch, from the record as claimed and the issue's labels, read before
+     the agent starts, not those the record keeps; an issue that cannot be read has its worker
+     asked. Once that
      report is valid, and its changes pass the gates no `--force` passes (*bookmarks*, *branch*),
      the publisher makes a second checkout for the record,
      `<workspace_root>/<owner>/<repo>/<name>+rework`, always a clone at trunk, whatever
