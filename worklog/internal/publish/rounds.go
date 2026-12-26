@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -177,33 +178,70 @@ const (
 	followupsRoom = 2048
 )
 
-// WithRecommendations is a PR's body with a "Review recommendations" section listing every item
-// of items at its end, with its round and its response, under the publisher's text rules: no
-// mention, no closing of an issue, no raw HTML. An empty list leaves body as it is. A list that
-// would take the body past GitHub's limit has its texts cut short, and then its oldest items
-// left out, saying how many.
-func WithRecommendations(body string, items []ReviewItem) string {
-	if len(items) == 0 {
+// WithRecommendations is a PR's body with a "Review recommendations" section at its end, listing
+// every item of earlier, those of the runs before, marked so, then every item of items, the
+// run's own, each with its round and its response, under the publisher's text rules: no mention,
+// no closing of an issue, no raw HTML. Two empty lists leave body as it is. Lists that would take
+// the body past GitHub's limit have the earlier items' texts cut short, then the oldest of those
+// left out, and only then the same done to the run's own, saying how many are left out.
+func WithRecommendations(body string, earlier, items []ReviewItem) string {
+	if len(earlier)+len(items) == 0 {
 		return body
 	}
 	body = strings.TrimRight(body, "\r\n") + "\n\n"
 	room := maxBody - followupsRoom - utf8.RuneCountInString(body)
-	for _, cut := range []int{MaxRecommendationText, 200, 60} {
-		if s := section(items, cut, 0); utf8.RuneCountInString(s) <= room {
-			return body + s
-		}
-	}
-	for left := 1; left <= len(items); left++ {
-		if s := section(items[left:], 60, left); utf8.RuneCountInString(s) <= room {
+	for s := range sections(earlier, items) {
+		if utf8.RuneCountInString(s) <= room {
 			return body + s
 		}
 	}
 	return body
 }
 
-// section is the "Review recommendations" section listing items, each text and reason cut to
-// limit runes, after left earlier ones left out.
-func section(items []ReviewItem, limit, left int) string {
+// sections yields the "Review recommendations" section of the lists, each one no longer than
+// the one before.
+func sections(earlier, items []ReviewItem) iter.Seq[string] {
+	const full, short, shortest = MaxRecommendationText, 200, 60
+	return func(yield func(string) bool) {
+		for _, cut := range []int{full, short, shortest} {
+			if !yield(section(earlier, items, cut, full, 0)) {
+				return
+			}
+		}
+		for left := 1; left <= len(earlier); left++ {
+			if !yield(section(earlier[left:], items, shortest, full, left)) {
+				return
+			}
+		}
+		for _, cut := range []int{short, shortest} {
+			if !yield(section(nil, items, 0, cut, len(earlier))) {
+				return
+			}
+		}
+		for left := 1; left <= len(items); left++ {
+			if !yield(section(nil, items[left:], 0, shortest, len(earlier)+left)) {
+				return
+			}
+		}
+	}
+}
+
+// section is the "Review recommendations" section listing earlier, each text and reason cut to
+// earlierCut runes, then items, theirs cut to cut, after left older ones left out.
+func section(earlier, items []ReviewItem, earlierCut, cut, left int) string {
+	var b strings.Builder
+	b.WriteString(recommendationsStart + "\n## Review recommendations\n\n")
+	if left > 0 {
+		fmt.Fprintf(&b, "%d earlier recommendations do not fit here: the work item's record has them.\n\n", left)
+	}
+	writeItems(&b, earlier, "earlier run, ", earlierCut)
+	writeItems(&b, items, "", cut)
+	b.WriteString(recommendationsEnd + "\n")
+	return b.String()
+}
+
+// writeItems lists items, mark before each one's round, each text and reason cut to limit runes.
+func writeItems(b *strings.Builder, items []ReviewItem, mark string, limit int) {
 	text := func(s string) string {
 		if r := []rune(s); len(r) > limit {
 			s = string(r[:limit]) + "..."
@@ -213,13 +251,8 @@ func section(items []ReviewItem, limit, left int) string {
 		s, _ = neutralise("x "+s, Refs{})
 		return strings.TrimPrefix(s, "x ")
 	}
-	var b strings.Builder
-	b.WriteString(recommendationsStart + "\n## Review recommendations\n\n")
-	if left > 0 {
-		fmt.Fprintf(&b, "%d earlier recommendations do not fit here: the work item's record has them.\n\n", left)
-	}
 	for _, i := range items {
-		fmt.Fprintf(&b, "- **%s** `%s:%d` (round %d): %s\n", i.Class, i.File, i.Line, i.Round, text(i.Text))
+		fmt.Fprintf(b, "- **%s** `%s:%d` (%sround %d): %s\n", i.Class, i.File, i.Line, mark, i.Round, text(i.Text))
 		switch {
 		case i.Answer == "":
 			b.WriteString("  - open\n")
@@ -229,6 +262,4 @@ func section(items []ReviewItem, limit, left int) string {
 			b.WriteString("  - " + string(i.Answer) + ": " + text(i.Reason) + "\n")
 		}
 	}
-	b.WriteString(recommendationsEnd + "\n")
-	return b.String()
 }

@@ -86,6 +86,11 @@ func (d Deps) reviewFacts(ctx context.Context, f *publish.Facts, rec *record.Rec
 	if rec.Stage == record.StageRespond {
 		return nil
 	}
+	// Nor is it of a run that was given no reviewer yet: the file is the one before the claim's,
+	// whose items the record has as earlier ones.
+	if rec.ReviewRound == 0 && rec.Phase != record.PhaseReview {
+		return nil
+	}
 	if d.SandboxDir == "" {
 		return errors.New("review: no sandbox state directory to read recommendations from")
 	}

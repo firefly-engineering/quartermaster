@@ -378,3 +378,98 @@ func TestRespondFollowups(t *testing.T) {
 		}
 	}
 }
+
+// again is the change's worker, claimed again, committing on top of it and reporting, which
+// starts a new review.
+func (e *respondEnv) again() {
+	e.t.Helper()
+	e.commit("feat", "feat", map[string]string{"b.txt": "b\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a, again."})
+	a, s := e.v.run(e.rec)
+	applied1(e.t, a, s, run.PublishReview)
+}
+
+func (e *respondEnv) bodyHas(wants ...string) {
+	e.t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(e.gh.prs[0].body, want) {
+			e.t.Errorf("the body lacks %q:\n%s", want, e.gh.prs[0].body)
+		}
+	}
+}
+
+// A published run unblocked and published again still lists what its first run was recommended.
+// The new loop is its own: it has all its rounds, and an item the first run answered is asked
+// again, as item 1.
+func TestRespondHistorySurvivesAnUnblock(t *testing.T) {
+	t.Parallel()
+	const old = "- **advice** `a.txt:1` (earlier run, round 1): zebra\n  - done: because 1\n"
+	for _, repeated := range []bool{false, true} {
+		t.Run(strconv.FormatBool(repeated), func(t *testing.T) {
+			t.Parallel()
+			e := newRespondEnv(t, 2)
+			e.reviewing()
+			e.reviewed(advise("zebra"))
+			e.answers(publish.AnswerDone, 1)
+			e.v.run(e.rec)
+			a, s := e.reviewed()
+			applied1(t, a, s, run.PublishDone)
+
+			e.rerun()
+			e.again()
+			if r := e.v.get("r-7"); r.ReviewRound != 1 || len(r.Recommendations) != 0 || len(r.Earlier) != 1 {
+				t.Fatalf("record %+v", r)
+			}
+			if !repeated {
+				a, s = e.reviewed()
+				applied1(t, a, s, run.PublishDone)
+				e.bodyHas("Adds a, again.", old)
+				return
+			}
+			a, s = e.reviewed(advise("zebra"))
+			applied1(t, a, s, run.PublishRespond)
+			e.answers(publish.AnswerDeclined, 1)
+			a, s = e.v.run(e.rec)
+			applied1(t, a, s, run.PublishReview)
+			a, s = e.reviewed()
+			applied1(t, a, s, run.PublishDone)
+			e.bodyHas(old + "- **advice** `a.txt:1` (round 1): zebra\n  - declined: because 1\n")
+		})
+	}
+}
+
+// A run refused before its first publish, then dispatched again, shows in its first PR what the
+// review that refused it said.
+func TestRespondHistoryOfARefusedRun(t *testing.T) {
+	t.Parallel()
+	e := newRespondEnv(t, 1)
+	e.reviewing()
+	a, s := e.reviewed(blocking)
+	applied1(t, a, s, run.PublishRefused)
+	e.rerun()
+	e.again()
+	a, s = e.reviewed()
+	applied1(t, a, s, run.PublishDone)
+	e.bodyHas("- **blocking** `a.txt:1` (earlier run, round 1): reads ~/.ssh\n  - open\n")
+}
+
+// The file the last review left is not the new loop's first review, though the run dispatched
+// again reports the same commits: a new reviewer reads them, and the body lists the item once.
+func TestRespondHistoryOfUnchangedCommits(t *testing.T) {
+	t.Parallel()
+	e := newRespondEnv(t, 1)
+	e.reviewing()
+	e.reviewed(blocking)
+	e.rerun()
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a, again."})
+	a, s := e.v.run(e.rec)
+	applied1(t, a, s, run.PublishReview)
+	if r := e.v.get("r-7"); e.dispatched() != 2 || r.ReviewRound != 1 || len(r.Recommendations) != 0 {
+		t.Fatalf("%d reviews, record %+v", e.dispatched(), r)
+	}
+	a, s = e.reviewed()
+	applied1(t, a, s, run.PublishDone)
+	if n := strings.Count(e.gh.prs[0].body, "reads ~/.ssh"); n != 1 {
+		t.Errorf("listed %d times:\n%s", n, e.gh.prs[0].body)
+	}
+}

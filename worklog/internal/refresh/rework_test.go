@@ -451,3 +451,45 @@ func TestReworkThenReview(t *testing.T) {
 		t.Fatalf("%d reworks, reviews %+v", len(e.calls), reviews)
 	}
 }
+
+// A reworked run, and one whose rework kept the first implementation, still say so in the PR's
+// body once unblocked and published again, and are not reworked again.
+func TestReworkSurvivesAnUnblock(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		rep  publish.Report
+		body string
+		want string
+	}{
+		"reworked":   {publish.Report{}, "second\n", "A second agent reworked this change"},
+		"kept first": {publish.Report{KeepFirst: "simpler"}, "", "kept the first implementation. Its reason: simpler"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newReworkEnv(t)
+			e.reworking()
+			e.reportIn(e.second, c.body, c.rep)
+			e.v.run(e.rec)
+			e.stop()
+			e.v.run(e.rec)
+			r := e.v.get("r-7")
+			if r.State != note.InReview {
+				t.Fatalf("record %+v", r)
+			}
+			// The spare checkout is removed by then, so it is not what stops a second rework.
+			e.v.run(e.rec)
+			e.v.run(e.rec)
+			if r = e.v.get("r-7"); r.SpareWS != "" {
+				t.Fatalf("record %+v", r)
+			}
+			e.ws = r.WS
+			e.rerun()
+			e.commit("feat", "feat", map[string]string{"b.txt": "b\n"})
+			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a, again."})
+			e.refreshed(run.PublishDone)
+			if body := e.gh.prs[0].body; !strings.Contains(body, "Adds a, again.") || !strings.Contains(body, c.want) || len(e.calls) != 1 {
+				t.Errorf("%d reworks, body:\n%s", len(e.calls), body)
+			}
+		})
+	}
+}

@@ -499,7 +499,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 			}
 			body = publish.WithRework(body, rec.Rework, private(rec, members))
 			body = publish.WithDecisions(body, ask.outcomes, max(out.round, judged.ReviewRound))
-			body = publish.WithRecommendations(body, listed)
+			body = publish.WithRecommendations(body, judged.Earlier, listed)
 			body = publish.WithFollowups(body, followupLinks(judged.Followups))
 		}
 		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)

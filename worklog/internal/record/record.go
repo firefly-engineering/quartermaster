@@ -50,6 +50,7 @@ const (
 	KeySpareWS    = "spare_ws"
 	KeyRound      = "review_round"
 	KeyRecs       = "recommendations"
+	KeyEarlier    = "earlier_recommendations"
 	KeyDecisions  = "decisions"
 	KeyGate       = "gate"
 	KeyStopped    = "reviewer_stopped"
@@ -130,16 +131,21 @@ type Record struct {
 	// Stage is which agent's turn the run is at, "" for none. The run package writes it, as it
 	// does Phase (ADR 0029).
 	Stage Stage
-	// Rework is the run's rework (ADR 0029), nil for none. The run package writes it.
+	// Rework is the run's rework (ADR 0029), or the settled one of a run before it, nil for none.
+	// The run package writes it.
 	Rework *publish.Rework
 	// SpareWS is the run's other checkout beside WS, the one a rework left unused, which refresh
 	// removes once the run is published or the record finished. A claim keeps it.
 	SpareWS string
 	// ReviewRound is how many reviewers the run has been given, 0 for none: what caps the loop of
-	// review and respond. Recommendations are every round's, with what was done with each. The run
+	// review and respond. Recommendations are those of every round of this run, with what was done with each. The run
 	// package writes both.
 	ReviewRound     int
 	Recommendations []publish.ReviewItem
+	// Earlier are the recommendations of the record's runs before this one, oldest first and at
+	// most maxEarlier: a claim moves them here. The PR's body lists them, and nothing else reads
+	// them, so they count in no loop.
+	Earlier []publish.ReviewItem
 	// Decisions are those the run put to a model (ADR 0030), in the order asked. The run package
 	// writes them.
 	Decisions []publish.Decision
@@ -273,6 +279,11 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if v := value(m, KeyRecs); v != nil && !isNull(v) {
 		if err := v.Decode(&r.Recommendations); err != nil {
 			return fmt.Errorf("%s: want a list of recommendations", KeyRecs)
+		}
+	}
+	if v := value(m, KeyEarlier); v != nil && !isNull(v) {
+		if err := v.Decode(&r.Earlier); err != nil {
+			return fmt.Errorf("%s: want a list of recommendations", KeyEarlier)
 		}
 	}
 	if v := value(m, KeyDecisions); v != nil && !isNull(v) {
@@ -411,6 +422,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setRework(m, r.Rework))
 	set(setStr(m, KeySpareWS, r.SpareWS, false))
 	set(setItems(m, KeyRecs, r.Recommendations))
+	set(setItems(m, KeyEarlier, r.Earlier))
 	set(setItems(m, KeyDecisions, r.Decisions))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
@@ -487,7 +499,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -562,6 +574,7 @@ func (r *Record) Clone() *Record {
 	c.Forced = slices.Clone(r.Forced)
 	c.Followups = slices.Clone(r.Followups)
 	c.Recommendations = slices.Clone(r.Recommendations)
+	c.Earlier = slices.Clone(r.Earlier)
 	c.Decisions = slices.Clone(r.Decisions)
 	if r.Rework != nil {
 		rw := *r.Rework

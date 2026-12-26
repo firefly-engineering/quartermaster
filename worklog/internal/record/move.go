@@ -3,6 +3,7 @@ package record
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -47,8 +48,9 @@ func (r *Record) Move(to note.State, summary, date string) error {
 		}
 		r.Next = 0
 		r.Forced = nil
-		if r.Phase != PhasePublished {
-			r.Stage, r.ReviewRound, r.Recommendations, r.Rework, r.Decisions = "", 0, nil, nil, nil // a published run keeps them, as it keeps its phase
+		if r.Phase != PhasePublished { // a published run keeps them, as it keeps its phase
+			r.Stage = ""
+			r.endLoop(false)
 		}
 	}
 	return nil
@@ -67,16 +69,45 @@ func (r *Record) CheckClaim() error {
 }
 
 // Claim moves r to `IN_PROGRESS` with summary (ADR 0021), after CheckClaim. The dispatch marker
-// is the caller's to set.
+// is the caller's to set. The history of the runs before stays (endLoop), but for a claim that
+// starts from nothing (claimKeepsHistory).
 func (r *Record) Claim(summary, date string) error {
 	if err := r.CheckClaim(); err != nil {
 		return err
 	}
 	r.Phase = "" // a new run: what an earlier one left is its own
-	r.Stage, r.ReviewRound, r.Recommendations, r.Rework, r.Decisions = "", 0, nil, nil, nil
+	r.Stage = ""
+	r.endLoop(r.claimKeepsHistory())
 	r.Report = "" // a new run: any report in the checkout is this run's
 	return r.Move(note.InProgress, summary, date)
 }
+
+// maxEarlier is the recommendations of earlier runs a record keeps: the newest.
+const maxEarlier = 100
+
+// endLoop ends r's loop of review and respond, for the next run to start its own from nothing.
+// With keep, what the PR's body says of the run stays: its recommendations move to Earlier, and
+// a rework that has an outcome stays. Without, all of it goes. The decisions are the run's own and
+// go either way: the next run asks anew (ADR 0030).
+func (r *Record) endLoop(keep bool) {
+	earlier := slices.Concat(r.Earlier, r.Recommendations)
+	r.ReviewRound, r.Recommendations, r.Earlier, r.Decisions = 0, nil, nil, nil
+	if keep {
+		r.Earlier = earlier[max(0, len(earlier)-maxEarlier):]
+	}
+	if !keep || !r.reworkSettled() {
+		r.Rework = nil
+	}
+}
+
+// claimKeepsHistory reports whether a claim of r continues work that has a history, where one of
+// a backlog record with nothing pushed starts from nothing.
+func (r *Record) claimKeepsHistory() bool { return r.State != note.Todo || len(r.Branches) > 0 }
+
+func (r *Record) reworkSettled() bool { return r.Rework != nil && r.Rework.Outcome != "" }
+
+// KeepsRework reports whether r's rework survives a claim, so that the next run gets no other.
+func (r *Record) KeepsRework() bool { return r.claimKeepsHistory() && r.reworkSettled() }
 
 // StartRun marks r, just claimed for a dispatch, as having a run at work, at its first stage. It
 // is the one phase and stage set outside package run, which imports the dispatch and cannot be

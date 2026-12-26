@@ -59,7 +59,7 @@ func TestRecommendationsNeutraliseBlockLikeText(t *testing.T) {
 	t.Parallel()
 	for _, hostile := range []string{"# ~~~ @bob fixes #5", "# [a]: @bob fixes #5"} {
 		text := plainText(hostile, MaxRecommendationText)
-		body := WithRecommendations("", []ReviewItem{{Round: 1, Answer: AnswerDeclined, Reason: text,
+		body := WithRecommendations("", nil, []ReviewItem{{Round: 1, Answer: AnswerDeclined, Reason: text,
 			Recommendation: Recommendation{Class: Advice, File: "a.go", Line: 1, Text: text}}})
 		if strings.Count(body, "`@bob`") != 2 || strings.Count(body, "@bob") != 2 || strings.Contains(body, " fixes #5") {
 			t.Errorf("%q:\n%s", hostile, body)

@@ -60,8 +60,10 @@ func (r *Record) CheckReopen(by Requester) error {
 		r.ID, r.State, kind, ErrNoReopen, by)
 }
 
-// Reopen moves r back to `TODO`, after CheckReopen, with nothing of its last run. Its branches
-// and pr stay only when prOpen says that the pr is still open. A triage record also drops the
+// Reopen moves r back to `TODO`, after CheckReopen, with nothing of its last run but what
+// an open pr still shows. Its branches
+// and pr stay only when prOpen says that the pr is still open, and with its branches the history
+// the PR's body shows (endLoop). A triage record also drops the
 // tier, route and prompt, which were its triage's. The follow-ups stay: they are issues, filed
 // or still owed, and so does the pane of a triage's agent, in OldPanes. bosun starts the issue on its own, so its reopen also takes it out of its batch.
 func (r *Record) Reopen(by Requester, prOpen bool) error {
@@ -79,7 +81,6 @@ func (r *Record) Reopen(by Requester, prOpen bool) error {
 	r.WS, r.Model, r.Harness, r.Session, r.Account = "", "", "", "", ""
 	r.Report, r.Forced, r.Blocked, r.WaitingSince = "", nil, false, ""
 	r.Phase, r.Stage, r.Gate, r.ReviewerStopped = "", "", "", ""
-	r.ReviewRound, r.Recommendations, r.Rework, r.Decisions = 0, nil, nil, nil
 	r.LeftTriage, r.Acked = false, false
 	if by == ByBosun {
 		r.Batch = ""
@@ -87,6 +88,7 @@ func (r *Record) Reopen(by Requester, prOpen bool) error {
 	if !prOpen {
 		r.PR, r.Branches = "", nil
 	}
+	r.endLoop(len(r.Branches) > 0)
 	return nil
 }
 
