@@ -64,7 +64,7 @@ func (m move) with(u *run.Update) move {
 }
 
 // Publish is what a refresh does of rec's run, for `worklog publish` (spec §9.2): a refused run
-// is tried again too, and past the deny, size and verdict gates when force is set. The plan holds
+// is tried again too, and past the deny, size and review gates when force is set. The plan holds
 // the record's change, and the run lock: the caller applies it and closes it, also on an error,
 // which says why nothing was published.
 func (r Reconciler) Publish(ctx context.Context, rec *record.Record, members []*record.Record, force bool) (Plan, error) {

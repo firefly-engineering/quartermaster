@@ -156,7 +156,7 @@ func TestPublishForkPointRefusals(t *testing.T) {
 	}
 }
 
-// With publish.review, the verdict names the worker's commits as reported, before the rebase.
+// With a review stage, the recommendations name the worker's commits as reported, before the rebase.
 func TestPublishReviewBeforeRebase(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, rex.Working)
@@ -168,7 +168,7 @@ func TestPublishReviewBeforeRebase(t *testing.T) {
 	if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishReview {
 		t.Fatalf("applied %+v", applied)
 	}
-	e.verdict(`{"verdict":"approve","reason":"ok","commits":["` + commit + `"]}`)
+	e.reviewerWrites(recommendations(t, []string{commit}))
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
 	}

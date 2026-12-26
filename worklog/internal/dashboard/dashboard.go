@@ -320,10 +320,10 @@ func waitingView() view {
 		Type: "table", Name: ViewWaiting,
 		Filters: &filter{And: append(open(), fmt.Sprintf("%s != %q", record.KeyKind, record.KindEvent),
 			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
-		Order: []string{formulaWait, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge},
+		Order: []string{formulaWait, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
 		ColumnSize: map[string]int{
 			formulaWait: 130, notePrefix + record.KeyTitle: 320, notePrefix + record.KeyRepo: 200,
-			formulaAsk: 520, formulaAge: 120,
+			formulaAsk: 520, formulaAge: 120, notePrefix + record.KeyStage: 90,
 		},
 	}
 }
@@ -331,11 +331,12 @@ func waitingView() view {
 func build(cfg config.Config) base {
 	// The summary is plain prose (record.SetSummary): Bases would show a link inside it as raw
 	// Markdown. What it linked to is in the pr and links columns.
-	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
+	cols := []string{formulaIcon, formulaAction, record.KeyTitle, record.KeyRepo, record.KeyBatch, record.KeyStage, record.KeySummary, formulaPR, record.KeyLinks, formulaModel, formulaAge}
 	sizes := map[string]int{
 		formulaIcon: 40, formulaAction: 130, notePrefix + record.KeyTitle: 420,
 		notePrefix + record.KeyRepo: 200, notePrefix + record.KeySummary: 320, formulaPR: 90,
 		notePrefix + record.KeyLinks: 160, formulaModel: 140, formulaAge: 120,
+		notePrefix + record.KeyStage: 90,
 	}
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}

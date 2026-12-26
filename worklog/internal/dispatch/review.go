@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,11 +17,11 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
-// ClosingReviewer ends a publisher's reviewer's prompt (publish.review, spec §9.2): the verdict
-// file and its shape. The worklog skill keys the reviewer's instructions off it. It names no tool
-// of the worklog: the reviewer runs sandboxed.
+// ClosingReviewer ends a reviewer's prompt (the review stage, spec §9.2): the recommendations
+// file and its shape. The worklog skill keys the reviewer's instructions off it. It names no
+// tool of the worklog: the reviewer runs sandboxed.
 func ClosingReviewer() string {
-	return publish.VerdictFormat() + " Change nothing else. " + send.NoPush + "Then stop."
+	return publish.RecommendationsFormat() + " Change nothing else. " + send.NoPush + "Then stop."
 }
 
 // ReviewRun is a reviewer's run on a sandboxed run's reported changes.
@@ -30,12 +31,21 @@ type ReviewRun struct {
 	Pane   string // the run's worker's pane, whose tab closes first; "" for none
 	Prompt string // what to judge; ClosingReviewer follows it
 	Diff   []byte // the changes, written as sandbox.DiffFile in the reviewer's directory
+	Docs   []Doc  // the design documents, written under sandbox.DocsDir there
+	Tier   string // the reviewer's tier; "" is config.ReviewTier
 }
 
-// Review starts a reviewer on r (publish.review, spec §9.2): a fresh agent of tier
-// config.ReviewTier on a sandboxed channel only, in its own directory (sandbox.ReviewDir) holding
-// the diff, with the run's checkout granted read-only and no GitHub route. A verdict left by an
-// earlier review goes first. The worker's tab closes before, under CloseTab's guards, and the
+// Doc is a design document as trunk has it: its slash-separated path in the repository, and its
+// content.
+type Doc struct {
+	Path string
+	Data []byte
+}
+
+// Review starts a reviewer on r (the review stage, spec §9.2): a fresh agent of tier r.Tier on
+// a sandboxed channel only, in its own directory (sandbox.ReviewDir) holding the diff and the
+// design documents, with the run's checkout granted read-only and no GitHub route. What an
+// earlier review left goes first. The worker's tab closes before, under CloseTab's guards, and the
 // reviewer bears the name a fresh dispatch of the checkout gives, so refresh closes its tab as it
 // would the worker's. It returns the reviewer's pane; it writes no record.
 func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
@@ -50,7 +60,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	}
 	cfg := d.Config
 	cfg.Models = sandboxedModels(cfg)
-	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, r.Repo, config.ReviewTier, channel.Previous{})
+	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, r.Repo, cmp.Or(r.Tier, config.ReviewTier), channel.Previous{})
 	if err != nil {
 		return "", fmt.Errorf("the reviewer runs sandboxed: %w", err)
 	}
@@ -79,6 +89,19 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, sandbox.DiffFile), r.Diff, 0o444); err != nil {
 		return "", err
+	}
+	for _, doc := range r.Docs {
+		rel := filepath.FromSlash(doc.Path)
+		if !filepath.IsLocal(rel) {
+			return "", fmt.Errorf("the design document %q is not inside the repository", doc.Path)
+		}
+		at := filepath.Join(dir, sandbox.DocsDir, rel)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(at, doc.Data, 0o444); err != nil {
+			return "", err
+		}
 	}
 	run := sandbox.Run{
 		Repo: r.Repo, Project: project, Checkout: r.WS, Name: name, Review: dir,

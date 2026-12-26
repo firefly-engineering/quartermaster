@@ -56,7 +56,7 @@ func TestSnippetGolden(t *testing.T) {
 var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
-	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPhase, record.KeyOldPublish,
+	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPhase, record.KeyStage, record.KeyOldPublish,
 	record.KeyBranch, record.KeyForced, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyDone,
 }
 

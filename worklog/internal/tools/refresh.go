@@ -26,7 +26,7 @@ type RefreshOutput struct {
 	SkippedItems []refresh.Skipped `json:"skipped_items" jsonschema:"the records refresh checked and left as they were, and why"`
 	Held         []refresh.Held    `json:"held,omitempty" jsonschema:"the sandboxed runs whose publish was held for the signing agent, and why"`
 	Rituals      []ritual.State    `json:"rituals,omitempty" jsonschema:"every configured ritual's state, as the rituals tool returns it; absent when none is configured"`
-	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed; none when all is well"`
+	Warnings     []string          `json:"warnings,omitempty" jsonschema:"one line each: a project's tracker that could not list its triage candidates (ADR 0018), a project's private tracker (ADR 0017) that is not guarded, as a beadwork branch jj would push or another remote carries, whose bw sync failed, or whose task of a DONE item bw would not read or close, or a trust_file that still names a checkout refresh removed, or a deprecated config key; none when all is well"`
 }
 
 // refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11).
@@ -98,7 +98,8 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if skipped == nil {
 		skipped = []refresh.Skipped{}
 	}
-	warnings := append(budget, rec.PrivateWarnings(ctx)...)
+	warnings := append(budget, d.Config.Warnings...)
+	warnings = append(warnings, rec.PrivateWarnings(ctx)...)
 	warnings = append(warnings, plan.Warnings()...)
 	if err := plan.KeepRead(); err != nil {
 		warnings = append(warnings, err.Error())
@@ -118,7 +119,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 // sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
 func (d Deps) reconciler() refresh.Reconciler {
 	trk := d.router()
-	// A publisher's reviewer (publish.review) writes no record: refresh records its pane.
+	// A run's reviewer (the review stage) writes no record: refresh records its pane.
 	reviewer := d.dispatcher()
 	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
 	changes, _ := trk.GitHub.(tracker.ChangeReader)
@@ -129,7 +130,7 @@ func (d Deps) reconciler() refresh.Reconciler {
 		GH:       ghBudget(d),
 		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,
 		Sources: trk,
-		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Format: d.Format, Store: d.records(),
+		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor, OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(),
 			PublisherDir: d.PublisherDir, Review: reviewer.Review},
 	}
 }

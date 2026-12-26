@@ -44,6 +44,7 @@ const (
 	KeyAccount    = "account"
 	KeyReport     = "report"
 	KeyPhase      = "phase"
+	KeyStage      = "stage"
 	KeyGate       = "gate"
 	KeyStopped    = "reviewer_stopped"
 	KeyBranch     = "branches"
@@ -60,7 +61,7 @@ const (
 )
 
 // AwaitsPublisher reports whether r's reported changes wait on the publisher: awaiting
-// publication, or a reviewer's verdict.
+// publication, or a reviewer's recommendations.
 func (r *Record) AwaitsPublisher() bool {
 	return r.Phase == PhaseAwaiting || r.Phase == PhaseReview
 }
@@ -120,8 +121,11 @@ type Record struct {
 	Report string
 	// Phase is how far the run has got, "" for none. The run package writes it (ADR 0028).
 	Phase Phase
+	// Stage is which agent's turn the run is at, "" for none. The run package writes it, as it
+	// does Phase (ADR 0029).
+	Stage Stage
 	// Gate is the gate that refused a run in PhaseRefused, and ReviewerStopped why its reviewer
-	// stopped with no verdict when that is the refusal; no other phase has either.
+	// stopped with no recommendations when that is the refusal; no other phase has either.
 	Gate            string
 	ReviewerStopped string
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
@@ -233,6 +237,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Phase = Phase(str(KeyPhase)); r.Phase != "" && !r.Phase.Valid() {
 		return fmt.Errorf("%s: %q is not a phase, want one of %v", KeyPhase, r.Phase, vocab.Phases())
 	}
+	if r.Stage = Stage(str(KeyStage)); r.Stage != "" && !r.Stage.Valid() {
+		return fmt.Errorf("%s: %q is not a stage, want one of %v", KeyStage, r.Stage, vocab.Stages())
+	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Reopened = str(KeyReopen)
 	if s := str(KeyRef); s != "" {
@@ -313,6 +320,9 @@ func (r *Record) Bytes() ([]byte, error) {
 	if r.Phase != "" && !r.Phase.Valid() {
 		return nil, fmt.Errorf("%s: %w: phase %q, want one of %v", r.ID, ErrFrontmatter, r.Phase, vocab.Phases())
 	}
+	if r.Stage != "" && !r.Stage.Valid() {
+		return nil, fmt.Errorf("%s: %w: stage %q, want one of %v", r.ID, ErrFrontmatter, r.Stage, vocab.Stages())
+	}
 	if r.Next < 0 {
 		return nil, fmt.Errorf("%s: next %d: want a positive rank or 0", r.ID, r.Next)
 	}
@@ -356,6 +366,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyReport, r.Report, false))
 	set(setStr(m, KeyPhase, string(r.Phase), false))
 	set(setStr(m, KeyOldPublish, "", false))
+	set(setStr(m, KeyStage, string(r.Stage), false))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
 	set(setList(m, KeyBranch, r.Branches))
@@ -431,7 +442,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

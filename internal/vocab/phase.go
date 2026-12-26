@@ -15,7 +15,7 @@ const (
 	PhaseExited        Phase = "exited"         // the worker is gone
 	PhaseRefusedReport Phase = "refused-report" // the worker stopped leaving a report that fails a check
 	PhaseAwaiting      Phase = "awaiting"       // its reported changes wait on the publisher
-	PhaseReview        Phase = "review"         // they wait on the reviewer's verdict
+	PhaseReview        Phase = "review"         // they wait on the reviewer's recommendations
 	PhaseRefused       Phase = "refused"        // the publisher refused them
 	PhasePublished     Phase = "published"      // the publisher pushed them
 )

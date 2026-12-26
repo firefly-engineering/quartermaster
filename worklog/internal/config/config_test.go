@@ -42,6 +42,7 @@ func wantDefaults() Config {
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{"me"}},
+		Stages:      StageSettings{OptOutLabel: "no-stages"},
 	}
 }
 
@@ -1365,8 +1366,9 @@ func TestSandboxCheckout(t *testing.T) {
 	}
 }
 
-// publish.review is a project's or an owner's, carried by PublishFor, and needs a model that may
-// run tier security-review with a channel on a sandboxed harness.
+// publish.review is a project's or an owner's, read as the review stage with a warning naming
+// the new key, and needs a model that may run tier security-review with a channel on a sandboxed
+// harness.
 func TestPublishReview(t *testing.T) {
 	t.Parallel()
 	harnesses := "[harness.box]\nkind = \"claude\"\nsandbox = \"playpen\"\n[harness.claude]\nkind = \"claude\"\n" +
@@ -1379,9 +1381,16 @@ func TestPublishReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	for repo, want := range map[string]bool{"o/r": true, "x/y": true, "x/z": false} {
-		if got := cfg.PublishFor(repo).Review; got != want {
+		if got := cfg.StagesFor(repo).Review != nil; got != want {
 			t.Errorf("%s: review %v, want %v", repo, got, want)
 		}
+	}
+	if r := cfg.StagesFor("o/r").Review; r.Tier != ReviewTier || !slices.Equal(r.Docs, DefaultReviewDocs) {
+		t.Errorf("review stage %+v", r)
+	}
+	if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], `projects."o/*".publish.review is deprecated`) ||
+		!strings.Contains(cfg.Warnings[0], `projects."o/*".stages.review`) || !strings.Contains(cfg.Warnings[1], `projects."x/y".stages.review`) {
+		t.Errorf("warnings %q", cfg.Warnings)
 	}
 	_, err = Load(Options{Home: home, Config: write(t, harnesses+"[tier_minimum]\ndefault = \"weak\"\n\"security-review\" = \"strong\"\n"+
 		"[projects.\"o/*\"]\npublish = { review = true }\n")})
@@ -1519,5 +1528,53 @@ func TestUnattendedLabelPrefix(t *testing.T) {
 				t.Errorf("Load(%s) = %v, want error naming dispatch.unattended_label_prefix", tc.name, err)
 			}
 		})
+	}
+}
+
+// A project's `stages` table says which stages run and each one's tier and documents; a repo's
+// replaces its owner's.
+func TestStages(t *testing.T) {
+	t.Parallel()
+	harnesses := "[harness.box]\nkind = \"claude\"\nsandbox = \"playpen\"\n" +
+		"[account.claude]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n" +
+		"[[model]]\nname = \"weak\"\nchannels = [{ harness = \"box\" }]\n[tier_minimum]\ndefault = \"weak\"\n"
+	cfg, err := Load(Options{Home: home, Config: write(t, harnesses+
+		"[projects.\"o/*\"]\nstages = { review = { tier = \"design\", docs = [\"docs/design/\", \"X.md\"] } }\n"+
+		"[projects.\"o/off\"]\nstages = {}\n[projects.\"x/y\".stages.review]\ndocs = []\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := cfg.StagesFor("o/r").Review; r == nil || r.Tier != "design" || !slices.Equal(r.Docs, []string{"docs/design/", "X.md"}) {
+		t.Errorf("o/r: %+v", r)
+	}
+	if r := cfg.StagesFor("x/y").Review; r == nil || r.Tier != ReviewTier || r.Docs == nil || len(r.Docs) != 0 {
+		t.Errorf("x/y: %+v", r)
+	}
+	for _, repo := range []string{"o/off", "z/z"} {
+		if r := cfg.StagesFor(repo).Review; r != nil {
+			t.Errorf("%s: %+v", repo, r)
+		}
+	}
+	if len(cfg.Warnings) != 0 || cfg.Stages.OptOutLabel != DefaultOptOutLabel || DefaultOptOutLabel != "no-stages" {
+		t.Errorf("warnings %q, label %q", cfg.Warnings, cfg.Stages.OptOutLabel)
+	}
+	if cfg, err := Load(Options{Home: home, Config: write(t, "[stages]\nopt_out_label = \"quick\"\n")}); err != nil || cfg.Stages.OptOutLabel != "quick" {
+		t.Errorf("label %q, %v", cfg.Stages.OptOutLabel, err)
+	}
+	for _, c := range []struct{ in, want string }{
+		{"[stages]\nopt_out_label = \"a,b\"\n", "stages.opt_out_label"},
+		{"[projects.\"o/r\".stages.review]\ntier = \"nope\"\n", "not a tier"},
+		{"[projects.\"o/r\".stages.review]\ndocs = [\"../x\"]\n", "not a path inside the repository"},
+		{"[projects.\"o/r\".stages.review]\ndocs = [\":(top)x\"]\n", "not a path inside the repository"},
+		{"[projects.\"o/r\".stages.review]\nrounds = 2\n", "unknown key"},
+		{"[projects.\"o/r\".stages.other]\n", "unknown key"},
+	} {
+		if _, err := Load(Options{Home: home, Config: write(t, harnesses+c.in)}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v, want %q", c.in, err, c.want)
+		}
+	}
+	_, err = Load(Options{Home: home, Config: write(t, "[projects.\"o/r\".stages.review]\n")})
+	if err == nil || !strings.Contains(err.Error(), "the reviewer runs sandboxed") {
+		t.Errorf("an unsandboxed review: %v", err)
 	}
 }

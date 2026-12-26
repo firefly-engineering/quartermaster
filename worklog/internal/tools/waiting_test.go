@@ -43,3 +43,18 @@ func TestAttentionListsWhatWaitsOnTheDeveloper(t *testing.T) {
 		t.Errorf("attention = %q, want %q", got, want)
 	}
 }
+
+// The record view and attention show the run's stage.
+func TestStageIsShown(t *testing.T) {
+	t.Parallel()
+	d := sendDeps(t, map[string]string{
+		"r-1": recordSrc(t, "r-1", "state: WAITING\nphase: refused\nstage: review\nsummary: no\nkind: issue\ntitle: t\n", "", ""),
+	}, newFakeRex(t))
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil || len(out.Async) != 1 || out.Async[0].Stage != "review" {
+		t.Errorf("attention %+v, %v", out.Async, err)
+	}
+	if v, err := recordView(d.rec(t, "r-1")); err != nil || v.Stage != "review" {
+		t.Errorf("view %+v, %v", v, err)
+	}
+}

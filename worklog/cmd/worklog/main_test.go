@@ -958,6 +958,26 @@ func TestNoSandboxVerb(t *testing.T) {
 	}
 }
 
+// A deprecated key loads, and `config check` names the key to use.
+func TestConfigCheckDeprecated(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	f := filepath.Join(t.TempDir(), "old.toml")
+	body := "[harness.box]\nkind = \"claude\"\nsandbox = \"playpen\"\n" +
+		"[account.claude]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n" +
+		"[[model]]\nname = \"m\"\nchannels = [{ harness = \"box\" }]\n[tier_minimum]\ndefault = \"m\"\n" +
+		"[projects.\"o/r\"]\npublish = { review = true }\n"
+	if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"config", "check", "--config", f}, &out, &errb, h); code != 0 || out.Len() != 0 ||
+		!strings.Contains(errb.String(), `warning: projects."o/r".publish.review is deprecated`) ||
+		!strings.Contains(errb.String(), `set projects."o/r".stages.review`) {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+}
+
 func TestConfigCheck(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)

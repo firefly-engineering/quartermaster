@@ -7,6 +7,7 @@ package publish
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/glob"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -18,26 +19,16 @@ const (
 	GateBranch    = "branch"
 	GateDeny      = "deny"
 	GateSize      = "size"
-	GateVerdict   = "verdict" // only with the project's publish.review on
+	GateReview    = "review" // only when the run has a review stage
 )
 
-// The verdicts a reviewer may give.
-const (
-	Approve = "approve"
-	Refuse  = "refuse"
-)
-
-// ReviewerStoppedReason starts the verdict gate's refusal of a run whose reviewer stopped; why it
+// ReviewerStoppedReason starts the review gate's refusal of a run whose reviewer stopped; why it
 // stopped follows.
-const ReviewerStoppedReason = "the reviewer stopped with no verdict for these commits: "
+const ReviewerStoppedReason = "the reviewer stopped with no recommendations for these commits: "
 
-// Verdict is a reviewer's verdict on a run's changes (publish.review), decoded and checked as
-// hostile input by ParseVerdict.
-type Verdict struct {
-	Verdict string   `json:"verdict"` // Approve or Refuse
-	Reason  string   `json:"reason"`  // plain text, its links removed
-	Commits []string `json:"commits"` // the commits it judged, as full commit ids
-}
+// BlockingReason starts the review gate's refusal of a run with a blocking recommendation; the
+// blocking items follow.
+const BlockingReason = "the reviewer's blocking recommendations: "
 
 // Head is one reported change as the project's store has it.
 type Head struct {
@@ -61,27 +52,29 @@ type Facts struct {
 	Taken []string
 	Paths []string // every path the changes touch, from the fork point to the top
 	Lines int      // the lines they add and remove
-	// Commits are the reported changes' commits, bottom first: the ones a verdict must name.
+	// Commits are the reported changes' commits, bottom first: the ones recommendations must name.
 	Commits []string
-	// Verdict is the reviewer's, nil when it wrote none. VerdictFault is why its file failed a
-	// check, "" when it passed or there is none. ReviewerStopped is why this report's reviewer
-	// stopped without a valid verdict for Commits, "" while it works or before one ran. Read only
-	// when the policy asks for a review.
-	Verdict         *Verdict
-	VerdictFault    string
+	// Recommendations are the reviewer's, nil when it wrote none. ReviewFault is why its file
+	// failed a check, "" when it passed or there is none. ReviewerStopped is why this report's
+	// reviewer stopped without valid recommendations for Commits, "" while it works or before one
+	// ran. Read only when the policy asks for a review.
+	Recommendations *Recommendations
+	ReviewFault     string
 	ReviewerStopped string
 }
 
-// Policy is how the gates judge: the project's publish config, the branches the record's run
-// published before, and whether the developer forced it past deny, size and verdict.
+// Policy is how the gates judge: the project's publish config, whether the run has a review
+// stage, the branches the record's run published before, and whether the developer forced it
+// past deny, size and review.
 type Policy struct {
 	config.Publish
+	Review    bool
 	Published []string
 	Force     bool
 }
 
-// Refusal is a gate's no, with why. A Pending one is no "no" yet: the verdict gate waits on a
-// reviewer's verdict for these commits.
+// Refusal is a gate's no, with why. A Pending one is no "no" yet: the review gate waits on a
+// reviewer's recommendations for these commits.
 type Refusal struct {
 	Gate, Reason string
 	Pending      bool
@@ -90,7 +83,7 @@ type Refusal struct {
 func (r *Refusal) Error() string { return r.Gate + ": " + r.Reason }
 
 // Check evaluates the gates in order and returns the first refusal, nil when every gate passes.
-// Force passes deny, size and verdict; it never passes bookmarks or branch. When Force passes
+// Force passes deny, size and review; it never passes bookmarks or branch. When Force passes
 // one or more gates that refused, forced holds every such refusal in gate order (nil when none
 // refused or when Check itself refuses).
 func Check(f Facts, p Policy) (*Refusal, []Refusal) {
@@ -103,7 +96,7 @@ func Check(f Facts, p Policy) (*Refusal, []Refusal) {
 		}
 	}
 	var refusals []Refusal
-	for _, r := range []*Refusal{deny(f, p), size(f, p), verdict(f, p)} {
+	for _, r := range []*Refusal{deny(f, p), size(f, p), review(f, p)} {
 		if r != nil {
 			refusals = append(refusals, *r)
 		}
@@ -138,25 +131,35 @@ func size(f Facts, p Policy) *Refusal {
 	return nil
 }
 
-// verdict is the last gate, with the project's review on: the reviewer approved exactly the
-// reported commits. A verdict for other commits is ignored, so a later report needs its own.
-func verdict(f Facts, p Policy) *Refusal {
+// review is the last gate, when the run has a review stage: the reviewer read exactly the
+// reported commits and none of its recommendations is blocking. Recommendations on other commits
+// are ignored, so a later report needs its own.
+func review(f Facts, p Policy) *Refusal {
 	if !p.Review {
 		return nil
 	}
-	v := f.Verdict
 	switch {
-	case f.VerdictFault != "":
-		return &Refusal{Gate: GateVerdict, Reason: "the reviewer's verdict " + f.VerdictFault}
-	case v == nil || !sameSet(v.Commits, f.Commits):
+	case f.ReviewFault != "":
+		return &Refusal{Gate: GateReview, Reason: "the reviewer's recommendations " + f.ReviewFault}
+	case !f.Reviewed():
 		if f.ReviewerStopped != "" {
-			return &Refusal{Gate: GateVerdict, Reason: ReviewerStoppedReason + f.ReviewerStopped}
+			return &Refusal{Gate: GateReview, Reason: ReviewerStoppedReason + f.ReviewerStopped}
 		}
-		return &Refusal{Gate: GateVerdict, Reason: "awaiting the reviewer's verdict", Pending: true}
-	case v.Verdict != Approve:
-		return &Refusal{Gate: GateVerdict, Reason: "the reviewer refused: " + v.Reason}
+		return &Refusal{Gate: GateReview, Reason: "awaiting the reviewer's recommendations", Pending: true}
+	}
+	var blocking []string
+	for _, r := range f.Recommendations.Blocking() {
+		blocking = append(blocking, r.String())
+	}
+	if len(blocking) > 0 {
+		return &Refusal{Gate: GateReview, Reason: BlockingReason + strings.Join(blocking, "; ")}
 	}
 	return nil
+}
+
+// Reviewed reports whether the recommendations read are on the reported commits.
+func (f Facts) Reviewed() bool {
+	return f.Recommendations != nil && sameSet(f.Recommendations.Commits, f.Commits)
 }
 
 // sameSet reports whether a and b hold the same ids, in any order.

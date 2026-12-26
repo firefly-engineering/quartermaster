@@ -14,6 +14,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/ghstack"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -46,9 +47,11 @@ type published struct {
 	branches []string // pushed; set as each push succeeds, so a later failure still records them
 	prs      []string // the PRs' URLs
 	forced   []string // gate names passed by `--force`, in gate order; nil when none
-	reviewer string   // the pane of the reviewer dispatched as the verdict gate waits (publish.review)
-	stopped  string   // why the reviewer stopped, when the verdict gate refuses for that
+	reviewer string   // the pane of the reviewer dispatched as the review gate waits
+	stopped  string   // why the reviewer stopped, when the review gate refuses for that
 	gated    bool     // the gates passed, so no reviewer is still awaited
+	// stage is the stage the run is at, "" to leave the record's (ADR 0029).
+	stage record.Stage
 }
 
 // publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
@@ -59,6 +62,7 @@ type publishApply struct {
 	branches []string
 	pr       string
 	phase    record.Phase
+	stage    record.Stage
 	gate     string   // the gate that refused
 	stopped  string   // why the reviewer stopped, for a refusal that says so
 	held     string   // why the publish was held (the signing agent's failure); "" when not held
@@ -81,19 +85,19 @@ func (e *recordChangedError) Error() string { return e.reason }
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
 // true when the record changed before recording, so nothing is applied to the record.
 // A signing agent that would not sign holds the publish: the record's phase stays.
-// Either way a run whose verdict has passed the gates leaves phase review for awaiting: its
+// Either way a run whose review has passed the gates leaves phase review for awaiting: its
 // reviewer is done. One still in review keeps it, and with it the reviewer's slot (ADR 0028).
 // u is the update so far: the report's, or none. members are a batch's.
 // A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever phase an earlier report left.
 func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []publish.Change, tool string, force bool) (Update, string) {
 	res, err := d.publishRun(ctx, rec, members, u.rep != nil, changes, tool, force)
-	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches}
+	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches, stage: res.stage}
 	var refusal *publish.Refusal
 	var changed *recordChangedError
 	switch {
 	case errors.As(err, &refusal) && refusal.Pending:
-		// The verdict gate waits: on the reviewer dispatched now, or on the one the report has.
+		// The review gate waits: on the reviewer dispatched now, or on the one the report has.
 		u.pub.phase, u.Publish = record.PhaseReview, PublishReview
 		if res.reviewer == "" {
 			return u, refusal.Reason
@@ -140,7 +144,7 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 }
 
 // publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
-// fresh says the report was applied in this update: the verdict gate then judges the run as
+// fresh says the report was applied in this update: the review gate then judges the run as
 // awaiting, whatever phase an earlier report left on rec.
 func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, changes []publish.Change, tool string, force bool) (published, error) {
 	var out published
@@ -238,30 +242,44 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		}
 	}
 	pol := d.Publish(repo)
-	judged := rec // the record as the verdict gate sees it
+	judged := rec // the record as the review gate sees it
 	if fresh {
 		r := *rec
 		r.Phase = record.PhaseAwaiting
 		judged = &r
 	}
-	if pol.Review && complete {
-		if err := d.verdictFacts(ctx, &facts, judged, repo, run); err != nil {
+	var stage *config.ReviewStage
+	if complete {
+		if stage, err = d.reviewStage(ctx, rec, members, repo); err != nil {
 			return out, err
 		}
 	}
-	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches, Force: force})
-	if r != nil {
-		if r.Gate == publish.GateVerdict && facts.VerdictFault == "" {
-			out.stopped = facts.ReviewerStopped
+	if stage != nil {
+		if err := d.reviewFacts(ctx, &facts, judged, repo, run); err != nil {
+			return out, err
 		}
-		if r.Pending {
-			if out.reviewer, err = d.review(ctx, judged, repo, jj, gitDir, base, below, changes, facts.Commits); err != nil {
-				return out, err
+	}
+	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Review: stage != nil, Published: rec.Branches, Force: force})
+	if r != nil {
+		if r.Gate == publish.GateReview {
+			if facts.ReviewFault == "" && !facts.Reviewed() {
+				out.stopped = facts.ReviewerStopped
 			}
+			if r.Pending {
+				if out.reviewer, err = d.review(ctx, judged, members, repo, *stage, jj, gitDir, base, below, changes, facts.Commits); err != nil {
+					return out, err
+				}
+			}
+			out.stage = record.StageReview
+			return out, r
+		}
+		// Another gate's no with a review still to come leaves the stage where it is.
+		if stage == nil {
+			out.stage = record.StagePublish
 		}
 		return out, r
 	}
-	out.gated = true
+	out.gated, out.stage = true, record.StagePublish
 	for _, f := range forced {
 		out.forced = append(out.forced, f.Gate)
 	}
@@ -361,6 +379,9 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	for i, c := range changes {
 		body := publish.Body(c.Body, rec.ID, refs, forced...)
 		if i == 0 { // the bottom PR is the record's
+			if facts.Reviewed() {
+				body = publish.WithRecommendations(body, facts.Recommendations.Items)
+			}
 			body = publish.WithFollowups(body, followupLinks(rec.Followups))
 		}
 		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)

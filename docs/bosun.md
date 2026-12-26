@@ -586,7 +586,8 @@ The global `max` and each project's count the agents running at once: the `fresh
 markers (`ws=`) in today's note of items that are `IN_PROGRESS`, whatever section holds them, so a
 project that is not configured still takes global slots. Of those, the record's `phase` says whether
 an agent runs ([ADR 0028](adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)):
-`working` takes a slot, and so does `review`, for the reviewer; a run that has reported and waits to
+`working` takes a slot, and so does `review`, for the reviewer of a run with a review stage
+([spec §9.2](spec.md#92-task_dispatch)); a run that has reported and waits to
 be published (`awaiting`, held or not) or was refused (`refused`) takes none, and neither does a run
 in any other phase. A record with no `phase` is taken to run. An item in review is waiting on you, not
 running an agent: `IN_REVIEW` items count toward `max_in_review` only ([below](#backpressure)),

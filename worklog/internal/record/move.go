@@ -47,6 +47,9 @@ func (r *Record) Move(to note.State, summary, date string) error {
 		}
 		r.Next = 0
 		r.Forced = nil
+		if r.Phase != PhasePublished {
+			r.Stage = "" // a published run keeps it, as it keeps its phase
+		}
 	}
 	return nil
 }
@@ -69,11 +72,13 @@ func (r *Record) Claim(summary, date string) error {
 	if err := r.CheckClaim(); err != nil {
 		return err
 	}
-	r.Phase = ""  // a new run: what an earlier one left is its own
+	r.Phase = "" // a new run: what an earlier one left is its own
+	r.Stage = ""
 	r.Report = "" // a new run: any report in the checkout is this run's
 	return r.Move(note.InProgress, summary, date)
 }
 
-// StartRun marks r, just claimed for a dispatch, as having a run at work. It is the one phase set
-// outside package run, which imports the dispatch and cannot be imported by it.
-func (r *Record) StartRun() { r.Phase = PhaseWorking }
+// StartRun marks r, just claimed for a dispatch, as having a run at work, at its first stage. It
+// is the one phase and stage set outside package run, which imports the dispatch and cannot be
+// imported by it.
+func (r *Record) StartRun() { r.Phase, r.Stage = PhaseWorking, StageImplement }

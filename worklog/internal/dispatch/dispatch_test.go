@@ -1624,9 +1624,9 @@ func (f *fixture) withOrigin(t *testing.T, project, repo string) string {
 	return bare
 }
 
-// A reviewer (publish.review) starts through playpen under the review profile, in its own
-// directory holding the diff, with the run's checkout read-only and no GitHub route; a verdict
-// left from an earlier review is gone, and no record changes.
+// A reviewer (the review stage) starts through playpen under the review profile, in its own
+// directory holding the diff and design documents, with the run's checkout read-only and no
+// GitHub route; what an earlier review left is gone, and no record changes.
 func TestReviewSandboxed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -1636,10 +1636,12 @@ func TestReviewSandboxed(t *testing.T) {
 		t.Fatal(err)
 	}
 	review := sandbox.ReviewDir(dir, "o/r", "issue-11")
-	write(t, filepath.Join(review, publish.VerdictFile), `{"verdict":"approve"}`)
+	write(t, filepath.Join(review, publish.RecommendationsFile), `{"items":[]}`)
+	write(t, filepath.Join(review, sandbox.DocsDir, "OLD.md"), "old\n")
 	records := f.records(t)
 
-	pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n")})
+	pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n"),
+		Docs: []Doc{{Path: "docs/adr/0001-x.md", Data: []byte("decided\n")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1671,8 +1673,13 @@ func TestReviewSandboxed(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(review, sandbox.DiffFile)); err != nil || string(got) != "the diff\n" {
 		t.Errorf("diff %q, %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(review, publish.VerdictFile)); err == nil {
-		t.Error("the earlier verdict is left")
+	for _, old := range []string{publish.RecommendationsFile, filepath.Join(sandbox.DocsDir, "OLD.md")} {
+		if _, err := os.Stat(filepath.Join(review, old)); err == nil {
+			t.Errorf("the earlier %s is left", old)
+		}
+	}
+	if got, err := os.ReadFile(filepath.Join(review, sandbox.DocsDir, "docs", "adr", "0001-x.md")); err != nil || string(got) != "decided\n" {
+		t.Errorf("design document %q, %v", got, err)
 	}
 	if f.records(t) != records {
 		t.Errorf("the records changed:\n%s", f.records(t))

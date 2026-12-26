@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/mail"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -51,6 +52,11 @@ type Config struct {
 	Playpen     Playpen            `toml:"playpen"` // the sandbox a harness with sandbox = "playpen" runs in (ADR 0025)
 	Publish     Publish            `toml:"publish"` // the publisher's gates for every project (spec §9.2); a project's own add to them
 	Bosun       Bosun              `toml:"bosun"`   // the bosun a verb run by hand wakes; none by default
+	// Stages is what every project's stages share (ADR 0029); which stages run is a project's
+	// `stages` table.
+	Stages StageSettings `toml:"stages"`
+	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
+	Warnings []string `toml:"-"`
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
 	// run of a project with no flake of its own picks from (spec §3). None by default.
 	SandboxDevshell map[string]Devshell `toml:"sandbox_devshell"`
@@ -111,16 +117,67 @@ type Publish struct {
 	// developer's own (tracker.Me); the publisher removes any other `@name` (spec §9.2). A
 	// project's are added to `[publish]`'s; `["me"]` by default.
 	Mentions []string `toml:"mentions"`
-	// Review asks a reviewer agent's verdict before the run is published (spec §9.2): a sandboxed
-	// dispatch of tier ReviewTier, on a harness that sets sandbox. Project only; off by default.
+	// Review is the deprecated form of a project's `stages.review`, which StagesFor reads it as.
 	Review bool `toml:"review"`
 	// FollowupLabel marks the issues filed from a worker's follow-ups (spec §9.2),
 	// tracker.LabelFromAgent when "". `[publish]` only.
 	FollowupLabel string `toml:"followup_label"`
 }
 
-// ReviewTier is the tier a publisher's reviewer runs at (publish.review).
+// Stages is a project's `stages` table: which stages of a run happen beside implementing and
+// publishing, which every run has (ADR 0029). A stage runs when its table is there.
+type Stages struct {
+	// Review has a reviewer agent read the changes and write recommendations before they are
+	// published (spec §9.2). Nil is no review.
+	Review *ReviewStage `toml:"review"`
+}
+
+// ReviewStage is a project's `stages.review` table.
+type ReviewStage struct {
+	// Tier is the reviewer's, ReviewTier when "". A model that may run it needs a channel on a
+	// harness that sets sandbox.
+	Tier string `toml:"tier"`
+	// Docs are the project's design documents the reviewer is given, as trunk has them: files or
+	// directories, relative to the repository's root. DefaultReviewDocs when nil; those that do
+	// not exist are left out.
+	Docs []string `toml:"docs"`
+}
+
+// ReviewTier is the tier a reviewer runs at unless `stages.review.tier` says otherwise.
 const ReviewTier = "security-review"
+
+// DefaultReviewDocs is the design documents a reviewer is given unless `stages.review.docs`
+// says otherwise.
+var DefaultReviewDocs = []string{"DESIGN.md", "AGENTS.md", "docs/adr"}
+
+// StageSettings is the [stages] table, every project's.
+type StageSettings struct {
+	// OptOutLabel is the label that keeps an issue's run to implementing and publishing,
+	// DefaultOptOutLabel unless set; "" is none.
+	OptOutLabel string `toml:"opt_out_label"`
+}
+
+// DefaultOptOutLabel is the built-in `[stages] opt_out_label`.
+const DefaultOptOutLabel = "no-stages"
+
+// StagesFor is the stages of repo's runs: its `stages` table, and a review stage for the
+// deprecated `publish.review`. A review stage comes with its tier and documents filled in.
+func (c Config) StagesFor(repo string) Stages {
+	p := c.Projects.Project(repo)
+	var out Stages
+	if p.Stages != nil {
+		out = *p.Stages
+	}
+	if out.Review, _ = reviewOf(p); out.Review != nil {
+		r := *out.Review
+		r.Tier = cmp.Or(r.Tier, ReviewTier)
+		if r.Docs == nil {
+			r.Docs = DefaultReviewDocs
+		}
+		out.Review = &r
+	}
+	return out
+}
 
 // PublishFor is the gates of repo's publisher: the floor, `[publish] deny` and the project's
 // deny globs; the project's limits where set, else `[publish]`'s; the project's formatter; and
@@ -140,7 +197,6 @@ func (c Config) PublishFor(repo string) Publish {
 			out.MaxLines = p.MaxLines
 		}
 		out.Format = p.Format
-		out.Review = p.Review
 	}
 	return out
 }
@@ -514,6 +570,9 @@ type Project struct {
 	// Publish is the project's publisher gates (spec §9.2), added to `[publish]`'s. Nil has
 	// none of its own.
 	Publish *Publish `toml:"publish"`
+	// Stages is which stages the project's runs go through (ADR 0029). Nil inherits the owner's
+	// `<owner>/*` table's, else has none but implementing and publishing.
+	Stages *Stages `toml:"stages"`
 	// SandboxCheckout is how a sandboxed run's checkout is made (ADR 0025): CheckoutClone, the
 	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed harness.
 	SandboxCheckout string `toml:"sandbox_checkout"`
@@ -612,6 +671,9 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.Publish != nil {
 			pr.Publish = r.Publish
+		}
+		if r.Stages != nil {
+			pr.Stages = r.Stages
 		}
 		if r.SandboxDevshell != nil {
 			pr.SandboxDevshell = r.SandboxDevshell
@@ -727,6 +789,7 @@ func Defaults() Config {
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
 		Publish:     Publish{Mentions: []string{tracker.Me}},
+		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
 	}
 }
 
@@ -776,6 +839,10 @@ func Load(opts Options) (Config, error) {
 	if err := validatePublish(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateStages(cfg); err != nil {
+		return Config{}, err
+	}
+	cfg.Warnings = deprecations(cfg)
 	if err := validateDevshells(cfg); err != nil {
 		return Config{}, err
 	}
@@ -824,7 +891,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Publish  *Publish                  `toml:"publish"`
 		Devshell map[string]Devshell       `toml:"sandbox_devshell"`
 		Bosun    *Bosun                    `toml:"bosun"`
-	}{Bosun: &cfg.Bosun, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+		Stages   *StageSettings            `toml:"stages"`
+	}{Stages: &cfg.Stages, Bosun: &cfg.Bosun, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
@@ -1263,10 +1331,9 @@ func validatePublish(cfg Config) error {
 		return errors.New("publish.format: a formatter is a project's, in projects.\"owner/repo\".publish")
 	}
 	if cfg.Publish.Review {
-		return errors.New("publish.review: a review is a project's, in projects.\"owner/repo\".publish or projects.\"owner/*\".publish")
+		return errors.New("publish.review: a review is a project's, in projects.\"owner/repo\".stages.review or projects.\"owner/*\".stages.review")
 	}
-	if l := cfg.Publish.FollowupLabel; l != "" && (strings.TrimSpace(l) != l || strings.ContainsFunc(l, unicode.IsControl) ||
-		strings.Contains(l, ",") || slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) })) {
+	if l := cfg.Publish.FollowupLabel; l != "" && !plainLabel(l) {
 		return fmt.Errorf("publish.followup_label: %q is a triage state label, holds a comma or is not trimmed", l)
 	}
 	if err := check("publish", cfg.Publish); err != nil {
@@ -1280,11 +1347,74 @@ func validatePublish(cfg Config) error {
 		if pr.Publish.FollowupLabel != "" {
 			return fmt.Errorf("%s.followup_label: the label is every project's, in [publish]", where)
 		}
-		if pr.Publish.Review && !cfg.sandboxedTier(ReviewTier) {
-			return fmt.Errorf("%s.review: no model that may run tier %s has a channel on a harness that sets sandbox: the reviewer runs sandboxed", where, ReviewTier)
-		}
 		return check(where, *pr.Publish)
 	})
+}
+
+// reviewOf is p's review stage as its table has it, nil for none, and the key that turns it on:
+// `stages.review`, else the deprecated `publish.review`.
+func reviewOf(p Project) (stage *ReviewStage, key string) {
+	switch {
+	case p.Stages != nil && p.Stages.Review != nil:
+		return p.Stages.Review, "stages.review"
+	case p.Publish != nil && p.Publish.Review:
+		return &ReviewStage{}, "publish.review"
+	}
+	return nil, ""
+}
+
+// plainLabel reports whether l can name a label: trimmed, without a comma or control
+// character, and no triage state label.
+func plainLabel(l string) bool {
+	return strings.TrimSpace(l) == l && !strings.ContainsFunc(l, unicode.IsControl) && !strings.Contains(l, ",") &&
+		!slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) })
+}
+
+// validateStages checks `[stages]` and every project's `stages`: a plain opt-out label, a known
+// review tier that a sandboxed channel can run, and documents that are paths inside the
+// repository.
+func validateStages(cfg Config) error {
+	if l := cfg.Stages.OptOutLabel; l != "" && !plainLabel(l) {
+		return fmt.Errorf("stages.opt_out_label: %q is a triage state label, holds a comma or is not trimmed", l)
+	}
+	tiers, err := skills.Tiers()
+	if err != nil {
+		return err
+	}
+	return eachProject(cfg.Projects, func(key string, pr Project) error {
+		where := "projects." + strconv.Quote(key)
+		r, from := reviewOf(pr)
+		if r == nil {
+			return nil
+		}
+		from = "." + from
+		tier := cmp.Or(r.Tier, ReviewTier)
+		if !slices.Contains(tiers, tier) {
+			return fmt.Errorf("%s%s.tier %q: not a tier; want one of %s", where, from, tier, strings.Join(tiers, ", "))
+		}
+		if !cfg.sandboxedTier(tier) {
+			return fmt.Errorf("%s%s: no model that may run tier %s has a channel on a harness that sets sandbox: the reviewer runs sandboxed", where, from, tier)
+		}
+		for _, d := range r.Docs {
+			// A leading `:` is git's pathspec magic.
+			if p := strings.TrimSuffix(d, "/"); p == "." || path.Clean(p) != p || !filepath.IsLocal(p) || strings.HasPrefix(p, ":") {
+				return fmt.Errorf("%s%s.docs: %q is not a path inside the repository", where, from, d)
+			}
+		}
+		return nil
+	})
+}
+
+// deprecations is a warning for each project table that sets a deprecated key.
+func deprecations(cfg Config) []string {
+	var out []string
+	_ = eachProject(cfg.Projects, func(key string, pr Project) error {
+		if pr.Publish != nil && pr.Publish.Review {
+			out = append(out, fmt.Sprintf("projects.%[1]s.publish.review is deprecated: it is read as the review stage; set projects.%[1]s.stages.review instead", strconv.Quote(key)))
+		}
+		return nil
+	})
+	return out
 }
 
 // githubLogin reports whether s is a GitHub login: 1 to 39 letters, digits and single hyphens,

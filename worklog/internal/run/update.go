@@ -130,6 +130,9 @@ func (u *Update) Finish(r *record.Record) {
 	}
 	if u.pub != nil {
 		r.Phase, r.Gate, r.ReviewerStopped = u.pub.phase, u.pub.gate, u.pub.stopped
+		if u.pub.stage != "" {
+			r.Stage = u.pub.stage
+		}
 		if len(u.pub.branches) > 0 {
 			r.Branches = mergeBranches(r.Branches, u.pub.branches)
 		}
@@ -153,7 +156,7 @@ type Ask struct {
 	Probe bool
 	// Publish is the developer's `worklog publish`: a run the publisher refused is tried again.
 	Publish bool
-	Force   bool // past the deny, size and verdict gates
+	Force   bool // past the deny, size and review gates
 }
 
 // Look is what looking at a record's run found.
