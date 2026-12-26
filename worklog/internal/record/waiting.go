@@ -103,6 +103,17 @@ func (r *Record) ReadAgentsPane() bool {
 		(r.Phase == PhaseAwaiting || r.Phase == PhaseRefused || r.Phase == PhasePublished)
 }
 
+// OwesPhase reports whether r waits with no phase though its summary says one, as a record from
+// before the key does, or one given its summary in Obsidian: any write of it stores the phase.
+func (r *Record) OwesPhase() bool {
+	if r.State != note.Waiting || r.Phase != "" {
+		return false
+	}
+	var a AgentRun
+	a.waits(r.Summary)
+	return a.Phase != ""
+}
+
 // settle keeps the keys that follow from the others, on every write: a WAITING record that has no
 // phase gets the one its summary says, only an open record with a pane is blocked, and `waiting_since` says when the record started to wait on the developer (an
 // open event too, so a view shows its age), which it loses when it no longer does.

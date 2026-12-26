@@ -56,6 +56,12 @@ const (
 // is held. members are a batch's.
 func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (reason string) {
 	fresh := o.report != ""
+	// What the publish was last held for stays with the summary that says so: a later hold for the
+	// same reason then leaves a summary reworded by hand. A report applied now replaces both.
+	held := ""
+	if !fresh && rec.AwaitsPublisher() {
+		held = rec.Gate
+	}
 	gated, err := d.publishRun(ctx, o, rec, members, rep, ask)
 	var refusal *publish.Refusal
 	var gone *notWrittenError
@@ -76,6 +82,7 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 			o.summary = refusal.Reason
 			return ""
 		}
+		o.gate = held
 		if o.reviewer == "" {
 			return refusal.Reason
 		}
@@ -100,7 +107,7 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 		}
 		return HeldPrefix + " " + o.held + "; retried next refresh"
 	case err != nil:
-		o.phase, o.publish = record.PhaseAwaiting, PublishAwaiting
+		o.phase, o.publish, o.gate = record.PhaseAwaiting, PublishAwaiting, held
 		if !fresh && rec.Phase == record.PhaseReview && !gated {
 			o.phase = record.PhaseReview
 		}

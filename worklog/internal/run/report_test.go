@@ -554,6 +554,13 @@ func TestOldRefusalKeepsItsSummary(t *testing.T) {
 	v := newVault(t)
 	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nphase: refused-report\nsummary: mine\n")
 	rec := sandboxedDeps(t, bookmarks(t))
+	// A report that cannot be checked gives no reason to keep: the real one would then differ.
+	down := rec
+	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	unread := v.all()
+	if applied, _ := v.run(down); len(applied) != 0 || v.all() != unread {
+		t.Errorf("unchecked: applied %+v, record %+v", applied, v.get("w"))
+	}
 	v.run(rec)
 	if r := v.get("w"); r.Summary != "mine" || r.Phase != record.PhaseRefusedReport || !strings.Contains(r.Gate, `bookmark "feat"`) {
 		t.Errorf("record %+v", r)

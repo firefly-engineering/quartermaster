@@ -274,9 +274,9 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		switch {
 		case r.reason == "":
 			o.resumed("its report passes now")
-		case r.refused && rec.Gate == "":
+		case r.refused && !r.unchecked && rec.Gate == "":
 			// Refused before its reason was kept: its summary may be reworded, so only the reason
-			// is written.
+			// is written, once a check finds it.
 			o.phase, o.gate = record.PhaseRefusedReport, publish.PlainText(r.reason)
 			return settled(o)
 		case r.refused && !r.unchecked && publish.PlainText(r.reason) != rec.Gate:

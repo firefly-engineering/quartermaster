@@ -79,6 +79,11 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 		} else if n > 0 {
 			head += fmt.Sprintf("; %d run links", n)
 		}
+		if n, err := backfillPhase(tx); err != nil {
+			return "", err
+		} else if n > 0 {
+			head += fmt.Sprintf("; %d phases", n)
+		}
 		if rituals == nil {
 			return head, nil
 		}

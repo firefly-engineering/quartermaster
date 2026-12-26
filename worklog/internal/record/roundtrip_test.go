@@ -14,11 +14,24 @@ import (
 //go:embed testdata/records/*.md
 var records embed.FS
 
+// migrated is what the fixtures of a version before are rewritten as, where not as they were: the
+// one key the worklog replaces.
+var migrated = map[string]string{
+	"old-publish-key": `---
+state: WAITING
+summary: "publish refused: deny: x"
+kind: issue
+phase: refused
+gate: deny
+---
+`,
+}
+
 // notCanonical are the fixtures a new record would not be written as: with keys of the developer's,
 // or of a version before.
 var notCanonical = []string{"developers-own", "old-publish-key", "old-summary-phase"}
 
-// A record on disk is rewritten byte for byte, and its fields alone, with nothing of the file they
+// A record on disk is rewritten byte for byte, but for a key replaced (migrated), and its fields alone, with nothing of the file they
 // were read from, write the same keys in the same order.
 func TestRecordsRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -40,7 +53,11 @@ func TestRecordsRoundTrip(t *testing.T) {
 			}
 			fresh := r.Clone()
 			fresh.doc, fresh.raw = nil, nil
-			if b, err := r.Bytes(); !strings.HasPrefix(id, "old-") && (err != nil || string(b) != string(src)) {
+			want := string(src)
+			if m, ok := migrated[id]; ok {
+				want = m
+			}
+			if b, err := r.Bytes(); err != nil || string(b) != want {
 				t.Errorf("rewritten, %v:\n%s", err, b)
 			}
 			if slices.Contains(notCanonical, id) {

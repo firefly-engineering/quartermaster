@@ -451,6 +451,20 @@ func (d Deps) backfillRun(tx *record.Tx, cmdID, date string) (int, error) {
 	return n, nil
 }
 
+// backfillPhase stores the phase of every record of tx that waits with none though its summary says
+// one (record.OwesPhase), and reports how many it changed. Until then its worker's next report is
+// not read, and nothing else is sure to write the record.
+func backfillPhase(tx *record.Tx) (int, error) {
+	// A record that does not read is skipped: refresh warns of it already.
+	recs, _ := tx.List((*record.Record).OwesPhase)
+	for n, r := range recs {
+		if err := tx.Update(r); err != nil { // the write settles the phase
+			return n, err
+		}
+	}
+	return len(recs), nil
+}
+
 // noButton is the warning for a record that is TODO and routed to a slash command but has no
 // prompt: its ▶ would send that command, and with no prompt it has none.
 func noButton(r *record.Record, prompt bool) string {

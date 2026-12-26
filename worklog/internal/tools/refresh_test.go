@@ -24,6 +24,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
@@ -964,6 +965,48 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 	}
 	if len(got) != 1 || got["r-asked"] == "" {
 		t.Errorf("Reports = %v, want only r-asked", got)
+	}
+}
+
+// A record waiting since before the phase was a key gets it from a refresh, so that the next one
+// reads what its answered worker reports; one that waits by hand is left alone.
+func TestRefreshBackfillsPhase(t *testing.T) {
+	t.Parallel()
+	ws := filepath.Join(t.TempDir(), "o", "r", "issue-1")
+	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(`{"state":"WAITING","summary":"question: which port?"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const front = "state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\nreport: oldhash\nrun: obsidian://run\nchanged: 2026-01-02\n"
+	d := vaultDeps(t, map[string]string{
+		"r-old":  recordSrc(t, "r-old", front+"waiting_since: 2026-01-02 10:00:00\nws: "+ws+"\nsummary: \"question: which db?\"\n", "", ""),
+		"r-hand": recordSrc(t, "r-hand", front+"summary: waiting on Bob\n", "", ""),
+	})
+	d.github(t, nil)
+	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	refresh := func() RefreshOutput {
+		t.Helper()
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	refresh()
+	if r := d.rec(t, "r-old"); r.Phase != record.PhaseQuestion || r.Summary != "question: which db?" || r.Changed != "2026-01-02" {
+		t.Errorf("first refresh: %+v", r)
+	}
+	refresh()
+	if r := d.rec(t, "r-old"); r.Phase != record.PhaseQuestion || r.Summary != "question: which port?" {
+		t.Errorf("second refresh: %+v", r)
+	}
+	if out := refresh(); out.Changed {
+		t.Errorf("third refresh wrote: %+v", out)
+	}
+	if r := d.rec(t, "r-hand"); r.Phase != "" || r.Changed != "2026-01-02" {
+		t.Errorf("by hand: %+v", r)
 	}
 }
 

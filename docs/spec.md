@@ -813,7 +813,8 @@ hand (a `refused` record stays refused). No decision compares a summary with the
 write. A record written before the key is read from its old `publish` key (`awaiting`, `review`,
 `refused`), and its next write stores `phase` and drops `publish`. A `WAITING` record with such a
 summary and neither key, one written before them or given the summary in Obsidian, reads as having
-no phase until its next write stores it; the dashboard's views list it meanwhile.
+no phase until its next write stores it, `refresh`'s if no other comes first; the dashboard's views
+list it meanwhile.
 
 **What outlives a run.** The run's keys, from `pane` to `unattended` but for `old_panes` and `reopened`, are one value
 in the code (`record.AgentRun`), and its methods alone decide what each event keeps of it:

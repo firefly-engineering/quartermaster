@@ -745,3 +745,25 @@ func TestPublishReviewWaitingInPhaseReview(t *testing.T) {
 		t.Errorf("%d reviews dispatched, want 0", e.dispatched())
 	}
 }
+
+// A run held for signing and then in review keeps the hold's reason beside the summary that names
+// it, when `worklog publish` finds its reviewer still at work.
+func TestPublishInReviewKeepsWhatHeldIt(t *testing.T) {
+	t.Parallel()
+	e := newReviewEnv(t, rex.Working)
+	e.reviewing()
+	const why = "signing failed: agent refused operation"
+	if _, err := e.v.store.Update(t.Context(), date, "test", "r-7", func(r *record.Record) error {
+		r.Reach(record.PhaseReview, why, "")
+		r.SetSummary("unlock the screen")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := e.v.publish(e.rec, false); err == nil || len(applied) != 1 || applied[0].Publish != PublishReview {
+		t.Fatalf("applied %+v, %v", applied, err)
+	}
+	if r := e.v.get("r-7"); r.Phase != record.PhaseReview || r.Gate != why || r.Summary != "unlock the screen" {
+		t.Errorf("record %+v", r)
+	}
+}
