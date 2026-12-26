@@ -1973,14 +1973,16 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `refresh`. Relabelling the agent's pane keeps its tab, and `pane=` stays: that is how the
      developer keeps one. A pane already gone just has `pane` dropped. Only a record with
      `ws` records a `fresh` dispatch, so a session's pane is never closed. For a `DONE` or
-     `DROPPED` record (fresh dispatch or triage) whose tab stays open because its agent is
-     `working` or `blocked`, `refresh` tracks when it first saw that pane kept open in
-     `kept-tabs.json` under the worklog's state directory (`$XDG_STATE_HOME/quartermaster/worklog`,
-     else `~/.local/state/…`) and names it in `kept_tabs` (`item`, `ref`, `reason`, `since`) once
-     that has lasted longer than `[refresh] kept_tab_after` (default 15 minutes). The guards of
-     `CloseTab` stay unchanged: a working or blocked agent's tab is never closed. Once the tab
-     closes, the pane changes, the agent is renamed, or the record reopens, its entry is cleared;
-     a transient rex failure keeps the stored time without reporting.
+     `DROPPED` record (its fresh-dispatch or triage pane, or any pane in its `old_panes`) whose
+     tab stays open because its agent is `working` or `blocked`, `refresh` tracks when it first
+     saw each kept pane in `kept-tabs.json` under the worklog's state directory
+     (`$XDG_STATE_HOME/quartermaster/worklog`, else `~/.local/state/…`) and names the record once
+     in `kept_tabs` (`item`, `ref`, `reason`, `since`; the oldest kept pane if more than one is
+     overdue) once that has lasted longer than `[refresh] kept_tab_after` (default 15 minutes).
+     The guards of `CloseTab` stay unchanged: a working or blocked agent's tab is never closed.
+     Once a tab closes, its pane leaves the record, the agent is renamed, the tab holds other
+     panes, or the record reopens, its entry is cleared; a transient rex failure keeps the stored
+     time without reporting.
   8. Once the tab is closed or gone, and the item is `DONE` or `DROPPED`, the same `refresh`
      removes the checkout from the project's checkout, as step 2 made it, and drops `ws`: the
      refresh that moves a record (including a `batch` whose members are all `DONE` or `DROPPED`,

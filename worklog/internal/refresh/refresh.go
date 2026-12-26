@@ -250,7 +250,7 @@ type gatherer struct {
 	agentsRead  bool
 	watched     watched
 	keptRunning []keptObservation
-	keptUnknown map[string]bool
+	keptUnknown map[keptKey]bool
 }
 
 // Gather asks GitHub and rex about every record of recs that is not DONE or DROPPED, in the

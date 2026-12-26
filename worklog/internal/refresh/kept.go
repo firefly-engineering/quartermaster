@@ -44,13 +44,12 @@ type keptObservation struct {
 	item, ref, pane, reason string
 }
 
-type keptEntry struct {
-	Pane  string    `json:"pane"`
-	Since time.Time `json:"since"`
+type keptKey struct {
+	item, pane string
 }
 
 type keptFile struct {
-	Entries map[string]keptEntry `json:"entries"`
+	Entries map[string]map[string]time.Time `json:"entries"`
 }
 
 type keptSnapshot struct {
@@ -80,9 +79,9 @@ func (g *gatherer) noteKeptTab(rec *record.Record, pane string, kept *dispatch.K
 		return
 	}
 	if g.keptUnknown == nil {
-		g.keptUnknown = map[string]bool{}
+		g.keptUnknown = map[keptKey]bool{}
 	}
-	g.keptUnknown[rec.ID] = true
+	g.keptUnknown[keptKey{item: rec.ID, pane: pane}] = true
 }
 
 func loadKeptFile(path string) keptFile {
@@ -94,7 +93,8 @@ func loadKeptFile(path string) keptFile {
 }
 
 // settleKeptTabs reconciles the kept-tab observations against the stored state, populates
-// p.keptTabs for those past the threshold, and prepares the snapshot for Plan.KeepRead to save.
+// p.keptTabs for those past the threshold (at most one per record, picking the oldest kept pane),
+// and prepares the snapshot for Plan.KeepKeptTabs to save.
 func (g *gatherer) settleKeptTabs(p *Plan) {
 	if g.KeptTabs == nil {
 		return
@@ -114,33 +114,56 @@ func (g *gatherer) settleKeptTabs(p *Plan) {
 		path = filepath.Join(g.KeptTabs.Dir, keptTabsFile)
 		old = loadKeptFile(path)
 	}
-	next := keptFile{Entries: map[string]keptEntry{}}
-	seen := map[string]bool{}
+	next := keptFile{Entries: map[string]map[string]time.Time{}}
+	setNext := func(item, pane string, since time.Time) {
+		m := next.Entries[item]
+		if m == nil {
+			m = map[string]time.Time{}
+			next.Entries[item] = m
+		}
+		m[pane] = since
+	}
+	type keptReport struct {
+		KeptTab
+		pane string
+	}
+	byItem := map[string]keptReport{}
+	seen := map[keptKey]bool{}
 	for _, k := range g.keptRunning {
-		if seen[k.item] {
+		key := keptKey{item: k.item, pane: k.pane}
+		if seen[key] {
 			continue
 		}
-		seen[k.item] = true
-		e, ok := old.Entries[k.item]
-		if !ok || e.Pane != k.pane || e.Since.After(now) {
-			e = keptEntry{Pane: k.pane, Since: now}
+		seen[key] = true
+		since, ok := old.Entries[k.item][k.pane]
+		if !ok || since.After(now) {
+			since = now
 		}
-		next.Entries[k.item] = e
-		if now.Sub(e.Since) > after {
-			p.keptTabs = append(p.keptTabs, KeptTab{
-				Item:   k.item,
-				Ref:    k.ref,
-				Reason: k.reason,
-				Since:  e.Since,
-			})
-		}
-	}
-	for id := range g.keptUnknown {
-		if !seen[id] {
-			if e, ok := old.Entries[id]; ok {
-				next.Entries[id] = e
+		setNext(k.item, k.pane, since)
+		if now.Sub(since) > after {
+			cur, has := byItem[k.item]
+			if !has || since.Before(cur.Since) || (since.Equal(cur.Since) && k.pane < cur.pane) {
+				byItem[k.item] = keptReport{
+					KeptTab: KeptTab{
+						Item:   k.item,
+						Ref:    k.ref,
+						Reason: k.reason,
+						Since:  since,
+					},
+					pane: k.pane,
+				}
 			}
 		}
+	}
+	for key := range g.keptUnknown {
+		if !seen[key] {
+			if since, ok := old.Entries[key.item][key.pane]; ok {
+				setNext(key.item, key.pane, since)
+			}
+		}
+	}
+	for _, r := range byItem {
+		p.keptTabs = append(p.keptTabs, r.KeptTab)
 	}
 	slices.SortFunc(p.keptTabs, func(a, b KeptTab) int { return cmp.Compare(a.Item, b.Item) })
 	p.keptState = keptSnapshot{
