@@ -481,7 +481,7 @@ func TestClaimRefuses(t *testing.T) {
 	t.Parallel()
 	vault, s, f := setup(t, "idle")
 	writeRecord(t, vault, "done", "state: DONE\nkind: issue\ntitle: D\nrepo: o/trunk\nclosed: 2026-10-01\n", "trunk", "Go.")
-	writeRecord(t, vault, "waiting", "state: WAITING\nkind: issue\ntitle: W\nrepo: o/trunk\nsummary: 'question: x'\n", "trunk", "Go.")
+	writeRecord(t, vault, "waiting", "state: WAITING\nkind: issue\ntitle: W\nrepo: o/trunk\nsummary: 'question: x'\nphase: question\n", "trunk", "Go.")
 	writeRecord(t, vault, "ws", "state: IN_REVIEW\nkind: issue\ntitle: R\nrepo: o/trunk\nws: /w/x\n", "trunk", "Go.")
 	for id, want := range map[string]string{"claimed": "IN_PROGRESS", "done": "DONE", "ws": "fresh dispatch's checkout"} {
 		_, err := s.Claim(context.Background(), vault, date, id, "", "dispatched")

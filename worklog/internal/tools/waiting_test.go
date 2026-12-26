@@ -24,14 +24,14 @@ func TestAttentionListsWhatWaitsOnTheDeveloper(t *testing.T) {
 		"report":   "state: WAITING\nphase: refused-report\nsummary: \"stalled: report skipped: no\"\n",
 		"by-hand":  "state: WAITING\nsummary: on a call\n",
 		"exited":   "state: WAITING\nphase: exited\nsummary: \"worker exited: gone\"\n",
-		// Written before the key.
+		// Not written since before the key: its next write stores the phase.
 		"old-exit": "state: WAITING\nsummary: \"worker exited: gone\"\n",
 		"awaiting": "state: IN_PROGRESS\nphase: awaiting\n",
 	}
 	want := map[string]string{
 		"refused": "publish refused: reworded", "old": "publish refused: reworded", "question": "question: reworded",
 		"stalled": "stalled: idle", "report": "stalled: report skipped: no",
-		"exited": "exited: gone", "old-exit": "exited: gone",
+		"exited": "exited: gone",
 	}
 	recs := map[string]string{}
 	for id, fm := range front {

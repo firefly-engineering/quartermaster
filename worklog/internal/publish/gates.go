@@ -11,26 +11,20 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/glob"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The gates, in the order Check evaluates them.
 const (
 	GateBookmarks = "bookmarks"
 	GateBranch    = "branch"
-	GateDeny      = "deny"
-	GateSize      = "size"
-	GateReview    = "review" // only when the run has a review stage
+	GateDeny      = runlog.GateDeny
+	GateSize      = runlog.GateSize
+	GateReview    = runlog.GateReview // only when the run has a review stage
 )
 
-// ForceGates are the gates `worklog publish --force` passes.
-var ForceGates = []string{GateDeny, GateSize, GateReview}
-
-// Forceable reports whether --force passes gate.
-func Forceable(gate string) bool { return slices.Contains(ForceGates, gate) }
-
-// ReviewerStoppedReason starts the review gate's refusal of a run whose reviewer stopped; why it
-// stopped follows.
-const ReviewerStoppedReason = "the reviewer stopped with no recommendations for these commits: "
+// ForceGates are the gates `worklog publish --force` passes, [runlog]'s.
+var ForceGates = runlog.ForceGates
 
 // FaultReason starts the review gate's refusal of a run whose reviewer left a file that failed a
 // check; what is wrong with it follows.

@@ -28,7 +28,7 @@ func TestSetPane(t *testing.T) {
 	if want := []string{"p2", "p1"}; r.Pane != "" || !slices.Equal(r.OldPanes, want) {
 		t.Fatalf("reopened: pane %q, old %q", r.Pane, r.OldPanes)
 	}
-	for _, other := range []*Record{{Kind: KindIssue, Pane: "p1"}, {Kind: KindTriage, Pane: "p1", WS: "/ws"}} {
+	for _, other := range []*Record{{Kind: KindIssue, AgentRun: AgentRun{Pane: "p1"}}, {Kind: KindTriage, AgentRun: AgentRun{Pane: "p1", WS: "/ws"}}} {
 		other.SetPane("p2")
 		if other.OldPanes != nil {
 			t.Errorf("%s kept %q", other.Kind, other.OldPanes)

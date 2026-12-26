@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,7 +225,7 @@ func TestWaitingReportClearsPublish(t *testing.T) {
 // Claiming a record again drops the mark of its earlier run.
 func TestClaimClearsPublish(t *testing.T) {
 	t.Parallel()
-	r := &record.Record{ID: "x", State: note.Waiting, Phase: record.PhaseAwaiting}
+	r := &record.Record{ID: "x", State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseAwaiting}}
 	if err := r.Claim("again", date); err != nil || r.Phase != "" {
 		t.Errorf("%+v, %v", r, err)
 	}
@@ -316,7 +317,7 @@ func TestRefusedReportReasonFollowsTheFile(t *testing.T) {
 	t.Parallel()
 	ws := sandboxedWS(t, reviewReport)
 	v := newVault(t)
-	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \"stalled: report skipped: old; worker idle in pane w1/p1\"\n")
+	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nphase: refused-report\ngate: \"report skipped: old\"\nsummary: \"stalled: report skipped: old; worker idle in pane w1/p1\"\n")
 	v.run(sandboxedDeps(t, bookmarks(t)))
 	if r := v.get("w"); r.State != note.Waiting || !strings.Contains(r.Summary, `bookmark "feat"`) {
 		t.Errorf("record %+v", r)
@@ -324,7 +325,7 @@ func TestRefusedReportReasonFollowsTheFile(t *testing.T) {
 }
 
 // A record WAITING on its worker's question: or stuck: report has its report read again: an
-// unchanged WAITING summary writes nothing, a new question or reason rewrites the summary, and
+// unchanged file writes nothing, a new question or reason rewrites the summary, and
 // an IN_REVIEW report resumes and marks it awaiting publication.
 func TestWaitingReportIsReadAgain(t *testing.T) {
 	t.Parallel()
@@ -356,18 +357,6 @@ func TestWaitingReportIsReadAgain(t *testing.T) {
 			before := v.all()
 			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
 				t.Errorf("unchanged: applied %+v, vault changed", applied)
-			}
-
-			// Rewritten file with different bytes but the same WAITING summary: still writes nothing.
-			sameSummary := `{ "state": "WAITING", "summary": "` + initial.summary + `" }`
-			if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(sameSummary), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if got := v.reports(rec, "w"); len(got) != 0 {
-				t.Errorf("Reports on same WAITING summary = %v, want empty", got)
-			}
-			if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
-				t.Errorf("same summary: applied %+v, vault changed", applied)
 			}
 
 			// Rewritten file with a different WAITING summary: rewrites summary and hash.
@@ -415,11 +404,11 @@ func TestWaitingRecordNotFromReportIsNotRead(t *testing.T) {
 	ws := sandboxedWS(t, reviewReport)
 	cases := []struct{ name, fm string }{
 		{"summary set by hand", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"waiting on design\"\n"},
-		{"question set by hand without report", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nsummary: \"question: set by hand\"\n"},
+		{"question set by hand without report", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nphase: question\nsummary: \"question: set by hand\"\n"},
 		{"escalated from", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\nsummary: \"escalated from basic-implementation; stuck: hard\"\n"},
 		{"publish refused", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + ws + "\nreport: oldhash\npublish: refused\nsummary: \"publish refused: size: too big\"\n"},
-		{"checkout gone", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nreport: oldhash\nsummary: \"question: which db?\"\n"},
-		{"checkout missing on disk", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + filepath.Join(t.TempDir(), "o", "r", "missing") + "\nreport: oldhash\nsummary: \"question: which db?\"\n"},
+		{"checkout gone", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nreport: oldhash\nphase: question\nsummary: \"question: which db?\"\n"},
+		{"checkout missing on disk", "state: WAITING\nkind: issue\ntitle: t\nharness: box\nws: " + filepath.Join(t.TempDir(), "o", "r", "missing") + "\nreport: oldhash\nphase: question\nsummary: \"question: which db?\"\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -510,6 +499,102 @@ func TestRewordedQuestionKeepsItsPhase(t *testing.T) {
 	}
 }
 
+// A refused report's summary reworded by hand stays, whatever its worker does now, until the report
+// is refused for another reason; it is still applied once it passes.
+func TestRewordedRefusalIsKept(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+	})
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+	rec := sandboxedDeps(t, bookmarks(t))
+	rec.Rex = rx.Client()
+	v.run(rec)
+	if r := v.get("w"); r.Phase != record.PhaseRefusedReport {
+		t.Fatalf("record %+v", r)
+	}
+	if _, err := v.store.Update(t.Context(), date, "test", "w", func(r *record.Record) error {
+		return r.Move(note.Waiting, "it forgot its bookmark", date)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := v.all()
+	gone := rec
+	gone.Rex = rextest.New(t).Client()
+	unread := rec
+	unread.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	for name, d := range map[string]Deps{"idle": rec, "gone": gone, "unchecked": unread} {
+		if applied, _ := v.run(d); len(applied) != 0 || v.all() != before {
+			t.Errorf("%s: applied %+v", name, applied)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(`{"state":"WAITING","summary":"which db?"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v.run(rec); !strings.Contains(v.get("w").Summary, "must start with question:") {
+		t.Errorf("another reason: summary %q", v.get("w").Summary)
+	}
+	if err := os.WriteFile(filepath.Join(ws, publish.ReportFile), []byte(reviewReport), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec.Git = bookmarks(t, "feat")
+	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].Publish != PublishAwaiting {
+		t.Errorf("passing: applied %+v", applied)
+	}
+}
+
+// A record refused before its reason was kept has that written, and its summary, which may be
+// reworded, left as it is.
+func TestOldRefusalKeepsItsSummary(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nphase: refused-report\nsummary: mine\n")
+	rec := sandboxedDeps(t, bookmarks(t))
+	v.run(rec)
+	if r := v.get("w"); r.Summary != "mine" || r.Phase != record.PhaseRefusedReport || !strings.Contains(r.Gate, `bookmark "feat"`) {
+		t.Errorf("record %+v", r)
+	}
+	before := v.all()
+	if applied, _ := v.run(rec); len(applied) != 0 || v.all() != before {
+		t.Errorf("applied %+v", applied)
+	}
+}
+
+// A refusal keeps the hash of the report applied before it: once that file passes again, as when a
+// check that failed for no fault of its own does, it is not applied a second time.
+func TestRefusalKeepsTheAppliedReport(t *testing.T) {
+	t.Parallel()
+	ws := sandboxedWS(t, reviewReport)
+	v := newVault(t)
+	v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\n")
+	rec := sandboxedDeps(t, bookmarks(t, "feat"))
+	v.run(rec)
+	applied := v.get("w").Report
+	if _, err := v.store.Update(t.Context(), date, "test", "w", func(r *record.Record) error {
+		if err := r.Move(note.InReview, "in review", date); err != nil {
+			return err
+		}
+		r.Reach(record.PhasePublished, "", "")
+		return r.Move(note.InProgress, "comments", date) // back to its worker
+	}); err != nil {
+		t.Fatal(err)
+	}
+	down := rec
+	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	down.Rex = rextest.New(t).Client() // its worker is gone
+	v.run(down)
+	if r := v.get("w"); r.Phase != record.PhaseRefusedReport || r.Report != applied {
+		t.Fatalf("refused: %+v", r)
+	}
+	if v.run(rec); v.get("w").State != note.Waiting {
+		t.Errorf("applied again: %+v", v.get("w"))
+	}
+}
+
 // A record refresh moved to WAITING because its worker stalled or exited is read again: the
 // report its worker writes later is applied.
 func TestStoppedWorkersLaterReportIsApplied(t *testing.T) {
@@ -522,7 +607,7 @@ func TestStoppedWorkersLaterReportIsApplied(t *testing.T) {
 			t.Parallel()
 			ws := sandboxedWS(t, reviewReport)
 			v := newVault(t)
-			v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \""+c.summary+"\"\n")
+			v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nphase: "+c.name+"\nsummary: \""+c.summary+"\"\n")
 			rec := sandboxedDeps(t, bookmarks(t, "feat"))
 			if got := v.reports(rec, "w"); got["w"] == "" {
 				t.Errorf("Reports = %v, want w", got)
@@ -545,7 +630,7 @@ func TestExitedWorkersRefusedReportSaysWhy(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, fm string }{
 		{"gone while in progress", "state: IN_PROGRESS\n"},
-		{"gone while stalled", "state: WAITING\nsummary: \"stalled: worker idle in pane w1/p1\"\n"},
+		{"gone while stalled", "state: WAITING\nphase: stalled\nsummary: \"stalled: worker idle in pane w1/p1\"\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -592,7 +677,7 @@ func TestRefusedReportSummaryKeptWhenRexFails(t *testing.T) {
 	t.Parallel()
 	ws := sandboxedWS(t, reviewReport)
 	v := newVault(t)
-	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nsummary: \"stalled: report skipped: old; worker exited: pane w1/p1 is gone\"\n")
+	v.add("w", "state: WAITING\nkind: issue\ntitle: t\nharness: box\npane: w1/p1\nws: "+ws+"\nphase: refused-report\ngate: \"report skipped: old\"\nsummary: \"stalled: report skipped: old; worker exited: pane w1/p1 is gone\"\n")
 	rec := sandboxedDeps(t, bookmarks(t))
 	rec.Rex = rex.New(filepath.Join(t.TempDir(), "no-rex"), nil)
 	before := v.all()

@@ -71,7 +71,7 @@ func TestClaimBatch(t *testing.T) {
 			recs := []*Record{
 				{ID: "wave-1", Kind: KindBatch, State: c.batch, Repo: "o/r"},
 				{Ref: ref(t, "o/r#1"), State: note.Todo, Batch: "wave-1"},
-				{Ref: ref(t, "o/r#2"), State: c.member, Batch: "wave-1", Pane: c.pane, WS: c.ws, Summary: "was"},
+				{Ref: ref(t, "o/r#2"), State: c.member, Batch: "wave-1", AgentRun: AgentRun{Pane: c.pane, WS: c.ws}, Summary: "was"},
 				{Ref: ref(t, "o/r#3"), State: note.Todo, Batch: "wave-2"},
 			}
 			if _, err := s.Mutate(t.Context(), day, "test", func(tx *Tx) (string, error) {
@@ -150,10 +150,10 @@ func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 	t.Parallel()
 	for name, seed := range map[string]*Record{
 		"in review with report": {
-			Ref: ref(t, "o/r#1"), State: note.InReview, Summary: "in review: r#1", Report: "deadbeef",
+			Ref: ref(t, "o/r#1"), State: note.InReview, Summary: "in review: r#1", AgentRun: AgentRun{Report: "deadbeef"},
 		},
 		"waiting with report and publish refused": {
-			Ref: ref(t, "o/r#2"), State: note.Waiting, Summary: "publish refused: deny: x", Report: "cafebabe", Phase: PhaseRefused,
+			Ref: ref(t, "o/r#2"), State: note.Waiting, Summary: "publish refused: deny: x", AgentRun: AgentRun{Report: "cafebabe", Phase: PhaseRefused},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestClaimClearsReportAndUnclaimRestores(t *testing.T) {
 func TestUnclaimRestoresSpareCheckout(t *testing.T) {
 	t.Parallel()
 	s, _ := newStore(t, false)
-	rec, err := s.Create(t.Context(), day, "test", &Record{Ref: ref(t, "o/r#1"), State: note.Todo, SpareWS: "/ws/1"})
+	rec, err := s.Create(t.Context(), day, "test", &Record{Ref: ref(t, "o/r#1"), State: note.Todo, AgentRun: AgentRun{SpareWS: "/ws/1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

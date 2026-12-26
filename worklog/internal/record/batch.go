@@ -63,13 +63,7 @@ func (s *Store) Unclaim(ctx context.Context, date, tool string, prev []*Record) 
 			if err != nil {
 				return "", err
 			}
-			r.Links, r.OldPanes, r.Blocked, r.Unattended = p.Links, p.OldPanes, p.Blocked, p.Unattended
-			r.State, r.Summary, r.Closed, r.Next, r.Pane, r.WS = p.State, p.Summary, p.Closed, p.Next, p.Pane, p.WS
-			r.Model, r.Harness, r.Session, r.Account = p.Model, p.Harness, p.Session, p.Account
-			r.Report, r.WaitingSince, r.SpareWS = p.Report, p.WaitingSince, p.SpareWS
-			r.Phase, r.Stage, r.Gate, r.ReviewerStopped = p.Phase, p.Stage, p.Gate, p.ReviewerStopped
-			r.ReviewRound, r.Recommendations, r.Earlier, r.Rework, r.Decisions = p.ReviewRound, p.Recommendations, p.Earlier, p.Rework, p.Decisions
-			r.Changed = p.Changed
+			r.restore(p)
 			if err := tx.putUnstamped(r); err != nil {
 				return "", err
 			}

@@ -17,7 +17,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The frontmatter keys of a record, in the order a new record writes them.
@@ -69,12 +69,6 @@ const (
 	KeyDone       = "done"
 )
 
-// AwaitsPublisher reports whether r's reported changes wait on the publisher: awaiting
-// publication, or a reviewer's recommendations.
-func (r *Record) AwaitsPublisher() bool {
-	return r.Phase == PhaseAwaiting || r.Phase == PhaseReview
-}
-
 // Kind is what a record is, the `kind` property a view filters on (ADR 0021).
 type Kind = vocab.Kind
 
@@ -111,64 +105,11 @@ type Record struct {
 	Links []string
 	Next  int    // the rank in *Next*; 0 is not ranked
 	Run   string // the ▶ URL
-	Pane  string // the dispatch marker: the pane last sent to; SetPane changes it
+	// AgentRun is the record's run: its fields read as the record's own.
+	AgentRun
 	// OldPanes are the panes of triage agents the record no longer uses, whose tabs refresh has
 	// yet to close (ADR 0027).
 	OldPanes []string
-	WS       string // the dispatch marker: a fresh dispatch's workspace
-	Model    string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
-	Harness  string // the harness it runs through, by its config name
-	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
-	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
-	// antigravity too.
-	Session string
-	// Account is the account that session was started on, "" for none. An antigravity worker has one
-	// and no Session: it marks that the checkout has a conversation to continue.
-	Account string
-	// Report is the hex SHA-256 of the last report file refresh applied from a sandboxed worker
-	// (ADR 0025), so the same file is not applied twice.
-	Report string
-	// Phase is how far the run has got, "" for none. The run package writes it (ADR 0028).
-	Phase Phase
-	// Stage is which agent's turn the run is at, "" for none. The run package writes it, as it
-	// does Phase (ADR 0029).
-	Stage Stage
-	// Rework is the run's rework (ADR 0029), or the settled one of a run before it, nil for none.
-	// The run package writes it.
-	Rework *publish.Rework
-	// SpareWS is the run's other checkout beside WS, the one a rework left unused, which refresh
-	// removes once the run is published or the record finished. A claim keeps it.
-	SpareWS string
-	// ReviewRound is how many reviewers the run has been given, 0 for none: what caps the loop of
-	// review and respond. Recommendations are those of every round of this run, with what was done with each. The run
-	// package writes both.
-	ReviewRound     int
-	Recommendations []publish.ReviewItem
-	// Earlier are the recommendations of the record's runs before this one, oldest first and at
-	// most maxEarlier: a claim moves them here. The PR's body lists them, and nothing else reads
-	// them, so they count in no loop.
-	Earlier []publish.ReviewItem
-	// Decisions are those the run put to a model (ADR 0030), in the order asked. The run package
-	// writes them.
-	Decisions []publish.Decision
-	// Gate is the gate that refused a run in PhaseRefused, and ReviewerStopped why its reviewer
-	// stopped with no recommendations when that is the refusal; no other phase has either.
-	Gate            string
-	ReviewerStopped string
-	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
-	// first: a later report of the run may update them, and no one else's (spec §9.2).
-	Branches []string
-	// Forced are the publisher gates passed by `--force` on the run's last publish, in gate order;
-	// cleared when a later publish passes every gate or when the record closes (spec §9.2).
-	Forced []string
-	// Followups are the issues a sandboxed worker's reports suggested beside its ticket, as
-	// the publisher filed them or has yet to (spec §9.2).
-	Followups []Followup
-	// Blocked is set by refresh while the agent in Pane waits at a prompt.
-	Blocked bool
-	// Unattended records that the agent in Pane was started unattended (task_dispatch with
-	// unattended: true, or a sandboxed run's rework, review or respond stage).
-	Unattended bool
 	// LeftTriage records that refresh closed this `triage` record because its issue left triage,
 	// so refresh reopens it when the issue needs triage again (spec §4.5).
 	LeftTriage bool
@@ -263,42 +204,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 		return fmt.Errorf("%s: %q is not a kind, want one of %v", KeyKind, r.Kind, vocab.Kinds())
 	}
 	r.Title, r.Repo, r.Tier, r.Route = str(KeyTitle), str(KeyRepo), str(KeyTier), str(KeyRoute)
-	r.Summary, r.PR, r.Run, r.Pane, r.WS = str(KeySummary), str(KeyPR), str(KeyRun), str(KeyPane), str(KeyWS)
-	r.Model, r.Harness = str(KeyModel), str(KeyHarness)
-	r.Session, r.Account = str(KeySession), str(KeyAccount)
-	r.Report = str(KeyReport)
-	r.Gate, r.ReviewerStopped = str(KeyGate), str(KeyStopped)
-	if r.Phase = Phase(str(KeyPhase)); r.Phase != "" && !r.Phase.Valid() {
-		return fmt.Errorf("%s: %q is not a phase, want one of %v", KeyPhase, r.Phase, vocab.Phases())
-	}
-	if r.Stage = Stage(str(KeyStage)); r.Stage != "" && !r.Stage.Valid() {
-		return fmt.Errorf("%s: %q is not a stage, want one of %v", KeyStage, r.Stage, vocab.Stages())
-	}
-	if s := str(KeyRound); s != "" {
-		if r.ReviewRound, err = strconv.Atoi(s); err != nil || r.ReviewRound < 0 {
-			return fmt.Errorf("%s: %q is not a number of rounds", KeyRound, s)
-		}
-	}
-	r.SpareWS = str(KeySpareWS)
-	if v := value(m, KeyRework); v != nil && !isNull(v) {
-		if err := v.Decode(&r.Rework); err != nil {
-			return fmt.Errorf("%s: want a mapping of the rework", KeyRework)
-		}
-	}
-	if v := value(m, KeyRecs); v != nil && !isNull(v) {
-		if err := v.Decode(&r.Recommendations); err != nil {
-			return fmt.Errorf("%s: want a list of recommendations", KeyRecs)
-		}
-	}
-	if v := value(m, KeyEarlier); v != nil && !isNull(v) {
-		if err := v.Decode(&r.Earlier); err != nil {
-			return fmt.Errorf("%s: want a list of recommendations", KeyEarlier)
-		}
-	}
-	if v := value(m, KeyDecisions); v != nil && !isNull(v) {
-		if err := v.Decode(&r.Decisions); err != nil {
-			return fmt.Errorf("%s: want a list of the run's decisions", KeyDecisions)
-		}
+	r.Summary, r.PR, r.Run = str(KeySummary), str(KeyPR), str(KeyRun)
+	if err := r.AgentRun.decode(m, str, r.Summary); err != nil {
+		return err
 	}
 	r.Created, r.Closed, r.Batch = str(KeyCreated), str(KeyClosed), str(KeyBatch)
 	r.Changed, r.Reopened = str(KeyChanged), str(KeyReopen)
@@ -314,8 +222,6 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	}
 	r.WaitingSince = str(KeySince)
 	// Anything but true is false: refresh writes these keys, and rewrites them.
-	r.Blocked = str(KeyBlocked) == "true"
-	r.Unattended = str(KeyUnattended) == "true"
 	r.LeftTriage = str(KeyLeftTriage) == "true"
 	r.Acked = str(KeyAcked) == "true"
 	r.Checkbox = value(m, KeyDone) != nil
@@ -333,19 +239,9 @@ func (r *Record) decode(m *yaml.Node) (err error) {
 	if r.Links, err = list(m, KeyLinks); err != nil {
 		return err
 	}
-	if r.Branches, err = list(m, KeyBranch); err != nil {
-		return err
-	}
-	if r.Forced, err = list(m, KeyForced); err != nil {
-		return err
-	}
-	if r.Phase == "" {
-		r.meantPhase(str(KeyOldPublish))
-	}
 	has := func(key string) bool { v := value(m, key); return v != nil && !isNull(v) }
 	r.meantFlags(has(KeyLeftTriage), has(KeyAcked))
-	r.Followups, err = followups(m)
-	return err
+	return nil
 }
 
 // list reads key, a list of words or one word; nil when absent.
@@ -591,16 +487,7 @@ func (r *Record) Clone() *Record {
 	c.Labels = slices.Clone(r.Labels)
 	c.OldPanes = slices.Clone(r.OldPanes)
 	c.Links = slices.Clone(r.Links)
-	c.Branches = slices.Clone(r.Branches)
-	c.Forced = slices.Clone(r.Forced)
-	c.Followups = slices.Clone(r.Followups)
-	c.Recommendations = slices.Clone(r.Recommendations)
-	c.Earlier = slices.Clone(r.Earlier)
-	c.Decisions = slices.Clone(r.Decisions)
-	if r.Rework != nil {
-		rw := *r.Rework
-		c.Rework = &rw
-	}
+	c.AgentRun = r.clone()
 	c.props = slices.Clone(r.props)
 	if r.doc != nil {
 		d := cloneNode(r.doc)
@@ -824,7 +711,7 @@ func setItems[T comparable](m *yaml.Node, key string, vals []T) bool {
 
 // setRework writes rw as a mapping, removing the key for nil. Its text is double-quoted, as
 // setStructs writes an agent's.
-func setRework(m *yaml.Node, rw *publish.Rework) bool {
+func setRework(m *yaml.Node, rw *runlog.Rework) bool {
 	i := keyIndex(m, KeyRework)
 	if rw == nil {
 		if i < 0 {
@@ -834,7 +721,7 @@ func setRework(m *yaml.Node, rw *publish.Rework) bool {
 		return true
 	}
 	if v := value(m, KeyRework); v != nil && !isNull(v) {
-		var old publish.Rework
+		var old runlog.Rework
 		if v.Decode(&old) == nil && old == *rw {
 			return false
 		}

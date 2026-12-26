@@ -945,7 +945,7 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 	d := vaultDeps(t, map[string]string{
 		"r-asked": recordSrc(t, "r-asked",
 			"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\n"+
-				"ws: "+ws("issue-1", inReview)+"\nreport: oldhash\nsummary: \"question: which db?\"\n", "", ""),
+				"ws: "+ws("issue-1", inReview)+"\nreport: oldhash\nphase: question\nsummary: \"question: which db?\"\n", "", ""),
 		"r-hand": recordSrc(t, "r-hand",
 			"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nharness: box\n"+
 				"ws: "+ws("issue-2", inReview)+"\nreport: oldhash\nsummary: \"waiting on Bob\"\n", "", ""),

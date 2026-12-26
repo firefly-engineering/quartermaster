@@ -6,25 +6,22 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
-func item(round, line int) publish.ReviewItem {
-	return publish.ReviewItem{Round: round, Answer: publish.AnswerDone,
-		Recommendation: publish.Recommendation{Class: publish.Advice, File: "a.go", Line: line, Text: "say: \"more\""}}
+func item(round, line int) runlog.ReviewItem {
+	return runlog.ReviewItem{Round: round, Answer: runlog.AnswerDone,
+		Recommendation: runlog.Recommendation{Class: runlog.Advice, File: "a.go", Line: line, Text: "say: \"more\""}}
 }
 
 func withHistory(state note.State) *Record {
-	return &Record{ID: "r-1", Kind: KindIssue, State: state, Summary: "s", PR: "o/r#2", Branches: []string{"issue-1"},
-		ReviewRound: 2, Earlier: []publish.ReviewItem{item(1, 1)}, Recommendations: []publish.ReviewItem{item(1, 2), item(2, 3)},
-		Rework:    &publish.Rework{Outcome: publish.ReworkAdopted, Report: "abc"},
-		Decisions: []publish.Decision{{Name: publish.NothingNew, Round: 2, Question: "q?", Answer: publish.DecidedYes, Probability: 0.9, Backend: "claude"}}}
+	return &Record{ID: "r-1", Kind: KindIssue, State: state, Summary: "s", PR: "o/r#2", AgentRun: AgentRun{Branches: []string{"issue-1"}, ReviewRound: 2, Earlier: []runlog.ReviewItem{item(1, 1)}, Recommendations: []runlog.ReviewItem{item(1, 2), item(2, 3)}, Rework: &runlog.Rework{Outcome: runlog.ReworkAdopted, Report: "abc"}, Decisions: []runlog.Decision{{Name: runlog.NothingNew, Round: 2, Question: "q?", Answer: runlog.DecidedYes, Probability: 0.9, Backend: "claude"}}}}
 }
 
 // kept reports whether r's history is what withHistory's becomes when a new loop starts.
 func kept(r *Record) bool {
 	return r.ReviewRound == 0 && r.Recommendations == nil && r.Decisions == nil && r.Rework != nil &&
-		slices.Equal(r.Earlier, []publish.ReviewItem{item(1, 1), item(1, 2), item(2, 3)})
+		slices.Equal(r.Earlier, []runlog.ReviewItem{item(1, 1), item(1, 2), item(2, 3)})
 }
 
 func cleared(r *Record) bool {
@@ -55,7 +52,7 @@ func TestClaimHistory(t *testing.T) {
 // Every outcome a rework has survives a claim, and one still at work does not.
 func TestClaimKeepsSettledRework(t *testing.T) {
 	t.Parallel()
-	for outcome, keeps := range map[string]bool{publish.ReworkAdopted: true, publish.ReworkKept: true, publish.ReworkRefused: true, "": false} {
+	for outcome, keeps := range map[string]bool{runlog.ReworkAdopted: true, runlog.ReworkKept: true, runlog.ReworkRefused: true, "": false} {
 		r := withHistory(note.Waiting)
 		r.Rework.Outcome = outcome
 		if r.KeepsRework() != keeps {
@@ -71,10 +68,11 @@ func TestClaimKeepsSettledRework(t *testing.T) {
 func TestClaimHistoryIsBounded(t *testing.T) {
 	t.Parallel()
 	r := &Record{ID: "r-1"}
-	const runs = maxEarlier/publish.MaxRecommendations + 2
+	const perRun = 20
+	const runs = maxEarlier/perRun + 2
 	for n := range runs {
 		r.State, r.Recommendations = note.InReview, nil
-		for range publish.MaxRecommendations {
+		for range perRun {
 			r.Recommendations = append(r.Recommendations, item(1, n+1))
 		}
 		if err := r.Claim("go", day); err != nil {

@@ -602,7 +602,7 @@ func TestTriageKeepsWhatAwaitsTheReporter(t *testing.T) {
 	info(5)
 	gh.Add(tracker.Issue{Ref: ghRef(4), State: tracker.Closed})
 	v := newVault(t)
-	const asks = "summary: 'question: waiting on the reporter for a repro'\n"
+	const asks = "phase: question\nsummary: 'question: waiting on the reporter for a repro'\n"
 	v.add("r-1", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\n"+asks)
 	v.add("r-2", "state: IN_PROGRESS\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: two\n")
 	v.add("r-3", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#3\ntitle: three\n"+asks)

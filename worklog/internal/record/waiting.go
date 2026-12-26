@@ -7,7 +7,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // AskedPrefixes are the summary starts of the phases that ask, as a record that stores no phase
@@ -79,7 +79,7 @@ func (r *Record) Choices() []Choice {
 	switch {
 	case r.State != note.Waiting || r.Phase != PhaseRefused || r.WS == "":
 		return nil
-	case publish.Forceable(r.Gate):
+	case runlog.Forceable(r.Gate):
 		return []Choice{ChoiceSendBack, ChoicePublish}
 	}
 	return []Choice{ChoiceSendBack}
@@ -89,7 +89,7 @@ func (r *Record) Choices() []Choice {
 // last round that no response answered, as an answer comes with changes nobody reviewed yet. A
 // review that asked for nothing leaves no item, but then the review gate refuses nothing.
 func (r *Record) Reviewed() bool {
-	return slices.ContainsFunc(r.Recommendations, func(i publish.ReviewItem) bool {
+	return slices.ContainsFunc(r.Recommendations, func(i runlog.ReviewItem) bool {
 		return i.Round == r.ReviewRound && i.Answer == ""
 	})
 }
@@ -103,22 +103,14 @@ func (r *Record) ReadAgentsPane() bool {
 		(r.Phase == PhaseAwaiting || r.Phase == PhaseRefused || r.Phase == PhasePublished)
 }
 
-// settle keeps the keys that follow from the others, on every write: a WAITING record with no
-// phase takes the one its summary asks with, only an open record with a
-// pane is blocked, and `waiting_since` says when the record started to wait on the developer (an
+// settle keeps the keys that follow from the others, on every write: a WAITING record that has no
+// phase gets the one its summary says, only an open record with a pane is blocked, and `waiting_since` says when the record started to wait on the developer (an
 // open event too, so a view shows its age), which it loses when it no longer does.
 func (r *Record) settle(now func() time.Time) {
-	// A wait written by hand, by a worker or by bosun says its phase in its summary, once.
-	if r.Phase == "" {
-		r.meantPhase("")
+	if r.State == note.Waiting {
+		r.waits(r.Summary) // one that Move gave none, as from before the key
 	}
-	if r.Phase != PhaseRefused {
-		r.Gate, r.ReviewerStopped = "", ""
-	}
-	if !r.Open() || r.Pane == "" {
-		r.Blocked = false
-		r.Unattended = false
-	}
+	r.AgentRun.settle(r.Open())
 	if r.Kind != KindTriage || r.State != note.Done {
 		r.LeftTriage = false
 	}

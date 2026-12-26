@@ -1,0 +1,320 @@
+package record
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
+)
+
+// AgentRun is a record's run (GLOSSARY, "Run"): the marker of the agent at work on it, how far it
+// got, and what it did. It is one value, and its methods are the one place that decides what of it
+// outlives a claim, a move, a reopen or an unclaim (ADR 0028): a field added here goes with the
+// run unless one of them keeps it. The run package fills in what a run comes to.
+type AgentRun struct {
+	Pane    string // the dispatch marker: the pane last sent to; SetPane changes it
+	WS      string // the dispatch marker: a fresh dispatch's workspace
+	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
+	Harness string // the harness it runs through, by its config name
+	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
+	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
+	// antigravity too.
+	Session string
+	// Account is the account that session was started on, "" for none. An antigravity worker has one
+	// and no Session: it marks that the checkout has a conversation to continue.
+	Account string
+	// Report is the hex SHA-256 of the last report file refresh applied from a sandboxed worker
+	// (ADR 0025), so the same file is not applied twice.
+	Report string
+	// Phase is how far the run has got, "" for none (ADR 0028).
+	Phase Phase
+	// Stage is which agent's turn the run is at, "" for none (ADR 0029).
+	Stage Stage
+	// Rework is the run's rework (ADR 0029), or the settled one of a run before it, nil for none.
+	Rework *runlog.Rework
+	// SpareWS is the run's other checkout beside WS, the one a rework left unused, which refresh
+	// removes once the run is published or the record finished. A claim keeps it.
+	SpareWS string
+	// ReviewRound is how many reviewers the run has been given, 0 for none: what caps the loop of
+	// review and respond. Recommendations are those of every round of this run, with what was done
+	// with each.
+	ReviewRound     int
+	Recommendations []runlog.ReviewItem
+	// Earlier are the recommendations of the record's runs before this one, oldest first and at
+	// most maxEarlier: a claim moves them here. The PR's body lists them, and nothing else reads
+	// them, so they count in no loop.
+	Earlier []runlog.ReviewItem
+	// Decisions are those the run put to a model (ADR 0030), in the order asked.
+	Decisions []runlog.Decision
+	// Gate is what stops the run, and the reason its summary was written for: the gate that refused
+	// one in PhaseRefused, why the report of one in PhaseRefusedReport was refused, or what the
+	// publish of one that awaits the publisher was last held for. ReviewerStopped is why the reviewer
+	// of a refused run stopped with no recommendations, when that is the refusal. No other phase
+	// has either.
+	Gate            string
+	ReviewerStopped string
+	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
+	// first: a later report of the run may update them, and no one else's (spec §9.2).
+	Branches []string
+	// Forced are the publisher gates passed by `--force` on the run's last publish, in gate order;
+	// cleared when a later publish passes every gate or when the record closes (spec §9.2).
+	Forced []string
+	// Followups are the issues a sandboxed worker's reports suggested beside its ticket, as
+	// the publisher filed them or has yet to (spec §9.2).
+	Followups []Followup
+	// Blocked is set by refresh while the agent in Pane waits at a prompt.
+	Blocked bool
+	// Unattended records that the agent in Pane was started unattended (task_dispatch with
+	// unattended: true, or a sandboxed run's rework, review or respond stage).
+	Unattended bool
+}
+
+// AwaitsPublisher reports whether the run's reported changes wait on the publisher: awaiting
+// publication, or a reviewer's recommendations.
+func (a *AgentRun) AwaitsPublisher() bool {
+	return a.Phase == PhaseAwaiting || a.Phase == PhaseReview
+}
+
+// StartRun marks a record just claimed for a dispatch as having a run at work, at its first stage.
+func (a *AgentRun) StartRun() { a.Phase, a.Stage = PhaseWorking, StageImplement }
+
+// WorkIn makes ws the run's checkout. A spare one it now works in is a spare no longer.
+func (a *AgentRun) WorkIn(ws string) {
+	a.WS = ws
+	if a.SpareWS == ws {
+		a.SpareWS = ""
+	}
+}
+
+// Reach has the run get as far as p. gate and reviewerStopped are what stops its publish, "" for
+// nothing (Gate).
+func (a *AgentRun) Reach(p Phase, gate, reviewerStopped string) {
+	a.Phase, a.Gate, a.ReviewerStopped = p, gate, reviewerStopped
+}
+
+// Turn has the run go to stage s.
+func (a *AgentRun) Turn(s Stage) { a.Stage = s }
+
+// StartRework has a second implementer work in ws: the first's checkout is the spare from then,
+// and its report the rework's to answer for.
+func (a *AgentRun) StartRework(ws string) {
+	a.SpareWS, a.WS = a.WS, ws
+	a.Rework, a.Report = &runlog.Rework{Report: a.Report}, ""
+}
+
+// BackToFirst returns the run to its first implementation, with rw what became of the rework. The
+// rework's session is not one to resume in the first's checkout.
+func (a *AgentRun) BackToFirst(rw *runlog.Rework) {
+	a.WS, a.SpareWS = a.SpareWS, a.WS
+	a.Rework, a.Report = rw, rw.Report
+	a.Session, a.Account = "", ""
+}
+
+// maxEarlier is the recommendations of earlier runs a record keeps: the newest.
+const maxEarlier = 100
+
+// endDropping ends the run, for the next to start its own from nothing. What stays is not the
+// run's alone: the marker, which the next claim replaces, the checkouts on disk, the branches
+// pushed with the gates forced for them, and the follow-ups, which are issues.
+func (a *AgentRun) endDropping() {
+	a.Phase, a.Stage, a.Gate, a.ReviewerStopped = "", "", "", ""
+	a.Report = "" // any report in the checkout is the next run's
+	a.ReviewRound, a.Recommendations, a.Earlier, a.Rework = 0, nil, nil, nil
+	a.Decisions = nil // the next run asks anew (ADR 0030)
+	a.Blocked, a.Unattended = false, false
+}
+
+// endKeeping is endDropping, but for what the PR's body says of the run: its recommendations move
+// to Earlier, and a rework that has an outcome stays.
+func (a *AgentRun) endKeeping() {
+	earlier, rework := slices.Concat(a.Earlier, a.Recommendations), a.Rework
+	settled := a.reworkSettled()
+	a.endDropping()
+	a.Earlier = earlier[max(0, len(earlier)-maxEarlier):]
+	if settled {
+		a.Rework = rework
+	}
+}
+
+// reopen leaves nothing of the run but its spare checkout, its follow-ups, and, when the PR it
+// published is still open, its branches and history.
+func (a *AgentRun) reopen(prOpen bool) {
+	was := *a
+	*a = AgentRun{SpareWS: was.SpareWS, Followups: was.Followups}
+	if prOpen && len(was.Branches) > 0 {
+		was.endKeeping()
+		a.Branches, a.Earlier, a.Rework = was.Branches, was.Earlier, was.Rework
+	}
+}
+
+// restore puts back was, the run as it was before a claim. What a claim leaves alone stays as it
+// is now: another write may have changed it since.
+func (a *AgentRun) restore(was *AgentRun) {
+	now := *a
+	*a = was.clone()
+	a.Branches, a.Forced, a.Followups = now.Branches, now.Forced, now.Followups
+}
+
+// moved is a change of the record's state by anything but the run: it ends what the phase said,
+// but for a wait on the publisher, and that a closed record's run was published.
+func (a *AgentRun) moved(closes bool) {
+	if a.AwaitsPublisher() || closes && a.Phase == PhasePublished {
+		return
+	}
+	a.Phase = ""
+}
+
+// restated is a record given a reason of its own to wait: it ends the phase it had.
+// A refused publish stays one, to be tried again.
+func (a *AgentRun) restated() {
+	if a.Phase != PhaseRefused {
+		a.Phase = ""
+	}
+}
+
+// closed is the record's close. A published run stays as the record of what was published; any
+// other is dropped, but for its applied report and the wait on the publisher moved keeps.
+func (a *AgentRun) closed() {
+	a.Forced = nil
+	if a.Phase == PhasePublished {
+		return
+	}
+	phase, report := a.Phase, a.Report
+	a.endDropping()
+	a.Phase, a.Report = phase, report
+}
+
+// settle drops what the phase and the marker no longer allow. open is the record's.
+func (a *AgentRun) settle(open bool) {
+	if a.Phase != PhaseRefused {
+		a.ReviewerStopped = ""
+		if a.Phase != PhaseRefusedReport && !a.AwaitsPublisher() {
+			a.Gate = ""
+		}
+	}
+	if !open || a.Pane == "" {
+		a.Blocked, a.Unattended = false, false
+	}
+}
+
+func (a *AgentRun) reworkSettled() bool { return a.Rework != nil && a.Rework.Outcome != "" }
+
+// waits gives the run of a WAITING record, when it has no phase, the one summary says it waits in.
+// It is called at the transition, whose words are the agents' protocol, and on the write of a
+// record that waits with no phase, as one from before the key does. No read derives a phase, and a
+// record that has one keeps it.
+func (a *AgentRun) waits(summary string) {
+	if a.Phase != "" {
+		return
+	}
+	if p, ok := AskedPhase(summary); ok {
+		a.Phase = p
+		return
+	}
+	switch {
+	case strings.HasPrefix(summary, RefusedPrefix):
+		a.refusedBy(summary)
+	case strings.HasPrefix(summary, ReportRefusedPrefix):
+		a.Phase = PhaseRefusedReport
+	case strings.HasPrefix(summary, StalledPrefix):
+		a.Phase = PhaseStalled
+	case strings.HasPrefix(summary, ExitedPrefix):
+		a.Phase = PhaseExited
+	}
+}
+
+// refusedBy is a refused publish whose gate, and why its reviewer stopped, only summary says.
+func (a *AgentRun) refusedBy(summary string) {
+	a.Phase = PhaseRefused
+	rest, ok := strings.CutPrefix(summary, RefusedPrefix+" ")
+	if !ok {
+		return
+	}
+	gate, reason, ok := strings.Cut(rest, ": ")
+	if !ok {
+		return
+	}
+	a.Gate = gate
+	if gate == runlog.GateReview {
+		if why, ok := strings.CutPrefix(reason, runlog.ReviewerStoppedReason); ok {
+			a.ReviewerStopped = why
+		}
+	}
+}
+
+// clone is a deep copy.
+func (a *AgentRun) clone() AgentRun {
+	c := *a
+	c.Branches = slices.Clone(a.Branches)
+	c.Forced = slices.Clone(a.Forced)
+	c.Followups = slices.Clone(a.Followups)
+	c.Recommendations = slices.Clone(a.Recommendations)
+	c.Earlier = slices.Clone(a.Earlier)
+	c.Decisions = slices.Clone(a.Decisions)
+	if a.Rework != nil {
+		rw := *a.Rework
+		c.Rework = &rw
+	}
+	return c
+}
+
+// decode reads the run's keys of m. summary is the record's, for a refusal of a record written
+// before `phase` and `gate` were keys.
+func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary string) (err error) {
+	a.Pane, a.WS, a.SpareWS = str(KeyPane), str(KeyWS), str(KeySpareWS)
+	a.Model, a.Harness = str(KeyModel), str(KeyHarness)
+	a.Session, a.Account = str(KeySession), str(KeyAccount)
+	a.Report = str(KeyReport)
+	a.Gate, a.ReviewerStopped = str(KeyGate), str(KeyStopped)
+	if a.Phase = Phase(str(KeyPhase)); a.Phase != "" && !a.Phase.Valid() {
+		return fmt.Errorf("%s: %q is not a phase, want one of %v", KeyPhase, a.Phase, vocab.Phases())
+	}
+	if a.Phase == "" {
+		switch p := Phase(str(KeyOldPublish)); p {
+		case PhaseAwaiting, PhaseReview:
+			a.Phase = p
+		case PhaseRefused:
+			a.refusedBy(summary)
+		}
+	}
+	if a.Stage = Stage(str(KeyStage)); a.Stage != "" && !a.Stage.Valid() {
+		return fmt.Errorf("%s: %q is not a stage, want one of %v", KeyStage, a.Stage, vocab.Stages())
+	}
+	if s := str(KeyRound); s != "" {
+		if a.ReviewRound, err = strconv.Atoi(s); err != nil || a.ReviewRound < 0 {
+			return fmt.Errorf("%s: %q is not a number of rounds", KeyRound, s)
+		}
+	}
+	for _, k := range []struct {
+		key  string
+		into any
+		want string
+	}{
+		{KeyRework, &a.Rework, "a mapping of the rework"},
+		{KeyRecs, &a.Recommendations, "a list of recommendations"},
+		{KeyEarlier, &a.Earlier, "a list of recommendations"},
+		{KeyDecisions, &a.Decisions, "a list of the run's decisions"},
+	} {
+		if v := value(m, k.key); v != nil && !isNull(v) {
+			if err := v.Decode(k.into); err != nil {
+				return fmt.Errorf("%s: want %s", k.key, k.want)
+			}
+		}
+	}
+	if a.Branches, err = list(m, KeyBranch); err != nil {
+		return err
+	}
+	if a.Forced, err = list(m, KeyForced); err != nil {
+		return err
+	}
+	// Anything but true is false: refresh writes these keys, and rewrites them.
+	a.Blocked = str(KeyBlocked) == "true"
+	a.Unattended = str(KeyUnattended) == "true"
+	a.Followups, err = followups(m)
+	return err
+}

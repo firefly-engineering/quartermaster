@@ -38,7 +38,7 @@ type outcome struct {
 	pushed  []string // the branches pushed; set as each push succeeds, so a later failure still records them
 	forced  []string // the gates passed by `--force`, in gate order; a publish with none clears the record's
 
-	gate            string // the gate that refused
+	gate            string // the gate that refused, or what the publish was held or the report refused for
 	reviewerStopped string // why the reviewer stopped, when the review gate refuses for that
 
 	round int                  // the review round
@@ -71,7 +71,7 @@ func (o *outcome) resumed(why string) { o.to, o.resume = note.InProgress, why }
 // refusedReport has o move the record to WAITING on a report that failed a check; worker is what
 // its worker did, as refusedSummary takes it.
 func (o *outcome) refusedReport(reason, worker string) {
-	o.phase = record.PhaseRefusedReport
+	o.phase, o.gate = record.PhaseRefusedReport, publish.PlainText(reason)
 	o.moves(note.Waiting, refusedSummary(reason, worker))
 }
 
@@ -143,16 +143,13 @@ func (o *outcome) apply(r *record.Record, date string) error {
 	}
 	// After the moves, which end a phase.
 	if o.phase != "" {
-		r.Phase = o.phase
+		r.Reach(o.phase, o.gate, o.reviewerStopped)
 	}
-	switch o.phase {
-	case record.PhaseRefused:
-		r.Gate, r.ReviewerStopped = o.gate, o.reviewerStopped
-	case record.PhasePublished:
+	if o.phase == record.PhasePublished {
 		r.Forced = o.forced
 	}
 	if o.stage != "" {
-		r.Stage = o.stage
+		r.Turn(o.stage)
 	}
 	if o.report != "" {
 		r.Report = o.report
@@ -176,16 +173,11 @@ func (o *outcome) apply(r *record.Record, date string) error {
 		r.Model, r.Harness, r.Session, r.Account = a.Model, a.Harness, a.Session, a.Account
 		r.Unattended = true
 		if a.Workspace != "" {
-			// A rework: the first's checkout is the spare, and the new one has no report yet.
-			r.SpareWS, r.WS = r.WS, a.Workspace
-			r.Rework, r.Report = &publish.Rework{Report: r.Report}, ""
+			r.StartRework(a.Workspace)
 		}
 	}
 	if o.back != nil {
-		// The rework's session is not one to resume in the first's checkout.
-		r.WS, r.SpareWS = r.SpareWS, r.WS
-		r.Rework, r.Report = o.back, o.back.Report
-		r.Session, r.Account = "", ""
+		r.BackToFirst(o.back)
 	}
 	r.Followups = mergeFollowups(r.Followups, o.followups)
 	return nil

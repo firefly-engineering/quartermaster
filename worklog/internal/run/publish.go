@@ -89,13 +89,16 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 		return "publish: " + alreadyDone(gone.Error(), o.did()) + "; retried next refresh"
 	case err != nil && signing.Unavailable(err.Error()):
 		// Held: the record stays as it was, or awaiting when its report is applied now, with its
-		// summary naming the hold.
+		// summary naming the hold, written once for each reason.
 		o.held = "signing failed: " + signing.Line(err.Error())
-		o.summary, o.publish, o.phase = HeldPrefix+" "+o.held, PublishHeld, rec.Phase
+		o.gate, o.publish, o.phase = o.held, PublishHeld, rec.Phase
+		if fresh || o.held != rec.Gate {
+			o.summary = HeldPrefix + " " + o.held
+		}
 		if fresh || rec.Phase == record.PhaseReview && gated {
 			o.phase = record.PhaseAwaiting
 		}
-		return o.summary + "; retried next refresh"
+		return HeldPrefix + " " + o.held + "; retried next refresh"
 	case err != nil:
 		o.phase, o.publish = record.PhaseAwaiting, PublishAwaiting
 		if !fresh && rec.Phase == record.PhaseReview && !gated {
@@ -214,7 +217,7 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 	judged := rec // the record as the review gate sees it
 	if fresh {
 		r := *rec
-		r.Phase = record.PhaseAwaiting
+		r.Reach(record.PhaseAwaiting, "", "")
 		judged = &r
 	}
 	asks := &asker{Deps: d, was: o.was, rec: rec, members: members, repo: repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}

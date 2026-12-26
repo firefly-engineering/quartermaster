@@ -408,13 +408,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			prev, err = tx.Claim(rec.ID, a.session.summary(), date, func(r *record.Record) {
 				r.StartRun()
 				r.SetPane(a.Pane) // before ws is set
-				r.WS, r.Model, r.Harness = ws, a.Model, a.Harness
+				r.WorkIn(ws)
+				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended
-				// A spare checkout the run now works in is one no longer.
-				if r.SpareWS == ws {
-					r.SpareWS = ""
-				}
 			})
 			return "claim " + rec.ID + " for pane " + a.Pane, err
 		})

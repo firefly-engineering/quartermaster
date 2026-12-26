@@ -31,7 +31,7 @@ var viewed = map[string]string{
 		"phase: published\nstage: publish\nrework: {outcome: kept-first, reason: no better}\nreview_round: 2\nbranches: [bottom, top]\n" +
 		"created: 2026-01-01\nclosed: 2026-01-02\nreopened: 2026-01-01T10:00:00Z\n",
 	"pane-id":    "state: IN_PROGRESS\nkind: triage\npane: s/p\n",
-	"waiting-id": "state: WAITING\nkind: triage\nsummary: 'stalled: idle'\nrework: {outcome: reworked}\n",
+	"waiting-id": "state: WAITING\nkind: triage\nphase: stalled\nsummary: 'stalled: idle'\nrework: {outcome: reworked}\n",
 }
 
 func TestRecordViewPrintsAsItDid(t *testing.T) {

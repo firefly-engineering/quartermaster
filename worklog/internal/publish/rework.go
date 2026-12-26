@@ -18,21 +18,6 @@ const (
 // MaxLessons is the runes of a report's lessons.
 const MaxLessons = 4000
 
-// What became of a rework, as the record keeps it; "" while it works.
-const (
-	ReworkAdopted = "reworked"   // its changes replace the first implementation
-	ReworkKept    = "kept-first" // it kept the first implementation
-	ReworkRefused = "refused"    // its report was refused, so the first implementation goes on
-)
-
-// Rework is a run's rework as its record keeps it.
-type Rework struct {
-	Outcome string `yaml:"outcome,omitempty"`
-	Reason  string `yaml:"reason,omitempty"` // why the first was kept, or the report refused
-	// Report is the hash of the first implementation's report, as applied.
-	Report string `yaml:"report,omitempty"`
-}
-
 // LessonsFormat is what the closing text of a first implementer adds when its run is reworked.
 func LessonsFormat() string {
 	return fmt.Sprintf(

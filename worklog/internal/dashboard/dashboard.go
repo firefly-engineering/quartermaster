@@ -241,7 +241,7 @@ func chooses() string {
 	return fmt.Sprintf("(%s && %s && %s.isEmpty() == false)", is(record.KeyState, note.Waiting), refused(), record.KeyWS)
 }
 
-// forceable is the Bases twin of publish.Forceable, of the record's gate.
+// forceable is the Bases twin of runlog.Forceable, of the record's gate.
 func forceable() string {
 	var or []string
 	for _, g := range publish.ForceGates {

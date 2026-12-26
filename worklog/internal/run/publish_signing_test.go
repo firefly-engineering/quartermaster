@@ -216,6 +216,17 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 		t.Fatalf("second hold: applied %+v, changed %v", got.applied, got.changed)
 	}
 
+	// Reworded by hand, it stays so while the reason does.
+	if _, err := e.v.store.Update(t.Context(), date, "test", "r-7", func(r *record.Record) error {
+		r.SetSummary("unlock the screen")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got = e.v.settle(e.rec); len(got.held) != 1 || len(got.applied) != 0 || e.v.get("r-7").Summary != "unlock the screen" {
+		t.Fatalf("reworded: held %+v, applied %+v, summary %q", got.held, got.applied, e.v.get("r-7").Summary)
+	}
+
 	// Different signing failure reason: summary updates once, repeat writes nothing.
 	e.write(fail, agentLost+"\n")
 	got = e.v.settle(e.rec)

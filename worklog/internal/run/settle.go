@@ -125,7 +125,7 @@ func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.
 	var res Result
 	if ask.Probe {
 		if d.has(rec) {
-			if r := d.readNewReport(ctx, rec); r.reason == "" {
+			if r := d.readReport(ctx, rec, rec.Report); r.reason == "" {
 				res.Report = r.rep.Hash
 			}
 		}
@@ -249,7 +249,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 	retry := ask.Publish && rec.Phase == record.PhaseRefused
 	r := reportRead{reason: "its publish was refused"}
 	if !retry {
-		r = d.readNewReport(ctx, rec)
+		r = d.readReport(ctx, rec, rec.Report)
 	}
 	settled := func(o *outcome) *outcome {
 		res.Settled = true
@@ -274,21 +274,24 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		switch {
 		case r.reason == "":
 			o.resumed("its report passes now")
-		case r.refused && refusedSummary(r.reason, idleIn(rec.Pane)) != rec.Summary:
-			// The reason changed, or the worker that left it was gone, which only rex says. A rex
-			// that fails, or a worker back at work, leaves the summary until a later refresh.
+		case r.refused && rec.Gate == "":
+			// Refused before its reason was kept: its summary may be reworded, so only the reason
+			// is written.
+			o.phase, o.gate = record.PhaseRefusedReport, publish.PlainText(r.reason)
+			return settled(o)
+		case r.refused && !r.unchecked && publish.PlainText(r.reason) != rec.Gate:
+			// Another reason than the one the record waits on. What the worker that left it does,
+			// only rex says: one that fails, or a worker back at work, leaves the summary until a
+			// later refresh.
 			var stopped stop
 			if rec.Pane != "" {
-				stopped, _ = d.worker(ctx, rec.Pane, rec.WS)
-				if stopped.summary == "" {
+				if stopped, _ = d.worker(ctx, rec.Pane, rec.WS); stopped.summary == "" {
 					break
 				}
 			}
-			if worker := stopped.refusedWorker(rec.Pane); refusedSummary(r.reason, worker) != rec.Summary {
-				o.resumed("its report passes now")
-				o.refusedReport(r.reason, worker)
-				return settled(o)
-			}
+			o.resumed("its report passes now")
+			o.refusedReport(r.reason, stopped.refusedWorker(rec.Pane))
+			return settled(o)
 		}
 	} else if reportWaiting(rec) {
 		switch {
@@ -386,8 +389,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 	if o.stale || retry && reason != "" {
 		return nil
 	}
-	prose, _ := record.SplitSummary(o.summary)
-	if ask.Publish || len(o.followups) > 0 || o.phase != rec.Phase || o.summary != "" && prose != rec.Summary {
+	if ask.Publish || len(o.followups) > 0 || o.phase != rec.Phase || o.to != rec.State || o.gate != "" && o.gate != rec.Gate {
 		return o
 	}
 	return nil

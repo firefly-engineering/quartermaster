@@ -90,7 +90,7 @@ func TestSendBack(t *testing.T) {
 // A run refused at a gate with no recommendations is told why, and gets no stale ones.
 func TestSentBackWithNoRecommendations(t *testing.T) {
 	t.Parallel()
-	b, err := sentBack(&record.Record{Phase: record.PhaseRefused, Summary: record.RefusedPrefix + " deny: .github/x"})
+	b, err := sentBack(&record.Record{AgentRun: record.AgentRun{Phase: record.PhaseRefused}, Summary: record.RefusedPrefix + " deny: .github/x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,12 +109,24 @@ func TestSentBackUnjudged(t *testing.T) {
 		"review: " + publish.BlockingReason + "a.go:3: kept on no record": change,
 		"size: 90 files changed, at most 50":                              change,
 	} {
-		b, err := sentBack(&record.Record{Phase: record.PhaseRefused, Summary: record.RefusedPrefix + " " + reason})
+		// Read from the old key, which takes the gate and why the reviewer stopped from the summary.
+		rec, err := record.Parse("r-11", []byte("---\nstate: WAITING\npublish: refused\nsummary: '"+
+			strings.ReplaceAll(record.RefusedPrefix+" "+reason, "'", "''")+"'\n---\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(b.instruction, want) || strings.Contains(b.instruction, change) != (want == change) {
-			t.Errorf("%s: %s", reason, b.instruction)
+		summaries := []string{rec.Summary}
+		if want == again {
+			summaries = append(summaries, "reworded by hand")
+		}
+		for _, rec.Summary = range summaries {
+			b, err := sentBack(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(b.instruction, want) || strings.Contains(b.instruction, change) != (want == change) {
+				t.Errorf("%s, summary %q: %s", reason, rec.Summary, b.instruction)
+			}
 		}
 	}
 }
