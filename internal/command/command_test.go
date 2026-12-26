@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 )
@@ -85,5 +86,48 @@ func TestMissingPath(t *testing.T) {
 		if err == nil || errors.As(err, &exit) {
 			t.Errorf("Run(%q) err = %v, want a start error", path, err)
 		}
+	}
+}
+
+// TestCallStdin gives the child Stdin as its standard input; one that reads none of it is no
+// failure.
+func TestCallStdin(t *testing.T) {
+	t.Parallel()
+	in := strings.Repeat("some input\n", 20000) // more than a pipe holds
+	out, err := Call{Path: script(t, "cat\n"), Env: []string{"PATH=/usr/bin:/bin"}, Stdin: []byte(in)}.Run(t.Context())
+	if err != nil || string(out) != in {
+		t.Errorf("read %d bytes of %d, %v", len(out), len(in), err)
+	}
+	if out, err = (Call{Path: script(t, "echo done\n"), Stdin: []byte(in)}).Run(t.Context()); err != nil || string(out) != "done\n" {
+		t.Errorf("out = %q, %v", out, err)
+	}
+}
+
+// TestCallMaxOutput refuses a run that writes more than MaxOutput, and takes one that writes just that.
+func TestCallMaxOutput(t *testing.T) {
+	t.Parallel()
+	c := Call{Path: script(t, "printf 12345\n"), MaxOutput: 5}
+	if out, err := c.Run(t.Context()); err != nil || string(out) != "12345" {
+		t.Errorf("at the limit: %q, %v", out, err)
+	}
+	c.MaxOutput = 4
+	if out, err := c.Run(t.Context()); !errors.Is(err, ErrOutput) || out != nil {
+		t.Errorf("over the limit: %q, %v", out, err)
+	}
+}
+
+// TestCallWaitDelay returns soon after the context ends, though a grandchild still holds the
+// child's standard output.
+func TestCallWaitDelay(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	c := Call{Path: script(t, "sleep 20 &\nwait\n"), Env: []string{"PATH=/usr/bin:/bin"}, WaitDelay: 50 * time.Millisecond}
+	start := time.Now()
+	if _, err := c.Run(ctx); err == nil {
+		t.Error("no error")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("returned after %v", d)
 	}
 }

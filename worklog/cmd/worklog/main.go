@@ -7,6 +7,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/decision"
 	"github.com/firefly-engineering/quartermaster/internal/ghcache"
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -58,6 +60,9 @@ type host struct {
 	stdin    io.Reader // what `quota record` reads; nil reads nothing
 	wake     *waker    // run sets it: what a verb run by hand does to wake bosun
 	usage    string    // Claude's usage endpoint
+	tmp      string    // the directory for temporary files
+	// decisionsURL is the Gemini Decisions endpoint.
+	decisionsURL string
 }
 
 // waker writes bosun's wake file once a verb run by hand has changed a record or published
@@ -107,6 +112,7 @@ func osHost() host {
 	cwd, _ := os.Getwd()
 	exe, _ := os.Executable()
 	return host{exe: exe, stdin: os.Stdin, usage: quota.UsageEndpoint,
+		decisionsURL: decision.GeminiEndpoint, tmp: os.TempDir(),
 		getenv: os.Getenv, environ: os.Environ(), home: home, cwd: cwd,
 		lookPath: exec.LookPath, now: time.Now,
 	}
@@ -132,6 +138,7 @@ func usage(stderr io.Writer) int {
 		"       worklog config check [--config <file>]\n"+
 		"       worklog preflight [--config <file>]\n"+
 		"       worklog reports [--config <file>] [--vault <repo>]\n"+
+		"       worklog decisions [--config <file>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
 }
@@ -173,6 +180,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return reportsVerb(args[1:], stdout, stderr, h)
 	case "preflight":
 		return preflightVerb(args[1:], stdout, stderr, h)
+	case "decisions":
+		return decisionsVerb(args[1:], stdout, stderr, h)
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
@@ -456,6 +465,68 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		}
 	}
 	return code
+}
+
+// decisionsVerb is `worklog decisions [--config <file>]` (spec §9.4): the backend decisions are put
+// to, this month's spend and today's calls, each with its cap, whether or not one is configured.
+// It asks nothing and writes nothing.
+func decisionsVerb(args []string, stdout, stderr io.Writer, h host) int {
+	fs := flag.NewFlagSet("decisions", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgFile := fs.String("config", "", "the config file, instead of the default one")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return usage(stderr)
+	}
+	cfg, err := config.Load(config.Options{
+		Home:        h.home,
+		DefaultPath: defaultConfigPath(h.getenv, h.home),
+		Config:      absolute(*cfgFile, h.cwd),
+		NoCheckouts: true,
+	})
+	var u decision.Usage
+	if err == nil {
+		u, err = decisionModule(cfg, h).Usage()
+	}
+	if err == nil {
+		d := cfg.Decisions
+		backend := cmp.Or(d.Backend, "none, every decision takes the code's default")
+		spent := fmt.Sprintf("%s spent in %s, no cap configured", decision.Dollars(u.SpentUSD), u.Month)
+		if d.Gemini != nil {
+			spent = fmt.Sprintf("%s of %s spent in %s", decision.Dollars(u.SpentUSD), decision.Dollars(d.Gemini.MaxUSDPerMonth), u.Month)
+		}
+		calls := fmt.Sprintf("%d calls on %s, no cap configured", u.Calls, u.Day)
+		if d.Claude != nil {
+			calls = fmt.Sprintf("%d of %d calls on %s", u.Calls, d.Claude.MaxCallsPerDay, u.Day)
+		}
+		_, err = fmt.Fprintf(stdout, "backend: %s\n%s: %s\n%s: %s\n", backend, decision.GeminiName, spent, decision.ClaudeName, calls)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog decisions:", err)
+		return 1
+	}
+	return 0
+}
+
+// decisionModule puts decisions to the backend cfg names, none by default (spec §9.4), counting in
+// decisions.json of the worklog's state directory. Its commands are looked up on PATH and run in
+// this process's environment.
+func decisionModule(cfg config.Config, h host) decision.Module {
+	d := cfg.Decisions
+	m := decision.Module{StateFile: stateDir(h, "quartermaster", "worklog", "decisions.json"),
+		Timeout: time.Duration(d.Timeout), Now: h.now}
+	program := func(argv []string) decision.Program {
+		return decision.Program{Argv: argv, LookPath: h.lookPath, Env: h.environ}
+	}
+	switch d.Backend {
+	case decision.GeminiName:
+		m.Backend = &decision.Gemini{Client: &http.Client{}, Endpoint: h.decisionsURL, Model: d.Gemini.Model,
+			Key: program(d.Gemini.APIKeyCommand), USDPerMillionTokens: d.Gemini.USDPerMillionTokens,
+			MaxUSDPerMonth: d.Gemini.MaxUSDPerMonth}
+	case decision.ClaudeName:
+		m.Backend = &decision.Claude{Command: program(d.Claude.Command), Model: d.Claude.Model,
+			MaxCallsPerDay: d.Claude.MaxCallsPerDay, TempDir: h.tmp}
+	}
+	return m
 }
 
 // reportsVerb is `worklog reports`: the sandboxed runs' report files no record has applied, as

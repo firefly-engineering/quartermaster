@@ -30,6 +30,8 @@ Built today:
 - `worklog quota record --account <name>`: keep an account's usage from a status line's JSON on stdin,
   which bosun paces by ([spec §6](docs/spec.md#6-mcp-tools)). A reserved Claude account's status
   line pipes into the same command with its own `--account <name>`.
+- `worklog decisions`: this month's spend and today's calls of the optional decision module, with
+  their caps ([spec §9.4](docs/spec.md#94-decisions)). A CLI command only.
 - `worklog jump <record-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
   to where focus was ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)). A CLI command only.
 - `worklog send <vault> <date> <record-id>`: the ▶ button handler
@@ -47,6 +49,7 @@ worklog serve [--config <file>] [--vault <repo>]
 worklog note [--config <file>] [--vault <repo>] <verb> [<json input>]
 worklog config check [--config <file>]
 worklog preflight [--config <file>]
+worklog decisions [--config <file>]
 ```
 
 The config file defaults to `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, else
