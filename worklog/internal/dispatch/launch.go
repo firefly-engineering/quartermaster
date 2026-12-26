@@ -28,8 +28,9 @@ type launch struct {
 	tier      string
 	previous  channel.Previous
 	sandboxed bool
-	// unattended puts the unattended prefix on the tab's label.
+	// unattended puts the role's prefix on the tab's label.
 	unattended bool
+	role       config.Role
 	// rec is the record whose session the agent may resume; nil always starts a new one.
 	rec *record.Record
 	// review is the directory a reviewer starts in, in place of the checkout, which it only
@@ -140,7 +141,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	agent := send.AgentName(repo, suffix, taken)
 	label := agent
 	if l.unattended {
-		label = send.PrefixTabLabel(d.Config.Dispatch.UnattendedLabelPrefix, label)
+		label = send.UnattendedTabLabel(d.Config.Dispatch, l.role, label)
 	}
 
 	reused := false

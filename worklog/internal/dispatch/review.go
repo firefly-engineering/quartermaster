@@ -57,7 +57,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	dir := sandbox.ReviewDir(d.Sandbox.Dir, owner+"/"+repo, name)
 	out, err := d.launch(ctx, &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
-		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true,
+		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,
 		review: dir, prompt: r.Prompt, closing: ClosingReviewer(),
 		prepare: func(channel.Resolved) (bool, error) { return false, r.writeInto(dir) },
 	})

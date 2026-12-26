@@ -5,6 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -110,31 +111,47 @@ func TestTabLabel(t *testing.T) {
 	}
 }
 
-func TestPrefixTabLabel(t *testing.T) {
+func TestUnattendedTabLabel(t *testing.T) {
 	t.Parallel()
+	defaults := config.Defaults().Dispatch
 	long := TabLabel(&record.Record{
 		ID:    "quartermaster-518",
 		Title: "A re-publish starts two CI runs for one head, and the cancelled one makes the PR read as stuck",
 	})
 	for _, c := range []struct {
-		name, prefix, label, want string
+		name  string
+		cfg   config.Dispatch
+		role  config.Role
+		label string
+		want  string
 	}{
-		{"empty prefix", "", "r-11", "r-11"},
-		{"empty label", "🤖", "", ""},
-		{"fresh label", "🤖", "r-11", "🤖 r-11"},
-		{"session label", "🤖", "triage quartermaster-518 fix CI", "🤖 triage quartermaster-518 fix CI"},
-		{"long label cut to MaxTabLabel", "🤖", long, "🤖 quartermaster-518 A re-publish starts two CI runs for one hea…"},
+		{"implement default", defaults, config.RoleImplement, "r-11", "🤖 r-11"},
+		{"rework default", defaults, config.RoleRework, "r-11", "♻️ r-11"},
+		{"review default", defaults, config.RoleReview, "r-11", "🔍 r-11"},
+		{"respond default", defaults, config.RoleRespond, "r-11", "💬 r-11"},
+		{"triage default", defaults, config.RoleTriage, "triage quartermaster-518 fix CI", "🏷️ triage quartermaster-518 fix CI"},
+		{"empty prefix", config.Dispatch{}, config.RoleImplement, "r-11", "r-11"},
+		{"empty label", defaults, config.RoleImplement, "", ""},
+		{"long label cut to MaxTabLabel", defaults, config.RoleImplement, long, "🤖 quartermaster-518 A re-publish starts two CI runs for one hea…"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			got := PrefixTabLabel(c.prefix, c.label)
+			got := UnattendedTabLabel(c.cfg, c.role, c.label)
 			if got != c.want {
-				t.Errorf("PrefixTabLabel(%q, %q) = %q (%d runes), want %q (%d runes)",
-					c.prefix, c.label, got, utf8.RuneCountInString(got), c.want, utf8.RuneCountInString(c.want))
+				t.Errorf("UnattendedTabLabel(%q, %q) = %q (%d runes), want %q (%d runes)",
+					c.role, c.label, got, utf8.RuneCountInString(got), c.want, utf8.RuneCountInString(c.want))
 			}
 			if utf8.RuneCountInString(got) > MaxTabLabel {
-				t.Errorf("PrefixTabLabel exceeds MaxTabLabel (%d): %q", MaxTabLabel, got)
+				t.Errorf("UnattendedTabLabel exceeds MaxTabLabel (%d): %q", MaxTabLabel, got)
 			}
 		})
+	}
+	off := config.Defaults().Dispatch
+	off.UnattendedLabelPrefixes[config.RoleReview] = ""
+	if got := UnattendedTabLabel(off, config.RoleReview, "r-11"); got != "r-11" {
+		t.Errorf("review off = %q, want r-11", got)
+	}
+	if got := UnattendedTabLabel(off, config.RoleImplement, "r-11"); got != "🤖 r-11" {
+		t.Errorf("implement unaffected = %q, want 🤖 r-11", got)
 	}
 }
