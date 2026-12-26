@@ -96,6 +96,31 @@ func TestUpkeepRegeneratesOldFiles(t *testing.T) {
 	}
 }
 
+// The first dashboard, older than *Quick feedback* and *Design session*, gains them, unedited or
+// not; a page of the developer's does not embed them.
+func TestUpkeepRegeneratesTheFirstDashboard(t *testing.T) {
+	t.Parallel()
+	src, page := fixture(t, "first.base"), fixture(t, "first.md")
+	next, warnings := keep(t, Files{Base: src, Page: page}, Refresh)
+	if !bytes.Equal(next.Base, Base(config.Defaults())) || !bytes.Equal(next.Page, Page()) || len(warnings) != 0 {
+		t.Errorf("warnings %q, base:\n%s\npage:\n%s", warnings, next.Base, next.Page)
+	}
+	again, warnings := keep(t, next, Refresh)
+	if !bytes.Equal(again.Base, next.Base) || !bytes.Equal(again.Manifest, next.Manifest) || len(warnings) != 0 {
+		t.Errorf("a second upkeep changed something: %q", warnings)
+	}
+
+	mine := Files{Base: edit(t, src, "summary, next]", "next]"), Page: append(page, "\nmine\n"...)}
+	next, warnings = keep(t, mine, Refresh)
+	if !hasView(next.Base, ViewQuick) || !hasView(next.Base, ViewDesign) || embeds(next.Page)(ViewQuick) ||
+		len(warnings) != 2 || !strings.Contains(warnings[0], `view "Next"`) || !strings.Contains(warnings[1], partPage) {
+		t.Errorf("edited: warnings %q, base:\n%s\npage:\n%s", warnings, next.Base, next.Page)
+	}
+	if b := decode(t, next.Base); slices.Contains(b.Views[b.view(ViewNext)].Order, "summary") {
+		t.Errorf("the edit was lost:\n%s", next.Base)
+	}
+}
+
 // An edited view stays, the untouched parts beside it are brought up to date, and the warning
 // names the view until the developer runs the command.
 func TestUpkeepKeepsAnEditedPart(t *testing.T) {

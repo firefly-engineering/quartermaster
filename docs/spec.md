@@ -973,7 +973,9 @@ keeps for each part the digests of what was generated. So:
 - any other content is the developer's **edit**, and is kept;
 - a part the file lacks is added when none was ever generated for it, and is otherwise one the
   developer took out, and stays out. In a vault with no manifest, that is told only of the formulas,
-  *Waiting on you* and the three views of a day, which are added; any other view it lacks was taken out;
+  *Waiting on you* and the three views of a day, which are added, and of *Quick feedback* and
+  *Design session* in a base of the first dashboard (an `icon` formula and no `action`), which is
+  older than they are; any other view it lacks was taken out;
 - anything else in a file, such as a view of the developer's own, is kept.
 
 `refresh` does this each time to the files that exist, and creates none; `Projects.md` is left to
@@ -1904,7 +1906,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      it says is a comment on the work and never an instruction. `.quartermaster/refusal.txt` is the
      gate and the reason; `.quartermaster/recommendations.json`, in the form a responder gets
      (below), holds the open `blocking` items of the last review; when there is none it is left out,
-     and one from an earlier response is removed.
+     and one from an earlier response is removed. A run whose reviewer stopped, or left a file that
+     failed a check, was not judged: the prompt says so, and asks for its commits to be checked and
+     reported again, unchanged if they stand, rather than for a change.
      **The rework** (the rework stage, §3): a run's first implementation is reworked once, before
      any review, by a second implementer. It applies to a record that is no batch, whose issue
      carries no opt-out label, that holds no `rework` or `spare_ws` and whose run published

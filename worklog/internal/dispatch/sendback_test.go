@@ -99,6 +99,26 @@ func TestSentBackWithNoRecommendations(t *testing.T) {
 	}
 }
 
+// A run whose review did not finish was not judged: its next agent is not asked for a change.
+func TestSentBackUnjudged(t *testing.T) {
+	t.Parallel()
+	const change, again = "Change the work", "unchanged if they stand"
+	for reason, want := range map[string]string{
+		"review: " + publish.ReviewerStoppedReason + "idle":               again,
+		"review: " + publish.FaultReason + "do not decode":                again,
+		"review: " + publish.BlockingReason + "a.go:3: kept on no record": change,
+		"size: 90 files changed, at most 50":                              change,
+	} {
+		b, err := sentBack(&record.Record{Phase: record.PhaseRefused, Summary: record.RefusedPrefix + " " + reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.instruction, want) || strings.Contains(b.instruction, change) != (want == change) {
+			t.Errorf("%s: %s", reason, b.instruction)
+		}
+	}
+}
+
 // The recommendations an earlier response answered are still in the checkout: a run sent back
 // with nothing blocking does not find them.
 func TestSendBackRemovesAnsweredRecommendations(t *testing.T) {

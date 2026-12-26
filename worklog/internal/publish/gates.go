@@ -32,6 +32,10 @@ func Forceable(gate string) bool { return slices.Contains(ForceGates, gate) }
 // stopped follows.
 const ReviewerStoppedReason = "the reviewer stopped with no recommendations for these commits: "
 
+// FaultReason starts the review gate's refusal of a run whose reviewer left a file that failed a
+// check; what is wrong with it follows.
+const FaultReason = "the reviewer's recommendations "
+
 // BlockingReason starts the review gate's refusal of a run with a blocking recommendation; the
 // blocking items follow.
 const BlockingReason = "the reviewer's blocking recommendations: "
@@ -146,7 +150,7 @@ func review(f Facts, p Policy) *Refusal {
 	}
 	switch {
 	case f.ReviewFault != "":
-		return &Refusal{Gate: GateReview, Reason: "the reviewer's recommendations " + f.ReviewFault}
+		return &Refusal{Gate: GateReview, Reason: FaultReason + f.ReviewFault}
 	case !f.Reviewed():
 		if f.ReviewerStopped != "" {
 			return &Refusal{Gate: GateReview, Reason: ReviewerStoppedReason + f.ReviewerStopped}

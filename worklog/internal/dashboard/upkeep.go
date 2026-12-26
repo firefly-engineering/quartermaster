@@ -253,6 +253,9 @@ func (u *upkeep) base(cur []byte, cfg config.Config, embedded func(view string) 
 	} else if settled {
 		u.lacks = nil // a base may do without
 	}
+	// The first dashboard had icons and no actions; *Quick feedback* and *Design session* came with
+	// the actions, so a base with no manifest that lacks them there never had them.
+	first := u.fresh && !empty(formulas) && lookup(formulas, iconFormula) != nil && lookup(formulas, actionFormula) == nil
 	wantFormulas := lookup(want, "formulas")
 	for i := 0; i+1 < len(wantFormulas.Content); i += 2 {
 		name, f := wantFormulas.Content[i].Value, wantFormulas.Content[i+1]
@@ -284,7 +287,8 @@ func (u *upkeep) base(cur []byte, cfg config.Config, embedded func(view string) 
 		lacking := len(u.lacks)
 		// A vault with no manifest may have lost any view but those that are newer than it.
 		ofDay := slices.Contains(note.DaySections, name)
-		if u.takes(partView(name), nodeDigest(now), nodeDigest(v), now != nil, !u.fresh || name == ViewWaiting || ofDay) {
+		adds := !u.fresh || name == ViewWaiting || ofDay || first && (name == ViewQuick || name == ViewDesign)
+		if u.takes(partView(name), nodeDigest(now), nodeDigest(v), now != nil, adds) {
 			if empty(views) {
 				views = &yaml.Node{Kind: yaml.SequenceNode}
 				set(root, "views", views)
@@ -304,10 +308,14 @@ func (u *upkeep) base(cur []byte, cfg config.Config, embedded func(view string) 
 			at = i + 1
 		}
 	}
+	// The first dashboard had its views in another order: one with nothing of the developer's takes
+	// this one's.
+	asGenerated := first && len(u.edited)+len(u.lacks) == 0 && len(root.Content) == len(want.Content) &&
+		len(formulas.Content) == len(wantFormulas.Content) && len(views.Content) == len(lookup(want, "views").Content)
 	switch {
 	case !changed:
 		return cur
-	case doc == nil || nodeDigest(root) == nodeDigest(want):
+	case doc == nil || asGenerated || nodeDigest(root) == nodeDigest(want):
 		return gen
 	}
 	var buf bytes.Buffer
