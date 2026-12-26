@@ -117,7 +117,7 @@ type Notes interface {
 	Day(ctx context.Context) (worklog.Day, error)
 	UpsertItem(ctx context.Context, it worklog.NewItem) (worklog.Item, error)
 	Record(ctx context.Context, by worklog.RecordBy) (worklog.Item, bool, error)
-	Transition(ctx context.Context, id, to, summary string) error
+	Transition(ctx context.Context, id, to, summary string) (worklog.Item, error)
 }
 
 type key struct {
@@ -312,7 +312,7 @@ func (r *Recorder) close(ctx context.Context, notes Notes, day worklog.Day, k ke
 	if n == 0 {
 		return nil
 	}
-	if err := notes.Transition(ctx, it.ID, vocab.Done, summary(k.kind)); err != nil {
+	if _, err := notes.Transition(ctx, it.ID, vocab.Done, summary(k.kind)); err != nil {
 		return fmt.Errorf("events: ^%s stays open: %w", it.ID, err)
 	}
 	return nil

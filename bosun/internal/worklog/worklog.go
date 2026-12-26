@@ -30,8 +30,8 @@ func New(run Runner, config string) *Client { return &Client{run: run, config: c
 // view is the part of day_read's output bosun uses: the journal's Parts by project, its
 // objectives, and the open records, which are the work items (spec §4.5, §6).
 type view struct {
-	Note    *noteView    `json:"note"` // nil when there is no journal for today
-	Records []recordView `json:"records"`
+	Note    *noteView `json:"note"` // nil when there is no journal for today
+	Records []Item    `json:"records"`
 }
 
 // noteView is the journal as day_read gives it.
@@ -54,30 +54,6 @@ type projectView struct {
 		Icon  string `json:"icon"`
 		Body  string `json:"body"`
 	} `json:"parts"`
-}
-
-// recordView is the part of a record view bosun uses.
-type recordView struct {
-	ID       string      `json:"id"`
-	State    string      `json:"state"`
-	Title    string      `json:"title"`
-	Repo     string      `json:"repo"`
-	Ref      string      `json:"ref"`
-	Batch    string      `json:"batch"`
-	Tier     string      `json:"tier"`
-	Kind     vocab.Kind  `json:"kind"`
-	Summary  string      `json:"summary"`
-	Phase    vocab.Phase `json:"phase"`
-	PR       string      `json:"pr"`
-	Dispatch *struct {
-		Pane    string `json:"pane"`
-		Ws      string `json:"ws"`
-		Model   string `json:"model"`
-		Harness string `json:"harness"`
-	} `json:"dispatch"`
-	Branches []string `json:"branches"`
-	Closed   string   `json:"closed"`
-	Reopened string   `json:"reopened"`
 }
 
 // Watch is one open record of a project the merge pass watches: a record whose work has a PR
@@ -149,8 +125,8 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 	// inherits its batch's dispatch proof (members carry no ws of their own, ADR 0023).
 	batchWS := map[string]string{}
 	for _, r := range v.Records {
-		if r.Repo == repo && r.Kind == vocab.KindBatch && r.Dispatch != nil && r.Dispatch.Ws != "" {
-			b := vocab.CheckoutBranch(r.Dispatch.Ws)
+		if ws := r.Marker().Ws; r.Repo == repo && r.Kind == vocab.KindBatch && ws != "" {
+			b := vocab.CheckoutBranch(ws)
 			batchWS[r.ID] = b
 			p.Batches[b] = nil
 		}
@@ -161,9 +137,9 @@ func (c *Client) Project(ctx context.Context, repo string) (Project, error) {
 		}
 		w := Watch{ID: r.ID, State: r.State, Ref: r.Ref}
 		dispatched := false
-		if r.Dispatch != nil && r.Dispatch.Ws != "" {
+		if ws := r.Marker().Ws; ws != "" {
 			dispatched = true
-			w.Branch = vocab.CheckoutBranch(r.Dispatch.Ws)
+			w.Branch = vocab.CheckoutBranch(ws)
 			p.Branches[w.Branch] = true
 			if r.Ref != "" {
 				p.Refs[w.Branch] = r.Ref
@@ -229,40 +205,9 @@ type Objective struct {
 	State string // one of vocab's states
 }
 
-// Item is a work item: a record (spec §4.5), as day_read and record_read give it.
-type Item struct {
-	Repo  string // the project it is in, owner/repo; "" for none, as a bosun event of no project
-	Kind  vocab.Kind
-	ID    string // the record's id
-	Title string
-	State string // one of vocab's states
-	Ref   string // the issue or PR it is about, owner/repo#N or <workspace>/<TEAM>-<N>; "" for none
-	Batch string // the id of the batch it is a member of, "" for none
-	Tier  string
-	// Model and Harness are the channel the record's last worker ran on, "" for none, which a
-	// dispatch again reuses while it can (ADR 0024).
-	Model   string
-	Harness string
-	// Summary is the evidence or reason of its last transition.
-	Summary string
-	// Phase is how far its worker's run has got, "" with no run (ADR 0028): what says why a
-	// WAITING record waits.
-	Phase vocab.Phase
-	Pane  string // its dispatch marker's pane, "" for none
-	Ws    string // its dispatch marker's checkout: the item has a live `fresh` dispatch while this is set
-	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
-	// first and space-separated (a git ref name holds no space, and Item stays comparable);
-	// empty for a run whose worker pushes itself.
-	Branches string
-	Closed   string // the day it finished, YYYY-MM-DD, "" for an open one
-	Reopened string // the tracker's reopening bosun last reopened it for, RFC 3339, "" for none
-}
-
-// Marked reports whether the item carries a dispatch marker, of a session or a fresh dispatch.
-func (i Item) Marked() bool { return i.Pane != "" || i.Ws != "" }
-
-// Claimed reports whether the item's record claims its issue (vocab.Claimed).
-func (i Item) Claimed() bool { return vocab.Claimed(i.State) }
+// Item is a work item: a record (spec §4.5), as the worklog's verbs print it. It is the worklog's
+// own type, so what bosun reads of a record is what the worklog wrote of it.
+type Item = vocab.Record
 
 // Day is what bosun reads of the open records and today's journal for the dispatch pass. The
 // journal is optional: with none, Objectives and Parts are empty.
@@ -295,20 +240,8 @@ func (c *Client) Day(ctx context.Context) (Day, error) {
 			}
 		}
 	}
-	for _, r := range v.Records {
-		d.Items = append(d.Items, r.item())
-	}
+	d.Items = v.Records
 	return d, nil
-}
-
-// item is r as bosun's Item.
-func (r recordView) item() Item {
-	i := Item{Repo: r.Repo, Kind: r.Kind, ID: r.ID, Title: r.Title, State: r.State, Ref: r.Ref, Batch: r.Batch, Tier: r.Tier,
-		Summary: r.Summary, Phase: r.Phase, Branches: strings.Join(r.Branches, " "), Closed: r.Closed, Reopened: r.Reopened}
-	if r.Dispatch != nil {
-		i.Pane, i.Ws, i.Model, i.Harness = r.Dispatch.Pane, r.Dispatch.Ws, r.Dispatch.Model, r.Dispatch.Harness
-	}
-	return i
 }
 
 // Record reads one record by id or by ref, in whatever state (`record`, record_read): day_read
@@ -320,7 +253,7 @@ func (c *Client) Record(ctx context.Context, by RecordBy) (it Item, ok bool, err
 		return Item{}, false, err
 	}
 	var v struct {
-		Record *recordView `json:"record"`
+		Record *Item `json:"record"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Item{}, false, fmt.Errorf("worklog note record: %w", err)
@@ -328,7 +261,7 @@ func (c *Client) Record(ctx context.Context, by RecordBy) (it Item, ok bool, err
 	if v.Record == nil {
 		return Item{}, false, nil
 	}
-	return v.Record.item(), true, nil
+	return *v.Record, true, nil
 }
 
 // RecordBy names the record to read: by its id, or by the ref of its issue. Give one.
@@ -395,12 +328,12 @@ func (c *Client) UpsertItem(ctx context.Context, it NewItem) (Item, error) {
 		return Item{}, err
 	}
 	var v struct {
-		Record recordView `json:"record"`
+		Record Item `json:"record"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Item{}, fmt.Errorf("worklog note item: %w", err)
 	}
-	return v.Record.item(), nil
+	return v.Record, nil
 }
 
 // NewBatch is a batch to write whole (`batch`, batch_upsert): a record of kind vocab.KindBatch
@@ -423,12 +356,12 @@ func (c *Client) UpsertBatch(ctx context.Context, b NewBatch) (Item, error) {
 		return Item{}, asClaimed(err)
 	}
 	var v struct {
-		Record recordView `json:"record"`
+		Record Item `json:"record"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Item{}, fmt.Errorf("worklog note batch: %w", err)
 	}
-	return v.Record.item(), nil
+	return v.Record, nil
 }
 
 // Dispatch modes, as task_dispatch names them (spec §9.2).
@@ -492,10 +425,20 @@ func (c *Client) OpenWorkspace(ctx context.Context, repo string) (bool, error) {
 	return v.Opened, nil
 }
 
-// Transition moves the item id to state to with summary (`transition`, item_transition).
-func (c *Client) Transition(ctx context.Context, id, to, summary string) error {
-	_, err := c.call(ctx, "transition", map[string]string{"item": id, "to": to, "summary": summary})
-	return err
+// Transition moves the item id to state to with summary (`transition`, item_transition), and
+// returns the record as written: the worklog, not the caller, knows what else the move changes.
+func (c *Client) Transition(ctx context.Context, id, to, summary string) (Item, error) {
+	out, err := c.call(ctx, "transition", map[string]string{"item": id, "to": to, "summary": summary})
+	if err != nil {
+		return Item{}, err
+	}
+	var v struct {
+		Item Item `json:"item"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return Item{}, fmt.Errorf("worklog note transition: %w", err)
+	}
+	return v.Item, nil
 }
 
 // Held is one sandboxed run whose publish `refresh` held for the signing agent.

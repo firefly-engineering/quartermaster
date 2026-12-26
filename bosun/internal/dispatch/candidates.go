@@ -46,13 +46,13 @@ const triagePartHeader = "bosun dispatched these triages again on a new comment 
 // dispatch's agent does, though it has no checkout. An agent rex says is idle or done holds none;
 // with no rex, or one that cannot be read, it counts.
 func (r *run) triaging(ctx context.Context, it worklog.Item) bool {
-	if it.Kind != vocab.KindTriage || it.Pane == "" {
+	if it.Kind != vocab.KindTriage || it.Marker().Pane == "" {
 		return false
 	}
 	if r.Agents == nil {
 		return true
 	}
-	busy, err := r.running(ctx, it.Pane)
+	busy, err := r.running(ctx, it.Marker().Pane)
 	return err != nil || busy
 }
 
@@ -69,18 +69,20 @@ func (r *run) stopped(ctx context.Context, pane string) (bool, error) {
 // stalledTriage moves a triage whose agent is no longer at work, and left its record IN_PROGRESS,
 // to WAITING, where the developer sees it: a session's pane, unlike a fresh dispatch's, is one
 // refresh never reads. Without rex nothing is known, and nothing moves. ref is the issue's ref,
-// used when the record carries none (a "which repo?" triage). It reports whether it moved the
-// record.
-func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (bool, error) {
-	stopped, err := r.stopped(ctx, it.Pane)
+// used when the record carries none (a "which repo?" triage). It returns the
+// record, as the worklog wrote it when it moved it, and whether it did.
+func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (_ worklog.Item, moved bool, err error) {
+	pane := it.Marker().Pane
+	stopped, err := r.stopped(ctx, pane)
 	if err != nil || !stopped {
-		return false, err
+		return it, false, err
 	}
-	summary := vocab.StalledPrefix + " triage agent idle in pane " + it.Pane
-	if err := r.Notes.Transition(ctx, it.ID, vocab.Waiting, summary); err != nil {
-		return false, fmt.Errorf("^%s stays IN_PROGRESS: %w", it.ID, err)
+	summary := vocab.StalledPrefix + " triage agent idle in pane " + pane
+	waiting, err := r.Notes.Transition(ctx, it.ID, vocab.Waiting, summary)
+	if err != nil {
+		return it, false, fmt.Errorf("^%s stays IN_PROGRESS: %w", it.ID, err)
 	}
-	return true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", cmp.Or(it.Ref, ref), it.ID, summary))
+	return waiting, true, r.say(fmt.Sprintf("triage: %s: ^%s %s: moved to WAITING", cmp.Or(it.Ref, ref), it.ID, summary))
 }
 
 // triageCandidate is one issue the triage pass is to dispatch.
@@ -252,7 +254,7 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 		if u.record != nil {
 			id = u.record.ID
 			if u.record.State != vocab.Done {
-				model, harness = u.record.Model, u.record.Harness
+				model, harness = u.record.Marker().Model, u.record.Marker().Harness
 			}
 		}
 		if p := r.Breaker.Project(u.repo); p != nil && p.Holds() {
@@ -364,12 +366,12 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 		case rec.Kind != vocab.KindTriage:
 			return u, false, nil // the issue's own work, or another plan
 		case rec.State == vocab.Todo && rec.Marked():
-			if rec.Pane != "" {
-				return skip("sent by hand to pane " + rec.Pane)
+			if pane := rec.Marker().Pane; pane != "" {
+				return skip("sent by hand to pane " + pane)
 			}
 			return u, false, nil // the developer sent it somewhere
 		case rec.State == vocab.InProgress:
-			_, err := r.stalledTriage(ctx, *rec, ref)
+			_, _, err := r.stalledTriage(ctx, *rec, ref)
 			return u, false, err
 		case rec.State != vocab.Todo && !u.follows():
 			return u, false, nil
@@ -436,7 +438,7 @@ func (r *run) startTriage(ctx context.Context, u triageCandidate) (dispatchedID 
 	if u.record != nil {
 		id = u.record.ID
 	}
-	done := u.record != nil && u.record.State == vocab.Done
+	done := u.record != nil && u.record.State == vocab.Done // whether it may reopen, the worklog says
 	item := worklog.NewItem{
 		Repo: u.repo, Kind: vocab.KindTriage, Title: title(u.issue.Title, ref), Ref: ref,
 		Tier: triageTier, Route: triageRoute, Reopen: done, Unattended: done,

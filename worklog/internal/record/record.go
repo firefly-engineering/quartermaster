@@ -558,8 +558,14 @@ func (r *Record) DropPrompt() (bool, error) {
 // Open reports whether the record is not finished, `DONE` or `DROPPED`.
 func (r *Record) Open() bool { return !vocab.Terminal(r.State.String()) }
 
-// Claimed reports whether the record claims its issue (vocab.Claimed).
-func (r *Record) Claimed() bool { return vocab.Claimed(r.State.String()) }
+// Claimed reports whether the record claims its issue (vocab.Record.Claimed). It is not whether a
+// dispatch may claim the record, which CheckClaim answers.
+func (r *Record) Claimed() bool { return r.shared().Claimed() }
+
+// shared is what the predicates the worklog shares with bosun read of r.
+func (r *Record) shared() vocab.Record {
+	return vocab.Record{State: r.State.String(), Kind: r.Kind, Phase: r.Phase, Done: r.Done}
+}
 
 // AgentRunning reports whether r has a fresh dispatch's agent running (vocab.AgentRunning).
 func (r *Record) AgentRunning() bool { return vocab.AgentRunning(r.State.String(), r.WS, r.Phase) }

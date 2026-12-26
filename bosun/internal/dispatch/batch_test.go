@@ -117,7 +117,7 @@ func TestLinearBatchPrompt(t *testing.T) {
 func TestBatchPasses(t *testing.T) {
 	t.Parallel()
 	alone := todo(1, "")
-	alone.State, alone.Ws = "IN_PROGRESS", "/w/issue-1"
+	alone.State, alone.Dispatch = "IN_PROGRESS", &vocab.Marker{Ws: "/w/issue-1"}
 	inBatch := todo(1, "bosun-batch-r-1")
 	inBatch.State = "IN_PROGRESS"
 	review := todo(1, "")

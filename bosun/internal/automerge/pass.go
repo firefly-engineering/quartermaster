@@ -25,7 +25,7 @@ type Notes interface {
 	WritePart(ctx context.Context, p worklog.Part) error
 	// Transition moves a record to state with summary; to its own state, it rewrites only the
 	// summary.
-	Transition(ctx context.Context, id, to, summary string) error
+	Transition(ctx context.Context, id, to, summary string) (worklog.Item, error)
 }
 
 // Part is how a merge is written to the note.
@@ -256,7 +256,7 @@ func (p Pass) merge(ctx context.Context, repo string, note worklog.Project, s St
 	done := map[string]bool{}
 	record := func(w worklog.Watch, summary string) {
 		done[w.ID] = true
-		if err := p.Notes.Transition(ctx, w.ID, w.State, summary); err != nil {
+		if _, err := p.Notes.Transition(ctx, w.ID, w.State, summary); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", w.ID, err))
 		}
 	}

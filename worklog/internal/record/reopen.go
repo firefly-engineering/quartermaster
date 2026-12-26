@@ -1,63 +1,37 @@
 package record
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
-	"slices"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
-// Requester is who asks to reopen a finished record (spec §4.3).
-type Requester string
+// Requester is who asks to reopen a finished record, [vocab]'s, which holds the table of who may
+// (spec §4.3).
+type Requester = vocab.Requester
 
-// The requesters of a reopen.
+// The requesters of a reopen, [vocab]'s.
 const (
-	ByDeveloper Requester = "the developer" // item_upsert's reopen
-	ByBosun     Requester = "bosun"         // item_upsert's reopen with unattended
-	ByClaim     Requester = "claim"
-	ByRefresh   Requester = "refresh"
-	ByRituals   Requester = "rituals"
+	ByDeveloper = vocab.ByDeveloper
+	ByBosun     = vocab.ByBosun
+	ByClaim     = vocab.ByClaim
+	ByRefresh   = vocab.ByRefresh
+	ByRituals   = vocab.ByRituals
 )
-
-// reopens is the table of the moves out of `DONE` and `DROPPED`, back to `TODO` (spec §4.3): for
-// each requester, the states and the kinds it may reopen. A manual action is in no row: nothing
-// unticks one.
-var reopens = map[Requester]struct {
-	from  []note.State
-	kinds []Kind
-}{
-	ByDeveloper: {[]note.State{note.Done, note.Dropped}, []Kind{KindIssue, KindBatch, KindDecision, KindTriage, KindRitual, KindEvent, KindSend}},
-	ByBosun:     {[]note.State{note.Done}, []Kind{KindIssue, KindTriage}},
-	ByClaim:     {[]note.State{note.Done}, []Kind{KindTriage}},
-	ByRefresh:   {[]note.State{note.Done}, []Kind{KindTriage}},
-	ByRituals:   {[]note.State{note.Done}, []Kind{KindRitual}},
-}
-
-// stopped are the phases of a WAITING triage record whose agent is gone, which the developer may
-// reopen too.
-var stopped = []Phase{PhaseStalled, PhaseExited, PhaseRefusedReport}
 
 // ErrNoReopen is the error of a reopen the table does not allow.
 var ErrNoReopen = errors.New("it cannot be reopened")
 
-// CheckReopen reports why by cannot reopen r, nil when it can. Beside the table, the developer
-// may also reopen a triage record that is `WAITING` because its agent stalled or exited, to have
-// its issue triaged again.
+// CheckReopen reports why by cannot reopen r, nil when it can (vocab.Record.Reopenable).
 func (r *Record) CheckReopen(by Requester) error {
-	kind := r.Kind
-	if kind == "" {
-		kind = KindIssue
-	}
-	rule := reopens[by]
-	if slices.Contains(rule.from, r.State) && slices.Contains(rule.kinds, kind) && !r.Done {
-		return nil
-	}
-	if by == ByDeveloper && kind == KindTriage && r.State == note.Waiting && slices.Contains(stopped, r.Phase) {
+	if r.shared().Reopenable(by) {
 		return nil
 	}
 	return fmt.Errorf("%s is a %s %s record: %w by %s (the developer may reopen a DONE or DROPPED record, or a triage one WAITING because its agent stalled or exited)",
-		r.ID, r.State, kind, ErrNoReopen, by)
+		r.ID, r.State, cmp.Or(r.Kind, KindIssue), ErrNoReopen, by)
 }
 
 // Reopen moves r back to `TODO`, after CheckReopen, with nothing of its last run but what

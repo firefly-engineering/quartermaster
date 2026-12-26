@@ -51,7 +51,7 @@ func running(n *notes, ids ...string) map[string]string {
 	n.day.Items = slices.DeleteFunc(n.day.Items, func(it worklog.Item) bool { return slices.Contains(ids, it.ID) })
 	for _, id := range ids {
 		num := strings.TrimPrefix(id, "r-")
-		n.day.Items = append(n.day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: id, Ref: "o/r#" + num, State: "IN_PROGRESS", Pane: "p" + id})
+		n.day.Items = append(n.day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: id, Ref: "o/r#" + num, State: "IN_PROGRESS", Dispatch: &vocab.Marker{Pane: "p" + id}})
 		status["p"+id] = "idle"
 	}
 	return status

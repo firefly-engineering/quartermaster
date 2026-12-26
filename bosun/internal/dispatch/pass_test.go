@@ -40,6 +40,18 @@ type notes struct {
 	ids         map[string]string // by ref: the id the worklog gives it, when not recordID's
 	noWorkspace map[string]bool   // by repo: it has none until OpenWorkspace opens it
 	failOpen    map[string]error  // by repo: opening its workspace fails
+	failRecord  error             // reading one record fails with it
+
+	written map[string]worklog.Item // by id: the records as written since the day was read
+}
+
+// write keeps it as the record its id names now.
+func (n *notes) write(it worklog.Item) worklog.Item {
+	if n.written == nil {
+		n.written = map[string]worklog.Item{}
+	}
+	n.written[it.ID] = it
+	return it
 }
 
 func (n *notes) OpenWorkspace(_ context.Context, repo string) (bool, error) {
@@ -54,7 +66,11 @@ func (n *notes) OpenWorkspace(_ context.Context, repo string) (bool, error) {
 	return true, nil
 }
 
-func (n *notes) Day(context.Context) (worklog.Day, error) { return n.day, n.dayErr }
+// Day starts a pass: what a test sets as the day stands for whatever was written before it.
+func (n *notes) Day(context.Context) (worklog.Day, error) {
+	n.written = nil
+	return n.day, n.dayErr
+}
 
 // recordID is the id the worklog derives from a ref.
 func recordID(ref string) string {
@@ -87,7 +103,7 @@ func (n *notes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.Item,
 		extra = " reopen" + extra
 	}
 	n.log = append(n.log, fmt.Sprintf("item %s repo=%s kind=%q ref=%s tier=%s title=%q%s", it.ID, it.Repo, it.Kind, it.Ref, it.Tier, it.Title, extra))
-	return worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO", Ref: it.Ref, Tier: it.Tier}, nil
+	return n.write(worklog.Item{Repo: it.Repo, Kind: it.Kind, ID: it.ID, Title: it.Title, State: "TODO", Ref: it.Ref, Tier: it.Tier}), nil
 }
 
 func (n *notes) UpsertBatch(_ context.Context, b worklog.NewBatch) (worklog.Item, error) {
@@ -99,12 +115,16 @@ func (n *notes) UpsertBatch(_ context.Context, b worklog.NewBatch) (worklog.Item
 		n.prompts = map[string]string{}
 	}
 	n.prompts[b.ID] = b.Prompt
-	return worklog.Item{Repo: b.Repo, Kind: vocab.KindBatch, ID: b.ID, Title: b.Title, State: "TODO", Tier: b.Tier}, nil
+	return n.write(worklog.Item{Repo: b.Repo, Kind: vocab.KindBatch, ID: b.ID, Title: b.Title, State: "TODO", Tier: b.Tier}), nil
 }
 
-// Record reads a record in any state: an open one of the day, or one of closed.
+// Record reads a record in any state: one written since the day was read, an open one of the day,
+// or one of closed.
 func (n *notes) Record(_ context.Context, by worklog.RecordBy) (worklog.Item, bool, error) {
-	for _, it := range slices.Concat(n.day.Items, slices.Collect(maps.Values(n.closed))) {
+	if n.failRecord != nil {
+		return worklog.Item{}, false, n.failRecord
+	}
+	for _, it := range slices.Concat(slices.Collect(maps.Values(n.written)), n.day.Items, slices.Collect(maps.Values(n.closed))) {
 		if by.ID != "" && it.ID == by.ID || by.Ref != "" && it.Ref == by.Ref {
 			return it, true, nil
 		}
@@ -117,6 +137,7 @@ func (n *notes) Dispatch(_ context.Context, id, mode string) error {
 		return err
 	}
 	n.log = append(n.log, "dispatch "+id+" "+mode)
+	n.claim(id)
 	return nil
 }
 
@@ -129,7 +150,15 @@ func (n *notes) DispatchWith(ctx context.Context, id, mode, instruction string) 
 	}
 	n.log = append(n.log, "dispatch "+id+" "+mode+" instruction")
 	n.instructions = append(n.instructions, instruction)
+	n.claim(id)
 	return nil
+}
+
+// claim moves the record id to IN_PROGRESS, as a dispatch does.
+func (n *notes) claim(id string) {
+	it, _, _ := n.Record(context.Background(), worklog.RecordBy{ID: id})
+	it.ID, it.State, it.Phase = id, vocab.InProgress, vocab.PhaseWorking
+	n.write(it)
 }
 
 func (n *notes) WritePart(_ context.Context, p worklog.Part) error {
@@ -141,9 +170,19 @@ func (n *notes) WritePart(_ context.Context, p worklog.Part) error {
 	return nil
 }
 
-func (n *notes) Transition(_ context.Context, id, to, summary string) error {
+func (n *notes) Transition(ctx context.Context, id, to, summary string) (worklog.Item, error) {
 	n.log = append(n.log, fmt.Sprintf("transition %s %s %q", id, to, summary))
-	return nil
+	it, _, _ := n.Record(ctx, worklog.RecordBy{ID: id})
+	it.ID, it.State, it.Summary, it.Phase = id, to, summary, ""
+	if to == vocab.Waiting { // the worklog reads the phase of a wait from its summary
+		for prefix, phase := range map[string]vocab.Phase{vocab.QuestionPrefix: vocab.PhaseQuestion,
+			vocab.StuckPrefix: vocab.PhaseStuck, vocab.StalledPrefix: vocab.PhaseStalled} {
+			if strings.HasPrefix(summary, prefix) {
+				it.Phase = phase
+			}
+		}
+	}
+	return n.write(it), nil
 }
 
 var _ Notes = (*notes)(nil)
@@ -200,7 +239,7 @@ func TestDispatchesInOrder(t *testing.T) {
 func TestCapsHold(t *testing.T) {
 	t.Parallel()
 	live := func(repo, id string) worklog.Item {
-		return worklog.Item{Repo: repo, ID: id, State: "IN_PROGRESS", Ws: "/w/" + repo + "/" + id, Ref: repo + "#" + strings.TrimPrefix(id, "i")}
+		return worklog.Item{Repo: repo, ID: id, State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w/" + repo + "/" + id}, Ref: repo + "#" + strings.TrimPrefix(id, "i")}
 	}
 	tests := []struct {
 		name  string
@@ -211,11 +250,11 @@ func TestCapsHold(t *testing.T) {
 		{"global cap full", []worklog.Item{live("o/a", "i50"), live("o/b", "i51")}, ghCfg(2, "o/a", "o/b"), nil},
 		{"global cap with a slot left", []worklog.Item{live("o/a", "i50")}, ghCfg(2, "o/a", "o/b"), []string{"dispatch a-1 fresh"}},
 		{"project cap full", []worklog.Item{live("o/a", "i50"), live("o/a", "i51"), live("o/a", "i52")}, ghCfg(9, "o/a", "o/b"), []string{"dispatch b-1 fresh"}},
-		{"a done dispatch is not live", []worklog.Item{{Repo: "o/a", ID: "i50", State: "DONE", Ws: "/w/x", Ref: "o/a#50"}, {Repo: "o/b", ID: "i51", State: "DROPPED", Ws: "/w/y"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
-		{"a session marker is not a fresh one", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_PROGRESS", Pane: "s/p", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
-		{"an IN_REVIEW dispatch does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_REVIEW", Ws: "/w/x", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
-		{"a WAITING dispatch does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "WAITING", Ws: "/w/x", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
-		{"a TODO item with a checkout does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "TODO", Ws: "/w/x", Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a done dispatch is not live", []worklog.Item{{Repo: "o/a", ID: "i50", State: "DONE", Dispatch: &vocab.Marker{Ws: "/w/x"}, Ref: "o/a#50"}, {Repo: "o/b", ID: "i51", State: "DROPPED", Dispatch: &vocab.Marker{Ws: "/w/y"}}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a session marker is not a fresh one", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Pane: "s/p"}, Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"an IN_REVIEW dispatch does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "IN_REVIEW", Dispatch: &vocab.Marker{Ws: "/w/x"}, Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a WAITING dispatch does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "WAITING", Dispatch: &vocab.Marker{Ws: "/w/x"}, Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
+		{"a TODO item with a checkout does not hold a slot", []worklog.Item{{Repo: "o/a", ID: "i50", State: "TODO", Dispatch: &vocab.Marker{Ws: "/w/x"}, Ref: "o/a#50"}}, ghCfg(1, "o/a"), []string{"dispatch a-1 fresh"}},
 		{"live dispatches of other projects count globally", []worklog.Item{live("o/z", "i60")}, ghCfg(1, "o/a"), nil},
 	}
 	for _, tt := range tests {
@@ -274,11 +313,11 @@ func TestNeverTwiceAndNeverHuman(t *testing.T) {
 		return worklog.Item{Repo: "o/r", ID: fmt.Sprintf("x%d", n), State: state, Ref: fmt.Sprintf("o/r#%d", n)}
 	}
 	live := item(1, "IN_PROGRESS")
-	live.Ws = "/w/o/r/issue-1"
+	live.Dispatch = &vocab.Marker{Ws: "/w/o/r/issue-1"}
 	review := item(2, "IN_REVIEW")
-	review.Ws = "/w/o/r/issue-2"
+	review.Dispatch = &vocab.Marker{Ws: "/w/o/r/issue-2"}
 	piloted := item(7, "TODO")
-	piloted.Pane = "s/p"
+	piloted.Dispatch = &vocab.Marker{Pane: "s/p"}
 	n := &notes{day: worklog.Day{Items: []worklog.Item{live, review, item(4, "IN_PROGRESS"), item(5, "DONE"),
 		item(6, "TODO"), {Repo: "o/r", ID: "y6", State: "TODO", Ref: "o/r#6"}, piloted}}}
 	if _, err := exec(t, n, f, nil, ghCfg(9, "o/r")); err != nil {
@@ -487,7 +526,7 @@ func TestLinearTriageStates(t *testing.T) {
 	triageItem := func(state string, marked bool) worklog.Item {
 		it := worklog.Item{Repo: "o/api", ID: "which-repo-eng-1", State: state}
 		if marked {
-			it.Pane = "s/p"
+			it.Dispatch = &vocab.Marker{Pane: "s/p"}
 		}
 		return it
 	}
@@ -554,7 +593,7 @@ func TestLinearTriageStalledAgent(t *testing.T) {
 			f := trackertest.New(t)
 			f.Add(linReady(1, tt.labels...))
 			n := &notes{day: worklog.Day{Items: []worklog.Item{
-				{Repo: "o/api", ID: "which-repo-eng-1", State: "IN_PROGRESS", Pane: tt.pane},
+				{Repo: "o/api", ID: "which-repo-eng-1", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Pane: tt.pane}},
 			}}}
 			var out bytes.Buffer
 			err := Pass{Notes: n, Linear: f, Agents: tt.agents, Out: &out}.Run(t.Context(), linearCfg(true))
@@ -585,7 +624,7 @@ func TestLinearQuestionIgnoresCaps(t *testing.T) {
 	f.Add(linReady(1, LabelNeedsInfo))
 	cfg := linearCfg(true)
 	cfg.Dispatch.Max = 1
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", ID: "a", State: "IN_PROGRESS", Ws: "/w"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/web", ID: "a", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w"}}}}}
 	if _, err := exec(t, n, nil, f, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +686,7 @@ func TestLinearAnsweredInProgressClosesWhenStopped(t *testing.T) {
 			f := trackertest.New(t)
 			f.Add(linReady(1, "repo:web"))
 			n := &notes{day: worklog.Day{Items: []worklog.Item{
-				{Repo: "o/api", ID: "which-repo-eng-1", State: "IN_PROGRESS", Pane: tt.pane},
+				{Repo: "o/api", ID: "which-repo-eng-1", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Pane: tt.pane}},
 			}}}
 			err := Pass{Notes: n, Linear: f, Agents: tt.agents}.Run(t.Context(), linearCfg(true))
 			if tt.wantErr != "" {
@@ -717,7 +756,7 @@ func TestLinearCandidatesNotOptedIn(t *testing.T) {
 func TestFullCapListsNothing(t *testing.T) {
 	t.Parallel()
 	live := func(repo, id string) worklog.Item {
-		return worklog.Item{Repo: repo, ID: id, State: "IN_PROGRESS", Ws: "/w/" + id}
+		return worklog.Item{Repo: repo, ID: id, State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w/" + id}}
 	}
 	t.Run("project cap", func(t *testing.T) {
 		t.Parallel()
@@ -884,7 +923,7 @@ func TestClaimedRecordIsNotPicked(t *testing.T) {
 		want string
 	}{
 		{"in progress, made on an earlier day",
-			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "IN_PROGRESS", Ref: "o/r#1", Ws: "/w/r/issue-1"}}}},
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "IN_PROGRESS", Ref: "o/r#1", Dispatch: &vocab.Marker{Ws: "/w/r/issue-1"}}}}},
 			"o/r#1: skipped: ^r-1 is IN_PROGRESS"},
 		{"in review",
 			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "IN_REVIEW", Ref: "o/r#1"}}}},
@@ -896,13 +935,13 @@ func TestClaimedRecordIsNotPicked(t *testing.T) {
 			&notes{closed: map[string]worklog.Item{"r-1": {Repo: "o/r", Kind: "issue", ID: "r-1", State: "DROPPED", Ref: "o/r#1"}}},
 			"o/r#1: skipped: ^r-1 is DROPPED"},
 		{"TODO with pane from a send",
-			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Pane: "w1/p2"}}}},
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Dispatch: &vocab.Marker{Pane: "w1/p2"}}}}},
 			"o/r#1: skipped: ^r-1 is TODO with pane w1/p2 from a send"},
 		{"TODO with ws",
-			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Ws: "/w/r/issue-1"}}}},
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Dispatch: &vocab.Marker{Ws: "/w/r/issue-1"}}}}},
 			"o/r#1: skipped: ^r-1 is TODO with ws /w/r/issue-1"},
 		{"TODO with ws and pane",
-			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Pane: "w1/p2", Ws: "/w/r/issue-1"}}}},
+			&notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", Kind: "issue", ID: "r-1", State: "TODO", Ref: "o/r#1", Dispatch: &vocab.Marker{Pane: "w1/p2", Ws: "/w/r/issue-1"}}}}},
 			"o/r#1: skipped: ^r-1 is TODO with ws /w/r/issue-1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -928,10 +967,12 @@ func TestDoneRecordOfAReopenedIssue(t *testing.T) {
 	for name, c := range map[string]struct {
 		reopened   time.Time
 		answered   string
+		noKind     bool
 		dispatched bool
 	}{
 		"never reopened":            {},
 		"reopened since":            {reopened: at, dispatched: true},
+		"reopened, of no kind":      {reopened: at, noKind: true, dispatched: true}, // the table's: an issue's
 		"reopened again":            {reopened: at, answered: "2026-10-04T09:00:00Z", dispatched: true},
 		"reopened before it closed": {reopened: at.AddDate(0, 0, -10)},
 		"reopening answered":        {reopened: at, answered: at.Format(time.RFC3339)},
@@ -943,8 +984,11 @@ func TestDoneRecordOfAReopenedIssue(t *testing.T) {
 			if !c.reopened.IsZero() {
 				f.SetReopened(tracker.Ref{Repo: "o/r", N: 1}, c.reopened)
 			}
-			n := &notes{closed: map[string]worklog.Item{"r-1": {Repo: "o/r", Kind: "issue", ID: "r-1", State: "DONE",
-				Ref: "o/r#1", Closed: "2026-10-01", Reopened: c.answered}}}
+			rec := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-1", State: "DONE", Ref: "o/r#1", Closed: "2026-10-01", Reopened: c.answered}
+			if c.noKind {
+				rec.Kind = ""
+			}
+			n := &notes{closed: map[string]worklog.Item{"r-1": rec}}
 			out, err := exec(t, n, f, nil, ghCfg(3, "o/r"))
 			if err != nil {
 				t.Fatal(err)
@@ -1049,8 +1093,10 @@ func (f *flushNotes) UpsertItem(_ context.Context, it worklog.NewItem) (worklog.
 func (f *flushNotes) Record(context.Context, worklog.RecordBy) (worklog.Item, bool, error) {
 	return worklog.Item{}, false, nil
 }
-func (f *flushNotes) OpenWorkspace(context.Context, string) (bool, error)      { return false, nil }
-func (f *flushNotes) Transition(context.Context, string, string, string) error { return nil }
+func (f *flushNotes) OpenWorkspace(context.Context, string) (bool, error) { return false, nil }
+func (f *flushNotes) Transition(context.Context, string, string, string) (worklog.Item, error) {
+	return worklog.Item{}, nil
+}
 
 // The caps count the agents that run (ADR 0028): a run that waits on the publisher has none, so
 // it holds no slot, and one that waits on the reviewer holds the reviewer's. So a run between two
@@ -1071,7 +1117,7 @@ func TestCapsCountRunningAgentsByPhase(t *testing.T) {
 			t.Parallel()
 			f := trackertest.New(t)
 			f.Add(ready("o/r", 1))
-			n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Ws: "/w", Phase: c.phase}}}}
+			n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w"}, Phase: c.phase}}}}
 			if _, err := exec(t, n, f, nil, ghCfg(1, "o/r")); err != nil {
 				t.Fatal(err)
 			}
@@ -1086,7 +1132,7 @@ func TestCapsCountRunningAgentsByPhase(t *testing.T) {
 func TestQuietPass(t *testing.T) {
 	t.Parallel()
 	f := trackertest.New(t)
-	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Ws: "/w"}}}}
+	n := &notes{day: worklog.Day{Items: []worklog.Item{{Repo: "o/r", ID: "x", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w"}}}}}
 	if out, err := exec(t, n, f, nil, ghCfg(2, "o/r")); err != nil || out != "" {
 		t.Errorf("out %q, err %v", out, err)
 	}
@@ -1097,7 +1143,7 @@ func TestHumanGatedCount(t *testing.T) {
 	review := func(repo, id string, ws bool) worklog.Item {
 		it := worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW"}
 		if ws {
-			it.Ws = "/w/" + id
+			it.Dispatch = &vocab.Marker{Ws: "/w/" + id}
 		}
 		return it
 	}
@@ -1107,7 +1153,7 @@ func TestHumanGatedCount(t *testing.T) {
 		review("o/r", "a", true), review("o/r", "b", false), // both count: a marker is not needed
 		review("o/merged", "c", true),  // a policy covers it
 		review("o/unknown", "d", true), // no dispatch table
-		{Repo: "o/r", ID: "e", State: "IN_PROGRESS", Ws: "/w/e"},
+		{Repo: "o/r", ID: "e", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w/e"}},
 		{Repo: "o/r", ID: "f", State: "DONE"},
 		review("o/other", "g", true),
 	}
@@ -1389,7 +1435,7 @@ func TestLinearWhichRepoHoldsCap(t *testing.T) {
 		cfg.Projects["o/gh"] = config.Project{Dispatch: &config.Dispatch{Tier: tier, Max: 1}}
 		cfg.Dispatch.Max = 1
 		n := &notes{day: worklog.Day{Items: []worklog.Item{
-			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Pane: "s/p"},
+			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Dispatch: &vocab.Marker{Pane: "s/p"}},
 		}}}
 		ag := &agents{status: map[string]string{"s/p": "working"}}
 		if err := (Pass{Notes: n, GitHub: gh, Linear: lin, Agents: ag}).Run(t.Context(), cfg); err != nil {
@@ -1409,7 +1455,7 @@ func TestLinearWhichRepoHoldsCap(t *testing.T) {
 		cfg.Projects["o/api"].Dispatch.Max = 1
 		cfg.Projects["o/web"].Dispatch.Max = 1
 		n := &notes{day: worklog.Day{Items: []worklog.Item{
-			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Pane: "s/p"},
+			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Dispatch: &vocab.Marker{Pane: "s/p"}},
 		}}}
 		ag := &agents{status: map[string]string{"s/p": "working"}}
 		if err := (Pass{Notes: n, Linear: lin, Agents: ag}).Run(t.Context(), cfg); err != nil {
@@ -1430,7 +1476,7 @@ func TestLinearWhichRepoHoldsCap(t *testing.T) {
 		cfg := linearCfg(true)
 		cfg.Dispatch.Max = 1
 		n := &notes{day: worklog.Day{Items: []worklog.Item{
-			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Pane: "s/p"},
+			{Repo: "o/api", Kind: vocab.KindTriage, ID: "which-repo-eng-1", State: vocab.InProgress, Dispatch: &vocab.Marker{Pane: "s/p"}},
 		}}}
 		ag := &agents{status: map[string]string{"s/p": "idle"}}
 		if err := (Pass{Notes: n, Linear: lin, Agents: ag}).Run(t.Context(), cfg); err != nil {

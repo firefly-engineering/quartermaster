@@ -1,0 +1,109 @@
+{
+  "record": {
+    "id": "action-id",
+    "path": "items/action-id.md",
+    "link": "[[items/action-id|By hand]]",
+    "state": "DONE",
+    "title": "By hand",
+    "kind": "action",
+    "action": true,
+    "done": true,
+    "created": "2026-01-01",
+    "closed": "2026-01-02"
+  }
+}
+{
+  "record": {
+    "id": "bare-id",
+    "path": "items/bare-id.md",
+    "link": "[[items/bare-id|bare-id]]",
+    "state": "TODO"
+  }
+}
+{
+  "record": {
+    "id": "full-id",
+    "path": "items/full-id.md",
+    "link": "[[items/full-id|A \u003ctitle\u003e \u0026 more]]",
+    "state": "IN_REVIEW",
+    "title": "A \u003ctitle\u003e \u0026 more",
+    "repo": "o/r",
+    "ref": "o/r#7",
+    "batch": "a-batch",
+    "tier": "design",
+    "route": "/implement",
+    "labels": [
+      "bug",
+      "tier:design"
+    ],
+    "summary": "A summary",
+    "pr": "https://github.com/o/r/pull/70",
+    "links": [
+      "https://example.com/a",
+      "https://example.com/b"
+    ],
+    "next": 2,
+    "run": "obsidian://shell-commands?x=1\u0026y=2",
+    "kind": "issue",
+    "created": "2026-01-01",
+    "closed": "2026-01-02",
+    "reopened": "2026-01-01T10:00:00Z",
+    "prompt": {
+      "to": "o/r",
+      "body": "Do it.\n\nThen stop.\n"
+    },
+    "dispatch": {
+      "pane": "s/p",
+      "ws": "/w/o/r/issue-7",
+      "model": "a-model",
+      "harness": "a-harness"
+    },
+    "phase": "published",
+    "stage": "publish",
+    "rework": "kept-first: no better",
+    "review_round": 2,
+    "branches": [
+      "bottom",
+      "top"
+    ]
+  }
+}
+{
+  "record": {
+    "id": "pane-id",
+    "path": "items/pane-id.md",
+    "link": "[[items/pane-id|pane-id]]",
+    "state": "IN_PROGRESS",
+    "kind": "triage",
+    "dispatch": {
+      "pane": "s/p"
+    }
+  }
+}
+{
+  "record": {
+    "id": "waiting-id",
+    "path": "items/waiting-id.md",
+    "link": "[[items/waiting-id|waiting-id]]",
+    "state": "WAITING",
+    "summary": "stalled: idle",
+    "kind": "triage",
+    "phase": "stalled",
+    "rework": "reworked"
+  }
+}
+{
+  "line": 0,
+  "id": "note-id",
+  "icon": "",
+  "state": "",
+  "title": "An item",
+  "prompt": {
+    "to": "o/r",
+    "body": "Do it."
+  },
+  "dispatch": {
+    "pane": "s/p",
+    "ws": "/w/o/r/issue-7"
+  }
+}

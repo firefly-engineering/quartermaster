@@ -350,7 +350,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	for _, repo := range repos {
 		var items []worklog.Item
 		for _, it := range r.day.Items {
-			if it.Repo == repo && it.State == vocab.InReview && it.Ws != "" {
+			if it.Repo == repo && it.State == vocab.InReview && it.Marker().Ws != "" {
 				if rit, held := r.gate.holds(repo, it.Tier); held {
 					r.sayHeldItem(repo, it, rit)
 					continue // a due ritual covers its agent's login
@@ -359,7 +359,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 					r.sayQuotaItem(repo, it, why)
 					continue // no channel that may run its tier has headroom
 				}
-				if r.preflightHolds(repo, it.Tier, it.Model, it.Harness) {
+				if r.preflightHolds(repo, it.Tier, it.Marker().Model, it.Marker().Harness) {
 					continue // its agent could not be launched
 				}
 				items = append(items, it)
@@ -384,7 +384,7 @@ const watchPrefix = "unblock "
 func (r *run) pruneWatched(repos []string) {
 	watched := map[string]bool{}
 	for _, it := range r.day.Items {
-		if it.State == vocab.InReview && it.Ws != "" && slices.Contains(repos, it.Repo) {
+		if it.State == vocab.InReview && it.Marker().Ws != "" && slices.Contains(repos, it.Repo) {
 			watched[watchKey(it.Repo, it.ID)] = true
 		}
 	}
@@ -423,7 +423,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		if !r.Backoff.Due(key) {
 			continue // unchanged at its last check: not due, and no call is made for it
 		}
-		busy, err := r.running(ctx, it.Pane)
+		busy, err := r.running(ctx, it.Marker().Pane)
 		if err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
 			return
@@ -460,12 +460,12 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		r.Backoff.Forget(key)
 		done := unblocksToday(handled, it.ID)
 		if done >= MaxUnblocksPerDay {
-			if err := r.Notes.Transition(ctx, it.ID, vocab.Waiting, stuckSummary); err != nil {
+			waiting, err := r.Notes.Transition(ctx, it.ID, vocab.Waiting, stuckSummary)
+			if err != nil {
 				r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s: moving it to WAITING: %w", repo, it.ID, err))
 				continue
 			}
-			it.State = vocab.Waiting
-			r.byID[it.ID] = it
+			r.byID[it.ID] = waiting
 			if err := r.say(fmt.Sprintf("dispatch: %s: ^%s %s: moved to WAITING", repo, it.ID, stuckSummary)); err != nil {
 				r.report(err)
 			}
@@ -492,8 +492,13 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
 		}
-		it.State = vocab.InProgress
-		r.byID[it.ID] = it
+		// A dispatch answers with no record, so it is read back, for what the picks say of it. The
+		// unblock itself succeeded, so a failed read is reported without failing the project.
+		if rec, ok, err := r.Notes.Record(ctx, worklog.RecordBy{ID: it.ID}); err != nil {
+			r.report(fmt.Errorf("dispatch: %s: ^%s was unblocked but its record could not be read back: %w", repo, it.ID, err))
+		} else if ok {
+			r.byID[it.ID] = rec
+		}
 		r.changed()
 		lines := []string{dispatchLine(it.ID, done+1)}
 		said := make([]string, len(works))
@@ -518,7 +523,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 // holds (the publisher's), bottom of the stack first. With none recorded, a batch's are on its
 // members' branches, and any other item's on the branch its checkout is named for (spec §9.2).
 func recordPRs(items []worklog.Item, repo string, it worklog.Item, opens []automerge.Open) []automerge.Open {
-	branches := strings.Fields(it.Branches)
+	branches := it.Branches
 	if len(branches) == 0 && it.Kind == vocab.KindBatch {
 		for _, m := range items {
 			if m.Batch == it.ID && m.Repo == repo {
@@ -529,7 +534,7 @@ func recordPRs(items []worklog.Item, repo string, it worklog.Item, opens []autom
 		}
 	}
 	if len(branches) == 0 {
-		branches = []string{vocab.CheckoutBranch(it.Ws)}
+		branches = []string{vocab.CheckoutBranch(it.Marker().Ws)}
 	}
 	var prs []automerge.Open
 	for _, b := range branches {

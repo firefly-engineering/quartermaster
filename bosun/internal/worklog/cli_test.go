@@ -112,7 +112,7 @@ func TestRealWorklog(t *testing.T) {
 	if len(day.Objectives) != 2 || day.Objectives[0].State != "IN_PROGRESS" || !strings.Contains(day.Objectives[0].Text, "o/r#9") || day.Objectives[1].State != "DONE" {
 		t.Errorf("objectives %+v", day.Objectives)
 	}
-	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "a", Title: "Go", State: "IN_PROGRESS", Ws: "/w/o/r/issue-7", Pane: "s/b"}); !slices.Contains(day.Items, want) {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "a", Title: "Go", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w/o/r/issue-7", Pane: "s/b"}}); !has(day.Items, want) {
 		t.Errorf("items %+v lack %+v", day.Items, want)
 	}
 
@@ -134,12 +134,12 @@ func TestRealWorklog(t *testing.T) {
 	for _, want := range []worklog.Item{wantR9,
 		{Repo: "o/r", Kind: vocab.KindTriage, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "TODO", Tier: "design"},
 	} {
-		if !slices.Contains(day.Items, want) {
+		if !has(day.Items, want) {
 			t.Errorf("items %+v lack %+v", day.Items, want)
 		}
 	}
 	// A record is read by ref or id in any state; one that does not exist is none.
-	if it, ok, err := c.Record(t.Context(), worklog.RecordBy{Ref: "o/r#9"}); err != nil || !ok || it != wantR9 {
+	if it, ok, err := c.Record(t.Context(), worklog.RecordBy{Ref: "o/r#9"}); err != nil || !ok || !same(it, wantR9) {
 		t.Errorf("record by ref: %+v %v %v", it, ok, err)
 	}
 	if _, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: "r-10"}); err != nil || ok {
@@ -159,7 +159,7 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Dispatch(t.Context(), "nope", worklog.Fresh); err == nil || !strings.Contains(err.Error(), "no record nope") {
 		t.Errorf("dispatch of an item the note lacks: %v", err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, wantR9) {
+	if day, err = c.Day(t.Context()); err != nil || !has(day.Items, wantR9) {
 		t.Errorf("after the failed dispatch: %+v, %v", day.Items, err)
 	}
 
@@ -177,20 +177,20 @@ func TestRealWorklog(t *testing.T) {
 	}
 	batch := worklog.NewBatch{ID: "wave-1", Repo: "o/r", Title: "Wave 1", Tier: "design", Prompt: "/mass-implement o/r #9 #20", Members: []string{"r-9", r20.ID}}
 	wave, err := c.UpsertBatch(t.Context(), batch)
-	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindBatch, ID: "wave-1", Title: "Wave 1", State: "TODO", Tier: "design"}); err != nil || wave != want {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindBatch, ID: "wave-1", Title: "Wave 1", State: "TODO", Tier: "design"}); err != nil || !same(wave, want) {
 		t.Fatalf("upsert of a batch: %+v, %v", wave, err)
 	}
 	if it, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: r20.ID}); err != nil || !ok || it.Batch != "wave-1" {
 		t.Errorf("the batch's member: %+v %v %v", it, ok, err)
 	}
-	if err := c.Transition(t.Context(), r20.ID, "IN_PROGRESS", "by hand"); err != nil {
+	if _, err := c.Transition(t.Context(), r20.ID, "IN_PROGRESS", "by hand"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Dispatch(t.Context(), wave.ID, worklog.Fresh); !errors.Is(err, worklog.ErrClaimed) || !strings.Contains(err.Error(), "r-20") {
 		t.Errorf("dispatch of a batch with a claimed member: %v, want ErrClaimed naming it", err)
 	}
 	// The batch is dropped and r-9 is as it was, but for the mark.
-	if err := c.Transition(t.Context(), wave.ID, "DROPPED", "test"); err != nil {
+	if _, err := c.Transition(t.Context(), wave.ID, "DROPPED", "test"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,10 +201,10 @@ func TestRealWorklog(t *testing.T) {
 		t.Fatal(err)
 	}
 	if day, err = c.Day(t.Context()); err != nil ||
-		!slices.Contains(day.Items, worklog.Item{Kind: vocab.KindEvent, ID: "bosun-budget", Title: budgetTitle, State: "TODO"}) {
+		!has(day.Items, worklog.Item{Kind: vocab.KindEvent, ID: "bosun-budget", Title: budgetTitle, State: "TODO"}) {
 		t.Errorf("the budget event's item: %+v, %v", day.Items, err)
 	}
-	if err := c.Transition(t.Context(), "bosun-budget", "DONE", "cleared: GitHub's rate-limit budget recovered"); err != nil {
+	if _, err := c.Transition(t.Context(), "bosun-budget", "DONE", "cleared: GitHub's rate-limit budget recovered"); err != nil {
 		t.Fatal(err)
 	}
 	if day, err = c.Day(t.Context()); err != nil || slices.ContainsFunc(day.Items, func(i worklog.Item) bool { return i.ID == "bosun-budget" }) {
@@ -232,10 +232,10 @@ func TestRealWorklog(t *testing.T) {
 	bw, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "Make it fast",
 		Ref: "beadwork:o/r/bw-a1b2", Tier: "design"})
 	wantBW := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "beadwork-bw-a1b2", Title: "Make it fast", State: "TODO", Ref: "beadwork:o/r/bw-a1b2", Tier: "design"}
-	if err != nil || bw != wantBW {
+	if err != nil || !same(bw, wantBW) {
 		t.Fatalf("the private task's record: %+v, %v", bw, err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, wantBW) {
+	if day, err = c.Day(t.Context()); err != nil || !has(day.Items, wantBW) {
 		t.Errorf("the private task's item: %+v, %v", day.Items, err)
 	}
 	err = c.Dispatch(t.Context(), bw.ID, worklog.Fresh)
@@ -243,15 +243,15 @@ func TestRealWorklog(t *testing.T) {
 		strings.Contains(err.Error(), "mode") || strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "ref") {
 		t.Errorf("dispatch of a private task's item: %v, want the worklog's failure to start an agent", err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, wantBW) {
+	if day, err = c.Day(t.Context()); err != nil || !has(day.Items, wantBW) {
 		t.Errorf("after the failed dispatch of the private task: %+v, %v", day.Items, err)
 	}
 
 	// DispatchWith: an IN_REVIEW item with a checkout, and an instruction. The worklog takes the
 	// input, finds the item and its checkout, then fails to start an agent as it has no rex here
 	// (nothing real starts); the item stays IN_REVIEW with its marker.
-	review := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "ir", Title: "In review", State: "IN_REVIEW", Pane: "s/d", Ws: "/w/o/r/issue-8"}
-	if !slices.Contains(day.Items, review) {
+	review := worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "ir", Title: "In review", State: "IN_REVIEW", Dispatch: &vocab.Marker{Pane: "s/d", Ws: "/w/o/r/issue-8"}}
+	if !has(day.Items, review) {
 		t.Errorf("items %+v lack %+v", day.Items, review)
 	}
 	err = c.DispatchWith(t.Context(), "ir", worklog.Fresh, "Fix `lint`:\n\n- https://github.com/o/r/pull/8#discussion_r1 (a \"quote\")")
@@ -259,7 +259,7 @@ func TestRealWorklog(t *testing.T) {
 		strings.Contains(err.Error(), "unknown") || strings.Contains(err.Error(), "instruction") || strings.Contains(err.Error(), "is IN_REVIEW") {
 		t.Errorf("dispatch of an IN_REVIEW item with an instruction: %v, want the worklog's failure to start an agent", err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, review) {
+	if day, err = c.Day(t.Context()); err != nil || !has(day.Items, review) {
 		t.Errorf("after the failed re-dispatch: %+v, %v", day.Items, err)
 	}
 
@@ -285,14 +285,17 @@ func TestRealWorklog(t *testing.T) {
 		t.Errorf("parts %+v", day.Parts)
 	}
 
-	// Transition: the question, then its answer.
-	if err := c.Transition(t.Context(), "which-repo-eng-1", "WAITING", "question: which repo?"); err != nil {
-		t.Fatal(err)
+	// Transition: the question, then its answer. It returns the record as written, which is the
+	// one read back, with the phase the worklog gave the move.
+	asking := worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?", Phase: "question"}
+	moved, err := c.Transition(t.Context(), "which-repo-eng-1", "WAITING", "question: which repo?")
+	if err != nil || !same(moved, asking) {
+		t.Fatalf("the transition returned %+v, %v, want %+v", moved, err, asking)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: "which-repo-eng-1", Title: "Triage ENG-1: which repo?", State: "WAITING", Tier: "design", Summary: "question: which repo?", Phase: "question"}) {
+	if day, err = c.Day(t.Context()); err != nil || !has(day.Items, asking) {
 		t.Errorf("after WAITING: %+v, %v", day.Items, err)
 	}
-	if err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
+	if _, err := c.Transition(t.Context(), "which-repo-eng-1", "DONE", "answered: acme/ENG-1 belongs to o/r"); err != nil {
 		t.Fatal(err)
 	}
 	got, err = os.ReadFile(filepath.Join(vault, "items", "which-repo-eng-1.md"))
@@ -305,10 +308,10 @@ func TestRealWorklog(t *testing.T) {
 		Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Transition(t.Context(), "which-repo-eng-2", "WAITING", "question: which repo?"); err != nil {
+	if _, err := c.Transition(t.Context(), "which-repo-eng-2", "WAITING", "question: which repo?"); err != nil {
 		t.Fatal(err)
 	}
-	if day, err = c.Day(t.Context()); err != nil || !slices.Contains(day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?", Phase: "question"}) {
+	if day, err = c.Day(t.Context()); err != nil || !has(day.Items, worklog.Item{Repo: "o/r", Kind: vocab.KindTriage, ID: "which-repo-eng-2", Title: "ENG-2: lin 2 (https://linear.app/acme/issue/ENG-2)", State: "WAITING", Summary: "question: which repo?", Phase: "question"}) {
 		t.Errorf("the asking item: %+v, %v", day.Items, err)
 	}
 
@@ -324,11 +327,11 @@ func TestRealWorklog(t *testing.T) {
 	if err := c.Dispatch(t.Context(), r30.ID, worklog.Session); err == nil || strings.Contains(err.Error(), "not work to start") || errors.Is(err, worklog.ErrClaimed) {
 		t.Errorf("session dispatch of a triage: %v, want the worklog's failure to start an agent", err)
 	}
-	if err := c.Transition(t.Context(), r30.ID, "DONE", "settled"); err != nil {
+	if _, err := c.Transition(t.Context(), r30.ID, "DONE", "settled"); err != nil {
 		t.Fatal(err)
 	}
 	again, err := c.UpsertItem(t.Context(), worklog.NewItem{Repo: "o/r", Kind: vocab.KindIssue, Title: "New issue", Ref: "o/r#30", Reopen: true, Unattended: true})
-	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-30", Title: "New issue", State: "TODO", Ref: "o/r#30"}); err != nil || again != want {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-30", Title: "New issue", State: "TODO", Ref: "o/r#30"}); err != nil || !same(again, want) {
 		t.Errorf("reopen: %+v, %v", again, err)
 	}
 
@@ -372,7 +375,7 @@ func TestRealWorklog(t *testing.T) {
 	if day, err = c.Day(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if want := (worklog.Item{Repo: "o/new", Kind: vocab.KindEvent, ID: "bosun-error-o-new", Title: eventTitle, State: "TODO"}); !slices.Contains(day.Items, want) {
+	if want := (worklog.Item{Repo: "o/new", Kind: vocab.KindEvent, ID: "bosun-error-o-new", Title: eventTitle, State: "TODO"}); !has(day.Items, want) {
 		t.Errorf("event item: %+v", day.Items)
 	}
 	before, err := os.ReadFile(eventFile)
@@ -511,7 +514,7 @@ func TestRealWorklog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Day with no journal: %v, want the records", err)
 	}
-	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-4", Title: "Backlog", State: "TODO", Ref: "o/r#4"}); len(nday.Items) != 1 || nday.Items[0] != want || len(nday.Objectives) != 0 || len(nday.Parts) != 0 {
+	if want := (worklog.Item{Repo: "o/r", Kind: vocab.KindIssue, ID: "r-4", Title: "Backlog", State: "TODO", Ref: "o/r#4"}); len(nday.Items) != 1 || !same(nday.Items[0], want) || len(nday.Objectives) != 0 || len(nday.Parts) != 0 {
 		t.Errorf("Day with no journal: %+v, want the one record and nothing of the journal", nday)
 	}
 	// The merge pass reads the project from its records: an IN_REVIEW record's `pr` is watched
@@ -523,7 +526,7 @@ func TestRealWorklog(t *testing.T) {
 	if err != nil || proj.Section || !maps.Equal(proj.PRs, map[int]string{50: "o/r#5"}) || len(proj.Watched) != 1 || proj.Watched[0].ID != "r-5" {
 		t.Errorf("Project with no journal: %+v, %v, want the PR of r-5 and no section", proj, err)
 	}
-	if err := nc.Transition(t.Context(), "r-5", "IN_REVIEW", "bosun merged #50"); err != nil {
+	if _, err := nc.Transition(t.Context(), "r-5", "IN_REVIEW", "bosun merged #50"); err != nil {
 		t.Errorf("summary with no journal: %v", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(empty, "worklog", "items", "r-5.md")); err != nil || !strings.Contains(string(b), "bosun merged #50") {
@@ -537,7 +540,7 @@ func TestRealWorklog(t *testing.T) {
 	if err != nil || ev.ID != "bosun-budget" {
 		t.Fatalf("event with no journal: %+v, %v", ev, err)
 	}
-	if err := nc.Transition(t.Context(), ev.ID, "DONE", "cleared: ok"); err != nil {
+	if _, err := nc.Transition(t.Context(), ev.ID, "DONE", "cleared: ok"); err != nil {
 		t.Errorf("transition with no journal: %v", err)
 	}
 	if nday, err = nc.Day(t.Context()); err != nil || len(nday.Items) != 3 {
@@ -563,9 +566,19 @@ func TestRealWorklog(t *testing.T) {
 	}
 }
 
-// recordRoundTrip has the worklog that run runs encode two records and the client decode them, and
-// compares every field bosun reads of a record: a field moved or renamed on the worklog's side reads
-// back empty here. The open record sets every field but the day it closed, which the closed one sets.
+// same reports whether got is want, leaving out what these records have that a test need not name:
+// the file, its link, the created date, the ▶ and the prompt. recordRoundTrip compares them all.
+func same(got, want worklog.Item) bool {
+	got.Path, got.Link, got.Created, got.Run, got.Prompt = "", "", "", "", nil
+	return reflect.DeepEqual(got, want)
+}
+
+func has(items []worklog.Item, want worklog.Item) bool {
+	return slices.ContainsFunc(items, func(it worklog.Item) bool { return same(it, want) })
+}
+
+// recordRoundTrip has the worklog that run runs encode records and the client decode them, and
+// compares every field of a record. The open one sets every field but those that only the ticked action sets.
 func recordRoundTrip(t *testing.T, run worklog.Runner) {
 	repo := t.TempDir()
 	items := filepath.Join(repo, "worklog", "items")
@@ -577,18 +590,26 @@ func recordRoundTrip(t *testing.T, run worklog.Runner) {
 		t.Fatal(err)
 	}
 	for id, rec := range map[string]string{
-		"open-id": "state: IN_REVIEW\nkind: issue\ntitle: A title\nrepo: o/r\nref: o/r#7\nbatch: a-batch\ntier: design\nsummary: A summary\n" +
-			"pr: https://github.com/o/r/pull/70\npane: s/p\nws: /w/o/r/issue-7\nmodel: a-model\nharness: a-harness\nphase: published\nbranches: [bottom, top]\nreopened: 2026-01-01T10:00:00Z\n",
-		"closed-id": "state: DONE\nkind: triage\nclosed: 2026-01-02\n",
+		"open-id": "---\nstate: IN_REVIEW\nkind: issue\ntitle: A title\nrepo: o/r\nref: o/r#7\nbatch: a-batch\ntier: design\nroute: /implement\n" +
+			"labels: [bug]\nsummary: A summary\npr: https://github.com/o/r/pull/70\nlinks: [https://example.com/a]\nnext: 2\nrun: obsidian://run\n" +
+			"pane: s/p\nws: /w/o/r/issue-7\nmodel: a-model\nharness: a-harness\nphase: published\nstage: publish\nrework: {outcome: reworked}\n" +
+			"review_round: 1\nbranches: [bottom, top]\ncreated: 2026-01-01\nreopened: 2026-01-01T10:00:00Z\n---\n" +
+			"> [!prompt]- Prompt sent to o/r\n> ```qm-prompt id=open-id to=o/r\n> Do it.\n> ```\n",
+		"closed-id": "---\nstate: DONE\nkind: action\nclosed: 2026-01-02\ndone: true\n---\n",
 	} {
-		if err := os.WriteFile(filepath.Join(items, id+".md"), []byte("---\n"+rec+"---\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(items, id+".md"), []byte(rec), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	open := worklog.Item{ID: "open-id", State: "IN_REVIEW", Kind: vocab.KindIssue, Title: "A title", Repo: "o/r", Ref: "o/r#7", Batch: "a-batch",
-		Tier: "design", Summary: "A summary", Pane: "s/p", Ws: "/w/o/r/issue-7", Model: "a-model", Harness: "a-harness",
-		Phase: vocab.PhasePublished, Branches: "bottom top", Reopened: "2026-01-01T10:00:00Z"}
-	closed := worklog.Item{ID: "closed-id", State: "DONE", Kind: vocab.KindTriage, Closed: "2026-01-02"}
+	open := worklog.Item{ID: "open-id", Path: "items/open-id.md", Link: "[[items/open-id|A title]]", State: "IN_REVIEW", Kind: vocab.KindIssue,
+		Title: "A title", Repo: "o/r", Ref: "o/r#7", Batch: "a-batch", Tier: "design", Route: "/implement", Labels: []string{"bug"},
+		Summary: "A summary", PR: "https://github.com/o/r/pull/70", Links: []string{"https://example.com/a"}, Next: 2, Run: "obsidian://run",
+		Dispatch: &vocab.Marker{Pane: "s/p", Ws: "/w/o/r/issue-7", Model: "a-model", Harness: "a-harness"},
+		Prompt:   &vocab.PromptBlock{To: "o/r", Body: "Do it.\n"},
+		Phase:    vocab.PhasePublished, Stage: vocab.StagePublish, Rework: "reworked", ReviewRound: 1, Branches: []string{"bottom", "top"},
+		Created: "2026-01-01", Reopened: "2026-01-01T10:00:00Z"}
+	closed := worklog.Item{ID: "closed-id", Path: "items/closed-id.md", Link: "[[items/closed-id|closed-id]]", State: "DONE", Kind: vocab.KindAction,
+		Action: true, Done: true, Closed: "2026-01-02"}
 	for f := range reflect.TypeFor[worklog.Item]().Fields() {
 		if reflect.ValueOf(open).FieldByIndex(f.Index).IsZero() && reflect.ValueOf(closed).FieldByIndex(f.Index).IsZero() {
 			t.Errorf("Item.%s is empty in both records, so nothing compares it: give it a value", f.Name)
@@ -597,14 +618,13 @@ func recordRoundTrip(t *testing.T, run worklog.Runner) {
 
 	c := worklog.New(run, cfg)
 	for _, want := range []worklog.Item{open, closed} {
-		if got, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: want.ID}); err != nil || !ok || got != want {
+		if got, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: want.ID}); err != nil || !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("record %s: ok %v, err %v\n got %+v\nwant %+v", want.ID, ok, err, got, want)
 		}
 	}
-	if day, err := c.Day(t.Context()); err != nil || !slices.Equal(day.Items, []worklog.Item{open}) {
+	if day, err := c.Day(t.Context()); err != nil || !reflect.DeepEqual(day.Items, []worklog.Item{open}) {
 		t.Errorf("the day's items: err %v\n got %+v\nwant %+v", err, day.Items, open)
 	}
-	// The record's `pr` is no field of Item: the client reads it for the project's PRs.
 	if p, err := c.Project(t.Context(), "o/r"); err != nil || !maps.Equal(p.PRs, map[int]string{70: "o/r#7"}) {
 		t.Errorf("the project's PRs: %v, err %v, want 70 of o/r#7", p.PRs, err)
 	}

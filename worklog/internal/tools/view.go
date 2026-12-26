@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -98,14 +99,8 @@ type ItemView struct {
 	Dispatch *DispatchView `json:"dispatch,omitempty" jsonschema:"its dispatch marker, absent when it has none"`
 }
 
-// DispatchView is an item's dispatch marker (spec §4.1).
-type DispatchView struct {
-	Pane string `json:"pane,omitempty" jsonschema:"the pane its prompt was last sent to"`
-	Ws   string `json:"ws,omitempty" jsonschema:"a fresh dispatch's checkout path"`
-	// Model and Harness are the channel its worker last ran on (ADR 0024), by config name.
-	Model   string `json:"model,omitempty" jsonschema:"the model its worker runs, by its name in config"`
-	Harness string `json:"harness,omitempty" jsonschema:"the harness its worker runs through, by its name in config"`
-}
+// DispatchView is an item's dispatch marker, a record's or a note item's.
+type DispatchView = vocab.Marker
 
 // SentView is the sent status of an item in Sent to other repos.
 type SentView struct {
@@ -114,11 +109,8 @@ type SentView struct {
 	Note   string `json:"note,omitempty" jsonschema:"what follows the status: when it was asked, the reply's links"`
 }
 
-// PromptView is a work item's prompt block.
-type PromptView struct {
-	To   string `json:"to" jsonschema:"the workspace label"`
-	Body string `json:"body"`
-}
+// PromptView is a work item's prompt block, a record's or a note item's.
+type PromptView = vocab.PromptBlock
 
 // CarryOverView is one carry-over row.
 type CarryOverView struct {

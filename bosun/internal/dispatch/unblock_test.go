@@ -156,7 +156,7 @@ func (a *agents) Statuses(context.Context) (map[string]string, error) {
 
 // inReview is an IN_REVIEW item with a fresh dispatch in repo, on branch issue-N.
 func inReview(repo, id string, n int) worklog.Item {
-	return worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW", Ws: "/w/" + repo + "/issue-" + itoa(n), Pane: "s/" + id,
+	return worklog.Item{Repo: repo, ID: id, State: "IN_REVIEW", Dispatch: &vocab.Marker{Ws: "/w/" + repo + "/issue-" + itoa(n), Pane: "s/" + id},
 		Ref: repo + "#" + itoa(n), Kind: vocab.KindIssue}
 }
 
@@ -254,7 +254,7 @@ func TestUnblockLeavesAlone(t *testing.T) {
 	redPR := map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}
 	redChecks := map[string][]automerge.Check{"sha1": {red("lint")}}
 	noMarker := inReview("o/r", "r-5", 5)
-	noMarker.Ws = ""
+	noMarker.Dispatch = &vocab.Marker{Ws: ""}
 	otherState := inReview("o/r", "r-5", 5)
 	otherState.State = "IN_PROGRESS"
 	tests := []struct {
@@ -537,7 +537,7 @@ func TestUnblockCap(t *testing.T) {
 // the task id, as for any other branch.
 func TestUnblockPrivateTaskByBranch(t *testing.T) {
 	t.Parallel()
-	it := worklog.Item{Repo: "o/r", ID: "bw-a1b2", State: "IN_REVIEW", Ws: "/w/o/r/bw-a1b2", Pane: "s/bw-a1b2",
+	it := worklog.Item{Repo: "o/r", ID: "bw-a1b2", State: "IN_REVIEW", Dispatch: &vocab.Marker{Ws: "/w/o/r/bw-a1b2", Pane: "s/bw-a1b2"},
 		Ref: "beadwork:o/r/bw-a1b2", Kind: vocab.KindIssue}
 	n := &notes{day: worklog.Day{Items: []worklog.Item{it}}}
 	open := automerge.Open{Number: 9, URL: "https://github.com/o/r/pull/9", Head: "bw-a1b2", HeadSHA: "sha9"}
@@ -677,8 +677,8 @@ func TestUnblockConflictNotYet(t *testing.T) {
 
 // batchItem is an IN_REVIEW batch whose checkout names no branch, with its PRs' branches.
 func batchItem(branches ...string) worklog.Item {
-	return worklog.Item{Repo: "o/r", ID: "b-1", State: "IN_REVIEW", Ws: "/w/o/r/bosun-batch-r-4", Pane: "s/b-1",
-		Kind: vocab.KindBatch, Branches: strings.Join(branches, " ")}
+	return worklog.Item{Repo: "o/r", ID: "b-1", State: "IN_REVIEW", Dispatch: &vocab.Marker{Ws: "/w/o/r/bosun-batch-r-4", Pane: "s/b-1"},
+		Kind: vocab.KindBatch, Branches: branches}
 }
 
 // TestUnblockBatch has a batch of the stack main <- #4 <- #5: one dispatch for the record, naming
@@ -750,5 +750,34 @@ func TestUnblockBatchByMembers(t *testing.T) {
 	}
 	if len(n.instructions) != 1 {
 		t.Errorf("log %q", n.log)
+	}
+}
+
+// After an unblock the pass goes on with the record as the worklog has it: a member still TODO is
+// left to its batch, which is said to be IN_PROGRESS. A record that cannot be read back is
+// an error of the pass and no event of the project's, and the evidence is recorded as handled all
+// the same.
+func TestUnblockReadsTheRecordBack(t *testing.T) {
+	t.Parallel()
+	s := newSink()
+	pass := func(n *notes) (string, error) {
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 6))
+		n.day = worklog.Day{Items: []worklog.Item{batchItem("issue-5"), todo(6, "b-1")}}
+		var out strings.Builder
+		err := Pass{Notes: n, GitHub: f, Out: &out, Events: s, Reviews: &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha5")}},
+			checks: map[string][]automerge.Check{"sha5": {red("lint")}}}}.Run(t.Context(), ghCfg(4, "o/r"))
+		return out.String(), err
+	}
+	n := &notes{}
+	if out, err := pass(n); err != nil || !strings.Contains(out, "^r-6 is in the batch ^b-1, which is IN_PROGRESS") {
+		t.Errorf("out %q, err %v", out, err)
+	}
+	n = &notes{failRecord: errors.New("boom")}
+	if _, err := pass(n); err == nil || !strings.Contains(err.Error(), "^b-1 was unblocked but its record could not be read back: boom") || len(n.parts) != 1 {
+		t.Errorf("err %v, parts %+v", err, n.parts)
+	}
+	if len(s.raised) != 0 {
+		t.Errorf("raised %v, want none: the unblock succeeded", s.raised)
 	}
 }

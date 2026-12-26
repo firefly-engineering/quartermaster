@@ -54,7 +54,7 @@ type Notes interface {
 	Dispatch(ctx context.Context, id, mode string) error
 	DispatchWith(ctx context.Context, id, mode, instruction string) error
 	WritePart(ctx context.Context, p worklog.Part) error
-	Transition(ctx context.Context, id, to, summary string) error
+	Transition(ctx context.Context, id, to, summary string) (worklog.Item, error)
 }
 
 // Pass is one dispatch pass.
@@ -167,7 +167,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 		if it.Ref != "" {
 			r.byRef[it.Ref] = append(r.byRef[it.Ref], it)
 		}
-		if vocab.AgentRunning(it.State, it.Ws, it.Phase) || it.State == vocab.InProgress && r.triaging(ctx, it) { // the agents running now
+		if vocab.AgentRunning(it.State, it.Marker().Ws, it.Phase) || it.State == vocab.InProgress && r.triaging(ctx, it) { // the agents running now
 			r.addLive(it.Repo, it.ID)
 		}
 	}
@@ -741,9 +741,13 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 			r.skipped(is.Ref, repo, "its record could not be read")
 			return member{}, false
-		case closed != nil && closed.Kind == vocab.KindTriage && closed.State == vocab.Done:
+		case closed == nil:
+		case !closed.Reopenable(vocab.ByBosun):
+			r.skipClaimed(repo, is.Ref, *closed)
+			return member{}, false
+		case closed.Kind == vocab.KindTriage:
 			m.reopen = true // the triage is finished, not the issue's work (ADR 0027)
-		case closed != nil && closed.Kind == vocab.KindIssue && closed.State == vocab.Done:
+		default:
 			// Its work is finished, unless the issue was reopened since (spec §4.3).
 			at, err := r.reopenedSince(ctx, is.Ref, *closed)
 			if err != nil {
@@ -757,9 +761,6 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 			}
 			m.reopen, m.reopened = true, at
 			m.tier, m.keepTier = cmp.Or(closed.Tier, m.tier), closed.Tier != ""
-		case closed != nil:
-			r.skipClaimed(repo, is.Ref, *closed)
-			return member{}, false
 		}
 	case len(items) == 1 && items[0].State == vocab.Todo && !items[0].Marked() && items[0].Kind == vocab.KindIssue:
 		it := items[0] // the backlog's: a record made by a pick whose dispatch failed, or by hand
@@ -793,7 +794,7 @@ func (r *run) member(ctx context.Context, repo string, is tracker.Issue) (member
 		// A record past TODO, or a dispatch, is no new work. Of several, one that an agent or the
 		// developer works is the one that says why.
 		it := items[0]
-		if i := slices.IndexFunc(items, claimed); i >= 0 {
+		if i := slices.IndexFunc(items, worked); i >= 0 {
 			it = items[i]
 		}
 		r.skipClaimed(repo, is.Ref, it)
@@ -829,11 +830,9 @@ func (r *run) reopenedSince(ctx context.Context, ref tracker.Ref, it worklog.Ite
 	return at, nil
 }
 
-// claimed reports whether an agent or the developer works record it, which is why an issue that
-// has it is expected to be left alone.
-func claimed(it worklog.Item) bool {
-	return it.State == vocab.InProgress || it.State == vocab.InReview || it.State == vocab.Waiting
-}
+// worked reports whether an agent or the developer works record it, which is why an issue that
+// has it is expected to be left alone: it is claimed, and not finished.
+func worked(it worklog.Item) bool { return it.Claimed() && !vocab.Terminal(it.State) }
 
 // runsAlone reports whether an agent works item it on its own, not as a member of a started batch.
 func (r *run) runsAlone(it worklog.Item) bool {
@@ -871,7 +870,7 @@ func (r *run) implement(m member) (candidate, bool) {
 	if m.id != "" {
 		own = prev.Tier
 	}
-	if r.holds(m.repo, tier, ref) || r.preflightHolds(m.repo, own, prev.Model, prev.Harness) {
+	if r.holds(m.repo, tier, ref) || r.preflightHolds(m.repo, own, prev.Marker().Model, prev.Marker().Harness) {
 		return candidate{}, false
 	}
 	c := m.candidate
@@ -939,11 +938,11 @@ func (r *run) recordOf(ctx context.Context, by worklog.RecordBy) (*worklog.Item,
 func (r *run) skipClaimed(repo string, ref tracker.Ref, it worklog.Item) {
 	why := it.State
 	if it.State == vocab.Todo {
-		switch {
-		case it.Ws != "":
-			why += " with ws " + it.Ws
-		case it.Pane != "":
-			why += " with pane " + it.Pane + " from a send"
+		switch m := it.Marker(); {
+		case m.Ws != "":
+			why += " with ws " + m.Ws
+		case m.Pane != "":
+			why += " with pane " + m.Pane + " from a send"
 		}
 	}
 	if vocab.Terminal(it.State) {
@@ -952,7 +951,7 @@ func (r *run) skipClaimed(repo string, ref tracker.Ref, it worklog.Item) {
 	if err := r.say(fmt.Sprintf("dispatch: %s: skipped: ^%s is %s", ref, it.ID, why)); err != nil {
 		r.report(err)
 	}
-	if !claimed(it) {
+	if !worked(it) {
 		r.skipped(ref, repo, fmt.Sprintf("^%s is %s", it.ID, why))
 	}
 }
@@ -1032,7 +1031,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 			r.skipped(is.Ref, repo, "its triage record could not be read")
 			return candidate{}, false
 		} else if closed != nil {
-			if !claimed(*closed) {
+			if !worked(*closed) {
 				r.skipped(is.Ref, repo, fmt.Sprintf("no project resolves it, and its triage ^%s is %s", closed.ID, closed.State))
 			}
 			return candidate{}, false
@@ -1050,11 +1049,8 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 		r.ask(ctx, repo, id, ident, is, have)
 		return candidate{}, false
 	case have && t.State == vocab.InProgress:
-		moved, err := r.stalledTriage(ctx, t, ref)
-		if moved {
-			t.State, t.Phase = vocab.Waiting, vocab.PhaseStalled
-			r.byID[id] = t
-		}
+		t, _, err := r.stalledTriage(ctx, t, ref)
+		r.byID[id] = t
 		if err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: %w", ref, err))
 		}
@@ -1065,7 +1061,7 @@ func (r *run) triage(ctx context.Context, enabled []string, is tracker.Issue) (c
 	if _, held := r.quotaHolds(repo, pr.Dispatch.Tier); held {
 		return candidate{}, false // the triage agent has no channel with headroom
 	}
-	if r.preflightHolds(repo, pr.Dispatch.Tier, t.Model, t.Harness) {
+	if r.preflightHolds(repo, pr.Dispatch.Tier, t.Marker().Model, t.Marker().Harness) {
 		r.triaged[repo] = triagePending // still due: its event, if any, stays
 		return candidate{}, false
 	}
@@ -1106,12 +1102,13 @@ func (r *run) ask(ctx context.Context, repo, id, ident string, is tracker.Issue,
 			return
 		}
 	}
-	if err := r.Notes.Transition(ctx, id, vocab.Waiting, Question); err != nil {
+	asked, err := r.Notes.Transition(ctx, id, vocab.Waiting, Question)
+	if err != nil {
 		r.fail(repo, fmt.Errorf("dispatch: %s: ^%s stays as it was: %w", ref, id, err))
 		r.skipped(is.Ref, repo, "no project resolves it, and the question could not be asked")
 		return
 	}
-	r.byID[id] = worklog.Item{Repo: repo, Kind: vocab.KindTriage, ID: id, State: vocab.Waiting}
+	r.byID[id] = asked
 	if err := r.say(fmt.Sprintf("dispatch: %s: no repo, and the triage could not decide; ^%s asks which", ref, id)); err != nil {
 		r.report(err)
 	}
@@ -1128,7 +1125,7 @@ func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) 
 	switch t.State {
 	case vocab.Waiting:
 	case vocab.InProgress:
-		stopped, err := r.stopped(ctx, t.Pane)
+		stopped, err := r.stopped(ctx, t.Marker().Pane)
 		if err != nil {
 			r.report(fmt.Errorf("dispatch: %s: ^%s stays %s: %w", is.Ref, id, t.State, err))
 			return
@@ -1139,12 +1136,12 @@ func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) 
 	default:
 		return
 	}
-	if err := r.Notes.Transition(ctx, id, vocab.Done, "answered: "+is.Ref.String()+" belongs to "+repo); err != nil {
+	closed, err := r.Notes.Transition(ctx, id, vocab.Done, "answered: "+is.Ref.String()+" belongs to "+repo)
+	if err != nil {
 		r.report(fmt.Errorf("dispatch: %s: ^%s stays %s: %w", is.Ref, id, t.State, err))
 		return
 	}
-	t.State = vocab.Done
-	r.byID[id] = t
+	r.byID[id] = closed
 }
 
 // triagePrompt is what the triage agent is sent: the issue, the candidate repos, and the two
