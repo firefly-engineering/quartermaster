@@ -73,6 +73,7 @@ func TestRealWorklog(t *testing.T) {
 	run := func(ctx context.Context, args ...string) ([]byte, error) {
 		return command.Run(ctx, bin, "", env, args)
 	}
+	t.Run("record round trip", func(t *testing.T) { recordRoundTrip(t, run) })
 	c := worklog.New(run, cfg)
 
 	p, err := c.Project(t.Context(), "o/r")
@@ -559,5 +560,52 @@ func TestRealWorklog(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(empty, "worklog", time.Now().UTC().Format(time.DateOnly)+".md")); err != nil ||
 		!strings.Contains(string(b), "### 🔄 Part 1 — Agent batch: Unblocked") {
 		t.Errorf("lazily opened journal: %v\n%s", err, b)
+	}
+}
+
+// recordRoundTrip has the worklog that run runs encode two records and the client decode them, and
+// compares every field bosun reads of a record: a field moved or renamed on the worklog's side reads
+// back empty here. The open record sets every field but the day it closed, which the closed one sets.
+func recordRoundTrip(t *testing.T, run worklog.Runner) {
+	repo := t.TempDir()
+	items := filepath.Join(repo, "worklog", "items")
+	if err := os.MkdirAll(items, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(repo, "worklog.toml")
+	if err := os.WriteFile(cfg, []byte("[vault]\nrepo = "+strconv.Quote(repo)+"\ndir = \"worklog\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for id, rec := range map[string]string{
+		"open-id": "state: IN_REVIEW\nkind: issue\ntitle: A title\nrepo: o/r\nref: o/r#7\nbatch: a-batch\ntier: design\nsummary: A summary\n" +
+			"pr: https://github.com/o/r/pull/70\npane: s/p\nws: /w/o/r/issue-7\nmodel: a-model\nharness: a-harness\nphase: published\nbranches: [bottom, top]\nreopened: 2026-01-01T10:00:00Z\n",
+		"closed-id": "state: DONE\nkind: triage\nclosed: 2026-01-02\n",
+	} {
+		if err := os.WriteFile(filepath.Join(items, id+".md"), []byte("---\n"+rec+"---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := worklog.Item{ID: "open-id", State: "IN_REVIEW", Kind: vocab.KindIssue, Title: "A title", Repo: "o/r", Ref: "o/r#7", Batch: "a-batch",
+		Tier: "design", Summary: "A summary", Pane: "s/p", Ws: "/w/o/r/issue-7", Model: "a-model", Harness: "a-harness",
+		Phase: vocab.PhasePublished, Branches: "bottom top", Reopened: "2026-01-01T10:00:00Z"}
+	closed := worklog.Item{ID: "closed-id", State: "DONE", Kind: vocab.KindTriage, Closed: "2026-01-02"}
+	for f := range reflect.TypeFor[worklog.Item]().Fields() {
+		if reflect.ValueOf(open).FieldByIndex(f.Index).IsZero() && reflect.ValueOf(closed).FieldByIndex(f.Index).IsZero() {
+			t.Errorf("Item.%s is empty in both records, so nothing compares it: give it a value", f.Name)
+		}
+	}
+
+	c := worklog.New(run, cfg)
+	for _, want := range []worklog.Item{open, closed} {
+		if got, ok, err := c.Record(t.Context(), worklog.RecordBy{ID: want.ID}); err != nil || !ok || got != want {
+			t.Errorf("record %s: ok %v, err %v\n got %+v\nwant %+v", want.ID, ok, err, got, want)
+		}
+	}
+	if day, err := c.Day(t.Context()); err != nil || !slices.Equal(day.Items, []worklog.Item{open}) {
+		t.Errorf("the day's items: err %v\n got %+v\nwant %+v", err, day.Items, open)
+	}
+	// The record's `pr` is no field of Item: the client reads it for the project's PRs.
+	if p, err := c.Project(t.Context(), "o/r"); err != nil || !maps.Equal(p.PRs, map[int]string{70: "o/r#7"}) {
+		t.Errorf("the project's PRs: %v, err %v, want 70 of o/r#7", p.PRs, err)
 	}
 }

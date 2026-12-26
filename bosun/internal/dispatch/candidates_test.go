@@ -397,6 +397,44 @@ func TestTriagePreflightAndPace(t *testing.T) {
 	}
 }
 
+// A repeated triage is preflighted on the channel its dispatch takes: the one its record last ran
+// on, unless the record is reopened, which forgets it. A new triage resolves to agy here.
+func TestRepeatedTriagePreflight(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		state, fails string
+		held         bool
+	}{
+		{state: "WAITING", fails: "claude", held: true},
+		{state: "WAITING", fails: "agy"},
+		{state: "DONE", fails: "claude"},
+		{state: "DONE", fails: "agy", held: true},
+	} {
+		t.Run(c.state+" "+c.fails, func(t *testing.T) {
+			t.Parallel()
+			is := newIssue(1, "ann")
+			is.Comments = []tracker.Comment{said("ann", disclaimer), said("ann", "approve")}
+			rec := triageRecord(1, c.state, "")
+			rec.Model, rec.Harness = "opus-high", "claude"
+			n := &notes{}
+			if c.state == "DONE" {
+				n.closed = map[string]worklog.Item{rec.ID: rec}
+			} else {
+				n.day.Items = []worklog.Item{rec}
+			}
+			var out strings.Builder
+			p := Pass{Notes: n, GitHub: triageGH(t, is), Out: &out, Rituals: quotaRituals,
+				Preflight: map[string][]string{c.fails: {"harness " + c.fails + ": x"}}}
+			if err := p.Run(t.Context(), triageCfg(4, "o/r")); err != nil {
+				t.Fatal(err)
+			}
+			if held := len(dispatched(n)) == 0; held != c.held {
+				t.Errorf("held %v, want %v: %q\n%s", held, c.held, n.log, &out)
+			}
+		})
+	}
+}
+
 // An issue filed from a sandboxed agent's follow-up is under the developer's login and is not
 // the developer's: only their answer lets it be settled.
 func TestTriageMarkedIssueIsNotTheDevelopers(t *testing.T) {

@@ -246,10 +246,14 @@ func (r *run) startTriages(ctx context.Context, us []triageCandidate, left *slot
 	later := map[string]bool{} // the projects nothing more is started in this pass
 	for _, u := range us {
 		id := vocab.RecordID(u.issue.Ref)
-		// A record triaged before reuses its last channel, so that is the one preflighted.
+		// A record triaged before reuses its last channel, so that is the one preflighted. A DONE one
+		// is reopened first, which forgets the channel.
 		var model, harness string
 		if u.record != nil {
-			id, model, harness = u.record.ID, u.record.Model, u.record.Harness
+			id = u.record.ID
+			if u.record.State != vocab.Done {
+				model, harness = u.record.Model, u.record.Harness
+			}
 		}
 		if p := r.Breaker.Project(u.repo); p != nil && p.Holds() {
 			r.triageOpen[u.repo] = true
