@@ -79,6 +79,7 @@ func (r *Record) Claim(summary, date string) error {
 	r.Stage = ""
 	r.endLoop(r.claimKeepsHistory())
 	r.Report = "" // a new run: any report in the checkout is this run's
+	r.Blocked, r.Unattended = false, false
 	return r.Move(note.InProgress, summary, date)
 }
 

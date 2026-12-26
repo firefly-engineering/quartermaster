@@ -48,14 +48,29 @@ type keptKey struct {
 	item, pane string
 }
 
-type keptFile struct {
+// paneTimes is a per-(item, pane) timestamp store persisted as JSON in the state directory
+// (kept-tabs.json, blocked-panes.json).
+type paneTimes struct {
 	Entries map[string]map[string]time.Time `json:"entries"`
 }
 
-type keptSnapshot struct {
-	path  string
-	write bool
-	state keptFile
+func (f *paneTimes) set(item, pane string, since time.Time) {
+	if f.Entries == nil {
+		f.Entries = map[string]map[string]time.Time{}
+	}
+	m := f.Entries[item]
+	if m == nil {
+		m = map[string]time.Time{}
+		f.Entries[item] = m
+	}
+	m[pane] = since
+}
+
+type timeSnapshot struct {
+	path    string
+	pattern string
+	write   bool
+	state   paneTimes
 }
 
 // noteKeptTab records the outcome of a tab close attempt on a DONE or DROPPED record: a running
@@ -84,10 +99,10 @@ func (g *gatherer) noteKeptTab(rec *record.Record, pane string, kept *dispatch.K
 	g.keptUnknown[keptKey{item: rec.ID, pane: pane}] = true
 }
 
-func loadKeptFile(path string) keptFile {
-	var f keptFile
+func loadPaneTimes(path string) paneTimes {
+	var f paneTimes
 	if b, err := os.ReadFile(path); err != nil || json.Unmarshal(b, &f) != nil {
-		return keptFile{}
+		return paneTimes{}
 	}
 	return f
 }
@@ -109,20 +124,12 @@ func (g *gatherer) settleKeptTabs(p *Plan) {
 		after = config.DefaultKeptTabAfter
 	}
 	var path string
-	var old keptFile
+	var old paneTimes
 	if g.KeptTabs.Dir != "" {
 		path = filepath.Join(g.KeptTabs.Dir, keptTabsFile)
-		old = loadKeptFile(path)
+		old = loadPaneTimes(path)
 	}
-	next := keptFile{Entries: map[string]map[string]time.Time{}}
-	setNext := func(item, pane string, since time.Time) {
-		m := next.Entries[item]
-		if m == nil {
-			m = map[string]time.Time{}
-			next.Entries[item] = m
-		}
-		m[pane] = since
-	}
+	next := paneTimes{Entries: map[string]map[string]time.Time{}}
 	type keptReport struct {
 		KeptTab
 		pane string
@@ -139,7 +146,7 @@ func (g *gatherer) settleKeptTabs(p *Plan) {
 		if !ok || since.After(now) {
 			since = now
 		}
-		setNext(k.item, k.pane, since)
+		next.set(k.item, k.pane, since)
 		if now.Sub(since) > after {
 			cur, has := byItem[k.item]
 			if !has || since.Before(cur.Since) || (since.Equal(cur.Since) && k.pane < cur.pane) {
@@ -158,7 +165,7 @@ func (g *gatherer) settleKeptTabs(p *Plan) {
 	for key := range g.keptUnknown {
 		if !seen[key] {
 			if since, ok := old.Entries[key.item][key.pane]; ok {
-				setNext(key.item, key.pane, since)
+				next.set(key.item, key.pane, since)
 			}
 		}
 	}
@@ -166,10 +173,11 @@ func (g *gatherer) settleKeptTabs(p *Plan) {
 		p.keptTabs = append(p.keptTabs, r.KeptTab)
 	}
 	slices.SortFunc(p.keptTabs, func(a, b KeptTab) int { return cmp.Compare(a.Item, b.Item) })
-	p.keptState = keptSnapshot{
-		path:  path,
-		write: path != "" && (len(old.Entries) > 0 || len(next.Entries) > 0),
-		state: next,
+	p.keptState = timeSnapshot{
+		path:    path,
+		pattern: keptTabsFile + ".*",
+		write:   path != "" && (len(old.Entries) > 0 || len(next.Entries) > 0),
+		state:   next,
 	}
 }
 
@@ -182,8 +190,8 @@ func (p Plan) KeepKeptTabs() error {
 	return nil
 }
 
-// save writes the kept-tab state atomically when it needs persisting.
-func (s keptSnapshot) save() error {
+// save writes the timestamp state atomically when it needs persisting.
+func (s timeSnapshot) save() error {
 	if !s.write {
 		return nil
 	}
@@ -191,7 +199,7 @@ func (s keptSnapshot) save() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, keptTabsFile+".*", append(b, '\n'))
+	return writeFileAtomic(s.path, s.pattern, append(b, '\n'))
 }
 
 // writeFileAtomic writes data to path via a temp file in the same directory and an atomic rename.

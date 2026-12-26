@@ -2,7 +2,13 @@ package tools
 
 import (
 	"maps"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // attention lists what the dashboard's *Waiting on you* does (record.WaitsOnDeveloper), from the
@@ -56,5 +62,111 @@ func TestStageIsShown(t *testing.T) {
 	}
 	if v, err := recordView(d.rec(t, "r-1")); err != nil || v.Stage != "review" {
 		t.Errorf("view %+v, %v", v, err)
+	}
+}
+
+// A sandboxed, unattended record whose pane reports blocked stays out of attention's in_session,
+// the dashboard's Waiting on you (WaitsOnDeveloper / blocked: true) and the pulse's OnYou until
+// it has been blocked longer than refresh.blocked_after; past it, it appears in all of them.
+// Attended and unsandboxed records appear on the first reconcile.
+func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	now := t0
+
+	const (
+		wsUnattended = "/ws/acme/web/issue-1"
+		wsAttended   = "/ws/acme/web/issue-2"
+		wsPlain      = "/ws/acme/web/issue-3"
+	)
+	h := newFakeRex(t,
+		rexAgent("claude", "web-1", "blocked", wsUnattended, 1),
+		rexAgent("claude", "web-2", "blocked", wsAttended, 2),
+		rexAgent("claude", "web-3", "blocked", wsPlain, 3),
+	)
+	recs := map[string]string{
+		"boxed-unattended": recordSrc(t, "boxed-unattended",
+			"state: IN_PROGRESS\nkind: issue\ntitle: unattended worker\nrepo: acme/web\npane: w1/p1\nws: "+wsUnattended+"\nharness: box\nphase: working\nunattended: true\n", "", ""),
+		"boxed-attended": recordSrc(t, "boxed-attended",
+			"state: IN_PROGRESS\nkind: issue\ntitle: attended worker\nrepo: acme/web\npane: w1/p2\nws: "+wsAttended+"\nharness: box\nphase: working\n", "", ""),
+		"plain-unattended": recordSrc(t, "plain-unattended",
+			"state: IN_PROGRESS\nkind: issue\ntitle: unsandboxed worker\nrepo: acme/web\npane: w1/p3\nws: "+wsPlain+"\nharness: plain\nphase: working\nunattended: true\n", "", ""),
+	}
+	d := sendDeps(t, recs, h)
+	d.Config.Harness = map[string]config.Harness{
+		"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
+		"plain": {Kind: "claude"},
+	}
+	d.Config.Refresh.BlockedAfter = config.Duration(2 * time.Minute)
+	d.StateDir = t.TempDir()
+	d.Now = func() time.Time { return now }
+
+	inSessionItems := func() []string {
+		t.Helper()
+		out, err := d.attention(t.Context(), AttentionInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, v := range out.InSession {
+			ids = append(ids, v.Item)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	// Before any refresh at t0: attended and unsandboxed are listed immediately; sandboxed
+	// unattended is not.
+	if got, want := inSessionItems(), []string{"boxed-attended", "plain-unattended"}; !slices.Equal(got, want) {
+		t.Fatalf("before refresh: in_session = %v, want %v", got, want)
+	}
+
+	// First refresh at t0: attended and unsandboxed become blocked: true; sandboxed unattended
+	// stays working (not blocked, not in Waiting on you).
+	if _, err := d.refresh(t.Context(), RefreshInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := d.rec(t, "boxed-unattended"); r.Blocked || r.WaitsOnDeveloper() {
+		t.Fatalf("at t0 after refresh: boxed-unattended waits on developer: %+v", r)
+	}
+	if r := d.rec(t, "boxed-attended"); !r.Blocked || !r.WaitsOnDeveloper() {
+		t.Fatalf("at t0 after refresh: boxed-attended not blocked: %+v", r)
+	}
+	if r := d.rec(t, "plain-unattended"); !r.Blocked || !r.WaitsOnDeveloper() {
+		t.Fatalf("at t0 after refresh: plain-unattended not blocked: %+v", r)
+	}
+	if got := dashboard.Count([]*record.Record{d.rec(t, "boxed-unattended")}); got.Running != 1 || got.OnYou != 0 || got.Verdict() != dashboard.VerdictAFK {
+		t.Fatalf("at t0 pulse for boxed-unattended = %+v, verdict %q", got, got.Verdict())
+	}
+
+	// At t0 + 1m (less than 2m): still in neither attention nor Waiting on you.
+	now = t0.Add(time.Minute)
+	if _, err := d.refresh(t.Context(), RefreshInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := inSessionItems(), []string{"boxed-attended", "plain-unattended"}; !slices.Equal(got, want) {
+		t.Fatalf("at t0+1m: in_session = %v, want %v", got, want)
+	}
+	if r := d.rec(t, "boxed-unattended"); r.Blocked || r.WaitsOnDeveloper() {
+		t.Fatalf("at t0+1m: boxed-unattended should still read as working: %+v", r)
+	}
+
+	// At t0 + 2m1s (past 2m): attention lists it even before the next refresh, and refresh sets
+	// blocked: true so the dashboard waiting view and pulse list it too.
+	now = t0.Add(2*time.Minute + time.Second)
+	if got, want := inSessionItems(), []string{"boxed-attended", "boxed-unattended", "plain-unattended"}; !slices.Equal(got, want) {
+		t.Fatalf("at t0+2m1s (before refresh): in_session = %v, want %v", got, want)
+	}
+	if _, err := d.refresh(t.Context(), RefreshInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if r := d.rec(t, "boxed-unattended"); !r.Blocked || !r.WaitsOnDeveloper() {
+		t.Fatalf("at t0+2m1s (after refresh): boxed-unattended should be blocked: %+v", r)
+	}
+	if got := dashboard.Count([]*record.Record{d.rec(t, "boxed-unattended")}); got.OnYou != 1 || got.Verdict() != dashboard.VerdictQuick {
+		t.Fatalf("at t0+2m1s pulse for boxed-unattended = %+v, verdict %q", got, got.Verdict())
+	}
+	if got, want := inSessionItems(), []string{"boxed-attended", "boxed-unattended", "plain-unattended"}; !slices.Equal(got, want) {
+		t.Fatalf("at t0+2m1s (after refresh): in_session = %v, want %v", got, want)
 	}
 }

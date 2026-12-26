@@ -53,7 +53,7 @@ func (r *Record) Reopen(by Requester, prOpen bool) error {
 	r.State, r.Summary, r.Links, r.Closed, r.Next = note.Todo, "", nil, "", 0
 	r.SetPane("") // before ws is cleared
 	r.WS, r.Model, r.Harness, r.Session, r.Account = "", "", "", "", ""
-	r.Report, r.Forced, r.Blocked, r.WaitingSince = "", nil, false, ""
+	r.Report, r.Forced, r.Blocked, r.Unattended, r.WaitingSince = "", nil, false, false, ""
 	r.Phase, r.Stage, r.Gate, r.ReviewerStopped = "", "", "", ""
 	r.LeftTriage, r.Acked = false, false
 	if by == ByBosun {

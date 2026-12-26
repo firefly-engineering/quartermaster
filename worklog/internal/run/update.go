@@ -155,7 +155,8 @@ func (u *Update) Finish(r *record.Record) {
 			r.Branches = mergeBranches(r.Branches, u.pub.branches)
 		}
 		if u.pub.pane != "" {
-			r.Pane = u.pub.pane
+			r.SetPane(u.pub.pane)
+			r.Unattended = true
 		}
 		if u.pub.round > 0 {
 			r.ReviewRound = u.pub.round
@@ -164,7 +165,9 @@ func (u *Update) Finish(r *record.Record) {
 			r.Recommendations = u.pub.items
 		}
 		if a := u.pub.agent; a != nil {
-			r.Pane, r.Model, r.Harness, r.Session, r.Account = a.Pane, a.Model, a.Harness, a.Session, a.Account
+			r.SetPane(a.Pane)
+			r.Model, r.Harness, r.Session, r.Account = a.Model, a.Harness, a.Session, a.Account
+			r.Unattended = true
 			if a.Workspace != "" {
 				// A rework: the first's checkout is the spare, and the new one has no report yet.
 				r.SpareWS, r.WS = r.WS, a.Workspace

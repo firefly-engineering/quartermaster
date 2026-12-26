@@ -181,7 +181,9 @@ func All(d Deps) []Tool {
 		Def[AttentionInput, AttentionOutput]{
 			Name: "attention", Verb: "attention", ReadOnly: true,
 			Description: "List what waits on the user, read-only (ADR 0014, ADR 0018). in_session: every agent pane whose " +
-				"program reports blocked, with the record whose dispatch marker records the pane, if any. async: every " +
+				"program reports blocked, with the record whose dispatch marker records the pane, if any — except that a " +
+				"sandboxed, unattended record's pane appears only once it has been blocked longer than [refresh] blocked_after " +
+				"(default 2m), so self-expiring prompts read as working. async: every " +
 				"open record that is WAITING on a question, a stuck (with its tier) or a stalled worker, or whose publish was refused, and " +
 				"every open record of kind decision, triage, ritual or event. Each has its project, record id and pane " +
 				"where known; `worklog jump` takes a pane or a record id. Needs rex for in_session only: without it, a " +

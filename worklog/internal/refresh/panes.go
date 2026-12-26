@@ -3,8 +3,12 @@ package refresh
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -15,6 +19,73 @@ const (
 	paneUnblocked = "unblocked"
 )
 
+// blockedPanesFile is the state file's name, in BlockedPanes.Dir.
+const blockedPanesFile = "blocked-panes.json"
+
+// BlockedPanes tracks since when each sandboxed, unattended record's pane has reported blocked,
+// so self-expiring prompts do not mark the record blocked until they have lasted longer than
+// After (spec §6, §9.2).
+type BlockedPanes struct {
+	// Dir holds the state file (blocked-panes.json); "" keeps nothing across refreshes.
+	Dir string
+	// After is how long a sandboxed, unattended pane must report blocked before it counts as
+	// waiting on the developer; config.DefaultBlockedAfter when <= 0.
+	After time.Duration
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// BlockedState is the snapshot of when refresh first saw each sandboxed, unattended pane
+// blocked, read from blocked-panes.json.
+type BlockedState struct {
+	entries map[string]map[string]time.Time
+}
+
+// LoadBlockedPanes reads blocked-panes.json from dir. A missing, empty or unreadable file is an
+// empty state.
+func LoadBlockedPanes(dir string) BlockedState {
+	if dir == "" {
+		return BlockedState{}
+	}
+	return BlockedState{entries: loadPaneTimes(filepath.Join(dir, blockedPanesFile)).Entries}
+}
+
+// SandboxedUnattended reports whether r's current agent runs inside a sandbox and was started
+// unattended: a fresh dispatch (WS set) on a harness that sets Sandbox, with Unattended true.
+func SandboxedUnattended(harnesses map[string]config.Harness, r *record.Record) bool {
+	return r != nil && r.WS != "" && r.Unattended && harnesses[r.Harness].Sandbox != ""
+}
+
+// WaitsOnDeveloper reports whether r's currently blocked pane counts as waiting on the
+// developer at now: immediately for an attended or unsandboxed agent (or nil record), and for a
+// sandboxed, unattended agent once r.Blocked is already set or refresh has seen the pane
+// blocked longer than after (config.DefaultBlockedAfter when <= 0).
+func (s BlockedState) WaitsOnDeveloper(r *record.Record, harnesses map[string]config.Harness, now time.Time, after time.Duration) bool {
+	if !SandboxedUnattended(harnesses, r) {
+		return true
+	}
+	if r.Blocked {
+		return true
+	}
+	since, ok := s.entries[r.ID][r.Pane]
+	if !ok || since.After(now) {
+		return false
+	}
+	if after <= 0 {
+		after = config.DefaultBlockedAfter
+	}
+	return now.Sub(since) > after
+}
+
+// KeepBlockedPanes persists the blocked-pane timestamps gathered in p. The caller calls it once
+// the plan's mutation is committed.
+func (p Plan) KeepBlockedPanes() error {
+	if err := p.blockedState.save(); err != nil {
+		return fmt.Errorf("blocked-pane times could not be saved: %w", err)
+	}
+	return nil
+}
+
 // paneOp is a change to what a record says of its pane: `blocked`, and the pane itself when
 // drop. pane is the one read, which Apply checks again.
 type paneOp struct {
@@ -23,10 +94,31 @@ type paneOp struct {
 }
 
 // panes keeps each record's `blocked` key as rex reports its pane, so the dashboard's *Waiting on
-// you* shows an agent at a prompt (the same fact attention lists as in_session). It plans only a
-// change. It also drops the pane of a refused publish whose tab is closed, as its ▶ would jump
-// to it. A rex failure leaves every record as it is, with a warning.
+// you* shows an agent at a prompt (the same fact attention lists as in_session). A sandboxed,
+// unattended record's pane stays out of *Waiting on you* until it has been blocked past
+// BlockedPanes.After; an attended or unsandboxed one is marked at once. It plans only a change.
+// It also drops the pane of a refused publish whose tab is closed, as its ▶ would jump to it.
+// A rex failure leaves every record and stored blocked timestamp as it is, with a warning.
 func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
+	nowFn := time.Now
+	after := config.DefaultBlockedAfter
+	var path string
+	var old paneTimes
+	if g.BlockedPanes != nil {
+		if g.BlockedPanes.Now != nil {
+			nowFn = g.BlockedPanes.Now
+		}
+		if g.BlockedPanes.After > 0 {
+			after = g.BlockedPanes.After
+		}
+		if g.BlockedPanes.Dir != "" {
+			path = filepath.Join(g.BlockedPanes.Dir, blockedPanesFile)
+			old = loadPaneTimes(path)
+		}
+	}
+	now := nowFn().UTC()
+	next := paneTimes{Entries: map[string]map[string]time.Time{}}
+
 	var marked []*record.Record
 	for _, rec := range recs {
 		if rec.Pane != "" || rec.Blocked {
@@ -34,6 +126,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 		}
 	}
 	if len(marked) == 0 {
+		p.blockedState = timeSnapshot{path: path, pattern: blockedPanesFile + ".*", write: path != "" && len(old.Entries) > 0, state: next}
 		return
 	}
 	agents, err := g.agents(ctx)
@@ -47,7 +140,20 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 	}
 	for _, rec := range marked {
 		a, found := byPane[rec.Pane]
-		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: rec.Open() && found && a.IsBlocked()}
+		open := rec.Open() && !p.movesToFinished(rec.ID)
+		isBlocked := open && found && a.IsBlocked()
+		blocked := false
+		if isBlocked {
+			if SandboxedUnattended(g.Run.Harnesses, rec) {
+				since, ok := old.Entries[rec.ID][rec.Pane]
+				if !ok || since.After(now) {
+					since = now
+				}
+				next.set(rec.ID, rec.Pane, since)
+			}
+			blocked = (BlockedState{entries: next.Entries}).WaitsOnDeveloper(rec, g.Run.Harnesses, now, after)
+		}
+		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: blocked}
 		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Phase == record.PhaseRefused {
 			_, err := g.Rex.PaneGet(ctx, rec.Pane)
 			op.drop = rex.Code(err) == rex.PaneNotFound
@@ -55,6 +161,12 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 		if op.blocked != rec.Blocked || op.drop {
 			p.panes = append(p.panes, op)
 		}
+	}
+	p.blockedState = timeSnapshot{
+		path:    path,
+		pattern: blockedPanesFile + ".*",
+		write:   path != "" && (len(old.Entries) > 0 || len(next.Entries) > 0),
+		state:   next,
 	}
 }
 

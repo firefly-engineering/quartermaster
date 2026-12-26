@@ -2433,6 +2433,9 @@ func TestUnattendedPrefixesTabLabel(t *testing.T) {
 			if paneLabel != "r-11" {
 				t.Errorf("pane label = %q, want r-11", paneLabel)
 			}
+			if got := f.rec(t, "r-11").Unattended; got != tc.unattended {
+				t.Errorf("record.Unattended = %v, want %v", got, tc.unattended)
+			}
 		})
 	}
 
@@ -2452,6 +2455,9 @@ func TestUnattendedPrefixesTabLabel(t *testing.T) {
 		}
 		if paneLabel != "r-11" {
 			t.Errorf("sandboxed pane label = %q, want r-11", paneLabel)
+		}
+		if got := f.rec(t, "r-11").Unattended; !got {
+			t.Errorf("sandboxed record.Unattended = %v, want true", got)
 		}
 	})
 
@@ -2481,6 +2487,9 @@ func TestUnattendedPrefixesTabLabel(t *testing.T) {
 				}
 				if paneLabel != "r-glm-glm-5" {
 					t.Errorf("session pane label = %q, want r-glm-glm-5", paneLabel)
+				}
+				if got := f.rec(t, "r-11").Unattended; got != tc.unattended {
+					t.Errorf("session record.Unattended = %v, want %v", got, tc.unattended)
 				}
 			})
 		}

@@ -59,6 +59,7 @@ func (r *Record) settle(now func() time.Time) {
 	}
 	if !r.Open() || r.Pane == "" {
 		r.Blocked = false
+		r.Unattended = false
 	}
 	if r.Kind != KindTriage || r.State != note.Done {
 		r.LeftTriage = false

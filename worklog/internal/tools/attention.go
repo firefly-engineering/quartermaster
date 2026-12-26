@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 )
 
 // AttentionInput is attention's input.
@@ -18,7 +20,7 @@ type AttentionInput struct {
 
 // AttentionOutput is attention's result.
 type AttentionOutput struct {
-	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked, with the record whose dispatch marker records it"`
+	InSession []InSessionView `json:"in_session" jsonschema:"every agent pane reporting blocked (with the record whose dispatch marker records it), except that a sandboxed, unattended record's pane appears only once it has been blocked longer than [refresh] blocked_after"`
 	Async     []AsyncView     `json:"async" jsonschema:"every open record that is WAITING on the developer (its phase question, stuck, stalled, exited or refused-report, or its publish refused), and every open record labelled decision, triage, ritual or event"`
 	Warnings  []string        `json:"warnings,omitempty" jsonschema:"why a half could not be read: rex is not available, or a record could not be read"`
 }
@@ -74,12 +76,21 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 	if err != nil {
 		out.Warnings = append(out.Warnings, "in-session items are missing: "+err.Error())
 	}
+	blocked := refresh.LoadBlockedPanes(d.StateDir)
+	now := time.Now().UTC()
+	if d.Now != nil {
+		now = d.Now().UTC()
+	}
+	after := time.Duration(d.Config.Refresh.BlockedAfter)
 	for _, a := range agents {
 		if !a.IsBlocked() {
 			continue
 		}
 		v := InSessionView{Pane: a.Pane, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
 		if r, ok := byPane[a.Pane]; ok {
+			if !blocked.WaitsOnDeveloper(r, d.Config.Harness, now, after) {
+				continue
+			}
 			v.Item, v.Project, v.Title = r.ID, r.Repo, r.Title
 		}
 		out.InSession = append(out.InSession, v)
