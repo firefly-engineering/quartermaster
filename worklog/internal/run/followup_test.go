@@ -1,4 +1,4 @@
-package refresh
+package run
 
 import (
 	"encoding/json"
@@ -31,7 +31,7 @@ func followupEnv(t *testing.T) (*pubEnv, *trackertest.Fake) {
 	t.Helper()
 	e := newPubEnv(t)
 	f := trackertest.New(t)
-	e.rec.Run.Filer = f
+	e.rec.Filer = f
 	repos := map[string]config.Project{"o/other": {}, "o/lin": {Linear: &config.LinearTeam{Team: "acme/ENG"}}}
 	for k, v := range e.rec.Projects.Repos {
 		repos[k] = v
@@ -134,30 +134,31 @@ func TestRefreshFollowupsOfAWaitingReport(t *testing.T) {
 	}
 }
 
-// Two refreshes over the same reported run, started together, file one issue: the second waits on
+// Two callers over the same reported run, started together, file one issue: the second waits on
 // the run lock and reads what the first wrote.
-func TestRefreshTwoGatherersFileFollowupOnce(t *testing.T) {
+func TestConcurrentSettlesFileFollowupOnce(t *testing.T) {
 	t.Parallel()
 	e, f := followupEnv(t)
-	e.rec.Run.Store = e.v.store
 	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: x?",
 		Followups: []publish.ReportFollowup{{Title: "found bug", Body: "details"}}})
-	recs, err := e.v.store.List(nil)
+	recs := e.v.list()
+	second := make(chan settled)
+	go func() {
+		s, err := e.v.settleRead(t.Context(), e.rec, recs)
+		if err != nil {
+			t.Error(err)
+		}
+		second <- s
+	}()
+	one, err := e.v.settleRead(t.Context(), e.rec, recs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p1 := e.rec.Gather(t.Context(), recs)
-	second := make(chan Plan)
-	go func() { second <- e.rec.Gather(t.Context(), recs) }()
-	if applied, _, err := e.v.apply(p1); err != nil || len(applied) != 1 {
-		t.Fatalf("first: applied %+v, %v", applied, err)
-	}
-	p2 := <-second
-	defer p2.Close()
+	two := <-second
 	if got := f.Filed(); len(got) != 1 {
 		t.Fatalf("filed %d issues, want 1: %+v", len(got), got)
 	}
-	if len(p2.moves) != 0 {
-		t.Errorf("second plan moves %+v, want none", p2.moves)
+	if applied := append(one.applied, two.applied...); len(applied) != 1 {
+		t.Errorf("applied %+v, want one", applied)
 	}
 }

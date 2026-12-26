@@ -43,209 +43,129 @@ const (
 	gateSign    = "sign"
 )
 
-// published is what one publishing pushed and opened, bottom of the stack first.
-type published struct {
-	branches []string // pushed; set as each push succeeds, so a later failure still records them
-	prs      []string // the PRs' URLs
-	forced   []string // gate names passed by `--force`, in gate order; nil when none
-	reviewer string   // the pane of the reviewer dispatched as the review gate waits
-	stopped  string   // why the reviewer stopped, when the review gate refuses for that
-	// gated says no reviewer is still awaited: the gates passed, or the response its review asks
-	// for could not be dispatched though no agent is at work.
-	gated bool
-	// stage is the stage the run is at, "" to leave the record's (ADR 0029).
-	stage record.Stage
-	// round is the run's review round, 0 to leave the record's, and items every round's
-	// recommendations, nil to leave them.
-	round int
-	items []publish.ReviewItem
-	// agent is the one dispatched to respond to the review, or to rework the run.
-	agent *dispatch.Started
-	// followups are those filed by the publishing, the ones a rework could have superseded.
-	followups []record.Followup
-	warnings  []string
-}
-
-// publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
-// record's phase after it.
-type publishApply struct {
-	was      record.Phase // the record's phase when read
-	report   string       // the record's report hash when read
-	branches []string
-	pr       string
-	phase    record.Phase
-	stage    record.Stage
-	gate     string   // the gate that refused
-	stopped  string   // why the reviewer stopped, for a refusal that says so
-	held     string   // why the publish was held (the signing agent's failure); "" when not held
-	summary  string   // the summary to write without a transition (a held publish); "" for none
-	ok       bool     // true when this publish succeeded, so forced replaces r.Forced (nil clears it)
-	forced   []string // gates passed by `--force`; nil when none
-	stale    bool     // the record changed before its branch names were recorded; apply nothing
-	pane     string   // a reviewer dispatched: its pane, the record's from then
-	round    int      // the review round; 0 leaves the record's
-	// items are the recommendations; nil leaves the record's.
-	items []publish.ReviewItem
-	agent *dispatch.Started // a responder or a rework dispatched: the record's worker from then
-	// back returns the run to its first implementation: the spare checkout becomes the run's
-	// again, with the report applied there, and the rework as given.
-	back *publish.Rework
-	// warns are the publishing's own, beside its agent's.
-	warns []string
-}
-
-// warnings are those of the agent the publishing dispatched.
-func (p *publishApply) warnings() []string {
-	if p.agent == nil {
-		return p.warns
-	}
-	return append(p.warns, p.agent.Warnings...)
-}
-
-// recordChangedError is returned when the record changed before the publisher could record its
-// branch names, or a decision: nothing was pushed or dispatched, and the run is skipped for the next refresh to retry.
-type recordChangedError struct{ reason string }
-
-func (e *recordChangedError) Error() string { return e.reason }
-
-// publishUpdate publishes rep's changes, for rec and plans the record's change: IN_REVIEW
-// with the bottom PR once published, WAITING with the refusal when a gate refuses. A failure
-// that is no refusal (a fetch, a record that changed before its branches or a decision were recorded, a push,
-// GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
-// true when the record changed before recording, so nothing is applied to the record.
+// publish publishes rep's changes for rec, o's record as o leaves it so far, and adds to o what
+// becomes of them: IN_REVIEW with the bottom PR once published, WAITING with the refusal when a
+// gate refuses. A failure that is no refusal (a fetch, a record that changed before its branches or
+// a decision were recorded, a push, GitHub) leaves the record awaiting for the next refresh: the
+// reason returned says why, and o.stale is set when the record changed, so nothing is written.
 // A signing agent that would not sign holds the publish: the record's phase stays.
 // Either way a run whose review has passed the gates leaves phase review for awaiting: its
 // reviewer is done. One still in review keeps it, and with it the reviewer's slot (ADR 0028);
 // a WAITING record that waits on a review (a retry that dispatches a reviewer, or one left
 // WAITING in phase review) moves back to IN_PROGRESS so refresh reads the answer and the slot
-// is held.
-// u is the update so far: the report's, or none. members are a batch's.
-// A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
-// awaiting whatever phase an earlier report left.
-func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, rep publish.Report, tool string, force bool) (Update, string) {
-	res, err := d.publishRun(ctx, rec, members, u.rep != nil, rep, tool, force)
-	u.Followups = mergeFollowups(u.Followups, res.followups)
-	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches, stage: res.stage,
-		round: res.round, items: res.items, warns: res.warnings}
+// is held. members are a batch's.
+func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (reason string) {
+	fresh := o.report != ""
+	gated, err := d.publishRun(ctx, o, rec, members, rep, ask)
 	var refusal *publish.Refusal
-	var changed *recordChangedError
+	var gone *notWrittenError
 	switch {
-	case errors.As(err, &refusal) && refusal.Pending && res.agent != nil:
+	case errors.As(err, &refusal) && refusal.Pending && o.agent != nil:
 		// The run is at work again, on the recommendations.
-		u.pub.phase, u.pub.agent, u.Publish = record.PhaseWorking, res.agent, PublishRespond
-		if res.stage == record.StageRework {
-			u.Publish = PublishRework
+		o.phase, o.publish = record.PhaseWorking, PublishRespond
+		if o.stage == record.StageRework {
+			o.publish = PublishRework
 		}
-		return u, ""
+		o.warnings = append(o.warnings, o.agent.Warnings...)
+		return ""
 	case errors.As(err, &refusal) && refusal.Pending:
 		// The review gate waits: on the reviewer dispatched now, or on the one the report has.
-		u.pub.phase, u.Publish = record.PhaseReview, PublishReview
-		resumed := u.From == note.Waiting
-		if resumed {
-			u = u.resumed(refusal.Reason).transition(note.InProgress, refusal.Reason)
+		o.phase, o.publish = record.PhaseReview, PublishReview
+		if o.to == note.Waiting {
+			o.resumed(refusal.Reason)
+			o.summary = refusal.Reason
+			return ""
 		}
-		if res.reviewer == "" {
-			if resumed {
-				return u, ""
-			}
-			return u, refusal.Reason
+		if o.reviewer == "" {
+			return refusal.Reason
 		}
-		u.pub.pane = res.reviewer
-		return u, ""
+		return ""
 	case errors.As(err, &refusal):
-		u = u.transition(note.Waiting, RefusedPrefix+" "+refusal.Error())
-		u.pub.phase, u.Publish = record.PhaseRefused, PublishRefused
-		u.pub.gate, u.pub.stopped = refusal.Gate, res.stopped
-		return u, ""
-	case errors.As(err, &changed):
-		u.pub.stale = true
-		return u, "publish: " + changed.Error() + "; retried next refresh"
+		o.moves(note.Waiting, RefusedPrefix+" "+refusal.Error())
+		o.phase, o.publish, o.gate = record.PhaseRefused, PublishRefused, refusal.Gate
+		return ""
+	case errors.As(err, &gone):
+		o.stale = true
+		return "publish: " + alreadyDone(gone.Error(), o.did()) + "; retried next refresh"
 	case err != nil && signing.Unavailable(err.Error()):
-		// Held: the record stays as it was, or awaiting when this move applies its report,
-		// with its summary naming the hold.
-		held := "signing failed: " + signing.Line(err.Error())
-		summary := HeldPrefix + " " + held
-		u.To = u.From
-		u.Summary, u.Publish = summary, PublishHeld
-		u.pub.phase, u.pub.gate, u.pub.stopped = rec.Phase, rec.Gate, rec.ReviewerStopped
-		if u.rep != nil || rec.Phase == record.PhaseReview && res.gated {
-			u.pub.phase = record.PhaseAwaiting
+		// Held: the record stays as it was, or awaiting when its report is applied now, with its
+		// summary naming the hold.
+		o.held = "signing failed: " + signing.Line(err.Error())
+		o.summary, o.publish, o.phase = HeldPrefix+" "+o.held, PublishHeld, rec.Phase
+		if fresh || rec.Phase == record.PhaseReview && gated {
+			o.phase = record.PhaseAwaiting
 		}
-		u.pub.held, u.pub.summary = held, summary
-		return u, summary + "; retried next refresh"
+		return o.summary + "; retried next refresh"
 	case err != nil:
-		u.pub.phase, u.Publish = record.PhaseAwaiting, PublishAwaiting
-		if u.rep == nil && rec.Phase == record.PhaseReview && !res.gated {
-			u.pub.phase = record.PhaseReview
+		o.phase, o.publish = record.PhaseAwaiting, PublishAwaiting
+		if !fresh && rec.Phase == record.PhaseReview && !gated {
+			o.phase = record.PhaseReview
 		}
-		return u, "publish: " + err.Error() + "; retried next refresh"
+		return "publish: " + err.Error() + "; retried next refresh"
 	}
-	u = u.transition(note.InReview, "in review: "+res.prs[0])
-	u.PR, u.pub.pr = res.prs[0], res.prs[0]
-	u.Publish = PublishDone
-	u.pub.phase = record.PhasePublished
-	u.Branches = res.branches
-	u.Forced = res.forced
-	u.pub.ok = true
-	u.pub.forced = res.forced
-	return u, ""
+	if o.to == note.Waiting {
+		o.resumed("in review: " + o.pr) // a refused run the developer published: unblocked, then in review
+	}
+	o.moves(note.InReview, "in review: "+o.pr)
+	o.phase, o.publish = record.PhasePublished, PublishDone
+	return ""
 }
 
-// publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
-// fresh says the report was applied in this update: the review gate then judges the run as
-// awaiting, whatever phase an earlier report left on rec.
-func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, rep publish.Report, tool string, force bool) (published, error) {
-	var out published
+// publishRun publishes the changes of rec's run and says in o what it pushed, opened, dispatched
+// and filed. A gate's no is a *publish.Refusal. gated says that no reviewer is still awaited: the
+// gates passed, or the response its review asks for could not be dispatched though no agent is at
+// work. A report applied just now (o.report) has had no reviewer yet: the review gate judges the
+// run as awaiting, whatever phase an earlier report left on rec.
+func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, members []*record.Record, rep publish.Report, ask Ask) (gated bool, err error) {
+	fresh, force := o.report != "", ask.Force
 	changes := rep.Changes
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	repo := owner + "/" + name
 	project := d.Projects.Project(repo).Path
 	switch {
 	case project == "":
-		return out, errors.New("the project's checkout is not known")
+		return gated, errors.New("the project's checkout is not known")
 	case d.GH == nil || d.JJ == nil || d.Git == nil:
-		return out, errors.New("jj, git and gh are needed to publish")
-	case d.Store == nil || d.Date == "":
-		return out, errors.New("a record store and date are needed to publish")
+		return gated, errors.New("jj, git and gh are needed to publish")
 	}
 	// Every jj command below runs in the publisher's repository: a git project's own (publisher.go).
 	checkout := project
-	project, err := d.PublisherRepo(ctx, repo, checkout)
+	project, err = d.publisherRepo(ctx, repo, checkout)
 	if err != nil {
-		return out, err
+		return gated, err
 	}
 	jj := func(args ...string) (string, error) {
-		b, err := d.SigningJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		b, err := d.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
 	// A clone's bookmarks are fetched under qm/<run>/; a workspace's are the worker's own names.
 	prefix := ""
 	if dispatch.IsClone(rec.WS) {
-		if err := d.FetchRun(ctx, checkout, project, rec.WS, run); err != nil {
-			return out, fmt.Errorf("fetching the run's commits: %w", err)
+		if err := d.fetchRun(ctx, checkout, project, rec.WS, run); err != nil {
+			return gated, fmt.Errorf("fetching the run's commits: %w", err)
 		}
 		prefix = "qm/" + run + "/"
 	}
 	api := ghstack.New(d.GH)
 	trunk, err := api.DefaultBranch(ctx, repo)
 	if err != nil {
-		return out, err
+		return gated, err
 	}
 	if _, err := jj("git", "fetch", "--remote", "origin"); err != nil {
-		return out, fmt.Errorf("fetching origin: %w", err)
+		return gated, fmt.Errorf("fetching origin: %w", err)
 	}
 	// Trunk is origin's, never a local bookmark: in a workspace run the worker may have moved any.
 	remote, err := headsOf(jj, true)
 	if err != nil {
-		return out, err
+		return gated, err
 	}
 	base := remote[trunk]
 	if base == "" {
-		return out, fmt.Errorf("origin has no branch %s", trunk)
+		return gated, fmt.Errorf("origin has no branch %s", trunk)
 	}
 	local, err := headsOf(jj, false)
 	if err != nil {
-		return out, err
+		return gated, err
 	}
 
 	facts := publish.Facts{Trunk: trunk}
@@ -254,7 +174,7 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	if len(changes) > 0 && local[prefix+changes[0].Bookmark] != "" {
 		fork, err := jj("log", "--no-graph", "-r", "latest(fork_point("+base+" | "+local[prefix+changes[0].Bookmark]+") ~ root())", "-T", "commit_id")
 		if err != nil {
-			return out, err
+			return gated, err
 		}
 		facts.Fork = strings.TrimSpace(fork)
 	}
@@ -268,10 +188,10 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 			complete = false
 		} else if below != "" { // "" with no fork point, which the gate refuses
 			if h.OnBelow, err = holds(jj, below+" & ::"+h.Commit); err != nil {
-				return out, err
+				return gated, err
 			}
 			if h.Ahead, err = holds(jj, h.Commit+" ~ ::"+below); err != nil {
-				return out, err
+				return gated, err
 			}
 			below = h.Commit
 		}
@@ -279,15 +199,15 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	}
 	gitDir, err := jj("git", "root")
 	if err != nil {
-		return out, err
+		return gated, err
 	}
 	gitDir = strings.TrimSpace(gitDir)
 	if complete {
 		if facts.Merges, err = holds(jj, "merges() & ("+facts.Fork+".."+below+")"); err != nil {
-			return out, err
+			return gated, err
 		}
 		if facts.Paths, facts.Lines, err = d.diffStat(ctx, gitDir, facts.Fork, below); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 	pol := d.Publish(repo)
@@ -297,27 +217,27 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		r.Phase = record.PhaseAwaiting
 		judged = &r
 	}
-	ask := &asker{Deps: d, rec: rec, members: members, repo: repo, tool: tool, outcomes: rec.Decisions, warnings: &out.warnings}
+	asks := &asker{Deps: d, was: o.was, rec: rec, members: members, repo: repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}
 	// The rework comes first: a review reads what it leaves. As a response, it is dispatched
 	// only for a record at work, and never past a force. It waits on the gates no force passes.
 	if complete && !force && (fresh || judged.State == note.InProgress) && len(facts.Taken) == 0 {
 		rework, err := d.reworkStage(ctx, judged, members, repo)
 		if err != nil {
-			return out, err
+			return gated, err
 		}
 		if rework != nil {
 			if r, _ := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches}); r == nil || r.Gate == publish.GateDeny || r.Gate == publish.GateSize {
-				worth, err := ask.worthReworking(ctx, len(facts.Paths), facts.Lines, rep.Lessons)
+				worth, err := asks.worthReworking(ctx, len(facts.Paths), facts.Lines, rep.Lessons)
 				if err != nil {
-					return out, err
+					return gated, err
 				}
 				if worth {
 					agent, err := d.rework(ctx, judged, repo, *rework, gitDir, facts.Fork, below, rep.Lessons)
 					if err != nil {
-						return out, fmt.Errorf("dispatching the rework: %w", err)
+						return gated, fmt.Errorf("dispatching the rework: %w", err)
 					}
-					out.agent, out.stage = &agent, record.StageRework
-					return out, &publish.Refusal{Gate: string(record.StageRework), Reason: "awaiting the rework", Pending: true}
+					o.agent, o.stage = &agent, record.StageRework
+					return gated, &publish.Refusal{Gate: string(record.StageRework), Reason: "awaiting the rework", Pending: true}
 				}
 			}
 		}
@@ -325,94 +245,94 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	// No rework supersedes this report now: its follow-ups are filed, those held back too
 	// (followUps leaves out what the record has).
 	if len(rep.Followups) > 0 && (judged.Stage == "" || judged.Stage == record.StageImplement) {
-		var warnings []string
-		out.followups, warnings = d.followUps(ctx, judged, rep)
-		out.warnings = append(out.warnings, warnings...)
+		filed, warnings := d.followUps(ctx, judged, rep)
+		o.followups = mergeFollowups(o.followups, filed)
+		o.warnings = append(o.warnings, warnings...)
 		with := judged.Clone()
-		with.Followups = mergeFollowups(judged.Followups, out.followups)
+		with.Followups = mergeFollowups(judged.Followups, filed)
 		judged = with
 	}
 	var stage *config.ReviewStage
 	if complete {
 		if stage, err = d.reviewStage(ctx, rec, members, repo); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 	if stage != nil {
 		if err := d.reviewFacts(ctx, &facts, judged, repo, run); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Review: stage != nil, Published: rec.Branches, Force: force})
 	if stage != nil && facts.Reviewed() {
-		out.round = max(judged.ReviewRound, 1)
-		out.items = publish.SetRound(judged.Recommendations, out.round, facts.Recommendations.Items)
+		o.round = max(judged.ReviewRound, 1)
+		o.items = publish.SetRound(judged.Recommendations, o.round, facts.Recommendations.Items)
 		// The loop, counted here and by no agent: a response follows only a review that is not
 		// the last, and asks something the response before did not answer. It comes before a
 		// blocking item refuses the run, and before advice is published. Only a record at work, or
 		// one this update moves back there, is given an agent: never a refused one.
 		if !force && (fresh || judged.State == note.InProgress) && (r == nil || r.Gate == publish.GateReview) &&
-			out.round < stage.MaxRounds() && publish.ResponseDue(out.items, out.round) {
+			o.round < stage.MaxRounds() && publish.ResponseDue(o.items, o.round) {
 			// Only a review whose response is due is asked about, so an answer never makes one due.
-			ended, err := ask.nothingNew(ctx, out.items, out.round)
+			ended, err := asks.nothingNew(ctx, o.items, o.round)
 			if err != nil {
-				return out, err
+				return gated, err
 			}
 			if !ended {
-				agent, err := d.respond(ctx, judged, members, repo, out.items, out.round)
+				agent, err := d.respond(ctx, judged, members, repo, o.items, o.round)
 				if err != nil {
 					// The run is between two stages, and holds no slot, unless the reviewer still runs.
 					var kept *dispatch.Kept
-					out.gated = !errors.As(err, &kept) || !kept.Running()
-					return out, fmt.Errorf("dispatching the response: %w", err)
+					gated = !errors.As(err, &kept) || !kept.Running()
+					return gated, fmt.Errorf("dispatching the response: %w", err)
 				}
-				out.agent, out.stage = &agent, record.StageRespond
-				return out, &publish.Refusal{Gate: publish.GateReview, Reason: "awaiting the response to the review", Pending: true}
+				o.agent, o.stage = &agent, record.StageRespond
+				return gated, &publish.Refusal{Gate: publish.GateReview, Reason: "awaiting the response to the review", Pending: true}
 			}
 		}
 	}
 	if r != nil {
 		if r.Gate == publish.GateReview {
 			if facts.ReviewFault == "" && !facts.Reviewed() {
-				out.stopped = facts.ReviewerStopped
+				o.reviewerStopped = facts.ReviewerStopped
 			}
 			if r.Pending {
-				if out.reviewer, err = d.review(ctx, judged, members, repo, *stage, jj, gitDir, base, below, changes, facts.Commits); err != nil {
-					return out, err
+				if o.reviewer, err = d.review(ctx, judged, members, repo, *stage, jj, gitDir, base, below, changes, facts.Commits); err != nil {
+					return gated, err
 				}
-				if out.reviewer != "" {
-					out.round = judged.ReviewRound + 1
+				if o.reviewer != "" {
+					o.round = judged.ReviewRound + 1
 				}
 			}
-			out.stage = record.StageReview
-			return out, r
+			o.stage = record.StageReview
+			return gated, r
 		}
 		// Another gate's no with a review still to come leaves the stage where it is.
 		if stage == nil {
-			out.stage = record.StagePublish
+			o.stage = record.StagePublish
 		}
-		return out, r
+		return gated, r
 	}
-	out.gated, out.stage = true, record.StagePublish
+	gated, o.stage = true, record.StagePublish
 	for _, f := range forced {
-		out.forced = append(out.forced, f.Gate)
+		o.forced = append(o.forced, f.Gate)
 	}
 
 	// Only a run's first publish is rebased: an open PR's branch is never rewritten by one.
 	if facts.Fork != base && len(facts.Taken) == 0 {
 		if err := rebase(jj, facts.Fork, base, below, prefix+changes[len(changes)-1].Bookmark); err != nil {
-			return out, err
+			return gated, err
 		}
 		if local, err = headsOf(jj, false); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 	if pol.Format != nil {
 		if err := d.format(ctx, project, rec.WS, pol.Format, base, prefix, changes); err != nil {
-			return out, err
+			return gated, err
 		}
 		if local, err = headsOf(jj, false); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 	refs := allowedRefs(rec, members)
@@ -424,11 +344,11 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	}
 	moved, err := d.reusePublished(ctx, jj, gitDir, on, prefix, changes, local, remote, &keep)
 	if err != nil {
-		return out, err
+		return gated, err
 	}
 	if moved {
 		if local, err = headsOf(jj, false); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 	// What origin has is published, signed then: rewriting or signing it again would remake it, and
@@ -438,29 +358,29 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	}
 	// No conflicted commit is ever signed or pushed: a worker's, or one a rebase left.
 	if conflicted, err := holds(jj, "conflicts() & ("+unpublished()+")"); err != nil {
-		return out, err
+		return gated, err
 	} else if conflicted {
-		return out, &publish.Refusal{Gate: gateSign, Reason: "a commit to publish is conflicted"}
+		return gated, &publish.Refusal{Gate: gateSign, Reason: "a commit to publish is conflicted"}
 	}
 	// A failure part way leaves some commits rewritten, unsigned and unpushed: the next try
 	// rewrites the rest, and a rewritten one needs nothing more.
 	if hasUnpub, err := holds(jj, unpublished()); err != nil {
-		return out, err
+		return gated, err
 	} else if hasUnpub {
 		if err := d.rewrite(ctx, jj, unpublished(), &keep); err != nil {
-			return out, err
+			return gated, err
 		}
 		if local, err = headsOf(jj, false); err != nil {
-			return out, err
+			return gated, err
 		}
 		if _, err := jj("sign", "-r", unpublished()); err != nil {
 			if signing.Unavailable(err.Error()) {
-				return out, err // held, not refused
+				return gated, err // held, not refused
 			}
-			return out, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
+			return gated, &publish.Refusal{Gate: gateSign, Reason: firstLine(err.Error())}
 		}
 		if local, err = headsOf(jj, false); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
 
@@ -468,14 +388,14 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 	for i, c := range changes {
 		names[i] = c.Bookmark
 	}
-	if err := d.recordBranches(ctx, rec, tool, names); err != nil {
-		return out, err
+	if err := d.recordBranches(ctx, o.was, ask, names); err != nil {
+		return gated, err
 	}
 
 	for _, c := range changes {
 		head := local[prefix+c.Bookmark]
 		if old, ok := remote[c.Bookmark]; ok && head == old {
-			out.branches = append(out.branches, c.Bookmark)
+			o.pushed = append(o.pushed, c.Bookmark)
 			continue
 		}
 		args := []string{"--git-dir", gitDir, "push", "--porcelain", "origin"}
@@ -483,91 +403,61 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 			args = append(args, "--force-with-lease=refs/heads/"+c.Bookmark+":"+old)
 		}
 		if _, err := d.Git(ctx, append(args, head+":refs/heads/"+c.Bookmark)...); err != nil {
-			return out, fmt.Errorf("pushing %s: %w", c.Bookmark, err)
+			return gated, fmt.Errorf("pushing %s: %w", c.Bookmark, err)
 		}
-		out.branches = append(out.branches, c.Bookmark)
+		o.pushed = append(o.pushed, c.Bookmark)
 	}
 
 	var numbers []int
+	var prs []string
 	baseBranch := trunk
 	for i, c := range changes {
 		body := publish.Body(c.Body, rec.ID, refs, forced...)
 		if i == 0 { // the bottom PR is the record's
-			listed := out.items
+			listed := o.items
 			if listed == nil {
 				listed = judged.Recommendations
 			}
 			body = publish.WithRework(body, rec.Rework, private(rec, members))
-			body = publish.WithDecisions(body, ask.outcomes, max(out.round, judged.ReviewRound))
+			body = publish.WithDecisions(body, asks.outcomes, max(o.round, judged.ReviewRound))
 			body = publish.WithRecommendations(body, judged.Earlier, listed)
 			body = publish.WithFollowups(body, followupLinks(judged.Followups))
 		}
 		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)
 		if err != nil {
-			return out, err
+			return gated, err
 		}
 		numbers = append(numbers, p.Number)
-		out.prs = append(out.prs, p.URL)
+		prs = append(prs, p.URL)
 		baseBranch = c.Bookmark
 	}
 	if len(numbers) > 1 {
 		if err := api.Stack(ctx, repo, numbers); err != nil {
-			return out, err
+			return gated, err
 		}
 	}
-	return out, nil
+	o.pr = prs[0]
+	return gated, nil
 }
 
-// recordBranches adds names to rec's `branches` (merged with those it has) before the first push,
-// as recordUnchanged does.
-func (d Deps) recordBranches(ctx context.Context, rec *record.Record, tool string, names []string) error {
-	return d.recordUnchanged(ctx, rec, tool, "branches recorded", func(r *record.Record) bool {
-		merged := mergeBranches(r.Branches, names)
-		same := slices.Equal(merged, r.Branches)
-		r.Branches = merged
-		return !same
-	})
-}
-
-// recordUnchanged makes edit on rec's record in one engine mutation, whose headline is what, only
-// while the record still matches what was read: same state, ref, marker, report hash, phase, and
-// (when WAITING) summary. If the record changed meanwhile, nothing is written and a
-// *recordChangedError says why. edit reports whether it changed the record.
-func (d Deps) recordUnchanged(ctx context.Context, rec *record.Record, tool, what string, edit func(*record.Record) bool) error {
-	_, err := d.Store.Mutate(ctx, d.Date, tool, func(tx *record.Tx) (string, error) {
-		r, err := tx.Get(rec.ID)
-		if errors.Is(err, record.ErrNotFound) {
-			return "", &recordChangedError{"it is gone since refresh read it"}
-		}
-		if err != nil {
-			return "", err
-		}
-		if r.State != rec.State {
-			return "", &recordChangedError{fmt.Sprintf("it moved from %s to %s since refresh read it", rec.State, r.State)}
-		}
-		if rec.State == note.Waiting && r.Summary != rec.Summary {
-			return "", &recordChangedError{"its summary changed since refresh read it"}
-		}
-		if rec.Ref != (note.Ref{}) && r.Ref.String() != rec.Ref.String() {
-			return "", &recordChangedError{fmt.Sprintf("its ref changed from %s since refresh read it", rec.Ref)}
-		}
-		if r.WS != rec.WS || r.Pane != rec.Pane {
-			return "", &recordChangedError{"its marker changed since refresh read it"}
-		}
-		if r.Report != rec.Report {
-			return "", &recordChangedError{"its report changed since refresh read it"}
-		}
-		if r.Phase != rec.Phase {
-			return "", &recordChangedError{"its phase changed since refresh read it"}
-		}
-		if edit(r) {
-			if err := tx.Update(r); err != nil {
-				return "", err
-			}
-		}
-		return rec.ID + " " + what, nil
+// recordBranches adds names to the `branches` of was's record, before the first push.
+func (d Deps) recordBranches(ctx context.Context, was *record.Record, ask Ask, names []string) error {
+	_, _, err := d.update(ctx, was, ask, was.ID+" branches recorded", func(r *record.Record) error {
+		r.Branches = mergeBranches(r.Branches, names)
+		return nil
 	})
 	return err
+}
+
+// mergeBranches is had with every branch of pushed it lacks, in order.
+func mergeBranches(had, pushed []string) []string {
+	out := slices.Clone(had)
+	for _, b := range pushed {
+		if !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // allowedRefs is the issues rec's run may close: its own ref and, for a batch, its members'.
@@ -896,7 +786,7 @@ func (d Deps) format(ctx context.Context, project, ws string, argv []string, bas
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	jj := func(args ...string) (string, error) {
-		b, err := d.SigningJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		b, err := d.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
 	// checkout adds a workspace named qm-publish-<run>-<what> at rev, and returns its directory
@@ -951,7 +841,7 @@ func (d Deps) format(ctx context.Context, project, ws string, argv []string, bas
 			done()
 			return &publish.Refusal{Gate: gateFormat, Reason: fmt.Sprintf("%s: %s", c.Bookmark, firstLine(err.Error()))}
 		}
-		_, err = d.SigningJJ(ctx, "-R", dir, "squash", "--use-destination-message")
+		_, err = d.signingJJ(ctx, "-R", dir, "squash", "--use-destination-message")
 		done()
 		if err != nil {
 			return err

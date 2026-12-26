@@ -20,14 +20,6 @@ import (
 // which run reads from the working directory and parses through publish.ParseReport as hostile
 // input (ADR 0025, spec §9.2).
 
-// Has reports whether rec has a run to look at. Its worker is sandboxed, so it reports through
-// its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
-// again (vocab.PhaseTraits).
-func (d Deps) Has(rec *record.Record) bool {
-	return rec.WS != "" && d.Harnesses[rec.Harness].Sandbox != "" &&
-		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))
-}
-
 func reportWasRefused(rec *record.Record) bool {
 	return rec.State == note.Waiting && rec.Phase == record.PhaseRefusedReport
 }
@@ -154,32 +146,4 @@ func (d Deps) bookmarkOf(ctx context.Context, ws, name string) error {
 		}
 	}
 	return errors.New("the clone has no such bookmark")
-}
-
-// reportApply is a report's part of an update: its hash, the hash the record had when read, and
-// whether it marks the record awaiting publication (IN_REVIEW) rather than moving it (WAITING).
-type reportApply struct {
-	hash, was string
-	awaiting  bool
-	// items are the record's recommendations with the report's responses; nil leaves them.
-	items []publish.ReviewItem
-	// rework is the record's rework after a report of it, nil leaves it.
-	rework *publish.Rework
-}
-
-// reportUpdate plans applying rep to rec, in progress with a sandboxed harness: WAITING moves it
-// with the sanitised summary; IN_REVIEW only marks it awaiting publication (the publisher moves
-// it, with its PR) and keeps the report's hash.
-func reportUpdate(u Update, rec *record.Record, rep publish.Report) Update {
-	u.rep = &reportApply{hash: rep.Hash, was: rec.Report, awaiting: rep.State == publish.ReportInReview}
-	u.Report = rep.Hash
-	if rep.State == publish.ReportWaiting {
-		u.phase, _ = record.AskedPhase(rep.Summary) // ParseReport checked it
-		return u.transition(note.Waiting, rep.Summary)
-	}
-	u.To = u.From
-	u.phase = record.PhaseAwaiting
-	u.Publish = PublishAwaiting
-	u.Summary = rep.Summary
-	return u
 }

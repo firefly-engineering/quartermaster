@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -88,7 +89,7 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
-		p.moves = append(p.moves, move{Applied: Applied{Item: rec.ID, Ref: ref, From: rec.State.String(), To: rec.State.String(), Pane: rec.Pane, Tab: tab},
+		p.moves = append(p.moves, move{Applied: Applied{Applied: run.Applied{Item: rec.ID, Ref: ref, From: rec.State.String(), To: rec.State.String()}, Pane: rec.Pane, Tab: tab},
 			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane})
 	}
 }
@@ -138,7 +139,7 @@ func (p Plan) applyOldPanes(tx *record.Tx) (applied []Applied, skipped []Skipped
 		if err := tx.Update(r); err != nil {
 			return applied, skipped, err
 		}
-		a := Applied{Item: r.ID, From: r.State.String(), To: r.State.String(), Pane: op.pane, Tab: op.tab}
+		a := Applied{Applied: run.Applied{Item: r.ID, From: r.State.String(), To: r.State.String()}, Pane: op.pane, Tab: op.tab}
 		if r.Ref != (tracker.Ref{}) {
 			a.Ref = r.Ref.String()
 		}

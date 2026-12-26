@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // Triage keeps each configured project's triage candidates (ADR 0018) as records of kind
@@ -346,7 +347,7 @@ func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err
 		if err := tx.Create(n); err != nil {
 			return nil, err.Error(), nil
 		}
-		return &Applied{Item: n.ID, Ref: o.ref.String(), To: note.Todo.String(), Summary: o.title}, "", nil
+		return &Applied{Applied: run.Applied{Item: n.ID, Ref: o.ref.String(), To: note.Todo.String(), Summary: o.title}}, "", nil
 	}
 	if r.Kind != record.KindTriage {
 		return nil, "", nil // tracked elsewhere: an issue's own record
@@ -376,7 +377,7 @@ func (o triageOp) apply(tx *record.Tx, date string) (a *Applied, why string, err
 	if err := tx.Update(r); err != nil {
 		return nil, err.Error(), nil
 	}
-	return &Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: r.State.String(), Summary: summary}, "", nil
+	return &Applied{Applied: run.Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: r.State.String(), Summary: summary}}, "", nil
 }
 
 // closeRecord moves r, the triage record of o's ref, to DONE with o's summary.
@@ -393,7 +394,7 @@ func (o triageOp) closeRecord(tx *record.Tx, r *record.Record, date string) (a *
 	if err := tx.Update(r); err != nil {
 		return nil, err.Error(), nil
 	}
-	return &Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: note.Done.String(), Summary: o.summary}, "", nil
+	return &Applied{Applied: run.Applied{Item: r.ID, Ref: o.ref.String(), From: from.String(), To: note.Done.String(), Summary: o.summary}}, "", nil
 }
 
 // relabelRecord replaces the labels of r, the record of o's ref, with the issue's, when r is an
@@ -407,7 +408,7 @@ func (o triageOp) relabelRecord(tx *record.Tx, r *record.Record) (a *Applied, wh
 		return nil, err.Error(), nil
 	}
 	summary := "relabelled: " + cmp.Or(strings.Join(o.labels, ", "), "(none)")
-	return &Applied{Item: r.ID, Ref: o.ref.String(), From: r.State.String(), To: r.State.String(), Summary: summary}, "", nil
+	return &Applied{Applied: run.Applied{Item: r.ID, Ref: o.ref.String(), From: r.State.String(), To: r.State.String(), Summary: summary}}, "", nil
 }
 
 // triaged reports whether the triage step runs: the Reconciler has a tracker to list from.

@@ -130,11 +130,11 @@ func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, 
 	if rec.Pane == "" {
 		return "its pane is not recorded", nil
 	}
-	stopped, reason := d.Worker(ctx, rec.Pane, rec.WS)
-	if stopped.Summary == "" && strings.HasPrefix(reason, "rex: ") {
+	stopped, reason := d.worker(ctx, rec.Pane, rec.WS)
+	if stopped.summary == "" && strings.HasPrefix(reason, "rex: ") {
 		return "", errors.New(reason)
 	}
-	return stopped.Summary, nil
+	return stopped.summary, nil
 }
 
 // review answers the review gate's wait for rec's run: the reviewer's pane when it dispatches

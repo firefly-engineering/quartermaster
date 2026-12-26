@@ -154,9 +154,9 @@ func TestTriageClosesRecordsThatLeave(t *testing.T) {
 	v.add("r-6", "state: TODO\nkind: issue\nrepo: o/r\nref: o/r#6\ntitle: six, an issue's own record\n")
 	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	want := []Applied{
-		{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: closed as not planned"},
-		{Item: "r-2", Ref: "o/r#2", From: "IN_PROGRESS", To: "DONE", Summary: "left triage: labelled wontfix"},
-		{Item: "r-3", Ref: "o/r#3", From: "WAITING", To: "DONE", Summary: "left triage: waiting on the reporter (needs-info)"},
+		{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: closed as not planned"}},
+		{Applied: run.Applied{Item: "r-2", Ref: "o/r#2", From: "IN_PROGRESS", To: "DONE", Summary: "left triage: labelled wontfix"}},
+		{Applied: run.Applied{Item: "r-3", Ref: "o/r#3", From: "WAITING", To: "DONE", Summary: "left triage: waiting on the reporter (needs-info)"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v\nwant %+v", applied, want)
@@ -190,8 +190,8 @@ func TestTriageClosesRecordsOfUnnamedProjects(t *testing.T) {
 	v.add("r-2", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: two\n")
 	applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, config.Projects{})
 	want := []Applied{
-		{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"},
-		{Item: "r-2", Ref: "o/r#2", From: "TODO", To: "TODO", Summary: "relabelled: needs-triage"},
+		{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"}},
+		{Applied: run.Applied{Item: "r-2", Ref: "o/r#2", From: "TODO", To: "TODO", Summary: "relabelled: needs-triage"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) || len(skipped) != 0 {
 		t.Errorf("applied %+v, skipped %+v\nwant %+v", applied, skipped, want)
@@ -230,9 +230,9 @@ func TestTriageReopensItsOwnRecords(t *testing.T) {
 	v.add("r-4", "state: DROPPED\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: dropped by the user\nsummary: not now\nclosed: 2026-10-01\n")
 	applied, _, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
 	want := []Applied{
-		{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "DONE"}, // the finished triage's pane, gone from rex
-		{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "TODO", Summary: "needs triage again: needs triage again"},
-		{Item: "r-3", Ref: "o/r#3", From: "TODO", To: "TODO", Summary: "retitled: renamed"},
+		{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "DONE"}}, // the finished triage's pane, gone from rex
+		{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "DONE", To: "TODO", Summary: "needs triage again: needs triage again"}},
+		{Applied: run.Applied{Item: "r-3", Ref: "o/r#3", From: "TODO", To: "TODO", Summary: "retitled: renamed"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v\nwant %+v", applied, want)
@@ -627,7 +627,7 @@ func TestTriageTodoDeadSendPane(t *testing.T) {
 		v := newVault(t)
 		v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p1\n")
 		applied, skipped, _ := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
-		want := []Applied{{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO", Pane: "w1/p1"}}
+		want := []Applied{{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO"}, Pane: "w1/p1"}}
 		if !slices.EqualFunc(applied, want, func(a, b Applied) bool {
 			return equalApplied(a, b) && a.Pane == b.Pane
 		}) {
@@ -684,8 +684,8 @@ func TestTriageTodoDeadSendPane(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []Applied{
-			{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO"}, // the pane of an agent not the triage's own
-			{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"},
+			{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO"}}, // the pane of an agent not the triage's own
+			{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "DONE", Summary: "left triage: labelled ready-for-agent"}},
 		}
 		if !slices.EqualFunc(applied, want, equalApplied) || len(skipped) != 0 || rx.Writes() != "" {
 			t.Errorf("applied %+v, skipped %+v, want %+v", applied, skipped, want)

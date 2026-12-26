@@ -260,13 +260,13 @@ func TestRefreshClosesFinishedDispatch(t *testing.T) {
 	}{
 		{name: "idle", state: "DROPPED", pane: "w1/p1", close: true,
 			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", ws, 1)) },
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Tab: "w1/t1", Workspace: ws}},
+			apply: &refresh.Applied{Applied: run.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED"}, Pane: "w1/p1", Tab: "w1/t1", Workspace: ws}},
 		{name: "a DONE record", state: "DONE", pane: "w1/p1", close: true,
 			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "idle", ws, 1)) },
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DONE", To: "DONE", Pane: "w1/p1", Tab: "w1/t1", Workspace: ws}},
+			apply: &refresh.Applied{Applied: run.Applied{Item: "old-form", Ref: "acme/web#13", From: "DONE", To: "DONE"}, Pane: "w1/p1", Tab: "w1/t1", Workspace: ws}},
 		{name: "its pane gone", state: "DROPPED", pane: "w1/p1",
 			setup: func(h fakeRex) { h.agents() },
-			apply: &refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Pane: "w1/p1", Workspace: ws}},
+			apply: &refresh.Applied{Applied: run.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED"}, Pane: "w1/p1", Workspace: ws}},
 		{name: "working", state: "DROPPED", pane: "w1/p1",
 			setup: func(h fakeRex) { h.agents(rexAgent("omp", "web-13", "working", ws, 1)) },
 			skip:  "its worker web-13 in pane w1/p1 is working: its tab closes once it is idle or done"},
@@ -391,7 +391,7 @@ func (d Deps) refreshCheckout(t *testing.T) (applied *refresh.Applied, skip stri
 // checkRemoved checks that a refresh removed ws and dropped it from the record, and committed that.
 func (d Deps) checkRemoved(t *testing.T, applied *refresh.Applied, skip, ws string) {
 	t.Helper()
-	if want := (refresh.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED", Workspace: ws}); applied == nil ||
+	if want := (refresh.Applied{Applied: run.Applied{Item: "old-form", Ref: "acme/web#13", From: "DROPPED", To: "DROPPED"}, Workspace: ws}); applied == nil ||
 		applied.Item != want.Item || applied.Ref != want.Ref || applied.From != want.From || applied.To != want.To ||
 		applied.Pane != "" || applied.Workspace != want.Workspace || skip != "" {
 		t.Errorf("applied %+v, skipped %q; want %+v", applied, skip, want)
@@ -734,7 +734,7 @@ func TestRefreshUntrustsCheckout(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, nil)
 	d.Config.Harness = map[string]config.Harness{"agy": {Kind: "antigravity", TrustFile: "/agy/settings.json"}}
-	if got := d.reconciler().TrustFiles; !slices.Equal(got, []string{"/agy/settings.json"}) {
+	if got := d.reconciler(fixtureDate).TrustFiles; !slices.Equal(got, []string{"/agy/settings.json"}) {
 		t.Errorf("trust files %q", got)
 	}
 }
@@ -970,13 +970,13 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 func TestReconcilerDecisions(t *testing.T) {
 	t.Parallel()
 	d := vaultDeps(t, nil)
-	if got := d.reconciler().Run.Decisions; got.Module.Backend != nil || got.WorthReworking != nil || got.NothingNew != nil {
+	if got := d.reconciler(fixtureDate).Run.Decisions; got.Module.Backend != nil || got.WorthReworking != nil || got.NothingNew != nil {
 		t.Errorf("by default: %+v", got)
 	}
 	worth, nothing := 0.7, 0.9
 	d.Decisions = decision.Module{Backend: &decision.Claude{}}
 	d.Config.Decisions = config.Decisions{WorthReworking: &worth, NothingNew: &nothing}
-	if got := d.reconciler().Run.Decisions; got.Module.Backend != d.Decisions.Backend || *got.WorthReworking != worth || *got.NothingNew != nothing {
+	if got := d.reconciler(fixtureDate).Run.Decisions; got.Module.Backend != d.Decisions.Backend || *got.WorthReworking != worth || *got.NothingNew != nothing {
 		t.Errorf("configured: %+v", got)
 	}
 }

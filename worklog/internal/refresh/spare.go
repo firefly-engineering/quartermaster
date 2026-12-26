@@ -6,6 +6,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // spare is a removed spare checkout, to be dropped from its record.
@@ -21,7 +22,7 @@ func (g *gatherer) spares(ctx context.Context, recs []*record.Record, p *Plan) {
 		if rec.SpareWS == "" || !over || rec.Pane != "" && rec.WS != "" {
 			continue
 		}
-		if reason := g.removeCheckout(ctx, rec.SpareWS); reason != "" {
+		if reason := g.deps().RemoveCheckout(ctx, rec, rec.SpareWS); reason != "" {
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Reason: reason})
 			continue
 		}
@@ -48,7 +49,7 @@ func (p Plan) applySpares(tx *record.Tx) (applied []Applied, skipped []Skipped, 
 		if err := tx.Update(r); err != nil {
 			return applied, skipped, err
 		}
-		applied = append(applied, Applied{Item: s.id, From: r.State.String(), To: r.State.String(), Workspace: s.ws})
+		applied = append(applied, Applied{Applied: run.Applied{Item: s.id, From: r.State.String(), To: r.State.String()}, Workspace: s.ws})
 	}
 	return applied, skipped, nil
 }

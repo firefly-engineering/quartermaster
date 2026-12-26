@@ -1126,15 +1126,39 @@ cheap to merge by hand, and the jj history keeps every version.
 
 A sandboxed run's intake and publish ([§9.2]) are serialised by a second lock,
 `<vault>/.quartermaster/worklog/locks/run.lock` (`flock(LOCK_EX)`, waiting until it is free or
-the context ends), which the run module takes itself. `refresh` and `worklog publish` take it at
-the first record with a run to look at, or a follow-up to retry, read that record again under it,
-and hold it until what the run proved is written, so two refreshes (bosun's and one by hand, say)
-or a refresh and a publish never file a follow-up or publish the same report at once. A refresh
-that meets no run takes no lock, so two of them run at once; `worklog reports` takes none. It is
-separate from `vault.lock`, so other tools still mutate the vault while it is held; the lock order
-is always `run.lock` then `vault.lock`. A run's decision ([§9.4]) is asked under `run.lock`, as a
-fetch or a dispatch is, so another `refresh` or `publish` may wait for it, at most `[decisions]
-timeout` each; it is never asked inside a mutation, under `vault.lock`.
+the context ends), which the run module takes itself. The module has one entry, which `refresh`,
+`worklog publish` and `worklog reports` call per record ([ADR 0028]): it takes the lock for a
+record with a run to look at, reads that record again under it, does what the run needs, writes
+the record in a mutation of its own, and releases the lock. A `refresh` first has it file the
+follow-ups the records still owe, each under the lock and written likewise. So two refreshes
+(bosun's and one by hand, say) or a refresh and a publish never file a follow-up or publish the
+same report at once: the second reads what the first wrote. That write is made only while the
+record still is the one the run was judged on (its state, ref, marker, report hash, phase and
+rework, and, when `WAITING`, its summary); otherwise nothing is written, and the run is skipped
+with why until the next refresh. The check is one, for every write a run makes; only the outcome
+of a follow-up's retry goes in without it, as an issue filed is filed. That reason, or the error when
+the vault itself cannot be written, names what the run had done: the branches pushed, the PR, the
+issues filed, and the pane (a rework's checkout too) of an agent it started.
+`worklog publish` prints what a run warns of on stderr, a follow-up not filed for one.
+
+Removing a finished run's checkout, any `ws` a `refresh` drops, takes `run.lock` too, for that
+removal alone, and so does sweeping a project of stale fetch-back bookmarks when it has one: both
+change the project a publish may be working in. The removal reads the record again under the lock,
+and leaves a checkout whose record changed, by the check above, or no longer names it: a run may be
+at work there again.
+
+A `refresh` settles the runs while it gathers its evidence, before the mutation that writes the
+rest, so it may make several commits; it reports them all together. One that fails part way
+names in its error the records already written; a record that cannot be written is skipped with
+why, and stops nothing. The follow-ups owed are filed before any record is checked, so a publish
+of the same refresh lists them, and a batch is checked after its members, whose moves it counts.
+A refresh that meets no run, and has no checkout to remove or bookmark to sweep, takes no lock, so
+two of them run at once; `worklog reports` takes none. The move of an unsandboxed run whose
+worker stopped takes none either: it files and publishes nothing. The lock is separate from
+`vault.lock`, so other tools still mutate the vault while it is held; the lock order is always
+`run.lock` then `vault.lock`. A run's decision ([§9.4]) is asked under `run.lock`, as a fetch or
+a dispatch is, so another `refresh` or `publish` may wait for it, at most `[decisions] timeout`
+each; it is never asked inside a mutation, under `vault.lock`.
 
 ### 7.1 GitHub's ETag cache
 
@@ -1711,7 +1735,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      in the PR body.
      **The publisher** then publishes a record awaiting publication, in the same `refresh` or a
      later one, or for one record with `worklog publish [--force] <id>`, a command and not a tool,
-     since forcing is the developer's call. It does for that record what a `refresh` does with its run
+     since forcing is the developer's call. Both have the run module settle the run, which writes the
+     record itself ([§7]). The command does for that record what a `refresh` does with its run
      (a report not applied yet is taken in first) and, besides, tries a refused run again from the
      report applied. No model runs in it (a decision,
      below, may spare the run a stage, never pass a gate), and nothing of the worker's runs:
@@ -1787,7 +1812,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      with nothing to force. A lost connection is first tried once more, a second later; a refusal
      is not. The failure is recognised by jj's and ssh-keygen's wording. Any other signing
      failure (no key configured, a key the agent does not hold) is the refusal above; so is an
-     agent that is not running at all, which ssh-keygen words as a key it cannot find. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still matches what was read (state, ref, marker, report hash, phase and, when `WAITING`, summary); if the record changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
+     agent that is not running at all, which ssh-keygen words as a key it cannot find. Before the first push, one engine mutation adds the branch names about to be pushed to the record's `branches` (merged with those it has), on the record as it then is, only while the record still is the one the run was judged on ([§7]); if it changed meanwhile, nothing is pushed and the run is skipped with why. Each is pushed with git,
      from the project's store, under the name the worker reported (`--force-with-lease` on a branch
      the run published before), and gets one PR through `gh api`: opened, or updated (title, body,
      and base when it changed) when the branch has an open one, each on the one below and the bottom on trunk; several
@@ -1871,7 +1896,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        cap or a failing model costs the run one try and holds nothing up. The
        outcome stands if the config changes meanwhile; a claim starts a new run, which asks anew;
      - no answer because of a cap or a failure is a `warnings` line of that `refresh`, which bosun's
-       tick prints. `worklog publish` prints none, but the record has the `cause` and `reason`;
+       tick prints, or a line on stderr of `worklog publish`; the record has the `cause` and `reason`;
      - its input is JSON, so no part of it passes for another. An issue that cannot be read is not
        asked about: a `warnings` line, and the code's default;
      - **nothing is asked of a run that may hold a private tracker's text** ([ADR 0017]): a private
@@ -2030,6 +2055,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      project's agy profiles (`qm-<owner>-<repo>-agy`, `qm-<owner>-<repo>-review-agy`).
      A sandboxed run's jj workspace (`sandbox_checkout = "workspace"`) is removed as any
      workspace is, with no fetch: its commits are in the project's store already.
+     The run module removes the checkout, when `refresh`, which closed the tab, asks it to.
      A **clone** ([ADR 0025]) is not forgotten, there is nothing to forget in the project: its
      commits are fetched into the project's checkout first. The clone is the worker's, so
      `refresh` never runs git or jj in it, nor with it as the working directory (its config could

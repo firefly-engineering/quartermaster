@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // Reports is `worklog reports`: the hashes, by record id, of the sandboxed runs' report files
@@ -16,5 +18,15 @@ func (d Deps) Reports(ctx context.Context) (map[string]string, error) {
 	if len(recs) == 0 && err != nil {
 		return nil, err
 	}
-	return d.reconciler().Reports(ctx, recs), nil
+	runs, out := d.runs(""), map[string]string{}
+	for _, rec := range recs {
+		res, err := runs.Settle(ctx, rec, nil, run.Ask{Probe: true})
+		if err != nil {
+			return nil, err
+		}
+		if res.Report != "" {
+			out[rec.ID] = res.Report
+		}
+	}
+	return out, nil
 }

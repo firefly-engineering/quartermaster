@@ -37,7 +37,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/review"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -390,8 +389,11 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 		return usage(stderr)
 	}
 	if err == nil {
-		var a refresh.Applied
-		if a, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force); err == nil {
+		a, warnings, pubErr := deps(cfg, h).Publish(context.Background(), date, rest[0], force)
+		for _, w := range warnings {
+			_, _ = fmt.Fprintln(stderr, "worklog publish: warning:", w)
+		}
+		if err = pubErr; err == nil {
 			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, a.Item, a.To, a.Summary)
 		}

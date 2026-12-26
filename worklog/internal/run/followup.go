@@ -89,85 +89,101 @@ func (d Deps) fileFollowup(ctx context.Context, id, run string, fu record.Follow
 	return fu, fmt.Sprintf("%s: a follow-up could not be filed in %s, retried next refresh: %s", id, fu.Repo, firstLine(err.Error()))
 }
 
-// FollowupRetry is a record's follow-ups as a retry left them.
-type FollowupRetry struct {
-	ID    string
-	Filed []string // the URLs of the issues this retry filed
-
-	followups []record.Followup
+// owesFollowups reports whether rec has a follow-up to file, or to link in its PR.
+func owesFollowups(rec *record.Record) bool {
+	return slices.ContainsFunc(rec.Followups, func(f record.Followup) bool { return f.Pending })
 }
 
-// Apply records in tx what the retry did, and returns the record as written. A record that is
-// gone is record.ErrNotFound.
-func (f FollowupRetry) Apply(tx *record.Tx) (*record.Record, error) {
-	r, err := tx.Get(f.ID)
-	if err != nil {
-		return nil, err
-	}
-	r.Followups = mergeFollowups(r.Followups, f.followups)
-	return r, tx.Update(r)
-}
-
-// RetryFollowups files the follow-ups records still owe, and links them in their PRs, and returns
-// recs with each such record as it will read, so a publish of the same refresh lists them. It
-// files under hold, reading each record again there.
-func (d Deps) RetryFollowups(ctx context.Context, hold *Hold, recs []*record.Record) (out []*record.Record, retries []FollowupRetry, warnings []string) {
+// RetryFollowups files the follow-ups records still owe, and links them in their PRs. It writes
+// each such record as Settle does, under the run lock, and returns recs with them as written: a
+// reconciler calls it before it settles any run, so a publish of the same refresh lists them.
+func (d Deps) RetryFollowups(ctx context.Context, recs []*record.Record) (out []*record.Record, results []Result, err error) {
 	out = slices.Clone(recs)
 	for i, rec := range recs {
-		if !slices.ContainsFunc(rec.Followups, func(f record.Followup) bool { return f.Pending }) {
+		if !owesFollowups(rec) || d.Store == nil {
 			continue
 		}
-		rec, err := hold.enter(ctx, d.Store, rec)
-		switch {
-		case hold.Err() != nil:
-			return out, retries, warnings
-		case errors.Is(err, record.ErrNotFound):
-			continue
-		case err != nil:
-			warnings = append(warnings, fmt.Sprintf("%s: its follow-ups could not be retried: %s", out[i].ID, err))
-			continue
+		res, err := d.retryLocked(ctx, rec.ID)
+		if err != nil {
+			return out, results, err
 		}
-		out[i] = rec
-		op := FollowupRetry{ID: rec.ID}
-		list := slices.Clone(rec.Followups)
-		run := rec.Repo
-		if owner, name, _ := dispatch.SplitCheckout(rec.WS); rec.WS != "" {
-			run = owner + "/" + name
+		if res.Record != nil {
+			out[i] = res.Record
 		}
-		for k, f := range list {
-			if f.Pending {
-				var warning string
-				list[k], warning = d.fileFollowup(ctx, rec.ID, run, f)
-				warnings = appendWarning(warnings, warning)
-				if list[k].URL != f.URL {
-					op.Filed = append(op.Filed, list[k].URL)
-				}
-			}
-		}
-		linked := true
-		if rec.PR != "" {
-			if err := d.linkFollowups(ctx, rec.PR, list); err != nil {
-				linked = false
-				warnings = append(warnings, fmt.Sprintf("%s: its PR could not be given its follow-ups, retried next refresh: %s", rec.ID, firstLine(err.Error())))
-			}
-		}
-		for k := range list {
-			list[k].Pending = list[k].Pending && (list[k].Body != "" || !linked)
-		}
-		if slices.Equal(list, rec.Followups) {
-			continue
-		}
-		op.followups = list
-		retries = append(retries, op)
-		with := rec.Clone()
-		with.Followups = list
-		out[i] = with
-		if hold.retried == nil {
-			hold.retried = map[string][]record.Followup{}
-		}
-		hold.retried[rec.ID] = list
+		results = append(results, res)
 	}
-	return out, retries, warnings
+	return out, results, nil
+}
+
+// retryLocked is retryFollowups on the record id as it is under the run lock, which it takes.
+func (d Deps) retryLocked(ctx context.Context, id string) (Result, error) {
+	unlock, err := d.lockRun(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
+	rec, err := d.Store.Get(id)
+	switch {
+	case errors.Is(err, record.ErrNotFound):
+		return Result{}, nil
+	case err != nil:
+		return Result{Warnings: []string{fmt.Sprintf("%s: its follow-ups could not be retried: %s", id, err)}}, nil
+	}
+	return d.retryFollowups(ctx, rec, Ask{})
+}
+
+// retryFollowups files the follow-ups rec still owes and links them in its PR, then writes on the
+// record what that did. rec was read under the run lock, which the caller holds.
+func (d Deps) retryFollowups(ctx context.Context, rec *record.Record, ask Ask) (Result, error) {
+	res := Result{Record: rec}
+	if !owesFollowups(rec) {
+		return res, nil
+	}
+	var filed []string // the URLs of the issues filed now
+	list := slices.Clone(rec.Followups)
+	run := rec.Repo
+	if owner, name, _ := dispatch.SplitCheckout(rec.WS); rec.WS != "" {
+		run = owner + "/" + name
+	}
+	for k, f := range list {
+		if f.Pending {
+			var warning string
+			list[k], warning = d.fileFollowup(ctx, rec.ID, run, f)
+			res.Warnings = appendWarning(res.Warnings, warning)
+			if list[k].URL != f.URL {
+				filed = append(filed, list[k].URL)
+			}
+		}
+	}
+	linked := true
+	if rec.PR != "" {
+		if err := d.linkFollowups(ctx, rec.PR, list); err != nil {
+			linked = false
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: its PR could not be given its follow-ups, retried next refresh: %s", rec.ID, firstLine(err.Error())))
+		}
+	}
+	for k := range list {
+		list[k].Pending = list[k].Pending && (list[k].Body != "" || !linked)
+	}
+	if slices.Equal(list, rec.Followups) {
+		return res, nil
+	}
+	// Merged into whatever the record is by now: an issue filed is filed.
+	state := rec.State.String()
+	a := Applied{Item: rec.ID, From: state, To: state, Followups: filed}
+	now, files, err := d.mutate(ctx, rec.ID, ask, a.Headline(), func(r *record.Record) error {
+		r.Followups = mergeFollowups(r.Followups, list)
+		return nil
+	})
+	if gone := (*notWrittenError)(nil); errors.As(err, &gone) {
+		res.Why = alreadyDone(gone.Error(), a.did())
+		return res, nil
+	}
+	if err != nil {
+		return res, a.unwritten(a.did(), err)
+	}
+	res.Record, res.Applied, res.Files = now, &a, files
+	return res, nil
 }
 
 // linkFollowups rewrites the "Follow-ups" section of the PR at pr.

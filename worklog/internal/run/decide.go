@@ -36,14 +36,14 @@ const (
 	maxDecisionIssue = 6000
 )
 
-// asker asks the decisions of one publishing of rec's run in repo, rec as stored: what it writes
-// goes by that.
+// asker asks the decisions of one publishing of rec's run in repo.
 type asker struct {
 	Deps
+	was     *record.Record // rec as read, which the writes check it still is
 	rec     *record.Record
 	members []*record.Record // a batch's
 	repo    string
-	tool    string
+	ask     Ask
 	// outcomes are the record's decisions, with those asked since.
 	outcomes []publish.Decision
 	warnings *[]string // where to add one
@@ -152,9 +152,9 @@ func (a *asker) keep(ctx context.Context, d publish.Decision, what string) error
 		list = slices.DeleteFunc(slices.Clone(list), d.Same)
 		return append(list, d)
 	}
-	if err := a.recordUnchanged(ctx, a.rec, a.tool, d.Name+" "+what, func(r *record.Record) bool {
+	if _, _, err := a.update(ctx, a.was, a.ask, a.was.ID+" "+d.Name+" "+what, func(r *record.Record) error {
 		r.Decisions = set(r.Decisions)
-		return true
+		return nil
 	}); err != nil {
 		return err
 	}

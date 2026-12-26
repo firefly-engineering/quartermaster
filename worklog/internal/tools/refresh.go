@@ -12,7 +12,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 )
 
 // RefreshInput is refresh's input.
@@ -32,10 +31,9 @@ type RefreshOutput struct {
 }
 
 // refresh reconciles the records with GitHub, Linear, beadwork and rex (spec §6, §11).
-// `vault.lock` stays free during Gather for other mutations. The run lock (spec §7) is package
-// run's, held by the plan until the mutation is written.
+// `vault.lock` stays free during Gather for other mutations. A run is settled there, and written in
+// a mutation of its own under the run lock (spec §7): what is applied here is the rest.
 func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, error) {
-	rec := d.reconciler()
 	vault, err := d.vault()
 	if err != nil {
 		return RefreshOutput{}, err
@@ -44,14 +42,12 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if err != nil {
 		return RefreshOutput{}, err
 	}
-	s := d.records()
-	rec.Run.Store, rec.Run.Date = s, date
+	rec, s := d.reconciler(date), d.records()
 	recs, listErr := s.List(nil) // a record that does not read is a warning: the others are good
 	budget := rec.BudgetWarnings(ctx)
 	plan := rec.Gather(ctx, recs)
-	defer plan.Close()
 	if err := plan.Err(); err != nil {
-		return RefreshOutput{}, err
+		return RefreshOutput{}, plan.Interrupted(err)
 	}
 	var rituals []ritual.State // checked before the lock, as the plan is gathered
 	if rs := d.Config.Rituals; len(rs) > 0 {
@@ -59,11 +55,11 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	}
 	runURL, err := d.ritualRunURL(vault, date)
 	if err != nil {
-		return RefreshOutput{}, err
+		return RefreshOutput{}, plan.Interrupted(err)
 	}
 	cmdID, err := shellCommandID(vault)
 	if err != nil {
-		return RefreshOutput{}, err
+		return RefreshOutput{}, plan.Interrupted(err)
 	}
 
 	var applied []refresh.Applied
@@ -92,7 +88,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 		return head, err
 	})
 	if err != nil {
-		return RefreshOutput{}, err
+		return RefreshOutput{}, plan.Interrupted(err)
 	}
 	if applied == nil {
 		applied = []refresh.Applied{}
@@ -118,31 +114,25 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if d.Beadwork != nil {
 		warnings = append(warnings, d.Beadwork.Warnings()...)
 	}
-	w := recordWritten(filepath.Join(vault, record.Dir), res)
+	w := recordWritten(filepath.Join(vault, record.Dir), plan.Written(res))
 	return RefreshOutput{Written: Written(w),
 		Applied: applied, SkippedItems: skipped, Held: plan.Held(), KeptTabs: plan.KeptTabs(), Rituals: rituals, Warnings: warnings}, nil
 }
 
-// reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved. A router
-// sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
-func (d Deps) reconciler() refresh.Reconciler {
-	trk := d.router()
-	// A run's reviewer and responder write no record: refresh records their panes.
-	reviewer := d.dispatcher()
+// reconciler asks GitHub, Linear, rex, jj and git through the commands d resolved, its writes dated
+// date. A router sends each ref to its tracker; with no Linear built, a Linear ref is skipped with why.
+func (d Deps) reconciler(date string) refresh.Reconciler {
+	trk, runs := d.router(), d.runs(date)
 	// router always makes GitHub's a *tracker.GitHub, which reads by what changed.
 	changes, _ := trk.GitHub.(tracker.ChangeReader)
 	return refresh.Reconciler{
 		Watch:        &refresh.Watch{GitHub: changes, Dir: d.CacheDir, Now: d.Now},
 		KeptTabs:     &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
 		BlockedPanes: &refresh.BlockedPanes{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.BlockedAfter), Now: d.Now},
-		Tracker:      trk, Rex: d.Host.Rex,
-		JJ: refresh.Command("jj", d.Host.JJ), Git: refresh.Command("git", d.Host.Git),
-		GH:       ghBudget(d),
-		Projects: d.Config.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: d.Sandbox.Dir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,
+		Tracker:      trk, Rex: runs.Rex, JJ: runs.JJ, Git: runs.Git, GH: runs.GH,
+		Projects: runs.Projects, TrustFiles: d.Config.TrustFiles(), SandboxDir: runs.SandboxDir, SandboxAgents: d.Sandbox.Agents, Models: d.Config.Models,
 		Sources: trk,
-		Run: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor, OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(),
-			PublisherDir: d.PublisherDir, Review: reviewer.Review, Respond: reviewer.Stage, Rework: reviewer.Rework,
-			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
+		Run:     runs.Settings,
 	}
 }
 
@@ -174,13 +164,14 @@ func (d Deps) ritualRunURL(vault, date string) (func(id string) string, error) {
 	}, nil
 }
 
-// headline sums up a refresh's changes for its commit message.
+// headline sums up a refresh's changes for its commit message, but for those a run wrote, whose
+// commits have their own.
 func headline(applied []refresh.Applied) string {
-	if len(applied) == 0 {
-		return "no evidence of a change"
-	}
 	var parts []string
 	for _, a := range applied {
+		if a.Settled {
+			continue
+		}
 		part := a.Item
 		if a.From != a.To {
 			part += " " + a.From + " to " + a.To
@@ -206,25 +197,10 @@ func headline(applied []refresh.Applied) string {
 		if a.Blocked != "" {
 			part += " " + a.Blocked
 		}
-		if a.Publish != "" {
-			part += " " + a.Publish
-		}
-		if len(a.Followups) > 0 {
-			part += " follow-ups filed"
-		}
-		if len(a.Forced) > 0 {
-			part += " forced past " + strings.Join(a.Forced, ", ")
-		}
 		parts = append(parts, part)
 	}
-	return strings.Join(parts, ", ")
-}
-
-// ghBudget is the runner refresh reads the rate-limit budget through; nil when gh was not found,
-// so a refresh without gh warns of nothing here.
-func ghBudget(d Deps) refresh.Runner {
-	if d.Host.GH == nil {
-		return nil
+	if len(parts) == 0 {
+		return "no evidence of a change"
 	}
-	return refresh.Command("gh", d.Host.GH)
+	return strings.Join(parts, ", ")
 }

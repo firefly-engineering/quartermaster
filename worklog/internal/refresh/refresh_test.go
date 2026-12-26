@@ -220,26 +220,24 @@ func (v *vault) gather(rec Reconciler) Plan {
 	if err != nil {
 		v.t.Fatal(err)
 	}
+	if rec.Run.Store == nil {
+		rec.Run.Store, rec.Run.Date = v.store, date // where the runs are written, as the tool sets it
+	}
 	return rec.Gather(v.t.Context(), rs)
 }
 
 // apply applies plan in one mutation.
 func (v *vault) apply(plan Plan) (applied []Applied, skipped []Skipped, err error) {
 	v.t.Helper()
-	applied, skipped, _, err = v.applyResult(plan)
-	return applied, skipped, err
-}
-
-// applyResult applies plan in one mutation and returns the engine's FilesResult too.
-func (v *vault) applyResult(plan Plan) (applied []Applied, skipped []Skipped, res engine.FilesResult, err error) {
-	v.t.Helper()
-	defer plan.Close()
-	res, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
+	if err := plan.Err(); err != nil {
+		return nil, nil, err
+	}
+	_, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
 		var err error
 		applied, skipped, err = plan.Apply(tx, date)
 		return "refresh", err
 	})
-	return applied, skipped, res, err
+	return applied, skipped, err
 }
 
 // run gathers and applies.
@@ -322,18 +320,17 @@ func TestGatherAndApply(t *testing.T) {
 
 	// Records are read in id order.
 	wantApplied := []Applied{
-		{Item: "by-commit", Ref: "o/r#2", From: "IN_REVIEW", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234"},
-		{Item: "by-pr", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
-		{Item: "closed-gone", Ref: "o/r#14", From: "IN_PROGRESS", To: "DONE", Summary: "closed as completed: https://github.com/o/r/issues/0"},
-		{Item: "exited", Ref: "o/r#8", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w1/p8"},
-		{Item: "fourth", Ref: "o/infra#43", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234", Status: "done"},
-		{Item: "gone", Ref: "o/r#7", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: pane w1/p7 is gone"},
-		{Item: "merged", Ref: "o/r#5", From: "IN_REVIEW", To: "DONE", Summary: "merged https://github.com/o/r/pull/5"},
-		{Item: "not-planned", Ref: "o/r#3", From: "TODO", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/0"},
-		{Item: "port", Ref: "o/infra#40", From: "WAITING", To: "WAITING", Status: "acked",
-			Links: []string{"https://github.com/o/infra/pull/77", "https://github.com/o/infra/actions/runs/9"}},
-		{Item: "third", Ref: "o/infra#42", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31", Status: "done"},
-		{Item: "waits-closed", Ref: "o/r#11", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
+		{Applied: run.Applied{Item: "by-commit", Ref: "o/r#2", From: "IN_REVIEW", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234"}},
+		{Applied: run.Applied{Item: "by-pr", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"}},
+		{Applied: run.Applied{Item: "closed-gone", Ref: "o/r#14", From: "IN_PROGRESS", To: "DONE", Summary: "closed as completed: https://github.com/o/r/issues/0"}},
+		{Applied: run.Applied{Item: "exited", Ref: "o/r#8", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w1/p8"}},
+		{Applied: run.Applied{Item: "fourth", Ref: "o/infra#43", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/commit/abc1234"}, Status: "done"},
+		{Applied: run.Applied{Item: "gone", Ref: "o/r#7", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: pane w1/p7 is gone"}},
+		{Applied: run.Applied{Item: "merged", Ref: "o/r#5", From: "IN_REVIEW", To: "DONE", Summary: "merged https://github.com/o/r/pull/5"}},
+		{Applied: run.Applied{Item: "not-planned", Ref: "o/r#3", From: "TODO", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/0"}},
+		{Applied: run.Applied{Item: "port", Ref: "o/infra#40", From: "WAITING", To: "WAITING"}, Status: "acked", Links: []string{"https://github.com/o/infra/pull/77", "https://github.com/o/infra/actions/runs/9"}},
+		{Applied: run.Applied{Item: "third", Ref: "o/infra#42", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"}, Status: "done"},
+		{Applied: run.Applied{Item: "waits-closed", Ref: "o/r#11", From: "WAITING", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"}},
 	}
 	if !slices.EqualFunc(applied, wantApplied, equalApplied) {
 		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, wantApplied)
@@ -678,8 +675,8 @@ func TestGatherThroughAnyTracker(t *testing.T) {
 		URL: "https://github.com/o/r/pull/3"})
 	applied, skipped := v.run(Reconciler{Tracker: tr, Rex: rextest.New(t).Client()})
 	want := []Applied{
-		{Item: "done", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"},
-		{Item: "merged", Ref: "o/r#3", From: "IN_PROGRESS", To: "DONE", Summary: "merged https://github.com/o/r/pull/3"},
+		{Applied: run.Applied{Item: "done", Ref: "o/r#1", From: "IN_PROGRESS", To: "DONE", Summary: "closed by https://github.com/o/r/pull/31"}},
+		{Applied: run.Applied{Item: "merged", Ref: "o/r#3", From: "IN_PROGRESS", To: "DONE", Summary: "merged https://github.com/o/r/pull/3"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v", applied)
@@ -712,9 +709,9 @@ func TestGatherReconcilesLinearRefs(t *testing.T) {
 	lin.Add(tracker.Issue{Ref: lref(3)})
 	applied, skipped := v.run(Reconciler{Tracker: tracker.Router{GitHub: gh, Linear: lin}, Rex: rextest.New(t).Client()})
 	want := []Applied{
-		{Item: "gh9", Ref: "o/r#9", From: "IN_PROGRESS", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/9"},
-		{Item: "lin1", Ref: "acme/ENG-1", From: "IN_PROGRESS", To: "DONE", Summary: "Linear state completed: https://linear.app/acme/issue/ENG-1"},
-		{Item: "lin2", Ref: "acme/ENG-2", From: "IN_PROGRESS", To: "DROPPED", Summary: "Linear state canceled: https://linear.app/acme/issue/ENG-2"},
+		{Applied: run.Applied{Item: "gh9", Ref: "o/r#9", From: "IN_PROGRESS", To: "DROPPED", Summary: "closed as not planned: https://github.com/o/r/issues/9"}},
+		{Applied: run.Applied{Item: "lin1", Ref: "acme/ENG-1", From: "IN_PROGRESS", To: "DONE", Summary: "Linear state completed: https://linear.app/acme/issue/ENG-1"}},
+		{Applied: run.Applied{Item: "lin2", Ref: "acme/ENG-2", From: "IN_PROGRESS", To: "DROPPED", Summary: "Linear state canceled: https://linear.app/acme/issue/ENG-2"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied %+v", applied)
@@ -841,8 +838,8 @@ func TestInProgressStalledWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Applied{
-		{Item: "i1", Ref: "o/r#1", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w1/p1"},
-		{Item: "i4", Ref: "o/r#4", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w4/p1"},
+		{Applied: run.Applied{Item: "i1", Ref: "o/r#1", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w1/p1"}},
+		{Applied: run.Applied{Item: "i4", Ref: "o/r#4", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w4/p1"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, want)
@@ -882,8 +879,8 @@ func TestInProgressSupervisedWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Applied{
-		{Item: "i2", Ref: "o/r#2", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w2/p1"},
-		{Item: "i3", Ref: "o/r#3", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w3/p1"},
+		{Applied: run.Applied{Item: "i2", Ref: "o/r#2", From: "IN_PROGRESS", To: "WAITING", Summary: "stalled: worker idle in pane w2/p1"}},
+		{Applied: run.Applied{Item: "i3", Ref: "o/r#3", From: "IN_PROGRESS", To: "WAITING", Summary: "worker exited: no agent in pane w3/p1"}},
 	}
 	if !slices.EqualFunc(applied, want, equalApplied) {
 		t.Errorf("applied:\n%+v\nwant:\n%+v", applied, want)
@@ -1412,7 +1409,7 @@ func TestTodoDeadSendPane(t *testing.T) {
 				v := newVault(t)
 				v.add("r-1", "state: TODO\nkind: issue\nref: o/r#1\npane: w1/p1\n")
 				applied, skipped := v.run(Reconciler{Tracker: openRef(t), Rex: rx.Client()})
-				want := []Applied{{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO", Pane: "w1/p1"}}
+				want := []Applied{{Applied: run.Applied{Item: "r-1", Ref: "o/r#1", From: "TODO", To: "TODO"}, Pane: "w1/p1"}}
 				if !slices.EqualFunc(applied, want, func(a, b Applied) bool {
 					return equalApplied(a, b) && a.Pane == b.Pane && a.Tab == b.Tab && a.Workspace == b.Workspace
 				}) {
