@@ -16,6 +16,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -481,5 +482,284 @@ func TestPublishReviewBatch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Retrying a refused run whose pre-review gate now passes dispatches a reviewer and moves the
+// record back to IN_PROGRESS in phase review, so the reviewer holds a slot and the next refresh
+// picks up its outcome (publish, refusal, stopped reviewer, or response stage).
+func TestPublishReviewRetryAfterRefusal(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		status  string
+		rounds  int
+		prepare func(t *testing.T, e *reviewEnv, commit string)
+		check   func(t *testing.T, e *reviewEnv, applied []Applied, skipped []Skipped)
+	}{
+		{
+			name:   "advice publishes",
+			status: rex.Working,
+			rounds: 1,
+			prepare: func(t *testing.T, e *reviewEnv, commit string) {
+				e.reviewerWrites(recommendations(t, []string{commit}, advice))
+			},
+			check: func(t *testing.T, e *reviewEnv, applied []Applied, skipped []Skipped) {
+				if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
+					t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+				}
+				if r := e.v.get("r-7"); r.State != note.InReview || r.Phase != record.PhasePublished || r.Stage != record.StagePublish {
+					t.Errorf("record %+v", r)
+				}
+				if e.originHas("feat") == "" {
+					t.Error("not pushed")
+				}
+			},
+		},
+		{
+			name:   "blocking refuses",
+			status: rex.Working,
+			rounds: 1,
+			prepare: func(t *testing.T, e *reviewEnv, commit string) {
+				e.reviewerWrites(recommendations(t, []string{commit}, blocking))
+			},
+			check: func(t *testing.T, e *reviewEnv, applied []Applied, skipped []Skipped) {
+				if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != run.PublishRefused {
+					t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+				}
+				r := e.v.get("r-7")
+				if r.State != note.Waiting || r.Phase != record.PhaseRefused || r.Gate != publish.GateReview ||
+					!strings.Contains(r.Summary, "the reviewer's blocking recommendations") {
+					t.Errorf("record %+v", r)
+				}
+			},
+		},
+		{
+			name:    "stopped reviewer refuses",
+			status:  rex.Idle,
+			rounds:  1,
+			prepare: func(*testing.T, *reviewEnv, string) {},
+			check: func(t *testing.T, e *reviewEnv, applied []Applied, skipped []Skipped) {
+				if len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != run.PublishRefused {
+					t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+				}
+				r := e.v.get("r-7")
+				if r.State != note.Waiting || r.Phase != record.PhaseRefused || r.Gate != publish.GateReview || r.ReviewerStopped == "" {
+					t.Errorf("record %+v", r)
+				}
+			},
+		},
+		{
+			name:   "response dispatched",
+			status: rex.Idle,
+			rounds: 2,
+			prepare: func(t *testing.T, e *reviewEnv, commit string) {
+				e.rec.Run.Respond = func(_ context.Context, _ dispatch.StageRun) (dispatch.Started, error) {
+					return dispatch.Started{Pane: responderPane, Model: "m2", Harness: "box", Session: "s2", Account: "a"}, nil
+				}
+				e.reviewerWrites(recommendations(t, []string{commit}, advice))
+			},
+			check: func(t *testing.T, e *reviewEnv, applied []Applied, skipped []Skipped) {
+				if len(applied) != 1 || applied[0].Publish != run.PublishRespond {
+					t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+				}
+				r := e.v.get("r-7")
+				if r.State != note.InProgress || r.Phase != record.PhaseWorking || r.Stage != record.StageRespond || r.Pane != responderPane {
+					t.Errorf("record %+v", r)
+				}
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newReviewEnv(t, c.status)
+			*e.stage.Rounds = c.rounds
+			e.pol.Deny = []string{"secret/**"}
+			e.commit("main", "feat", map[string]string{"secret/a.txt": "a\n"})
+			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+			commit := e.head("feat")
+
+			// First refresh refuses at the deny gate before any reviewer runs.
+			if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].To != "WAITING" || applied[0].Publish != run.PublishRefused {
+				t.Fatalf("refusal: applied %+v\nskipped %+v", applied, skipped)
+			}
+			r := e.v.get("r-7")
+			if r.State != note.Waiting || r.Phase != record.PhaseRefused || r.Gate != publish.GateDeny || e.dispatched() != 0 {
+				t.Fatalf("after refusal: record %+v, %d reviews", r, e.dispatched())
+			}
+			if vocab.AgentRunning(r.State.String(), r.WS, r.Phase) {
+				t.Error("refused record counts as a running agent")
+			}
+
+			// Lift the deny rule and publish without --force: a reviewer starts and the record
+			// returns to IN_PROGRESS in phase review with no refusal in its summary.
+			e.pol.Deny = nil
+			plan, err := e.rec.Publish(t.Context(), r, nil, false)
+			if err != nil {
+				t.Fatalf("Publish: %v", err)
+			}
+			applied, skipped, err := e.v.apply(plan)
+			if err != nil || len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishReview {
+				t.Fatalf("retry apply: applied %+v, skipped %+v, %v", applied, skipped, err)
+			}
+			r = e.v.get("r-7")
+			if r.State != note.InProgress || r.Phase != record.PhaseReview || r.Stage != record.StageReview ||
+				r.Pane != reviewerPane || r.Gate != "" || r.ReviewerStopped != "" || r.ReviewRound != 1 {
+				t.Fatalf("after retry: record %+v", r)
+			}
+			if strings.Contains(r.Summary, run.RefusedPrefix) || !strings.Contains(r.Summary, "awaiting the reviewer's recommendations") {
+				t.Errorf("summary after retry %q, want awaiting the reviewer's recommendations with no refusal", r.Summary)
+			}
+			if !vocab.AgentRunning(r.State.String(), r.WS, r.Phase) {
+				t.Error("record in review does not count as a running agent")
+			}
+			if e.dispatched() != 1 {
+				t.Fatalf("%d reviews", e.dispatched())
+			}
+
+			c.prepare(t, e, commit)
+			applied, skipped = e.v.run(e.rec)
+			c.check(t, e, applied, skipped)
+			if e.dispatched() != 1 {
+				t.Errorf("dispatched %d reviews, want 1", e.dispatched())
+			}
+		})
+	}
+}
+
+// A retry of a refused run that fails before a reviewer is dispatched leaves state, phase, gate
+// and summary unchanged.
+func TestPublishReviewRetryFailsBeforeReviewer(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		setup   func(e *reviewEnv)
+		wantErr bool
+	}{
+		{
+			name:  "gate still refuses",
+			setup: func(*reviewEnv) {},
+		},
+		{
+			name: "gh fails before review",
+			setup: func(e *reviewEnv) {
+				e.pol.Deny = nil
+				e.rec.GH = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("gh is down") }
+			},
+			wantErr: true,
+		},
+		{
+			name: "reviewer dispatch fails",
+			setup: func(e *reviewEnv) {
+				e.pol.Deny = nil
+				e.rec.Run.Review = func(context.Context, dispatch.ReviewRun) (string, error) {
+					return "", errors.New("no channel")
+				}
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			e := newReviewEnv(t, rex.Working)
+			e.pol.Deny = []string{"secret/**"}
+			e.commit("main", "feat", map[string]string{"secret/a.txt": "a\n"})
+			e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+			if applied, _ := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != run.PublishRefused {
+				t.Fatalf("refusal: applied %+v", applied)
+			}
+			before := e.v.get("r-7")
+
+			c.setup(e)
+			plan, err := e.rec.Publish(t.Context(), before, nil, false)
+			if (err != nil) != c.wantErr {
+				plan.Close()
+				t.Fatalf("Publish err = %v, wantErr %v", err, c.wantErr)
+			}
+			if _, _, err := e.v.apply(plan); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			after := e.v.get("r-7")
+			if after.State != before.State || after.Phase != before.Phase || after.Gate != before.Gate || after.Summary != before.Summary {
+				t.Errorf("changed:\n before: %+v\n  after: %+v", before, after)
+			}
+			if e.dispatched() != 0 {
+				t.Errorf("%d reviews dispatched", e.dispatched())
+			}
+		})
+	}
+}
+
+// A record already stored as WAITING in phase review is moved to IN_PROGRESS by worklog publish
+// even while its reviewer has not answered yet, with no second reviewer dispatched, so refresh
+// then picks up the answer.
+func TestPublishReviewWaitingInPhaseReview(t *testing.T) {
+	t.Parallel()
+	e := newReviewEnv(t, rex.Working)
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	commit := e.head("feat")
+	// Apply the report once through refresh (without review) to get its hash, then put the record
+	// in the stuck WAITING + phase review state directly.
+	review := e.rec.Run.Review
+	e.rec.Run.Review = nil
+	e.v.run(e.rec)
+	e.rec.Run.Review = review
+	if _, err := e.v.store.Update(t.Context(), date, "test", "r-7", func(r *record.Record) error {
+		if err := r.Move(note.Waiting, run.RefusedPrefix+" deny: old refusal", date); err != nil {
+			return err
+		}
+		r.Phase, r.Stage, r.Pane, r.ReviewRound = record.PhaseReview, record.StageReview, reviewerPane, 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// refresh skips a WAITING record in phase review.
+	if applied, _ := e.v.run(e.rec); len(applied) != 0 {
+		t.Fatalf("refresh moved stuck record: %+v", applied)
+	}
+	if r := e.v.get("r-7"); r.State != note.Waiting || vocab.AgentRunning(r.State.String(), r.WS, r.Phase) {
+		t.Fatalf("before publish: %+v", r)
+	}
+
+	// worklog publish moves it back to IN_PROGRESS without dispatching a second reviewer.
+	plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, false)
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	applied, skipped, err := e.v.apply(plan)
+	if err != nil || len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" || applied[0].Publish != run.PublishReview {
+		t.Fatalf("apply: applied %+v, skipped %+v, %v", applied, skipped, err)
+	}
+	r := e.v.get("r-7")
+	if r.State != note.InProgress || r.Phase != record.PhaseReview || r.Stage != record.StageReview || r.Pane != reviewerPane {
+		t.Fatalf("after publish: %+v", r)
+	}
+	if strings.Contains(r.Summary, run.RefusedPrefix) || !strings.Contains(r.Summary, "awaiting the reviewer's recommendations") {
+		t.Errorf("summary %q, want awaiting the reviewer's recommendations with no refusal", r.Summary)
+	}
+	if !vocab.AgentRunning(r.State.String(), r.WS, r.Phase) {
+		t.Error("record in review does not count as a running agent")
+	}
+	if e.dispatched() != 0 {
+		t.Errorf("%d reviews dispatched, want 0", e.dispatched())
+	}
+
+	// A second publish while the reviewer still works reports that it waits.
+	plan, err = e.rec.Publish(t.Context(), r, nil, false)
+	plan.Close()
+	if err == nil || !strings.Contains(err.Error(), "awaiting the reviewer's recommendations") {
+		t.Fatalf("second Publish err = %v", err)
+	}
+
+	// Once the reviewer answers, refresh publishes it.
+	e.reviewerWrites(recommendations(t, []string{commit}, advice))
+	applied, skipped = e.v.run(e.rec)
+	if len(applied) != 1 || applied[0].To != "IN_REVIEW" || applied[0].PR != prURL(1) {
+		t.Fatalf("refresh: applied %+v\nskipped %+v", applied, skipped)
+	}
+	if e.dispatched() != 0 {
+		t.Errorf("%d reviews dispatched, want 0", e.dispatched())
 	}
 }

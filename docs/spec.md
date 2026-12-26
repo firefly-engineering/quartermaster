@@ -1836,7 +1836,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      recommendations name exactly their commits, the publisher dispatches one reviewer per report,
      the record takes `phase: review`, `stage: review`, the reviewer's pane and one more
      `review_round`, and it waits;
-     `attention` does not list it. A batch is one run, reviewed once, on every member's ticket.
+     `attention` does not list it. When `worklog publish` on a `WAITING` record dispatches a
+     reviewer, or finds one still working in phase `review`, it moves the record back to
+     `IN_PROGRESS` with its summary saying it awaits the review, so `refresh` reads the
+     recommendations and the reviewer holds a slot. A batch is one run, reviewed once, on every member's ticket.
      The reviewer is a `fresh` sandboxed run of the stage's tier, resolved among sandboxed
      channels only, under its own playpen profile (`qm-<owner>-<repo>-review`, so no worker's
      agent state or home reaches it), started in a directory of its own beside the run's policy

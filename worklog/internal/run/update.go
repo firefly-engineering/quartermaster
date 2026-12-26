@@ -25,8 +25,8 @@ const (
 // of the record, which [Update.Check] and [Update.Begin] check again. The caller makes the move
 // from From to To itself, between [Update.Begin] and [Update.Finish].
 type Update struct {
-	// From is the state the move starts from: IN_PROGRESS for a WAITING record whose report is
-	// read again. To is the state it moves to, From when it does not move, and the zero State
+	// From is the state the move starts from: IN_PROGRESS for a WAITING record moved back there
+	// (resume set). To is the state it moves to, From when it does not move, and the zero State
 	// when the publisher planned no state at all.
 	From, To note.State
 	Summary  string // the move's summary
@@ -47,9 +47,10 @@ type Update struct {
 	phase record.Phase
 	// read is the record's summary when read.
 	read string
-	// resume is the fallback summary for a WAITING record whose report is read again (refused, or
-	// waiting on a worker that asked, stalled or exited): when non-empty, Begin moves it back to
-	// IN_PROGRESS, which From already names, before the rest applies.
+	// resume is the fallback summary for a WAITING record moved back to IN_PROGRESS (a refused
+	// report, a worker that asked, stalled or exited, or a waiting run entering review): when
+	// non-empty, Begin moves it back to IN_PROGRESS, which From already names, before the rest
+	// applies.
 	resume string
 }
 
@@ -61,6 +62,12 @@ func newUpdate(rec *record.Record) Update {
 // transition is u as a move to state s with summary.
 func (u Update) transition(s note.State, summary string) Update {
 	u.To, u.Summary = s, summary
+	return u
+}
+
+// resumed is u starting from IN_PROGRESS after moving a WAITING record back there with why.
+func (u Update) resumed(why string) Update {
+	u.From, u.resume = note.InProgress, why
 	return u
 }
 
@@ -251,12 +258,6 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 	if !retry {
 		r = d.readNewReport(ctx, rec)
 	}
-	// resumed is u starting from IN_PROGRESS, as the report's first read did.
-	resumed := func(why string) Update {
-		x := u
-		x.From, x.resume = note.InProgress, why
-		return x
-	}
 	settle := func(x Update) Look {
 		l.Update, l.Settled = &x, true
 		return l
@@ -281,7 +282,7 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 		// Whatever is planned now starts from IN_PROGRESS.
 		switch {
 		case r.reason == "":
-			u = resumed("its report passes now")
+			u = u.resumed("its report passes now")
 		case r.refused && RefusedSummary(r.reason, idleIn(rec.Pane)) != rec.Summary:
 			// The reason changed, or the worker that left it was gone, which only rex says. A rex
 			// that fails, or a worker back at work, leaves the summary until a later refresh.
@@ -293,18 +294,18 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 				}
 			}
 			if worker := stopped.refusedWorker(rec.Pane); RefusedSummary(r.reason, worker) != rec.Summary {
-				return settle(resumed("its report passes now").refusedReport(r.reason, worker))
+				return settle(u.resumed("its report passes now").refusedReport(r.reason, worker))
 			}
 		}
 	} else if reportWaiting(rec) {
 		switch {
 		case r.reason == "":
 			// A worker answered in its pane reports from IN_PROGRESS.
-			u = resumed("report received")
+			u = u.resumed("report received")
 		case r.refused && rec.Pane != "":
 			// A worker that stopped on a bad report surfaces why, and reportWasRefused keeps reading it.
 			if stopped, _ := d.Worker(ctx, rec.Pane, rec.WS); stopped.Summary != "" {
-				return settle(resumed("report received").refusedReport(r.reason, stopped.refusedWorker(rec.Pane)))
+				return settle(u.resumed("report received").refusedReport(r.reason, stopped.refusedWorker(rec.Pane)))
 			}
 		}
 	}
