@@ -176,9 +176,9 @@ func objectiveViews(n *note.Note) []ObjectiveView {
 // openPrepared opens n, today's note prepared ahead, from src: it adds each of rows, the previous
 // note's unmet objectives (of date prev), that n does not hold yet, by its objective's text
 // without a refined stamp, after its last row, and the day sections it lacks (addDaySections),
-// and rewrites its status line as open at clock, HH:MM. A note with no objectives table gains one after its status line. Nothing
-// else is written: the Parts and the front matter stay as prepared. A note open already, which
-// lacks nothing, stays as it is.
+// and rewrites its status line as open at clock, HH:MM. A note with no objectives table gains
+// one after its status line. Nothing else is written: the Parts and the front matter stay as
+// prepared. A note open already, which lacks nothing, stays as it is.
 func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string, rows [][]byte) ([]byte, string, int, error) {
 	held := map[string]bool{}
 	if n.Objectives != nil {

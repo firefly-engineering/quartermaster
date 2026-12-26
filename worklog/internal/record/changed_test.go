@@ -36,9 +36,18 @@ func TestWritesStampChanged(t *testing.T) {
 	update("2026-12-26", func(*Record) error { return nil })
 	want("a", "2026-12-25")
 	update("2026-12-24", func(r *Record) error { r.Title = "y"; return nil })
-	want("a", "2026-12-25") // it never goes back
+	want("a", "2026-12-25")               // it never goes back
+	for _, rank := range []int{2, 1, 0} { // a rank set, shifted and cleared moves no work
+		update("2026-12-26", func(r *Record) error { r.Next = rank; return nil })
+		if r, err := s.Get("a"); err != nil || r.Next != rank {
+			t.Errorf("rank %d, want %d (%v)", r.Next, rank, err)
+		}
+		want("a", "2026-12-25")
+	}
+	update("2026-12-26", func(r *Record) error { r.Next, r.Title = 1, "z"; return nil })
+	want("a", "2026-12-26") // a rank with anything else is a change
 	update("2026-12-27", func(r *Record) error { return r.Move(note.Done, "", "2026-12-27") })
-	want("a", "2026-12-25") // closing is `closed`'s
+	want("a", "2026-12-26") // closing is `closed`'s
 }
 
 // A claim that is put back leaves no trace, `changed` included.
