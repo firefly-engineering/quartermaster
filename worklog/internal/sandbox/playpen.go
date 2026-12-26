@@ -8,11 +8,9 @@
 // sandbox_devshell key or for a project with no flake, the union of devshells from the developer's
 // config, each kept by the locked revision its reference resolved to (spec §3). Every worker's run
 // also gets the config's `always` devshells behind those, and one with no VCS tool of the project's
-// on its devshells' PATH is refused. A reviewer's run gets no devshell, which withholds the project's
-// tools and is no barrier to execution: the skill's rule, to read and run nothing, covers the rest.
-// Each run has a directory of its own under Dir, holding its policy and, for a worker's, its jj
-// (and for a git project, git) config and its GC root for the closure, which refresh removes with
-// the run's checkout (Remove).
+// on its devshells' PATH is refused. A reviewer's run gets no devshell. Each run has a directory of
+// its own under Dir, holding its policy and, for a worker's, its jj (and for a git project, git)
+// config and its GC root for the closure, which refresh removes with the run's checkout (Remove).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen
 // carries the executables' paths, their environment and the directories.
@@ -200,9 +198,8 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, err
 	}
-	// A reviewer reviews by reading (spec §9.2), so the project's devshell tools are withheld. That
-	// is no barrier to execution, since the shell and the OS's own tools still run: the skill's rule
-	// covers the rest (ADR 0029). It commits nothing, so it needs no identity.
+	// A reviewer gets no devshell, since it only reads (ADR 0029), and no identity, since it commits
+	// nothing.
 	var cl closureOf
 	var jjConfig, gitConfig string
 	if r.Review == "" {

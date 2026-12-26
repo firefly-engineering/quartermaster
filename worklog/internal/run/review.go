@@ -220,7 +220,7 @@ func (d Deps) ticket(ctx context.Context, rec *record.Record) (string, error) {
 func reviewPrompt(repo, ws, ticket, fork, top string, docs []dispatch.Doc, changes []publish.Change, commits []string, final bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "You review a sandboxed agent's run on %s before quartermaster's publisher pushes it. "+
-		"Review its design, by reading: run no build, test, formatter or linter, and no probe of your own. "+
+		"Review its design, by reading. "+
 		"Recommend what should change in it; fix nothing.\n\n", repo)
 	if final {
 		fmt.Fprintf(&b, "This is the last review of this run: no agent answers it. Say only what must stop the run from being published, "+
