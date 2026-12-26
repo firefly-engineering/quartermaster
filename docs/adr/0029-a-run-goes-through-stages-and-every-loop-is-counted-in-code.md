@@ -56,3 +56,24 @@ developer, 2026-12-25):
 - The PR body lists each recommendation and what was done with it, so the developer's review
   starts from the agents' disagreement, not from nothing.
 - `publish.review` and the verdict file go; a project that set it gets the review stage.
+
+## Amendment: the last review only blocks (2026-12-26)
+
+The first live runs showed what "at the cap, open advice is published" costs. The last review is
+never answered, so every `advice` it gives is printed in the PR body as open: ten on
+[#663](https://github.com/firefly-engineering/quartermaster/pull/663), six on
+[#666](https://github.com/firefly-engineering/quartermaster/pull/666). It reads as advice ignored,
+when nobody was asked. And a later reviewer does not converge: it finds new advice once the first
+is answered. So (decided with the developer):
+
+- **A review that follows a response and is the run's last gives `blocking` recommendations only.**
+  Its job is to say whether the run may be published: it checks the answers the earlier rounds
+  got and anything that must stop the run. It is told so.
+- **The rule is the publisher's, not the reviewer's.** An `advice` in such a review is not kept:
+  not on the record, not in the PR body. The record keeps how many were left out.
+- **A project's only review keeps both classes** (`rounds = 1`): it answers no earlier round, and
+  its advice is the only advice the developer gets.
+
+Considered and not taken: printing the last round's advice under its own heading (the look is
+fixed, the pile stays), and filing it as a follow-up issue per PR (an issue to triage for every
+run). Either may come back once it is known how much of that advice mattered.
