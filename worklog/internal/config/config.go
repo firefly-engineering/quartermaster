@@ -31,6 +31,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
@@ -354,17 +355,78 @@ type Vault struct {
 	Name string `toml:"name"` // Obsidian vault name, for obsidian:// URIs
 }
 
+// Role is what an unattended agent is started to do: one of a run's agent stages (ADR 0029), or
+// triage (ADR 0027). Its names are the stage names of the shared vocabulary, plus triage; it
+// picks the tab label prefix (spec §3, §9.1, §9.2).
+type Role string
+
+// The roles an unattended agent takes.
+const (
+	RoleImplement Role = Role(vocab.StageImplement)
+	RoleRework    Role = Role(vocab.StageRework)
+	RoleReview    Role = Role(vocab.StageReview)
+	RoleRespond   Role = Role(vocab.StageRespond)
+	RoleTriage    Role = Role(vocab.KindTriage)
+)
+
+var roles = []Role{RoleImplement, RoleRework, RoleReview, RoleRespond, RoleTriage}
+
+// Roles lists every unattended agent role, in stage order followed by triage.
+func Roles() []Role { return slices.Clone(roles) }
+
+// Valid reports whether r is one of Roles.
+func (r Role) Valid() bool { return slices.Contains(roles, r) }
+
 // DefaultUnattendedLabelPrefix is the built-in prefix on the label of a tab an unattended
-// dispatch spawns (spec §3, §9.1, §9.2); setting unattended_label_prefix = "" turns it off.
+// implementer spawns (spec §3, §9.1, §9.2); setting unattended_label_prefix = "" turns it off.
 const DefaultUnattendedLabelPrefix = "🤖"
+
+// DefaultUnattendedLabelPrefixes returns the built-in tab label prefix for each unattended
+// agent role (spec §3, §9.1, §9.2): implement, rework, review, respond and triage. It is the one
+// table of defaults; Defaults puts implement's in Dispatch.UnattendedLabelPrefix and the
+// others in Dispatch.UnattendedLabelPrefixes, so each is held once.
+func DefaultUnattendedLabelPrefixes() map[Role]string {
+	return map[Role]string{
+		RoleImplement: DefaultUnattendedLabelPrefix,
+		RoleRework:    "♻️",
+		RoleReview:    "🔍",
+		RoleRespond:   "💬",
+		RoleTriage:    "🏷️",
+	}
+}
+
+// defaultRolePrefixes is DefaultUnattendedLabelPrefixes without implement's, which
+// Dispatch.UnattendedLabelPrefix holds.
+func defaultRolePrefixes() map[Role]string {
+	m := DefaultUnattendedLabelPrefixes()
+	delete(m, RoleImplement)
+	return m
+}
 
 // Dispatch configures task dispatch.
 type Dispatch struct {
 	WorkspaceRoot string `toml:"workspace_root"` // <root>/<owner>/<repo>/issue-<n>, or <item-id> for a batch
-	// UnattendedLabelPrefix, when non-empty, leads the label of a tab an unattended dispatch
+	// UnattendedLabelPrefix, when non-empty, leads the label of a tab an unattended implementer
 	// spawns, followed by a space (spec §3, §9.1, §9.2). DefaultUnattendedLabelPrefix when
-	// absent; "" turns it off.
+	// absent; "" turns it off. UnattendedLabelPrefixes[RoleImplement] wins when set.
 	UnattendedLabelPrefix string `toml:"unattended_label_prefix"`
+	// UnattendedLabelPrefixes maps an unattended agent role (Roles) to the prefix that leads
+	// its tab's label, followed by a space (spec §3, §9.1, §9.2); "" turns that role's off.
+	// Defaults fills every role but implement, which is in the map only when the file sets it.
+	UnattendedLabelPrefixes map[Role]string `toml:"unattended_label_prefixes"`
+}
+
+// Prefix returns the unattended tab label prefix for role (spec §3, §9.1, §9.2).
+// UnattendedLabelPrefixes wins for any role present in it (including ""); otherwise
+// UnattendedLabelPrefix applies for RoleImplement.
+func (d Dispatch) Prefix(role Role) string {
+	if p, ok := d.UnattendedLabelPrefixes[role]; ok {
+		return p
+	}
+	if role == RoleImplement {
+		return d.UnattendedLabelPrefix
+	}
+	return ""
 }
 
 // Linear is one Linear workspace: the command that prints its personal API key, as an argv
@@ -858,8 +920,9 @@ func Defaults() Config {
 		Quota: Quota{Grace: quota.DefaultGrace},
 		Vault: Vault{Dir: "worklog", Name: "worklog"},
 		Dispatch: Dispatch{
-			WorkspaceRoot:         "~/.local/share/quartermaster/worklog/workspaces",
-			UnattendedLabelPrefix: DefaultUnattendedLabelPrefix,
+			WorkspaceRoot:           "~/.local/share/quartermaster/worklog/workspaces",
+			UnattendedLabelPrefix:   DefaultUnattendedLabelPrefix,
+			UnattendedLabelPrefixes: defaultRolePrefixes(),
 		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
@@ -933,8 +996,8 @@ func Load(opts Options) (Config, error) {
 	if err := validateRituals(&cfg); err != nil {
 		return Config{}, err
 	}
-	if strings.ContainsFunc(cfg.Dispatch.UnattendedLabelPrefix, unicode.IsControl) {
-		return Config{}, fmt.Errorf("dispatch.unattended_label_prefix: %q must not hold a control character or a newline", cfg.Dispatch.UnattendedLabelPrefix)
+	if err := validateDispatch(cfg.Dispatch); err != nil {
+		return Config{}, err
 	}
 	if c := cfg.Review.Command; c != nil && (len(c) == 0 || c[0] == "") {
 		return Config{}, errors.New("review.command: the first word is the program, not empty: leave the key out to run no review")
@@ -1039,6 +1102,29 @@ func decodeFile(path string, required bool, cfg *Config) error {
 			names[i] = k.String()
 		}
 		return fmt.Errorf("%s: unknown key %s", path, strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// validateDispatch checks the dispatch label prefixes: every role key is a known Role,
+// and no prefix holds a control character or newline.
+func validateDispatch(d Dispatch) error {
+	checkPrefix := func(field, p string) error {
+		if strings.ContainsFunc(p, unicode.IsControl) {
+			return fmt.Errorf("%s: %q must not hold a control character or a newline", field, p)
+		}
+		return nil
+	}
+	if err := checkPrefix("dispatch.unattended_label_prefix", d.UnattendedLabelPrefix); err != nil {
+		return err
+	}
+	for _, role := range slices.Sorted(maps.Keys(d.UnattendedLabelPrefixes)) {
+		if !role.Valid() {
+			return fmt.Errorf("dispatch.unattended_label_prefixes.%s: unknown role; valid roles are %v", role, Roles())
+		}
+		if err := checkPrefix("dispatch.unattended_label_prefixes."+string(role), d.UnattendedLabelPrefixes[role]); err != nil {
+			return err
+		}
 	}
 	return nil
 }

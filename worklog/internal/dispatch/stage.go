@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -54,6 +55,7 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 	out, err := d.launch(ctx, &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true,
+		role:  config.RoleRespond,
 		files: r.Files, prompt: r.Prompt,
 	})
 	return out.Started, err

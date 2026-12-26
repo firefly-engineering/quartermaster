@@ -86,7 +86,7 @@ type Dispatcher struct {
 	Sandbox sandbox.Playpen
 	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
 	// (send.Sender.Unattended), and any tab a fresh or session dispatch spawns gets
-	// Config.Dispatch.UnattendedLabelPrefix before its label. A later stage (Review, Stage,
+	// Config.Dispatch's prefix for its role before its label. A later stage (Review, Stage,
 	// Rework) is always unattended, whatever this says.
 	Unattended bool
 	// patience is how long a fresh dispatch waits for its agent to start; zero is rex's own.
@@ -332,7 +332,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	// the model that began the work.
 	l := &launch{
 		id: rec.ID, repo: j.repo, ws: ws, pane: rec.Pane, prevWS: rec.WS, rec: rec,
-		tier: rec.Tier, previous: channel.Previous{Model: rec.Model, Harness: rec.Harness}, unattended: d.Unattended,
+		tier: rec.Tier, previous: channel.Previous{Model: rec.Model, Harness: rec.Harness},
+		unattended: d.Unattended, role: config.RoleImplement,
 	}
 	sandboxCheckout, bundled := "", false
 	l.check = func(on channel.Resolved) (err error) {

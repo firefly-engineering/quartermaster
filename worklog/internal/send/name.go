@@ -7,6 +7,7 @@ import (
 	"unicode"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -32,9 +33,11 @@ func TabLabel(r *record.Record) string {
 	return cutLabel(s)
 }
 
-// PrefixTabLabel puts prefix and a space before label, cut to MaxTabLabel runes. An empty
-// prefix or an empty label returns label unchanged.
-func PrefixTabLabel(prefix, label string) string {
+// UnattendedTabLabel puts cfg's prefix for role and a space before label, cut to MaxTabLabel
+// runes (spec §3, §9.1, §9.2). It is the one place that labels an unattended agent's tab. An
+// empty prefix or an empty label returns label unchanged.
+func UnattendedTabLabel(cfg config.Dispatch, role config.Role, label string) string {
+	prefix := cfg.Prefix(role)
 	if prefix == "" || label == "" {
 		return label
 	}

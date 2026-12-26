@@ -873,19 +873,31 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name       string
-		prefix     string
+		dispatch   config.Dispatch
 		unattended bool
 		wantTab    string
 	}{
-		{"prefix and unattended", "🤖", true, "🤖 triage trunk-518 triage me"},
-		{"prefix and by hand", "🤖", false, "triage trunk-518 triage me"},
-		{"no prefix and unattended", "", true, "triage trunk-518 triage me"},
-		{"no prefix and by hand", "", false, "triage trunk-518 triage me"},
+		{"triage default prefix and unattended", config.Defaults().Dispatch, true, "🏷️ triage trunk-518 triage me"},
+		{"triage default prefix and by hand", config.Defaults().Dispatch, false, "triage trunk-518 triage me"},
+		{"triage off and unattended", func() config.Dispatch {
+			d := config.Defaults().Dispatch
+			d.UnattendedLabelPrefixes[config.RoleTriage] = ""
+			return d
+		}(), true, "triage trunk-518 triage me"},
+		{"triage unaffected by unattended_label_prefix", func() config.Dispatch {
+			d := config.Defaults().Dispatch
+			d.UnattendedLabelPrefix = "X"
+			d.UnattendedLabelPrefixes[config.RoleImplement] = "X"
+			return d
+		}(), true, "🏷️ triage trunk-518 triage me"},
+		{"triage custom prefix and unattended", config.Dispatch{
+			UnattendedLabelPrefixes: map[config.Role]string{config.RoleTriage: "[tri]"},
+		}, true, "[tri] triage trunk-518 triage me"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			vault, s, f := twoClaudes(t)
-			s.Config.Dispatch.UnattendedLabelPrefix = c.prefix
+			s.Config.Dispatch = c.dispatch
 			s.Unattended = c.unattended
 			writeRecord(t, vault, "trunk-518", "state: TODO\nkind: triage\ntitle: triage me\nrepo: o/trunk\nroute: /triage\n", "trunk", "/triage https://github.com/o/trunk/issues/518")
 

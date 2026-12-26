@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
@@ -31,8 +32,9 @@ func wantDefaults() Config {
 	return Config{
 		Vault: Vault{Dir: "worklog", Name: "worklog"},
 		Dispatch: Dispatch{
-			WorkspaceRoot:         "/home/u/.local/share/quartermaster/worklog/workspaces",
-			UnattendedLabelPrefix: DefaultUnattendedLabelPrefix,
+			WorkspaceRoot:           "/home/u/.local/share/quartermaster/worklog/workspaces",
+			UnattendedLabelPrefix:   DefaultUnattendedLabelPrefix,
+			UnattendedLabelPrefixes: map[Role]string{RoleRework: "♻️", RoleReview: "🔍", RoleRespond: "💬", RoleTriage: "🏷️"},
 		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
@@ -1531,6 +1533,142 @@ func TestUnattendedLabelPrefix(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnattendedLabelPrefixes(t *testing.T) {
+	t.Parallel()
+	// Role names match the shared vocabulary's agent stages plus triage.
+	if string(RoleImplement) != string(vocab.StageImplement) ||
+		string(RoleRework) != string(vocab.StageRework) ||
+		string(RoleReview) != string(vocab.StageReview) ||
+		string(RoleRespond) != string(vocab.StageRespond) ||
+		string(RoleTriage) != string(vocab.KindTriage) {
+		t.Fatal("role names drifted from vocab stages and triage kind")
+	}
+	for _, bad := range []Role{"", Role(vocab.StagePublish), "other"} {
+		if bad.Valid() {
+			t.Errorf("Role(%q).Valid() = true, want false", bad)
+		}
+	}
+	wantDefaults := map[Role]string{
+		RoleImplement: "🤖",
+		RoleRework:    "♻️",
+		RoleReview:    "🔍",
+		RoleRespond:   "💬",
+		RoleTriage:    "🏷️",
+	}
+	assertPrefixes := func(t *testing.T, got Dispatch, want map[Role]string) {
+		t.Helper()
+		for _, role := range Roles() {
+			if p := got.Prefix(role); p != want[role] {
+				t.Errorf("Prefix(%q) = %q, want %q", role, p, want[role])
+			}
+		}
+	}
+
+	t.Run("built-in defaults", func(t *testing.T) {
+		t.Parallel()
+		assertPrefixes(t, Defaults().Dispatch, wantDefaults)
+		cfg, err := Load(Options{Home: home, NoCheckouts: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPrefixes(t, cfg.Dispatch, wantDefaults)
+	})
+
+	t.Run("implement's prefix is held once, in UnattendedLabelPrefix", func(t *testing.T) {
+		t.Parallel()
+		d := Defaults().Dispatch
+		if _, ok := d.UnattendedLabelPrefixes[RoleImplement]; ok {
+			t.Errorf("Defaults' UnattendedLabelPrefixes holds implement: %q", d.UnattendedLabelPrefixes)
+		}
+		d.UnattendedLabelPrefix = "X"
+		want := DefaultUnattendedLabelPrefixes()
+		want[RoleImplement] = "X"
+		assertPrefixes(t, d, want)
+	})
+
+	t.Run("empty string turns off one role without affecting others", func(t *testing.T) {
+		t.Parallel()
+		for _, role := range Roles() {
+			t.Run(string(role), func(t *testing.T) {
+				t.Parallel()
+				body := "[dispatch.unattended_label_prefixes]\n" + string(role) + " = \"\"\n"
+				cfg, err := Load(Options{Home: home, Config: write(t, body), NoCheckouts: true})
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				want := DefaultUnattendedLabelPrefixes()
+				want[role] = ""
+				assertPrefixes(t, cfg.Dispatch, want)
+			})
+		}
+	})
+
+	t.Run("unattended_label_prefix alone sets implement and keeps other defaults", func(t *testing.T) {
+		t.Parallel()
+		for _, val := range []string{"X", ""} {
+			cfg, err := Load(Options{
+				Home:        home,
+				Config:      write(t, "[dispatch]\nunattended_label_prefix = \""+val+"\"\n"),
+				NoCheckouts: true,
+			})
+			if err != nil {
+				t.Fatalf("Load(%q): %v", val, err)
+			}
+			want := DefaultUnattendedLabelPrefixes()
+			want[RoleImplement] = val
+			assertPrefixes(t, cfg.Dispatch, want)
+		}
+	})
+
+	t.Run("implement key wins over unattended_label_prefix", func(t *testing.T) {
+		t.Parallel()
+		for _, impl := range []string{"Y", ""} {
+			body := "[dispatch]\nunattended_label_prefix = \"X\"\n[dispatch.unattended_label_prefixes]\nimplement = \"" + impl + "\"\nreview = \"[rev]\"\n"
+			cfg, err := Load(Options{Home: home, Config: write(t, body), NoCheckouts: true})
+			if err != nil {
+				t.Fatalf("Load(%q): %v", impl, err)
+			}
+			want := DefaultUnattendedLabelPrefixes()
+			want[RoleImplement] = impl
+			want[RoleReview] = "[rev]"
+			assertPrefixes(t, cfg.Dispatch, want)
+		}
+	})
+
+	t.Run("inline table merges over defaults and wins for implement", func(t *testing.T) {
+		t.Parallel()
+		body := "[dispatch]\nunattended_label_prefix = \"X\"\nunattended_label_prefixes = { implement = \"Z\", review = \"\" }\n"
+		cfg, err := Load(Options{Home: home, Config: write(t, body), NoCheckouts: true})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		want := DefaultUnattendedLabelPrefixes()
+		want[RoleImplement] = "Z"
+		want[RoleReview] = ""
+		assertPrefixes(t, cfg.Dispatch, want)
+	})
+
+	t.Run("unknown role key is rejected", func(t *testing.T) {
+		t.Parallel()
+		for _, bad := range []string{"publish", "bogus"} {
+			body := "[dispatch.unattended_label_prefixes]\n" + bad + " = \"!\"\n"
+			_, err := Load(Options{Home: home, Config: write(t, body), NoCheckouts: true})
+			if err == nil || !strings.Contains(err.Error(), "dispatch.unattended_label_prefixes."+bad) {
+				t.Errorf("Load(%q) = %v, want error naming dispatch.unattended_label_prefixes.%s", bad, err, bad)
+			}
+		}
+	})
+
+	t.Run("control characters rejected per role", func(t *testing.T) {
+		t.Parallel()
+		body := "[dispatch.unattended_label_prefixes]\nreview = \"rev\\n\"\n"
+		_, err := Load(Options{Home: home, Config: write(t, body), NoCheckouts: true})
+		if err == nil || !strings.Contains(err.Error(), "dispatch.unattended_label_prefixes.review") {
+			t.Errorf("Load = %v, want error naming dispatch.unattended_label_prefixes.review", err)
+		}
+	})
 }
 
 // A project's `stages` table says which stages run and each one's tier and documents; a repo's

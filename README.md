@@ -241,8 +241,11 @@ MCP server ([spec §10.1](docs/spec.md#101-home-manager-module)); the sections b
       vault.repo = "~/src/github.com/sigma/worklog";
       # The default; every project's checkout is <root>/<owner>/<repo>.
       projects.root = "~/src/github.com";
-      # Default prefix on tabs an unattended dispatch starts; "" turns it off.
+      # Prefix on the tabs of unattended implementers; "" turns it off. The other
+      # roles keep theirs: set dispatch.unattended_label_prefixes.<role> (implement,
+      # rework, review, respond, triage) to change or, with "", turn off one role's.
       # dispatch.unattended_label_prefix = "🤖";
+      # dispatch.unattended_label_prefixes.review = "";
       # Optional, only for a project that breaks the convention.
       projects."arbora-partners/IaC" = {
         path = "~/work/IaC";

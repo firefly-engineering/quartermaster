@@ -1698,7 +1698,8 @@ func TestReviewIsUnattended(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.sandboxed(t)
-	f.d.Config.Dispatch.UnattendedLabelPrefix = "[bot]"
+	f.d.Config.Dispatch = config.Defaults().Dispatch
+	f.d.Config.Dispatch.WorkspaceRoot = f.root
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1709,7 +1710,7 @@ func TestReviewIsUnattended(t *testing.T) {
 	}
 	f.rex.Edit(func(s *rextest.State) {
 		b := s.Block(pane)
-		if tab := s.TabLabel("w1/" + b.Window); tab != "[bot] r-11" || b.Label != "r-11" {
+		if tab := s.TabLabel("w1/" + b.Window); tab != "🔍 r-11" || b.Label != "r-11" {
 			t.Errorf("tab label %q, pane label %q", tab, b.Label)
 		}
 	})
@@ -1788,7 +1789,8 @@ func TestRework(t *testing.T) {
 	_, _, dir := f.sandboxed(t)
 	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, Stages: &config.Stages{Rework: &config.ReworkStage{}},
 		SandboxCheckout: config.CheckoutClone}
-	f.d.Config.Dispatch.UnattendedLabelPrefix = "[bot]"
+	f.d.Config.Dispatch = config.Defaults().Dispatch
+	f.d.Config.Dispatch.WorkspaceRoot = f.root
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1810,7 +1812,7 @@ func TestRework(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tab := f.tabLabel(got.Pane); tab != "[bot] r-11" {
+	if tab := f.tabLabel(got.Pane); tab != "♻️ r-11" {
 		t.Errorf("tab label %q", tab)
 	}
 	second := res.Workspace + "+rework"
@@ -1948,7 +1950,8 @@ func TestStageStartsANewAgent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	playpen, claude, dir := f.sandboxed(t)
-	f.d.Config.Dispatch.UnattendedLabelPrefix = "[bot]"
+	f.d.Config.Dispatch = config.Defaults().Dispatch
+	f.d.Config.Dispatch.WorkspaceRoot = f.root
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1976,7 +1979,7 @@ func TestStageStartsANewAgent(t *testing.T) {
 	if got.Pane == "" || got.Pane == res.Pane || got.Harness == "" || got.Model == "" || got.Session == "" {
 		t.Errorf("started %+v, implementer in %s", got, res.Pane)
 	}
-	if tab := f.tabLabel(got.Pane); tab != "[bot] r-11" {
+	if tab := f.tabLabel(got.Pane); tab != "💬 r-11" {
 		t.Errorf("tab label %q", tab)
 	}
 	policy := filepath.Join(dir, "runs", "o", "r", "issue-11", "policy.yaml")
@@ -2485,4 +2488,154 @@ func TestUnattendedPrefixesTabLabel(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestRoleLabelPrefixes verifies that every unattended agent role gets its configured prefix
+// (implement — issue and batch, rework, review, respond, triage), setting a role's prefix to ""
+// turns off only that role, and unattended_label_prefix = "X" alone changes only implementers.
+func TestRoleLabelPrefixes(t *testing.T) {
+	t.Parallel()
+	loadDispatch := func(t *testing.T, tomlBody, wsRoot string) config.Dispatch {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte(tomlBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(config.Options{Home: t.TempDir(), Config: path, NoCheckouts: true})
+		if err != nil {
+			t.Fatalf("config.Load: %v", err)
+		}
+		cfg.Dispatch.WorkspaceRoot = wsRoot
+		return cfg.Dispatch
+	}
+	setIdle := func(f *fixture) {
+		f.rex.Edit(func(s *rextest.State) {
+			for _, sess := range s.Sessions {
+				for i := range sess.Blocks {
+					sess.Blocks[i].Status = rex.Idle
+				}
+			}
+		})
+	}
+	tabOf := func(f *fixture, ws, pane string) (tabLabel, paneLabel string) {
+		f.rex.Edit(func(s *rextest.State) {
+			b := s.Block(pane)
+			paneLabel = b.Label
+			tabLabel = s.TabLabel(ws + "/" + b.Window)
+		})
+		return tabLabel, paneLabel
+	}
+
+	for _, tc := range []struct {
+		name      string
+		toml      string
+		wantImpl  string
+		wantBatch string
+		wantRewk  string
+		wantRev   string
+		wantResp  string
+		wantTri   string
+	}{
+		{
+			name:      "defaults for every role",
+			toml:      "\n",
+			wantImpl:  "🤖 r-11",
+			wantBatch: "🤖 r-batch",
+			wantRewk:  "♻️ r-11",
+			wantRev:   "🔍 r-11",
+			wantResp:  "💬 r-11",
+			wantTri:   "🏷️ r-13 dispatch",
+		},
+		{
+			name:      "review off leaves other roles intact",
+			toml:      "[dispatch.unattended_label_prefixes]\nreview = \"\"\n",
+			wantImpl:  "🤖 r-11",
+			wantBatch: "🤖 r-batch",
+			wantRewk:  "♻️ r-11",
+			wantRev:   "r-11",
+			wantResp:  "💬 r-11",
+			wantTri:   "🏷️ r-13 dispatch",
+		},
+		{
+			name:      "unattended_label_prefix alone sets implement and keeps other defaults",
+			toml:      "[dispatch]\nunattended_label_prefix = \"X\"\n",
+			wantImpl:  "X r-11",
+			wantBatch: "X r-batch",
+			wantRewk:  "♻️ r-11",
+			wantRev:   "🔍 r-11",
+			wantResp:  "💬 r-11",
+			wantTri:   "🏷️ r-13 dispatch",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.sandboxed(t)
+			f.d.Config.Dispatch = loadDispatch(t, tc.toml, f.root)
+			f.d.Unattended = true
+
+			// implement (fresh issue)
+			implRes, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+			if err != nil {
+				t.Fatalf("implement: %v", err)
+			}
+			if tab, pane := tabOf(f, "w1", implRes.Pane); tab != tc.wantImpl || pane != "r-11" {
+				t.Errorf("implement: tab=%q pane=%q, want %q / r-11", tab, pane, tc.wantImpl)
+			}
+
+			// implement (fresh batch)
+			batchRes, err := f.d.DispatchItem(context.Background(), date, "batch", Fresh, "")
+			if err != nil {
+				t.Fatalf("batch: %v", err)
+			}
+			if tab, pane := tabOf(f, "w1", batchRes.Pane); tab != tc.wantBatch || pane != "r-batch" {
+				t.Errorf("batch: tab=%q pane=%q, want %q / r-batch", tab, pane, tc.wantBatch)
+			}
+
+			// rework (reconcile-started: Unattended=false on Dispatcher must still be unattended)
+			setIdle(f)
+			stageD := f.d
+			stageD.Unattended = false
+			rewk, err := stageD.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", Tier: f.rec(t, "r-11").Tier, About: "Notes."})
+			if err != nil {
+				t.Fatalf("rework: %v", err)
+			}
+			if tab, pane := tabOf(f, "w1", rewk.Pane); tab != tc.wantRewk || pane != "r-11" {
+				t.Errorf("rework: tab=%q pane=%q, want %q / r-11", tab, pane, tc.wantRewk)
+			}
+
+			// review
+			setIdle(f)
+			revPane, err := stageD.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: rewk.Workspace, Pane: rewk.Pane, Prompt: "Judge."})
+			if err != nil {
+				t.Fatalf("review: %v", err)
+			}
+			if tab, pane := tabOf(f, "w1", revPane); tab != tc.wantRev || pane != "r-11" {
+				t.Errorf("review: tab=%q pane=%q, want %q / r-11", tab, pane, tc.wantRev)
+			}
+
+			// respond
+			setIdle(f)
+			resp, err := stageD.Stage(context.Background(), StageRun{ID: "r-11", Repo: "o/r", WS: rewk.Workspace, Pane: revPane, Prompt: "Answer."})
+			if err != nil {
+				t.Fatalf("respond: %v", err)
+			}
+			if tab, pane := tabOf(f, "w1", resp.Pane); tab != tc.wantResp || pane != "r-11" {
+				t.Errorf("respond: tab=%q pane=%q, want %q / r-11", tab, pane, tc.wantResp)
+			}
+
+			// triage (session dispatch of KindTriage)
+			f.set(t, "r-13", func(r *record.Record) {
+				r.Kind = record.KindTriage
+				r.Title = "dispatch"
+			})
+			triRes, err := f.d.DispatchItem(context.Background(), date, "r-13", Session, "")
+			if err != nil {
+				t.Fatalf("triage: %v", err)
+			}
+			if tab, pane := tabOf(f, "w2", triRes.Pane); tab != tc.wantTri || pane != "iac-triage-glm-glm-5" {
+				t.Errorf("triage: tab=%q pane=%q, want %q / iac-triage-glm-glm-5", tab, pane, tc.wantTri)
+			}
+		})
+	}
 }
