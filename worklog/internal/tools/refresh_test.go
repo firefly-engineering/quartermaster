@@ -862,6 +862,8 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 		"r-7": recordSrc(t, "r-7",
 			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\n"+
 				"ws: "+ws+"\nrun: "+runOf("r-7")+"\n", "", ""),
+		// It has its ▶ link: either refresh may be the one to give a record that lacks one its link.
+		"other": recordSrc(t, "other", "state: TODO\nkind: action\ntitle: before\ncheckbox: true\nrun: "+runOf("other")+"\n", "", ""),
 	})
 	filer := &blockingFiler{entered: make(chan struct{}), release: make(chan struct{})}
 	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
