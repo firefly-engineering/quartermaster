@@ -884,7 +884,7 @@ against):
   The **action** is a formula, never the raw `run` URL: empty for a finished record or one with no
   `run`, else `link(run, label)`, the label `🔍 review` for an `IN_REVIEW` record, `▶ <route>` for
   one with a route, else `💬 discuss` ([§9.1]); `⤴ jump` when the record waits in its pane
-  (`blocked`, with a `pane`, but `phase: refused`), and `↩ send back`, a choice's link ([§9.1]), for a refused run
+  (`blocked`, with a `pane`, unless `phase: refused`), and `↩ send back`, a choice's link ([§9.1]), for a refused run
   (`WAITING`, `phase: refused`, with a `ws`). The **model** formula is generated from the
   config's ranked `[[model]]` list and `[tier_minimum]` ([ADR 0024]): empty when the record has no
   `model`, prefixed with `↑ ` when `model` ranks strictly above the record's tier's minimum (an
@@ -985,7 +985,10 @@ base lacks and the views it lacks that the page or a day's note embeds. `worklog
 files that are missing, and settles the edits it keeps: `refresh` names them again only when the
 generated part next changes. A part whose last generation is a later one than the running binary's is
 left by `refresh`, with a warning, so a server that still runs an old binary does not undo a new
-one's work; `worklog dashboard` writes its own. `--force` alone overwrites an edit: it replaces the
+one's work. The manifest tells which generation was written last, not which binary is the newer, so two other
+cases read the same: a binary that goes back to an earlier text of a part, and one that runs after an older binary's
+`worklog dashboard`. There too `refresh` leaves the untouched part and warns each time, until
+`worklog dashboard` is run, which writes the running binary's own. `--force` alone overwrites an edit: it replaces the
 files whole. The page never gains the embed of a view the base lacks, and a file that is not a base is
 kept. A second run changes nothing. To open
 it, run `worklog dashboard` once, then open `Dashboard` in Obsidian; the views refresh as the
@@ -1282,7 +1285,7 @@ refused when the record is not a refused run, or has no such choice:
 
 **Dispatch by state** ([ADR 0022]). Every open record has a `run` (§4.5), and `send` decides what
 it does from the record as it is at click time. First, a record that waits in its pane
-(`blocked`, with a `pane`, but `phase: refused`) is jumped to, as `worklog jump
+(`blocked`, with a `pane`, unless `phase: refused`) is jumped to, as `worklog jump
 <id>` does, and nothing is sent; with the pane gone, the click goes on as below. This is the ▶'s
 alone, not `prompt_send`'s. Then, in one switch:
 

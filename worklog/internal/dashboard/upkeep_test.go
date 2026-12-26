@@ -216,8 +216,15 @@ func TestUpkeepLeavesALaterGeneration(t *testing.T) {
 	if !bytes.Equal(next.Base, later) || len(warnings) != 1 || !strings.Contains(warnings[0], `formula "action" of a later generation`) {
 		t.Errorf("warnings %q", warnings)
 	}
+	// This binary may be the current one, gone back to an earlier text: the warning says what ends it.
+	if len(warnings) == 1 && !strings.Contains(warnings[0], "went back to an earlier text") {
+		t.Errorf("the warning names old binaries alone: %q", warnings)
+	}
 	if next, _ = keep(t, cur, Write); bytes.Equal(next.Base, later) {
 		t.Error("the command did not write its own generation")
+	}
+	if _, warnings = keep(t, next, Refresh); len(warnings) != 0 {
+		t.Errorf("warns after the command wrote its own: %q", warnings)
 	}
 }
 

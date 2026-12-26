@@ -53,7 +53,8 @@ type Mode int
 const (
 	// Refresh regenerates the untouched parts of the files that exist. It leaves a part that a
 	// later generation than this binary's wrote, so a server still running an old binary does not
-	// undo a new one's work.
+	// undo a new one's work. A binary that goes back to an earlier text looks the same, and waits
+	// for Write.
 	Refresh Mode = iota
 	// Write also creates the files that do not exist, and takes the edits it keeps as settled:
 	// Refresh says no more of them until the generated part changes again.
@@ -208,7 +209,8 @@ func (u *upkeep) warning(file string) string {
 	}
 	if len(u.newer) > 0 {
 		says = append(says, "has "+strings.Join(u.newer, ", ")+
-			" of a later generation than this worklog's: restart what runs an old binary, or run `worklog dashboard` to write this one's")
+			" of a later generation than this worklog's: restart what runs an old binary, or, if this one is current "+
+			"(it went back to an earlier text, or an old binary's `worklog dashboard` wrote last), run `worklog dashboard` to write its own")
 		if len(says) == 1 {
 			return file + " " + says[0]
 		}
