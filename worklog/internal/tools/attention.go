@@ -40,7 +40,7 @@ type AsyncView struct {
 	Item    string `json:"item" jsonschema:"the record id"`
 	Title   string `json:"title"`
 	State   string `json:"state"`
-	Stage   string `json:"stage,omitempty" jsonschema:"which agent's turn the item's run is at: implement, review or publish; absent with no run"`
+	Stage   string `json:"stage,omitempty" jsonschema:"which agent's turn the item's run is at: implement, rework, review, respond or publish; absent with no run"`
 	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, the gate and why in text (worklog publish <id> --force passes deny, size and review); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
 	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled, exited or publish refused: the item's summary, without its leading question:, stuck:, stalled:, worker exited: or publish refused:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`

@@ -586,7 +586,7 @@ The global `max` and each project's count the agents running at once: the `fresh
 markers (`ws=`) in today's note of items that are `IN_PROGRESS`, whatever section holds them, so a
 project that is not configured still takes global slots. Of those, the record's `phase` says whether
 an agent runs ([ADR 0028](adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md)):
-`working` takes a slot, the worker's or the responder's, and so does `review`, for the reviewer of a
+`working` takes a slot, the worker's, the rework's or the responder's, and so does `review`, for the reviewer of a
 run with a review stage ([spec §9.2](spec.md#92-task_dispatch)); a run between two stages, and a run that has reported and waits to
 be published (`awaiting`, held or not) or was refused (`refused`) takes none, and neither does a run
 in any other phase. A record with no `phase` is taken to run. An item in review is waiting on you, not
@@ -1026,7 +1026,7 @@ An item is unblocked when all of these hold:
 - it has an open PR, from the repo itself, not a fork. Its PRs are those whose head branches its
   record holds in `branches`, which the publisher writes. With none recorded, a batch's are those
   on its members' branches (`issue-<N>`, a Linear identifier), and any other item's is the one on
-  the branch its checkout is named for. A `fresh` dispatch of a ref tells its worker to create
+  the branch its checkout is named for (a rework's `+rework` suffix aside). A `fresh` dispatch of a ref tells its worker to create
   that PR: push the bookmark of that name, open the PR with `Fixes #<N>`, move the item to
   `IN_REVIEW` (spec §9.2, step 5);
 - one of its PRs has evidence bosun has not handled (below).

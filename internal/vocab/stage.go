@@ -10,7 +10,7 @@ type Stage string
 // The stages of a run.
 const (
 	StageImplement Stage = "implement"
-	StageRework    Stage = "rework" // no run enters it yet
+	StageRework    Stage = "rework"
 	StageReview    Stage = "review"
 	StageRespond   Stage = "respond"
 	StagePublish   Stage = "publish"

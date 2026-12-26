@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,16 @@ profiles:
 // A reviewer's policy (publish.review) grants the run's checkout read-only and its own directory
 // read-write, under its own profile, and routes the model API alone: no GitHub token, so no
 // GitHub write, reaches it.
+// A further directory of a worker's run, as a rework's first checkout, is read-only.
+func TestPolicyReadOnlyRoots(t *testing.T) {
+	t.Parallel()
+	r := Run{Checkout: "/ws/o/r/issue-1+rework", ReadOnly: []string{"/ws/o/r/issue-1"}}
+	want := []root{{Path: r.Checkout, Mode: "readwrite"}, {Path: "/ws/o/r/issue-1", Mode: "read"}}
+	if got := r.roots(); !reflect.DeepEqual(got, want) {
+		t.Errorf("roots %+v", got)
+	}
+}
+
 func TestPolicyReviewer(t *testing.T) {
 	t.Parallel()
 	review := ReviewDir("/state", "o/r", "issue-1")

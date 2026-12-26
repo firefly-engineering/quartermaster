@@ -58,8 +58,11 @@ type published struct {
 	// recommendations, nil to leave them.
 	round int
 	items []publish.ReviewItem
-	// agent is the one dispatched to respond to the review.
+	// agent is the one dispatched to respond to the review, or to rework the run.
 	agent *dispatch.Started
+	// followups are those filed by the publishing, the ones a rework could have superseded.
+	followups []record.Followup
+	warnings  []string
 }
 
 // publishApply is a publishing's part of an update: the branches it pushed, the bottom PR, and the
@@ -82,15 +85,20 @@ type publishApply struct {
 	round    int      // the review round; 0 leaves the record's
 	// items are the recommendations; nil leaves the record's.
 	items []publish.ReviewItem
-	agent *dispatch.Started // a responder dispatched: the record's worker from then
+	agent *dispatch.Started // a responder or a rework dispatched: the record's worker from then
+	// back returns the run to its first implementation: the spare checkout becomes the run's
+	// again, with the report applied there, and the rework as given.
+	back *publish.Rework
+	// warns are the publishing's own, beside its agent's.
+	warns []string
 }
 
 // warnings are those of the agent the publishing dispatched.
 func (p *publishApply) warnings() []string {
 	if p.agent == nil {
-		return nil
+		return p.warns
 	}
-	return p.agent.Warnings
+	return append(p.warns, p.agent.Warnings...)
 }
 
 // recordChangedError is returned when the record changed before the publisher could record its
@@ -99,7 +107,7 @@ type recordChangedError struct{ reason string }
 
 func (e *recordChangedError) Error() string { return e.reason }
 
-// publishUpdate publishes changes, a report's, for rec and plans the record's change: IN_REVIEW
+// publishUpdate publishes rep's changes, for rec and plans the record's change: IN_REVIEW
 // with the bottom PR once published, WAITING with the refusal when a gate refuses. A failure
 // that is no refusal (a fetch, a record that changed before its branches were recorded, a push,
 // GitHub) leaves the record awaiting for the next refresh; reason says why, and u.pub.stale is
@@ -110,16 +118,20 @@ func (e *recordChangedError) Error() string { return e.reason }
 // u is the update so far: the report's, or none. members are a batch's.
 // A report applied in this update (u.rep) has had no reviewer yet: publishRun judges its run as
 // awaiting whatever phase an earlier report left.
-func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, changes []publish.Change, tool string, force bool) (Update, string) {
-	res, err := d.publishRun(ctx, rec, members, u.rep != nil, changes, tool, force)
+func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, members []*record.Record, rep publish.Report, tool string, force bool) (Update, string) {
+	res, err := d.publishRun(ctx, rec, members, u.rep != nil, rep, tool, force)
+	u.Followups = mergeFollowups(u.Followups, res.followups)
 	u.pub = &publishApply{was: rec.Phase, report: rec.Report, branches: res.branches, stage: res.stage,
-		round: res.round, items: res.items}
+		round: res.round, items: res.items, warns: res.warnings}
 	var refusal *publish.Refusal
 	var changed *recordChangedError
 	switch {
 	case errors.As(err, &refusal) && refusal.Pending && res.agent != nil:
 		// The run is at work again, on the recommendations.
 		u.pub.phase, u.pub.agent, u.Publish = record.PhaseWorking, res.agent, PublishRespond
+		if res.stage == record.StageRework {
+			u.Publish = PublishRework
+		}
 		return u, ""
 	case errors.As(err, &refusal) && refusal.Pending:
 		// The review gate waits: on the reviewer dispatched now, or on the one the report has.
@@ -171,8 +183,9 @@ func (d Deps) publishUpdate(ctx context.Context, u Update, rec *record.Record, m
 // publishRun publishes changes of rec's run, rec as stored. A gate's no is a *publish.Refusal.
 // fresh says the report was applied in this update: the review gate then judges the run as
 // awaiting, whatever phase an earlier report left on rec.
-func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, changes []publish.Change, tool string, force bool) (published, error) {
+func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*record.Record, fresh bool, rep publish.Report, tool string, force bool) (published, error) {
 	var out published
+	changes := rep.Changes
 	owner, name, run := dispatch.SplitCheckout(rec.WS)
 	repo := owner + "/" + name
 	project := d.Projects.Project(repo).Path
@@ -272,6 +285,32 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 		r := *rec
 		r.Phase = record.PhaseAwaiting
 		judged = &r
+	}
+	// The rework comes first: a review reads what it leaves. As a response, it is dispatched
+	// only for a record at work, and never past a force. It waits on the gates no force passes.
+	if complete && !force && (fresh || judged.State == note.InProgress) && len(facts.Taken) == 0 {
+		rework, err := d.reworkStage(ctx, judged, members, repo)
+		if err != nil {
+			return out, err
+		}
+		if rework != nil {
+			if r, _ := publish.Check(facts, publish.Policy{Publish: pol, Published: rec.Branches}); r == nil || r.Gate == publish.GateDeny || r.Gate == publish.GateSize {
+				agent, err := d.rework(ctx, judged, repo, *rework, gitDir, facts.Fork, below, rep.Lessons)
+				if err != nil {
+					return out, fmt.Errorf("dispatching the rework: %w", err)
+				}
+				out.agent, out.stage = &agent, record.StageRework
+				return out, &publish.Refusal{Gate: string(record.StageRework), Reason: "awaiting the rework", Pending: true}
+			}
+		}
+	}
+	// No rework supersedes this report now: its follow-ups are filed, those held back too
+	// (followUps leaves out what the record has).
+	if len(rep.Followups) > 0 && (judged.Stage == "" || judged.Stage == record.StageImplement) {
+		out.followups, out.warnings = d.followUps(ctx, judged, rep)
+		with := judged.Clone()
+		with.Followups = mergeFollowups(judged.Followups, out.followups)
+		judged = with
 	}
 	var stage *config.ReviewStage
 	if complete {
@@ -431,8 +470,9 @@ func (d Deps) publishRun(ctx context.Context, rec *record.Record, members []*rec
 			if listed == nil {
 				listed = judged.Recommendations
 			}
+			body = publish.WithRework(body, rec.Rework, private(rec, members))
 			body = publish.WithRecommendations(body, listed)
-			body = publish.WithFollowups(body, followupLinks(rec.Followups))
+			body = publish.WithFollowups(body, followupLinks(judged.Followups))
 		}
 		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)
 		if err != nil {

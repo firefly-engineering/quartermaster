@@ -65,6 +65,8 @@ type reportRead struct {
 	reason string
 	// refused says the report is there and failed a check.
 	refused bool
+	// unchecked says a refused report could not be checked, for no fault of its own.
+	unchecked bool
 }
 
 // readReport reads and checks the report in rec's checkout, from its working directory: never from a
@@ -81,10 +83,14 @@ func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string
 	}
 	rep, err := publish.ParseReport(data, func(name string) error { return d.bookmarkOf(ctx, ws, name) })
 	if err != nil {
-		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
+		return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: errors.Is(err, errUnchecked)}
 	}
 	if rep.Hash == applied {
 		return reportRead{reason: "its report was applied already"}
+	}
+	// Only a rework has a first implementation to keep.
+	if rep.KeepFirst != "" && !reworking(rec) {
+		return reportRead{reason: "report skipped: only a rework's report may keep the first implementation", refused: true}
 	}
 	// A report of the respond stage answers every recommendation it was asked.
 	if rec.Stage == record.StageRespond && rep.State == publish.ReportInReview {
@@ -121,6 +127,9 @@ func readReportFile(ws string) ([]byte, error) {
 	return data, nil
 }
 
+// errUnchecked is a bookmark that could not be checked.
+var errUnchecked = errors.New("it could not be checked")
+
 // bookmarkOf asks whether name is one of the bookmarks of the clone at ws, as a branch head,
 // with `git ls-remote --heads <ws>` run in the project's main checkout: git's upload-pack is
 // meant for untrusted repositories, and run never runs jj or git with the worker's clone as
@@ -128,16 +137,16 @@ func readReportFile(ws string) ([]byte, error) {
 // colocated, so its bookmarks are the branches under refs/heads.
 func (d Deps) bookmarkOf(ctx context.Context, ws, name string) error {
 	if d.Git == nil {
-		return errors.New("git is not available to check it")
+		return fmt.Errorf("%w: git is not available", errUnchecked)
 	}
 	owner, repo, _ := dispatch.SplitCheckout(ws)
 	project := d.Projects.Project(owner + "/" + repo).Path
 	if project == "" {
-		return errors.New("the project's checkout is not known")
+		return fmt.Errorf("%w: the project's checkout is not known", errUnchecked)
 	}
 	out, err := d.Git(ctx, "-C", project, "ls-remote", "--heads", ws)
 	if err != nil {
-		return errors.New("its clone's bookmarks could not be listed")
+		return fmt.Errorf("%w: its clone's bookmarks could not be listed", errUnchecked)
 	}
 	for _, l := range strings.Split(string(out), "\n") {
 		if _, ref, ok := strings.Cut(l, "\t"); ok && ref == "refs/heads/"+name {
@@ -154,6 +163,8 @@ type reportApply struct {
 	awaiting  bool
 	// items are the record's recommendations with the report's responses; nil leaves them.
 	items []publish.ReviewItem
+	// rework is the record's rework after a report of it, nil leaves it.
+	rework *publish.Rework
 }
 
 // reportUpdate plans applying rep to rec, in progress with a sandboxed harness: WAITING moves it

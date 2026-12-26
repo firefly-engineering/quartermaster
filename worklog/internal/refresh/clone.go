@@ -171,6 +171,9 @@ func (g *gatherer) sweepStaleBookmarks(ctx context.Context, recs []*record.Recor
 			removedWS[m.Workspace] = true
 		}
 	}
+	for _, s := range p.spares {
+		removedWS[s.ws] = true
+	}
 	liveByPath := map[string]map[string]bool{}
 	repoByPath := map[string]string{}
 	addRepo := func(repo string) string {
@@ -190,21 +193,23 @@ func (g *gatherer) sweepStaleBookmarks(ctx context.Context, recs []*record.Recor
 	}
 	for _, rec := range recs {
 		addRepo(rec.Repo)
-		if rec.WS == "" {
-			continue
+		for _, ws := range []string{rec.WS, rec.SpareWS} {
+			if ws == "" {
+				continue
+			}
+			owner, rname, name := dispatch.SplitCheckout(ws)
+			if owner == "" || rname == "" {
+				continue
+			}
+			project := addRepo(owner + "/" + rname)
+			if project == "" || name == "" || removedWS[ws] {
+				continue
+			}
+			if liveByPath[project] == nil {
+				liveByPath[project] = map[string]bool{}
+			}
+			liveByPath[project][name] = true
 		}
-		owner, rname, name := dispatch.SplitCheckout(rec.WS)
-		if owner == "" || rname == "" {
-			continue
-		}
-		project := addRepo(owner + "/" + rname)
-		if project == "" || name == "" || removedWS[rec.WS] {
-			continue
-		}
-		if liveByPath[project] == nil {
-			liveByPath[project] = map[string]bool{}
-		}
-		liveByPath[project][name] = true
 	}
 	for _, project := range slices.Sorted(maps.Keys(repoByPath)) {
 		live := liveByPath[project]

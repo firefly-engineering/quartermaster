@@ -29,8 +29,21 @@ func (d Deps) reviewStage(ctx context.Context, rec *record.Record, members []*re
 		return nil, nil
 	}
 	stage := d.Stages(repo).Review
-	if stage == nil || d.OptOutLabel == "" {
-		return stage, nil
+	if stage == nil {
+		return nil, nil
+	}
+	out, err := d.optedOut(ctx, rec, members)
+	if err != nil || out {
+		return nil, err
+	}
+	return stage, nil
+}
+
+// optedOut reports whether the issue of rec's run carries the opt-out label, which keeps it from
+// every optional stage: a batch's, only when every member's does.
+func (d Deps) optedOut(ctx context.Context, rec *record.Record, members []*record.Record) (bool, error) {
+	if d.OptOutLabel == "" {
+		return false, nil
 	}
 	of := []*record.Record{rec}
 	if len(members) > 0 {
@@ -41,15 +54,15 @@ func (d Deps) reviewStage(ctx context.Context, rec *record.Record, members []*re
 		if r.Ref != (note.Ref{}) {
 			is, err := d.issue(ctx, r.Ref)
 			if err != nil {
-				return nil, fmt.Errorf("the labels of %s: %w", r.Ref, err)
+				return false, fmt.Errorf("the labels of %s: %w", r.Ref, err)
 			}
 			labels = is.Labels
 		}
 		if !slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, d.OptOutLabel) }) {
-			return stage, nil
+			return false, nil
 		}
 	}
-	return nil, nil
+	return true, nil
 }
 
 func (d Deps) issue(ctx context.Context, ref note.Ref) (tracker.Issue, error) {
@@ -136,7 +149,7 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 		return "", err
 	}
 	fork = strings.TrimSpace(fork)
-	diff, err := d.Git(ctx, "--git-dir", gitDir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", fork, top)
+	diff, err := d.diff(ctx, gitDir, fork, top)
 	if err != nil {
 		return "", fmt.Errorf("the diff for the reviewer: %w", err)
 	}
@@ -152,6 +165,11 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 		Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier,
 		Prompt: reviewPrompt(repo, rec.WS, tickets, fork, top, docs, changes, commits),
 	})
+}
+
+// diff is the changes fork..top in gitDir, as a later stage's agent is given them.
+func (d Deps) diff(ctx context.Context, gitDir, fork, top string) ([]byte, error) {
+	return d.Git(ctx, "--git-dir", gitDir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", fork, top)
 }
 
 // tickets is the text of the work rec's run was given: each member's of a batch, else its own.

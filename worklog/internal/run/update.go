@@ -15,6 +15,7 @@ const (
 	PublishAwaiting = "awaiting"
 	PublishReview   = "review"
 	PublishRespond  = "respond"
+	PublishRework   = "rework"
 	PublishHeld     = "held"
 	PublishDone     = "published"
 	PublishRefused  = "refused"
@@ -33,7 +34,7 @@ type Update struct {
 	// What the update reports.
 	PR       string   // the bottom PR published
 	Report   string   // the hash of the report applied
-	Publish  string   // awaiting, review, respond, held, published or refused
+	Publish  string   // awaiting, review, respond, rework, held, published or refused
 	Branches []string // the branches pushed
 	Forced   []string // the gates passed by force
 	// Followups are those of the report applied (followup.go).
@@ -83,6 +84,9 @@ func (u *Update) Check(r *record.Record) error {
 	if u.rep != nil && r.Report != u.rep.was {
 		return errors.New("its report changed since refresh read it")
 	}
+	if u.pub != nil && u.pub.back != nil && (r.Rework == nil || r.Rework.Outcome != "") {
+		return errors.New("its rework changed since refresh read it")
+	}
 	if u.pub != nil && u.rep == nil {
 		if r.Report != u.pub.report {
 			return errors.New("its report changed since refresh read it")
@@ -128,6 +132,9 @@ func (u *Update) Finish(r *record.Record) {
 		if u.rep.items != nil {
 			r.Recommendations = u.rep.items
 		}
+		if u.rep.rework != nil {
+			r.Rework = u.rep.rework
+		}
 		if u.rep.awaiting && u.Summary != "" {
 			r.SetSummary(u.Summary)
 		}
@@ -151,6 +158,16 @@ func (u *Update) Finish(r *record.Record) {
 		}
 		if a := u.pub.agent; a != nil {
 			r.Pane, r.Model, r.Harness, r.Session, r.Account = a.Pane, a.Model, a.Harness, a.Session, a.Account
+			if a.Workspace != "" {
+				// A rework: the first's checkout is the spare, and the new one has no report yet.
+				r.SpareWS, r.WS = r.WS, a.Workspace
+				r.Rework, r.Report = &publish.Rework{Report: r.Report}, ""
+			}
+		}
+		if u.pub.back != nil {
+			r.WS, r.SpareWS = r.SpareWS, r.WS
+			r.Rework, r.Report = u.pub.back, u.pub.back.Report
+			r.Session, r.Account = "", ""
 		}
 		if u.pub.summary != "" {
 			r.Summary = u.pub.summary
@@ -244,6 +261,22 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 		l.Update, l.Settled = &x, true
 		return l
 	}
+	// A rework whose report is refused falls back to the first implementation, once its agent
+	// has stopped: until then it may be writing it.
+	if reworking(rec) && r.refused && !r.unchecked {
+		stopped := true
+		if rec.Pane != "" {
+			s, _ := d.Worker(ctx, rec.Pane, rec.WS)
+			stopped = s.Summary != ""
+		}
+		if stopped {
+			l.Refused = r.reason
+			if ask.Publish {
+				l.Unpublished = "the rework's report was refused: the next refresh publishes the first implementation"
+			}
+			return settle(fallBack(rec, r.reason))
+		}
+	}
 	if reportWasRefused(rec) {
 		// Whatever is planned now starts from IN_PROGRESS.
 		switch {
@@ -286,15 +319,31 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 				rec = with
 			}
 		}
-		if len(r.rep.Followups) > 0 {
+		keeps := r.rep.KeepFirst != ""
+		if reworking(rec) && r.rep.State == publish.ReportInReview && !keeps {
+			u.rep.rework = &publish.Rework{Outcome: publish.ReworkAdopted, Report: rec.Rework.Report}
+			with := rec.Clone()
+			with.Rework = u.rep.rework
+			rec = with
+		}
+		// A first implementation a rework may supersede has its follow-ups filed by the
+		// publishing, once it knows.
+		held := r.rep.State == publish.ReportInReview && !keeps && d.Publish != nil && d.mayRework(ctx, rec, members)
+		if len(r.rep.Followups) > 0 && !held {
 			u.Followups, l.Warnings = d.followUps(ctx, rec, r.rep)
 			with := rec.Clone()
 			with.Followups = mergeFollowups(rec.Followups, u.Followups)
 			rec = with
 		}
+		if keeps {
+			if ask.Publish {
+				l.Unpublished = "the rework kept the first implementation: the next refresh publishes it"
+			}
+			return settle(switchBack(u, rec, publish.ReworkKept, r.rep.KeepFirst))
+		}
 		if r.rep.State == publish.ReportInReview && d.Publish != nil {
 			var reason string
-			u, reason = d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force)
+			u, reason = d.publishUpdate(ctx, u, rec, members, r.rep, tool, ask.Force)
 			l.Warnings = append(l.Warnings, u.pub.warnings()...)
 			if reason != "" {
 				l.Held, l.Skipped, l.Unpublished = u.pub.held, reason, reason
@@ -328,11 +377,11 @@ func (d Deps) Look(ctx context.Context, hold *Hold, rec *record.Record, members 
 			l.Reasons = append(l.Reasons, "not published: "+l.Unpublished)
 		} else {
 			u.To = u.From // no move of its own: a reviewer's dispatch or a failed publish plans none
-			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep.Changes, tool, ask.Force)
+			pu, reason := d.publishUpdate(ctx, u, rec, members, r.rep, tool, ask.Force)
 			l.Held = pu.pub.held
 			l.Warnings = append(l.Warnings, pu.pub.warnings()...)
 			// A refused run tried again that fails stays refused: refresh would not take it up.
-			if !pu.pub.stale && (!retry || reason == "") && (ask.Publish || pu.pub.phase != rec.Phase || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
+			if !pu.pub.stale && (!retry || reason == "") && (ask.Publish || len(pu.Followups) > 0 || pu.pub.phase != rec.Phase || (pu.pub.summary != "" && pu.pub.summary != rec.Summary)) {
 				l.Update = &pu
 			}
 			if reason == "" {

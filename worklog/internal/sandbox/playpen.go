@@ -94,6 +94,9 @@ type Run struct {
 	// A reviewer's run is granted Checkout read-only and Review read-write, starts there, has no
 	// GitHub route, and runs under ReviewProfile, whose agent state and home no worker reaches.
 	Review string
+	// ReadOnly are further directories a worker's run is granted read-only, as a rework's first
+	// checkout.
+	ReadOnly []string
 }
 
 // DiffFile is the changes under review in a reviewer's directory (ReviewDir), written before the
@@ -620,6 +623,9 @@ func (r Run) roots() []root {
 		return []root{{Path: r.Checkout, Mode: "read"}, {Path: r.Review, Mode: "readwrite"}}
 	}
 	roots := []root{{Path: r.Checkout, Mode: "readwrite"}}
+	for _, p := range r.ReadOnly {
+		roots = append(roots, root{Path: p, Mode: "read"})
+	}
 	if !r.shared() {
 		return roots
 	}

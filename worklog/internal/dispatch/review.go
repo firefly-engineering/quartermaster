@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
@@ -129,7 +128,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agent := send.AgentName(repo, strings.TrimPrefix(name, wsPrefix), taken)
+	agent := send.AgentName(repo, agentSuffix(name), taken)
 	pane, err := send.Start(ctx, c, harness, argv[1:], ws.ID, dir, agent, agent, refused)
 	release()
 	if err != nil {

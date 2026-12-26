@@ -12,13 +12,21 @@ import (
 // workspace is named after its item id, which never starts with it.
 const wsPrefix = vocab.IssueBranchPrefix
 
+// reworkSuffix ends the name of the second checkout of a record, a rework's (ADR 0029).
+const reworkSuffix = vocab.ReworkCheckoutSuffix
+
+// agentSuffix ends the agent names of the checkout called wsName, a rework's as the first's.
+func agentSuffix(wsName string) string {
+	return strings.TrimPrefix(strings.TrimSuffix(wsName, reworkSuffix), wsPrefix)
+}
+
 // IsFreshAgent reports whether name is one a fresh dispatch gives the agent it starts in
 // workspace ws, whatever its counter: `<repo>-<N>` in `<workspace_root>/<owner>/<repo>/issue-<N>`,
 // or a batch's `<repo>-<item-id>` in `<workspace_root>/<owner>/<repo>/<item-id>`. An agent
 // renamed since, or a session's, is not.
 func IsFreshAgent(name, ws string) bool {
 	_, repo, wsName := SplitCheckout(ws)
-	return send.IsAgentName(name, repo, strings.TrimPrefix(wsName, wsPrefix))
+	return send.IsAgentName(name, repo, agentSuffix(wsName))
 }
 
 // checkoutPath is the path of a fresh dispatch's checkout named name, of repo, owner/repo:

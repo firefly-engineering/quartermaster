@@ -127,9 +127,18 @@ type Publish struct {
 // Stages is a project's `stages` table: which stages of a run happen beside implementing and
 // publishing, which every run has (ADR 0029). A stage runs when its table is there.
 type Stages struct {
+	// Rework has a second agent implement the ticket again from the first implementation and
+	// its lessons, once (spec §9.2). Nil is no rework.
+	Rework *ReworkStage `toml:"rework"`
 	// Review has a reviewer agent read the changes and write recommendations before they are
 	// published (spec §9.2). Nil is no review.
 	Review *ReviewStage `toml:"review"`
+}
+
+// ReworkStage is a project's `stages.rework` table.
+type ReworkStage struct {
+	// Tier is the second implementer's, the record's own when "".
+	Tier string `toml:"tier"`
 }
 
 // ReviewStage is a project's `stages.review` table.
@@ -1398,6 +1407,16 @@ func validateStages(cfg Config) error {
 	}
 	return eachProject(cfg.Projects, func(key string, pr Project) error {
 		where := "projects." + strconv.Quote(key)
+		if pr.Stages != nil && pr.Stages.Rework != nil {
+			if tier := pr.Stages.Rework.Tier; tier != "" {
+				if !slices.Contains(tiers, tier) {
+					return fmt.Errorf("%s.stages.rework.tier %q: not a tier; want one of %s", where, tier, strings.Join(tiers, ", "))
+				}
+				if !cfg.sandboxedTier(tier) {
+					return fmt.Errorf("%s.stages.rework: no model that may run tier %s has a channel on a harness that sets sandbox: the rework runs sandboxed", where, tier)
+				}
+			}
+		}
 		r, from := reviewOf(pr)
 		if r == nil {
 			return nil

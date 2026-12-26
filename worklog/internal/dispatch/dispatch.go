@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -358,6 +360,12 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	wsName := j.name()
 	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName)
+	// A record whose run was reworked works in the rework's checkout: a dispatch again goes on
+	// there.
+	suffix := j.suffix()
+	if at := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName+reworkSuffix); rec.WS == at {
+		wsName, ws = wsName+reworkSuffix, at
+	}
 	// The marker must be writable before anything is made that it would record.
 	if err := (note.Dispatch{Pane: "-", Workspace: ws}).Check(); err != nil {
 		return Result{}, fmt.Errorf("dispatch.workspace_root: %w", err)
@@ -379,7 +387,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	// The marker is only one way to find that worker: a record whose marker was lost has none.
 	// Rex knows the agent by the name this dispatch is about to give.
 	_, repo, _ := strings.Cut(j.repo, "/")
-	named, err := d.closeNamed(ctx, rec, repo, j.suffix(), ws)
+	named, err := d.closeNamed(ctx, rec, repo, suffix, ws)
 	if err != nil {
 		return Result{}, err
 	}
@@ -400,7 +408,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if err != nil {
 		return Result{}, err
 	}
-	agentName := send.AgentName(repo, j.suffix(), taken)
+	agentName := send.AgentName(repo, suffix, taken)
 	if res.Reused, err = d.workspace(ctx, j.repo, checkout, ws, wsName, sandboxCheckout); err != nil {
 		return Result{}, err
 	}
@@ -493,6 +501,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			r.SetPane(pane) // before ws is set
 			r.WS, r.Model, r.Harness = ws, on.Model, on.HarnessName
 			r.Session, r.Account = s.id, s.account
+			// A spare checkout the run now works in is one no longer.
+			if r.SpareWS == ws {
+				r.SpareWS = ""
+			}
 		})
 		return "claim " + rec.ID + " for pane " + pane, err
 	})
@@ -504,6 +516,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	closing := send.Closing(send.Item(rec.ID), res.Path)
 	if harness.Sandbox != "" {
 		closing = send.ClosingSandboxed() // no worklog tool inside the boundary
+		if d.asksLessons(j) {
+			closing += " " + publish.LessonsFormat()
+		}
 	}
 	// A resumed session has the work already.
 	if s.resume {
@@ -525,6 +540,16 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", err, left, rec.ID)
 	}
 	return res, nil
+}
+
+// asksLessons reports whether the run of j's record will be reworked (spec §9.2), so its
+// worker is asked for lessons: the project has the rework stage, the record is no batch and no
+// run of it was published or reworked, and it carries no opt-out label.
+func (d Dispatcher) asksLessons(j job) bool {
+	rec := j.rec
+	opt := d.Config.Stages.OptOutLabel
+	return d.Config.StagesFor(j.repo).Rework != nil && rec.Kind != record.KindBatch && len(rec.Branches) == 0 && rec.SpareWS == "" &&
+		(opt == "" || !slices.ContainsFunc(rec.Labels, func(l string) bool { return strings.EqualFold(l, opt) }))
 }
 
 // errRefused is a launch playpen refused.

@@ -1,0 +1,453 @@
+package refresh
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
+)
+
+const reworkerPane = "w1/p7"
+
+// reworkEnv is pubEnv with a rework stage: the first implementation committed on feat in the
+// run's clone, a fake dispatch of reworks that clones a second checkout and records each, its
+// agent in rex, the ticket and a follow-up filer.
+type reworkEnv struct {
+	*pubEnv
+	rx     *rextest.Fake
+	filer  *trackertest.Fake
+	stages config.Stages
+	calls  []dispatch.ReworkRun
+	first  string // the first implementation's checkout
+	second string // the rework's
+	fail   error  // what the next dispatch of a rework fails with
+}
+
+func newReworkEnv(t *testing.T) *reworkEnv {
+	t.Helper()
+	e := &reworkEnv{pubEnv: newPubEnv(t), stages: config.Stages{Rework: &config.ReworkStage{}}}
+	e.first, e.second = e.ws, filepath.Join(filepath.Dir(e.ws), "issue-7+rework")
+	e.rec.Run.Stages = func(string) config.Stages { return e.stages }
+	e.rec.Run.OptOutLabel = config.DefaultOptOutLabel
+	e.rec.SandboxDir = t.TempDir()
+	trk := trackertest.New(t)
+	trk.Add(tracker.Issue{Ref: ticketRef, Title: "Add a", Body: "Please add a."})
+	e.rec.Tracker, e.filer = trk, trk
+	e.rec.Run.Filer = trk
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t7", Pane: reworkerPane, Status: rex.Working})
+	})
+	e.rx, e.rec.Rex = rx, rx.Client()
+	e.rec.Run.Rework = func(_ context.Context, r dispatch.ReworkRun) (dispatch.Started, error) {
+		if err := e.fail; err != nil {
+			return dispatch.Started{}, err
+		}
+		e.calls = append(e.calls, r)
+		e.clone("issue-7+rework", true)
+		return dispatch.Started{Pane: reworkerPane, Model: "m2", Harness: "box", Session: "s2", Account: "a", Workspace: e.second}, nil
+	}
+	return e
+}
+
+// reportIn has the agent of checkout ws commit body to a.txt on feat and write rep, with feat as
+// its change unless rep keeps the first.
+func (e *reworkEnv) reportIn(ws, body string, rep publish.Report) {
+	e.t.Helper()
+	was := e.ws
+	e.ws = ws
+	defer func() { e.ws = was }()
+	if body != "" {
+		e.commit("main", "feat", map[string]string{"a.txt": body})
+	}
+	rep.State = publish.ReportInReview
+	if rep.Summary == "" {
+		rep.Summary = "done"
+	}
+	if rep.KeepFirst == "" {
+		rep.Changes = []publish.Change{{Bookmark: "feat", Title: "feat: a", Body: "Adds a."}}
+	}
+	e.reportOf(rep)
+}
+
+func followup(title string) []publish.ReportFollowup {
+	return []publish.ReportFollowup{{Title: title, Body: "b"}}
+}
+
+// reworking has the first implementer report, and refreshes, which starts the rework.
+func (e *reworkEnv) reworking() {
+	e.t.Helper()
+	e.reportIn(e.first, "first\n", publish.Report{Lessons: "the parser is [odd](https://x.example)", Followups: followup("first found")})
+	a, s := e.v.run(e.rec)
+	applied1(e.t, a, s, run.PublishRework)
+}
+
+// refreshed refreshes, wanting one change that publishes as publishes says.
+func (e *reworkEnv) refreshed(publishes string) {
+	e.t.Helper()
+	a, s := e.v.run(e.rec)
+	applied1(e.t, a, s, publishes)
+}
+
+func (e *reworkEnv) stop() {
+	e.rx.Edit(func(s *rextest.State) {
+		for _, sess := range s.Sessions {
+			for i := range sess.Blocks {
+				sess.Blocks[i].Status = rex.Idle
+			}
+		}
+	})
+}
+
+func (e *reworkEnv) filedTitles() []string {
+	var out []string
+	for _, f := range e.filer.Filed() {
+		out = append(out, f.Title)
+	}
+	return out
+}
+
+func (e *reworkEnv) originFile(path string) string {
+	e.t.Helper()
+	return e.do(e.git, "", "--git-dir", e.origin, "show", "feat:"+path)
+}
+
+// A valid first report starts one rework in a second checkout; its changes are what is
+// published, the first's are never pushed, only its follow-ups are filed, and both checkouts go.
+func TestReworkAdopted(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	e.reworking()
+
+	r := e.v.get("r-7")
+	if r.State != note.InProgress || r.Phase != record.PhaseWorking || r.Stage != record.StageRework || !r.AgentRunning() ||
+		r.WS != e.second || r.SpareWS != e.first || r.Pane != reworkerPane || r.Model != "m2" || r.Session != "s2" ||
+		r.Report != "" || r.Rework == nil || r.Rework.Outcome != "" || r.Rework.Report == "" {
+		t.Fatalf("record %+v, rework %+v", r, r.Rework)
+	}
+	if len(e.calls) != 1 || e.originHas("feat") != "" {
+		t.Fatalf("%d reworks, pushed %q", len(e.calls), e.originHas("feat"))
+	}
+	got := e.calls[0]
+	lessons, diff := string(got.Files[publish.LessonsFile]), string(got.Files[publish.FirstDiffFile])
+	if got.Record.WS != e.first || got.Tier != r.Tier || lessons != "the parser is odd\n" || !strings.Contains(diff, "+first") {
+		t.Errorf("rework %+v\nlessons %q\ndiff %s", got, lessons, diff)
+	}
+	// The lessons are a file, never the prompt's.
+	if !strings.Contains(got.About, e.first) || strings.Contains(got.About, "parser") {
+		t.Errorf("about:\n%s", got.About)
+	}
+	// `worklog publish` does not publish the first while the rework works.
+	if _, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, false); err == nil || e.originHas("feat") != "" {
+		t.Fatalf("published while reworking: %v", err)
+	}
+	// Nothing of the first's report is taken for the rework's, however often refreshed.
+	for range 2 {
+		if a, s := e.v.run(e.rec); len(a) != 0 {
+			t.Fatalf("applied %+v\nskipped %+v", a, s)
+		}
+	}
+
+	e.reportIn(e.second, "second\n", publish.Report{Followups: followup("second found"), Lessons: "ignored"})
+	e.refreshed(run.PublishDone)
+	r = e.v.get("r-7")
+	if r.State != note.InReview || r.WS != e.second || r.Rework.Outcome != publish.ReworkAdopted || len(e.calls) != 1 {
+		t.Fatalf("%d reworks, record %+v", len(e.calls), r)
+	}
+	if got := e.originFile("a.txt"); got != "second\n" {
+		t.Errorf("published %q", got)
+	}
+	if body := e.gh.prs[0].body; !strings.Contains(body, "A second agent reworked this change") {
+		t.Errorf("body:\n%s", body)
+	}
+	if got := e.filedTitles(); !slices.Equal(got, []string{"second found"}) {
+		t.Errorf("filed %v", got)
+	}
+
+	// The tab closes, then the spare checkout goes; the run's own goes once it is finished.
+	e.stop()
+	e.v.run(e.rec)
+	e.v.run(e.rec)
+	if r = e.v.get("r-7"); r.SpareWS != "" || r.Pane != "" {
+		t.Fatalf("record %+v", r)
+	}
+	if _, err := os.Stat(e.first); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the first checkout stays: %v", err)
+	}
+	e.move("r-7", note.Done, "merged: "+prURL(1))
+	e.v.run(e.rec)
+	if _, err := os.Stat(e.second); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the second checkout stays: %v", err)
+	}
+}
+
+// set edits the run's record.
+func (e *reworkEnv) set(edit func(*record.Record)) {
+	e.t.Helper()
+	if _, err := e.v.store.Mutate(e.t.Context(), date, "test", func(tx *record.Tx) (string, error) {
+		r, err := tx.Get("r-7")
+		if err != nil {
+			return "", err
+		}
+		edit(r)
+		return "edited", tx.Update(r)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *reworkEnv) move(id string, to note.State, summary string) {
+	e.t.Helper()
+	if _, err := e.v.store.Mutate(e.t.Context(), date, "test", func(tx *record.Tx) (string, error) {
+		r, err := tx.Get(id)
+		if err != nil {
+			return "", err
+		}
+		if err := r.Move(to, summary, date); err != nil {
+			return "", err
+		}
+		return "moved", tx.Update(r)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// keep_first publishes the first implementation, saying why, and files its follow-ups and the
+// rework's.
+func TestReworkKeepFirst(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	e.reworking()
+	e.reportIn(e.second, "", publish.Report{KeepFirst: "simpler, ask @mallory, fixes #3", Followups: followup("kept found")})
+	e.refreshed(run.PublishAwaiting)
+	r := e.v.get("r-7")
+	if r.Phase != record.PhaseAwaiting || r.AgentRunning() || r.Stage != record.StageImplement || r.WS != e.first || r.SpareWS != e.second ||
+		r.Session != "" || r.Rework.Outcome != publish.ReworkKept || r.Report != r.Rework.Report {
+		t.Fatalf("record %+v, rework %+v", r, r.Rework)
+	}
+	e.stop()
+	e.refreshed(run.PublishDone)
+	if got := e.originFile("a.txt"); got != "first\n" {
+		t.Errorf("published %q", got)
+	}
+	body := e.gh.prs[0].body
+	for _, want := range []string{"kept the first implementation. Its reason: simpler, ask `@mallory`,", "`#3`"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the body lacks %q:\n%s", want, body)
+		}
+	}
+	if got := e.filedTitles(); !slices.Equal(got, []string{"kept found", "first found"}) || len(e.calls) != 1 {
+		t.Errorf("%d reworks, filed %v", len(e.calls), got)
+	}
+	e.v.run(e.rec)
+	e.v.run(e.rec)
+	if r := e.v.get("r-7"); r.SpareWS != "" {
+		t.Errorf("record %+v", r)
+	}
+	if _, err := os.Stat(e.second); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rework's checkout stays: %v", err)
+	}
+}
+
+// A rework's refused report falls back to the first implementation once its agent has stopped,
+// and says so on the record. So does a report that keeps the first and gives changes too.
+func TestReworkRefusedFallsBack(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"not JSON": "nonsense",
+		"both":     `{"state":"IN_REVIEW","summary":"s","keep_first":"w","changes":[{"bookmark":"feat","title":"t","body":""}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newReworkEnv(t)
+			e.reworking()
+			if err := os.MkdirAll(filepath.Join(e.second, publish.ReportDir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			e.write(filepath.Join(e.second, publish.ReportFile), body)
+			// The agent may still be writing it.
+			if a, s := e.v.run(e.rec); len(a) != 0 {
+				t.Fatalf("applied %+v\nskipped %+v", a, s)
+			}
+			e.stop()
+			e.refreshed(run.PublishAwaiting)
+			r := e.v.get("r-7")
+			if r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.WS != e.first || r.Rework.Outcome != publish.ReworkRefused ||
+				r.Rework.Reason == "" || !strings.Contains(r.Summary, "the first implementation goes on") {
+				t.Fatalf("record %+v, rework %+v", r, r.Rework)
+			}
+			e.refreshed(run.PublishDone)
+			if got := e.originFile("a.txt"); got != "first\n" || len(e.calls) != 1 {
+				t.Errorf("%d reworks, published %q", len(e.calls), got)
+			}
+			if !strings.Contains(e.gh.prs[0].body, "its report was refused: this is the first implementation") {
+				t.Errorf("body:\n%s", e.gh.prs[0].body)
+			}
+			if got := e.filedTitles(); !slices.Equal(got, []string{"first found"}) {
+				t.Errorf("filed %v", got)
+			}
+		})
+	}
+}
+
+// Only a rework may keep the first implementation.
+func TestKeepFirstOfNoRework(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	e.reportIn(e.first, "first\n", publish.Report{KeepFirst: "no"})
+	a, s := e.v.run(e.rec)
+	if len(e.calls) != 0 || e.originHas("feat") != "" || !slices.ContainsFunc(s, func(s Skipped) bool { return strings.Contains(s.Reason, "only a rework") }) {
+		t.Fatalf("applied %+v\nskipped %+v", a, s)
+	}
+}
+
+// A rework that cannot start leaves the run awaiting, holding no slot, its follow-ups unfiled,
+// for a later refresh; `publish --force` publishes the first instead.
+func TestReworkDispatchFailure(t *testing.T) {
+	t.Parallel()
+	for _, force := range []bool{false, true} {
+		t.Run(map[bool]string{false: "retried", true: "forced"}[force], func(t *testing.T) {
+			t.Parallel()
+			e := newReworkEnv(t)
+			e.fail = errors.New("no channel")
+			e.reportIn(e.first, "first\n", publish.Report{Followups: followup("first found")})
+			for range 2 {
+				_, s := e.v.run(e.rec)
+				if !slices.ContainsFunc(s, func(s Skipped) bool { return strings.Contains(s.Reason, "dispatching the rework: no channel") }) {
+					t.Fatalf("skipped %+v", s)
+				}
+				if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || r.AgentRunning() || r.Stage != "" ||
+					r.Rework != nil || r.SpareWS != "" || r.WS != e.first || e.originHas("feat") != "" || len(e.filedTitles()) != 0 {
+					t.Fatalf("record %+v", r)
+				}
+			}
+			e.fail = nil
+			if force {
+				plan, err := e.rec.Publish(t.Context(), e.v.get("r-7"), nil, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := e.v.apply(plan); err != nil {
+					t.Fatal(err)
+				}
+				if r := e.v.get("r-7"); r.State != note.InReview || len(e.calls) != 0 || !slices.Equal(e.filedTitles(), []string{"first found"}) {
+					t.Errorf("%d reworks, record %+v", len(e.calls), r)
+				}
+				return
+			}
+			e.refreshed(run.PublishRework)
+			if len(e.calls) != 1 {
+				t.Errorf("%d reworks", len(e.calls))
+			}
+		})
+	}
+}
+
+// A batch, an opted-out issue, a run published before and a record reworked already, which a
+// claim leaves holding its spare checkout, are not reworked: each is published as it is.
+func TestReworkSkipped(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(*reworkEnv){
+		"batch": func(e *reworkEnv) {
+			e.v.add("b", "state: IN_PROGRESS\nkind: batch\ntitle: b\nrepo: o/r\nharness: box\nws: "+e.first+"\n")
+			if err := os.Remove(e.v.store.Path("r-7")); err != nil {
+				e.t.Fatal(err)
+			}
+		},
+		"published before": func(e *reworkEnv) { e.set(func(r *record.Record) { r.Branches = []string{"feat"} }) },
+		"reworked already": func(e *reworkEnv) {
+			e.set(func(r *record.Record) { r.SpareWS = e.second })
+		},
+		"opted out": func(e *reworkEnv) {
+			trk := trackertest.New(e.t)
+			trk.Add(tracker.Issue{Ref: ticketRef, Title: "Add a", Labels: []string{"No-Stages"}})
+			e.rec.Tracker = trk
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newReworkEnv(t)
+			set(e)
+			id := "r-7"
+			if name == "batch" {
+				id = "b"
+			}
+			e.reportIn(e.first, "first\n", publish.Report{})
+			e.v.run(e.rec)
+			if r := e.v.get(id); r.State != note.InReview || len(e.calls) != 0 {
+				t.Errorf("%d reworks, record %+v", len(e.calls), r)
+			}
+		})
+	}
+}
+
+// A rework that asks waits on the developer as any worker does, and goes on once answered.
+func TestReworkQuestion(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	e.reworking()
+	was := e.ws
+	e.ws = e.second
+	e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: which?"})
+	e.ws = was
+	a, s := e.v.run(e.rec)
+	r := e.v.get("r-7")
+	if r.State != note.Waiting || r.Phase != record.PhaseQuestion || r.Stage != record.StageRework || r.WS != e.second {
+		t.Fatalf("record %+v\napplied %+v\nskipped %+v", r, a, s)
+	}
+	e.reportIn(e.second, "second\n", publish.Report{})
+	e.refreshed(run.PublishDone)
+	if got := e.originFile("a.txt"); got != "second\n" || len(e.calls) != 1 {
+		t.Errorf("%d reworks, published %q", len(e.calls), got)
+	}
+}
+
+// A rework that stops with no report has stalled, and waits on the developer: no fallback.
+func TestReworkStalled(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	e.reworking()
+	e.stop()
+	e.v.run(e.rec)
+	if r := e.v.get("r-7"); r.State != note.Waiting || r.Phase != record.PhaseStalled || r.Stage != record.StageRework ||
+		r.WS != e.second || e.originHas("feat") != "" {
+		t.Fatalf("record %+v", r)
+	}
+}
+
+// The review reads what the rework left, not the first implementation.
+func TestReworkThenReview(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	rounds := 2
+	e.stages.Review = &config.ReviewStage{Tier: config.ReviewTier, Rounds: &rounds}
+	var reviews []dispatch.ReviewRun
+	e.rec.Run.Review = func(_ context.Context, r dispatch.ReviewRun) (string, error) {
+		reviews = append(reviews, r)
+		return reworkerPane, nil
+	}
+	e.reworking()
+	if len(reviews) != 0 {
+		t.Fatal("reviewed before the rework")
+	}
+	e.reportIn(e.second, "second\n", publish.Report{})
+	e.refreshed(run.PublishReview)
+	if len(reviews) != 1 || reviews[0].WS != e.second || !strings.Contains(string(reviews[0].Diff), "+second") ||
+		strings.Contains(string(reviews[0].Diff), "+first") || len(e.calls) != 1 {
+		t.Fatalf("%d reworks, reviews %+v", len(e.calls), reviews)
+	}
+}

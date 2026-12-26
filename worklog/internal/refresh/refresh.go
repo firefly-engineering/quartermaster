@@ -145,7 +145,7 @@ type Applied struct {
 	Workspace string   `json:"ws,omitempty" jsonschema:"a finished fresh dispatch whose tab is closed: the checkout removed, or found gone, and dropped from its marker"`
 	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
 	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's recommendations (the review stage); respond, a new agent answers the review's recommendations; held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
+	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's recommendations (the review stage); rework, a second agent implements the work again; respond, a new agent answers the review's recommendations; held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
 	Blocked   string   `json:"blocked,omitempty" jsonschema:"blocked or unblocked: its pane's agent now waits at a prompt, or no longer does"`
@@ -178,6 +178,7 @@ type Plan struct {
 	oldPanes []oldPaneOp         // triage agents' old panes to drop (rex.go), after the panes
 	triage   []triageOp          // the triage records' changes (triage.go), made after the moves
 	followed []run.FollowupRetry // follow-ups retried (followup.go), made after the moves
+	spares   []spare             // runs' spare checkouts removed (spare.go), made after the moves
 	watch    watched             // what was read of GitHub, kept by KeepRead (watch.go)
 	hold     *run.Hold           // the run lock, when a record had a run
 }
@@ -288,6 +289,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	for _, rec := range batches {
 		g.batch(ctx, &p, rec, members[rec.ID], states)
 	}
+	g.spares(ctx, recs, &p)
 	g.panes(ctx, recs, &p)
 	g.sweepStaleBookmarks(ctx, recs, &p)
 	g.triage(ctx, recs, &p)
@@ -575,23 +577,29 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 		return m, reason
 	}
 	m.Workspace = rec.WS
+	g.forget(p, rec.ID, rec.WS)
+	return m, ""
+}
+
+// forget drops what is kept of ws, a removed checkout of record id: its sandbox run's directory
+// and its place in the trust files.
+func (g *gatherer) forget(p *Plan, id, ws string) {
 	if g.SandboxDir != "" {
-		owner, repo, name := dispatch.SplitCheckout(rec.WS)
+		owner, repo, name := dispatch.SplitCheckout(ws)
 		if g.SandboxAgents != "" {
-			if err := sandbox.Untrust(g.SandboxAgents, g.SandboxDir, owner+"/"+repo, name, rec.WS); err != nil {
-				p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted by its agy profile: %v; remove it there by hand", rec.ID, rec.WS, err))
+			if err := sandbox.Untrust(g.SandboxAgents, g.SandboxDir, owner+"/"+repo, name, ws); err != nil {
+				p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted by its agy profile: %v; remove it there by hand", id, ws, err))
 			}
 		}
 		if err := sandbox.Remove(g.SandboxDir, owner+"/"+repo, name); err != nil {
-			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but not its sandbox's policy: %v; remove it by hand", rec.ID, rec.WS, err))
+			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but not its sandbox's policy: %v; remove it by hand", id, ws, err))
 		}
 	}
 	for _, f := range g.TrustFiles {
-		if err := trust.Remove(f, rec.WS); err != nil {
-			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted: %v; remove it there by hand", rec.ID, rec.WS, err))
+		if err := trust.Remove(f, ws); err != nil {
+			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted: %v; remove it there by hand", id, ws, err))
 		}
 	}
-	return m, ""
 }
 
 // closeTask closes the private task (ADR 0017) of a DONE record whose ref is one, when it is still
@@ -660,6 +668,11 @@ func (p Plan) Apply(tx *record.Tx, date string) (applied []Applied, skipped []Sk
 		return applied, skipped, err
 	}
 	a, s, err = p.applyOldPanes(tx)
+	applied, skipped = append(applied, a...), append(skipped, s...)
+	if err != nil {
+		return applied, skipped, err
+	}
+	a, s, err = p.applySpares(tx)
 	applied, skipped = append(applied, a...), append(skipped, s...)
 	if err != nil {
 		return applied, skipped, err
