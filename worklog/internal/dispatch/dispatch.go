@@ -343,6 +343,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		unattended: d.Unattended, role: config.RoleImplement,
 	}
 	if j.back != nil {
+		// ws, not rec.WS: it is where the agent goes, and what would be made anew.
+		if err := checkRunCheckout(ws); err != nil {
+			return Result{}, fmt.Errorf("%s: not sent back: %w: dispatch it `fresh` to start over", rec.ID, err)
+		}
 		l.sandboxed, l.files = true, j.back.files
 	}
 	sandboxCheckout, bundled := "", false

@@ -145,3 +145,38 @@ func TestSendBackRemovesAnsweredRecommendations(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A run whose checkout is gone is not sent back: a new one would not hold the work its agent is
+// told of. Nothing is closed, made or written.
+func TestSendBackCheckoutGone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	first, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "r-11", func(r *record.Record) {
+		r.State, r.Phase, r.Gate = note.Waiting, record.PhaseRefused, publish.GateDeny
+		r.Summary = record.RefusedPrefix + " deny: .github/x"
+	})
+	if err := os.RemoveAll(first.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	before := f.records(t)
+	f.rex.ClearCalls()
+
+	_, err = f.d.SendBack(context.Background(), date, "r-11")
+	if err == nil || !strings.Contains(err.Error(), first.Workspace+" is gone") {
+		t.Errorf("err %v, want the checkout gone", err)
+	}
+	if _, err := os.Lstat(first.Workspace); !os.IsNotExist(err) {
+		t.Errorf("%s was made again: %v", first.Workspace, err)
+	}
+	if w := f.rex.Writes(); w != "" {
+		t.Errorf("rex was written to:\n%s", w)
+	}
+	if f.records(t) != before {
+		t.Error("the record changed")
+	}
+}

@@ -14,7 +14,7 @@ import (
 // choice, one link of the dashboard. The refusal, and the reviewer's open blocking
 // recommendations, quote text written by agents that read untrusted code: they go to the new
 // agent as files, never in its prompt, and it is sandboxed as the one before was. The claim keeps
-// the recommendations as the record's earlier ones.
+// the recommendations as the record's earlier ones. A run whose checkout is gone is refused.
 func (d Dispatcher) SendBack(ctx context.Context, date, id string) (Result, error) {
 	return d.dispatch(ctx, date, Fresh, "", func(s *record.Store) (job, error) {
 		j, err := d.itemJob(s, id, Fresh)

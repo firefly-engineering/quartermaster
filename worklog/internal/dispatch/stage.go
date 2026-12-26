@@ -49,8 +49,8 @@ type Started struct {
 // refuses. Nobody chose it, so its tab is labelled as an unattended dispatch's. It writes no
 // record.
 func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
-	if fi, err := os.Stat(r.WS); err != nil || !fi.IsDir() {
-		return Started{}, fmt.Errorf("the run's checkout %s is gone", r.WS)
+	if err := checkRunCheckout(r.WS); err != nil {
+		return Started{}, err
 	}
 	out, err := d.launch(ctx, &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
@@ -59,6 +59,15 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 		files: r.Files, prompt: r.Prompt,
 	})
 	return out.Started, err
+}
+
+// checkRunCheckout refuses a run's checkout ws that is not there: an agent that goes on with the
+// run's work would not find it in a new one.
+func checkRunCheckout(ws string) error {
+	if fi, err := os.Stat(ws); err != nil || !fi.IsDir() {
+		return fmt.Errorf("the run's checkout %s is gone", ws)
+	}
+	return nil
 }
 
 // writeInto writes files into checkout ws, each directly under publish.ReportDir. The sandboxed

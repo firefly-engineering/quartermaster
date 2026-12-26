@@ -1908,7 +1908,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      (below), holds the open `blocking` items of the last review; when there is none it is left out,
      and one from an earlier response is removed. A run whose reviewer stopped, or left a file that
      failed a check, was not judged: the prompt says so, and asks for its commits to be checked and
-     reported again, unchanged if they stand, rather than for a change.
+     reported again, unchanged if they stand, rather than for a change. A run whose checkout is
+     gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
+     so a plain `fresh` dispatch starts it over.
      **The rework** (the rework stage, §3): a run's first implementation is reworked once, before
      any review, by a second implementer. It applies to a record that is no batch, whose issue
      carries no opt-out label, that holds no `rework` or `spare_ws` and whose run published

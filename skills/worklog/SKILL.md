@@ -530,7 +530,8 @@ it did not publish. `attention` lists it with `choices`, and so does its row in 
 you*. The choice is the user's: tell them the gate and what it refused, and never make it for them.
 
 - **send back**: a new agent takes the run up in the same checkout, with the refusal and the open
-  `blocking` recommendations. The `↩ send back` link does it.
+  `blocking` recommendations. The `↩ send back` link does it. It is refused when
+  the checkout is gone: a `fresh` `task_dispatch` then starts the work over.
 - **publish anyway**: `worklog publish --force <id>`, a command for the user and not a tool, only at
   the gates `deny`, `size` and `review`. The `⏫ publish anyway` link opens a tab that asks first.
 
