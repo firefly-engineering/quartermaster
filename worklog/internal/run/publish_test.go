@@ -799,7 +799,7 @@ func TestPublishRecordChangedBeforeTheWrite(t *testing.T) {
 	if oldFeat == "" {
 		t.Fatal("feat was not pushed")
 	}
-	if len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "its marker changed since refresh read it") {
+	if len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "its marker changed since it was read") {
 		t.Fatalf("applied %+v, skipped %+v, want 0 applied and 1 skipped", applied, skipped)
 	}
 	// The record does not say what was done, so why does.

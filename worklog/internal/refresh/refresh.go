@@ -6,8 +6,9 @@
 // [Reconciler.Gather] reads the records and asks gh and rex about them, and
 // [Plan.Apply], inside a record mutation, applies what the evidence proved to the records as they
 // then are, skipping one that changed meanwhile. A record's run is not the plan's: package run
-// settles it during Gather, and writes the record itself (ADR 0028); the plan only reports it. It reads no bucket and no day's note: a record
-// is one work item, whatever the day (ADR 0021).
+// settles it during Gather, and writes the record itself (ADR 0028); the plan only reports it.
+// Refresh reads no bucket and no day's note: a record is one work item, whatever the day
+// (ADR 0021).
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
@@ -33,10 +34,10 @@
 //     member is DROPPED), closing its tab and removing its checkout in the same refresh. A batch
 //     with any open member, or with none, stays open.
 //   - the run, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025), which
-//     package run settles: the worker's `.quartermaster/report.json`, read from the checkout's working directory as hostile
-//     input. A WAITING report moves the record with its sanitised summary; an IN_REVIEW
-//     one marks it `phase: awaiting` for the publisher, or `phase: review` while a project's
-//     reviewer reads it; one that fails a check, or was applied already (its hash is
+//     package run settles: the worker's `.quartermaster/report.json`, read from the checkout's
+//     working directory as hostile input. A WAITING report moves the record with its sanitised
+//     summary; an IN_REVIEW one marks it `phase: awaiting` for the publisher, or `phase: review`
+//     while a project's reviewer reads it; one that fails a check, or was applied already (its hash is
 //     the record's `report`), is skipped with why. It outranks the rex check. A record WAITING
 //     because its report was refused is read too, and moves on once the
 //     report passes; so is one WAITING in phase question or stuck on its worker's own report, once

@@ -424,7 +424,7 @@ func (d Deps) stopped(ctx context.Context, rec *record.Record, refused string, r
 func (d Deps) update(ctx context.Context, was *record.Record, ask Ask, what string, edit func(*record.Record) error) (now *record.Record, files engine.FilesResult, err error) {
 	return d.mutate(ctx, was.ID, ask, what, func(r *record.Record) error {
 		if why := changed(was, r); why != "" {
-			return errors.New(why + " since refresh read it")
+			return errors.New(why + " since it was read")
 		}
 		return edit(r)
 	})
@@ -435,7 +435,7 @@ func (d Deps) mutate(ctx context.Context, id string, ask Ask, what string, edit 
 	files, err = d.Store.Mutate(ctx, d.Date, ask.tool(), func(tx *record.Tx) (string, error) {
 		r, err := tx.Get(id)
 		if errors.Is(err, record.ErrNotFound) {
-			return "", &notWrittenError{"it is gone since refresh read it"}
+			return "", &notWrittenError{"it is gone since it was read"}
 		}
 		if err == nil {
 			err = edit(r)

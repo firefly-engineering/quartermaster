@@ -41,7 +41,7 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 		why = "it no longer records that checkout"
 	}
 	if why != "" {
-		return fmt.Sprintf("removing checkout %s: %s since refresh read it; retried next refresh", ws, why)
+		return fmt.Sprintf("removing checkout %s: %s since it was read; retried next refresh", ws, why)
 	}
 	switch {
 	case dispatch.IsClone(ws):
