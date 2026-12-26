@@ -49,21 +49,27 @@ func (r Recommendations) Blocking() []Recommendation {
 }
 
 // RecommendationsFormat describes the file a reviewer writes: its name, atomic write and JSON
-// shape, generated from the constants and struct fields ParseRecommendations enforces.
-func RecommendationsFormat() string {
+// shape, generated from the constants and struct fields ParseRecommendations enforces. A final
+// review (FinalReview) is asked for blocking items only.
+func RecommendationsFormat(final bool) string {
+	classes := fmt.Sprintf("%q or %q", Blocking, Advice)
+	weight := fmt.Sprintf("A %s item must be fixed before the changes are published; an %s item is listed for the developer. ", Blocking, Advice)
+	if final {
+		classes = fmt.Sprintf("%q", Blocking)
+		weight = fmt.Sprintf("A %s item stops the changes from being published; use no other class. ", Blocking)
+	}
 	return fmt.Sprintf(
 		"When you have read the changes, write your recommendations to `%s` in your working directory, "+
 			"as one JSON object written to a temporary file there and renamed into place: "+
-			"{%q: [{%q: %q or %q, %q: \"<path relative to the checkout's root>\", %q: <line, from 1>, %q: \"<plain text, no links>\"}], "+
+			"{%q: [{%q: %s, %q: \"<path relative to the checkout's root>\", %q: <line, from 1>, %q: \"<plain text, no links>\"}], "+
 			"%q: [\"<each commit id above, in full>\"]}. "+
-			"A %s item must be fixed before the changes are published; an %s item is listed for the developer. "+
-			"With nothing to recommend, %q is an empty list. "+
+			"%sWith nothing to recommend, %q is an empty list. "+
 			"At most %d items, each text at most %d characters, the file at most %d bytes.",
 		RecommendationsFile,
-		jsonField[Recommendations]("Items"), jsonField[Recommendation]("Class"), Blocking, Advice,
+		jsonField[Recommendations]("Items"), jsonField[Recommendation]("Class"), classes,
 		jsonField[Recommendation]("File"), jsonField[Recommendation]("Line"), jsonField[Recommendation]("Text"),
 		jsonField[Recommendations]("Commits"),
-		Blocking, Advice,
+		weight,
 		jsonField[Recommendations]("Items"),
 		MaxRecommendations, MaxRecommendationText, MaxRecommendationsSize,
 	)

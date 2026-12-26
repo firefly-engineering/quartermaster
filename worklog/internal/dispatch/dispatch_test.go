@@ -1647,7 +1647,7 @@ func TestReviewSandboxed(t *testing.T) {
 	records := f.records(t)
 
 	pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n"),
-		Docs: []Doc{{Path: "docs/adr/0001-x.md", Data: []byte("decided\n")}}})
+		Docs: []Doc{{Path: "docs/adr/0001-x.md", Data: []byte("decided\n")}}, Answered: []byte("answers\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1658,7 +1658,7 @@ func TestReviewSandboxed(t *testing.T) {
 	// The worker's tab closes first; the reviewer starts in its own directory.
 	want := "close w1/t9\nwindow new w1 r-11 " + review + "\nlabel " + pane + " r-11\npaste " + pane + " " + playpen + " run --policy " + policy +
 		" --profile qm-o-r-review --agent claude -- " + claude + " --model opus\n"
-	closing := ClosingReviewer()
+	closing := ClosingReviewer(true) // it is given answers: the final review
 	if w := f.rex.Writes(); !strings.Contains(w, want) || !strings.Contains(w, "Judge it.\n\n"+closing) || !strings.Contains(closing, send.NoPush) {
 		t.Errorf("rex writes:\n%s\nwant the line:\n%s", w, want)
 	}
@@ -1678,6 +1678,9 @@ func TestReviewSandboxed(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(review, sandbox.DiffFile)); err != nil || string(got) != "the diff\n" {
 		t.Errorf("diff %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(review, sandbox.AnsweredFile)); err != nil || string(got) != "answers\n" {
+		t.Errorf("answers %q, %v", got, err)
 	}
 	for _, old := range []string{publish.RecommendationsFile, filepath.Join(sandbox.DocsDir, "OLD.md")} {
 		if _, err := os.Stat(filepath.Join(review, old)); err == nil {
@@ -1715,7 +1718,7 @@ func TestReviewIsUnattended(t *testing.T) {
 		}
 	})
 	want := "Follow the `judge` skill: invoke it if you can, and otherwise read its `SKILL.md` from your skills directories and follow it as written. " +
-		"What it is given follows.\n\nit\n\n" + ClosingReviewer()
+		"What it is given follows.\n\nit\n\n" + ClosingReviewer(false)
 	if w := f.rex.Writes(); !strings.Contains(w, "paste "+pane+" "+want) {
 		t.Errorf("rex writes:\n%s\nwant the prompt:\n%s", w, want)
 	}

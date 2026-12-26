@@ -60,7 +60,7 @@ func TestRecommendationsNeutraliseBlockLikeText(t *testing.T) {
 	for _, hostile := range []string{"# ~~~ @bob fixes #5", "# [a]: @bob fixes #5"} {
 		text := plainText(hostile, MaxRecommendationText)
 		body := WithRecommendations("", nil, []ReviewItem{{Round: 1, Answer: AnswerDeclined, Reason: text,
-			Recommendation: Recommendation{Class: Advice, File: "a.go", Line: 1, Text: text}}})
+			Recommendation: Recommendation{Class: Advice, File: "a.go", Line: 1, Text: text}}}, 0)
 		if strings.Count(body, "`@bob`") != 2 || strings.Count(body, "@bob") != 2 || strings.Contains(body, " fixes #5") {
 			t.Errorf("%q:\n%s", hostile, body)
 		}
@@ -128,5 +128,50 @@ func TestAskedRecommendationsAndFormat(t *testing.T) {
 		if !strings.Contains(ResponsesFormat(), want) {
 			t.Errorf("no %s in %q", want, ResponsesFormat())
 		}
+	}
+}
+
+// A review is final when it is the last the cap allows and an earlier round was answered.
+func TestFinalReview(t *testing.T) {
+	t.Parallel()
+	answered := []ReviewItem{{Round: 1, Recommendation: advise, Answer: AnswerDone}}
+	unanswered := []ReviewItem{{Round: 1, Recommendation: advise}}
+	for _, c := range []struct {
+		name          string
+		items         []ReviewItem
+		round, rounds int
+		want          bool
+	}{
+		{"the only review", nil, 1, 1, false},
+		{"the first of two", nil, 1, 2, false},
+		{"the last, after a response", answered, 2, 2, true},
+		{"past the cap, after a response", answered, 3, 2, true},
+		{"not the last", answered, 2, 3, false},
+		{"after a review that recommended nothing", nil, 2, 2, false},
+		{"after a review nobody answered", unanswered, 2, 2, false},
+		{"answers of its own round", answered, 1, 1, false},
+	} {
+		if got := FinalReview(c.items, c.round, c.rounds); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// A final reviewer is given every earlier answered item, of whatever round, with its answer.
+func TestAnsweredRecommendations(t *testing.T) {
+	t.Parallel()
+	b, err := AnsweredRecommendations([]ReviewItem{
+		{Round: 1, Recommendation: advise, Answer: AnswerDeclined, Reason: "no"},
+		{Round: 2, Recommendation: advise},
+		{Round: 3, Recommendation: block, Answer: AnswerDone},
+		{Round: 4, Recommendation: block},
+	}, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Recommendations []answeredItem }
+	want := []answeredItem{{asked{1, advise}, 1, AnswerDeclined, "no"}, {asked{3, block}, 3, AnswerDone, ""}}
+	if err := json.Unmarshal(b, &got); err != nil || !slices.Equal(got.Recommendations, want) {
+		t.Errorf("%s: %+v, %v", b, got, err)
 	}
 }

@@ -169,7 +169,9 @@ and its lessons. It runs once.
 ## Recommendation
 
 What the reviewer asks of a **run**'s implementation: `blocking`, which stops the run until it is
-met or the developer overrules it, or `advice`, which the implementer may decline with a reason.
+met or the developer overrules it, or `advice`, which the implementer may decline with a reason. The
+**final review** of a run, the last its cap allows once an earlier one was answered, gives
+`blocking` ones only.
 
 ## Publisher
 

@@ -17,9 +17,9 @@ import (
 
 // ClosingReviewer ends a reviewer's prompt (the review stage, spec §9.2): the recommendations
 // file and its shape. The worklog skill keys the reviewer's instructions off it. It names no
-// tool of the worklog: the reviewer runs sandboxed.
-func ClosingReviewer() string {
-	return publish.RecommendationsFormat() + " Change nothing else. " + send.NoPush + "Then stop."
+// tool of the worklog: the reviewer runs sandboxed. final is for a run's final review.
+func ClosingReviewer(final bool) string {
+	return publish.RecommendationsFormat(final) + " Change nothing else. " + send.NoPush + "Then stop."
 }
 
 // ReviewRun is a reviewer's run on a sandboxed run's reported changes.
@@ -32,6 +32,9 @@ type ReviewRun struct {
 	Diff   []byte // the changes, written as sandbox.DiffFile in the reviewer's directory
 	Docs   []Doc  // the design documents, written under sandbox.DocsDir there
 	Tier   string // the reviewer's tier; "" is config.ReviewTier
+	// Answered is set for the run's final review alone (publish.FinalReview), and makes it one: the
+	// earlier rounds' recommendations with their answers, written as sandbox.AnsweredFile there.
+	Answered []byte
 }
 
 // Doc is a design document as trunk has it: its slash-separated path in the repository, and its
@@ -58,7 +61,7 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	out, err := d.launch(ctx, &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
 		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,
-		review: dir, prompt: r.Prompt, closing: ClosingReviewer(),
+		review: dir, prompt: r.Prompt, closing: ClosingReviewer(r.Answered != nil),
 		prepare: func(channel.Resolved) (bool, error) { return false, r.writeInto(dir) },
 	})
 	return out.Pane, err
@@ -74,6 +77,11 @@ func (r ReviewRun) writeInto(dir string) error {
 	}
 	if err := os.WriteFile(filepath.Join(dir, sandbox.DiffFile), r.Diff, 0o444); err != nil {
 		return err
+	}
+	if r.Answered != nil {
+		if err := os.WriteFile(filepath.Join(dir, sandbox.AnsweredFile), r.Answered, 0o444); err != nil {
+			return err
+		}
 	}
 	for _, doc := range r.Docs {
 		rel := filepath.FromSlash(doc.Path)

@@ -86,10 +86,12 @@ func (r *Record) Choices() []Choice {
 }
 
 // Reviewed reports whether the record holds a review of the changes last reported: an item of the
-// last round that no response answered, as an answer comes with changes nobody reviewed yet. A
-// review that asked for nothing leaves no item, but then the review gate refuses nothing.
+// last round that no response answered, as an answer comes with changes nobody reviewed yet. Advice
+// that a final review gave and the record did not keep counts too: that review leaves no item, but
+// it was made. A review that asked for nothing leaves no item either, but then the review gate
+// refuses nothing.
 func (r *Record) Reviewed() bool {
-	return slices.ContainsFunc(r.Recommendations, func(i runlog.ReviewItem) bool {
+	return r.AdviceNotKept > 0 || slices.ContainsFunc(r.Recommendations, func(i runlog.ReviewItem) bool {
 		return i.Round == r.ReviewRound && i.Answer == ""
 	})
 }

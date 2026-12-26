@@ -103,6 +103,10 @@ type Run struct {
 // reviewer starts.
 const DiffFile = "diff.patch"
 
+// AnsweredFile is, in the directory of a run's final reviewer, the recommendations of the rounds
+// before it with their answers.
+const AnsweredFile = "answered.json"
+
 // DocsDir is the directory in a reviewer's directory holding the project's design documents as
 // trunk has them, at their paths in the repository.
 const DocsDir = "design"

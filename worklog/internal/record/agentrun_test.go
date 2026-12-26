@@ -15,7 +15,7 @@ func fullRun(p Phase) AgentRun {
 	return AgentRun{
 		Pane: "p", WS: "/ws/1", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
 		Phase: p, Stage: StageReview, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2",
-		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, Earlier: []runlog.ReviewItem{item(1, 1)},
+		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, AdviceNotKept: 3, Earlier: []runlog.ReviewItem{item(1, 1)},
 		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, Gate: runlog.GateReview, ReviewerStopped: "gone",
 		Branches: []string{"issue-1"}, Forced: []string{"size"}, Followups: []Followup{{Key: "k"}}, Blocked: true, Unattended: true,
 	}
@@ -51,7 +51,7 @@ func TestWhatOutlivesARun(t *testing.T) {
 		marker  = "Pane WS Model Harness Session Account"
 		pushed  = "Branches Forced Followups"
 		agent   = " Blocked Unattended"
-		loop    = "Rework SpareWS ReviewRound Recommendations Earlier Decisions "
+		loop    = "Rework SpareWS ReviewRound Recommendations AdviceNotKept Earlier Decisions "
 		refusal = "Gate ReviewerStopped "
 	)
 	move := func(to note.State, summary string) func(*Record) error {

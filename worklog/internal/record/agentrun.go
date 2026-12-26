@@ -45,6 +45,9 @@ type AgentRun struct {
 	// with each.
 	ReviewRound     int
 	Recommendations []runlog.ReviewItem
+	// AdviceNotKept is how much advice the review of ReviewRound gave, the run's final one, which
+	// Recommendations leaves out (publish.FinalReview).
+	AdviceNotKept int
 	// Earlier are the recommendations of the record's runs before this one, oldest first and at
 	// most maxEarlier: a claim moves them here. The PR's body lists them, and nothing else reads
 	// them, so they count in no loop.
@@ -124,7 +127,7 @@ const maxEarlier = 100
 func (a *AgentRun) endDropping() {
 	a.Phase, a.Stage, a.Gate, a.ReviewerStopped = "", "", "", ""
 	a.Report = "" // any report in the checkout is the next run's
-	a.ReviewRound, a.Recommendations, a.Earlier, a.Rework = 0, nil, nil, nil
+	a.ReviewRound, a.Recommendations, a.AdviceNotKept, a.Earlier, a.Rework = 0, nil, 0, nil, nil
 	a.Decisions = nil // the next run asks anew (ADR 0030)
 	a.Blocked, a.Unattended = false, false
 }
@@ -288,6 +291,11 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 	if s := str(KeyRound); s != "" {
 		if a.ReviewRound, err = strconv.Atoi(s); err != nil || a.ReviewRound < 0 {
 			return fmt.Errorf("%s: %q is not a number of rounds", KeyRound, s)
+		}
+	}
+	if s := str(KeyNotKept); s != "" {
+		if a.AdviceNotKept, err = strconv.Atoi(s); err != nil || a.AdviceNotKept < 0 {
+			return fmt.Errorf("%s: %q is not a count", KeyNotKept, s)
 		}
 	}
 	for _, k := range []struct {

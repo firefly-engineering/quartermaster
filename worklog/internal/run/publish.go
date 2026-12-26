@@ -276,7 +276,14 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 	r, forced := publish.Check(facts, publish.Policy{Publish: pol, Review: stage != nil, Published: rec.Branches, Force: force})
 	if stage != nil && facts.Reviewed() {
 		o.round = max(judged.ReviewRound, 1)
-		o.items = publish.SetRound(judged.Recommendations, o.round, facts.Recommendations.Items)
+		recs := facts.Recommendations.Items
+		// Whatever its reviewer was told, a final review keeps its blocking items only. No response
+		// follows one, so "nothing new" below is never judged on what this leaves.
+		if publish.FinalReview(judged.Recommendations, o.round, stage.MaxRounds()) {
+			recs = facts.Recommendations.Blocking()
+			o.notKept = len(facts.Recommendations.Items) - len(recs)
+		}
+		o.items = publish.SetRound(judged.Recommendations, o.round, recs)
 		// The loop, counted here and by no agent: a response follows only a review that is not
 		// the last, and asks something the response before did not answer. It comes before a
 		// blocking item refuses the run, and before advice is published. Only a record at work, or
@@ -424,13 +431,13 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 	for i, c := range changes {
 		body := publish.Body(c.Body, rec.ID, refs, forced...)
 		if i == 0 { // the bottom PR is the record's
-			listed := o.items
+			listed, notKept := o.items, o.notKept
 			if listed == nil {
-				listed = judged.Recommendations
+				listed, notKept = judged.Recommendations, judged.AdviceNotKept
 			}
 			body = publish.WithRework(body, rec.Rework, private(rec, members))
 			body = publish.WithDecisions(body, asks.outcomes, max(o.round, judged.ReviewRound))
-			body = publish.WithRecommendations(body, judged.Earlier, listed)
+			body = publish.WithRecommendations(body, judged.Earlier, listed, notKept)
 			body = publish.WithFollowups(body, followupLinks(judged.Followups))
 		}
 		p, err := upsertPR(ctx, api, repo, owner, c.Bookmark, baseBranch, publish.Title(c.Title), body)
