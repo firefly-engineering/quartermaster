@@ -167,7 +167,10 @@ Settled with the developer for [#403](https://github.com/firefly-engineering/qua
 - **A reviewer agent's verdict is a per-project option**, off by default
   ([#423](https://github.com/firefly-engineering/quartermaster/issues/423)): `publish.review`.
   With it on, the publisher's last gate, *verdict*, needs the reviewer's approval of exactly the
-  reported commits. The reviewer is itself a sandboxed `fresh` run of tier `security-review`,
+  reported commits. The reviewer is itself a sandboxed `fresh` run of tier `security-review`
+  (`quality-review` by default, and with no devshell, as amended 2026-12-26 for
+  [#671](https://github.com/firefly-engineering/quartermaster/issues/671): see
+  [ADR 0029](0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)),
   one per report: the run's checkout read-only, a directory of its own for the diff and its
   verdict, no GitHub route, and a playpen profile of its own, so nothing a worker left in its
   agent state or home loads into it. It decides; it holds no write credential and fixes

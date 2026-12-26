@@ -639,7 +639,8 @@ and says what should change in them before and after they are pushed for review;
 verdict.
 
 - It reads and fixes nothing: it writes no file but the recommendations, commits nothing, and
-  runs nothing: no build, test, formatter or linter, and no probe or script of its own. Its
+  runs nothing but the shell commands it needs to read files and to rename its recommendations
+  into place: no build, test, formatter or linter, and no probe or script of its own. Its
   sandbox holds no devshell of the project's.
 - It looks for:
   - code smells;
@@ -650,7 +651,8 @@ verdict.
   - tests that assert the wrong thing, or nothing.
 - Not its job: whether the tests pass, formatting, lint, and finding bugs by running code. Those
   are the implementer's gates, run before the report, and CI's. A bug it suspects from reading is
-  an item whose text starts with `unconfirmed:`.
+  an item whose text starts with `unconfirmed:`, and is `advice`: only a bug that the reading
+  alone shows to break the ticket or a design document is `blocking`, and it is not unconfirmed.
 - The changes are in `diff.patch` in its working directory; the run's checkout, named in the
   prompt, is readable for context and is not writable. It reads files with its file tools and
   runs no `jj`, `git` or other tool in the checkout: those load the worker's config and hooks.

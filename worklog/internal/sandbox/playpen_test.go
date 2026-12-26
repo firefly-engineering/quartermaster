@@ -147,7 +147,7 @@ func TestPolicyReviewer(t *testing.T) {
 	r := Run{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Review: review, Shared: true, Account: config.Account{
 		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
 	}}
-	got, err := policy(ReviewProfile(r.Repo), r, closureOf{}, "/opt/homebrew/bin/claude", "", "/state/runs/o/r/issue-1/review/jj.toml", "")
+	got, err := policy(ReviewProfile(r.Repo), r, closureOf{}, "/opt/homebrew/bin/claude", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,6 @@ profiles:
     workspaces: [qm-o-r-review]
     toolchain:
       - path: /opt/homebrew/bin/claude
-      - path: /state/runs/o/r/issue-1/review/jj.toml
     env:
       set:
         GH_PAGER: cat
@@ -179,7 +178,6 @@ profiles:
         GIT_CONFIG_NOSYSTEM: "1"
         GIT_PAGER: cat
         HOME: !area qm-o-r-review/home
-        JJ_CONFIG: /state/runs/o/r/issue-1/review/jj.toml
         JJ_PAGER: cat
         PAGER: cat
         PATH: /usr/bin:/bin:/usr/sbin:/sbin
@@ -875,8 +873,9 @@ func TestPrepareVCS(t *testing.T) {
 }
 
 // A reviewer gets no devshell, neither the project's nor an always entry's: nix is never asked for
-// one, one that holds no VCS tool refuses nothing, and PATH is the system's. The harness keeps its
-// program and its sandbox_toolchain. A worker of the same project has them all.
+// one, one that holds no VCS tool refuses nothing, and PATH is the system's. It commits nothing, so it
+// gets no identity config. The harness keeps its program and its sandbox_toolchain. A worker of the
+// same project has them all.
 func TestPrepareReviewerHasNoDevshell(t *testing.T) {
 	t.Parallel()
 	p, env := prepareFixture(t, "Dev", "dev@example.com")
@@ -920,9 +919,14 @@ func TestPrepareReviewerHasNoDevshell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []root{{Path: exe}, {Path: "/opt/harness-libexec"}, {Path: filepath.Join(run, "jj.toml")}, {Path: filepath.Join(run, "gitconfig")}}
+	want := []root{{Path: exe}, {Path: "/opt/harness-libexec"}}
 	if !reflect.DeepEqual(got.Toolchain, want) {
 		t.Errorf("the reviewer's toolchain is %+v, want %+v", got.Toolchain, want)
+	}
+	for _, key := range []string{"JJ_CONFIG", "GIT_CONFIG_GLOBAL"} {
+		if v, ok := got.Env.Set[key]; ok {
+			t.Errorf("the reviewer's %s is %v, want none", key, v)
+		}
 	}
 	if b, err := os.ReadFile(log); err == nil {
 		t.Errorf("nix was run for a reviewer:\n%s", b)

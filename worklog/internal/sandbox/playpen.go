@@ -9,9 +9,9 @@
 // config, each kept by the locked revision its reference resolved to (spec §3). Every worker's run
 // also gets the config's `always` devshells behind those, and one with no VCS tool of the project's
 // on its devshells' PATH is refused. A reviewer's run gets no devshell: it reads and runs nothing.
-// Each run has a directory of its own under Dir, holding its policy, its jj (and for a git project,
-// git) config and a worker's GC root for the closure, which refresh removes with the run's checkout
-// (Remove).
+// Each run has a directory of its own under Dir, holding its policy and, for a worker's, its jj
+// (and for a git project, git) config and its GC root for the closure, which refresh removes with
+// the run's checkout (Remove).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen
 // carries the executables' paths, their environment and the directories.
@@ -200,26 +200,24 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, err
 	}
 	// A reviewer reads and runs nothing (spec §9.2): with no devshell, no build, test or formatter
-	// of the project's is within its reach.
+	// of the project's is within its reach, and it commits nothing, so it needs no identity.
 	var cl closureOf
+	var jjConfig, gitConfig string
 	if r.Review == "" {
 		if cl, err = p.toolchain(ctx, r, run, jjRepo); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.Repo, err)
 		}
-	}
-	name, email, err := p.identity(ctx, r.Project, run, jjRepo)
-	if err != nil {
-		return nil, err
-	}
-	jjConfig, err := writeJJConfig(filepath.Join(run, "jj.toml"), name, email)
-	if err != nil {
-		return nil, err
-	}
-	var gitConfig string
-	if !jjRepo {
-		gitConfig, err = writeGitConfig(filepath.Join(run, "gitconfig"), name, email)
+		name, email, err := p.identity(ctx, r.Project, run, jjRepo)
 		if err != nil {
 			return nil, err
+		}
+		if jjConfig, err = writeJJConfig(filepath.Join(run, "jj.toml"), name, email); err != nil {
+			return nil, err
+		}
+		if !jjRepo {
+			if gitConfig, err = writeGitConfig(filepath.Join(run, "gitconfig"), name, email); err != nil {
+				return nil, err
+			}
 		}
 	}
 	launch, wrapDir := exe, ""
@@ -669,8 +667,9 @@ func (r Run) roots() []root {
 // main checkout's store when the run is a workspace of it (Run.roots), the closure c, empty for a
 // reviewer, the harness's executable exe, its extra toolchain and the generated identity configs
 // as the toolchain, a shared home area, the environment, and the model-API and GitHub routes with
-// the account's minters. gitConfig is empty for a jj project, leaving its policy unchanged. A reviewer's has no
-// GitHub route: it reads the run as data. An agy run has no home area, no HOME, which playpen's
+// the account's minters. gitConfig is empty for a jj project, leaving its policy unchanged. A
+// reviewer's has neither identity config, both empty, and no GitHub route: it reads the run as
+// data. An agy run has no home area, no HOME, which playpen's
 // agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
 // on the session phantom (agyRoutes) with the account's model minter.
 func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
@@ -686,7 +685,6 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 	if wrapDir != "" {
 		toolchain = append(toolchain, root{Path: wrapDir})
 	}
-	toolchain = append(toolchain, root{Path: jjConfig})
 	path := hostPath
 	if c.PATH != "" {
 		path = c.PATH + ":" + hostPath
@@ -706,7 +704,6 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 	envSet := map[string]any{
 		"PATH":                path,
 		"GIT_CONFIG_NOSYSTEM": "1",
-		"JJ_CONFIG":           jjConfig,
 		"PAGER":               "cat",
 		"GIT_PAGER":           "cat",
 		"JJ_PAGER":            "cat",
@@ -717,6 +714,10 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 	if !agy {
 		envSet["HOME"] = areaRef(name + "/home")
 		areas = map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}}
+	}
+	if jjConfig != "" {
+		toolchain = append(toolchain, root{Path: jjConfig})
+		envSet["JJ_CONFIG"] = jjConfig
 	}
 	if gitConfig != "" {
 		toolchain = append(toolchain, root{Path: gitConfig})

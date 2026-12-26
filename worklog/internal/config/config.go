@@ -211,7 +211,7 @@ const ReviewTier = "quality-review"
 
 // DefaultReviewDocs is the design documents a reviewer is given unless `stages.review.docs`
 // says otherwise.
-var DefaultReviewDocs = []string{"DESIGN.md", "AGENTS.md", "docs/adr"}
+var DefaultReviewDocs = []string{"DESIGN.md", "AGENTS.md", "GLOSSARY.md", "docs/adr"}
 
 // StageSettings is the [stages] table, every project's.
 type StageSettings struct {

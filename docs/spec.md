@@ -203,7 +203,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # [projects."arbora-partners/IaC".stages.review]
 # tier = "quality-review"                       # the reviewer's tier (the default)
 # rounds = 2                                    # reviews per run; the last is never answered (the default, §9.2)
-# docs = ["DESIGN.md", "AGENTS.md", "docs/adr"] # the design documents it is given, as trunk has them (the default)
+# docs = ["DESIGN.md", "AGENTS.md", "GLOSSARY.md", "docs/adr"] # the design documents it is given, as trunk has them (the default)
 
 # [stages]
 # opt_out_label = "no-stages"   # an issue with this label runs no optional stage (the default); "" is none
@@ -332,7 +332,7 @@ may run it needs a channel on a harness that sets `sandbox`. Its `rounds`, 2 by 
 least 1, caps the reviews of a run: a response (§9.2) may follow every review but the last, which
 only blocks when an earlier one was answered (the final review, §9.2). Its `docs` are the design documents
 the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
-`AGENTS.md` and `docs/adr` by default, those that exist. `publish = { review = true }`, the
+`AGENTS.md`, `GLOSSARY.md` and `docs/adr` by default, those that exist. `publish = { review = true }`, the
 deprecated form, is read as the review stage on, and `worklog config check` and `refresh` warn,
 naming `stages.review`. An issue carrying `[stages] opt_out_label`, `no-stages` by default (compared
 without case; `""` is none), runs no optional stage; a batch runs none only when every member's
@@ -1645,7 +1645,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      is a shim that fails inside the sandbox), then holds no executable `jj` for a jj project, or
      no `git` for a git project or a clone, fails here, naming the tool and `always`: nothing is
      launched, the checkout stays and the record is not moved. A reviewer's run skips all of this:
-     it gets no devshell, so none is looked for, built or checked. Under
+     it gets no devshell, so none is looked for, built or checked, and no jj or git config below,
+     nor the variables that name them, since it commits nothing. Under
      the worklog's sandbox state (`$XDG_STATE_HOME`, else `~/.local/state`, then
      `quartermaster/worklog/sandbox`), the run's directory `runs/<owner>/<repo>/<name>` holds a
      GC root for the closure, a read-only jj config (the developer's `user.name` and
@@ -2018,8 +2019,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      (`<sandbox state>/runs/<owner>/<repo>/<name>/review/work`), granted read-write, with the
      run's checkout granted read-only and no GitHub route: the model API alone. It reviews the
      design by reading, and its policy holds no devshell, so it has none of the tools the project's
-     builds, tests and formatters take from one: its toolchain is the harness's program, its
-     `sandbox_toolchain` and the generated config files, and its `PATH` the system's directories,
+     builds, tests and formatters take from one: its toolchain is the harness's program and its
+     `sandbox_toolchain` (for antigravity, its launch wrapper too), and its `PATH` the system's directories,
      which hold the shell the harness runs. A program that needs more of the nix store than its own
      path names it in `sandbox_toolchain`. What it looks for, and what it leaves to the
      implementer's gates and CI, is the skill's (*Publish reviewers*). The publisher
