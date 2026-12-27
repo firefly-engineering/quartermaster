@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
@@ -42,7 +43,8 @@ func newFixture(t *testing.T, change func(*config.Environment)) *fixture {
 	v, err := New(config.Config{Environment: map[string]config.Environment{"far": env},
 		Projects: config.Projects{Root: filepath.Join(dir, "src")}}, "far",
 		Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
-			Bounds: Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}})
+			AskBuilder: true,
+			Bounds:     Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +141,8 @@ func TestBuild(t *testing.T) {
 	if got := f.ours(templatePrefix); len(got) != 2 || !slices.Contains(got, templates[0]) {
 		t.Errorf("templates %q, want the old one kept for its guest", got)
 	}
-	if err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
-		t.Fatal(err)
+	if warnings, err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil || len(warnings) != 0 {
+		t.Fatal(warnings, err)
 	}
 	if got := f.ours(templatePrefix); len(got) != 1 || got[0] == templates[0] || len(f.ours(basePrefix)) != 1 {
 		t.Errorf("templates %q, want the new one alone", got)
@@ -180,12 +182,13 @@ func TestBuildFails(t *testing.T) {
 		want string
 		left int // of the worklog's
 	}{
-		"the image":     {func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, "boom", 0},
-		"the install":   {func(s *vmtest.State) { s.Silent = true }, "still running after", 0},
-		"the push":      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
-		"the devshell":  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
-		"no flake.lock": {func(s *vmtest.State) { s.Lock = "" }, "o/r has no flake.lock at trunk", 1},
-		"the clone":     {func(s *vmtest.State) { s.Fail["tart clone qm-vm-base"] = "boom" }, "boom", 1},
+		"the image":                     {func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, "boom", 0},
+		"the install":                   {func(s *vmtest.State) { s.Silent = true }, "still running after", 0},
+		"an install that stopped early": {func(s *vmtest.State) { s.BadInstall = true }, "was installed, but does not work: ", 0},
+		"the push":                      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
+		"the devshell":                  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
+		"no flake.lock":                 {func(s *vmtest.State) { s.Lock = "" }, "o/r has no flake.lock at trunk", 0},
+		"the clone":                     {func(s *vmtest.State) { s.Fail["tart clone qm-vm-base"] = "boom" }, "boom", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -211,6 +214,16 @@ func TestBuildFails(t *testing.T) {
 		s.Machines = append(s.Machines, vmtest.Machine{Name: unfinished(base), State: "stopped"},
 			vmtest.Machine{Name: newPrefix + "template-old", State: "stopped"}, vmtest.Machine{Name: newPrefix + "template-busy", State: "stopped"})
 	})
+	// Killed while nix built, before there was a machine.
+	links := []string{f.vm.installer(unfinished(base)), f.vm.installer(newPrefix + "base-old")}
+	if err := os.MkdirAll(f.vm.at.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range links {
+		if err := os.Symlink("/nix/store/installer", l); err != nil {
+			t.Fatal(err)
+		}
+	}
 	release, err := f.vm.lock(t.Context(), prefix+"template-busy")
 	if err != nil {
 		t.Fatal(err)
@@ -218,6 +231,11 @@ func TestBuildFails(t *testing.T) {
 	f.build(t, "")
 	if !slices.Contains(f.Machines(), newPrefix+"template-busy") {
 		t.Error("another preparation's machine was deleted")
+	}
+	for _, l := range links {
+		if _, err := os.Lstat(l); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is left: %v", l, err)
+		}
 	}
 	release()
 	f.build(t, "")
@@ -266,8 +284,8 @@ func TestGuest(t *testing.T) {
 		t.Errorf("a second guest for the run: %v", err)
 	}
 	for range 2 { // stopping again finds nothing to do
-		if err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
-			t.Fatal(err)
+		if warnings, err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil || len(warnings) != 0 {
+			t.Fatal(warnings, err)
 		}
 	}
 	if got := f.ours(guestPrefix); !slices.Equal(got, []string{ten.Name}) || len(f.ours(templatePrefix)) != 1 {
@@ -293,8 +311,34 @@ func TestGuestStartedTwiceAtOnce(t *testing.T) {
 		t.Errorf("errors %v, guests %q", errs, got)
 	}
 	f.Edit(func(s *vmtest.State) { s.StopRaces = true })
-	if err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil || len(f.ours(guestPrefix)) != 0 {
+	if _, err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil || len(f.ours(guestPrefix)) != 0 {
 		t.Errorf("a guest that powered off as it was stopped: %v, left %q", err, f.ours(guestPrefix))
+	}
+}
+
+// A guest that is gone is stopped, whatever keeps the old templates from being looked at.
+func TestStopGuestWithNoCheckout(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.Edit(func(s *vmtest.State) { s.Lock = "" })
+	warnings, err := f.vm.StopGuest(t.Context(), "o/r", "issue-1")
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "has no flake.lock") || len(f.ours(guestPrefix)) != 0 {
+		t.Errorf("err %v, warnings %q, machines %q", err, warnings, f.Machines())
+	}
+}
+
+// A stopped machine is whole whatever status its `tart run` ended with.
+func TestBuildWhenStoppedRunsFail(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.Edit(func(s *vmtest.State) { s.StopStatus = &command.ExitError{Stderr: []byte("stopped")} })
+	f.build(t, "o/r")
+	if len(f.ours(basePrefix)) != 1 || len(f.ours(templatePrefix)) != 1 {
+		t.Errorf("machines %q", f.Machines())
 	}
 }
 
@@ -396,6 +440,8 @@ func TestPreflight(t *testing.T) {
 	if err := f.vm.Build(t.Context(), "", func(string) {}); err == nil || !strings.Contains(err.Error(), "did not answer within") || len(f.ours(prefix)) != 0 {
 		t.Errorf("a build with that builder: %v", err)
 	}
+	f.vm.at.AskBuilder = false // as bosun's tick
+	check(f, "is not installed")
 	f.Edit(func(s *vmtest.State) { s.Hung = false })
 	f.build(t, "")
 	f.Forget()
@@ -403,6 +449,9 @@ func TestPreflight(t *testing.T) {
 	if calls := f.Calls(); len(calls) != 1 {
 		t.Errorf("calls %q", calls)
 	}
+	f.vm.at.Bounds.List = 10 * time.Millisecond
+	f.Edit(func(s *vmtest.State) { s.TartHung = true })
+	check(f, "tart list: context deadline exceeded")
 	f.vm.at.Tart = ""
 	check(f, "tart not found on PATH")
 
@@ -426,10 +475,10 @@ func TestEnvironment(t *testing.T) {
 		t.Errorf("it built %q", got)
 	}
 	f.build(t, "o/r")
-	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); !errors.Is(err, ErrRuns) {
+	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); !errors.Is(err, environment.ErrNoRuns) {
 		t.Errorf("err %v", err)
 	}
-	if _, err := f.vm.Collect(c).Store(t.Context()); !errors.Is(err, ErrRuns) {
+	if _, err := f.vm.Collect(c).Store(t.Context()); !errors.Is(err, environment.ErrNoRuns) {
 		t.Errorf("collect: %v", err)
 	}
 	if left := f.vm.Remove(c); len(left) != 1 {

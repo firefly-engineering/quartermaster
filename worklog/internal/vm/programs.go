@@ -52,7 +52,10 @@ type machine struct {
 	State string // "running", "suspended" or "stopped"
 }
 
-const running = "running"
+const (
+	running = "running"
+	stopped = "stopped"
+)
 
 // noPrune stops Tart from deleting the images the developer pulled when a clone's disk, sparse as it
 // is, could outgrow the free space.
@@ -73,7 +76,10 @@ func (v VM) change(ctx context.Context, verb, name string, args ...string) error
 	return err
 }
 
+// list is every local machine of Tart's, the developer's too. A Tart that hangs is given up on.
 func (v VM) list(ctx context.Context) ([]machine, error) {
+	ctx, cancel := context.WithTimeout(ctx, v.at.Bounds.List)
+	defer cancel()
 	out, err := v.tart(ctx, "list", "--source", "local", "--format", "json")
 	if err != nil {
 		return nil, err

@@ -13,7 +13,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
 // ErrFull is the error of a fresh dispatch into an environment at its cap.
@@ -39,7 +38,7 @@ func buildable(cfg config.Config, name string) error {
 	case !ok:
 		return fmt.Errorf("the configuration has no [environment.%s]: %w", name, environment.ErrNone)
 	case e.Kind == config.KindVM:
-		return fmt.Errorf("environment %q: %w", name, vm.ErrRuns)
+		return fmt.Errorf("environment %q: %w", name, environment.ErrNoRuns)
 	}
 	return nil
 }

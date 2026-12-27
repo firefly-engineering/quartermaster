@@ -510,8 +510,11 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stderr, "worklog preflight:", err)
 		return 1
 	}
+	ht := hosttools.Tools{Env: h.environ}
+	vms := vmPaths(h, ht)
+	vms.AskBuilder = true // the developer asks, and can wait
 	code := 0
-	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})) {
+	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, ht, vms)) {
 		in := ""
 		if p.Environment != "" {
 			in = "environment " + p.Environment + ": "
@@ -860,7 +863,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		StateDir: stateDir(h, "quartermaster", "worklog"),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht), Format: formatter(h),
+		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht, vmPaths(h, ht)), Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), TempDir: h.tmp, Decisions: decisionModule(cfg, h)}
 }
 
@@ -880,11 +883,11 @@ func stateDir(h host, elem ...string) string {
 // runEnvironment is where sandboxed runs work (ADR 0032), each in the environment its project names:
 // playpen's, its command found on PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
 // own agent state directories under the same base, as playpen derives them.
-func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environments {
+func runEnvironment(cfg config.Config, h host, ht hosttools.Tools, vms vm.Paths) environment.Environments {
 	return environments(cfg, ht, func(command string) sandbox.Paths {
 		return sandbox.Paths{Exe: h.path(command), Nix: h.path("nix"), Home: h.home,
 			Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")}
-	}, vmPaths(h, ht))
+	}, vms)
 }
 
 // environments are cfg's environments of every kind, their programs where at and vms say.

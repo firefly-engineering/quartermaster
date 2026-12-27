@@ -42,6 +42,12 @@ type State struct {
 	// Silent makes every machine booted without a disk run and never answer, and Hung makes nix wait
 	// until it is given up on.
 	Silent, Hung bool
+	// TartHung makes `tart list` wait until it is given up on.
+	TartHung bool
+	// BadInstall makes an installer power off with nothing installed.
+	BadInstall bool
+	// StopStatus is what a `tart run` that was stopped ends with, nil for status 0.
+	StopStatus error
 }
 
 // Machine is one of Tart's VMs.
@@ -60,13 +66,14 @@ type Fake struct {
 	mu    sync.Mutex
 	s     State
 	calls []string
+	store string              // nix's
 	env   map[string][]string // each program's last one, by its path
 }
 
 // New is a fake whose projects have a flake.lock, and with these machines, stopped.
 func New(t testing.TB, machines ...string) *Fake {
 	t.Helper()
-	f := &Fake{s: State{Lock: "lock 1", Fail: map[string]string{}}, env: map[string][]string{}}
+	f := &Fake{s: State{Lock: "lock 1", Fail: map[string]string{}}, store: t.TempDir(), env: map[string][]string{}}
 	for _, m := range machines {
 		f.s.Machines = append(f.s.Machines, Machine{Name: m, State: "stopped"})
 	}
@@ -206,19 +213,27 @@ func (f *Fake) Run(ctx context.Context, c command.Call) ([]byte, error) {
 	case Git:
 		return nil, f.push(c.Args)
 	case Tart:
+		if f.s.TartHung && c.Args[0] == "list" {
+			return nil, f.hang(ctx)
+		}
 		return f.tart(c.Args)
 	case SSH:
 		return nil, f.ssh(c.Args)
 	case Nix:
 		if f.s.Hung {
-			f.mu.Unlock()
-			<-ctx.Done()
-			f.mu.Lock()
-			return nil, ctx.Err()
+			return nil, f.hang(ctx)
 		}
 		return nil, f.nix(c)
 	}
 	return nil, errors.New("no such program: " + c.Path)
+}
+
+// hang waits until ctx ends, with f.mu, which its caller holds, free meanwhile.
+func (f *Fake) hang(ctx context.Context) error {
+	f.mu.Unlock()
+	defer f.mu.Lock()
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (f *Fake) ssh(args []string) error {
@@ -237,17 +252,20 @@ func (f *Fake) ssh(args []string) error {
 	return nil
 }
 
-// nix makes the installer's image where --out-link says.
+// nix makes the installer's image in its store, and a link to it where --out-link says.
 func (f *Fake) nix(c command.Call) error {
 	i := slices.Index(c.Args, "--out-link")
 	if i < 0 {
 		return nil
 	}
-	image := filepath.Join(c.Args[i+1], "iso", "nixos.iso")
+	image := filepath.Join(f.store, "iso", "nixos.iso")
 	if err := os.MkdirAll(filepath.Dir(image), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(image, nil, 0o644)
+	if err := os.WriteFile(image, nil, 0o644); err != nil {
+		return err
+	}
+	return os.Symlink(f.store, c.Args[i+1])
 }
 
 func (f *Fake) tart(args []string) ([]byte, error) {
@@ -283,7 +301,7 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 			return nil, refuse("VM %q is not running", m.Name)
 		}
 		m.State = "stopped"
-		m.exited <- nil
+		m.exited <- f.s.StopStatus
 		close(m.exited)
 		if f.s.StopRaces {
 			return nil, refuse("VM %q is not running", m.Name)
@@ -317,7 +335,7 @@ func (f *Fake) Start(c command.Call, log string) (<-chan error, error) {
 		return nil, errors.New("no such machine")
 	}
 	if slices.Contains(c.Args, "--disk") && !f.s.Silent {
-		m.Installed = true
+		m.Installed = !f.s.BadInstall
 		close(exited)
 		return exited, nil
 	}

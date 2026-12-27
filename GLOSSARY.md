@@ -164,6 +164,21 @@ all.
 The **machines** a project's runs may go to. Dispatch picks one by capabilities first, capacity
 next.
 
+## Base
+
+What the **templates** of a `vm` **environment** are cloned from: a virtual machine installed once, from
+the image nix builds of the configured reference. It holds no project.
+
+## Template
+
+A clone of the **base** that holds one project's trunk and its devshell, entered once: one per project
+and `flake.lock`, kept stopped, and made ahead of any **run** by `worklog environment prepare`.
+
+## Guest
+
+One **run**'s virtual machine: a clone of its project's **template**, started for the run and deleted
+after it. _Avoid_: vm, which is the kind of **environment**.
+
 ## Report
 
 The file a sandboxed worker leaves in its checkout to say how its work ended and what it asks

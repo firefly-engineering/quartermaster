@@ -1,6 +1,6 @@
 // Package vm is the environment of kind vm (ADR 0032): Tart's virtual machines, with a Linux guest.
 // It builds and keeps what a run's guest is made from, and makes, reaches and deletes guests; no
-// agent runs in one yet (ErrRuns).
+// agent runs in one yet (environment.ErrNoRuns).
 //
 // A base is installed once per base reference from an image nix builds. From it comes a template per
 // project and flake.lock, whose store holds the project's devshell, entered once, and which is kept
@@ -33,10 +33,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
-// ErrRuns is every run in a vm, until an agent can be started in a guest.
-var ErrRuns = errors.New("runs in a vm are not built yet: running an agent in a guest " +
-	"comes next (https://github.com/firefly-engineering/quartermaster/issues/676)")
-
 // guestSystem is the nix system of the guests: Tart runs no other Linux.
 const guestSystem = "aarch64-linux"
 
@@ -57,10 +53,14 @@ type Paths struct {
 	Run    func(ctx context.Context, c command.Call) ([]byte, error)
 	Start  func(c command.Call, log string) (exited <-chan error, err error)
 	Bounds Bounds
+	// AskBuilder has Preflight ask the builder of a base that is not there. A stopped one keeps it
+	// waiting for Bounds.Builder, so it is for a developer who asks, not for every tick of bosun's.
+	AskBuilder bool
 }
 
 // Bounds are how long each wait may last; a zero one is its default.
 type Bounds struct {
+	List    time.Duration // for Tart to list its machines
 	Builder time.Duration // for the base's builder to build nothing much
 	Install time.Duration // for a base to install and power off, measured at 42s
 	Boot    time.Duration // from a guest's start to its first command over ssh, measured at 8 to 12s
@@ -96,7 +96,7 @@ func New(cfg config.Config, name string, at Paths) (VM, error) {
 	for _, b := range []struct {
 		d        *time.Duration
 		standard time.Duration
-	}{{&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute},
+	}{{&at.Bounds.List, 10 * time.Second}, {&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute},
 		{&at.Bounds.Stop, time.Minute}, {&at.Bounds.Poll, time.Second}} {
 		if *b.d == 0 {
 			*b.d = b.standard
@@ -122,7 +122,7 @@ func (v VM) Allows() environment.Allows {
 }
 
 // Preflight implements environment.Environment, the same for every harness. The builder is asked only
-// while there is no base, as nothing else needs it.
+// for Paths.AskBuilder, and while there is no base, as nothing else needs it.
 func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []string) {
 	if err := v.ready(); err != nil {
 		return []string{err.Error()}, nil
@@ -145,8 +145,10 @@ func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []strin
 	}
 	if !has(all, base) {
 		failures = append(failures, fmt.Sprintf("its base %s is not installed: run `worklog environment prepare %s`", base, v.name))
-		if err := v.probe(ctx); err != nil {
-			failures = append(failures, err.Error())
+		if v.at.AskBuilder {
+			if err := v.probe(ctx); err != nil {
+				failures = append(failures, err.Error())
+			}
 		}
 	}
 	return failures, nil
@@ -161,17 +163,17 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (environment.Launch,
 	if _, _, err := v.templateReady(ctx, r.Repo); err != nil {
 		return environment.Launch{}, err
 	}
-	return environment.Launch{}, ErrRuns
+	return environment.Launch{}, environment.ErrNoRuns
 }
 
 // Collect implements environment.Environment.
 func (v VM) Collect(environment.Checkout) environment.Collected {
-	return environment.Uncollected(ErrRuns)
+	return environment.Uncollected(environment.ErrNoRuns)
 }
 
 // Remove implements environment.Environment.
 func (v VM) Remove(environment.Checkout) []string {
-	return []string{fmt.Sprintf("not what environment %q keeps of it: %v", v.name, ErrRuns)}
+	return []string{fmt.Sprintf("not what environment %q keeps of it: %v", v.name, environment.ErrNoRuns)}
 }
 
 // ready is why nothing can be made or reached: a key the configuration lacks, or no state directory.
@@ -237,7 +239,7 @@ func (v VM) templateReady(ctx context.Context, repo string) (template, []machine
 
 // Build makes what is not there yet of the base and, when repo is not "", of repo's template, and
 // removes the templates of repo that a changed flake.lock left with no guest. It says each thing it
-// did, or found done.
+// did, or found done. What is wrong with repo is said before the base is made, which takes minutes.
 func (v VM) Build(ctx context.Context, repo string, say func(line string)) error {
 	if err := v.ready(); err != nil {
 		return err
@@ -245,6 +247,13 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	base, err := v.base()
 	if err != nil {
 		return err
+	}
+	var dir, rev string
+	var t template
+	if repo != "" {
+		if dir, rev, t, err = v.trunk(ctx, repo); err != nil {
+			return err
+		}
 	}
 	if err := v.sweep(ctx, say); err != nil {
 		return err
@@ -254,10 +263,6 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	}
 	if repo == "" {
 		return nil
-	}
-	dir, rev, t, err := v.trunk(ctx, repo)
-	if err != nil {
-		return err
 	}
 	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, base, as, dir, rev, say) }); err != nil {
 		return fmt.Errorf("the template of %s: %w", repo, err)
@@ -298,15 +303,33 @@ func (v VM) lock(ctx context.Context, name string) (release func(), err error) {
 	return filelock.Lock(ctx, filepath.Join(v.at.Dir, "locks", name+".lock"))
 }
 
-// sweep deletes the unfinished machines that nobody is making: a preparation that was killed left
-// them, running perhaps.
+// installer is the link to the installer's image of the base made as the machine called name. It keeps
+// the image from nix's garbage collector.
+func (v VM) installer(name string) string { return filepath.Join(v.at.Dir, installerPrefix+name) }
+
+const installerPrefix = "installer-"
+
+// sweep deletes the unfinished machines that nobody is making, and the links to installers: a
+// preparation that was killed left them, a machine running perhaps, a link with no machine yet.
 func (v VM) sweep(ctx context.Context, say func(string)) error {
 	all, err := v.list(ctx)
 	if err != nil {
 		return err
 	}
+	links, err := filepath.Glob(v.installer(newPrefix + "*"))
+	if err != nil {
+		return err
+	}
+	var left []string
 	for _, m := range all {
-		rest, ok := strings.CutPrefix(m.Name, newPrefix)
+		left = append(left, m.Name)
+	}
+	for _, l := range links {
+		left = append(left, strings.TrimPrefix(filepath.Base(l), installerPrefix))
+	}
+	slices.Sort(left)
+	for _, name := range slices.Compact(left) {
+		rest, ok := strings.CutPrefix(name, newPrefix)
 		if !ok {
 			continue
 		}
@@ -319,25 +342,29 @@ func (v VM) sweep(ctx context.Context, say func(string)) error {
 		if err != nil {
 			return err
 		}
-		err = v.discard(ctx, m.Name)
+		err = v.discard(ctx, name)
+		if err == nil {
+			err = removeFile(v.installer(name))
+		}
 		release()
 		if err != nil {
 			return err
 		}
-		say(m.Name + ": deleted, left by a preparation that was killed")
+		say(name + ": deleted, left by a preparation that was killed")
 	}
 	return nil
 }
 
 // install makes the base called name: an empty machine, booted with the installer's image attached,
-// which installs the guest and powers off.
+// which installs the guest and powers off. It is then booted once: an install that stopped early
+// powers off too, and every template of it would fail.
 func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := v.probe(ctx); err != nil {
 		return err
 	}
 	say("building the installer of " + v.env.Base)
 	flake, host, _ := strings.Cut(v.env.Base, "#")
-	link := filepath.Join(v.at.Dir, "installer-"+name) // keeps the image from nix's garbage collector
+	link := v.installer(name)
 	defer func() { _ = os.Remove(link) }()
 	// devbox bakes a private key named by DEVBOX_SSH_KEY into the image: a guest is given none.
 	if _, err := v.call(ctx, "nix build", v.at.Nix, []string{"DEVBOX_PARENT_PUBKEY=" + v.publicKey(), "DEVBOX_SSH_KEY="},
@@ -366,6 +393,35 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := wait(ctx, exited, v.at.Bounds.Install); err != nil {
 		return fmt.Errorf("installing %s: %w", v.env.Base, err)
 	}
+	address, exited, err := v.boot(ctx, name)
+	if err == nil {
+		err = v.ssh(ctx, address, "sync") // Tart may stop it with no shutdown
+	}
+	if err != nil {
+		return fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
+	}
+	return v.powerOff(ctx, name, exited)
+}
+
+// powerOff stops the machine called name, which boot started, and waits until it is stopped. That is
+// Tart's to say: the status that a stopped `tart run` exits with is not known to be 0.
+func (v VM) powerOff(ctx context.Context, name string, exited <-chan error) error {
+	if err := v.stop(ctx, name); err != nil {
+		return err
+	}
+	err := wait(ctx, exited, v.at.Bounds.Stop)
+	if exit := (*command.ExitError)(nil); err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("stopping %s: %w", name, err)
+	}
+	all, err := v.list(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range all {
+		if m.Name == name && m.State != stopped {
+			return fmt.Errorf("stopping %s: it is %s", name, m.State)
+		}
+	}
 	return nil
 }
 
@@ -389,13 +445,7 @@ func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(stri
 	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop -c true && sync"); err != nil {
 		return fmt.Errorf("entering the devshell: %w", err)
 	}
-	if err := v.stop(ctx, name); err != nil {
-		return err
-	}
-	if err := wait(ctx, exited, v.at.Bounds.Stop); err != nil {
-		return fmt.Errorf("stopping %s: %w", name, err)
-	}
-	return nil
+	return v.powerOff(ctx, name, exited)
 }
 
 // push sends rev of the main checkout in dir to the clone in the guest at address, running none of
@@ -486,32 +536,36 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 }
 
 // StopGuest stops and deletes the guest of the run called run of repo, if there is one, then the
-// templates of repo that were kept for it alone.
-func (v VM) StopGuest(ctx context.Context, repo, run string) error {
+// templates of repo that were kept for it alone. An err is a guest that may still be there; once it is
+// gone, what went wrong with the templates is a warning, as the next Build deletes them.
+func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string, err error) {
 	if err := v.ready(); err != nil {
-		return err
+		return nil, err
 	}
 	release, err := v.lock(ctx, guestRun(repo, run))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer release()
 	all, err := v.list(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, m := range all {
 		if strings.HasPrefix(m.Name, guestRun(repo, run)) {
 			if err := v.discard(ctx, m.Name); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	_, _, t, err := v.trunk(ctx, repo)
-	if err != nil {
-		return err
+	if err == nil {
+		err = v.prune(ctx, t, func(string) {})
 	}
-	return v.prune(ctx, t, func(string) {})
+	if err != nil {
+		warnings = append(warnings, fmt.Sprintf("the old templates of %s are left to the next prepare: %v", repo, err))
+	}
+	return warnings, nil
 }
 
 // boot starts the machine called name, with the environment's memory, and waits until it answers over
@@ -584,7 +638,12 @@ func (v VM) discard(ctx context.Context, name string) error {
 	if err := v.delete(ctx, name); err != nil {
 		return err
 	}
-	if err := os.Remove(v.log(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return removeFile(v.log(name))
+}
+
+// removeFile removes the file at path, if there is one.
+func removeFile(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

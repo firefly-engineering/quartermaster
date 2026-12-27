@@ -11,22 +11,34 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 )
 
-// fakeTart keeps each machine as a file in $0's directory's vms; `run` powers off at once.
+// fakeTart keeps each machine as a file in $0's directory's vms, and the one running in vms.on; `run`
+// with an installer's disk powers off at once.
 const fakeTart = `vms="${0%/*}/vms"; mkdir -p "$vms"
 case "$1" in
-list) sep='['; for m in "$vms"/*; do [ -e "$m" ] && printf '%s{"Name":"%s","State":"stopped"}' "$sep" "${m##*/}" && sep=,; done
+list) on=$(cat "$vms.on" 2>/dev/null); sep='['
+  for m in "$vms"/*; do
+    [ -e "$m" ] || continue
+    state=stopped; [ "${m##*/}" = "$on" ] && state=running
+    printf '%s{"Name":"%s","State":"%s"}' "$sep" "${m##*/}" "$state"; sep=,
+  done
   [ "$sep" = '[' ] && printf '['; echo ']';;
 create) : > "$vms/$3";;
 clone) cp "$vms/$2" "$vms/$3";;
 delete) rm "$vms/$2";;
-set|run) ;;
+set) ;;
+run) for last; do :; done
+  case "$*" in *--disk*) exit 0;; esac
+  echo "$last" > "$vms.on"; while [ -e "$vms.on" ]; do sleep 0.02; done; exit 1;;
+ip) [ -e "$vms.on" ] && echo 192.0.2.1;;
+stop) rm "$vms.on";;
 *) exit 1;;
 esac
 `
 
-// fakeNix makes the installer's image where --out-link says.
-const fakeNix = `while [ $# -gt 0 ]; do
-[ "$1" = --out-link ] && mkdir -p "$2/iso" && : > "$2/iso/a.iso"
+// fakeNix makes the installer's image in $0's directory's store, and a link where --out-link says; it logs its calls.
+const fakeNix = `store="${0%/*}/store"; echo "$*" >> "${0%/*}/nix.log"
+while [ $# -gt 0 ]; do
+[ "$1" = --out-link ] && mkdir -p "$store/iso" && : > "$store/iso/a.iso" && ln -s "$store" "$2"
 shift
 done
 `
@@ -37,7 +49,7 @@ func TestEnvironmentPrepare(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)
 	bin := t.TempDir()
-	for name, body := range map[string]string{"tart": fakeTart, "nix": fakeNix, "ssh": "exit 1\n"} {
+	for name, body := range map[string]string{"tart": fakeTart, "nix": fakeNix, "ssh": "exit 0\n"} {
 		if err := exectest.WriteScript(filepath.Join(bin, name), body); err != nil {
 			t.Fatal(err)
 		}
@@ -77,6 +89,20 @@ kind = "host"
 	const missing = "environment guest: its base qm-vm-base-"
 	if out, _ := try(1, "preflight", "--config", cfg); strings.Count(out, missing) != 1 || !strings.Contains(out, `environment empty: environment "empty" lacks base`) {
 		t.Errorf("preflight before: %q", out)
+	}
+	// The developer's preflight asks the builder; the tool, which bosun's tick runs, does not.
+	built := func() int {
+		log, _ := os.ReadFile(filepath.Join(bin, "nix.log"))
+		return strings.Count(string(log), "\n")
+	}
+	if n := built(); n != 1 {
+		t.Errorf("worklog preflight ran nix %d times, not once", n)
+	}
+	if out, _ := try(0, "note", "--config", cfg, "preflight"); !strings.Contains(out, "its base qm-vm-base-") {
+		t.Errorf("note preflight: %q", out)
+	}
+	if n := built(); n != 1 {
+		t.Errorf("note preflight ran nix %d times", n-1)
 	}
 	if out, _ := try(0, "environment", "prepare", "--config", cfg, "guest"); !strings.HasPrefix(out, "building the installer of path:/guests#agent\n") || !strings.HasSuffix(out, ": made\n") {
 		t.Errorf("prepare: %q", out)
