@@ -21,11 +21,14 @@ type launch struct {
 	id   string // the record's id, for errors
 	repo string // the project, owner/repo
 	ws   string // the run's checkout, whose name the agent bears
+	// claimed is the environment the agent's run was claimed in, as its record keeps it. "" is a new
+	// run, or one whose record does not say: it goes where its project's do (config.Config.Place).
+	claimed string
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
 	// either is none.
 	pane, prevWS string
 	// tier and previous pick the channel; sandboxed leaves only the sandboxed ones to pick from, as
-	// an environment with a boundary that the project names does.
+	// a known environment with a boundary does.
 	tier      string
 	previous  channel.Previous
 	sandboxed bool
@@ -34,7 +37,7 @@ type launch struct {
 	role       config.Role
 	// rec is the record whose session the agent may resume; nil always starts a new one.
 	rec *record.Record
-	// review is true for a reviewer, which only reads the checkout, and works in the project's
+	// review is true for a reviewer, which only reads the checkout, and works in the run's
 	// reviewer's environment (environment.Environments.Reviewer), in a directory of its own there.
 	review bool
 	// readOnly are directories the agent may read beside its checkout.
@@ -74,9 +77,8 @@ func (u *unprompted) Error() string {
 
 func (u *unprompted) Unwrap() error { return u.err }
 
-// launch starts l's agent. In order: the channel, whether its environment is fit for the project
-// (Unfit), its preflight and l.check, which refuse before anything is closed or made; the tabs of
-// the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
+// launch starts l's agent. In order: the channel, whether its environment can take it (Unfit), its
+// preflight and l.check, which refuse before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
 // is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken.
 func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
@@ -89,35 +91,52 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		return none, errors.New("rex not found on PATH")
 	}
 	// A reviewer only reads, always in a local playpen, so what its project needs of an environment
-	// is not asked of it (ADR 0032).
-	name, _ := d.Config.EnvironmentOf(l.repo)
-	if name != "" && !l.review {
-		if err := Unfit(d.Config, d.Environment, l.repo, ""); err != nil {
-			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+	// is not asked of it (ADR 0032). Nor is it of a claimed run's agent: the project may have moved for
+	// a need it has since, and the run goes on where it is.
+	place := d.Config.Place(l.repo, l.claimed)
+	fit := func(harness string) (err error) {
+		switch {
+		case l.review:
+			return nil
+		case l.claimed == "":
+			err = Unfit(d.Config, d.Environment, l.repo, harness)
+		case place.Named():
+			err = buildable(d.Config, place.Name)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: not dispatched: %w", l.id, err)
+		}
+		return nil
+	}
+	// A place that is known is asked before the channel is picked, any other once its harness is.
+	if place.Name != "" {
+		if err := fit(""); err != nil {
+			return none, err
 		}
 	}
-	cfg, needs, can := d.Config, "a channel", d.Config.CanBox
+	cfg, needs, can := d.Config, "a channel", place.CanBox
 	if l.review {
-		can = d.Config.CanReview
+		can = place.CanReview
 	}
-	// The environment a project names decides for every harness, so none need be known yet.
-	if l.sandboxed || name != "" && d.Config.Boxed(l.repo, "") {
-		cfg.Models, needs = sandboxedModels(cfg, l.repo, can), "a sandboxed channel"
+	// An environment that is known decides for every harness, so none need be known yet.
+	if l.sandboxed || place.Name != "" && place.Boxed("") {
+		cfg.Models, needs = sandboxedModels(cfg, can), "a sandboxed channel"
 	}
 	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, l.repo, l.tier, l.previous)
 	if err != nil {
 		return none, fmt.Errorf("%s: the agent needs %s to start on: %w", l.id, needs, err)
 	}
 	harness := on.Harness
-	boxed := l.review || d.Config.Boxed(l.repo, on.HarnessName)
+	boxed := l.review || place.Boxed(on.HarnessName)
 	if l.sandboxed && !boxed {
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
 	}
-	if name == "" && !l.review {
-		if err := Unfit(d.Config, d.Environment, l.repo, on.HarnessName); err != nil {
-			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+	if place.Name == "" {
+		if err := fit(on.HarnessName); err != nil {
+			return none, err
 		}
 	}
+	run := environment.Placed{Checkout: CheckoutAt(l.ws), Claimed: l.claimed}
 	var env environment.Environment // a sandboxed run's
 	if boxed {
 		if d.Environment == nil {
@@ -127,7 +146,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		if l.review {
 			at = d.Environment.Reviewer
 		}
-		if env, err = at(l.repo); err != nil {
+		if env, err = at(run); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 		if lacks, _ := env.Preflight(on.HarnessName); len(lacks) > 0 {
@@ -203,7 +222,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	var over []func([]byte) error
 	if boxed {
 		line, err := env.Prepare(ctx, environment.Run{
-			Checkout: CheckoutAt(l.ws),
+			Checkout: run.Checkout,
 			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.
 			Shared: project.Checkout() == config.CheckoutWorkspace && !checkout.IsClone(l.ws),
@@ -258,14 +277,13 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 }
 
 // sandboxedModels is cfg's models with only their channels whose harness can sandbox the agent, as
-// can says of a run of repo. Every model stays, so the ranks hold; one left with none has nothing to
-// resolve to.
-func sandboxedModels(cfg config.Config, repo string, can func(repo, harness string) bool) []config.Model {
+// can says. Every model stays, so the ranks hold; one left with none has nothing to resolve to.
+func sandboxedModels(cfg config.Config, can func(harness string) bool) []config.Model {
 	out := make([]config.Model, len(cfg.Models))
 	for i, m := range cfg.Models {
 		out[i] = config.Model{Name: m.Name}
 		for _, ch := range m.Channels {
-			if can(repo, ch.Harness) {
+			if can(ch.Harness) {
 				out[i].Channels = append(out[i].Channels, ch)
 			}
 		}

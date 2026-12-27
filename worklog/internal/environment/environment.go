@@ -41,6 +41,24 @@ type Checkout struct {
 	Path string // its directory on the host
 }
 
+// Placed is a run's checkout and where its record says it works: what Environments finds the run's
+// environment by, which itself is given the Checkout alone. dispatch.PlacedOf makes it from the record.
+type Placed struct {
+	Checkout
+	// Claimed is the environment the run was claimed in, as its record keeps it: a name, BySandbox or
+	// None; "" for a record that does not say, or a run not claimed yet, whose project's it is.
+	Claimed string
+}
+
+// What a run claimed in no named environment is recorded with. No environment can be named so.
+const (
+	BySandbox = "+sandbox" // in the default playpen, by its harness's sandbox key
+	None      = "+none"    // in none, with no boundary
+)
+
+// Named reports whether claimed, as Placed has it, is a configured environment's name, or was.
+func Named(claimed string) bool { return claimed != "" && claimed != BySandbox && claimed != None }
+
 // Run is one agent to prepare.
 type Run struct {
 	Checkout          // the run's, made already

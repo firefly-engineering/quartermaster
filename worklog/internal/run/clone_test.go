@@ -13,6 +13,8 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -62,7 +64,7 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 		Settings: Settings{Store: newVault(t).store, PublisherDir: filepath.Join(t.TempDir(), "publisher")},
 	}
 	e.state = t.TempDir()
-	e.d.Environment = playpen(e.d, e.state)
+	e.d.Environment = playpens(e.d, e.state)
 	e.origin = bare
 	return e
 }
@@ -337,7 +339,7 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := e.d.fetchRun(t.Context(), e.project, pub, ws1, "issue-1"); err != nil {
+		if err := e.d.fetchRun(t.Context(), e.project, pub, environment.Placed{Checkout: dispatch.CheckoutAt(ws1)}); err != nil {
 			t.Fatal(err)
 		}
 		refs := e.do(e.git, "", "-C", e.project, "for-each-ref", "--format=%(refname)", "refs/heads/")
@@ -520,7 +522,7 @@ func TestCheckoutsWaitOnRunLock(t *testing.T) {
 	branches, wrote := "refs/heads/qm/old/feat\n", 0
 	v := newVault(t)
 	v.add("over", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: /ws/o/r/issue-1\n")
-	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store}, Environment: environmenttest.New(t),
+	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store}, Environment: environment.Set{Default: environmenttest.New(t)},
 		Git: func(_ context.Context, args ...string) ([]byte, error) {
 			if slices.Contains(args, "for-each-ref") {
 				return []byte(branches), nil
@@ -577,7 +579,7 @@ func TestRemoveCheckoutOfAChangedRecord(t *testing.T) {
 			v := newVault(t)
 			v.add("r-1", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: "+own+"\nspare_ws: "+spare+"\n")
 			ran := 0
-			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store}, Environment: environmenttest.New(t),
+			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store}, Environment: environment.Set{Default: environmenttest.New(t)},
 				Git: func(context.Context, ...string) ([]byte, error) { ran++; return nil, nil }}
 			judged := v.get("r-1")
 			if _, err := v.store.Update(t.Context(), date, "test", "r-1", func(r *record.Record) error {

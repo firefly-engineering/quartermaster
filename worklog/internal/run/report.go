@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -45,7 +46,7 @@ type reportRead struct {
 
 // readReport collects and checks the report of rec's run.
 func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string) reportRead {
-	run := d.collect(rec.WS)
+	run := d.collect(dispatch.PlacedOf(rec, rec.WS))
 	data, err := run.File(ctx, environment.Report, publish.MaxReportSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

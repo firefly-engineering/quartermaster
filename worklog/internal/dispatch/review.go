@@ -34,14 +34,15 @@ const (
 
 // ReviewRun is a reviewer's run on a sandboxed run's reported changes.
 type ReviewRun struct {
-	ID     string // the record's id, for errors
-	Repo   string // the project, owner/repo
-	WS     string // the run's checkout, which the reviewer reads and never writes
-	Pane   string // the run's worker's pane, whose tab closes first; "" for none
-	Prompt string // what to judge; ClosingReviewer follows it
-	Diff   []byte // the changes, written as DiffFile in the reviewer's directory
-	Docs   []Doc  // the design documents, written under DocsDir there
-	Tier   string // the reviewer's tier; "" is config.ReviewTier
+	ID          string // the record's id, for errors
+	Repo        string // the project, owner/repo
+	WS          string // the run's checkout, which the reviewer reads and never writes
+	Environment string // the one the run was claimed in, as its record keeps it
+	Pane        string // the run's worker's pane, whose tab closes first; "" for none
+	Prompt      string // what to judge; ClosingReviewer follows it
+	Diff        []byte // the changes, written as DiffFile in the reviewer's directory
+	Docs        []Doc  // the design documents, written under DocsDir there
+	Tier        string // the reviewer's tier; "" is config.ReviewTier
 	// Answered is set for the run's final review alone (publish.FinalReview), and makes it one: the
 	// earlier rounds' recommendations with their answers, written as AnsweredFile there.
 	Answered []byte
@@ -64,7 +65,7 @@ type Doc struct {
 // no record.
 func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	l := &launch{
-		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
+		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, pane: r.Pane, prevWS: r.WS,
 		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,
 		review: true, prompt: r.Prompt, closing: ClosingReviewer(r.Answered != nil),
 	}

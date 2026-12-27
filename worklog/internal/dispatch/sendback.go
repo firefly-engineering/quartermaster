@@ -13,7 +13,8 @@ import (
 // checkout, for a new run that takes up what was refused (spec §9.2). It is the developer's
 // choice, one link of the dashboard. The refusal, and the reviewer's open blocking
 // recommendations, quote text written by agents that read untrusted code: they go to the new
-// agent as files, never in its prompt, and it is sandboxed as the one before was. The claim keeps
+// agent as files, never in its prompt, and it is sandboxed as the one before was, in the environment
+// the run was claimed in. The claim keeps that, and
 // the recommendations as the record's earlier ones. A run whose checkout is gone is refused.
 func (d Dispatcher) SendBack(ctx context.Context, date, id string) (Result, error) {
 	return d.dispatch(ctx, date, Fresh, "", func(s *record.Store) (job, error) {
@@ -36,12 +37,12 @@ type back struct {
 }
 
 // unjudged reports whether rec was refused for want of a review, not for what one found: its
-// reviewer stopped, or left a file that failed a check. What the run keeps says so, whatever its
-// summary was reworded to; only one from before the record kept recommendations has its blocking
-// ones in the summary alone.
+// reviewer stopped, or left a file that failed a check, or its project lost the review stage first. It
+// is asked of one with no open blocking recommendation on its record; only a run from before the record
+// kept them has its blocking ones in the summary alone.
 func unjudged(rec *record.Record) bool {
 	return rec.Gate == publish.GateReview && (rec.ReviewerStopped != "" ||
-		!rec.Reviewed() && !strings.HasPrefix(rec.Reason(), publish.GateReview+": "+publish.BlockingReason))
+		!strings.HasPrefix(rec.Reason(), publish.GateReview+": "+publish.BlockingReason))
 }
 
 // sentBack is what rec's next run is told of its refusal. The instruction quotes nothing of it.

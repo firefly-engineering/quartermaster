@@ -1,6 +1,8 @@
 package publish
 
 import (
+	"slices"
+
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
@@ -54,6 +56,28 @@ func (r Run) Reviews() bool { return r.Stages.Review != nil && !r.OptedOut }
 func (r Run) OptOutMatters(f Facts) bool {
 	r.OptedOut = false
 	return r.Reviews() || r.startsImplementer() && len(f.Taken) == 0 && r.WillRework()
+}
+
+// owesReview is why the run may not be published though its project has no review stage any more, ""
+// for any run that may: it was at its review, or answering one, when the stage went, as a project
+// moved to the host loses it. What that review found, or would have, still stops it (ADR 0029).
+func (r Run) owesReview() string {
+	if r.Stages.Review != nil {
+		return ""
+	}
+	var owed string
+	switch r.Stage {
+	case vocab.StageRespond:
+		owed = "the response to its review was not reviewed"
+	case vocab.StageReview:
+		owed = "its review was not finished, or not read yet"
+		if slices.ContainsFunc(r.Recommendations, func(i ReviewItem) bool { return i.OpenBlocking(r.Round) }) {
+			owed = "its review has open blocking recommendations"
+		}
+	default:
+		return ""
+	}
+	return OwedReason + owed
 }
 
 func (r Run) startsImplementer() bool { return r.AtWork && !r.Force }
@@ -114,6 +138,14 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 	awaits := reviews && !run.Force && f.awaitsReview()
 	policy.Review, policy.Force = reviews && !awaits, run.Force
 	refusal, forced := Check(f, policy)
+	owed := run.owesReview()
+	if owed != "" && refusal == nil {
+		if r := (Refusal{Gate: GateReview, Reason: owed}); run.Force {
+			forced = append(forced, r)
+		} else {
+			refusal = &r
+		}
+	}
 	if reviews && f.Reviewed() {
 		rounds := run.Stages.Review.MaxRounds()
 		step.Read = readReview(run, f, rounds)
@@ -147,6 +179,7 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 	default:
 		step.Do, step.Refusal = DoRefuse, refusal
 		switch {
+		case owed != "": // whatever gate refused: its stage is what says the review is owed
 		case refusal.Gate == GateReview:
 			step.Stage = vocab.StageReview
 			if f.reviewerGaveNone() {

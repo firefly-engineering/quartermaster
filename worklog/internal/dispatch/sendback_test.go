@@ -107,6 +107,7 @@ func TestSentBackUnjudged(t *testing.T) {
 		"review: " + publish.ReviewerStoppedReason + "idle":               again,
 		"review: " + publish.FaultReason + "do not decode":                again,
 		"review: " + publish.BlockingReason + "a.go:3: kept on no record": change,
+		"review: " + publish.OwedReason + "its review was not finished":   again,
 		"size: 90 files changed, at most 50":                              change,
 	} {
 		// Read from the old key, which takes the gate and why the reviewer stopped from the summary.

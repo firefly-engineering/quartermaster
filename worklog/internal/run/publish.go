@@ -230,7 +230,8 @@ func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
 		b, err := d.signingJJ(ctx, append([]string{"-R", p.dir, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
-	store, err := d.collect(rec.WS).Store(ctx)
+	from := dispatch.PlacedOf(rec, rec.WS)
+	store, err := d.collect(from).Store(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the run's checkout: %w", err)
 	}
@@ -240,7 +241,7 @@ func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
 		return nil, fmt.Errorf("the run's checkout is gone: put %s back, or, when it was a workspace of the project, "+
 			"whose repository still has the run's commits, push them by hand; a clone's went with it", rec.WS)
 	case environment.Own:
-		if err := d.fetchRun(ctx, checkout, p.dir, rec.WS, run); err != nil {
+		if err := d.fetchRun(ctx, checkout, p.dir, from); err != nil {
 			return nil, fmt.Errorf("fetching the run's commits: %w", err)
 		}
 		p.prefix = "qm/" + run + "/"

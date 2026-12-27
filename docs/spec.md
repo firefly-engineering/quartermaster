@@ -319,14 +319,35 @@ The environment a project names decides for all its `fresh` dispatches, whatever
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
 (kind `claude` or `antigravity`, its account with both minters) and no other; under `host` none is, not
 even on a harness that sets `sandbox`. A project that names none has each run follow its harness's
-`sandbox`. A session's agent is in no environment. Whether a run is sandboxed is read from the
-config each time, not kept on the record: change a project's environment while it has no run open,
-or a sandboxed run's report is no longer read. `refresh` warns of such a run once it has a report not
-applied yet, or waits on the publisher, for as long as the config stays so.
+`sandbox`. A session's agent is in no environment, and records none.
 
-A **reviewer** (§9.2) always works in a local playpen, as it only reads: its project's own environment
+**An open run keeps the environment it was claimed in**, whatever the config says later. Every `fresh` claim
+writes it on the record as `environment` ([§4.5]): the name, or, with none named, `+sandbox` for a run its
+harness's `sandbox` put in the default playpen, or `+none` for one with no boundary. No environment can be
+named so. Whether the run is sandboxed, where its later agents (rework, response, and a refused run sent
+back) are prepared, where its work is collected and its checkout removed (a spare one, `spare_ws`, by its own
+`spare_environment`), and whose `max` counts it, all go
+by that value; its project's `needs` are not asked of it again. A new `fresh` dispatch of the record, any
+but a send back, writes the project's environment as it is then. Only the name is recorded, so an edit of the
+`[environment.<name>]` table reaches the open runs. The stages a run goes through are its project's in the
+config as it is: a project moved to the host has none, so its open runs are published with no rework or review.
+One that was at its review, or answering one, is refused at gate `review` instead ([§9.2]). A `+sandbox` run
+does not depend on the `sandbox` key: like every run whose record says it is sandboxed, its later agents and
+its reviewers run on any harness playpen can run.
+
+A recorded name the config no longer has is refused: no other environment takes its place. Its agents are not
+started, its report is not read, its changes are not published and its checkout is not removed. `refresh`
+warns of it once per environment, naming the record, the environment and what is held up (the report, the changes
+and the checkout of an open run, the checkout alone of any other), until the table is back or a new dispatch
+replaces the run.
+
+A record with no `environment`, from before the key, has its run follow the config as it is. When the config
+no longer sandboxes such a run, or the recorded environment of any is made `kind = "host"`, its report is not
+read, and `refresh` warns once it has a report not applied yet, or waits on the publisher.
+
+A **reviewer** (§9.2) always works in a local playpen, as it only reads: its run's own environment
 when that is a playpen, named or by a harness's `sandbox`, else the default playpen, of `[playpen]
-command`, which is there whatever the config names. When the project names an environment,
+command`, which is there whatever the config names. When the run or its project names an environment,
 the reviewer runs on the channels whose harness playpen can run, whatever a harness's `sandbox` says.
 The project's `needs` are not asked of it. No key chooses its environment.
 
@@ -336,15 +357,15 @@ before anything is made, naming the runs that hold the places. Such dispatches a
 time ([§7]), so two never take the last place. The later agents of a run (rework, review, response) are counted
 while they run and are never refused, as the run they finish is in already; so a run between two
 agents, which holds no place, may bring the environment over its cap when it goes on. A reviewer is counted in the
-environment it works in. When its project's environment is not a playpen, that is the default one,
-which has no cap, and the run holds no place in its project's meanwhile.
+environment it works in. When its run's environment is not a playpen, that is the default one,
+which has no cap, and the run holds no place in its own meanwhile.
 
 A project's `needs`, likewise inherited, lists what a run must be able to do inside; `nix`, to
 evaluate and build with nix, is the one need there is. playpen does not allow it, the host does.
 Without an environment, a run that its harness sandboxes is held to playpen's allowances. A
 dispatch whose environment lacks a need, or is of kind `vm`, is refused before anything is made, and
-`worklog config check` reports each, for every configured project and owner. A run left from before its
-project named an environment of a kind not built is not taken for playpen's: `refresh` keeps its checkout,
+`worklog config check` reports each, for every configured project and owner. A run whose record has no
+`environment`, left from before its project named one of a kind not built, is not taken for playpen's: `refresh` keeps its checkout,
 and says why. Every other command still
 loads such a config, so one project's mistake does not stop the others' work.
 
@@ -775,7 +796,7 @@ record with no kind counts as an `issue`:
 The developer may also reopen a `triage` record that is `WAITING` because its agent stalled or
 exited (phase `stalled`, `exited` or `refused-report`). A manual action is never reopened, as nothing unticks one ([§4.4]). A reopened record
 has nothing of its last run: no summary or links, no `closed` date, no `pane` (a triage agent's moves to `old_panes`, [§4.5]), `ws`, `model`,
-`harness`, `session` or `account`, no `report`, `phase`, `stage`, `review_round`, `recommendations`, `advice_not_kept`, `decisions`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `unattended`, `left_triage` or `acked`. Its `pr` and `branches`
+`harness`, `session` or `account`, no `environment`, no `report`, `phase`, `stage`, `review_round`, `recommendations`, `advice_not_kept`, `decisions`, `gate`, `reviewer_stopped`, `forced`, `blocked`, `unattended`, `left_triage` or `acked`. Its `pr` and `branches`
 are kept only when the pr is still open, and with `branches` its history, as a claim keeps it ([§4.5]); otherwise `rework` and
 `earlier_recommendations` go too. A `triage` record also loses its `tier`, `route` and
 prompt, which were its triage's. bosun starts the issue on its own, so its reopen also takes the record out of its `batch`. A finished record's `kind` cannot change but by reopening it:
@@ -812,6 +833,7 @@ no view shows. Code: `worklog/internal/record`.
 | `run` | URL | the record's action link, which runs `worklog send` for it ([§9.1]); every open record has one on a vault with Shell commands, while Obsidian's surface is on ([ADR 0022]) |
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
 | `old_panes` | list | the panes of triage agents the record no longer uses, whose tabs `refresh` has yet to close ([ADR 0027]). A record of kind `triage` with no `ws` adds its `pane` here, in the same write, when a reopen clears it, a send or a claim replaces it, or its `kind` changes (which clears `pane`); a pane that is `pane` again leaves the list |
+| `environment` | string | where the run of a `fresh` dispatch was claimed ([§3]): an environment's name, `+sandbox` or `+none`, written with `ws` in the same write and dropped with it. Absent for a session's work, and on a record from before the key, whose run follows the config |
 | `model`, `harness` | string | what ran the record's last worker ([ADR 0024]): the model's name in `[[model]]` and the harness's in `[harness]`, written with `pane` in the same write; `tier` says what the task needs and is never rewritten for them. An unblock or a re-dispatch reuses them while the quota is available (§9.1) |
 | `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account the worker's claude session or antigravity conversation was started on, written by the claim. An antigravity record has `account` alone, and a harness of another kind neither. A later dispatch resumes it ([§9.2]) |
 | `report` | string | the content hash (hex SHA-256) of the last report `refresh` applied from a sandboxed worker ([§9.2]) |
@@ -819,6 +841,7 @@ no view shows. Code: `worklog/internal/record`.
 | `stage` | `implement`, `rework`, `review`, `respond` or `publish` | which agent's turn the run is at ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)); absent with no run |
 | `rework` | mapping | the run's rework ([§9.2]): `outcome` (`reworked`, `kept-first` or `refused`; absent while it works), `reason` (why the first was kept, or the report refused) and `report` (the first implementation's applied report hash). Absent with none. One with an `outcome` outlives a claim, so it may be an earlier run's |
 | `spare_ws` | string | the run's other checkout beside `ws`, the one a rework left unused; `refresh` removes it once the run is published or the record finished, and a claim keeps it |
+| `spare_environment` | string | `environment` for `spare_ws`: where the run that made that checkout was claimed, which a claim in another environment leaves as it is; dropped with `spare_ws` |
 | `review_round` | number | how many reviewers the run has been given, one review each: what caps the loop of review and respond ([§9.2]); absent with none |
 | `recommendations` | list | the recommendations of every review of this run: each one's `round`, `class`, `file`, `line`, `text`, and `answer` (`done` or `declined`) with its `reason` once a response gave one. An item's number is its place in the list, from 1 |
 | `advice_not_kept` | number | how much advice the run's final review gave, which is in no list ([§9.2]); absent with none |
@@ -835,7 +858,7 @@ no view shows. Code: `worklog/internal/record`.
 | `acked` | boolean | `true` once `refresh` has read a reply to a `send` record; absent on any other kind. A `send` record written before this key whose summary starts `acked: ` reads as `true` and gains the key on its next write |
 | `waiting_since` | `YYYY-MM-DD HH:mm:ss`, local time | when the record started to wait on the developer (*Waiting on you*, [§4.6]), or, for an open `event`, was first written: every write of a record sets it when missing (an event raised on an earlier day takes `created`) and removes it once the record no longer waits |
 | `created`, `closed` | `YYYY-MM-DD` | written as plain YAML dates |
-| `changed` | `YYYY-MM-DD` | the last day a write changed the record while it was open, the mutation's date as `closed` is, and never an earlier one than it holds: what *Still moving* reads ([§4.6]). The store stamps it on every write that changes the file and leaves the record open, except one that changes only housekeeping keys, which say nothing about the work on it: `next`, since ranking one record shifts the others, and `run`, `old_panes` and `spare_ws`, which `refresh` backfills and clears on its own; a record created `TODO` has none until something changes it, a claim that is put back restores it, and a write that closes the record leaves it. An edit made in Obsidian does not stamp it |
+| `changed` | `YYYY-MM-DD` | the last day a write changed the record while it was open, the mutation's date as `closed` is, and never an earlier one than it holds: what *Still moving* reads ([§4.6]). The store stamps it on every write that changes the file and leaves the record open, except one that changes only housekeeping keys, which say nothing about the work on it: `next`, since ranking one record shifts the others, and `run`, `old_panes` and `spare_ws` (with the `environment` that goes with the last checkout), which `refresh` backfills and clears on its own; a record created `TODO` has none until something changes it, a claim that is put back restores it, and a write that closes the record leaves it. An edit made in Obsidian does not stamp it |
 | `done` | boolean | a manual action's checkbox (its `kind` is `action`); written when true or already present |
 
 **The run's phase** (`phase`, `record.Phase`, one table in `worklog/internal/record`). The
@@ -863,8 +886,8 @@ dispatches the second implementer (back to `implement` when the run returns to t
 implementation); `review` once the publisher dispatches or
 waits on a reviewer, or refuses the run at gate `review`; `respond`, with phase `working`, once it
 dispatches the agent that answers a review; `publish` once the changes pass the gates,
-or another gate refuses those of a run with no review stage (a refusal before the review leaves the
-stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
+or another gate refuses those of a run with no review stage (a refusal before the review, or of a run that
+owes one its project no longer has, leaves the stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
 and closing drops it, `rework`, `review_round`, `recommendations`, `advice_not_kept`, `earlier_recommendations` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
 and `attention` show it.
 
@@ -898,12 +921,12 @@ in the code (`record.AgentRun`), and its methods alone decide what each event ke
 
 | Event | Kept |
 |---|---|
-| claim | the marker (until the dispatch sets its own), `spare_ws`, `branches`, `forced`, `followups`, and the history (below) |
+| claim | the marker and `environment` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, and the history (below) |
 | unclaim | all of it, as before the claim |
 | change of `state`, still open | all but the `phase`, with its `gate` and `reviewer_stopped`; `awaiting` and `review` stay, unless the record moves to `WAITING` to ask |
 | close, published | all but `forced`, `blocked` and `unattended` |
-| close, not published | the marker, `report`, `spare_ws`, `branches`, `followups`, and a phase of `awaiting` or `review` |
-| reopen | `spare_ws`, `followups`, and with the pr still open `branches` and the history |
+| close, not published | the marker, `environment`, `report`, `spare_ws` with its `spare_environment`, `branches`, `followups`, and a phase of `awaiting` or `review` |
+| reopen | `spare_ws` with its `spare_environment`, `followups`, and with the pr still open `branches` and the history |
 
 **Every open record has a `run`** ([ADR 0022]): on a vault with a Shell commands id and name, and with Obsidian's surface on ([§4.6]), a
 write that leaves a record not `DONE` or `DROPPED` without one sets it, and `refresh` and
@@ -1692,7 +1715,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      integration links the PR ([ADR 0013]); `<owner>/<repo>` is its item's project. A beadwork ref's is
      named after its task id, lowercased, with any character but a letter, digit or `-` made a
      `-` (`bw-a1b2`, a child's `bw-a1b2-1`). An existing checkout for the ref is reused, never clobbered.
-     A sandboxed run, by its project's environment or its harness's `sandbox` ([§3], [ADR 0025]), gets the checkout its project's `sandbox_checkout`
+     A sandboxed run, by its environment or its harness's `sandbox` ([§3], [ADR 0025]), gets the checkout its project's `sandbox_checkout`
      names ([§3]); the key has no effect on an unsandboxed run.
      `clone`, the default, is a **clone** at that path, made unconfined from the main checkout's
      own store, with no network: `git clone --local --no-checkout` of its git directory (`jj git
@@ -1774,7 +1797,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `command` (or `kind`) and `args` of the channel the item's tier resolves to inside the
      project's perimeter (§9.1 step 2), the harness's `args` first, then the channel's; a record
      that ran before keeps its channel while it is inside the perimeter and available, as an
-     unblock needs. The claim writes `pane`, `ws`, `model` and `harness`
+     unblock needs. The claim writes `pane`, `ws`, `environment`, `model` and `harness`
      together. The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
      `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch; `<repo>-<team>-<n>`, … for a Linear
      ref, its identifier lowercased; `<repo>-bw-a1b2`, … for a private task, its id lowercased) that no live agent has as its
@@ -2042,7 +2065,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `branches` holds it; *deny*, no changed path matches a deny glob (§3); *size*, the changes are
      within `max_files` and `max_lines`; *review*, only for a run with a review stage (§3), the
      reviewer read exactly the reported commits (the commits of the reported bookmarks) and none of
-     its recommendations is `blocking`. The
+     its recommendations is `blocking`. It also refuses a run that was at its review, or answering one, when
+     its project lost the stage. The
      paths and line counts come from `git diff --numstat
      -z --no-renames --no-ext-diff --no-textconv` on the project's store, from the fork point to
      the top, so they see the worker's change and never trunk's, and a path moved out of a denied
@@ -2139,6 +2163,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      | it is to be reworked (below), its record is at work, it is not forced, *bookmarks* and *branch* pass, and *worth reworking* did not say `no` | is reworked |
      | *bookmarks* or *branch* refuses, or, not forced, *deny* or *size* | is refused at that gate |
      | it is forced | is published, past whatever *deny*, *size* and *review* say: no agent is started |
+     | it has no review stage, but was at its review or answering one when its project lost it | is refused at gate `review` |
      | it has no review stage | is published |
      | its review is read, its round is under `rounds`, its record is at work, an item is new since the last response, and *nothing new* did not say `yes` | is answered |
      | its review is read and holds a `blocking` item | is refused at gate `review` |

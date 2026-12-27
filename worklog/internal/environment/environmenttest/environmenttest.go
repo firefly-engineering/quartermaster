@@ -26,8 +26,8 @@ const Program = "/fake/environment"
 // refusal starts the line of a refused launch on the screen.
 const refusal = "environment refused: "
 
-// Fake is an environment.Environment in memory, safe for parallel use, and environment.Environments
-// of which every one is itself.
+// Fake is an environment.Environment in memory, safe for parallel use. An environment.Set
+// with it as the Default is Environments of which every one is it.
 type Fake struct {
 	dir string // the reviewers' directories, and the bundles being fetched
 
@@ -55,10 +55,7 @@ type Work struct {
 	Files map[environment.File][]byte
 }
 
-var (
-	_ environment.Environment  = (*Fake)(nil)
-	_ environment.Environments = (*Fake)(nil)
-)
+var _ environment.Environment = (*Fake)(nil)
 
 // New is a fake that allows everything, lacks nothing and has prepared no run.
 func New(t testing.TB) *Fake {
@@ -125,15 +122,6 @@ func (f *Fake) Starting() int {
 	defer f.mu.Unlock()
 	return f.starting
 }
-
-// For implements environment.Environments.
-func (f *Fake) For(string) (environment.Environment, error) { return f, nil }
-
-// Reviewer implements environment.Environments.
-func (f *Fake) Reviewer(string) (environment.Environment, error) { return f, nil }
-
-// Named implements environment.Environments.
-func (f *Fake) Named(string) (environment.Environment, error) { return f, nil }
 
 // Allows implements environment.Environment.
 func (f *Fake) Allows() environment.Allows {

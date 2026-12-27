@@ -20,8 +20,8 @@ import (
 // publishing from ws, or in its project. rec is the record as the caller judged it: read again under
 // the lock, it must still be that one and hold ws, or ws stays, as a run may be at work there again.
 func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string) (reason string) {
-	owner, name, _ := dispatch.SplitCheckout(ws)
-	repo := owner + "/" + name
+	run := dispatch.PlacedOf(rec, ws)
+	repo := run.Repo
 	project := d.Projects.Project(repo).Path
 	if project == "" {
 		return fmt.Sprintf("removing checkout %s: neither projects.root nor projects.%q.path is set; retried next refresh", ws, repo)
@@ -42,12 +42,12 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	if why != "" {
 		return fmt.Sprintf("removing checkout %s: %s since it was read; retried next refresh", ws, why)
 	}
-	store, err := d.collect(ws).Store(ctx)
+	store, err := d.collect(run).Store(ctx)
 	there := store != environment.Gone
 	switch {
 	case err != nil:
 	case store == environment.Own:
-		err = d.cloneRemove(ctx, project, ws)
+		err = d.cloneRemove(ctx, project, run)
 	case dispatch.IsJJ(project):
 		err = d.jjRemove(ctx, project, ws, there)
 	default:

@@ -22,52 +22,54 @@ import (
 
 // The frontmatter keys of a record, in the order a new record writes them.
 const (
-	KeyState      = "state"
-	KeyKind       = "kind"
-	KeyTitle      = "title"
-	KeyRepo       = "repo"
-	KeyRef        = "ref"
-	KeyBatch      = "batch"
-	KeyTier       = "tier"
-	KeyRoute      = "route"
-	KeyLabels     = "labels"
-	KeySummary    = "summary"
-	KeyPR         = "pr"
-	KeyLinks      = "links"
-	KeyNext       = "next"
-	KeyRun        = "run"
-	KeyPane       = "pane"
-	KeyOldPanes   = "old_panes"
-	KeyWS         = "ws"
-	KeyModel      = "model"
-	KeyHarness    = "harness"
-	KeySession    = "session"
-	KeyAccount    = "account"
-	KeyReport     = "report"
-	KeyPhase      = "phase"
-	KeyStage      = "stage"
-	KeyRework     = "rework"
-	KeySpareWS    = "spare_ws"
-	KeyRound      = "review_round"
-	KeyRecs       = "recommendations"
-	KeyNotKept    = "advice_not_kept"
-	KeyEarlier    = "earlier_recommendations"
-	KeyDecisions  = "decisions"
-	KeyGate       = "gate"
-	KeyStopped    = "reviewer_stopped"
-	KeyBranch     = "branches"
-	KeyForced     = "forced"
-	KeyFollow     = "followups"
-	KeyBlocked    = "blocked"
-	KeyUnattended = "unattended"
-	KeyLeftTriage = vocab.KeyLeftTriage
-	KeyAcked      = vocab.KeyAcked
-	KeySince      = "waiting_since"
-	KeyCreated    = "created"
-	KeyClosed     = "closed"
-	KeyChanged    = "changed"
-	KeyReopen     = "reopened"
-	KeyDone       = "done"
+	KeyState       = "state"
+	KeyKind        = "kind"
+	KeyTitle       = "title"
+	KeyRepo        = "repo"
+	KeyRef         = "ref"
+	KeyBatch       = "batch"
+	KeyTier        = "tier"
+	KeyRoute       = "route"
+	KeyLabels      = "labels"
+	KeySummary     = "summary"
+	KeyPR          = "pr"
+	KeyLinks       = "links"
+	KeyNext        = "next"
+	KeyRun         = "run"
+	KeyPane        = "pane"
+	KeyOldPanes    = "old_panes"
+	KeyWS          = "ws"
+	KeyEnvironment = "environment"
+	KeyModel       = "model"
+	KeyHarness     = "harness"
+	KeySession     = "session"
+	KeyAccount     = "account"
+	KeyReport      = "report"
+	KeyPhase       = "phase"
+	KeyStage       = "stage"
+	KeyRework      = "rework"
+	KeySpareWS     = "spare_ws"
+	KeySpareEnv    = "spare_environment"
+	KeyRound       = "review_round"
+	KeyRecs        = "recommendations"
+	KeyNotKept     = "advice_not_kept"
+	KeyEarlier     = "earlier_recommendations"
+	KeyDecisions   = "decisions"
+	KeyGate        = "gate"
+	KeyStopped     = "reviewer_stopped"
+	KeyBranch      = "branches"
+	KeyForced      = "forced"
+	KeyFollow      = "followups"
+	KeyBlocked     = "blocked"
+	KeyUnattended  = "unattended"
+	KeyLeftTriage  = vocab.KeyLeftTriage
+	KeyAcked       = vocab.KeyAcked
+	KeySince       = "waiting_since"
+	KeyCreated     = "created"
+	KeyClosed      = "closed"
+	KeyChanged     = "changed"
+	KeyReopen      = "reopened"
+	KeyDone        = "done"
 )
 
 // Kind is what a record is, the `kind` property a view filters on (ADR 0021).
@@ -317,6 +319,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyPane, r.Pane, false))
 	set(setList(m, KeyOldPanes, r.OldPanes))
 	set(setStr(m, KeyWS, r.WS, false))
+	set(setStr(m, KeyEnvironment, r.Environment, false))
 	set(setStr(m, KeyModel, r.Model, false))
 	set(setStr(m, KeyHarness, r.Harness, false))
 	set(setStr(m, KeySession, r.Session, false))
@@ -328,6 +331,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setInt(m, KeyRound, r.ReviewRound))
 	set(setRework(m, r.Rework))
 	set(setStr(m, KeySpareWS, r.SpareWS, false))
+	set(setStr(m, KeySpareEnv, r.SpareEnvironment, false))
 	set(setItems(m, KeyRecs, r.Recommendations))
 	set(setInt(m, KeyNotKept, r.AdviceNotKept))
 	set(setItems(m, KeyEarlier, r.Earlier))
@@ -412,7 +416,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyEnvironment, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

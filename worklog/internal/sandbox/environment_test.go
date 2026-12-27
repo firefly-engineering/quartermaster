@@ -69,12 +69,12 @@ func TestEnvironments(t *testing.T) {
 	}
 	envs := Environments(cfg, hosttools.Tools{}, func(command string) Paths { return Paths{Exe: command, System: "aarch64-darwin"} })
 	for repo, exe := range map[string]string{"o/none": "playpen", "o/box": "other"} {
-		e, err := envs.For(repo)
+		e, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}})
 		if b, ok := e.(boundary); err != nil || !ok || b.p.Exe != exe {
 			t.Errorf("%s: %+v, %v, want playpen's on %s", repo, e, err, exe)
 		}
 	}
-	open, err := envs.For("o/open")
+	open, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: "o/open"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,15 +85,15 @@ func TestEnvironments(t *testing.T) {
 	if _, err := open.Prepare(t.Context(), environment.Run{Checkout: c}); err == nil {
 		t.Error("the host prepared a run")
 	}
-	if s, err := envs.Collect(c).Store(t.Context()); err != nil || s != environment.Shared {
+	if s, err := envs.Collect(environment.Placed{Checkout: c}).Store(t.Context()); err != nil || s != environment.Shared {
 		t.Errorf("a checkout on the host: store %v, %v", s, err)
 	}
-	if _, err := envs.For("o/far"); !errors.Is(err, environment.ErrNone) {
+	if _, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: "o/far"}}); !errors.Is(err, environment.ErrNone) {
 		t.Errorf("a kind not built: %v", err)
 	}
 	// A playpen reviews its own runs, and the default one those of every other kind.
 	for repo, exe := range map[string]string{"o/none": "playpen", "o/box": "other", "o/open": "playpen", "o/far": "playpen"} {
-		e, err := envs.Reviewer(repo)
+		e, err := envs.Reviewer(environment.Placed{Checkout: environment.Checkout{Repo: repo}})
 		if b, ok := e.(boundary); err != nil || !ok || b.p.Exe != exe {
 			t.Errorf("%s is reviewed in %+v, %v, want playpen's on %s", repo, e, err, exe)
 		}
@@ -115,7 +115,7 @@ func TestHostRemove(t *testing.T) {
 		}
 		writeT(t, file, "not json")
 	}
-	if left := envs.Remove(environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}); len(left) != 1 {
+	if left := envs.Remove(environment.Placed{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}}); len(left) != 1 {
 		t.Errorf("left %q, want the trust that could not be edited, once", left)
 	}
 	if _, err := os.Stat(RunDir(dir, "o/r", "issue-1")); !errors.Is(err, os.ErrNotExist) {

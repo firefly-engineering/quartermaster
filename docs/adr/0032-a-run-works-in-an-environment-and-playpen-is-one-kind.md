@@ -95,3 +95,28 @@ request:
   written, and no key chooses a reviewer's environment.
 - **A reviewer counts in the environment it works in.** The default playpen has no cap, so a run whose
   reviewer works there holds no place in its own environment meanwhile.
+
+## Amendment: an open run keeps its environment (2026-12-27)
+
+Decided with the developer on [#697](https://github.com/firefly-engineering/quartermaster/issues/697), as
+a project moved to another environment changed how its open runs were treated:
+
+- **The record says where a run works, not today's config.** Every `fresh` claim writes the
+  environment's name, or `+sandbox` or `+none` when none is named. The run's later agents, its collect
+  and remove and its place in a cap go by it, and a new `fresh` dispatch writes it anew. A record from
+  before the key follows the config.
+- **A recorded name the config no longer has is refused and warned about.** No other environment takes
+  its place: the default one would look for the run where it never was.
+
+Following from these, in the implementation: each checkout has its own value, so the spare one a rework
+left stays in its environment when a claim moves the run. A run's stages are not recorded: they are its
+project's in today's config, so the open runs of a project moved to the host are published with no rework or
+review. A run already at its review, or answering one, is refused at the review gate instead: a move must not
+publish what a blocking recommendation stops ([ADR 0029](0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)).
+The developer forces it, sends it back, or gives the project its review stage again.
+
+A known limit, for the `vm` kind: a new `fresh` dispatch of a moved project reuses the run's checkout and
+records the new environment over the old one, so what the earlier environment kept of the run is never
+removed. Today nothing is lost by it, as every playpen keeps its runs in one state directory and the host
+keeps nothing. A virtual machine would be leaked: before `vm` is built, such a claim has to remove the run
+from the environment recorded before it.

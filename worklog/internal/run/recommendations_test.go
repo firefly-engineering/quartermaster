@@ -60,7 +60,7 @@ func TestReadRecommendations(t *testing.T) {
 // An environment that cannot hand the file over is an error, to try again, and no fault of the file's.
 func TestReadRecommendationsOfNoEnvironment(t *testing.T) {
 	t.Parallel()
-	run := environment.Set{}.Collect(environment.Checkout{Repo: "o/r", Name: "issue-1"})
+	run := environment.Set{}.Collect(environment.Placed{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-1"}})
 	if r, fault, err := readRecommendations(t.Context(), run); !errors.Is(err, environment.ErrNone) || r != nil || fault != "" {
 		t.Errorf("%+v, %q, %v", r, fault, err)
 	}

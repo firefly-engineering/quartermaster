@@ -40,12 +40,64 @@ func (c Config) EnvironmentOf(repo string) (string, Environment) {
 // Boxed reports whether a fresh dispatch of repo on harness works inside a boundary: the
 // environment its project names decides, whatever the harness's sandbox says, and with none named
 // that key does.
-func (c Config) Boxed(repo, harness string) bool {
-	if name, env := c.EnvironmentOf(repo); name != "" {
-		return env.Kind != KindHost
-	}
-	return c.Harness[harness].Sandbox != ""
+func (c Config) Boxed(repo, harness string) bool { return c.Place(repo, "").Boxed(harness) }
+
+// Place is where a run works, or a new one of a project would.
+type Place struct {
+	// Name is the environment: a name, which the configuration may no longer have, environment.BySandbox
+	// or environment.None; "" when only the run's harness says, as nothing names one.
+	Name string
+	cfg  Config
 }
+
+// Place is where a run of repo works. claimed, what its record keeps (record.AgentRun.Environment),
+// decides, whatever the configuration says since. With "", for a run not claimed yet or a record from
+// before the key, the project's environment does. Nothing else chooses between the two.
+func (c Config) Place(repo, claimed string) Place {
+	if claimed == "" {
+		claimed, _ = c.EnvironmentOf(repo)
+	}
+	return Place{Name: claimed, cfg: c}
+}
+
+// Boxed reports whether a run there on harness works inside a boundary. One whose environment is no
+// longer configured does: no other takes its place.
+func (p Place) Boxed(harness string) bool {
+	switch p.Name {
+	case "":
+		return p.cfg.Harness[harness].Sandbox != ""
+	case environment.BySandbox:
+		return true
+	case environment.None:
+		return false
+	}
+	return p.cfg.Environment[p.Name].Kind != KindHost
+}
+
+// CanBox reports whether an agent there on harness works inside a boundary, and can.
+func (p Place) CanBox(harness string) bool { return p.Boxed(harness) && p.CanReview(harness) }
+
+// CanReview reports whether a reviewer of a run there can be on harness: any that
+// playpen can run once the place is known, by the run's claim or its project's environment, whether or
+// not the harness still sets sandbox; else, for a run not claimed yet or a record from before the key,
+// one that sets it. It is CanBox but for a run on the host, whose reviewer is in a playpen all the same.
+func (p Place) CanReview(harness string) bool {
+	return p.cfg.Boxable(harness) && (p.Name != "" || p.cfg.Harness[harness].Sandbox != "")
+}
+
+// Claim is what the claim of a run there on harness records: never "".
+func (p Place) Claim(harness string) string {
+	switch {
+	case p.Name != "":
+		return p.Name
+	case p.Boxed(harness):
+		return environment.BySandbox
+	}
+	return environment.None
+}
+
+// Named reports whether Name is a configured environment's, or was: none of those that say there is none.
+func (p Place) Named() bool { return environment.Named(p.Name) }
 
 // Boxable reports whether harness can run in playpen: one that sets sandbox, or a claude or
 // antigravity one whose account has both minters.
@@ -57,25 +109,18 @@ func (c Config) Boxable(harness string) bool {
 
 // CanBox reports whether a run of repo on harness works inside a boundary, and can.
 func (c Config) CanBox(repo, harness string) bool {
-	return c.Boxed(repo, harness) && c.Boxable(harness)
+	return c.Place(repo, "").CanBox(harness)
 }
 
 // ReviewEnvironment is the name of the environment that reviews the runs of the one called name, ""
 // being that of a project that names none, for either: itself when it is a playpen, else the default
-// playpen, as a review always runs in a local one (ADR 0032).
+// playpen, as a review always runs in a local one (ADR 0032). One that is not configured is itself too:
+// no other takes its place.
 func (c Config) ReviewEnvironment(name string) string {
-	if c.Environment[name].Kind == KindPlaypen {
-		return name
+	if env, ok := c.Environment[name]; !environment.Named(name) || ok && env.Kind != KindPlaypen {
+		return ""
 	}
-	return ""
-}
-
-// CanReview reports whether a reviewer of repo's runs can be on harness: one that playpen can run and,
-// for a project that names no environment, that sets sandbox. It is CanBox but for a project on the
-// host, whose reviewer is in a playpen all the same.
-func (c Config) CanReview(repo, harness string) bool {
-	name, _ := c.EnvironmentOf(repo)
-	return c.Boxable(harness) && (name != "" || c.Boxed(repo, harness))
+	return name
 }
 
 // boxedKind reports whether playpen can run a harness of kind.

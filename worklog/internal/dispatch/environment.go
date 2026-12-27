@@ -22,21 +22,30 @@ var ErrFull = errors.New(vocab.EnvironmentFull)
 const notBuilt = "https://github.com/firefly-engineering/quartermaster/issues/676"
 
 // Boxed reports whether the agent of r works inside a boundary: a fresh dispatch's, whose
-// checkout says the project, by config.Config.Boxed. A session's never does. cfg is the whole
+// checkout says the project, by config.Config.Place. A session's never does. cfg is the whole
 // configuration: a caller with a part of it is given this function over the whole instead.
 func Boxed(cfg config.Config, r *record.Record) bool {
-	return r.WS != "" && cfg.Boxed(CheckoutAt(r.WS).Repo, r.Harness)
+	return r.WS != "" && placeOf(cfg, r).Boxed(r.Harness)
 }
 
-// buildable refuses an environment, called name, of a kind that is not built.
-func buildable(name string, e config.Environment) error {
-	if e.Kind == config.KindPlaypen || e.Kind == config.KindHost {
+// placeOf is where the run of r, a fresh dispatch's, works.
+func placeOf(cfg config.Config, r *record.Record) config.Place {
+	return cfg.Place(CheckoutAt(r.WS).Repo, r.Environment)
+}
+
+// buildable refuses the environment called name when cfg has none, or its kind is not built.
+func buildable(cfg config.Config, name string) error {
+	e, ok := cfg.Environment[name]
+	switch {
+	case !ok:
+		return fmt.Errorf("the configuration has no [environment.%s]: %w", name, environment.ErrNone)
+	case e.Kind == config.KindPlaypen || e.Kind == config.KindHost:
 		return nil
 	}
 	return fmt.Errorf("environment %q is of kind %q, which is not built yet (%s)", name, e.Kind, notBuilt)
 }
 
-// Unfit is why a run of repo on harness cannot work where it would, nil when it can: its
+// Unfit is why a new run of repo on harness cannot work where it would, nil when it can: its
 // environment, one of envs, is of a kind not built, or does not allow what the project needs. The
 // harness matters only for a project that names no environment.
 func Unfit(cfg config.Config, envs environment.Environments, repo, harness string) error {
@@ -44,14 +53,14 @@ func Unfit(cfg config.Config, envs environment.Environments, repo, harness strin
 	where := fmt.Sprintf("its environment %q, of kind %s,", name, env.Kind)
 	if name == "" {
 		where = "the sandbox of harness " + harness
-	} else if err := buildable(name, env); err != nil {
+	} else if err := buildable(cfg, name); err != nil {
 		return err
 	}
 	allows := environment.Host
 	if cfg.Boxed(repo, harness) {
 		allows = environment.Allows{}
 		if envs != nil {
-			e, err := envs.For(repo)
+			e, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}})
 			if err != nil {
 				return err
 			}
@@ -71,15 +80,15 @@ func Unfit(cfg config.Config, envs environment.Environments, repo, harness strin
 func CheckEnvironments(cfg config.Config, envs environment.Environments) []error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		if err := buildable(name, cfg.Environment[name]); err != nil {
+		if err := buildable(cfg, name); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	for _, key := range cfg.Projects.Keys() {
 		harnesses := []string{""}
-		if name, env := cfg.EnvironmentOf(key); name == "" {
+		if name, _ := cfg.EnvironmentOf(key); name == "" {
 			harnesses = harnessesOf(cfg, key)
-		} else if buildable(name, env) != nil {
+		} else if buildable(cfg, name) != nil {
 			continue // said above
 		}
 		for _, h := range harnesses {
@@ -106,25 +115,25 @@ func harnessesOf(cfg config.Config, repo string) []string {
 	return slices.Compact(out)
 }
 
-// worksIn is the name of the environment the agent of r, a fresh dispatch's, works in: its project's,
-// or, for a reviewer, the one that reviews its runs. "" is that of a project that names none.
+// worksIn is the name of the environment the agent of r, a fresh dispatch's, works in: its run's
+// (config.Place), or, for a reviewer, the one that reviews it.
 func worksIn(cfg config.Config, r *record.Record) string {
-	name, _ := cfg.EnvironmentOf(CheckoutAt(r.WS).Repo)
+	name := placeOf(cfg, r).Name
 	if r.Phase == record.PhaseReview {
 		return cfg.ReviewEnvironment(name)
 	}
 	return name
 }
 
-// admit refuses a fresh dispatch of rec, as the dispatch read it, in repo when its environment has as
-// many runs with an agent running in it as its cap (ErrFull). The count holds until release is called: a
+// admit refuses a fresh dispatch of rec, as the dispatch read it, into the environment called name
+// when it has as many runs with an agent running in it as its cap (ErrFull). The count holds until release is called: a
 // capped environment's dispatches are made one at a time, under a lock of the environment's own
 // (spec §7), so two never take the last place. Nothing else takes that lock, as nothing else is
 // refused at the cap. The wait for it may be long, so rec is read again: one that can no longer be
 // claimed, or whose agent or checkout is another by now, is refused.
-func (d Dispatcher) admit(ctx context.Context, repo string, rec *record.Record) (release func(), err error) {
+func (d Dispatcher) admit(ctx context.Context, name string, rec *record.Record) (release func(), err error) {
 	id := rec.ID
-	name, env := d.Config.EnvironmentOf(repo)
+	env := d.Config.Environment[name]
 	if env.Max <= 0 {
 		return func() {}, nil
 	}

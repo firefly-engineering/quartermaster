@@ -50,7 +50,7 @@ func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps
 	d := Deps{
 		Config:      config.Config{Vault: config.Vault{Repo: repo, Dir: "worklog", Name: "worklog"}},
 		Now:         func() time.Time { return now },
-		Environment: environmenttest.New(t),
+		Environment: environment.Set{Default: environmenttest.New(t)},
 		TempDir:     t.TempDir(),
 	}
 	if !jj {

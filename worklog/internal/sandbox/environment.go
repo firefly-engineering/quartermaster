@@ -37,7 +37,7 @@ func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command stri
 // an environment.ErrNone. at is where playpen's finds its programs, given its command.
 func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Environments {
 	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
-		Name: func(repo string) string { return cfg.Projects.Project(repo).Environment }, Reviews: cfg.ReviewEnvironment}
+		Name: func(repo, claimed string) string { return cfg.Place(repo, claimed).Name }, Reviews: cfg.ReviewEnvironment}
 	for name, e := range cfg.Environment {
 		switch e.Kind {
 		case config.KindPlaypen:
