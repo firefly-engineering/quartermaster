@@ -105,8 +105,8 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
-			// Even once ctx has ended: a half-made clone would be taken for the run's.
-			return false, errors.Join(err, machine.Remove(context.WithoutCancel(ctx), m, ws))
+			// A half-made clone would be taken for the run's.
+			return false, errors.Join(err, machine.Undo(ctx, m, ws))
 		}
 	}
 	return false, nil
@@ -310,6 +310,7 @@ func excludeOn(ctx context.Context, m machine.Machine, gitDir string) error {
 	if errors.Is(err, machine.ErrNotRegular) {
 		// git's template (init.templateDir) made it a link: the clone gets a file of its own instead.
 		old, err = m.Run(ctx, machine.Command{Program: "cat", Args: []string{path}, MaxOutput: maxExclude})
+		err = machine.Failure("reading "+path, nil, err)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

@@ -39,8 +39,9 @@ func Remote(c rex.Client, host, temp string) Machine {
 	return remote{host: host, client: c.On(host), temp: temp, making: new(sync.Mutex)}
 }
 
-// Session is the label of the rex session commands run in, made when there is none.
-const Session = "quartermaster"
+// Session is the label of the rex session commands run in, made when there is none. A project's tabs
+// go to the session labelled with its repo's name, so this is no name a repo can have.
+const Session = "quartermaster commands"
 
 // cleanWait bounds removing a command's directory, which is done even once the caller gave up.
 const cleanWait = 30 * time.Second
@@ -90,7 +91,15 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
+	var left error // what could not be removed, here or there
+	defer func() {
+		left = errors.Join(left, os.RemoveAll(stage))
+		if err == nil && left != nil {
+			err = &LeftBehind{left}
+			return
+		}
+		err = errors.Join(err, left)
+	}()
 	name := ".quartermaster-" + rand.Text()
 	dir := filepath.Join(stage, name)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -114,7 +123,7 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanWait)
 		defer cancel()
 		if e := r.client.RunWait(clean, session, []string{"/bin/sh", "-c", `rm -rf "$HOME/$1"`, "sh", name}); e != nil {
-			err = errors.Join(err, fmt.Errorf("~/%s is left on %s: %w", name, r.host, e))
+			left = fmt.Errorf("~/%s is left on %s: %w", name, r.host, e)
 		}
 	}()
 	if err := r.client.Copy(ctx, true, dir, ":"+name); err != nil {
@@ -326,8 +335,8 @@ exec head -c "$2" <"$1"`, exitMissing, exitNotRegular)
 
 // CopyOut implements Machine, by a command that reads no more of the file than shows it is too large.
 //
-// shortcut: a link put in the file's place between its check and its read is followed. What an
-// agent can write needs a reader that opens no link before it is read here.
+// shortcut: a link put in the file's place between its check and its read is followed; the
+// interface keeps what an agent can write out of here.
 func (r remote) CopyOut(ctx context.Context, path string, limit int) ([]byte, error) {
 	if err := absolute(path); err != nil {
 		return nil, err
@@ -343,7 +352,7 @@ func (r remote) CopyOut(ctx context.Context, path string, limit int) ([]byte, er
 		}
 		return nil, refused(errors.New(exit.Message()))
 	}
-	if err != nil {
+	if err := Failure("reading "+path, nil, err); err != nil {
 		return nil, err
 	}
 	if len(b) > limit {

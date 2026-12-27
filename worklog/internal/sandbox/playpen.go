@@ -58,9 +58,12 @@ type Playpen struct {
 	// Machine is where Prepare runs its programs and writes the run's directory and the closure
 	// cache; nil is this one, with Host's programs.
 	//
-	// shortcut: the agent's state, the checks of a checkout and a shared store, and the lookup of
-	// the harness's program are this machine's whatever Machine is; move them before a playpen runs
-	// on another.
+	// shortcut: only the local machine works. The agent's state and the skills copied into it, the
+	// checks of a checkout and a shared store, and the lookup of the harness's program are this
+	// machine's whatever Machine is, so another would get half a run; an old login, for one, is
+	// removed there while the new state is seeded here. Move them, part of
+	// https://github.com/firefly-engineering/quartermaster/issues/703, before a playpen runs on
+	// another.
 	Machine machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.

@@ -55,7 +55,10 @@ func TestContract(t *testing.T) {
 	})
 	t.Run("fake", func(t *testing.T) {
 		t.Parallel()
-		f := machinetest.New(map[string]machinetest.Program{"/bin/program": machinetest.Act})
+		var f *machinetest.Fake
+		f = machinetest.New(map[string]machinetest.Program{"/bin/program": func(ctx context.Context, c machine.Command) ([]byte, []byte, int) {
+			return f.Act(ctx, c)
+		}})
 		f.Mkdir("/work")
 		machinetest.Contract(t, f, "/bin/program", "/work")
 	})
@@ -114,6 +117,68 @@ func TestRemoteRexFails(t *testing.T) {
 	}
 	if _, err := machine.Remote(rex.Client{}, "studio", t.TempDir()).Run(t.Context(), machine.Command{Program: "/bin/sh"}); err == nil || !strings.Contains(err.Error(), "rex not found") {
 		t.Errorf("no rex: %v", err)
+	}
+}
+
+// A command that did its work is told from one that failed when only its files are left there, by
+// Run's error and by everything made of Run; one that failed stays a failure.
+func TestRemoteLeftBehind(t *testing.T) {
+	t.Parallel()
+	f, _, home := studio(t)
+	c := f.Client()
+	c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "rm -rf ") }) {
+			return nil, &rex.ExitError{Args: args, Stderr: []byte("no server")}
+		}
+		return f.Run(ctx, args...)
+	}
+	m := machine.Remote(c, "studio", t.TempDir())
+	sh := func(script string) ([]byte, error) {
+		return m.Run(t.Context(), machine.Command{Program: "/bin/sh", Args: []string{"-c", script}})
+	}
+	out, err := sh("echo out")
+	if left := (*machine.LeftBehind)(nil); !errors.As(err, &left) || string(out) != "out\n" || !strings.Contains(err.Error(), "is left on studio") {
+		t.Errorf("%q, %v", out, err)
+	}
+	if err := machine.Failure("sh", nil, err); err != nil {
+		t.Errorf("taken for a failure: %v", err)
+	}
+	_, err = sh("exit 3")
+	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || exit.Code != 3 || machine.Failure("sh", nil, err) == nil {
+		t.Errorf("a failing command: %v", err)
+	}
+
+	dir := filepath.Join(home, "made")
+	if err := m.MkdirAll(t.Context(), dir); err != nil {
+		t.Error(err)
+	}
+	if there, err := machine.Exists(t.Context(), m, dir); err != nil || !there {
+		t.Errorf("exists %v, %v", there, err)
+	}
+	if err := m.WriteFile(t.Context(), dir+"/file", []byte("x"), 0o644); err != nil {
+		t.Error(err)
+	}
+	if b, err := m.CopyOut(t.Context(), dir+"/file", 1); err != nil || string(b) != "x" {
+		t.Errorf("%q, %v", b, err)
+	}
+	if err := machine.Remove(t.Context(), m, dir); err != nil {
+		t.Error(err)
+	}
+}
+
+// What is half made is removed once its caller has given up, but not waited on for ever.
+func TestUndo(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ran := false
+	m := machinetest.New(map[string]machinetest.Program{"rm": func(ctx context.Context, _ machine.Command) (_, _ []byte, code int) {
+		_, bounded := ctx.Deadline()
+		ran = bounded && ctx.Err() == nil
+		return nil, nil, 0
+	}})
+	if err := machine.Undo(ctx, m, "/ws"); err != nil || !ran {
+		t.Errorf("%v, removed within a bound: %v", err, ran)
 	}
 }
 

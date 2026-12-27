@@ -22,12 +22,13 @@ case "$verb" in
 cat) PATH=/usr/bin:/bin:$PATH; exec cat ;;
 fail) printf 'why\n' >&2; exit 3 ;;
 where) pwd -P; printf '%s,%s' "${QM-unset}" "${HOME-unset}" ;;
-sleep) PATH=/usr/bin:/bin:$PATH; exec sleep 60 ;;
+sleep) : >"$3"; PATH=/usr/bin:/bin:$PATH; exec sleep 20 ;;
+hold) : >"$3"; PATH=/usr/bin:/bin:$PATH; sleep 20 & wait ;;
 esac
 `
 
-// Act is Script as a fake's program.
-func Act(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+// Act is Script as a program of the fake f.
+func (f *Fake) Act(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
 	args := append(append([]string{}, c.Args...), "", "")
 	stdout = []byte(args[1])
 	switch args[0] {
@@ -42,7 +43,10 @@ func Act(ctx context.Context, c machine.Command) (stdout, stderr []byte, code in
 			env[k] = v
 		}
 		stdout = append(stdout, c.Dir+"\n"+env["QM"]+","+env["HOME"]...)
-	case "sleep":
+	case "sleep", "hold":
+		if err := f.WriteFile(ctx, args[2], nil, 0o644); err != nil {
+			return nil, []byte(err.Error()), 1
+		}
 		<-ctx.Done()
 	}
 	return stdout, nil, 0
@@ -128,17 +132,41 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 			t.Errorf("%v, want one that never ran", err)
 		}
 	})
-	part("past its time", func(t *testing.T) {
-		short, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
-		start := time.Now()
-		if _, err := m.Run(short, machine.Command{Program: program, Args: []string{"sleep"}}); !errors.Is(err, context.DeadlineExceeded) {
-			t.Error(err)
-		}
-		if d := time.Since(start); d > 30*time.Second {
-			t.Errorf("returned after %v", d)
-		}
-	})
+	// Given up on as soon as it has started: "hold" leaves a child that keeps its output open.
+	for _, verb := range []string{"sleep", "hold"} {
+		part("given up on, "+verb, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started := dir + "/started-" + verb
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.Run(ctx, machine.Command{Program: program, Args: []string{verb, "", started}})
+				done <- err
+			}()
+			for {
+				there, err := machine.Exists(t.Context(), m, started)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if there {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("ended before it was given up on: %v", err)
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			cancel()
+			start := time.Now()
+			if err := <-done; !errors.Is(err, context.Canceled) {
+				t.Error(err)
+			}
+			if d := time.Since(start); d > 10*time.Second { // both run for 20
+				t.Errorf("returned after %v", d)
+			}
+		})
+	}
 	part("files", func(t *testing.T) { files(t, m, dir, binary) })
 }
 

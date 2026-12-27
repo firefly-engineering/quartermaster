@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -27,12 +28,36 @@ var systemPath = []string{"/usr/bin", "/bin"}
 // directory and arguments: a command with an environment, an input or a bound runs the program of
 // that name on PATH, which is what main made the client of.
 func (l local) Run(ctx context.Context, c Command) ([]byte, error) {
-	out, err := l.run(ctx, c)
-	if err != nil && ctx.Err() != nil {
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, err := l.run(ctx, c)
+		done <- result{out, err}
+	}()
+	var r result
+	select {
+	case r = <-done:
+	case <-ctx.Done():
+		// The command is killed, but what it started may hold its output for as long as it likes. A
+		// command.Call's WaitDelay would not do: it also fails a command that ended well and left
+		// such a process, and the host's own clients have none.
+		select {
+		case r = <-done:
+		case <-time.After(killWait):
+			return nil, ctx.Err()
+		}
+	}
+	if r.err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	return out, err
+	return r.out, r.err
 }
+
+// killWait is how long a command whose time is over has to end once killed.
+const killWait = 500 * time.Millisecond
 
 func (l local) run(ctx context.Context, c Command) ([]byte, error) {
 	if own, ok := map[string]hosttools.Exec{"jj": l.host.JJ, "git": l.host.Git, "gh": l.host.GH}[c.Program]; ok {
