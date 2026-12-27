@@ -225,7 +225,7 @@ func commandText(c Command) (string, error) {
 		fmt.Fprintf(&b, "{ [ -f %[1]s ] && [ -x %[1]s ]; } || fail \"$1\" %[2]s\nset -- \"$1\" %[1]s\n", Quote(c.Program), Quote("no program "+c.Program))
 	} else {
 		fmt.Fprintf(&b, "set -- \"$1\" \"$(%s\n)\"\n[ -n \"$2\" ] || fail \"$1\" %s\n",
-			fmt.Sprintf(lookUpScript, path, Quote(c.Program)), Quote(command.NotFound(c.Program).Error()))
+			fmt.Sprintf(lookUpScript, path, Quote(c.Program), " "+strings.Join(systemPath, " ")), Quote(command.NotFound(c.Program).Error()))
 	}
 	if c.Env != nil {
 		b.WriteString("unset PATH PWD OLDPWD SHLVL\n")
@@ -244,15 +244,6 @@ func commandText(c Command) (string, error) {
 	b.WriteString("\n")
 	return b.String(), nil
 }
-
-// lookUpScript writes the path of the program %[2]s on the PATH %[1]s, looked up as
-// command.LookPath does with systemPath.
-const lookUpScript = `
-	set -f; path=%[1]s; IFS=:
-	for dir in $path /usr/bin /bin; do
-		case $dir in (/*) ;; (*) continue ;; esac
-		if [ -f "$dir"/%[2]s ] && [ -x "$dir"/%[2]s ]; then printf '%%s' "$dir"/%[2]s; break; fi
-	done`
 
 // shellName reports whether s is a name a POSIX shell can export, and none that bash keeps read-only.
 func shellName(s string) bool {
@@ -293,6 +284,15 @@ func (r remote) stage() (string, error) {
 	return os.MkdirTemp(r.temp, "qm-machine-*")
 }
 
+// exitDirectory is the status of makeWayScript for a directory that is there.
+const exitDirectory = 68
+
+// makeWayScript readies $1 for a copy: rex cp would put it in a directory that is there, or merge the
+// two, and call it done, and would write through a link.
+var makeWayScript = fmt.Sprintf(`PATH=${PATH:+$PATH:}/usr/bin:/bin
+if [ -d "$1" ]; then exit %d; fi
+if [ -L "$1" ]; then exec rm -f -- "$1"; fi`, exitDirectory)
+
 // CopyIn implements Machine.
 func (r remote) CopyIn(ctx context.Context, src, dst string) error {
 	if err := errors.Join(absolute(src), absolute(dst)); err != nil {
@@ -302,13 +302,12 @@ func (r remote) CopyIn(ctx context.Context, src, dst string) error {
 	if err != nil {
 		return err
 	}
-	// rex cp would put src in a directory that is there, or merge the two, and call it done.
-	_, err = r.Run(ctx, Command{Program: "test", Args: []string{"-d", dst}})
-	if err == nil {
+	_, err = r.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", makeWayScript, "sh", dst}})
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && exit.Code == exitDirectory {
 		return occupied(dst)
 	}
-	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || exit.Code != 1 {
-		return command.Failure("looking for "+dst, nil, err)
+	if err != nil {
+		return command.Failure("making way for "+dst, nil, err)
 	}
 	if err := r.client.Copy(ctx, fi.IsDir(), src, ":"+dst); err != nil {
 		return r.failed(ctx, err)

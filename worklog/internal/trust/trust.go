@@ -27,12 +27,7 @@ func Add(path, dir string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return edit(path, func(dirs []string) []string {
-		if slices.Contains(dirs, dir) {
-			return dirs
-		}
-		return append(dirs, dir)
-	})
+	return edit(path, adding(dir))
 }
 
 // Remove drops dir from the settings file at path. A dir or a file that is not there writes
@@ -61,42 +56,68 @@ func edit(path string, change func([]string) []string) error {
 	}
 	defer unlock()
 
-	settings, mode := map[string]json.RawMessage{}, fs.FileMode(0o600)
+	mode := fs.FileMode(0o600)
 	b, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		b = []byte("{}")
 	case err != nil:
 		return err
 	default:
-		if err := json.Unmarshal(b, &settings); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		if settings == nil {
-			return fmt.Errorf("%s: want a JSON object, not null", path)
-		}
 		fi, err := os.Stat(path)
 		if err != nil {
 			return err
 		}
 		mode = fi.Mode().Perm()
 	}
+	if b, err = edited(b, change); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if b == nil {
+		return nil
+	}
+	return replace(path, b, mode)
+}
+
+// Added is settings, the content of a settings file, with dir, an absolute path, trusted; nil when it
+// is already. It is Add for a file the caller reads and writes, as one on another machine, and keeps
+// from being edited by two at once.
+func Added(settings []byte, dir string) ([]byte, error) { return edited(settings, adding(dir)) }
+
+func adding(dir string) func([]string) []string {
+	return func(dirs []string) []string {
+		if slices.Contains(dirs, dir) {
+			return dirs
+		}
+		return append(dirs, dir)
+	}
+}
+
+// edited is b, a settings file, with its trusted folders replaced by what change makes of them; nil
+// when they are the same.
+func edited(b []byte, change func([]string) []string) ([]byte, error) {
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(b, &settings); err != nil {
+		return nil, err
+	}
+	if settings == nil {
+		return nil, errors.New("want a JSON object, not null")
+	}
 	var dirs []string
 	if raw, ok := settings[key]; ok {
 		if err := json.Unmarshal(raw, &dirs); err != nil {
-			return fmt.Errorf("%s: %s: %w", path, key, err)
+			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 	}
 	changed := change(dirs)
 	if slices.Equal(changed, dirs) {
-		return nil
+		return nil, nil
 	}
+	var err error
 	if settings[key], err = encode(changed); err != nil {
-		return err
+		return nil, err
 	}
-	if b, err = encode(settings); err != nil {
-		return err
-	}
-	return replace(path, b, mode)
+	return encode(settings)
 }
 
 // encode is v as indented JSON, with <, > and & as they are: a permission rule may hold them.

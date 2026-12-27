@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,20 +88,29 @@ func oldLogin(agents, account string) (string, error) {
 // Lock waits for, then holds, the launch lock of r's profile, and returns its release. Two agy
 // launches of one profile race on the login file the wrapper writes: hold it from before
 // Prepare until the agent has reported its first status, or the dispatch has failed. A claude
-// run needs none, and gets a release that does nothing. The lock is a flock in Dir, the open
-// descriptor's, so the OS frees it when its holder dies.
+// run needs none, and gets a release that does nothing. The lock is a flock in Local, the open
+// descriptor's, so the OS frees it when its holder dies. It is on the main machine, the only one that
+// launches agents, so launches of one profile take turns whatever machines they are for.
 func (p Playpen) Lock(ctx context.Context, r Run) (release func(), err error) {
 	if !r.agy() {
 		return func() {}, nil
 	}
-	if p.Dir == "" {
-		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+	if p.local() == "" {
+		return nil, errNoState
 	}
-	release, err = filelock.Lock(ctx, filepath.Join(p.Dir, "locks", r.profile()+".lock"))
+	release, err = filelock.Lock(ctx, filepath.Join(p.local(), "locks", r.profile()+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("waiting for another launch of profile %s: %w", r.profile(), err)
 	}
 	return release, nil
+}
+
+// lockState waits for, then holds, the lock on what the worklog writes in a profile's agent state, for
+// as long as it writes: two launches must not both replace the skills, nor a launch that trusts its
+// checkout and a refresh that drops another's lose each other's edit. It is not Lock's, which a launch
+// holds until its agent has started. dir is Playpen's local.
+func lockState(ctx context.Context, dir, profile string) (release func(), err error) {
+	return filelock.Lock(ctx, filepath.Join(dir, "locks", profile+".state.lock"))
 }
 
 // geminiDir is agy's .gemini under profile's moved HOME, under agents.
@@ -113,44 +123,80 @@ func settingsFile(gemini string) string {
 	return filepath.Join(gemini, "antigravity-cli", "settings.json")
 }
 
-// seedAgy readies gemini, the .gemini of a run's agy profile, for an unattended start:
+// seedAgy readies the .gemini of a run's agy profile for an unattended start:
 // onboarding marked done, work's real path trusted, and the developer's GEMINI.md and skills
 // copied through their symlinks. It copies no login: the wrapper writes the phantom's at launch.
 // playpen writes .gemini/AGENTS.md itself.
-func (p Playpen) seedAgy(gemini, work string) error {
-	cli := filepath.Join(gemini, "antigravity-cli")
-	if err := os.MkdirAll(filepath.Join(cli, "cache"), 0o700); err != nil {
-		return err
-	}
-	if err := setTrue(filepath.Join(cli, "cache", "onboarding.json"), 0o600, "consumerOnboardingComplete", "onboardingComplete"); err != nil {
-		return err
-	}
-	// agy matches the folder it starts in by its real path, symlinks resolved.
-	real, err := filepath.EvalSymlinks(work)
+func (p Playpen) seedAgy(ctx context.Context, profile, work string) error {
+	unlock, err := lockState(ctx, p.local(), profile)
 	if err != nil {
 		return err
 	}
-	if err := trust.Add(settingsFile(gemini), real); err != nil {
+	defer unlock()
+	m, gemini := p.machine(), geminiDir(p.Agents, profile)
+	cli := filepath.Join(gemini, "antigravity-cli")
+	if err := machine.MkdirAll(ctx, m, p.Agents); err != nil {
+		return err
+	}
+	// The agent of an earlier run could have made one a link out of its state.
+	if err := machine.MkdirIn(ctx, m, p.Agents, 0o700, profile, agyAgent, ".gemini", "antigravity-cli", "cache"); err != nil {
+		return err
+	}
+	if err := setTrue(ctx, m, filepath.Join(cli, "cache", "onboarding.json"), 0o600, "consumerOnboardingComplete", "onboardingComplete"); err != nil {
+		return err
+	}
+	// agy matches the folder it starts in by its real path, symlinks resolved.
+	real, err := machine.RealPath(ctx, m, work)
+	if err != nil {
+		return err
+	}
+	if err := p.trust(ctx, profile, real); err != nil {
 		return err
 	}
 	if p.Home == "" {
 		return nil
 	}
-	if err := refresh(filepath.Join(p.Home, ".gemini", "GEMINI.md"), filepath.Join(gemini, "GEMINI.md")); err != nil {
+	if err := p.refresh(ctx, filepath.Join(p.Home, ".gemini", "GEMINI.md"), filepath.Join(gemini, "GEMINI.md")); err != nil {
 		return err
 	}
-	return refresh(filepath.Join(p.Home, ".gemini", "skills"), filepath.Join(gemini, "skills"))
+	return p.refresh(ctx, filepath.Join(p.Home, ".gemini", "skills"), filepath.Join(gemini, "skills"))
+}
+
+// trust adds folder, a real path, to the trusted folders of an agy profile, whose lockState is held.
+func (p Playpen) trust(ctx context.Context, profile, folder string) error {
+	m, file := p.machine(), settingsFile(geminiDir(p.Agents, profile))
+	b, err := readState(ctx, m, file)
+	if err != nil {
+		return err
+	}
+	if b, err = trust.Added(b, folder); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if b == nil { // trusted already
+		return nil
+	}
+	return m.WriteFile(ctx, file, b, 0o600)
 }
 
 // Untrust drops a finished run of repo, whose checkout ws is called name, from the trusted
 // folders of repo's agy profiles under agents: ws from the worker's, its reviewer's directory
 // under dir from the reviewer's. A profile that has no settings file is left alone. Call it
 // before Remove: a path is matched by its real path, resolved through its parent once it is gone.
-func Untrust(agents, dir, repo, name, ws string) error {
-	return errors.Join(
-		trust.Remove(settingsFile(geminiDir(agents, AgyProfile(Profile(repo)))), realPath(ws)),
-		trust.Remove(settingsFile(geminiDir(agents, AgyProfile(ReviewProfile(repo)))), realPath(ReviewDir(dir, repo, name))),
-	)
+// locks is Playpen's local.
+func Untrust(agents, dir, locks, repo, name, ws string) error {
+	drop := func(profile, folder string) error {
+		file := settingsFile(geminiDir(agents, profile))
+		if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		unlock, err := lockState(context.Background(), locks, profile)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return trust.Remove(file, realPath(folder))
+	}
+	return errors.Join(drop(AgyProfile(Profile(repo)), ws), drop(AgyProfile(ReviewProfile(repo)), ReviewDir(dir, repo, name)))
 }
 
 // realPath is path with its symlinks resolved, through its parent when path is gone, else path.

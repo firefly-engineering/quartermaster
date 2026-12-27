@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // fakeNix writes a nix that logs each call to the returned file and answers a devshell whose
@@ -56,6 +57,24 @@ func vcsBin(t *testing.T, dir string, tools ...string) string {
 	return dir
 }
 
+// local is this machine, with no program of the host's own.
+func local() machine.Machine { return machine.Local(hosttools.Tools{}) }
+
+func rootsOf(t *testing.T, r Run) []root {
+	t.Helper()
+	roots, err := r.roots(t.Context(), local())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return roots
+}
+
+// policyOf is policy with r's roots on this machine.
+func policyOf(t *testing.T, name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
+	t.Helper()
+	return policy(name, r, rootsOf(t, r), c, exe, wrapDir, jjConfig, gitConfig)
+}
+
 func calls(t *testing.T, log string) []string {
 	t.Helper()
 	b, err := os.ReadFile(log)
@@ -73,7 +92,7 @@ func TestPolicyGolden(t *testing.T) {
 		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
 	}}
 	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env", "/nix/store/bbb-go"}, PATH: "/nix/store/bbb-go/bin"}
-	got, err := policy(Profile(r.Repo), r, c, "/opt/homebrew/bin/claude", "", "/state/runs/o/r/issue-1/jj.toml", "")
+	got, err := policyOf(t, Profile(r.Repo), r, c, "/opt/homebrew/bin/claude", "", "/state/runs/o/r/issue-1/jj.toml", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +155,7 @@ func TestPolicyReadOnlyRoots(t *testing.T) {
 	t.Parallel()
 	r := Run{Checkout: "/ws/o/r/issue-1+rework", ReadOnly: []string{"/ws/o/r/issue-1"}}
 	want := []root{{Path: r.Checkout, Mode: "readwrite"}, {Path: "/ws/o/r/issue-1", Mode: "read"}}
-	if got := r.roots(); !reflect.DeepEqual(got, want) {
+	if got := rootsOf(t, r); !reflect.DeepEqual(got, want) {
 		t.Errorf("roots %+v", got)
 	}
 }
@@ -147,7 +166,7 @@ func TestPolicyReviewer(t *testing.T) {
 	r := Run{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Review: review, Shared: true, Account: config.Account{
 		ModelMinter: []string{"/bin/mint", "model"}, GitHubMinter: []string{"/bin/mint", "gh"},
 	}}
-	got, err := policy(ReviewProfile(r.Repo), r, closureOf{}, "/opt/homebrew/bin/claude", "", "", "")
+	got, err := policyOf(t, ReviewProfile(r.Repo), r, closureOf{}, "/opt/homebrew/bin/claude", "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +263,7 @@ func TestPolicyRoots(t *testing.T) {
 				"store/git/config", "store/git/hooks", "store/git/config.worktree", "store/git/commondir")...)},
 	} {
 		c.r.Repo = "o/r"
-		got, err := policy(Profile(c.r.Repo), c.r, closureOf{}, "/bin/claude", "", "/jj.toml", "")
+		got, err := policyOf(t, Profile(c.r.Repo), c.r, closureOf{}, "/bin/claude", "", "/jj.toml", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -326,8 +345,8 @@ func TestSeed(t *testing.T) {
 	}
 	dir := t.TempDir()
 	write(filepath.Join(dir, ".claude.json"), `{"userID": "u1", "hasCompletedOnboarding": false}`)
-	p := Playpen{Home: home}
-	if err := p.seed(dir, []string{"--model", "opus"}); err != nil {
+	p := Playpen{Home: home, Dir: t.TempDir()}
+	if err := p.seed(t.Context(), dir, []string{"--model", "opus"}); err != nil {
 		t.Fatal(err)
 	}
 	if st := readJSON(t, filepath.Join(dir, ".claude.json")); st["userID"] != "u1" || st["hasCompletedOnboarding"] != true {
@@ -349,7 +368,7 @@ func TestSeed(t *testing.T) {
 		t.Errorf("skills/terse: %v, %v: want a directory, not a link", fi, err)
 	}
 	for _, args := range [][]string{{"--dangerously-skip-permissions"}, {"--permission-mode", "bypassPermissions"}} {
-		if err := p.seed(dir, args); err != nil { // a second seed rewrites the copies
+		if err := p.seed(t.Context(), dir, args); err != nil { // a second seed rewrites the copies
 			t.Fatal(err)
 		}
 		if s := readJSON(t, filepath.Join(dir, "settings.json")); s["skipDangerousModePermissionPrompt"] != true {
@@ -951,7 +970,7 @@ func TestMissingTool(t *testing.T) {
 		{"/bin:/usr/bin/", "sh", "sh"},
 		{"", "jj", "jj"},
 	} {
-		if got := missingTool(c.path, []string{c.tool}); got != c.want {
+		if got, err := missingTool(t.Context(), local(), c.path, []string{c.tool}); err != nil || got != c.want {
 			t.Errorf("missingTool(%q, %s) = %q, want %q", c.path, c.tool, got, c.want)
 		}
 	}
@@ -970,7 +989,7 @@ func TestPolicyLeavesTMPDIRToPlaypen(t *testing.T) {
 		{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Account: account, Kind: quota.KindAntigravity},
 		{Repo: "o/r", Checkout: "/ws/o/r/issue-1", Account: account, Review: ReviewDir("/state", "o/r", "issue-1"), Shared: true},
 	} {
-		got, err := policy(r.profile(), r, c, "/bin/agent", "", "/state/jj.toml", "/state/gitconfig")
+		got, err := policyOf(t, r.profile(), r, c, "/bin/agent", "", "/state/jj.toml", "/state/gitconfig")
 		if err != nil {
 			t.Fatal(err)
 		}

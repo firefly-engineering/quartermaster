@@ -83,7 +83,7 @@ type Dispatcher struct {
 	Host   hosttools.Tools // rex, jj and git
 	// cloneOn is where a clone is made (cloneWorkspace); nil is this one, with Host's programs. Only
 	// tests set it: the project's store is cloned by its path, so no other machine works until
-	// https://github.com/firefly-engineering/quartermaster/issues/722.
+	// https://github.com/firefly-engineering/quartermaster/issues/727.
 	cloneOn machine.Machine
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.

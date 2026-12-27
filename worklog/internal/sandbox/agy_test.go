@@ -29,7 +29,7 @@ func TestPolicyAgy(t *testing.T) {
 		Account: config.Account{ModelMinter: []string{"playpen-minter-agy"}, GitHubMinter: []string{"/bin/mint", "gh"}}}
 	c := closureOf{Out: "/nix/store/aaa-shell-env", Paths: []string{"/nix/store/aaa-shell-env"}, PATH: "/nix/store/aaa-shell-env/bin"}
 	name := AgyProfile(Profile(r.Repo))
-	got, err := policy(name, r, c, "/opt/agy", "/state/runs/o/r/issue-1/bin", "/state/jj.toml", "")
+	got, err := policyOf(t, name, r, c, "/opt/agy", "/state/runs/o/r/issue-1/bin", "/state/jj.toml", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ profiles:
 		t.Errorf("policy:\n%s\nwant:\n%s", got, want)
 	}
 	r.Review = "/state/review/work"
-	got, err = policy(AgyProfile(ReviewProfile(r.Repo)), r, c, "/opt/agy", "/state/review/bin", "/state/jj.toml", "")
+	got, err = policyOf(t, AgyProfile(ReviewProfile(r.Repo)), r, c, "/opt/agy", "/state/review/bin", "/state/jj.toml", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestPrepareAgy(t *testing.T) {
 	if err := os.Remove(checkout); err != nil {
 		t.Fatal(err)
 	}
-	if err := Untrust(p.Agents, p.Dir, "o/r", "issue-1", checkout); err != nil {
+	if err := Untrust(p.Agents, p.Dir, p.Dir, "o/r", "issue-1", checkout); err != nil {
 		t.Fatal(err)
 	}
 	if s := readJSON(t, settingsFile(gemini)); s["model"] != "m" || len(s["trustedWorkspaces"].([]any)) != 0 {

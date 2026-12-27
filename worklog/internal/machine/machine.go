@@ -8,8 +8,10 @@ package machine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +33,8 @@ type Machine interface {
 	// src that is a link is followed; one inside a directory stays a link, to a path of m's: a caller
 	// whose links name files of the main machine, as a developer's skills do, copies in a staged copy
 	// with none. dst's parent is there already; a file at dst is replaced, and a directory, or a
-	// link to one, is ErrDirectory. Nothing is at dst until all of src is.
+	// link to one, is ErrDirectory. A link to anything else is replaced itself, never what it names.
+	// Nothing is at dst until all of src is.
 	CopyIn(ctx context.Context, src, dst string) error
 	// WriteFile is CopyIn of a file that holds data, with mode perm.
 	WriteFile(ctx context.Context, path string, data []byte, perm fs.FileMode) error
@@ -109,6 +112,142 @@ func Exists(ctx context.Context, m Machine, path string) (bool, error) {
 	err = command.Failure("looking for "+path, nil, err)
 	return err == nil, err
 }
+
+// Found is what is at a path. Dir, File and Other are of what a link there leads to, and none of them
+// is set when nothing is there, or a link that leads to nothing.
+type Found struct {
+	Link             bool // the path itself is a link
+	Dir, File, Other bool // a directory, a regular file, anything else
+}
+
+// Exists reports whether anything is at the path, a link to nothing included.
+func (f Found) Exists() bool { return f != Found{} }
+
+// Leads reports whether anything is at the path, a link to nothing aside.
+func (f Found) Leads() bool { return f.Dir || f.File || f.Other }
+
+// LookScript is the script of the sh that Look runs, given the paths: a line of two letters for each.
+// A link that seems to lead to nothing is told from one to what cannot be reached by the nearest
+// directory above its target that is there.
+const LookScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+for p; do
+	l=-; if [ -L "$p" ]; then l=l; fi
+	if [ -d "$p" ]; then k=d; elif [ -f "$p" ]; then k=f; elif [ -e "$p" ]; then k=o; else k=-; fi
+	if [ $l$k = l- ]; then
+		t=$(readlink "$p"); case $t in (/*) ;; (*) t=${p%/*}/$t ;; esac
+		while [ ! -e "$t" ]; do t=${t%/*}; t=${t:-/}; done
+		if [ -d "$t" ] && [ ! -x "$t" ]; then printf '%s: permission denied\n' "$t" >&2; exit 1; fi
+	fi
+	printf '%s\n' "$l$k"
+done`
+
+// Look is what is at each of paths on m, in their order, by one command. What m's user cannot reach
+// is not there, but for the target of a link, which is an error.
+func Look(ctx context.Context, m Machine, paths ...string) ([]Found, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	for _, path := range paths {
+		if err := absolute(path); err != nil {
+			return nil, err
+		}
+	}
+	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: append([]string{"-c", LookScript, "sh"}, paths...)})
+	if err != nil {
+		return nil, command.Failure("looking at "+paths[0], nil, err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != len(paths) {
+		return nil, fmt.Errorf("looking at %s: %d answers for %d paths", paths[0], len(lines), len(paths))
+	}
+	found := make([]Found, len(paths))
+	for i, l := range lines {
+		if len(l) != 2 {
+			return nil, fmt.Errorf("looking at %s: the answer %q", paths[i], l)
+		}
+		found[i] = Found{Link: l[0] == 'l', Dir: l[1] == 'd', File: l[1] == 'f', Other: l[1] == 'o'}
+	}
+	return found, nil
+}
+
+// DirsScript is the script of the sh that Dirs runs, given the path. A name may hold a newline, so
+// each ends with a NUL.
+const DirsScript = `if [ ! -d "$1" ]; then exit 0; fi
+if [ ! -r "$1" ] || [ ! -x "$1" ]; then echo "permission denied" >&2; exit 1; fi
+for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+	if [ -d "$e" ] && [ ! -L "$e" ]; then printf '%s\0' "${e##*/}"; fi
+done`
+
+// Dirs are the names of the directories in the directory path on m, sorted, the links to one left out;
+// none when no directory is there.
+func Dirs(ctx context.Context, m Machine, path string) ([]string, error) {
+	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", DirsScript, "sh", path}})
+	if err != nil {
+		return nil, command.Failure("listing "+path, nil, err)
+	}
+	names := strings.Split(string(out), "\x00")
+	names = names[:len(names)-1] // each ends with one
+	slices.Sort(names)
+	return names, nil
+}
+
+// MkdirInScript is the script of the sh that MkdirIn runs, given the mode, the root and the names.
+const MkdirInScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin; mode=$1 d=$2; shift 2
+for n; do
+	d=$d/$n
+	if [ ! -L "$d" ] && [ ! -e "$d" ]; then mkdir -m "$mode" -- "$d"; fi
+	if [ -L "$d" ] || [ ! -d "$d" ]; then printf '%s is not a directory\n' "$d" >&2; exit 1; fi
+done`
+
+// MkdirIn makes the directory names[0] in root, a directory on m, the next in that one, and so on,
+// each with mode perm unless it is there. It is for a root an agent can write: a link, or anything
+// else that is no directory, in the place of one is refused, so what is then written in the last is
+// written under root. An agent at work there may still swap one after.
+func MkdirIn(ctx context.Context, m Machine, root string, perm fs.FileMode, names ...string) error {
+	args := append([]string{"-c", MkdirInScript, "sh", fmt.Sprintf("%o", perm.Perm()), root}, names...)
+	_, err := m.Run(ctx, Command{Program: "/bin/sh", Args: args})
+	return command.Failure("making "+filepath.Join(append([]string{root}, names...)...), nil, err)
+}
+
+// RealPathScript is the script of the sh that RealPath runs, given the path.
+const RealPathScript = `cd -P -- "$1" && pwd -P`
+
+// RealPath is the path of the directory path on m with no link in it.
+func RealPath(ctx context.Context, m Machine, path string) (string, error) {
+	if err := absolute(path); err != nil {
+		return "", err
+	}
+	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", RealPathScript, "sh", path}})
+	return strings.TrimSuffix(string(out), "\n"), command.Failure("resolving "+path, nil, err)
+}
+
+// LookPathScript is the script of the sh that LookPath runs, given the program.
+var LookPathScript = fmt.Sprintf(lookUpScript, `"$PATH"`, `"$1"`, "")
+
+// LookPath is command.LookPath on m: program itself when it holds a slash, else the first executable
+// of that name on the PATH of env, m's own when env is nil. None is a command.NotFound.
+func LookPath(ctx context.Context, m Machine, program string, env []string) (string, error) {
+	if strings.ContainsRune(program, '/') {
+		return program, nil
+	}
+	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", LookPathScript, "sh", program}, Env: env})
+	if err != nil {
+		return "", command.Failure("looking for "+program, nil, err)
+	}
+	if len(out) == 0 {
+		return "", command.NotFound(program)
+	}
+	return filepath.Clean(string(out)), nil
+}
+
+// lookUpScript writes the path of the program %[2]s on the PATH %[1]s, then in the directories
+// %[3]s, looked up as command.LookPath does.
+const lookUpScript = `
+	set -f; path=%[1]s; IFS=:
+	for dir in $path%[3]s; do
+		case $dir in (/*) ;; (*) continue ;; esac
+		if [ -f "$dir"/%[2]s ] && [ -x "$dir"/%[2]s ]; then printf '%%s' "$dir"/%[2]s; break; fi
+	done`
 
 // Outcome is what Run returns for c, which wrote stdout and stderr, whole or cut anywhere past c's
 // bound, and exited with code.

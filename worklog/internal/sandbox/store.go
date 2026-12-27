@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
@@ -52,91 +51,121 @@ func (p Playpen) system() string {
 	return hostSystem()
 }
 
-// gitExclusions are the paths of the git directory dir a worker must not write.
-func gitExclusions(dir string) []string {
+// gitExclusions are the paths of the git directory dir on m a worker must not write.
+func gitExclusions(ctx context.Context, m machine.Machine, dir string) ([]string, error) {
 	redirects := func(d string) []string {
 		return []string{filepath.Join(d, "config.worktree"), filepath.Join(d, "commondir")}
 	}
 	out := append([]string{filepath.Join(dir, "config"), filepath.Join(dir, "hooks")}, redirects(dir)...)
-	worktrees, _ := os.ReadDir(filepath.Join(dir, "worktrees")) // none when missing
+	worktrees, err := machine.Dirs(ctx, m, filepath.Join(dir, "worktrees"))
+	if err != nil {
+		return nil, err
+	}
 	for _, w := range worktrees {
-		if w.IsDir() {
-			out = append(out, redirects(filepath.Join(dir, "worktrees", w.Name()))...)
-		}
+		out = append(out, redirects(filepath.Join(dir, "worktrees", w))...)
 	}
-	// A submodule's name may hold slashes, so its git directory, told by its HEAD, may be deeper.
-	_ = filepath.WalkDir(filepath.Join(dir, "modules"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return nil
-		}
-		if _, err := os.Stat(filepath.Join(path, "HEAD")); err != nil {
-			return nil
-		}
-		out = append(out, gitExclusions(path)...)
-		return filepath.SkipDir
-	})
-	return out
+	modules := filepath.Join(dir, "modules")
+	found, err := machine.Look(ctx, m, modules)
+	if err != nil || !found[0].Dir || found[0].Link {
+		return out, err
+	}
+	inside, err := moduleExclusions(ctx, m, modules)
+	return append(out, inside...), err
 }
 
-// jjExclusions are the paths of jj's repository directory dir a worker must not write.
-func jjExclusions(dir string) []string {
+// moduleExclusions are gitExclusions of each submodule's git directory at or under dir on m. A
+// submodule's name may hold slashes, so its git directory, told by its HEAD, may be deeper.
+func moduleExclusions(ctx context.Context, m machine.Machine, dir string) ([]string, error) {
+	head, err := machine.Look(ctx, m, filepath.Join(dir, "HEAD"))
+	if err != nil {
+		return nil, err
+	}
+	if head[0].Leads() {
+		return gitExclusions(ctx, m, dir)
+	}
+	names, err := machine.Dirs(ctx, m, dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range names {
+		inside, err := moduleExclusions(ctx, m, filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, inside...)
+	}
+	return out, nil
+}
+
+// jjExclusions are the paths of jj's repository directory dir on m a worker must not write.
+func jjExclusions(ctx context.Context, m machine.Machine, dir string) ([]string, error) {
 	out := []string{filepath.Join(dir, "config.toml"), filepath.Join(dir, "store", "git_target")}
-	if git := filepath.Join(dir, "store", "git"); isDir(git) {
-		out = append(out, gitExclusions(git)...)
+	git := filepath.Join(dir, "store", "git")
+	found, err := machine.Look(ctx, m, git)
+	if err != nil || !found[0].Dir {
+		return out, err
 	}
-	return out
-}
-
-func isDir(path string) bool {
-	fi, err := os.Stat(path)
-	return err == nil && fi.IsDir()
+	inside, err := gitExclusions(ctx, m, git)
+	return append(out, inside...), err
 }
 
 // protect makes each path r's policy excludes exist, outside the sandbox: playpen refuses a
-// missing exclusion, and a worker could create the file later.
-func (p Playpen) protect(ctx context.Context, r Run) error {
+// missing exclusion, and a worker could create the file later. It returns r's roots, whose exclusions
+// those are.
+func (p Playpen) protect(ctx context.Context, r Run) ([]root, error) {
 	// jj writes config-id, and moves a config.toml of the store to the developer's own config,
 	// now, so that no later jj finds one to move.
 	if _, err := p.run(ctx, "jj", "jj", r.Project, "-R", r.Project, "--ignore-working-copy", "config", "path", "--repo"); err != nil {
-		return err
+		return nil, err
 	}
-	legacy := filepath.Join(r.Project, ".jj", "repo", "config.toml")
-	for _, root := range r.roots() {
+	roots, err := r.roots(ctx, p.machine())
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, root := range roots {
 		for _, x := range root.Exclude {
-			if err := ensure(x.Path, x.Path == legacy); err != nil {
-				return fmt.Errorf("keeping %s read-only in the sandbox: %w", x.Path, err)
-			}
+			paths = append(paths, x.Path)
 		}
 	}
-	return nil
+	found, err := machine.Look(ctx, p.machine(), paths...)
+	if err != nil {
+		return nil, err
+	}
+	legacy := filepath.Join(r.Project, ".jj", "repo", "config.toml")
+	for i, path := range paths {
+		if err := ensure(ctx, p.machine(), path, found[i], path == legacy); err != nil {
+			return nil, fmt.Errorf("keeping %s read-only in the sandbox: %w", path, err)
+		}
+	}
+	return roots, nil
 }
 
-// ensure creates path when missing: hooks as a directory, commondir naming its own directory
-// (git cannot read an empty one; with any, it ignores that directory's core.bare and
+// ensure creates path on m, where found is, when it is missing: hooks as a directory, commondir naming
+// its own directory (git cannot read an empty one; with any, it ignores that directory's core.bare and
 // core.worktree), and any other as an empty file. A symlink is refused, since the
 // exclusion would cover its target and leave the link to be replaced; jj's own, which its move
 // of config.toml leaves (jjLink), becomes a copy of its target.
-func ensure(path string, jjLink bool) error {
-	fi, err := os.Lstat(path)
+func ensure(ctx context.Context, m machine.Machine, path string, found machine.Found, jjLink bool) error {
 	var content []byte
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case !found.Exists():
 		switch filepath.Base(path) {
 		case "hooks":
-			return os.Mkdir(path, 0o755)
+			return machine.MkdirAll(ctx, m, path)
 		case "commondir":
 			content = []byte(".\n")
 		}
-	case err != nil:
-		return err
-	case fi.Mode()&fs.ModeSymlink == 0:
+	case !found.Link:
 		return nil
 	case !jjLink:
 		return errors.New("it is a symlink, which the worker could replace: make it a file or directory of its own")
-	default:
-		if content, err = os.ReadFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+	case found.Leads(): // else a link to nothing
+		var err error
+		if content, err = m.Run(ctx, machine.Command{Program: "cat", Args: []string{path}}); err != nil {
+			return command.Failure("reading "+path, nil, err)
 		}
 	}
-	return machine.ReplaceFile(path, content, 0o644)
+	return m.WriteFile(ctx, path, content, 0o644)
 }

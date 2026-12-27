@@ -53,29 +53,26 @@ import (
 type Playpen struct {
 	Exe string // playpen's path; "" when not found
 	Nix string // nix's path; "" when not found
-	// Host is jj and git, and the environment playpen and nix run with too, whose PATH the
-	// harness's program is looked up on.
+	// Host is the main machine's jj and git, and the environment playpen and nix run with there, whose
+	// PATH the harness's program is looked up on. A run on another Machine is prepared with its own.
 	Host hosttools.Tools
-	// prepareOn is where Prepare runs its programs and writes the run's directory and the closure
-	// cache; nil is this one, with Host's programs.
-	//
-	// shortcut: only the local machine works, so only tests set it. The agent's state and the skills
-	// copied into it, the checks of a checkout and a shared store, and the lookup of the harness's
-	// program are this machine's whatever prepareOn is, so another would get half a run; an old login,
-	// for one, is removed there while the new state is seeded here. Move them,
-	// https://github.com/firefly-engineering/quartermaster/issues/722, before a playpen runs on
-	// another, and export it then.
-	prepareOn machine.Machine
+	// Machine is the run's machine, where all of Prepare happens but its locks and the staged copy of
+	// the developer's files; nil is the main one, with Host's programs. Exe, Nix, Dir, Agents and a
+	// Run's paths are on it. One that is set needs Local and System too.
+	Machine machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
 	Dir string
+	// Local is a directory of the main machine, for the locks and for a copy on its way to Machine; ""
+	// is Dir, for when that is the main one.
+	Local string
 	// Agents is playpen's directory of agent state directories, <playpen state>/agents: the
 	// profile's claude state is seeded under it.
 	Agents string
-	// Home is the developer's home directory, whose .claude/CLAUDE.md and .claude/skills are
+	// Home is the developer's home directory, on the main machine, whose .claude/CLAUDE.md and .claude/skills are
 	// copied into the profile's state.
 	Home string
-	// System is the nix system the devshell is built for; "" is this host's.
+	// System is the nix system the devshell is built for, the run's machine's; "" is this host's.
 	System string
 }
 
@@ -173,6 +170,9 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if p.Dir == "" || p.Agents == "" {
 		return nil, errNoState
 	}
+	if p.Machine != nil && (p.Local == "" || p.System == "") {
+		return nil, errors.New("a run on another machine needs a directory of this one, and that machine's system")
+	}
 	if r.shared() {
 		if err := p.CheckShared(); err != nil {
 			return nil, err
@@ -189,11 +189,15 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, fmt.Errorf("removing the old kept login of account %s: %w", r.AccountName, err)
 		}
 	}
-	exe, err := lookPath(r.Program, p.Host.Env)
+	exe, err := machine.LookPath(ctx, m, r.Program, nil)
+	if err != nil {
+		return nil, byAbsolutePath(err)
+	}
+	found, err := machine.Look(ctx, m, filepath.Join(r.Project, ".jj"), filepath.Join(r.Checkout, ".git"))
 	if err != nil {
 		return nil, err
 	}
-	jjRepo := checkout.IsJJ(r.Project)
+	jjRepo, clone := found[0].Dir, found[1].Dir
 	run, profile := RunDir(p.Dir, r.Repo, r.Name), r.profile()
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
@@ -206,7 +210,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	var cl closureOf
 	var jjConfig, gitConfig string
 	if r.Review == "" {
-		if cl, err = p.toolchain(ctx, r, run, jjRepo); err != nil {
+		if cl, err = p.toolchain(ctx, r, run, jjRepo, clone); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.Repo, err)
 		}
 		name, email, err := p.identity(ctx, r.Project, run, jjRepo)
@@ -229,12 +233,16 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		}
 		wrapDir = wrapperDir(run)
 	}
+	var granted []root
 	if r.shared() {
-		if err := p.protect(ctx, r); err != nil {
-			return nil, err
-		}
+		granted, err = p.protect(ctx, r)
+	} else {
+		granted, err = r.roots(ctx, m)
 	}
-	doc, err := policy(profile, r, cl, exe, wrapDir, jjConfig, gitConfig)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := policy(profile, r, granted, cl, exe, wrapDir, jjConfig, gitConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -248,19 +256,20 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	agent := "claude"
 	if agy {
 		agent = agyAgent
-		if err := p.seedAgy(geminiDir(p.Agents, profile), cmp.Or(r.Review, r.Checkout)); err != nil {
+		if err := p.seedAgy(ctx, profile, cmp.Or(r.Review, r.Checkout)); err != nil {
 			return nil, fmt.Errorf("seeding the agy state of %s: %w", profile, err)
 		}
-	} else if err := p.seed(filepath.Join(p.Agents, profile, "claude"), r.Args); err != nil {
+	} else if err := p.seed(ctx, filepath.Join(p.Agents, profile, "claude"), r.Args); err != nil {
 		return nil, fmt.Errorf("seeding the claude state of %s: %w", profile, err)
 	}
 	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", agent, "--", launch}, r.Args...), nil
 }
 
 // toolchain is the union of the devshells of r, a worker's run, each with a GC root in run, the
-// run's directory. A union with no VCS tool of the project's on its PATH is refused.
-func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo bool) (closureOf, error) {
-	rev, show, err := checkout.Trunk(ctx, p.tools(), r.Project)
+// run's directory. A union with no VCS tool of the project's on its PATH is refused. jjRepo is a
+// project that is a jj repository, clone a checkout with a git directory of its own.
+func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo, clone bool) (closureOf, error) {
+	rev, show, err := checkout.TrunkOf(ctx, p.tools(), r.Project, jjRepo)
 	if err != nil {
 		return closureOf{}, err
 	}
@@ -285,10 +294,12 @@ func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo bool) 
 	if jjRepo {
 		vcs = append(vcs, "jj")
 	}
-	if fi, err := os.Stat(filepath.Join(r.Checkout, ".git")); !jjRepo || err == nil && fi.IsDir() {
+	if !jjRepo || clone {
 		vcs = append(vcs, "git")
 	}
-	if tool := missingTool(cl.PATH, vcs); tool != "" {
+	if tool, err := missingTool(ctx, p.machine(), cl.PATH, vcs); err != nil {
+		return closureOf{}, err
+	} else if tool != "" {
 		return closureOf{}, fmt.Errorf("no %s in the run's devshells: mark a [sandbox_devshell.<name>] entry that holds it `always = true`", tool)
 	}
 	return cl, nil
@@ -377,23 +388,24 @@ func (c closureOf) union(o closureOf) closureOf {
 	return c
 }
 
-// missingTool is the first of tools that no directory of path, the system's left out, holds as
+// missingTool is the first of tools that no directory of path on m, the system's left out, holds as
 // an executable; "" when each has one. The system's git is Apple's shim on macOS, which fails
 // inside the sandbox.
-func missingTool(path string, tools []string) string {
+func missingTool(ctx context.Context, m machine.Machine, path string, tools []string) (string, error) {
 	system := filepath.SplitList(hostPath)
 	dirs := slices.DeleteFunc(filepath.SplitList(path), func(dir string) bool {
 		return !filepath.IsAbs(dir) || slices.Contains(system, filepath.Clean(dir))
 	})
 	for _, tool := range tools {
-		if !slices.ContainsFunc(dirs, func(dir string) bool {
-			fi, err := os.Stat(filepath.Join(dir, tool))
-			return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
-		}) {
-			return tool
+		_, err := machine.LookPath(ctx, m, tool, []string{"PATH=" + strings.Join(dirs, ":")})
+		if errors.Is(err, command.NotFound(tool)) {
+			return tool, nil
+		}
+		if err != nil {
+			return "", err
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // maxClosure bounds a cached closure, some hundred bytes for each of its store paths.
@@ -617,17 +629,17 @@ const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 // roots are the directories r's policy grants, read-write: its checkout, and for a workspace
 // the store it shares with the main checkout, less what git and jj run programs from
 // (gitExclusions, jjExclusions). A reviewer's are its checkout, read-only, and its
-// own directory.
-func (r Run) roots() []root {
+// own directory. The store is looked at on m.
+func (r Run) roots(ctx context.Context, m machine.Machine) ([]root, error) {
 	if r.Review != "" {
-		return []root{{Path: r.Checkout, Mode: "read"}, {Path: r.Review, Mode: "readwrite"}}
+		return []root{{Path: r.Checkout, Mode: "read"}, {Path: r.Review, Mode: "readwrite"}}, nil
 	}
 	roots := []root{{Path: r.Checkout, Mode: "readwrite"}}
 	for _, p := range r.ReadOnly {
 		roots = append(roots, root{Path: p, Mode: "read"})
 	}
 	if !r.shared() {
-		return roots
+		return roots, nil
 	}
 	store := func(path string, excluded []string) {
 		s := root{Path: path, Mode: "readwrite"}
@@ -636,16 +648,27 @@ func (r Run) roots() []root {
 		}
 		roots = append(roots, s)
 	}
-	repo := filepath.Join(r.Project, ".jj", "repo")
-	store(repo, jjExclusions(repo))
-	if git := filepath.Join(r.Project, ".git"); isDir(git) {
-		store(git, gitExclusions(git))
+	repo, git := filepath.Join(r.Project, ".jj", "repo"), filepath.Join(r.Project, ".git")
+	excluded, err := jjExclusions(ctx, m, repo)
+	if err != nil {
+		return nil, err
 	}
-	return roots
+	store(repo, excluded)
+	found, err := machine.Look(ctx, m, git)
+	if err != nil {
+		return nil, err
+	}
+	if found[0].Dir {
+		if excluded, err = gitExclusions(ctx, m, git); err != nil {
+			return nil, err
+		}
+		store(git, excluded)
+	}
+	return roots, nil
 }
 
-// policy is the policy of run r under profile name: the run's checkout as the root, with the
-// main checkout's store when the run is a workspace of it (Run.roots), the closure c, empty for a
+// policy is the policy of run r under profile name: the directories granted (Run.roots), the run's
+// checkout with the main checkout's store when the run is a workspace of it, the closure c, empty for a
 // reviewer, the harness's executable exe, its extra toolchain and the generated identity configs
 // as the toolchain, a shared home area, the environment, and the model-API and GitHub routes with
 // the account's minters. gitConfig is empty for a jj project, leaving its policy unchanged. A
@@ -653,7 +676,7 @@ func (r Run) roots() []root {
 // data. An agy run has no home area, no HOME, which playpen's
 // agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
 // on the session phantom (agyRoutes) with the account's model minter.
-func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
+func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
 	agy := r.agy()
 	toolchain := make([]root, 0, len(c.Paths)+len(r.Toolchain)+4)
 	for _, p := range c.Paths {
@@ -708,7 +731,7 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 		Version: 1,
 		Minters: minters,
 		Workspaces: map[string]workspace{name: {
-			Roots: r.roots(),
+			Roots: granted,
 			Areas: areas,
 		}},
 		Profiles: map[string]profile{name: {
@@ -745,11 +768,18 @@ func bypasses(args []string) bool {
 // done in .claude.json, keeping what claude wrote there; quartermaster's own settings.json, with
 // the bypass consent only when args ask for that mode; and the developer's CLAUDE.md, as a rule,
 // since playpen writes the directory's CLAUDE.md, and skills, copied through their symlinks.
-func (p Playpen) seed(dir string, args []string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+// Launches of one profile take turns at it.
+func (p Playpen) seed(ctx context.Context, dir string, args []string) error {
+	unlock, err := lockState(ctx, p.local(), filepath.Base(filepath.Dir(dir)))
+	if err != nil {
 		return err
 	}
-	if err := setTrue(filepath.Join(dir, ".claude.json"), 0o600, "hasCompletedOnboarding"); err != nil {
+	defer unlock()
+	m := p.machine()
+	if err := machine.MkdirAll(ctx, m, dir); err != nil {
+		return err
+	}
+	if err := setTrue(ctx, m, filepath.Join(dir, ".claude.json"), 0o600, "hasCompletedOnboarding"); err != nil {
 		return err
 	}
 	settings := map[string]bool{}
@@ -760,57 +790,84 @@ func (p Playpen) seed(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := machine.ReplaceFile(filepath.Join(dir, "settings.json"), b, 0o644); err != nil {
+	if err := m.WriteFile(ctx, filepath.Join(dir, "settings.json"), b, 0o644); err != nil {
 		return err
 	}
 	if p.Home == "" {
 		return nil
 	}
-	rule := filepath.Join(dir, "rules", "developer.md")
-	if err := refresh(filepath.Join(p.Home, ".claude", "CLAUDE.md"), rule); err != nil {
+	// The agent of an earlier run could have made rules a link out of its state.
+	if err := machine.MkdirIn(ctx, m, dir, 0o755, "rules"); err != nil {
 		return err
 	}
-	return refresh(filepath.Join(p.Home, ".claude", "skills"), filepath.Join(dir, "skills"))
+	rule := filepath.Join(dir, "rules", "developer.md")
+	if err := p.refresh(ctx, filepath.Join(p.Home, ".claude", "CLAUDE.md"), rule); err != nil {
+		return err
+	}
+	return p.refresh(ctx, filepath.Join(p.Home, ".claude", "skills"), filepath.Join(dir, "skills"))
 }
 
-// setTrue sets keys to true in the JSON object of file, created with mode perm when missing,
-// keeping every other key.
-func setTrue(file string, perm fs.FileMode, keys ...string) error {
-	state := map[string]json.RawMessage{}
-	switch b, err := os.ReadFile(file); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+// maxState bounds a state file of an agent's, which it writes.
+const maxState = 64 << 20
+
+// readState is the JSON object in file on m, a state file an agent may have written; an empty one when
+// it is missing. A link in its place is refused; that none of its directories is one is for the caller
+// to have checked, with machine.MkdirIn.
+func readState(ctx context.Context, m machine.Machine, file string) ([]byte, error) {
+	b, err := m.CopyOut(ctx, file, maxState)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []byte("{}"), nil
+	}
+	return b, err
+}
+
+// setTrue sets keys to true in the JSON object of file on m, written with mode perm, keeping every
+// other key.
+func setTrue(ctx context.Context, m machine.Machine, file string, perm fs.FileMode, keys ...string) error {
+	b, err := readState(ctx, m, file)
+	if err != nil {
 		return err
-	default:
-		if err := json.Unmarshal(b, &state); err != nil {
-			return fmt.Errorf("%s: %w", file, err)
-		}
-		if state == nil {
-			return fmt.Errorf("%s: want a JSON object, not null", file)
-		}
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(b, &state); err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	if state == nil {
+		return fmt.Errorf("%s: want a JSON object, not null", file)
 	}
 	for _, k := range keys {
 		state[k] = json.RawMessage("true")
 	}
-	b, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
+	if b, err = json.MarshalIndent(state, "", "  "); err != nil {
 		return err
 	}
-	return machine.ReplaceFile(file, b, perm)
+	return m.WriteFile(ctx, file, b, perm)
 }
 
-// refresh replaces dst with a copy of src, symlinks dereferenced; a src that is gone removes dst.
-func refresh(src, dst string) error {
-	if err := os.RemoveAll(dst); err != nil {
+// refresh replaces dst, on the machine, with a copy of src, on the main one, symlinks dereferenced; a
+// src that is gone removes dst. dst's directory is there. The copy goes through a staged one, as the
+// links are to files of the main machine.
+func (p Playpen) refresh(ctx context.Context, src, dst string) (err error) {
+	m := p.machine()
+	if err := machine.Remove(ctx, m, dst); err != nil {
 		return err
 	}
 	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := os.MkdirAll(p.local(), 0o755); err != nil {
 		return err
 	}
-	return copyTree(src, dst)
+	stage, err := os.MkdirTemp(p.local(), "stage-*")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
+	whole := filepath.Join(stage, "copy")
+	if err := copyTree(src, whole); err != nil {
+		return err
+	}
+	return m.CopyIn(ctx, whole, dst)
 }
 
 // copyTree copies src to dst through every symlink. Hidden entries, as a .trash, are left out.
@@ -860,19 +917,28 @@ func Refusal(screen []byte) string {
 // executable of that name on env's PATH.
 func lookPath(name string, env []string) (string, error) {
 	path, err := command.LookPath(name, env)
-	if err != nil {
-		return "", fmt.Errorf("%w: a sandboxed run names its program by its absolute path", err)
+	return path, byAbsolutePath(err)
+}
+
+// byAbsolutePath is err, of a harness's program that was not found, with why it is looked for; nil when
+// err is nil.
+func byAbsolutePath(err error) error {
+	if err == nil {
+		return nil
 	}
-	return path, nil
+	return fmt.Errorf("%w: a sandboxed run names its program by its absolute path", err)
 }
 
 // machine is where a run is prepared.
 func (p Playpen) machine() machine.Machine {
-	if p.prepareOn != nil {
-		return p.prepareOn
+	if p.Machine != nil {
+		return p.Machine
 	}
 	return machine.Local(p.Host)
 }
+
+// local is the directory of the main machine for the locks and the staged copies.
+func (p Playpen) local() string { return cmp.Or(p.Local, p.Dir) }
 
 // run runs program, a name or a path, "" for one not found, named what in errors, with args in dir
 // on the machine, and returns its stdout.

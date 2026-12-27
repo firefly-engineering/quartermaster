@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -191,7 +192,105 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 			}
 		})
 	}
+	part("paths", func(t *testing.T) { paths(t, m, dir) })
 	part("files", func(t *testing.T) { files(t, m, program, dir, binary) })
+}
+
+// paths checks what package machine's functions find and make on m, in dir.
+func paths(t *testing.T, m machine.Machine, dir string) {
+	t.Helper()
+	ctx := t.Context()
+	fatal := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Links are what a copy of a directory brings.
+	src := t.TempDir()
+	fatal(errors.Join(os.MkdirAll(filepath.Join(src, "bin", "tool"), 0o755), os.MkdirAll(filepath.Join(src, ".hidden dir"), 0o755), os.MkdirAll(filepath.Join(src, "bin2"), 0o755),
+		os.WriteFile(filepath.Join(src, "file"), []byte("kept"), 0o644), os.WriteFile(filepath.Join(src, "bin2", "tool"), nil, 0o755),
+		os.WriteFile(filepath.Join(src, "bin2", "plain"), nil, 0o644)))
+	for at, target := range map[string]string{"to-file": "file", "to-dir": "bin", "to-none": "none", "round": "round", "bin2/linked": "tool"} {
+		fatal(os.Symlink(target, filepath.Join(src, at)))
+	}
+	in := dir + "/pa'ths *"
+	fatal(m.CopyIn(ctx, src, in))
+
+	want := map[string]machine.Found{
+		"file": {File: true}, "bin": {Dir: true}, "none": {}, "to-file": {Link: true, File: true}, "to-dir": {Link: true, Dir: true},
+		"to-none": {Link: true}, "round": {Link: true}, "to-dir/tool": {Dir: true}, "file/x": {},
+	}
+	var at []string
+	for name := range want {
+		at = append(at, in+"/"+name)
+	}
+	found, err := machine.Look(ctx, m, at...)
+	fatal(err)
+	for i, f := range found {
+		if w := want[strings.TrimPrefix(at[i], in+"/")]; f != w || f.Exists() != (w != machine.Found{}) {
+			t.Errorf("%s: %+v, want %+v", at[i], f, w)
+		}
+	}
+	for path, want := range map[string][]string{in: {".hidden dir", "bin", "bin2"}, in + "/to-dir": {"tool"}, in + "/bin2": nil, in + "/none": nil, in + "/file": nil} {
+		if got, err := machine.Dirs(ctx, m, path); err != nil || !slices.Equal(got, want) {
+			t.Errorf("directories in %s: %q, %v; want %q", path, got, err, want)
+		}
+	}
+	for path, want := range map[string]string{in + "/to-dir/tool": in + "/bin/tool", in: in} {
+		if got, err := machine.RealPath(ctx, m, path); err != nil || got != want {
+			t.Errorf("%s is really %q, %v; want %q", path, got, err, want)
+		}
+	}
+	if got, err := machine.RealPath(ctx, m, in+"/none"); err == nil || got != "" {
+		t.Errorf("a missing directory is really %q, %v", got, err)
+	}
+
+	// Neither a directory of the name, nor a file that is not executable, nor a relative directory.
+	env := []string{"PATH=bin2:" + in + "/bin:" + in + "/none:" + in + "/bin2"}
+	for name, want := range map[string]string{"tool": in + "/bin2/tool", "linked": in + "/bin2/linked", "bin/x": "bin/x"} {
+		if got, err := machine.LookPath(ctx, m, name, env); err != nil || got != want {
+			t.Errorf("%s is %q, %v; want %q", name, got, err, want)
+		}
+	}
+	for _, name := range []string{"plain", "sh", "qm-no-such-program"} { // sh is not on this PATH
+		if got, err := machine.LookPath(ctx, m, name, env); !errors.Is(err, command.NotFound(name)) || got != "" {
+			t.Errorf("%s is %q, %v; want none", name, got, err)
+		}
+	}
+	if _, err := machine.LookPath(ctx, m, "qm-no-such-program", nil); !errors.Is(err, command.NotFound("qm-no-such-program")) {
+		t.Errorf("on the machine's own PATH: %v", err)
+	}
+
+	for range 2 { // ones that are there already are no error
+		fatal(machine.MkdirIn(ctx, m, in, 0o700, "bin", "a b", "c"))
+	}
+	if found, err := machine.Look(ctx, m, in+"/bin/a b/c"); err != nil || !found[0].Dir {
+		t.Errorf("made %+v, %v", found, err)
+	}
+	for _, name := range []string{"to-dir", "to-none", "file"} {
+		if err := machine.MkdirIn(ctx, m, in, 0o700, name, "made"); err == nil || !strings.Contains(err.Error(), name+" is not a directory") {
+			t.Errorf("made in %s: %v", name, err)
+		}
+	}
+	if found, err := machine.Look(ctx, m, in+"/bin/made", in+"/none"); err != nil || found[0].Exists() || found[1].Exists() {
+		t.Errorf("made through a link: %+v, %v", found, err)
+	}
+
+	// A link is replaced by what is written there, and what it names is left alone.
+	one := filepath.Join(src, "one")
+	fatal(os.WriteFile(one, []byte("new"), 0o644))
+	fatal(m.WriteFile(ctx, in+"/to-file", []byte("new"), 0o644))
+	fatal(m.CopyIn(ctx, one, in+"/to-none"))
+	for path, want := range map[string]string{"/to-file": "new", "/file": "kept", "/to-none": "new"} {
+		if b, err := m.CopyOut(ctx, in+path, 10); err != nil || string(b) != want {
+			t.Errorf("%s: %q, %v; want %q", path, b, err, want)
+		}
+	}
+	if found, err := machine.Look(ctx, m, in+"/none"); err != nil || found[0].Exists() {
+		t.Errorf("written through a link: %+v, %v", found, err)
+	}
+	fatal(machine.Remove(ctx, m, in))
 }
 
 // files checks what m does with files, in dir.
