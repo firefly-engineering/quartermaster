@@ -5,6 +5,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // The values of Applied.Publish.
@@ -38,8 +39,9 @@ type outcome struct {
 	pushed  []string // the branches pushed; set as each push succeeds, so a later failure still records them
 	forced  []string // the gates passed by `--force`, in gate order; a publish with none clears the record's
 
-	gate            string // the gate that refused, or what the publish was held or the report refused for
-	reviewerStopped string // why the reviewer stopped, when the review gate refuses for that
+	gate            string          // the gate that refused, or what the publish was held or the report refused for
+	reviewerStopped string          // why the reviewer stopped, when the review gate refuses for that
+	refusal         *runlog.Refusal // what the question of a refused publish is made of
 
 	round int                  // the review round
 	items []publish.ReviewItem // every round's recommendations
@@ -144,7 +146,11 @@ func (o *outcome) apply(r *record.Record, date string) error {
 		r.SetSummary(o.summary)
 	}
 	// After the moves, which end a phase.
-	if o.phase != "" {
+	switch o.phase {
+	case "":
+	case record.PhaseRefused:
+		r.Refuse(o.gate, o.reviewerStopped, o.refusal)
+	default:
 		r.Reach(o.phase, o.gate, o.reviewerStopped)
 	}
 	if o.phase == record.PhasePublished {

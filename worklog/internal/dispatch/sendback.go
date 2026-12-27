@@ -45,6 +45,31 @@ func unjudged(rec *record.Record) bool {
 		!strings.HasPrefix(rec.Reason(), publish.GateReview+": "+publish.BlockingReason))
 }
 
+// refusalText is what publish.RefusalFile says: the publisher's reason, which names one file at most,
+// then what the developer was asked about and it leaves out, so the agent is not refused again for it.
+// The files are quoted, by their own names.
+func refusalText(rec *record.Record) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "%s\n", rec.Reason())
+	f := rec.Refusal
+	if f == nil {
+		return text.String()
+	}
+	if len(f.Paths) > 0 {
+		fmt.Fprintf(&text, "\nFiles this run changed and may not, %d in all:\n", f.Count)
+		for _, c := range f.Paths {
+			fmt.Fprintf(&text, "- %q\n", c.Path)
+		}
+		if n := f.Count - len(f.Paths); n > 0 {
+			fmt.Fprintf(&text, "- %d more, not named here: look for others like these among your changes\n", n)
+		}
+	}
+	if f.Oversize {
+		text.WriteString("\nThe change is also larger than this project allows.\n")
+	}
+	return text.String()
+}
+
 // sentBack is what rec's next run is told of its refusal. The instruction quotes nothing of it.
 func sentBack(rec *record.Record) (*back, error) {
 	blocking, err := publish.BlockingRecommendations(rec.Recommendations, rec.ReviewRound)
@@ -52,7 +77,7 @@ func sentBack(rec *record.Record) (*back, error) {
 		return nil, err
 	}
 	// With nothing blocking, AskedFile is removed: an earlier response's may still be there.
-	b := &back{files: map[string][]byte{publish.RefusalFile: []byte(rec.Reason() + "\n"), publish.AskedFile: blocking}}
+	b := &back{files: map[string][]byte{publish.RefusalFile: []byte(refusalText(rec)), publish.AskedFile: blocking}}
 	var text strings.Builder
 	fmt.Fprintf(&text, "This work was done already, in this checkout, and the publisher refused it: why is in `%s`. ", publish.RefusalFile)
 	switch {

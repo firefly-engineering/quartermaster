@@ -1,8 +1,6 @@
 package publish
 
 import (
-	"slices"
-
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
@@ -71,13 +69,60 @@ func (r Run) owesReview() string {
 		owed = "the response to its review was not reviewed"
 	case vocab.StageReview:
 		owed = "its review was not finished, or not read yet"
-		if slices.ContainsFunc(r.Recommendations, func(i ReviewItem) bool { return i.OpenBlocking(r.Round) }) {
+		if r.openBlocking() > 0 {
 			owed = "its review has open blocking recommendations"
 		}
 	default:
 		return ""
 	}
 	return OwedReason + owed
+}
+
+// openBlocking counts the open blocking recommendations on the run's record.
+func (r Run) openBlocking() (n int) {
+	for _, i := range r.Recommendations {
+		if i.OpenBlocking(r.Round) {
+			n++
+		}
+	}
+	return n
+}
+
+// blocked counts the open blocking recommendations that stop the run: those of the review f holds, or
+// the record's when it owes one it can no longer be given.
+func (r Run) blocked(f Facts) int {
+	switch {
+	case f.Reviewed():
+		return len(f.Recommendations.Blocking())
+	case r.Stage == vocab.StageReview && r.owesReview() != "":
+		return r.openBlocking()
+	}
+	return 0
+}
+
+// also is what a force past gate, which refused f, would pass besides it. A review still to come
+// counts, as does one the run owes. Nothing for a gate no force passes.
+func (r Run) also(gate string, f Facts, pub config.Publish) (out runlog.Also) {
+	if !runlog.Forceable(gate) {
+		return out
+	}
+	_, passed := Check(f, Policy{Publish: pub, Published: r.Branches, Review: r.Reviews(), Force: true})
+	if owed := r.owesReview(); owed != "" {
+		passed = append(passed, Refusal{Gate: GateReview, Reason: owed})
+	}
+	for _, o := range passed {
+		if o.Gate == gate {
+			continue
+		}
+		switch o.Gate {
+		case GateSize:
+			out.Oversize = true
+		case GateReview:
+			out.Blocking = r.blocked(f) > 0
+			out.Unreviewed = !out.Blocking
+		}
+	}
+	return out
 }
 
 func (r Run) startsImplementer() bool { return r.AtWork && !r.Force }

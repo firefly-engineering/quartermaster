@@ -15,9 +15,9 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
-// detailOf is the record r and its row drawn for width cells, no limit when 0 or less. Nothing is
+// detailOf is the record r, its row and the diff of what refused it, nil for none, drawn for width cells, no limit when 0 or less. Nothing is
 // cut: what is longer than a line goes on in the next.
-func detailOf(r *record.Record, row viewmodel.Row, now time.Time, width int) []line {
+func detailOf(r *record.Record, row viewmodel.Row, d *diff, now time.Time, width int) []line {
 	var out []line
 	add := func(st style, s string) {
 		for _, l := range strings.Split(wrap(s, width), "\n") {
@@ -89,6 +89,22 @@ func detailOf(r *record.Record, row viewmodel.Row, now time.Time, width int) []l
 		field("follow-up", f.Title+" "+f.URL)
 	}
 
+	if row.Question != "" {
+		section("It asks")
+		add(plain, clean(row.Question))
+	}
+	if d != nil {
+		section("What it changed there")
+		switch {
+		case !d.read:
+			add(dim, "being read")
+		case d.err != nil:
+			add(alert, "! the diff cannot be shown: "+clean(d.err.Error()))
+		}
+		for _, l := range d.lines {
+			add(plain, l)
+		}
+	}
 	if r.Summary != "" {
 		section("Summary")
 		add(plain, clean(r.Summary))

@@ -532,8 +532,9 @@ open the PR, move the record to `IN_REVIEW`); when it is not, re-dispatch the re
 `stuck:`, below. Never leave it: it holds the project's dispatch slot.
 
 A `publish refused: <gate>: <why>` summary is the publisher's, on a sandboxed run whose changes
-it did not publish. `attention` lists it with `choices`, and so does its row in *Waiting on
-you*. The choice is the user's: tell them the gate and what it refused, and never make it for them.
+it did not publish. `attention` lists it with the question it asks as `text` (what the run changed, and
+what each choice does) and with `choices`, and so does its row in *Waiting on
+you*. The choice is the user's: put that question to them, and never answer it for them.
 
 - **send back**: a new agent takes the run up in the same checkout, with the refusal and the open
   `blocking` recommendations. The `↩ send back` link does it. It is refused when

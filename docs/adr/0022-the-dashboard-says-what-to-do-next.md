@@ -92,3 +92,5 @@ during the day; the config file stays the bound of what bosun may ever touch.
   its row has no jump and links the two choices instead: `↩ send back`, a new run in the same
   checkout, and `⏫ publish anyway`, only at a gate `--force` passes, which asks before it
   publishes.
+- Amended by [#717](https://github.com/firefly-engineering/quartermaster/issues/717): the ask of a
+  refused run is a question made of what its record keeps of the refusal, no longer the publisher's reason.

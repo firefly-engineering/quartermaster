@@ -49,25 +49,34 @@ func (d Deps) jjFetchRun(ctx context.Context, project string, run environment.Pl
 		return errors.New("no state directory to fetch the run's commits through: set HOME or XDG_STATE_HOME")
 	}
 	handed := filepath.Join(d.PublisherDir, ".fetch", filepath.FromSlash(run.Repo), run.Name)
-	store, err := d.signingJJ(ctx, "-R", project, "--ignore-working-copy", "git", "root")
-	if err != nil {
-		return err
-	}
 	if err := os.RemoveAll(handed); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(handed)) }()
-	if _, err := d.Git(ctx, "init", "--quiet", "--bare", handed); err != nil {
-		return err
-	}
-	objects := filepath.Join(strings.TrimSpace(string(store)), "objects")
-	if err := os.WriteFile(filepath.Join(handed, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644); err != nil {
+	if err := d.borrow(ctx, project, handed); err != nil {
 		return err
 	}
 	if err := d.collect(run).Fetch(ctx, handed, "+refs/heads/*:refs/heads/*"); err != nil {
 		return err
 	}
 	return d.jjFetch(ctx, project, handed, run.Name)
+}
+
+// borrow makes the bare git repository dir, which borrows the objects of project, a jj or a git
+// checkout: a fetch into it takes only what project lacks.
+func (d Deps) borrow(ctx context.Context, project, dir string) error {
+	store := filepath.Join(project, ".git")
+	if dispatch.IsJJ(project) {
+		out, err := d.signingJJ(ctx, "-R", project, "--ignore-working-copy", "git", "root")
+		if err != nil {
+			return err
+		}
+		store = strings.TrimSpace(string(out))
+	}
+	if _, err := d.Git(ctx, "init", "--quiet", "--bare", dir); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(filepath.Join(store, "objects")+"\n"), 0o644)
 }
 
 // jjFetch fetches the repository at from into the jj project, as the remote qm-<name>, added and

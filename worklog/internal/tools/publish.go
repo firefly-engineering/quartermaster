@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // runs is what settling a record's run takes, its writes dated date; a probe needs none.
@@ -49,6 +51,16 @@ func ghRunner(d Deps) run.Runner {
 // run warned of. Once written, the tab of a reviewer it read is closed, as refresh closes it. Not
 // a tool: forcing is the developer's call, never an agent's.
 func (d Deps) Publish(ctx context.Context, date, id string, force bool) (run.Applied, []string, error) {
+	return d.publish(ctx, date, id, run.Ask{Publish: true, Force: force})
+}
+
+// RefusedDiff is what the refused run of r changed in the files it was refused for, as lines for a
+// terminal (run.Deps.RefusedDiff). It writes nothing of the vault or the project.
+func (d Deps) RefusedDiff(ctx context.Context, r *record.Record) ([]string, error) {
+	return d.runs("").RefusedDiff(ctx, r)
+}
+
+func (d Deps) publish(ctx context.Context, date, id string, ask run.Ask) (run.Applied, []string, error) {
 	var none run.Applied
 	if _, err := d.vault(); err != nil {
 		return none, nil, err
@@ -68,7 +80,7 @@ func (d Deps) Publish(ctx context.Context, date, id string, force bool) (run.App
 			return none, nil, err
 		}
 	}
-	res, err := d.runs(date).Settle(ctx, rec, members, run.Ask{Publish: true, Force: force})
+	res, err := d.runs(date).Settle(ctx, rec, members, ask)
 	switch {
 	case err != nil:
 		return none, res.Warnings, err
@@ -83,20 +95,36 @@ func (d Deps) Publish(ctx context.Context, date, id string, force bool) (run.App
 }
 
 // PublishAnyway is `worklog publish --force --confirm <id>`, the program of the tab a refused
-// run's *publish anyway* opens: it shows the refusal on out, and publishes past it only on `y`,
-// read from in. ok is false for any other answer, which changes nothing. warnings are Publish's. A record that changed
-// while the question stood is not published: the answer was to another refusal.
+// run's *publish anyway* opens: it shows on out what the run asks and the diff of the files it was
+// refused for, and publishes past it only on `y`, read from in. ok is false for any other answer, which changes nothing. warnings are Publish's. A record that changed
+// while the question stood is not published: the answer was to another refusal. Nor are changes
+// other than those refused, which the gates judge anew.
 func (d Deps) PublishAnyway(ctx context.Context, date, id string, in io.Reader, out io.Writer) (a run.Applied, warnings []string, ok bool, err error) {
 	asked, err := d.publishable(id)
 	if err != nil {
 		return a, nil, false, err
 	}
+	asks := cmp.Or(viewmodel.Question(asked), asked.Summary)
+	var shown strings.Builder
+	if f := asked.Refusal; f != nil && (asked.Gate == publish.GateReview || f.Blocking) { // the question names none of them
+		for _, i := range asked.Recommendations {
+			if i.OpenBlocking(asked.ReviewRound) {
+				fmt.Fprintf(&shown, "- %s\n", publish.Printable(i.String()))
+			}
+		}
+	}
+	switch lines, err := d.RefusedDiff(ctx, asked); {
+	case err != nil:
+		fmt.Fprintf(&shown, "\nthe diff cannot be shown: %s\n\n", publish.Printable(err.Error()))
+	case len(lines) > 0:
+		fmt.Fprintf(&shown, "\n%s\n\n", strings.Join(lines, "\n"))
+	}
 	unread := ""
 	if !asked.Reviewed() {
 		unread = "no review of these changes is on record\n"
 	}
-	if _, err := fmt.Fprintf(out, "%s\n%s\n%spublish %s anyway, past every gate --force passes (%s)? [y/N] ",
-		publish.Printable(asked.Title), publish.Printable(asked.Summary), unread, id, strings.Join(publish.ForceGates, ", ")); err != nil {
+	if _, err := fmt.Fprintf(out, "%s\n%s\n%s%spublish %s anyway, past every gate --force passes (%s)? [y/N] ",
+		publish.Printable(asked.Title), publish.Printable(asks), shown.String(), unread, id, strings.Join(publish.ForceGates, ", ")); err != nil {
 		return a, nil, false, err
 	}
 	var line string
@@ -112,10 +140,14 @@ func (d Deps) PublishAnyway(ctx context.Context, date, id string, in io.Reader, 
 	if err != nil {
 		return a, nil, false, err
 	}
-	if now.Report != asked.Report || now.Summary != asked.Summary {
+	if now.Report != asked.Report || now.Summary != asked.Summary || !now.Refusal.Equal(asked.Refusal) {
 		return a, nil, false, fmt.Errorf("%s was refused again meanwhile, for another reason: nothing is published", id)
 	}
-	a, warnings, err = d.Publish(ctx, date, id, true)
+	ask := run.Ask{Publish: true, Force: true}
+	if asked.Refusal != nil {
+		ask.Head = asked.Refusal.Head
+	}
+	a, warnings, err = d.publish(ctx, date, id, ask)
 	return a, warnings, err == nil, err
 }
 

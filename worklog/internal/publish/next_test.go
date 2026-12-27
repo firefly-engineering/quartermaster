@@ -13,7 +13,7 @@ import (
 // changed is a run's one change on trunk, with no review.
 func changed() Facts {
 	return Facts{Trunk: "main", Fork: "0", Heads: []Head{{Bookmark: "a", Commit: "1", OnBelow: true, Ahead: true}},
-		Commits: []string{"1"}, Paths: []string{"x.go"}, Lines: 4}
+		Commits: []string{"1"}, Paths: []runlog.ChangedPath{{Path: "x.go"}}, Lines: 4}
 }
 
 // readBy is changed, reviewed with recs.
@@ -44,7 +44,7 @@ func staged(rework bool, rounds int) config.Stages {
 // Every row of the table of spec §9.2, in its order, and what each rule leaves out.
 func TestNext(t *testing.T) {
 	t.Parallel()
-	denied := facts(func(f *Facts) { f.Paths = []string{".github/workflows/ci.yml"} })
+	denied := facts(func(f *Facts) { f.Paths = []runlog.ChangedPath{{Path: ".github/workflows/ci.yml"}} })
 	missing := facts(func(f *Facts) { f.Heads[0].Commit = "" })
 	taken := facts(func(f *Facts) { f.Taken = []string{"a"} })
 	large := facts(func(f *Facts) { f.Lines = 41 })
@@ -309,6 +309,51 @@ func TestOptOutMatters(t *testing.T) {
 	} {
 		if got := c.run.OptOutMatters(c.facts); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// What the record keeps of a refusal says what a force would pass besides its gate, a review that
+// never was or that is owed included.
+func TestRefusedSaysWhatElseIsPassed(t *testing.T) {
+	t.Parallel()
+	gates := config.Publish{Deny: []string{"ci/**"}, MaxLines: 40}
+	block := Recommendation{Class: Blocking, File: "a.go", Line: 1, Text: "x"}
+	in := func(f Facts, path string, lines int) Facts {
+		f.Paths, f.Lines = []runlog.ChangedPath{{Path: path}}, lines
+		return f
+	}
+	reviewing := Run{Stages: staged(false, 2), Progress: runlog.Progress{Stage: vocab.StageReview, Round: 1}}
+	owes := reviewing
+	owes.Stages = config.Stages{}
+	stopped := owes
+	stopped.Recommendations = []ReviewItem{{Round: 1, Recommendation: block}}
+	optedOut := reviewing
+	optedOut.OptedOut = true
+	for name, c := range map[string]struct {
+		run   Run
+		facts Facts
+		gate  string
+		count int
+		want  runlog.Also
+	}{
+		"nothing else":            {Run{}, in(changed(), "ci/a", 1), GateDeny, 1, runlog.Also{}},
+		"too large, not reviewed": {reviewing, in(changed(), "ci/a", 41), GateDeny, 1, runlog.Also{Oversize: true, Unreviewed: true}},
+		"opted out of a review":   {optedOut, in(changed(), "ci/a", 1), GateDeny, 1, runlog.Also{}},
+		"reviewed, and it passed": {reviewing, in(readBy(), "a", 41), GateSize, 41, runlog.Also{}},
+		"blocking items open":     {reviewing, in(readBy(block), "a", 41), GateSize, 41, runlog.Also{Blocking: true}},
+		"the review gate itself":  {reviewing, readBy(block), GateReview, 1, runlog.Also{}},
+		"owes a review":           {owes, in(changed(), "a", 41), GateSize, 41, runlog.Also{Unreviewed: true}},
+		"owes a response":         {stopped, in(changed(), "a", 41), GateSize, 41, runlog.Also{Blocking: true}},
+		"stopped by a response":   {stopped, changed(), GateReview, 1, runlog.Also{}},
+	} {
+		step := Next(c.run, c.facts, gates)
+		if step.Refusal == nil || step.Refusal.Gate != c.gate {
+			t.Errorf("%s: %+v", name, step)
+			continue
+		}
+		if got := c.run.Refused(*step.Refusal, c.facts, gates); got.Also != c.want || got.Count != c.count {
+			t.Errorf("%s: %+v, want %d, %+v", name, got, c.count, c.want)
 		}
 	}
 }

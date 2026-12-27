@@ -57,6 +57,7 @@ const (
 	KeyDecisions   = "decisions"
 	KeyGate        = "gate"
 	KeyStopped     = "reviewer_stopped"
+	KeyRefusal     = "refusal"
 	KeyBranch      = "branches"
 	KeyForced      = "forced"
 	KeyFollow      = "followups"
@@ -338,6 +339,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setItems(m, KeyDecisions, r.Decisions))
 	set(setStr(m, KeyGate, r.Gate, false))
 	set(setStr(m, KeyStopped, r.ReviewerStopped, false))
+	set(setRefusal(m, r.Refusal))
 	set(setList(m, KeyBranch, r.Branches))
 	set(setList(m, KeyForced, r.Forced))
 	set(setFollowups(m, r.Followups))
@@ -416,7 +418,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyEnvironment, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyEnvironment, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
@@ -745,6 +747,49 @@ func setRework(m *yaml.Node, rw *runlog.Rework) bool {
 		m.Content[i+1] = &n
 	}
 	return true
+}
+
+// setRefusal writes f as a mapping, removing the key for nil. Its text is double-quoted, as
+// setStructs writes an agent's.
+func setRefusal(m *yaml.Node, f *runlog.Refusal) bool {
+	i := keyIndex(m, KeyRefusal)
+	if f == nil {
+		if i < 0 {
+			return false
+		}
+		remove(m, i)
+		return true
+	}
+	if i >= 0 {
+		var old *runlog.Refusal
+		if m.Content[i+1].Decode(&old) == nil && old.Equal(f) {
+			return false
+		}
+	}
+	var n yaml.Node
+	if err := n.Encode(f); err != nil {
+		return false // a plain struct always encodes
+	}
+	quoteTexts(&n)
+	if i < 0 {
+		appendKey(m, KeyRefusal, &n)
+	} else {
+		m.Content[i+1] = &n
+	}
+	return true
+}
+
+// quoteTexts double-quotes every text value in n, a mapping or a list of them.
+func quoteTexts(n *yaml.Node) {
+	for i, c := range n.Content {
+		switch {
+		case n.Kind == yaml.MappingNode && i%2 == 0: // a key
+		case c.Kind == yaml.ScalarNode && c.Tag == "!!str":
+			c.Style = yaml.DoubleQuotedStyle
+		default:
+			quoteTexts(c)
+		}
+	}
 }
 
 // setStructs writes key as a list of mappings, removing it when vals is empty, and nothing when

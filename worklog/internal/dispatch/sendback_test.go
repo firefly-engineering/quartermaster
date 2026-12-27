@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // A run refused for its reviewer's blocking recommendations goes back, in the same checkout, to a
@@ -96,6 +97,21 @@ func TestSentBackWithNoRecommendations(t *testing.T) {
 	}
 	if len(b.files) != 2 || b.files[publish.AskedFile] != nil || string(b.files[publish.RefusalFile]) != "deny: .github/x\n" || strings.Contains(b.instruction, publish.AskedFile) {
 		t.Errorf("%+v", b)
+	}
+}
+
+// A run refused for several files is told of all its record keeps, by their own names.
+func TestSentBackNamesEveryFile(t *testing.T) {
+	t.Parallel()
+	b, err := sentBack(&record.Record{Summary: record.RefusedPrefix + " deny: ci/a matches the deny glob ci/**", AgentRun: record.AgentRun{Phase: record.PhaseRefused, Gate: publish.GateDeny,
+		Refusal: &runlog.Refusal{Count: 4, Also: runlog.Also{Oversize: true}, Paths: []runlog.ChangedPath{{Path: "ci/a"}, {Path: "ci/b\nc", Shown: "other"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "deny: ci/a matches the deny glob ci/**\n\nFiles this run changed and may not, 4 in all:\n- \"ci/a\"\n- \"ci/b\\nc\"\n" +
+		"- 2 more, not named here: look for others like these among your changes\n\nThe change is also larger than this project allows.\n"
+	if got := string(b.files[publish.RefusalFile]); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
 

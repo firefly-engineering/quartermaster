@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const front = "---\nstate: TODO\nnext: 2\nblocked: true\nclosed: 2026-12-20\nempty:\nblank: ''\nrepo: o/off\nlinks: [a]\npr: o/r#7\n---\nbody\n"
+const front = "---\nstate: TODO\nnext: 2\nblocked: true\nclosed: 2026-12-20\nempty:\nblank: ''\nrepo: o/off\nlinks: [a]\npr: o/r#7\nmap: {n: 2, l: [{p: a}, {p: b}]}\n---\nbody\n"
 
 func env(t *testing.T) Env {
 	t.Helper()
@@ -47,6 +47,9 @@ func TestEval(t *testing.T) {
 		`file("Projects.md").properties[repo] != false`: false, `file("Projects.md").properties[none] != false`: true,
 		`file.mtime.relative()`: "since mtime", `date("2026-12-20").relative()`: "since 2026-12-20", `date(closed).relative()`: "since 2026-12-20",
 		`closed == this.date`: true, `none == this.date`: false, `this.none.isEmpty()`: true,
+		// A mapping, a list, and what map() binds.
+		`map.isEmpty()`: false, `map["n"].toString() + "!"`: "2!", `map["none"].isEmpty()`: true,
+		`map["l"].map(value["p"] + "-").join(", ")`: "a-, b-", `value.isEmpty()`: true,
 		`formula.rank > 3`: true, `formula.rank > 4`: false,
 	} {
 		e, err := Parse(src)
@@ -85,6 +88,7 @@ func TestEvalRefuses(t *testing.T) {
 		`none.startsWith("x")`, `none.replace("a", "b")`, `next.startsWith("2")`, `"a" + none`, `"a" + next`, `state > 1`,
 		`links == "a"`, `links == links`, `links.isEmpty()`, `blocked.isEmpty()`, `state == 1`, `closed == "2026-12-20"`, `state || true`, `!state`, `if(state, 1, 2)`,
 		`formula.none`, `file("Other.md")`, `state.relative()`, `state.inFolder("a")`, `state.mtime`, `state["a"]`, `link(none, "a")`,
+		`links.map(value + 1)`, `map["l"].join(", ")`, `state.map(value)`, `state.toString()`, `none["a"]`,
 	} {
 		e, err := Parse(src)
 		if err != nil {

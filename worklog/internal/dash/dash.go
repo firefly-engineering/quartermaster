@@ -6,6 +6,7 @@ package dash
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -19,6 +20,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
@@ -36,7 +38,10 @@ type Options struct {
 	Read func() (in viewmodel.In, warnings []error, err error)
 	// Sources are the files, and the directories of files, that Read reads.
 	Sources []string
-	Now     func() time.Time // its zone is the one ages are counted in
+	// Diff is what the refused run of r changed in the files it was refused for, as lines that hold no
+	// control character, none when its refusal names no file; nil shows none. It may take a while.
+	Diff func(ctx context.Context, r *record.Record) ([]string, error)
+	Now  func() time.Time // its zone is the one ages are counted in
 
 	// What the actions of Run need; Print offers none.
 
@@ -104,6 +109,7 @@ func Run(o Options) error {
 	m.took(first)
 	_, err := tea.NewProgram(m, tea.WithInput(o.In), tea.WithOutput(o.Out), tea.WithEnvironment(o.Env),
 		tea.WithWindowSize(o.Width, o.Height)).Run()
+	m.stopDiffs()
 	m.leave(o.Out)
 	if errors.Is(err, tea.ErrInterrupted) {
 		return nil // a signal is one way to quit
