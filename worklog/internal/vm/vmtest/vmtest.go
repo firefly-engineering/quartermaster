@@ -49,8 +49,10 @@ type State struct {
 	// LockedOut makes a machine that booted its whole configuration refuse ssh, and OldBoot makes one
 	// boot the installer's system again after a switch.
 	LockedOut, OldBoot bool
-	// SudoAsks makes the whole configuration's sudo want a password, and Passwords its sshd take one.
-	SudoAsks, Passwords bool
+	// SudoAsks makes the whole configuration's sudo want a password, and Passwords, when not "", is the
+	// account its sshd takes one for.
+	SudoAsks  bool
+	Passwords string
 	// Pinned makes nix say that every flake reference it is asked of names a revision.
 	Pinned bool
 	// Late is how many times a machine started is refused a stop, as one that Tart does not list as
@@ -294,7 +296,7 @@ func (f *Fake) ssh(args []string) error {
 	case f.s.SudoAsks && m.System != "" && strings.Contains(line, "sudo -n "):
 		return refuse("sudo: a password is required")
 	case strings.Contains(line, "/sshd -T"):
-		if m.System == "" || f.s.Passwords {
+		if m.System == "" || f.s.Passwords != "" && strings.Contains(line, `"user=`+f.s.Passwords+`,`) {
 			return refuse("exit status 1")
 		}
 	case strings.HasPrefix(line, "grep ") && !strings.Contains(line, m.MACAddress):

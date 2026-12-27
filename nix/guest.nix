@@ -51,6 +51,9 @@ devbox.lib.mkDevbox {
           PermitRootLogin = "no";
         };
 
+        # The worklog keeps no base without it. devbox has it as a default, which is not ours to rely on.
+        security.sudo.wheelNeedsPassword = false;
+
         # As the installer's system has it, so that a guest gets its address the same way in both.
         networking.networkmanager.enable = lib.mkDefault true;
 

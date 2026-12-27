@@ -2679,8 +2679,9 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   whole configuration ([§3]). An empty machine booted with the image attached installs devbox's small system and
   powers off. It is booted, sent the whole system (`nix copy`, as root, whom only the installer's system lets in), and set to
   boot it from then on (`switch-to-configuration boot`). It is then booted again, and one that does not answer over
-  ssh, booted another system, has a sudo that asks its user for a password, or has an sshd that takes passwords (`sshd -T`, which leaves
-  out what a `Match` block sets), is not kept, and the error says which.
+  ssh, booted another system, has a sudo that asks its user for a password, or has an sshd that takes passwords, is not kept, and the error says which.
+  That sshd is asked (`sshd -T -C`) what holds for `ssh_user`, for root and for an account of no name in particular (`nobody`), connecting as the worklog does, so
+  its `Match` blocks count. One that takes passwords only for another account, or from or to another address, is not caught.
   When the flake does not provide the installer or the system, the error says that `base` must name a guest made with this quartermaster's `lib.mkGuest` ([§3]).
   Before the build, the builder is asked to build one line, and one that does not within a minute fails the preparation: nix would wait on a stopped one for ten.
   Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.

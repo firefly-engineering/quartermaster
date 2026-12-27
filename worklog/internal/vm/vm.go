@@ -529,10 +529,17 @@ func (v VM) fit(ctx context.Context, address string) error {
 	if err := v.ssh(ctx, address, "sudo -n true"); err != nil {
 		return fmt.Errorf("%s must have sudo with no password (security.sudo.wheelNeedsPassword = false): %w", v.env.SSHUser, err)
 	}
-	// Counted as the lines that say no, so that an sshd that does not answer is not taken for one that
-	// refuses. The case of its keywords differs between OpenSSH's versions.
-	if err := v.ssh(ctx, address, `test "$(sudo -n /run/current-system/sw/bin/sshd -T | grep -cixE '(password|kbdinteractive)authentication no')" = 2`); err != nil {
-		return fmt.Errorf("sshd must refuse passwords (PasswordAuthentication and KbdInteractiveAuthentication off), as this quartermaster's lib.mkGuest has it: %w", err)
+	// A Match block can say otherwise than the rest, so sshd is asked what holds for an account, connecting
+	// as this very ssh does. nobody stands for the accounts that no block names.
+	for _, user := range []string{v.env.SSHUser, "root", "nobody"} {
+		// All that a block can test is given: sshd fails on one that tests what it was not told. Counted as
+		// the lines that say no, so that an sshd that does not answer is not taken for one that refuses.
+		// The case of its keywords differs between OpenSSH's versions.
+		if err := v.ssh(ctx, address, `test "$(sudo -n /run/current-system/sw/bin/sshd -T -C "user=`+user+
+			`,$(echo $SSH_CONNECTION | awk '{ print "host=" $1 ",addr=" $1 ",laddr=" $3 ",lport=" $4 }')"`+
+			` | grep -cixE '(password|kbdinteractive)authentication no')" = 2`); err != nil {
+			return fmt.Errorf("sshd must refuse passwords for %s (PasswordAuthentication and KbdInteractiveAuthentication off, in Match blocks too), as this quartermaster's lib.mkGuest has it: %w", user, err)
+		}
 	}
 	return nil
 }
