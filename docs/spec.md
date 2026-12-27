@@ -389,6 +389,16 @@ agents, which holds no place, may bring the environment over its cap when it goe
 environment it works in. When its run's environment is not a playpen, that is the default one,
 which has no cap, and the run holds no place in its own meanwhile.
 
+An environment may have to be prepared for a project first: a `vm` whose template for the
+`flake.lock` of the project's trunk is not made ([§9.2]) is not ready for it, while a playpen and the host
+always are. A new agent there, of a `fresh` dispatch or of a later stage of a run, is refused before
+anything is closed, made or claimed, and before the cap is counted, with an error that names `worklog
+environment prepare <name> <owner/repo>`. It is a wait, not a failure: bosun holds that project alone
+([bosun.md](bosun.md#caps)), and a run whose rework or response is refused so stays as it was, with a warning
+of `refresh`'s, and is tried again by each one. A reviewer, always in a playpen, never waits for it. Should
+the lock change after that check, the agent's preparation refuses with the same error. Until an agent can
+run in a guest ([§9.2]), a `vm` refuses every run for that first.
+
 A project's `needs`, likewise inherited, lists what a run must be able to do inside; `nix`, to
 evaluate and build with nix, is the one need there is. playpen does not allow it, the host does.
 Without an environment, a run that its harness sandboxes is held to playpen's allowances. A
@@ -2546,7 +2556,9 @@ Rex knows no agents, only the programs its panes run, so dispatch, like a sessio
 start from is made ahead, by `worklog environment prepare <name> [<owner/repo>]`, as it takes
 minutes. With no project it prepares every one the config lists that names the environment, one's failure stopping
 no other's, and names each owner's table (`<owner>/*`) that does too, whose other projects it cannot list. A
-project that does not name the environment is refused: no run would use its template. It prints
+project that does not name the environment is refused, as no run would use its template, unless an open run of
+it was claimed there before the project moved ([§3]): that run's later agents still start from it. Such a
+project is prepared only when it is named, as the wait's line does. It prints
 a line for each thing made, found or deleted, makes nothing that is there already, and removes what it
 half made when it fails or is interrupted, and what one that was killed left, the link that keeps an
 installer image in the nix store included; of these, one that cannot be deleted is told of and left. A project with no checkout or no `flake.lock` is refused before
@@ -2573,6 +2585,7 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   only once its `tart run` has ended; one that does not end within a minute is kept, and the error names it.
   A run has one guest at most: one left by a worklog that was killed as it started it must be stopped before the run
   gets another. With no template ready it is refused, naming the command to run: nothing is built inline.
+  The run waits for it ([§3]).
 
 A base or a template is made as `qm-vm-new-…` and cloned to its name once whole. No machine whose name
 does not start with `qm-vm-` is ever changed, stopped or deleted, and Tart is told not to free

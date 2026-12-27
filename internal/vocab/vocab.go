@@ -58,6 +58,10 @@ const Refused = "it is claimed or finished already"
 // finds it in the CLI's error text, to tell work that waits for a place from a failure.
 const EnvironmentFull = "its environment has no room for another run"
 
+// EnvironmentNotReady is what a dispatch says whose environment must be prepared for the project
+// first, which only the developer does (ADR 0032). bosun finds it as it finds EnvironmentFull.
+const EnvironmentNotReady = "its environment is not prepared for the project"
+
 // The starts of the WAITING summaries that say why a record waits.
 const (
 	QuestionPrefix = "question:" // it asks the developer something

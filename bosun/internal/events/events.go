@@ -37,7 +37,9 @@ const (
 	Hold   Kind = "hold"   // `max_in_review` held back the picks
 	Triage Kind = "triage" // a triage dispatch failed
 	Stalls Kind = "stalls" // a project's triage stopped: its agents keep stalling
-	Budget Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
+	// Template is a project's work waiting for its environment to be prepared for it.
+	Template Kind = "template"
+	Budget   Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
 	// Refresh is the worklog's refresh failing at the start of the tick; it belongs to no project.
 	Refresh Kind = "refresh"
 )
@@ -336,11 +338,12 @@ func (r *Recorder) close(ctx context.Context, notes Notes, day worklog.Day, k ke
 
 // summaries are the summaries of the items a tick closes, by kind.
 var summaries = map[Kind]string{
-	Error:  "cleared: the pass ran without failing",
-	Hold:   "cleared: fewer items wait in review than max_in_review",
-	Triage: "cleared: no triage dispatch failed",
-	Stalls: "cleared: a later triage of the project did not stall",
-	Budget: "cleared: GitHub's rate-limit budget recovered",
+	Error:    "cleared: the pass ran without failing",
+	Hold:     "cleared: fewer items wait in review than max_in_review",
+	Triage:   "cleared: no triage dispatch failed",
+	Stalls:   "cleared: a later triage of the project did not stall",
+	Budget:   "cleared: GitHub's rate-limit budget recovered",
+	Template: "cleared: the project's environment is prepared, or nothing waits on it",
 }
 
 // summary is the summary of the item of kind that a tick closes.
@@ -407,6 +410,13 @@ func CandidateTriageFailed(repo, ref string, err error) Event {
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	return Event{Kind: Triage, Repo: repo, Title: fmt.Sprintf("bosun could not dispatch the triage of %s: %s; triage it yourself, or fix the cause and the next tick retries",
 		ref, line(first, 160))}
+}
+
+// TemplateMissing is the event of project repo's work waiting for environment, which its runs work in,
+// to be prepared for it: no tick ends that wait, unlike that of a full one.
+func TemplateMissing(environment, repo string) Event {
+	return Event{Kind: Template, Repo: repo, Title: fmt.Sprintf("bosun waits to dispatch in %s, environment %s is not prepared for it; run `worklog environment prepare %s %s`, the next tick retries",
+		repo, environment, environment, repo)}
 }
 
 // TriageStopped is the event of project repo's triage being stopped after n triages in a row ended

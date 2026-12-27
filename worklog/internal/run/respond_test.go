@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -523,4 +524,51 @@ func TestRespondHistoryOfUnchangedCommits(t *testing.T) {
 	if n := strings.Count(e.gh.prs[0].body, "reads ~/.ssh"); n != 1 {
 		t.Errorf("listed %d times:\n%s", n, e.gh.prs[0].body)
 	}
+}
+
+// A response, or a rework, whose environment is not prepared for the project waits: the run is not
+// failed, the developer is warned with the command, and the refresh after it is prepared goes on.
+func TestStageWaitsForItsEnvironment(t *testing.T) {
+	t.Parallel()
+	const command = "run `worklog environment prepare box o/r`"
+	refusal := fmt.Errorf("r-7: not dispatched: %w: %s", environment.ErrNotReady, command)
+	waits := func(t *testing.T, v *vault, d Deps) {
+		t.Helper()
+		s, err := v.settleRead(t.Context(), d, []*record.Record{v.get("r-7")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.skipped) != 1 || !strings.Contains(s.skipped[0].Reason, command) ||
+			len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "r-7: waits: ") || !strings.Contains(s.warnings[0], command) {
+			t.Errorf("skipped %+v, warnings %q", s.skipped, s.warnings)
+		}
+		if r := v.get("r-7"); r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Gate != "" || r.AgentRunning() {
+			t.Errorf("record %+v", r)
+		}
+	}
+	t.Run("response", func(t *testing.T) {
+		t.Parallel()
+		e := newRespondEnv(t, 2)
+		respond := e.rec.Respond
+		e.rec.Respond = func(context.Context, dispatch.StageRun) (dispatch.Started, error) {
+			return dispatch.Started{}, refusal
+		}
+		e.reviewing()
+		e.reviewerWrites(recommendations(t, []string{e.head("feat")}, advise("first")))
+		waits(t, e.v, e.rec)
+		waits(t, e.v, e.rec)
+		e.rec.Respond = respond
+		a, s := e.v.run(e.rec)
+		applied1(t, a, s, PublishRespond)
+	})
+	t.Run("rework", func(t *testing.T) {
+		t.Parallel()
+		e := newReworkEnv(t)
+		e.fail = refusal
+		e.reportIn(e.first, "first\n", publish.Report{})
+		waits(t, e.v, e.rec)
+		waits(t, e.v, e.rec)
+		e.fail = nil
+		e.refreshed(PublishRework)
+	})
 }

@@ -36,6 +36,7 @@ type Fake struct {
 	lacks    map[string][]string
 	warns    map[string][]string
 	fail     error
+	notReady map[string]string
 	left     []string
 	prepared []environment.Run
 	removed  []environment.Checkout
@@ -61,7 +62,7 @@ var _ environment.Environment = (*Fake)(nil)
 func New(t testing.TB) *Fake {
 	t.Helper()
 	return &Fake{dir: t.TempDir(), allows: environment.Allows{Nix: true, Network: environment.NetworkOpen, SharedStore: true},
-		lacks: map[string][]string{}, warns: map[string][]string{}, work: map[environment.Checkout]Work{}}
+		lacks: map[string][]string{}, warns: map[string][]string{}, notReady: map[string]string{}, work: map[environment.Checkout]Work{}}
 }
 
 // Refusal is what the screen of a launch refused with why shows.
@@ -86,6 +87,13 @@ func (f *Fake) Fail(err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fail = err
+}
+
+// NotReady makes ReadyFor refuse project repo with why, an environment.ErrNotReady; "" lifts it.
+func (f *Fake) NotReady(repo, why string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notReady[repo] = why
 }
 
 // Leave makes every Remove return these lines.
@@ -139,6 +147,16 @@ func (f *Fake) Preflight(_ context.Context, harnesses ...string) []environment.R
 		out[i] = environment.Readiness{Failures: slices.Clone(f.lacks[h]), Warnings: slices.Clone(f.warns[h])}
 	}
 	return out
+}
+
+// ReadyFor implements environment.Environment.
+func (f *Fake) ReadyFor(_ context.Context, repo string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if why := f.notReady[repo]; why != "" {
+		return fmt.Errorf("%w: %s", environment.ErrNotReady, why)
+	}
+	return nil
 }
 
 // Prepare implements environment.Environment: the launch line is Program, the run's harness and
