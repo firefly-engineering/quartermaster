@@ -44,6 +44,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmrun "github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
+	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 )
@@ -226,15 +227,15 @@ func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // dashVerb is `worklog dash`: the dashboard in this terminal, live, until the developer quits it
-// (ADR 0031). With no terminal, or a dumb one, it prints the view once. It writes nothing.
+// (ADR 0031). With no terminal, or a dumb one, it prints the view once. It writes nothing itself:
+// an action the developer invokes is a `worklog` of its own.
 func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 	cfg, rest, err := configFlags("dash", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
 		return usage(stderr)
 	}
 	if err == nil {
-		d := deps(cfg, h)
-		o := dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Now: h.now}
+		o := dashOptions(cfg, h)
 		live := false
 		if h.terminal != nil && h.getenv("TERM") != "dumb" {
 			o.Width, o.Height, live = h.terminal()
@@ -251,6 +252,74 @@ func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	return 0
+}
+
+// dashOptions are the dashboard's, but for its terminal.
+func dashOptions(cfg config.Config, h host) dash.Options {
+	d := deps(cfg, h)
+	vault := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)
+	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Now: h.now,
+		Vault: vault, Invocable: func() error { return actsOn(vault, h) }, Note: actsBy(cfg.File, h),
+		Command: func(args []string) (string, error) {
+			if h.exe == "" {
+				return "", errors.New("cannot find this worklog executable to run")
+			}
+			out, err := command.Call{Path: h.exe, Env: h.environ, Args: args, Detached: true}.Run(context.Background())
+			if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+				err = errors.New(cmp.Or(exit.Message(), "it exited non-zero and said nothing"))
+			}
+			return string(out), err
+		},
+		Editor: editor(h), TempDir: h.tmp,
+	}
+}
+
+// actsOn is why no action of a dashboard of vault can be invoked, nil when one can. Its command
+// takes no --config and no --vault, so it writes to the vault of the default config, read here as
+// it is now: that must be the vault shown.
+func actsOn(vault string, h host) error {
+	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home), NoCheckouts: true})
+	if err != nil {
+		return fmt.Errorf("actions use the default config, which does not load: %w", err)
+	}
+	if cfg.Vault.Repo == "" {
+		return errors.New("actions use the default config, which sets no vault.repo")
+	}
+	if own := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir); !qmsend.SameDir(vault, own) {
+		return fmt.Errorf("actions write to the vault of the default config, %s, which is not the one shown", own)
+	}
+	return nil
+}
+
+// actsBy says that the actions of a dashboard of the config file shown are run by the default
+// config, "" when that is the same file.
+func actsBy(shown string, h host) string {
+	own := defaultConfigPath(h.getenv, h.home)
+	if shown == own {
+		return ""
+	}
+	a, err := os.Stat(shown)
+	if err == nil {
+		var b os.FileInfo
+		if b, err = os.Stat(own); err == nil && os.SameFile(a, b) {
+			return ""
+		}
+	}
+	return "actions run by the default config, " + own
+}
+
+// editor runs the developer's editor on a file: $VISUAL, else $EDITOR, nil when neither is set. It
+// is a shell command, with arguments and quotes of its own, so a shell reads it, as git has it.
+func editor(h host) func(path string) *exec.Cmd {
+	editor := cmp.Or(strings.TrimSpace(h.getenv("VISUAL")), strings.TrimSpace(h.getenv("EDITOR")))
+	if editor == "" {
+		return nil
+	}
+	return func(path string) *exec.Cmd {
+		cmd := exec.Command("/bin/sh", "-c", editor+` "$@"`, "sh", path)
+		cmd.Env = h.environ
+		return cmd
+	}
 }
 
 // migrateVerb turns the open items of the latest note of the old layout into records (ADR 0021),

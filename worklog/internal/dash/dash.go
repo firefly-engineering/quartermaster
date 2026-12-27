@@ -1,7 +1,7 @@
 // Package dash is `worklog dash`, the dashboard in a terminal (ADR 0031): a surface that shows the
-// view model (package viewmodel) and a record's detail, and reads them again when a record changes.
-// It holds no rule of what is shown where, and writes nothing. It is the one package that imports
-// the terminal library.
+// view model (package viewmodel) and a record's detail, reads them again when a record changes, and
+// runs the `worklog` command of an action the developer invokes. It holds no rule of what is shown
+// where or offered, and writes no record. It is the one package that imports the terminal library.
 package dash
 
 import (
@@ -11,6 +11,7 @@ import (
 	"hash/fnv"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -36,6 +37,22 @@ type Options struct {
 	// Sources are the files, and the directories of files, that Read reads.
 	Sources []string
 	Now     func() time.Time // its zone is the one ages are counted in
+
+	// What the actions of Run need; Print offers none.
+
+	// Vault is the vault Read reads, as viewmodel.Action.Command takes it.
+	Vault string
+	// Invocable is why no action can be invoked, nil when one can: the commands write to the
+	// configured vault alone, which need not be Vault. It is asked again as each one starts.
+	Invocable func() error
+	// Note is what the developer should know of the actions all along, "" for nothing.
+	Note string
+	// Command runs `worklog` with args, away from this terminal, and returns what it printed; the
+	// last line of its error says why it failed. It is called from several goroutines at once.
+	Command func(args []string) (out string, err error)
+	// Editor is the developer's editor on the file at path, nil when none is set.
+	Editor  func(path string) *exec.Cmd
+	TempDir string // where that file is made
 
 	// The terminal, for Run alone.
 	In            io.Reader
@@ -76,17 +93,18 @@ func Print(w io.Writer, o Options) error {
 	return err
 }
 
-// Run shows the dashboard until the developer quits. A first read that fails is its error, before
-// the terminal is touched; a later one leaves the last view up.
+// Run shows the dashboard until the developer quits and what they invoked, and still wait for, has ended. A first read
+// that fails is its error, before the terminal is touched; a later one leaves the last view up.
 func Run(o Options) error {
 	m := newModel(o)
-	first, ok := m.read(stamp(o.Sources)).(readMsg)
-	if ok && first.err != nil {
+	first := m.read(stamp(o.Sources))
+	if first.err != nil {
 		return first.err
 	}
 	m.took(first)
 	_, err := tea.NewProgram(m, tea.WithInput(o.In), tea.WithOutput(o.Out), tea.WithEnvironment(o.Env),
 		tea.WithWindowSize(o.Width, o.Height)).Run()
+	m.leave(o.Out)
 	if errors.Is(err, tea.ErrInterrupted) {
 		return nil // a signal is one way to quit
 	}

@@ -59,7 +59,7 @@ One binary, several subcommands:
 | `worklog send <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base`, `Dashboard.md`, `Projects.md` and the dashboard's CSS snippet, or bring them up to date ([§4.6], [ADR 0021], [ADR 0022]) |
-| `worklog dash` | the dashboard in a terminal, live and read-only: its sections, the pulse and a record's detail ([§4.6], [ADR 0031]) |
+| `worklog dash` | the dashboard in a terminal, live: its sections, the pulse, a record's detail, and every action a row offers ([§4.6], [ADR 0031]) |
 | `worklog migrate [--date <date>]` | one-off: turn the open work of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
 | `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
@@ -1103,13 +1103,47 @@ it, run `worklog dashboard` once, then open `Dashboard` in Obsidian; the views r
 records change.
 
 **In a terminal**, `worklog dash` shows the same view model ([ADR 0031]): the pulse, then every
-section in order, each row with its icon and title, the labels of the actions it offers (none can be
-invoked there yet) and the fields its Obsidian view shows, which a test compares with the columns of
-the generated base; a section grouped by `repo` has a line
-per project. The age is counted from `waiting_since` alone. The arrows or `j`/`k` move between rows,
+section in order, each row with its icon and title, the labels of the actions it offers and the
+fields its Obsidian view shows, which a test compares with the columns of the generated base; a
+section grouped by `repo` has a line per project. The age is counted from `waiting_since` alone. The arrows or `j`/`k` move between rows,
 tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
 its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
-back, `r` reads again and `q` quits. It writes nothing and takes no lock.
+back, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.
+
+`a` invokes an action of the row, or of the record whose detail is open: the one it offers, or one
+chosen from a menu. The dashboard then runs what `viewmodel.Action.Command` gives, with the `worklog`
+it was started as and today's date: `worklog send` ([§9.1]), or `worklog note transition` for an
+answer. A jump is a send too, whose process focuses the pane. A review, a ritual and publishing
+anyway open a tab, which the dashboard does not wait for.
+
+- **Asked first.** An action that `Confirms`, publishing anyway, names the record and what a yes
+  does, and runs on `y` alone; a terminal too small to show all of that takes no yes. The tab it
+  opens asks again, below the refusal. An action that `NeedsText`, an answer, shows the question and
+  takes one line, typed or pasted; an empty one cancels. `ctrl+o` opens the text in `$VISUAL`, else
+  `$EDITOR`, a shell command that may have arguments, on a temporary file: what is left there,
+  trimmed, is the answer. Several lines are joined into one, which goes back to the input to be
+  looked at before it is sent, as does the text of an editor that fails or changes nothing. The
+  records are read again before an editor's text is sent.
+- **Of the record it was opened on.** What is asked stays about that record while the rows move. When
+  the last read no longer has the record offer the action, nothing runs; when its summary changed,
+  the new one is shown first. A text typed is kept in both cases.
+- **Beside the dashboard.** The command has no terminal and no input, and its output is captured. A
+  line above the status says that it runs, then how it ended: what it printed, or the last line of a
+  failure. Up to three are shown; escape, in the sections, clears those that ended,
+  once the records were read again. A record takes one
+  action at a time, and the next only once the records were read after the last ended. No command has a
+  time limit, and none is killed, which could leave half of what it does: `x`, on the record of one that
+  hangs, stops waiting for it. The record then takes another action, and how the first ends is still
+  shown. The text of an
+  answer that failed is there when the input is opened again, which says so, and names the question it
+  was written for when the record asks another by then. Quitting closes the dashboard at once,
+  then waits for the commands that still run, but for those given up with `x`, telling how each ends and
+  which texts were not, or perhaps not, sent.
+- **On the configured vault alone.** The command reads the default config, whatever `--config` and
+  `--vault` the dashboard was given. When that config's vault is not the vault shown, no action can be
+  invoked, and the status says why; this is looked at as an action is opened and again as its command
+  starts. With another `--config` of the same vault, the actions run by the default config, which the
+  status line then says all along.
 
 It looks at the records' directory, `Projects.md` and `pulse.json` every second, by each file's size
 and modification time, and reads them all again when one changed, and every 30 seconds whatever they

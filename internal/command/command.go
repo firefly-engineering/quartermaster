@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -38,6 +39,9 @@ type Call struct {
 	// WaitDelay bounds how long the run waits, once the context ends or the child exits, for a
 	// descendant that still holds its output; 0 waits for as long as it does.
 	WaitDelay time.Duration
+	// Detached runs the child in a session of its own: it has no terminal to read, write or prompt
+	// on, and a signal of this process's terminal does not reach it.
+	Detached bool
 	// MaxOutput is the most bytes read of each output stream; 0 is no limit. A run that writes
 	// more to standard output returns ErrOutput; standard error is cut there.
 	MaxOutput int
@@ -58,6 +62,9 @@ func (c Call) Run(ctx context.Context) ([]byte, error) {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
 	cmd.WaitDelay = c.WaitDelay
+	if c.Detached {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	}
 	stdout, stderr := output{max: c.MaxOutput}, output{max: c.MaxOutput}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

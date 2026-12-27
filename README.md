@@ -25,8 +25,8 @@ Built today:
 - `worklog dashboard [--force]`: write `Work items.base` and `Dashboard.md` into the vault
   (beside the dated notes), then open `Dashboard` in Obsidian: the views over the records. `refresh`
   keeps them up to date with the binary, but for the parts you edit, which only `--force` replaces.
-- `worklog dash`: the same dashboard in a terminal, live and read-only, with each record's detail; piped, it prints
-  the view once ([spec §4.6](docs/spec.md#46-the-dashboard)).
+- `worklog dash`: the same dashboard in a terminal, live, with each record's detail and every action a row
+  offers (`a`); piped, it prints the view once ([spec §4.6](docs/spec.md#46-the-dashboard)).
 - `worklog migrate [--date <date>]`: a one-off that turns the open work of the latest note of the
   old layout into records ([spec §4.7](docs/spec.md#47-the-journal-and-worklog-migrate)).
 - `worklog quota record --account <name>`: keep an account's usage from a status line's JSON on stdin,

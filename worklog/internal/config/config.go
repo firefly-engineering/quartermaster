@@ -60,6 +60,8 @@ type Config struct {
 	Stages StageSettings `toml:"stages"`
 	// Decisions is the model decisions are put to, and its cap (ADR 0030, spec §9.4); off by default.
 	Decisions Decisions `toml:"decisions"`
+	// File is the file it was loaded from, which need not exist when it is the default one.
+	File string `toml:"-"`
 	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
 	Warnings []string `toml:"-"`
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
@@ -965,6 +967,7 @@ func Load(opts Options) (Config, error) {
 	if path != "" && !filepath.IsAbs(path) {
 		return Config{}, fmt.Errorf("config file %q is not an absolute path", path)
 	}
+	cfg.File = path
 	if path != "" {
 		if err := decodeFile(path, required, &cfg); err != nil {
 			return Config{}, err

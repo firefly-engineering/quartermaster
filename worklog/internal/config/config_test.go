@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -235,6 +236,7 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			}
 			want := wantDefaults()
 			tt.want(&want)
+			want.File = cmp.Or(opts.Config, opts.DefaultPath)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got  %+v\nwant %+v", got, want)
 			}

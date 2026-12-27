@@ -131,3 +131,16 @@ func TestCallWaitDelay(t *testing.T) {
 		t.Errorf("returned after %v", d)
 	}
 }
+
+// TestCallDetached runs the child in a session of its own, which it leads: it is then the leader of
+// a process group too, which a signal to the group of its own id finds. The signal is given by -s: dash
+// takes the -- after a -0 for a process id.
+func TestCallDetached(t *testing.T) {
+	t.Parallel()
+	for detached, want := range map[bool]string{false: "ours", true: "own"} {
+		c := Call{Path: script(t, "if kill -s 0 -- -$$ 2>/dev/null; then echo own; else echo ours; fi\n"), Detached: detached}
+		if out, err := c.Run(t.Context()); err != nil || strings.TrimSpace(string(out)) != want {
+			t.Errorf("detached %v: %q, %v, want %s", detached, out, err, want)
+		}
+	}
+}

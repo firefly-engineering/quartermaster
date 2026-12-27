@@ -33,6 +33,9 @@ func TestCommand(t *testing.T) {
 		if a.NeedsText() != (tc.verb == vm.VerbAnswer) || a.Confirms() != (tc.verb == vm.VerbPublishAnyway) {
 			t.Errorf("%s: needs a text %v, confirms %v", tc.verb, a.NeedsText(), a.Confirms())
 		}
+		if (a.Consequence() != "") != a.Confirms() {
+			t.Errorf("%s: confirms %v, with the consequence %q", tc.verb, a.Confirms(), a.Consequence())
+		}
 	}
 }
 

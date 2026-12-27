@@ -202,7 +202,7 @@ func TestPrintFails(t *testing.T) {
 func started(t *testing.T, o Options) *program {
 	t.Helper()
 	m := newModel(o)
-	m.took(m.read(stamp(o.Sources)).(readMsg))
+	m.took(m.read(stamp(o.Sources)))
 	if m.problem != "" {
 		t.Fatal(m.problem)
 	}
@@ -210,18 +210,26 @@ func started(t *testing.T, o Options) *program {
 }
 
 func press(m *program, keys ...string) {
+	for _, k := range keys {
+		send(m, k)
+	}
+}
+
+// send presses the key k, named as the program names it.
+func send(m *program, k string) tea.Cmd {
 	codes := map[string]tea.Key{
 		"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "tab": {Code: tea.KeyTab},
 		"shift+tab": {Code: tea.KeyTab, Mod: tea.ModShift}, "up": {Code: tea.KeyUp}, "down": {Code: tea.KeyDown},
 		"pgup": {Code: tea.KeyPgUp}, "pgdown": {Code: tea.KeyPgDown}, "home": {Code: tea.KeyHome}, "end": {Code: tea.KeyEnd},
+		"left": {Code: tea.KeyLeft}, "right": {Code: tea.KeyRight}, "backspace": {Code: tea.KeyBackspace},
+		"delete": {Code: tea.KeyDelete}, "space": {Code: tea.KeySpace, Text: " "}, "ctrl+o": {Code: 'o', Mod: tea.ModCtrl},
 	}
-	for _, k := range keys {
-		key, ok := codes[k]
-		if !ok {
-			key = tea.Key{Code: rune(k[0]), Text: k}
-		}
-		m.Update(tea.KeyPressMsg(key))
+	key, ok := codes[k]
+	if !ok {
+		key = tea.Key{Code: rune(k[0]), Text: k}
 	}
+	_, cmd := m.Update(tea.KeyPressMsg(key))
+	return cmd
 }
 
 func at(m *program) string { p := m.page.rows[m.chosen]; return p.section + "/" + p.row.ID }
