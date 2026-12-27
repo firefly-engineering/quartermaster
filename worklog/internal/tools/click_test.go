@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel/viewtest"
@@ -28,7 +29,7 @@ func TestClickDoesWhatTheRowOffers(t *testing.T) {
 			if want == viewmodel.VerbAnswer {
 				continue
 			}
-			args, err := viewmodel.Action{Verb: want, ID: c.ID}.Command("/vault", viewtest.Day, "")
+			args, err := viewmodel.Action{Verb: want, ID: c.ID}.Command("/vault", config.Flags{}, viewtest.Day, "")
 			if err != nil || len(args) != 4 || args[0] != "send" {
 				t.Fatalf("%s: %s is the command %q, %v", c.ID, want, args, err)
 			}

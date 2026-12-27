@@ -135,7 +135,7 @@ func usage(stderr io.Writer) int {
 	_, _ = fmt.Fprintln(stderr, "usage: worklog version\n"+
 		"       worklog serve [--config <file>] [--vault <repo>]\n"+
 		"       worklog note [--config <file>] [--vault <repo>] "+verbs+" [<json input>]\n"+
-		"       worklog send <vault> <date> <record-id>\n"+
+		"       worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <record-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
@@ -199,9 +199,6 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
-		if len(args) != 4 {
-			return usage(stderr)
-		}
 		return send(args[1:], stdout, stderr, h)
 	}
 	return usage(stderr)
@@ -265,9 +262,11 @@ func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 // dashOptions are the dashboard's, but for its terminal.
 func dashOptions(cfg config.Config, h host) dash.Options {
 	d := deps(cfg, h)
+	flags := cfg.Flags
+	flags.Vault = cfg.Vault.Repo
 	vault := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)
 	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Diff: d.RefusedDiff, Now: h.now,
-		Vault: vault, Invocable: func() error { return actsOn(vault, h) }, Note: actsBy(cfg.File, h),
+		Vault: vault, Flags: flags,
 		Command: func(args []string) (string, error) {
 			if h.exe == "" {
 				return "", errors.New("cannot find this worklog executable to run")
@@ -280,40 +279,6 @@ func dashOptions(cfg config.Config, h host) dash.Options {
 		},
 		Editor: editor(h), TempDir: h.tmp,
 	}
-}
-
-// actsOn is why no action of a dashboard of vault can be invoked, nil when one can. Its command
-// takes no --config and no --vault, so it writes to the vault of the default config, read here as
-// it is now: that must be the vault shown.
-func actsOn(vault string, h host) error {
-	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home), NoCheckouts: true})
-	if err != nil {
-		return fmt.Errorf("actions use the default config, which does not load: %w", err)
-	}
-	if cfg.Vault.Repo == "" {
-		return errors.New("actions use the default config, which sets no vault.repo")
-	}
-	if own := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir); !qmsend.SameDir(vault, own) {
-		return fmt.Errorf("actions write to the vault of the default config, %s, which is not the one shown", own)
-	}
-	return nil
-}
-
-// actsBy says that the actions of a dashboard of the config file shown are run by the default
-// config, "" when that is the same file.
-func actsBy(shown string, h host) string {
-	own := defaultConfigPath(h.getenv, h.home)
-	if shown == own {
-		return ""
-	}
-	a, err := os.Stat(shown)
-	if err == nil {
-		var b os.FileInfo
-		if b, err = os.Stat(own); err == nil && os.SameFile(a, b) {
-			return ""
-		}
-	}
-	return "actions run by the default config, " + own
 }
 
 // editor runs the developer's editor on a file: $VISUAL, else $EDITOR, nil when neither is set. It
@@ -353,21 +318,24 @@ func migrateVerb(args []string, stdout, stderr io.Writer, h host) int {
 	return 0
 }
 
-// send runs the ▶ button handler (spec §9.1) with the default configuration, and rex and jj
-// found by h. A rex not found stays "", which Send reports only once the date and id are
-// valid.
+// send runs the ▶ button handler (spec §9.1): --config and --vault before the first positional
+// argument load the configuration as other subcommands do, and rex and jj are found by h. A rex
+// not found stays "", which Send reports only once the date and id are valid. When an unsandboxed
+// session is prompted for a vault other than the default config's, a warning notes that the
+// agent's MCP server may use another vault.
 func send(args []string, stdout, stderr io.Writer, h host) int {
-	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home)})
-	if err == nil {
-		err = verifyPrivate(context.Background(), &cfg, h, stderr)
-	}
-	if err == nil && h.wake != nil {
-		h.wake.path = cfg.Bosun.Wake
+	cfg, rest, err := configFlags("send", args, stderr, h)
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 3 {
+		return usage(stderr)
 	}
 	if err == nil {
-		var done string
-		if done, err = deps(cfg, h).Click(context.Background(), args[0], args[1], args[2]); err == nil {
-			_, err = fmt.Fprintln(stdout, done)
+		var res tools.Clicked
+		if res, err = deps(cfg, h).Click(context.Background(), rest[0], rest[1], rest[2]); err == nil {
+			out := res.Text
+			if res.Prompted && (cfg.Flags.Config != "" || cfg.Flags.Vault != "") && !defaultVaultMatches(rest[0], h) {
+				out += "\nwarning: the session's MCP server may be on another vault, not this one"
+			}
+			_, err = fmt.Fprintln(stdout, out)
 		}
 	}
 	if err != nil {
@@ -375,6 +343,20 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	return 0
+}
+
+// defaultVaultMatches reports whether the default config loads and names the same vault directory
+// as vault.
+func defaultVaultMatches(vault string, h host) bool {
+	cfg, err := config.Load(config.Options{
+		Home:        h.home,
+		DefaultPath: defaultConfigPath(h.getenv, h.home),
+		NoCheckouts: true,
+	})
+	if err != nil || cfg.Vault.Repo == "" {
+		return false
+	}
+	return qmsend.SameDir(vault, filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir))
 }
 
 // ritualVerb is `worklog ritual <name>`: it opens a rex tab, in the developer's current session,
@@ -658,7 +640,8 @@ func defaultConfigPath(getenv func(string) string, home string) string {
 var errUsage = errors.New("usage")
 
 // configFlags parses the --config and --vault flags of a subcommand, then loads the
-// configuration. It returns the arguments after the flags.
+// configuration. It returns the configuration (with its Flags set) and the arguments after the
+// flags.
 func configFlags(name string, args []string, stderr io.Writer, h host) (config.Config, []string, error) {
 	return configFlagsWith(name, args, stderr, h, func(*flag.FlagSet) {})
 }

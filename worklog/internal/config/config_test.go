@@ -237,6 +237,10 @@ api_key_command = ["op", "read", "op://work/linear/key"]
 			want := wantDefaults()
 			tt.want(&want)
 			want.File = cmp.Or(opts.Config, opts.DefaultPath)
+			want.Flags.Config = opts.Config
+			if opts.Vault != "" {
+				want.Flags.Vault = want.Vault.Repo
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got  %+v\nwant %+v", got, want)
 			}

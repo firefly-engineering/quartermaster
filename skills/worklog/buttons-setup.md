@@ -26,6 +26,10 @@ The ▶ buttons need the community **Shell commands** plugin
    PATH="/etc/profiles/per-user/$USER/bin:$PATH" worklog send {{vault_path}} {{_date}} {{_item}}
    ```
 
+   If you pass `--config` or `--vault`, put them before `{{vault_path}}`: `worklog send`
+   stops reading flags at the first positional argument, so `{{_date}}` and `{{_item}}`
+   must never come first.
+
    Obsidian started from the Dock does not have the nix profile on `PATH`, so the
    prefix is what finds `worklog` and lets it find `rex`, which must be in the profile too.
    No environment variables of either are needed: each reaches its running server on its
@@ -65,9 +69,12 @@ The plugin runs a URI's command with no confirmation, and its own docs say its v
 escaping "cannot guarantee the escaping to be 100% secure". Any web page or email can
 open an `obsidian://` link.
 
-So `worklog send` accepts only a date and an id, and validates both. It reads the prompt
-from your own record, and passes it to `rex` as an argument, never through a shell. A
-forged link can only resend a prompt you already wrote.
+`worklog send` accepts `--config` and `--vault` only before the first positional argument,
+and validates the vault, date and id. What keeps a forged link from setting flags is that
+the Shell command puts `{{vault_path}}` before the URI's variables: keep any flag of your
+own before `{{vault_path}}`, and never put `{{_date}}` or `{{_item}}` first. It reads the
+prompt from your own record, and passes it to `rex` as an argument, never through a shell.
+A forged link can only resend a prompt you already wrote.
 
 An id may be followed by a choice, `--send-back` or `--publish-anyway`, for a run the publisher
 refused. No other record takes one. A forged link can at most start a sandboxed run again on work

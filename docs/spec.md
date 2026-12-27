@@ -56,7 +56,7 @@ One binary, several subcommands:
 | Command | Role |
 |---|---|
 | `worklog serve` | stdio MCP server: tools ([§6]) and prompts ([§8]) |
-| `worklog send <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
+| `worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base`, `Dashboard.md`, `Projects.md` and the dashboard's CSS snippet, or bring them up to date; refused with the `obsidian` surface off ([§4.6], [ADR 0021], [ADR 0022]) |
 | `worklog dash` | the dashboard in a terminal, live: its sections, the pulse, a record's detail, and every action a row offers; refused with the `terminal` surface off ([§4.6], [ADR 0031]) |
@@ -1043,7 +1043,7 @@ closes. A row has the actions of its record, whichever section it is in, the fir
 | `jump` | `blocked`, with a `pane`, unless `phase: refused` | the same |
 | `ritual` | a ritual whose action is a command; one whose action is a sentence offers nothing | the same |
 | `send back`, `publish anyway` | a refused run, instead of any other ([§9.1]); publishing asks for confirmation | `worklog send … <id>--send-back`, `<id>--publish-anyway` |
-| `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note transition`, to `WAITING` with the summary `answer: <text>`, one line, always in the configured vault ([bosun](bosun.md#once-per-state)) |
+| `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note … transition`, to `WAITING` with the summary `answer: <text>`, one line ([bosun](bosun.md#once-per-state)) |
 
 **A refused run asks a question** (`Row.Question`), made of its `gate` and its `refusal` ([§4.5]), and it is
 the row's ask wherever one is shown: in Obsidian's `ask` formula, in `worklog dash` (the row, the
@@ -1222,9 +1222,11 @@ back, `r` reads again and `q` quits. The dashboard itself writes no record and t
 
 `a` invokes an action of the row, or of the record whose detail is open: the one it offers, or one
 chosen from a menu. The dashboard then runs what `viewmodel.Action.Command` gives, with the `worklog`
-it was started as and today's date: `worklog send` ([§9.1]), or `worklog note transition` for an
-answer. A jump is a send too, whose process focuses the pane. A review, a ritual and publishing
-anyway open a tab, which the dashboard does not wait for.
+it was started as, today's date, `--config` when the dashboard was given one, and always `--vault`
+with the repo it loaded (as absolute paths): `worklog send` ([§9.1]), or `worklog note transition`
+for an answer. A jump is a send too, whose process focuses the pane. A review, a ritual and
+publishing anyway open a tab carrying the same `--config` and `--vault` flags, which the dashboard
+does not wait for.
 
 - **Asked first.** An action that `Confirms`, publishing anyway, names the record and what a yes
   does, and runs on `y` alone; a terminal too small to show all of that takes no yes. The tab it
@@ -1249,11 +1251,6 @@ anyway open a tab, which the dashboard does not wait for.
   was written for when the record asks another by then. Quitting closes the dashboard at once,
   then waits for the commands that still run, but for those given up with `x`, telling how each ends and
   which texts were not, or perhaps not, sent.
-- **On the configured vault alone.** The command reads the default config, whatever `--config` and
-  `--vault` the dashboard was given. When that config's vault is not the vault shown, no action can be
-  invoked, and the status says why; this is looked at as an action is opened and again as its command
-  starts. With another `--config` of the same vault, the actions run by the default config, which the
-  status line then says all along.
 
 It looks at the records' directory, `Projects.md` and `pulse.json` every second, by each file's size
 and modification time, and reads them all again when one changed, and every 30 seconds whatever they
@@ -1391,7 +1388,8 @@ not a tool: an agent has no business moving the user's terminal focus.
 
 `worklog ritual <name>` is what a ritual item's ▶ runs ([ADR 0019]): it opens one rex tab in rex's current
 session, the one it selects when given none (`rex window new <label> --keep-open -- <argv>`, no `-s`), labelled
-`ritual <name>`, whose program is `worklog ritual --run [--date <date>] <name>`. That program, in the tab, runs the
+`ritual <name>`, whose program is `worklog ritual [--config <file>] [--vault <repo>] --run [--date <date>] <name>`
+(carrying `--config` and `--vault` as absolute paths when given to the command that opened it). That program, in the tab, runs the
 ritual's action argv with the tab's terminal as its own (stdin, stdout and stderr, so a login can ask its
 questions), then the check, as `worklog note rituals` would for this one ritual, which moves the item to `DONE`
 when it passes, and prints the outcome. An action that fails still gets its check. The verb that opens the tab
@@ -1542,16 +1540,26 @@ the installed skill cannot drift ([ADR 0005]).
 
 ### 9.1 `worklog send` (▶ buttons)
 
-The Obsidian Shell commands plugin runs `worklog send <vault> <date> <record-id>` when
-a button is clicked. Any web page can open an `obsidian://` URI, so the command takes only
-a date and an id and validates both: the date parses as ISO, the id is a record id (§4.5), the
-record exists in the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
-§3), where the send is recorded. The date names the journal and the commit only: a record is found by
-its id. A record of kind `ritual` whose id is `ritual-<name>` is a ritual item's ▶, which `send`
-hands to `worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs
-no second Shell command; an issue of a repo named `ritual-*` has another `kind`, and a record of
-kind `ritual` without the `ritual-` prefix has no ritual name, so neither opens a ritual tab and
-both go through dispatch by state below.
+`worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>` accepts `--config` and
+`--vault` before the first positional argument, with the same meaning as `worklog note` ([§3]); flag
+parsing stops at the first positional argument. The Obsidian Shell commands plugin runs
+`worklog send <vault> <date> <record-id>` on the default config when a button is clicked: its first
+argument is the vault path, so any value an `obsidian://` URI sets comes after it and cannot be read
+as a flag. Any web page can open an `obsidian://` URI, so the command validates the date, id and
+vault: the date parses as ISO, the id is a record id (§4.5), the record exists in the vault, and the
+vault is the configured one (`vault.repo` and `vault.dir`, §3), where the send is recorded. The date
+names the journal and the commit only: a record is found by its id. A record of kind `ritual` whose
+id is `ritual-<name>` is a ritual item's ▶, which `send` hands to `worklog ritual <name>` ([§6])
+after the same date, id and vault checks, so a vault needs no second Shell command; an issue of a
+repo named `ritual-*` has another `kind`, and a record of kind `ritual` without the `ritual-` prefix
+has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When `--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
+tab `send` opens: review, ritual and publish anyway. A prompted session cannot carry them: the agent
+is told to update the record through the worklog skill, whose MCP server runs on its own config.
+Because record ids are derived from repository and issue number, two vaults can hold the same id;
+sending from a vault other than the MCP server's may therefore cause the agent to fail to find the
+record (leaving it `IN_PROGRESS`) or to update a record with the same id in the default vault
+instead. When `--config` or `--vault` is given, an unsandboxed session is prompted, and the vault
+differs from the default config's, `worklog send` prints a `warning:` line saying so.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is
@@ -1559,7 +1567,8 @@ refused when the record is not a refused run, or has no such choice:
 
 - `<id>--send-back` dispatches the run again ([§9.2], *Sending back*);
 - `<id>--publish-anyway` publishes nothing by itself. It opens a rex tab in the project's
-  workspace running `worklog publish --force --confirm <id>`, which prints the refusal,
+  workspace running `worklog publish [--config <file>] [--vault <repo>] --force --confirm <id>`
+  (carrying any `--config` and `--vault` given to `send`), which prints the refusal,
   each control and formatting character in it as `U+FFFD` (it may quote a file name the worker
   chose), a line when no review of the changes is on record (a run refused at *deny* or *size*
   stopped before its reviewer), and asks `publish <id> anyway, past every gate --force passes (deny,
@@ -1693,7 +1702,9 @@ alone, not `prompt_send`'s. Then, in one switch:
 line up to the next closing line in the pane ([§11]).
 
 **The review** ([ADR 0022]). `send` on an `IN_REVIEW` record opens a rex tab running
-`worklog review <id>`: in the worker's workspace when its `pane` is alive, else in the project's,
+`worklog review [--config <file>] [--vault <repo>] <id>` (carrying any `--config` and `--vault`
+given to the command that opened it): in the worker's workspace when its `pane` is alive, else in
+the project's,
 and returns at once, as `worklog ritual` does ([§6]). In the tab, `worklog review` runs
 `tuicr pr <url>` on the record's `pr`, with the tab's terminal as its own; tuicr's command comes from
 config, and a missing one is an error. Once tuicr exits, it reads the review's comments:

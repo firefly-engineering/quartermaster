@@ -64,6 +64,8 @@ type Config struct {
 	Decisions Decisions `toml:"decisions"`
 	// File is the file it was loaded from, which need not exist when it is the default one.
 	File string `toml:"-"`
+	// Flags are the --config and --vault overrides Load was given, resolved to absolute paths.
+	Flags Flags `toml:"-"`
 	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
 	Warnings []string `toml:"-"`
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
@@ -935,6 +937,26 @@ type Options struct {
 	NoCheckouts bool   // skip inspecting checkouts on disk (for `config check`)
 }
 
+// Flags are the --config and --vault overrides handed to a worklog subcommand, each an absolute
+// path when set. An empty field means that flag is omitted.
+type Flags struct {
+	Config string // --config <file>
+	Vault  string // --vault <repo>
+}
+
+// Command returns the arguments for running worklog subcommand cmd with f's flags before rest.
+func (f Flags) Command(cmd string, rest ...string) []string {
+	out := make([]string, 0, 1+4+len(rest))
+	out = append(out, cmd)
+	if f.Config != "" {
+		out = append(out, "--config", f.Config)
+	}
+	if f.Vault != "" {
+		out = append(out, "--vault", f.Vault)
+	}
+	return append(out, rest...)
+}
+
 // Defaults returns the built-in configuration, before `~` expansion.
 func Defaults() Config {
 	return Config{
@@ -970,6 +992,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, fmt.Errorf("config file %q is not an absolute path", path)
 	}
 	cfg.File = path
+	if opts.Config != "" {
+		cfg.Flags.Config = path
+	}
 	if path != "" {
 		if err := decodeFile(path, required, &cfg); err != nil {
 			return Config{}, err
@@ -982,6 +1007,7 @@ func Load(opts Options) (Config, error) {
 			return Config{}, fmt.Errorf("--vault: %w", err)
 		}
 		cfg.Vault.Repo = repo
+		cfg.Flags.Vault = repo
 	}
 
 	if err := validateSurfaces(cfg.Dashboard); err != nil {

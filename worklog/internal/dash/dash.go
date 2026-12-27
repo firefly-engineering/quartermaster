@@ -20,6 +20,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/term"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
@@ -47,11 +48,8 @@ type Options struct {
 
 	// Vault is the vault Read reads, as viewmodel.Action.Command takes it.
 	Vault string
-	// Invocable is why no action can be invoked, nil when one can: the commands write to the
-	// configured vault alone, which need not be Vault. It is asked again as each one starts.
-	Invocable func() error
-	// Note is what the developer should know of the actions all along, "" for nothing.
-	Note string
+	// Flags are the --config and --vault flags handed to every command an action runs.
+	Flags config.Flags
 	// Command runs `worklog` with args, away from this terminal, and returns what it printed; the
 	// last line of its error says why it failed. It is called from several goroutines at once.
 	Command func(args []string) (out string, err error)

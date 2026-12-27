@@ -591,17 +591,21 @@ func TestSendReview(t *testing.T) {
 	t.Parallel()
 	const fm = "state: IN_REVIEW\nkind: issue\ntitle: T\nrepo: o/trunk\npr: https://github.com/o/trunk/pull/7\n"
 	tests := []struct {
-		name, pane, wantTab string
+		name, pane string
+		flags      config.Flags
+		wantTab    string
 	}{
-		{"worker alive", "wX/p9", "window run wX review rv /src/iac/sub /bin/worklog review --date " + date + " rv"},
-		{"worker gone", "wZ/p77", "window run wZ review rv /src/trunk /bin/worklog review --date " + date + " rv"},
-		{"no worker", "", "window run wZ review rv /src/trunk /bin/worklog review --date " + date + " rv"},
+		{"worker alive", "wX/p9", config.Flags{}, "window run wX review rv /src/iac/sub /bin/worklog review --date " + date + " rv"},
+		{"worker gone", "wZ/p77", config.Flags{}, "window run wZ review rv /src/trunk /bin/worklog review --date " + date + " rv"},
+		{"no worker", "", config.Flags{}, "window run wZ review rv /src/trunk /bin/worklog review --date " + date + " rv"},
+		{"with config and vault", "wX/p9", config.Flags{Config: "/etc/worklog.toml", Vault: "/v"}, "window run wX review rv /src/iac/sub /bin/worklog review --config /etc/worklog.toml --vault /v --date " + date + " rv"},
+		{"with vault only", "", config.Flags{Vault: "/v"}, "window run wZ review rv /src/trunk /bin/worklog review --vault /v --date " + date + " rv"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			vault, s, f := setup(t, "idle")
-			s.Exe = "/bin/worklog"
+			s.Exe, s.Config.Flags = "/bin/worklog", tt.flags
 			frontmatter := fm
 			if tt.pane != "" {
 				frontmatter += "pane: " + tt.pane + "\n"

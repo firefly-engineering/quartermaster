@@ -108,10 +108,6 @@ func (m *program) act() tea.Cmd {
 	if m.said = m.busy(row.ID); m.said != "" {
 		return nil
 	}
-	if err := m.o.Invocable(); err != nil {
-		m.said = clean(err.Error())
-		return nil
-	}
 	if len(row.Actions) == 1 {
 		return m.invoke(row, row.Actions[0])
 	}
@@ -183,7 +179,7 @@ func (m *program) start(a viewmodel.Action, text string) (cmd tea.Cmd, why strin
 	if why := m.busy(a.ID); why != "" {
 		return nil, why
 	}
-	args, err := a.Command(m.o.Vault, m.o.Now().Format(time.DateOnly), text)
+	args, err := a.Command(m.o.Vault, m.o.Flags, m.o.Now().Format(time.DateOnly), text)
 	if err != nil {
 		return nil, clean(err.Error())
 	}
@@ -194,9 +190,7 @@ func (m *program) start(a viewmodel.Action, text string) (cmd tea.Cmd, why strin
 	// Started here, not by the library, so that Run can wait for it whenever the developer quits.
 	go func() {
 		defer close(r.done)
-		if r.err = m.o.Invocable(); r.err == nil {
-			r.out, r.err = m.o.Command(args)
-		}
+		r.out, r.err = m.o.Command(args)
 	}()
 	return func() tea.Msg { <-r.done; return endMsg{r} }, ""
 }

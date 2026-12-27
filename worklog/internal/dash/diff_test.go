@@ -37,7 +37,6 @@ func TestRefusedRunShowsItsDiff(t *testing.T) {
 	}
 	write("34")
 	o.Width, o.Height = 300, 60
-	o.Invocable = func() error { return nil }
 	o.Diff = func(_ context.Context, r *record.Record) ([]string, error) {
 		if r.Refusal.Head == "56" {
 			return nil, errors.New("no\x1b[2J checkout")

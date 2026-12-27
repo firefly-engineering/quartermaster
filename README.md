@@ -28,7 +28,8 @@ Built today:
   Refused when `[dashboard] surfaces` in the config leaves out `obsidian`, as `worklog dash` is without
   `terminal` ([spec §3](docs/spec.md#3-configuration)).
 - `worklog dash`: the same dashboard in a terminal, live, with each record's detail and every action a row
-  offers (`a`); piped, it prints the view once ([spec §4.6](docs/spec.md#46-the-dashboard)).
+  offers (`a`), passing its `--config` (when given) and `--vault` to every command it runs; piped, it
+  prints the view once ([spec §4.6](docs/spec.md#46-the-dashboard)).
 - `worklog migrate [--date <date>]`: a one-off that turns the open work of the latest note of the
   old layout into records ([spec §4.7](docs/spec.md#47-the-journal-and-worklog-migrate)).
 - `worklog quota record --account <name>`: keep an account's usage from a status line's JSON on stdin,
@@ -38,10 +39,12 @@ Built today:
   their caps ([spec §9.4](docs/spec.md#94-decisions)). A CLI command only.
 - `worklog jump <record-id | pane-id>` and `worklog jump --back`: focus a pane in rex, or return
   to where focus was ([ADR 0014](docs/adr/0014-attention-is-read-from-rex.md)). A CLI command only.
-- `worklog send <vault> <date> <record-id>`: the ▶ button handler
-  ([spec §9.1](docs/spec.md#91-worklog-send--buttons)).
-- The configuration ([spec §3](docs/spec.md#3-configuration)): `serve` and `note` read
-  `worklog.toml` and take `--config` and `--vault`.
+- `worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>`: the ▶ button handler;
+  flags are read before the first positional argument, and any `--config` or `--vault` given is handed on
+  to the review, ritual and publish tabs it opens ([spec §9.1](docs/spec.md#91-worklog-send--buttons)).
+- The configuration ([spec §3](docs/spec.md#3-configuration)): the config-reading subcommands (`serve`,
+  `note`, `send`, `dash`, `ritual`, `review`, `publish`, etc.) read `worklog.toml` and take `--config`
+  and `--vault`.
 - The `skills` flake package: the `worklog`, `worktree-build-cache` and `mass-implement` skills
   as a Claude plugin directory.
 - The home-manager module.
