@@ -211,9 +211,6 @@ func (m *program) bars() []line {
 		return m.notices(min(m.height-1, 1))
 	}
 	status := line{text: "read at " + m.at.Format(time.TimeOnly), style: dim}
-	if m.o.Note != "" {
-		status.text += "; " + clean(m.o.Note)
-	}
 	if m.problem != "" {
 		status = line{text: "! " + m.problem, style: alert}
 	}

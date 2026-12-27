@@ -49,7 +49,7 @@ func TestDeps(t *testing.T) {
 		}
 	}
 	h.lookPath = func(name string) (string, error) { return filepath.Join(bin, name), nil }
-	d := deps(config.Config{}, h)
+	d := deps(config.Config{}, config.Flags{}, h)
 	for name, x := range map[string]hosttools.Exec{
 		"jj": d.Host.JJ, "git": d.Host.Git, "gh": d.Host.GH,
 		"rex": func(ctx context.Context, _ string, args ...string) ([]byte, error) {
@@ -85,7 +85,7 @@ func TestDeps(t *testing.T) {
 	}
 	h.home = ""
 	h.tmp = ""
-	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" || d.TempDir != "" {
+	if d := deps(config.Config{}, config.Flags{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" || d.TempDir != "" {
 		t.Errorf("with no home: state %q, reviewer's file %q, publisher %q, tmp %q", d.StateDir, reviewed(d), d.PublisherDir, d.TempDir)
 	}
 }
@@ -108,10 +108,132 @@ func TestUsage(t *testing.T) {
 
 func TestSendUsage(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"send"}, {"send", "/vault", "2026-10-16"}, {"send", "/v", "2026-10-16", "a", "b"}} {
+	for _, args := range [][]string{{"send"}, {"send", "/vault", "2026-10-16"}, {"send", "/v", "2026-10-16", "a", "b"}, {"send", "--bogus", "/v", "2026-10-16", "a"}} {
 		var out, errb bytes.Buffer
-		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "send <vault> <date> <record-id>") {
+		if code := run(args, &out, &errb, testHost(t)); code != 2 || !strings.Contains(errb.String(), "send [--config <file>] [--vault <repo>] <vault> <date> <record-id>") {
 			t.Fatalf("%q: code %d, stderr %q", args, code, errb.String())
+		}
+	}
+}
+
+// TestSendFlagsAndTabs: `send --config <other>` acts by that config, flags stop at the first
+// positional argument, and review, ritual and publish tabs carry the flags given and carry none
+// when none were given.
+func TestSendFlagsAndTabs(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.exe = "/bin/worklog"
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Workspace("w1", "r")
+		s.Pane(rex.Pane{ID: "w1/p1", Workspace: "w1", Tab: "w1/t1"})
+		s.Focused = "w1/p1"
+	})
+	h.lookPath = func(name string) (string, error) {
+		if name == "rex" {
+			return rx.Bin, nil
+		}
+		return "", errors.New("not found")
+	}
+
+	defRepo := t.TempDir()
+	otherRepo := t.TempDir()
+	overRepo := filepath.Join(h.cwd, "over-repo")
+	defVault := filepath.Join(defRepo, "worklog")
+	otherVault := filepath.Join(otherRepo, "notes")
+	overVault := filepath.Join(overRepo, "notes")
+
+	writeItems := func(vault string) {
+		t.Helper()
+		dir := filepath.Join(vault, "items")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"rv.md":            "---\nstate: IN_REVIEW\nkind: issue\ntitle: rv\nrepo: o/r\npr: https://github.com/o/r/pull/1\n---\n",
+			"ritual-gcloud.md": "---\nstate: TODO\nkind: ritual\ntitle: gcloud\n---\n",
+			"r-7.md":           "---\nstate: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nws: /ws/x\nphase: refused\ngate: deny\nsummary: 'publish refused: deny: a'\n---\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeItems(defVault)
+	writeItems(otherVault)
+	writeItems(overVault)
+
+	common := "\n[projects.\"o/r\"]\npath = \"/src/r\"\n[[rituals]]\nname = \"gcloud\"\nscope = \"global\"\ncheck = [\"true\"]\naction = [\"gcloud\", \"auth\"]\n"
+	defCfg := defaultConfigPath(h.getenv, h.home)
+	if err := os.MkdirAll(filepath.Dir(defCfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defCfg, []byte("[vault]\nrepo = "+strconv.Quote(defRepo)+common), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherCfg := filepath.Join(h.cwd, "other.toml")
+	if err := os.WriteFile(otherCfg, []byte("[vault]\nrepo = "+strconv.Quote(otherRepo)+"\ndir = \"notes\""+common), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(args ...string) (string, int, string) {
+		t.Helper()
+		rx.ClearCalls()
+		var out, errb bytes.Buffer
+		code := run(args, &out, &errb, h)
+		return rx.Writes(), code, errb.String()
+	}
+
+	// send --config <other> acts by that config (whose vault.dir is "notes") and passes --config to tabs.
+	if w, code, errb := call("send", "--config", "other.toml", otherVault, "2026-10-16", "rv"); code != 0 ||
+		w != "window run w1 review rv /src/r /bin/worklog review --config "+otherCfg+" --date 2026-10-16 rv\n" {
+		t.Errorf("send --config review: code %d, stderr %q, writes:\n%s", code, errb, w)
+	}
+	// send with --config and --vault passes both (resolved to absolute paths) to review, ritual and publish tabs.
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"review with flags", []string{"send", "--config", "other.toml", "--vault", "over-repo", overVault, "2026-10-16", "rv"},
+			"window run w1 review rv /src/r /bin/worklog review --config " + otherCfg + " --vault " + overRepo + " --date 2026-10-16 rv\n"},
+		{"ritual via send with flags", []string{"send", "--config", "other.toml", "--vault", "over-repo", overVault, "2026-10-16", "ritual-gcloud"},
+			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --config " + otherCfg + " --vault " + overRepo + " --run --date 2026-10-16 gcloud\n"},
+		{"publish anyway with flags", []string{"send", "--config", "other.toml", "--vault", "over-repo", overVault, "2026-10-16", "r-7--publish-anyway"},
+			"window run w1 publish r-7 /src/r /bin/worklog publish --config " + otherCfg + " --vault " + overRepo + " --force --confirm --date 2026-10-16 r-7\n"},
+		{"ritual verb with flags", []string{"ritual", "--config", "other.toml", "--vault", "over-repo", "gcloud"},
+			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --config " + otherCfg + " --vault " + overRepo + " --run gcloud\n"},
+		{"review without flags", []string{"send", defVault, "2026-10-16", "rv"},
+			"window run w1 review rv /src/r /bin/worklog review --date 2026-10-16 rv\n"},
+		{"ritual via send without flags", []string{"send", defVault, "2026-10-16", "ritual-gcloud"},
+			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --run --date 2026-10-16 gcloud\n"},
+		{"publish anyway without flags", []string{"send", defVault, "2026-10-16", "r-7--publish-anyway"},
+			"window run w1 publish r-7 /src/r /bin/worklog publish --force --confirm --date 2026-10-16 r-7\n"},
+		{"ritual verb without flags", []string{"ritual", "gcloud"},
+			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --run gcloud\n"},
+	} {
+		if w, code, errb := call(tc.args...); code != 0 || w != tc.want {
+			t.Errorf("%s: code %d, stderr %q\nwrites:\n%s\nwant:\n%s", tc.name, code, errb, w, tc.want)
+		}
+	}
+
+	// A flag-like value after the first positional argument is not read as a flag.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		wantCode int
+		wantErr  string
+	}{
+		{"-config as id", []string{"send", defVault, "2026-10-16", "-config"}, 1, `not a record id: "-config"`},
+		{"--config as id", []string{"send", defVault, "2026-10-16", "--config"}, 1, `not a record id: ""`},
+		{"--vault= as id", []string{"send", defVault, "2026-10-16", "--vault=" + otherRepo}, 1, `not a record id: ""`},
+		{"--config as date", []string{"send", defVault, "--config", otherCfg}, 1, `not a date: "--config"`},
+		{"--vault= as date", []string{"send", otherVault, "--vault=" + otherRepo, "rv"}, 1, `not a date: "--vault=`},
+		{"extra --config after vault", []string{"send", otherVault, "--config", otherCfg, "2026-10-16", "rv"}, 2, "usage:"},
+		{"-vault after --config and positional", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "-vault"}, 1, `not a record id: "-vault"`},
+	} {
+		if w, code, errb := call(tc.args...); code != tc.wantCode || !strings.Contains(errb, tc.wantErr) || w != "" {
+			t.Errorf("%s: code %d (want %d), stderr %q (want %q), writes %q", tc.name, code, tc.wantCode, errb, tc.wantErr, w)
 		}
 	}
 }
@@ -503,11 +625,11 @@ func TestPrivateRemoteURL(t *testing.T) {
 func TestBeadworkWiring(t *testing.T) {
 	t.Parallel()
 	h, checkout := privateHost(t, "a", "b")
-	cfg, _, err := configFlags("note", nil, io.Discard, h)
+	cfg, flags, _, err := configFlags("note", nil, io.Discard, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := deps(cfg, h)
+	d := deps(cfg, flags, h)
 	if d.Beadwork == nil {
 		t.Fatal("no beadwork tracker for a project with a private remote")
 	}
@@ -529,7 +651,7 @@ func TestBeadworkWiring(t *testing.T) {
 	if got, want := strings.Fields(string(calls)), []string{wd, "sync", wd, "ready", "--json"}; !slices.Equal(got, want) {
 		t.Errorf("bw calls %q, want %q", got, want)
 	}
-	if deps(config.Config{}, h).Beadwork != nil {
+	if deps(config.Config{}, config.Flags{}, h).Beadwork != nil {
 		t.Error("a beadwork tracker with no private project")
 	}
 }
@@ -547,14 +669,14 @@ func TestPrivateRemoteMissing(t *testing.T) {
 	if !strings.Contains(errb.String(), want) {
 		t.Errorf("stderr %q, want %q", errb.String(), want)
 	}
-	cfg, _, err := configFlags("note", nil, &errb, h)
+	cfg, flags, _, err := configFlags("note", nil, &errb, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Projects.Repos["o/r"].Private != nil || cfg.Projects.PrivateOff["o/r"] != want[len("o/r: "):] {
 		t.Errorf("projects = %+v", cfg.Projects)
 	}
-	if d := deps(cfg, h); d.Beadwork != nil {
+	if d := deps(cfg, flags, h); d.Beadwork != nil {
 		t.Error("a beadwork tracker for a project whose private tracker is off")
 	}
 }

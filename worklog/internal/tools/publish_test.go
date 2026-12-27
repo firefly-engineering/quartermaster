@@ -269,3 +269,37 @@ func TestPublishAnywayListsWhatItIgnores(t *testing.T) {
 		t.Errorf("got\n%s", got)
 	}
 }
+
+func TestChoosePublishFlags(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		flags config.Flags
+		want  string
+	}{
+		{"no flags", config.Flags{}, "window run w1 publish r-7 /src/r /bin/worklog publish --force --confirm --date " + fixtureDate + " r-7\n"},
+		{"config and vault", config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"},
+			"window run w1 publish r-7 /src/r /bin/worklog publish --config /etc/worklog.toml --vault /repo --force --confirm --date " + fixtureDate + " r-7\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := vaultDeps(t, map[string]string{"r-7": recordSrc(t, "r-7",
+				"state: WAITING\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nws: /ws/x\nphase: refused\ngate: deny\n"+
+					"summary: 'publish refused: deny: a'\n", "", "")})
+			d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: "/src/r"}}}
+			h := newFakeRex(t)
+			h.workspaces(rex.Workspace{ID: "w1", Label: "r"})
+			d.Host.Rex, d.Exe, d.Flags = h.Client(), "/bin/worklog", tc.flags
+			vault, err := d.vault()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Choose(t.Context(), vault, fixtureDate, "r-7", record.ChoicePublish); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.Writes(); got != tc.want {
+				t.Errorf("rex writes:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}

@@ -466,6 +466,22 @@ func TestPromptSendReview(t *testing.T) {
 		}
 	})
 
+	t.Run("with Flags set", func(t *testing.T) {
+		t.Parallel()
+		h := newFakeRex(t)
+		d := sendDeps(t, map[string]string{id: src}, h)
+		d.Exe = "/bin/worklog"
+		d.Flags = config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"}
+
+		var out bytes.Buffer
+		if err := RunVerb(t.Context(), All(d), "send", []byte(`{"item":"`+id+`"}`), &out); err != nil {
+			t.Fatal(err)
+		}
+		if want := "window run w1 review " + id + " /src/web /bin/worklog review --config /etc/worklog.toml --vault /repo --date " + fixtureDate + " " + id + "\n"; h.Writes() != want {
+			t.Errorf("rex got\n%s\nwant\n%s", h.Writes(), want)
+		}
+	})
+
 	t.Run("with Exe empty", func(t *testing.T) {
 		t.Parallel()
 		h := newFakeRex(t)

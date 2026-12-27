@@ -8,6 +8,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
 
 // ritualRexDeps is ritualDeps with a fake rex whose session w1 has focus, and a worklog
@@ -53,6 +54,14 @@ func TestRitualOpen(t *testing.T) {
 	// action. Opening runs neither the action nor the check.
 	if want := "window run w1 ritual gcloud /home/me /bin/worklog ritual --run --date 2026-10-16 gcloud\n"; h.Writes() != want {
 		t.Errorf("writes:\n%s\nwant:\n%s", h.Writes(), want)
+	}
+	h.ClearCalls()
+	d.Flags = config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"}
+	if _, err := d.RitualOpen(t.Context(), "2026-10-16", "gcloud"); err != nil {
+		t.Fatalf("RitualOpen with flags: %v", err)
+	}
+	if want := "window run w1 ritual gcloud /home/me /bin/worklog ritual --config /etc/worklog.toml --vault /repo --run --date 2026-10-16 gcloud\n"; h.Writes() != want {
+		t.Errorf("writes with flags:\n%s\nwant:\n%s", h.Writes(), want)
 	}
 	if acted {
 		t.Error("RitualOpen ran the action")

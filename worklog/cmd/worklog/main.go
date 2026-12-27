@@ -44,7 +44,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmrun "github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
-	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
@@ -135,7 +134,7 @@ func usage(stderr io.Writer) int {
 	_, _ = fmt.Fprintln(stderr, "usage: worklog version\n"+
 		"       worklog serve [--config <file>] [--vault <repo>]\n"+
 		"       worklog note [--config <file>] [--vault <repo>] "+verbs+" [<json input>]\n"+
-		"       worklog send <vault> <date> <record-id>\n"+
+		"       worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <record-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
@@ -199,9 +198,6 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 	case "quota":
 		return quotaVerb(args[1:], stderr, h)
 	case "send":
-		if len(args) != 4 {
-			return usage(stderr)
-		}
 		return send(args[1:], stdout, stderr, h)
 	}
 	return usage(stderr)
@@ -211,7 +207,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 // developer edited is kept unless --force. It is refused when the config turns Obsidian's surface off.
 func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var force bool
-	cfg, rest, err := configFlagsWith("dashboard", args, stderr, h, func(fs *flag.FlagSet) {
+	cfg, flags, rest, err := configFlagsWith("dashboard", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.BoolVar(&force, "force", false, "overwrite a file you edited with the generated one")
 	})
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
@@ -220,7 +216,7 @@ func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		var in []byte
 		if in, err = json.Marshal(tools.DashboardInput{Force: force}); err == nil {
-			err = tools.RunVerb(context.Background(), tools.All(deps(cfg, h)), "dashboard", in, stdout)
+			err = tools.RunVerb(context.Background(), tools.All(deps(cfg, flags, h)), "dashboard", in, stdout)
 		}
 	}
 	if err != nil {
@@ -235,7 +231,7 @@ func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 // an action the developer invokes is a `worklog` of its own. Either form is refused when the config
 // turns the terminal's surface off.
 func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
-	cfg, rest, err := configFlags("dash", args, stderr, h)
+	cfg, flags, rest, err := configFlags("dash", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
 		return usage(stderr)
 	}
@@ -243,7 +239,7 @@ func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 		err = cfg.CheckSurface(config.Terminal)
 	}
 	if err == nil {
-		o := dashOptions(cfg, h)
+		o := dashOptions(cfg, flags, h)
 		live := false
 		if h.terminal != nil && h.getenv("TERM") != "dumb" {
 			o.Width, o.Height, live = h.terminal()
@@ -263,11 +259,12 @@ func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // dashOptions are the dashboard's, but for its terminal.
-func dashOptions(cfg config.Config, h host) dash.Options {
-	d := deps(cfg, h)
+func dashOptions(cfg config.Config, flags config.Flags, h host) dash.Options {
+	d := deps(cfg, flags, h)
+	flags.Vault = cfg.Vault.Repo
 	vault := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)
 	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Diff: d.RefusedDiff, Now: h.now,
-		Vault: vault, Invocable: func() error { return actsOn(vault, h) }, Note: actsBy(cfg.File, h),
+		Vault: vault, Flags: flags,
 		Command: func(args []string) (string, error) {
 			if h.exe == "" {
 				return "", errors.New("cannot find this worklog executable to run")
@@ -280,40 +277,6 @@ func dashOptions(cfg config.Config, h host) dash.Options {
 		},
 		Editor: editor(h), TempDir: h.tmp,
 	}
-}
-
-// actsOn is why no action of a dashboard of vault can be invoked, nil when one can. Its command
-// takes no --config and no --vault, so it writes to the vault of the default config, read here as
-// it is now: that must be the vault shown.
-func actsOn(vault string, h host) error {
-	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home), NoCheckouts: true})
-	if err != nil {
-		return fmt.Errorf("actions use the default config, which does not load: %w", err)
-	}
-	if cfg.Vault.Repo == "" {
-		return errors.New("actions use the default config, which sets no vault.repo")
-	}
-	if own := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir); !qmsend.SameDir(vault, own) {
-		return fmt.Errorf("actions write to the vault of the default config, %s, which is not the one shown", own)
-	}
-	return nil
-}
-
-// actsBy says that the actions of a dashboard of the config file shown are run by the default
-// config, "" when that is the same file.
-func actsBy(shown string, h host) string {
-	own := defaultConfigPath(h.getenv, h.home)
-	if shown == own {
-		return ""
-	}
-	a, err := os.Stat(shown)
-	if err == nil {
-		var b os.FileInfo
-		if b, err = os.Stat(own); err == nil && os.SameFile(a, b) {
-			return ""
-		}
-	}
-	return "actions run by the default config, " + own
 }
 
 // editor runs the developer's editor on a file: $VISUAL, else $EDITOR, nil when neither is set. It
@@ -334,7 +297,7 @@ func editor(h host) func(path string) *exec.Cmd {
 // once; the note of --date instead when given. Running it again changes nothing.
 func migrateVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
-	cfg, rest, err := configFlagsWith("migrate", args, stderr, h, func(fs *flag.FlagSet) {
+	cfg, flags, rest, err := configFlagsWith("migrate", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "migrate the note of this date, YYYY-MM-DD, not the latest of the old layout")
 	})
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
@@ -343,7 +306,7 @@ func migrateVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		var in []byte
 		if in, err = json.Marshal(tools.MigrateInput{Date: date}); err == nil {
-			err = tools.RunVerb(context.Background(), tools.All(deps(cfg, h)), "migrate", in, stdout)
+			err = tools.RunVerb(context.Background(), tools.All(deps(cfg, flags, h)), "migrate", in, stdout)
 		}
 	}
 	if err != nil {
@@ -353,20 +316,17 @@ func migrateVerb(args []string, stdout, stderr io.Writer, h host) int {
 	return 0
 }
 
-// send runs the ▶ button handler (spec §9.1) with the default configuration, and rex and jj
-// found by h. A rex not found stays "", which Send reports only once the date and id are
-// valid.
+// send runs the ▶ button handler (spec §9.1): --config and --vault before the first positional
+// argument load the configuration as other subcommands do, and rex and jj are found by h. A rex
+// not found stays "", which Send reports only once the date and id are valid.
 func send(args []string, stdout, stderr io.Writer, h host) int {
-	cfg, err := config.Load(config.Options{Home: h.home, DefaultPath: defaultConfigPath(h.getenv, h.home)})
-	if err == nil {
-		err = verifyPrivate(context.Background(), &cfg, h, stderr)
-	}
-	if err == nil && h.wake != nil {
-		h.wake.path = cfg.Bosun.Wake
+	cfg, flags, rest, err := configFlags("send", args, stderr, h)
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 3 {
+		return usage(stderr)
 	}
 	if err == nil {
 		var done string
-		if done, err = deps(cfg, h).Click(context.Background(), args[0], args[1], args[2]); err == nil {
+		if done, err = deps(cfg, flags, h).Click(context.Background(), rest[0], rest[1], rest[2]); err == nil {
 			_, err = fmt.Fprintln(stdout, done)
 		}
 	}
@@ -384,7 +344,7 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
 	var runHere bool
-	cfg, rest, err := configFlagsWith("ritual", args, stderr, h, func(fs *flag.FlagSet) {
+	cfg, flags, rest, err := configFlagsWith("ritual", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date of the note holding the ritual's item, YYYY-MM-DD; today when absent")
 		fs.BoolVar(&runHere, "run", false, "run the action here, then the check, instead of opening a tab for it")
 	})
@@ -395,7 +355,7 @@ func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
 		err = fmt.Errorf("not a date: %q", date)
 	}
 	if err == nil {
-		d := deps(cfg, h)
+		d := deps(cfg, flags, h)
 		if runHere {
 			var ran tools.RitualRan
 			if ran, err = d.RitualExec(context.Background(), date, rest[0]); err == nil {
@@ -427,7 +387,7 @@ func ritualVerb(args []string, stdout, stderr io.Writer, h host) int {
 // worker, or a merge asked for on the terminal. Not a tool: it waits on the developer.
 func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
-	cfg, rest, err := configFlagsWith("review", args, stderr, h, func(fs *flag.FlagSet) {
+	cfg, flags, rest, err := configFlagsWith("review", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
 	})
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 1 {
@@ -435,7 +395,7 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err == nil {
 		var res review.Result
-		if res, err = deps(cfg, h).Review(context.Background(), date, rest[0], h.stdin, stdout); err == nil {
+		if res, err = deps(cfg, flags, h).Review(context.Background(), date, rest[0], h.stdin, stdout); err == nil {
 			h.wake.mark()
 			_, err = fmt.Fprintln(stdout, res)
 		}
@@ -453,7 +413,7 @@ func reviewVerb(args []string, stdout, stderr io.Writer, h host) int {
 func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
 	var force, confirm bool
-	cfg, rest, err := configFlagsWith("publish", args, stderr, h, func(fs *flag.FlagSet) {
+	cfg, flags, rest, err := configFlagsWith("publish", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date naming the commit of the record's update, YYYY-MM-DD; today when absent")
 		fs.BoolVar(&force, "force", false, "publish past the deny, size and review gates")
 		fs.BoolVar(&confirm, "confirm", false, "with --force: show why the run was refused, and ask before publishing")
@@ -466,9 +426,9 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 		var warnings []string
 		yes := true
 		if confirm {
-			a, warnings, yes, err = deps(cfg, h).PublishAnyway(context.Background(), date, rest[0], h.stdin, stdout)
+			a, warnings, yes, err = deps(cfg, flags, h).PublishAnyway(context.Background(), date, rest[0], h.stdin, stdout)
 		} else {
-			a, warnings, err = deps(cfg, h).Publish(context.Background(), date, rest[0], force)
+			a, warnings, err = deps(cfg, flags, h).Publish(context.Background(), date, rest[0], force)
 		}
 		for _, w := range warnings {
 			_, _ = fmt.Fprintln(stderr, "worklog publish: warning:", w)
@@ -595,7 +555,7 @@ func decisionModule(cfg config.Config, h host) decision.Module {
 // reportsVerb is `worklog reports`: the sandboxed runs' report files no record has applied, as
 // JSON, `{"reports": {<record id>: <hash>}}`, for bosun's probe. It reads local state only.
 func reportsVerb(args []string, stdout, stderr io.Writer, h host) int {
-	cfg, rest, err := configFlags("reports", args, stderr, h)
+	cfg, flags, rest, err := configFlags("reports", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
 		return usage(stderr)
 	}
@@ -603,7 +563,7 @@ func reportsVerb(args []string, stdout, stderr io.Writer, h host) int {
 		var out struct {
 			Reports map[string]string `json:"reports"`
 		}
-		if out.Reports, err = deps(cfg, h).Reports(context.Background()); err == nil {
+		if out.Reports, err = deps(cfg, flags, h).Reports(context.Background()); err == nil {
 			err = json.NewEncoder(stdout).Encode(out)
 		}
 	}
@@ -658,8 +618,9 @@ func defaultConfigPath(getenv func(string) string, home string) string {
 var errUsage = errors.New("usage")
 
 // configFlags parses the --config and --vault flags of a subcommand, then loads the
-// configuration. It returns the arguments after the flags.
-func configFlags(name string, args []string, stderr io.Writer, h host) (config.Config, []string, error) {
+// configuration. It returns the flags given (resolved to absolute paths) and the arguments after
+// the flags.
+func configFlags(name string, args []string, stderr io.Writer, h host) (config.Config, config.Flags, []string, error) {
 	return configFlagsWith(name, args, stderr, h, func(*flag.FlagSet) {})
 }
 
@@ -705,11 +666,11 @@ func newConfigFlags(name string, stderr io.Writer) (fs *flag.FlagSet, cfgFile, v
 
 // configFlagsWith is configFlags for a subcommand with flags of its own, which extra defines
 // before the parse.
-func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra func(*flag.FlagSet)) (config.Config, []string, error) {
+func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra func(*flag.FlagSet)) (config.Config, config.Flags, []string, error) {
 	fs, cfgFile, vault := newConfigFlags(name, stderr)
 	extra(fs)
 	if err := fs.Parse(args); err != nil {
-		return config.Config{}, nil, errUsage // the flag package has said why
+		return config.Config{}, config.Flags{}, nil, errUsage // the flag package has said why
 	}
 	cfg, err := config.Load(config.Options{
 		Home:        h.home,
@@ -723,7 +684,16 @@ func configFlagsWith(name string, args []string, stderr io.Writer, h host, extra
 	if err == nil && h.wake != nil {
 		h.wake.path, h.wake.off = cfg.Bosun.Wake, fs.Lookup("no-wake").Value.String() == "true"
 	}
-	return cfg, fs.Args(), err
+	var flags config.Flags
+	if err == nil {
+		if *cfgFile != "" {
+			flags.Config = cfg.File
+		}
+		if *vault != "" {
+			flags.Vault = cfg.Vault.Repo
+		}
+	}
+	return cfg, flags, fs.Args(), err
 }
 
 // verifyPrivate refuses a project whose private remote has origin's URL (ADR 0017). Load checks
@@ -850,8 +820,8 @@ func hostTools(h host) hosttools.Tools {
 		JJ: hosttools.Program(h.path("jj"), h.environ), Git: hosttools.Program(h.path("git"), h.environ), GH: hosttools.Program(h.path("gh"), h.environ)}
 }
 
-// deps are the tools' dependencies, from the configuration and the host.
-func deps(cfg config.Config, h host) tools.Deps {
+// deps are the tools' dependencies, from the configuration, the flags it was given, and the host.
+func deps(cfg config.Config, flags config.Flags, h host) tools.Deps {
 	ht := hostTools(h)
 	var wrote func(string)
 	if h.wake != nil {
@@ -861,7 +831,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		GHCache:  ghcache.Open(cacheDir(h.getenv, h.home), ghcache.DefaultMaxAge, nil),
 		CacheDir: cacheDir(h.getenv, h.home),
 		StateDir: stateDir(h, "quartermaster", "worklog"),
-		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
+		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Flags: flags, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
 		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht, vmPaths(h, ht)), Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), TempDir: h.tmp, Decisions: decisionModule(cfg, h)}
@@ -993,7 +963,7 @@ func linearKeys(cfg config.Config, h host) map[string]tracker.Key {
 func jump(args []string, stdout, stderr io.Writer, h host) int {
 	var date string
 	var back bool
-	cfg, rest, err := configFlagsWith("jump", args, stderr, h, func(fs *flag.FlagSet) {
+	cfg, flags, rest, err := configFlagsWith("jump", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date of the note holding the item, YYYY-MM-DD; today when absent")
 		fs.BoolVar(&back, "back", false, "return to where focus was before its last change")
 	})
@@ -1006,7 +976,7 @@ func jump(args []string, stdout, stderr io.Writer, h host) int {
 		if !back {
 			target = rest[0]
 		}
-		out, err = deps(cfg, h).Jump(context.Background(), date, target, back)
+		out, err = deps(cfg, flags, h).Jump(context.Background(), date, target, back)
 	}
 	if err == nil {
 		_, err = fmt.Fprintln(stdout, "focused", out.Pane)
@@ -1020,7 +990,7 @@ func jump(args []string, stdout, stderr io.Writer, h host) int {
 
 // serve runs the MCP server on stdin and stdout until the client disconnects.
 func serve(args []string, stderr io.Writer, h host) int {
-	cfg, rest, err := configFlags("serve", args, stderr, h)
+	cfg, flags, rest, err := configFlags("serve", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && len(rest) > 0 {
 		return usage(stderr)
 	}
@@ -1031,7 +1001,7 @@ func serve(args []string, stderr io.Writer, h host) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	h.wake = nil // the server's tools are the agents', not the developer's
-	s, err := server.New(version, tools.All(deps(cfg, h))...)
+	s, err := server.New(version, tools.All(deps(cfg, flags, h))...)
 	if err == nil {
 		err = s.Run(ctx, &mcp.StdioTransport{})
 	}
@@ -1048,7 +1018,7 @@ func note(args []string, stdout, stderr io.Writer, h host) int {
 	if code, ok := noteHelp(args, stdout, stderr); ok {
 		return code
 	}
-	cfg, rest, err := configFlags("note", args, stderr, h)
+	cfg, flags, rest, err := configFlags("note", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && (len(rest) == 0 || len(rest) > 2) {
 		return usage(stderr)
 	}
@@ -1060,7 +1030,7 @@ func note(args []string, stdout, stderr io.Writer, h host) int {
 	if len(rest) == 2 {
 		input = []byte(rest[1])
 	}
-	err = tools.RunVerb(context.Background(), tools.All(deps(cfg, h)), rest[0], input, stdout)
+	err = tools.RunVerb(context.Background(), tools.All(deps(cfg, flags, h)), rest[0], input, stdout)
 	if errors.Is(err, tools.ErrUnknownVerb) {
 		return usage(stderr)
 	}

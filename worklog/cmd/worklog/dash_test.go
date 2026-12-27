@@ -2,16 +2,18 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dash"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // With no terminal, `dash` prints the view once and exits; a vault that is not there fails it.
@@ -79,11 +81,11 @@ func writeConfig(t *testing.T, h host, repo string, more ...string) {
 // dashOf is the options of `worklog dash` with args.
 func dashOf(t *testing.T, h host, args ...string) dash.Options {
 	t.Helper()
-	cfg, _, err := configFlags("dash", args, io.Discard, h)
+	cfg, flags, _, err := configFlags("dash", args, io.Discard, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dashOptions(cfg, h)
+	return dashOptions(cfg, flags, h)
 }
 
 // An action runs this worklog with its arguments and nothing on its standard input; a failure is
@@ -110,54 +112,63 @@ func TestDashRunsThisWorklog(t *testing.T) {
 	}
 }
 
-// The commands write to the default config's vault, so no action is invoked on another: one named by
-// --vault or --config, or left behind by a config changed while the dashboard is up.
-func TestDashActsOnTheConfiguredVaultAlone(t *testing.T) {
+// The dashboard passes --config when it was given one, and always passes --vault with the repo it
+// loaded, as absolute paths, to every action it runs, answers included.
+func TestDashPassesConfigAndVaultFlags(t *testing.T) {
 	t.Parallel()
 	h, repo := dashHost(t, "exit 0\n")
 	other := dashVault(t)
-	file := func(repo string) string {
-		p := filepath.Join(t.TempDir(), "worklog.toml")
-		if err := os.WriteFile(p, []byte("[vault]\nrepo = "+strconv.Quote(repo)+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
+	relRepo := filepath.Join(h.cwd, "rel-repo")
+	if err := os.MkdirAll(filepath.Join(relRepo, "notes", "items"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	link, linked := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "linked.toml")
-	if err := errors.Join(os.Symlink(repo, link), os.Symlink(defaultConfigPath(h.getenv, h.home), linked)); err != nil {
+	homeRepo := filepath.Join(h.home, "home-repo")
+	if err := os.MkdirAll(filepath.Join(homeRepo, "worklog", "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	relCfg := filepath.Join(h.cwd, "other.toml")
+	if err := os.WriteFile(relCfg, []byte("[vault]\nrepo = "+strconv.Quote(other)+"\ndir = \"notes\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		args []string
-		ok   bool
-		note bool // that the actions run by another config than the one shown
+		name      string
+		args      []string
+		wantFlags config.Flags
+		wantVault string
 	}{
-		{"no flag", nil, true, false},
-		{"--vault, the same", []string{"--vault", link}, true, false},
-		{"--config, the default file", []string{"--config", linked}, true, false},
-		{"--config, the same vault", []string{"--config", file(repo)}, true, true},
-		{"--vault, another", []string{"--vault", other}, false, false},
-		{"--config, another vault", []string{"--config", file(other)}, false, true},
+		{"no flag", nil, config.Flags{Vault: repo}, filepath.Join(repo, "worklog")},
+		{"relative --vault", []string{"--vault", "rel-repo"}, config.Flags{Vault: relRepo}, filepath.Join(relRepo, "worklog")},
+		{"tilde --vault", []string{"--vault", "~/home-repo"}, config.Flags{Vault: homeRepo}, filepath.Join(homeRepo, "worklog")},
+		{"relative --config", []string{"--config", "other.toml"}, config.Flags{Config: relCfg, Vault: other}, filepath.Join(other, "notes")},
+		{"relative --config and --vault", []string{"--config", "other.toml", "--vault", "rel-repo"}, config.Flags{Config: relCfg, Vault: relRepo}, filepath.Join(relRepo, "notes")},
 	} {
 		o := dashOf(t, h, tc.args...)
-		if err := o.Invocable(); (err == nil) != tc.ok {
-			t.Errorf("%s: %v", tc.name, err)
-		}
-		if got := strings.Contains(o.Note, defaultConfigPath(h.getenv, h.home)); got != tc.note {
-			t.Errorf("%s: note %q", tc.name, o.Note)
+		if o.Flags != tc.wantFlags || o.Vault != tc.wantVault {
+			t.Errorf("%s: flags %+v vault %q, want %+v %q", tc.name, o.Flags, o.Vault, tc.wantFlags, tc.wantVault)
 		}
 	}
-	o := dashOf(t, h)
-	writeConfig(t, h, other)
-	if err := o.Invocable(); err == nil || !strings.Contains(err.Error(), other) {
-		t.Errorf("the config changed: %v", err)
-	}
-	if err := os.Remove(defaultConfigPath(h.getenv, h.home)); err != nil {
-		t.Fatal(err)
-	}
-	if err := o.Invocable(); err == nil {
-		t.Error("no config: no error")
+
+	// Every action of a dashboard started with --config and --vault carries them, answers included.
+	o := dashOf(t, h, "--config", "other.toml", "--vault", "rel-repo")
+	vault := filepath.Join(relRepo, "notes")
+	for _, tc := range []struct {
+		verb viewmodel.Verb
+		text string
+		want []string
+	}{
+		{viewmodel.VerbSend, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
+		{viewmodel.VerbDiscuss, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
+		{viewmodel.VerbReview, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
+		{viewmodel.VerbJump, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
+		{viewmodel.VerbRitual, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
+		{viewmodel.VerbSendBack, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7--send-back"}},
+		{viewmodel.VerbPublishAnyway, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7--publish-anyway"}},
+		{viewmodel.VerbAnswer, "use b", []string{"note", "--config", relCfg, "--vault", relRepo, "transition", `{"date":"2026-10-19","item":"web-7","summary":"answer: use b","to":"WAITING"}`}},
+	} {
+		got, err := viewmodel.Action{Verb: tc.verb, ID: "web-7"}.Command(o.Vault, o.Flags, "2026-10-19", tc.text)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %q, %v; want %q", tc.verb, got, err, tc.want)
+		}
 	}
 }
 

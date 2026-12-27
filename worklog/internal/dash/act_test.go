@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel/viewtest"
@@ -42,7 +43,6 @@ func acting(t *testing.T) (m *program, c *commands, vault string) {
 	o, vault := fixture(t)
 	c = &commands{began: make(chan []string, 9), end: make(chan ended, 9)}
 	o.Vault, o.Command, o.TempDir = vault, c.run, t.TempDir()
-	o.Invocable = func() error { return nil }
 	return started(t, o), c, vault
 }
 
@@ -117,6 +117,7 @@ func lacks(t *testing.T, m *program, not ...string) {
 func TestEveryVerbRunsItsCommand(t *testing.T) {
 	t.Parallel()
 	m, c, vault := acting(t)
+	m.o.Flags = config.Flags{Config: "/cfg/other.toml", Vault: "/repo"}
 	in := viewmodel.In{Day: viewtest.Day, Config: viewtest.Config()}
 	for _, x := range viewtest.Cases {
 		src, err := x.Source()
@@ -134,14 +135,14 @@ func TestEveryVerbRunsItsCommand(t *testing.T) {
 	seen := map[viewmodel.Verb]bool{}
 	for _, x := range viewtest.Cases {
 		for i, verb := range x.Actions {
-			want := []string{"send", vault, "2026-12-20", x.ID}
+			want := []string{"send", "--config", "/cfg/other.toml", "--vault", "/repo", vault, "2026-12-20", x.ID}
 			switch verb {
 			case viewmodel.VerbSendBack:
-				want[3] += "--send-back"
+				want[7] += "--send-back"
 			case viewmodel.VerbPublishAnyway:
-				want[3] += "--publish-anyway"
+				want[7] += "--publish-anyway"
 			case viewmodel.VerbAnswer:
-				want = []string{"note", "transition", `{"date":"2026-12-20","item":"` + x.ID + `","summary":"answer: a \"table\"","to":"WAITING"}`}
+				want = []string{"note", "--config", "/cfg/other.toml", "--vault", "/repo", "transition", `{"date":"2026-12-20","item":"` + x.ID + `","summary":"answer: a \"table\"","to":"WAITING"}`}
 			}
 			for _, detail := range []bool{false, true} {
 				on(t, m, x.ID)
@@ -354,15 +355,6 @@ func TestHungCommandIsGivenUp(t *testing.T) {
 	shows(t, m, "a table")
 }
 
-func TestNoteIsShownAllAlong(t *testing.T) {
-	t.Parallel()
-	m, _, _ := acting(t)
-	m.o.Note = "actions run by another"
-	shows(t, m, "read at 09:00:00; actions run by another")
-	typed(m, "enter")
-	shows(t, m, "actions run by another")
-}
-
 // A dialog is of the record it was opened on, whatever the rows do meanwhile.
 func TestDialogKeepsItsRecord(t *testing.T) {
 	t.Parallel()
@@ -476,25 +468,13 @@ func TestNothingToInvoke(t *testing.T) {
 	typed(m, "down")
 	lacks(t, m, "offers no action")
 
-	// Another vault than the one the commands write to: said before anything is typed, and looked at
-	// again when the command starts.
-	m.o.Invocable = func() error { return errors.New("not the configured vault") }
+	// The answer that did not get through is there to send again.
 	on(t, m, "api-4")
-	typed(m, "a")
-	shows(t, m, "not the configured vault")
-	if m.dialog != nil {
-		t.Error("a dialog opens")
-	}
-	m.o.Invocable = func() error { return nil }
 	typed(m, "a", "2")
 	text(m, "yes")
-	m.o.Invocable = func() error { return errors.New("not the configured vault") }
-	m.Update(typed(m, "enter")())
-	c.none(t)
-	shows(t, m, "! answer api-4 failed: not the configured vault")
+	c.ran(t, m, typed(m, "enter"), ended{err: errors.New("boom")})
+	shows(t, m, "! answer api-4 failed: boom")
 
-	// The answer that did not get through is there to send again.
-	m.o.Invocable = func() error { return nil }
 	m.Update(m.look()())
 	on(t, m, "api-4")
 	typed(m, "a", "2")
@@ -662,7 +642,7 @@ func TestRunEditsAndQuits(t *testing.T) {
 	t.Parallel()
 	o, vault := fixture(t)
 	c := &commands{began: make(chan []string, 1), end: make(chan ended, 1)}
-	o.Vault, o.Command, o.TempDir, o.Invocable = vault, c.run, t.TempDir(), func() error { return nil }
+	o.Vault, o.Command, o.TempDir = vault, c.run, t.TempDir()
 	path := filepath.Join(t.TempDir(), "editor")
 	if err := exectest.WriteScript(path, "echo THE-EDITOR; echo edited > \"$1\"\n"); err != nil {
 		t.Fatal(err)

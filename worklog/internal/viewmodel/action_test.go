@@ -4,31 +4,36 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	vm "github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 func TestCommand(t *testing.T) {
 	t.Parallel()
+	both := config.Flags{Config: "/cfg/other.toml", Vault: "/repo"}
 	for _, tc := range []struct {
-		verb vm.Verb
-		text string
-		want []string // nil for a refusal
+		verb  vm.Verb
+		flags config.Flags
+		text  string
+		want  []string // nil for a refusal
 	}{
-		{vm.VerbSend, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
-		{vm.VerbReview, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
-		{vm.VerbJump, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
-		{vm.VerbSendBack, "", []string{"send", "/vault", "2026-12-20", "web-7--send-back"}},
-		{vm.VerbPublishAnyway, "", []string{"send", "/vault", "2026-12-20", "web-7--publish-anyway"}},
-		{vm.VerbAnswer, " use \"b\" ", []string{"note", "transition", `{"date":"2026-12-20","item":"web-7","summary":"answer: use \"b\"","to":"WAITING"}`}},
-		{vm.VerbAnswer, " ", nil},
-		{vm.VerbAnswer, "one\ntwo", nil},
-		{vm.VerbSend, "hello", nil},
+		{vm.VerbSend, config.Flags{}, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
+		{vm.VerbReview, config.Flags{Vault: "/repo"}, "", []string{"send", "--vault", "/repo", "/vault", "2026-12-20", "web-7"}},
+		{vm.VerbJump, config.Flags{Config: "/cfg/other.toml"}, "", []string{"send", "--config", "/cfg/other.toml", "/vault", "2026-12-20", "web-7"}},
+		{vm.VerbSendBack, both, "", []string{"send", "--config", "/cfg/other.toml", "--vault", "/repo", "/vault", "2026-12-20", "web-7--send-back"}},
+		{vm.VerbPublishAnyway, both, "", []string{"send", "--config", "/cfg/other.toml", "--vault", "/repo", "/vault", "2026-12-20", "web-7--publish-anyway"}},
+		{vm.VerbAnswer, config.Flags{}, " use \"b\" ", []string{"note", "transition", `{"date":"2026-12-20","item":"web-7","summary":"answer: use \"b\"","to":"WAITING"}`}},
+		{vm.VerbAnswer, config.Flags{Vault: "/repo"}, "use b", []string{"note", "--vault", "/repo", "transition", `{"date":"2026-12-20","item":"web-7","summary":"answer: use b","to":"WAITING"}`}},
+		{vm.VerbAnswer, both, "use b", []string{"note", "--config", "/cfg/other.toml", "--vault", "/repo", "transition", `{"date":"2026-12-20","item":"web-7","summary":"answer: use b","to":"WAITING"}`}},
+		{vm.VerbAnswer, both, " ", nil},
+		{vm.VerbAnswer, both, "one\ntwo", nil},
+		{vm.VerbSend, both, "hello", nil},
 	} {
 		a := vm.Action{Verb: tc.verb, ID: "web-7"}
-		got, err := a.Command("/vault", "2026-12-20", tc.text)
+		got, err := a.Command("/vault", tc.flags, "2026-12-20", tc.text)
 		if !slices.Equal(got, tc.want) || (err != nil) != (tc.want == nil) {
-			t.Errorf("%s %q: %q, %v, want %q", tc.verb, tc.text, got, err, tc.want)
+			t.Errorf("%s %+v %q: %q, %v, want %q", tc.verb, tc.flags, tc.text, got, err, tc.want)
 		}
 		if a.NeedsText() != (tc.verb == vm.VerbAnswer) || a.Confirms() != (tc.verb == vm.VerbPublishAnyway) {
 			t.Errorf("%s: needs a text %v, confirms %v", tc.verb, a.NeedsText(), a.Confirms())

@@ -93,7 +93,7 @@ func TestAttentionAsksTheQuestion(t *testing.T) {
 func TestAnswerActionIsAVerb(t *testing.T) {
 	t.Parallel()
 	d := sendDeps(t, map[string]string{"web-7": recordSrc(t, "web-7", attended["triage-asks"], "", "")}, newFakeRex(t))
-	args, err := viewmodel.Action{Verb: viewmodel.VerbAnswer, ID: "web-7"}.Command("", fixtureDate, "the second one")
+	args, err := viewmodel.Action{Verb: viewmodel.VerbAnswer, ID: "web-7"}.Command("", config.Flags{}, fixtureDate, "the second one")
 	if err != nil || len(args) != 3 || args[0] != "note" {
 		t.Fatalf("command %q, %v", args, err)
 	}

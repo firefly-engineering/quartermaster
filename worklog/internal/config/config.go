@@ -935,6 +935,26 @@ type Options struct {
 	NoCheckouts bool   // skip inspecting checkouts on disk (for `config check`)
 }
 
+// Flags are the --config and --vault overrides handed to a worklog subcommand, each an absolute
+// path when set. An empty field means that flag is omitted.
+type Flags struct {
+	Config string // --config <file>
+	Vault  string // --vault <repo>
+}
+
+// Command returns the arguments for running worklog subcommand cmd with f's flags before rest.
+func (f Flags) Command(cmd string, rest ...string) []string {
+	out := make([]string, 0, 1+4+len(rest))
+	out = append(out, cmd)
+	if f.Config != "" {
+		out = append(out, "--config", f.Config)
+	}
+	if f.Vault != "" {
+		out = append(out, "--vault", f.Vault)
+	}
+	return append(out, rest...)
+}
+
 // Defaults returns the built-in configuration, before `~` expansion.
 func Defaults() Config {
 	return Config{

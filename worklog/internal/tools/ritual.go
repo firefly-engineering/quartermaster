@@ -129,7 +129,7 @@ func (d Deps) RitualOpen(ctx context.Context, date, name string) (RitualOpened, 
 	if d.Exe == "" {
 		return RitualOpened{}, errors.New("ritual: cannot find this worklog executable to run in the tab")
 	}
-	argv := []string{d.Exe, "ritual", "--run"}
+	argv := append([]string{d.Exe}, d.Flags.Command("ritual", "--run")...)
 	if date != "" {
 		argv = append(argv, "--date", date)
 	}
