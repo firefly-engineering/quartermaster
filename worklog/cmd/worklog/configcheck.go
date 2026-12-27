@@ -1,9 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"strconv"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
@@ -12,7 +16,8 @@ import (
 )
 
 // configVerb is `worklog config check [--config <file>]`: it loads the configuration as every
-// other verb does, prints nothing but a line per deprecated key and exits 0 when it loads, and
+// other verb does, prints nothing but a line per deprecated key, and one for a file that does not
+// state its surfaces, and exits 0 when it loads, and
 // prints the loader's error, or what a dispatch would refuse of its environments, and exits 1
 // otherwise. It touches no vault, state directory, checkout or program on PATH.
 func configVerb(args []string, stderr io.Writer, h host) int {
@@ -25,12 +30,13 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return usage(stderr)
 	}
-	cfg, err := config.Load(config.Options{
+	opts := config.Options{
 		Home:        h.home,
 		DefaultPath: defaultConfigPath(h.getenv, h.home),
 		Config:      absolute(*cfgFile, h.cwd),
 		NoCheckouts: true,
-	})
+	}
+	cfg, err := config.Load(opts)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
 		return 1
@@ -46,6 +52,17 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	}
 	for _, w := range cfg.Warnings {
 		_, _ = fmt.Fprintln(stderr, "worklog config check: warning:", w)
+	}
+	if cfg.Dashboard.Surfaces == nil {
+		// With no file there is nothing to add the key to.
+		if _, err := os.Stat(cmp.Or(opts.Config, opts.DefaultPath)); err == nil {
+			var on []string
+			for _, s := range config.Unstated() {
+				on = append(on, strconv.Quote(string(s)))
+			}
+			_, _ = fmt.Fprintf(stderr, "worklog config check: notice: no key says which surfaces are on, so the two from before it are:"+
+				" [dashboard] surfaces = [%s] states that, and leaving one out turns it off\n", strings.Join(on, ", "))
+		}
 	}
 	return 0
 }

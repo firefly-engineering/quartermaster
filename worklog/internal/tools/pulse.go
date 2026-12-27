@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
@@ -15,6 +16,7 @@ const (
 	PulseWritten   = "written"
 	PulseUnchanged = "unchanged"
 	PulseKept      = "kept"
+	PulseOff       = "off"
 )
 
 // PulseInput is pulse's input: what only bosun knows. The rest the records say.
@@ -44,17 +46,17 @@ type PulseWindow struct {
 // PulseOutput is pulse's result.
 type PulseOutput struct {
 	Verdict   string `json:"verdict" jsonschema:"AFK ok, quick unblock or design session"`
-	Result    string `json:"result" jsonschema:"written (the block changed), unchanged (it says the same, so the page is not touched) or kept (the page has no pulse markers: the developer's layout)"`
+	Result    string `json:"result" jsonschema:"written (the block changed), unchanged (it says the same, so the page is not touched), kept (the page has no pulse markers: the developer's layout) or off (the obsidian surface is off, so no page is written)"`
 	Committed bool   `json:"committed" jsonschema:"the page was committed as one jj change"`
 	Skipped   string `json:"skipped,omitempty" jsonschema:"why it was not committed"`
-	NotKept   string `json:"budgets_not_kept,omitempty" jsonschema:"why the cap and the budgets could not be kept for worklog dash, which goes on showing the previous ones; the page is up to date all the same"`
+	NotKept   string `json:"budgets_not_kept,omitempty" jsonschema:"why the cap and the budgets could not be kept for worklog dash, which goes on showing the previous ones; the rest is done all the same"`
 }
 
-// pulse rewrites the pulse block of Dashboard.md (ADR 0022) and nothing else on the page: the
-// pipeline and what is on the developer from the records, the cap and the budgets from the input.
-// A block that differs only in its time is not rewritten, so a tick that changes nothing commits
-// nothing. A page not generated yet is created, with the block. The input is kept in the state
-// directory for the terminal dashboard (DashboardView), which is no reason to fail when it cannot be.
+// pulse brings what each surface that is on shows of the pulse up to date (ADR 0022): the pipeline and
+// what is on the developer from the records, the cap and the budgets from the input. For Obsidian it
+// is the pulse block of Dashboard.md (writePulse); for the terminal dashboard the input alone, kept in
+// the state directory (DashboardView), which is no reason to fail when it cannot be. A surface that is
+// off is no failure either: bosun calls this each tick, whatever is on.
 func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	if _, err := d.vault(); err != nil {
 		return PulseOutput{}, err
@@ -65,9 +67,28 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	} // a record that does not parse is no reason to leave the pulse stale
 	kept := keptPulse{At: d.today(), PulseInput: in}
 	p := viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model()}).Pulse
+	out := PulseOutput{Verdict: p.Verdict(), Result: PulseOff}
+	if d.Config.Shows(config.Obsidian) {
+		res, result, err := d.writePulse(ctx, p)
+		if err != nil {
+			return PulseOutput{}, fmt.Errorf("pulse: %w", err)
+		}
+		out.Result, out.Committed, out.Skipped = result, res.Committed, res.Skipped
+	}
+	if d.Config.Shows(config.Terminal) {
+		if err := d.keepPulse(kept); err != nil {
+			out.NotKept = err.Error()
+		}
+	}
+	return out, nil
+}
+
+// writePulse rewrites the pulse block of Dashboard.md and nothing else on the page. A block that
+// differs only in its time is not rewritten, so a tick that changes nothing commits nothing. A page
+// not generated yet is created, with the block.
+func (d Deps) writePulse(ctx context.Context, p viewmodel.Pulse) (res engine.FilesResult, result string, err error) {
 	block := dashboard.Render(p)
-	result := PulseUnchanged
-	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
+	res, err = d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
 		func(r engine.Reader) (engine.Plan, error) {
 			plan := engine.Plan{Headline: p.Verdict()}
 			cur, existed, err := r.Read(dashboard.PageFile)
@@ -89,12 +110,5 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 			}
 			return plan, nil
 		})
-	if err != nil {
-		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
-	}
-	out := PulseOutput{Verdict: p.Verdict(), Result: result, Committed: res.Committed, Skipped: res.Skipped}
-	if err := d.keepPulse(kept); err != nil {
-		out.NotKept = err.Error()
-	}
-	return out, nil
+	return res, result, err
 }

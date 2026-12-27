@@ -63,12 +63,13 @@ func dashVault(t *testing.T) (repo string) {
 	return repo
 }
 
-func writeConfig(t *testing.T, h host, repo string) {
+// writeConfig makes h's default config name the vault of repo; more follows it in the file.
+func writeConfig(t *testing.T, h host, repo string, more ...string) {
 	t.Helper()
 	path := defaultConfigPath(h.getenv, h.home)
 	err := os.MkdirAll(filepath.Dir(path), 0o755)
 	if err == nil {
-		err = os.WriteFile(path, []byte("[vault]\nrepo = "+strconv.Quote(repo)+"\n"), 0o644)
+		err = os.WriteFile(path, []byte("[vault]\nrepo = "+strconv.Quote(repo)+"\n"+strings.Join(more, "")), 0o644)
 	}
 	if err != nil {
 		t.Fatal(err)

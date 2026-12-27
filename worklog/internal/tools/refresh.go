@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
@@ -58,7 +59,7 @@ func (d Deps) refresh(ctx context.Context, in RefreshInput) (RefreshOutput, erro
 	if err != nil {
 		return RefreshOutput{}, plan.Interrupted(err)
 	}
-	cmdID, err := shellCommandID(vault)
+	cmdID, err := d.shellCommandID(vault)
 	if err != nil {
 		return RefreshOutput{}, plan.Interrupted(err)
 	}
@@ -167,10 +168,14 @@ func (d Deps) router() tracker.Router {
 }
 
 // ritualRunURL is the function that gives a ritual record's ▶ URL (note.RunURL): the vault's
-// Shell commands command run with the record's id. It gives "" when the vault names no command or
-// the config no vault name, so a ritual then has no ▶.
+// Shell commands command run with the record's id. It gives "" when there is no command
+// (shellCommandID) or the config no vault name, so a ritual then has no ▶. It is nil when
+// Obsidian's surface is off: a ritual then keeps the ▶ it has, as every record does.
 func (d Deps) ritualRunURL(vault, date string) (func(id string) string, error) {
-	cmdID, err := shellCommandID(vault)
+	if !d.Config.Shows(config.Obsidian) {
+		return nil, nil
+	}
+	cmdID, err := d.shellCommandID(vault)
 	if err != nil {
 		return nil, err
 	}

@@ -86,8 +86,9 @@ The self-contained text a work item sends to a session, kept in its **record**'s
 
 ## Button
 
-A **record**'s action link, which makes Obsidian run `worklog send` for it. Every open record
-has one, and what it does depends on the record when clicked: review its PR, send its
+A **record**'s action link, which makes Obsidian run `worklog send` for it; the terminal's
+**surface** runs the same command from a key. Every open record
+has one while Obsidian's surface is on, and what it does depends on the record when clicked: review its PR, send its
 **prompt**, or start a discussion about it with an agent
 ([ADR 0022](docs/adr/0022-the-dashboard-says-what-to-do-next.md)).
 
@@ -338,7 +339,7 @@ See **Note**: the day's note, which says what the day was and holds no work item
 
 A way the developer sees the **dashboard** and acts on it: Obsidian's generated files, the
 terminal dashboard in rex, the `attention` tool. A surface shows the one view model and invokes
-verbs; it holds no rule ([ADR 0031](docs/adr/0031-a-surface-shows-one-view-model-and-invokes-verbs.md)).
+verbs; it holds no rule. The config turns Obsidian's and the terminal's on; `attention` is always there ([ADR 0031](docs/adr/0031-a-surface-shows-one-view-model-and-invokes-verbs.md)).
 
 ## Dashboard
 

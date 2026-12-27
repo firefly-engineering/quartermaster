@@ -42,7 +42,7 @@ func (d Deps) write(ctx context.Context, date, tool string, e edit) (engine.Resu
 	if !note.IsDate(date) {
 		return engine.Result{}, JournalWritten{}, fmt.Errorf("not a date: %q, want YYYY-MM-DD", date)
 	}
-	id, err := shellCommandID(vault)
+	id, err := d.shellCommandID(vault)
 	if err != nil {
 		return engine.Result{}, JournalWritten{}, err
 	}

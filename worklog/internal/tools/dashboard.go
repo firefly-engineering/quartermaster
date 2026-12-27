@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 )
@@ -84,8 +85,12 @@ func (d Deps) upkeep(r engine.Reader, mode dashboard.Mode) (writes []engine.Writ
 // dashboard writes Work items.base, Dashboard.md and Projects.md at the vault's root (ADR 0021),
 // the folder beside the dated notes and `items/`, and the CSS snippet and the manifest under
 // `.obsidian/`. The parts of a file that the developer edited are kept unless force; the others
-// are regenerated (dashboard.Upkeep). A second run changes nothing.
+// are regenerated (dashboard.Upkeep). A second run changes nothing. With Obsidian's surface off it is
+// refused, forced or not: projects_active then makes and completes Projects.md, which is the store's.
 func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput, error) {
+	if err := d.Config.CheckSurface(config.Obsidian); err != nil {
+		return DashboardOutput{}, fmt.Errorf("dashboard: %w, so its files are not written; `worklog note active` keeps %s", err, dashboard.ProjectsFile)
+	}
 	vault, err := d.vault()
 	if err != nil {
 		return DashboardOutput{}, err
@@ -130,8 +135,12 @@ func (d Deps) dashboard(ctx context.Context, in DashboardInput) (DashboardOutput
 }
 
 // keepDashboard brings the dashboard files that exist up to this binary's, as refresh does each
-// time, and returns the warnings: what it kept of the developer's, and what is missing.
+// time, and returns the warnings: what it kept of the developer's, and what is missing. With
+// Obsidian's surface off it leaves them as they are.
 func (d Deps) keepDashboard(ctx context.Context, date string) []string {
+	if !d.Config.Shows(config.Obsidian) {
+		return nil
+	}
 	var warnings []string
 	if _, err := d.engine().MutateFiles(ctx, date, "refresh", func(r engine.Reader) (engine.Plan, error) {
 		writes, _, w, err := d.upkeep(r, dashboard.Refresh)

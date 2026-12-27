@@ -130,7 +130,8 @@ const passed = "check passed"
 // record of a due ritual keeps its state and takes the new reason. A ritual whose check passed
 // moves its open record to `DONE`, and one with no record, or a settled one, writes nothing. A
 // record of a ritual no longer configured stays as it is. runURL gives the ▶ URL of a ritual
-// record by its id, "" for none (a vault with no Shell commands id). It returns a line for each
+// record by its id, "" for none (a vault with no Shell commands id); nil makes none and leaves
+// the one a record has (Obsidian's surface is off). It returns a line for each
 // record it changed.
 func Apply(tx *record.Tx, date string, rs []config.Ritual, states []State, runURL func(id string) string) ([]string, error) {
 	if len(rs) != len(states) {
@@ -170,8 +171,10 @@ func Apply(tx *record.Tx, date string, rs []config.Ritual, states []State, runUR
 			}
 			r.Title = title
 			r.SetSummary(st.Why)
-			r.Run = ""
-			if len(rs[i].Action.Argv) > 0 && runURL != nil {
+			switch {
+			case len(rs[i].Action.Argv) == 0:
+				r.Run = ""
+			case runURL != nil:
 				r.Run = runURL(id)
 			}
 		case r != nil && !settled:

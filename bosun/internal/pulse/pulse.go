@@ -1,5 +1,6 @@
 // Package pulse is bosun's last step of a tick (docs/bosun.md, The pulse, ADR 0022): it reads
-// each configured quota's budget and tells the worklog to rewrite the dashboard's pulse block.
+// each configured quota's budget and tells the worklog, which brings the
+// pulse up to date on each surface that is on.
 // The worklog counts the records and decides the verdict; bosun brings the cap and the budgets.
 package pulse
 
@@ -56,7 +57,7 @@ func (p Pass) Run(ctx context.Context) error {
 		return fmt.Errorf("pulse: %w", err)
 	}
 	if res.NotKept != "" {
-		_, err = fmt.Fprintf(p.Out, "pulse: written, but its budgets were not kept for worklog dash: %s\n", res.NotKept)
+		_, err = fmt.Fprintf(p.Out, "pulse: its budgets were not kept for worklog dash: %s\n", res.NotKept)
 	}
 	return err
 }

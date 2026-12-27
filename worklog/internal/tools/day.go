@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -67,7 +68,7 @@ func (d Deps) dayOpen(ctx context.Context, _ DayOpenInput) (DayOpenOutput, error
 			}
 			return fresh, fmt.Sprintf("open from %s, %d objectives carried", prevDate, len(rows)), nil
 		}
-		out, headline, a, err := openPrepared(n, src, r, prevDate, at, rows)
+		out, headline, a, err := d.openPrepared(n, src, r, prevDate, at, rows)
 		prepared, added = true, a
 		return out, headline, err
 	})
@@ -104,7 +105,7 @@ func (d Deps) freshJournal(vault string, now time.Time) (fresh []byte, prevDate 
 	}
 	r := note.Renderer{Vault: d.Config.Vault.Name, Date: today}
 	fresh, err = r.Journal(note.Journal{
-		Date: today, Previous: prevDate, Rows: rows, Day: daySections(),
+		Date: today, Previous: prevDate, Rows: rows, Day: d.daySections(),
 		Status: note.StatusUnit{Time: now.Format(note.ClockLayout), Label: openLabel, Text: openStatus(prevDate, len(rows))},
 	})
 	if err != nil {
@@ -175,11 +176,11 @@ func objectiveViews(n *note.Note) []ObjectiveView {
 
 // openPrepared opens n, today's note prepared ahead, from src: it adds each of rows, the previous
 // note's unmet objectives (of date prev), that n does not hold yet, by its objective's text
-// without a refined stamp, after its last row, and the day sections it lacks (addDaySections),
+// without a refined stamp, after its last row, and, for Obsidian, the day sections it lacks (addDaySections),
 // and rewrites its status line as open at clock, HH:MM. A note with no objectives table gains
 // one after its status line. Nothing else is written: the Parts and the front matter stay as
 // prepared. A note open already, which lacks nothing, stays as it is.
-func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string, rows [][]byte) ([]byte, string, int, error) {
+func (d Deps) openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string, rows [][]byte) ([]byte, string, int, error) {
 	held := map[string]bool{}
 	if n.Objectives != nil {
 		for _, o := range n.Objectives.Rows {
@@ -224,8 +225,10 @@ func openPrepared(n *note.Note, src []byte, r note.Renderer, prev, clock string,
 	if err != nil {
 		return nil, "", 0, err
 	}
-	if m, out, err = addDaySections(m, out); err != nil {
-		return nil, "", 0, err
+	if d.Config.Shows(config.Obsidian) {
+		if m, out, err = addDaySections(m, out); err != nil {
+			return nil, "", 0, err
+		}
 	}
 	if bytes.Equal(out, src) && n.Status != nil && n.Status.Label == openLabel {
 		return src, "already open", 0, nil
@@ -319,9 +322,13 @@ func previousNote(vault, today string) (date string, src []byte, err error) {
 	return "", nil, nil
 }
 
-// shellCommandID is the ▶ buttons' command id from the vault's Shell commands settings, ""
-// when the plugin is not set up: the note then has no buttons.
-func shellCommandID(vault string) (string, error) {
+// shellCommandID is the ▶ links' command id from the vault's Shell commands settings, "" when the
+// plugin is not set up or Obsidian's surface is off: nothing written then has a ▶ link. Every ▶ link
+// is made from it.
+func (d Deps) shellCommandID(vault string) (string, error) {
+	if !d.Config.Shows(config.Obsidian) {
+		return "", nil
+	}
 	b, err := os.ReadFile(filepath.Join(vault, shellCommandsData))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil

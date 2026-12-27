@@ -40,7 +40,7 @@ type ItemUpsertInput struct {
 	Route  *string      `json:"route,omitempty" jsonschema:"the next skill that moves it, as: /implement. null clears it"`
 	Kind   string       `json:"kind,omitempty" jsonschema:"what the record is: issue, batch, decision, triage, ritual, event or send (a manual action is action_upsert's). A new record with a ref is an issue when absent; one with no ref needs it. Unchanged when absent on update, and refused on a record that is not TODO"`
 	Labels []string     `json:"labels,omitempty" jsonschema:"the issue's own labels, replacing them; [] clears them"`
-	Prompt *PromptInput `json:"prompt,omitempty" jsonschema:"the prompt its ▶ link sends, written as its qm-prompt block; sets run when the vault has a Shell commands id. null drops the prompt and run"`
+	Prompt *PromptInput `json:"prompt,omitempty" jsonschema:"the prompt starting the record sends, written as its qm-prompt block; sets run, its ▶ link in Obsidian, when that surface is on and the vault has a Shell commands id. null drops the prompt"`
 	Body   string       `json:"body,omitempty" jsonschema:"its free notes: the body outside the prompt block, replacing what it held; unchanged when absent"`
 	State  string       `json:"state,omitempty" jsonschema:"a new record's state, TODO when absent; item_transition moves an existing one"`
 	Reopen bool         `json:"reopen,omitempty" jsonschema:"bring a finished record (DONE or DROPPED, not a manual action), or a triage one WAITING because its agent stalled or exited, back to TODO with nothing of its last run: no summary, closed date, marker, report or phase; pr and branches stay only while the PR is open; a triage record also drops its tier, route and prompt. Refused for any other record"`
@@ -75,7 +75,7 @@ type ItemUpsertOutput struct {
 	RecordWritten
 	Created  bool       `json:"created" jsonschema:"the record is new"`
 	Record   RecordView `json:"record"`
-	Warnings []string   `json:"warnings,omitempty" jsonschema:"one line each: what the record as written lacks, as a TODO record with a /… route and no prompt, which has no ▶ link; the write went through"`
+	Warnings []string   `json:"warnings,omitempty" jsonschema:"one line each: what the record as written lacks, as a TODO record with a /… route and no prompt, so starting it cannot send that command; the write went through"`
 }
 
 // itemUpsert creates a record, or updates the one the ref or id names.
@@ -117,7 +117,7 @@ func (d Deps) itemUpsertWith(ctx context.Context, in ItemUpsertInput, trk tracke
 	if err != nil {
 		return ItemUpsertOutput{}, err
 	}
-	cmdID, err := shellCommandID(vault)
+	cmdID, err := d.shellCommandID(vault)
 	if err != nil {
 		return ItemUpsertOutput{}, err
 	}
@@ -198,7 +198,7 @@ func (d Deps) itemUpsertWith(ctx context.Context, in ItemUpsertInput, trk tracke
 		if out.Record, err = recordView(r); err != nil {
 			return "", err
 		}
-		if w := noButton(r, out.Record.Prompt != nil); w != "" {
+		if w := noPrompt(r, out.Record.Prompt != nil); w != "" {
 			out.Warnings = []string{w}
 		}
 		return verb + r.ID, nil
@@ -426,7 +426,8 @@ func setNotes(r *record.Record, notes string) error {
 
 // setRun gives r the ▶ link it needs when it has none and is open: every open record has an
 // action (ADR 0022), a prompt's or, with none, a discussion's. A link is kept once made, a
-// finished record's too (history), and a vault with no Shell commands id, or no name, has none.
+// finished record's too (history), and one made before Obsidian's surface was turned off; with no
+// command id (shellCommandID), or no vault name, none is made.
 func (d Deps) setRun(r *record.Record, cmdID, date string) {
 	if r.Run == "" && r.Open() && cmdID != "" && d.Config.Vault.Name != "" {
 		r.Run = note.RunURL(d.Config.Vault.Name, cmdID, date, r.ID)
@@ -465,13 +466,13 @@ func backfillPhase(tx *record.Tx) (int, error) {
 	return len(recs), nil
 }
 
-// noButton is the warning for a record that is TODO and routed to a slash command but has no
-// prompt: its ▶ would send that command, and with no prompt it has none.
-func noButton(r *record.Record, prompt bool) string {
+// noPrompt is the warning for a record that is TODO and routed to a slash command but has no
+// prompt: its send would run that command, and with no prompt it only starts a discussion.
+func noPrompt(r *record.Record, prompt bool) string {
 	if r.State != note.Todo || prompt || !strings.HasPrefix(r.Route, "/") {
 		return ""
 	}
-	return fmt.Sprintf("%s is TODO with route %s and no prompt: it has no ▶ link to send that command", r.ID, r.Route)
+	return fmt.Sprintf("%s is TODO with route %s and no prompt: starting it cannot send that command", r.ID, r.Route)
 }
 
 // ItemTransitionInput is item_transition's input.
@@ -715,7 +716,7 @@ type NextSetOutput struct {
 	RecordWritten
 	Next     []RecordView `json:"next" jsonschema:"Next as written, by rank"`
 	Cleared  []string     `json:"cleared" jsonschema:"the ids of the records that held a rank and no longer do"`
-	Warnings []string     `json:"warnings,omitempty" jsonschema:"one line each: a record in Next that is TODO with a /… route and no prompt, which has no ▶ link; or a file of items/ that is no record and was skipped; the write went through"`
+	Warnings []string     `json:"warnings,omitempty" jsonschema:"one line each: a record in Next that is TODO with a /… route and no prompt, so starting it cannot send that command; or a file of items/ that is no record and was skipped; the write went through"`
 }
 
 // nextSet writes the ranks of Next: 1..n on the named records, in order, and none on any other
@@ -772,7 +773,7 @@ func (d Deps) nextSet(ctx context.Context, in NextSetInput) (NextSetOutput, erro
 				return "", err
 			}
 			out.Next = append(out.Next, v)
-			if w := noButton(r, v.Prompt != nil); w != "" {
+			if w := noPrompt(r, v.Prompt != nil); w != "" {
 				out.Warnings = append(out.Warnings, w)
 			}
 		}
