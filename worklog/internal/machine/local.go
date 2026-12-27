@@ -3,6 +3,7 @@ package machine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -25,8 +26,8 @@ type local struct{ host hosttools.Tools }
 var systemPath = []string{"/usr/bin", "/bin"}
 
 // Run implements Machine. jj, git and gh are host's own clients, which take no more than a
-// directory and arguments: a command with an environment, an input or a bound runs the program of
-// that name on PATH, which is what main made the client of.
+// directory and arguments: one with an environment, an input or a bound is refused, as the program
+// of that name on PATH may be another than the client's.
 func (l local) Run(ctx context.Context, c Command) ([]byte, error) {
 	type result struct {
 		out []byte
@@ -64,9 +65,10 @@ func (l local) run(ctx context.Context, c Command) ([]byte, error) {
 		if own == nil {
 			return nil, NotFound(c.Program)
 		}
-		if c.Env == nil && c.Stdin == nil && c.MaxOutput == 0 {
-			return own(ctx, c.Dir, c.Args...)
+		if c.Env != nil || c.Stdin != nil || c.MaxOutput != 0 {
+			return nil, fmt.Errorf("%s runs as the host's own client, which takes no environment, input or bound", c.Program)
 		}
+		return own(ctx, c.Dir, c.Args...)
 	}
 	env := c.Env
 	if env == nil {
@@ -128,12 +130,27 @@ func (l local) CopyIn(_ context.Context, src, dst string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+	defer func() { err = errors.Join(err, removeTree(tmp)) }()
 	whole := filepath.Join(tmp, "copy")
-	if err := copyDir(src, whole, fi.Mode().Perm()); err != nil {
+	// Its own mode comes last: a directory that is read-only cannot be moved to another parent.
+	if err := copyDir(src, whole, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(whole, dst)
+	if err := os.Rename(whole, dst); err != nil {
+		return err
+	}
+	return os.Chmod(dst, fi.Mode().Perm())
+}
+
+// removeTree is os.RemoveAll of dir, the read-only directories in it included.
+func removeTree(dir string) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		return os.Chmod(path, 0o700) // before it is read, and what is in it removed
+	})
+	return errors.Join(err, os.RemoveAll(dir))
 }
 
 // copyDir copies the directory src to dst, which it makes with mode perm. What is no file, directory

@@ -43,7 +43,12 @@ func studio(t *testing.T) (*rextest.Fake, machine.Machine, string) {
 	home, temp := realDir(t), t.TempDir()
 	f := rextest.New(t)
 	f.Edit(func(s *rextest.State) { s.Home, s.Path = home, os.Getenv("PATH") })
-	return f, machine.Remote(f.Client(), "studio", temp), home
+	return f, machine.Remote(f.Client(), "studio", temp, nothingLeft(t)), home
+}
+
+// nothingLeft fails t when a machine leaves files behind.
+func nothingLeft(t *testing.T) func(error) {
+	return func(err error) { t.Errorf("left behind: %v", err) }
 }
 
 // The same table holds for the machine the worklog runs on, the fake, and one reached through rex.
@@ -98,6 +103,39 @@ func TestLocalHostTools(t *testing.T) {
 	if _, err := m.Run(t.Context(), machine.Command{Program: "jj"}); !errors.Is(err, machine.NotFound("jj")) {
 		t.Errorf("jj: %v", err)
 	}
+	// What the client cannot be given is refused, never run by another program of that name.
+	got = nil
+	for name, c := range map[string]machine.Command{"an environment": {Env: []string{}}, "an input": {Stdin: []byte{}}, "a bound": {MaxOutput: 1}} {
+		c.Program = "git"
+		if _, err := m.Run(t.Context(), c); err == nil || !strings.Contains(err.Error(), "the host's own client") || got != nil {
+			t.Errorf("git with %s: %v, given %q", name, err, got)
+		}
+	}
+}
+
+// A directory that cannot be copied whole leaves nothing, though a read-only one in it was.
+func TestLocalCopyInFails(t *testing.T) {
+	t.Parallel()
+	src, to := t.TempDir(), t.TempDir()
+	sub := filepath.Join(src, "a")
+	if err := errors.Join(os.Mkdir(sub, 0o755), os.WriteFile(filepath.Join(sub, "f"), nil, 0o644), os.Chmod(sub, 0o555),
+		os.WriteFile(filepath.Join(src, "b"), nil, 0o000)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(sub, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.ReadFile(filepath.Join(src, "b")); err == nil {
+		t.Skip("this user reads every file")
+	}
+	if err := machine.Local(hosttools.Tools{}).CopyIn(t.Context(), src, filepath.Join(to, "dst")); !errors.Is(err, os.ErrPermission) {
+		t.Error(err)
+	}
+	if left, err := os.ReadDir(to); err != nil || len(left) != 0 {
+		t.Errorf("left: %v, %v", left, err)
+	}
 }
 
 // A rex that fails is an error of the machine, never the command's own failure, whatever rex exits
@@ -115,13 +153,13 @@ func TestRemoteRexFails(t *testing.T) {
 			t.Errorf("%s: %v", call, err)
 		}
 	}
-	if _, err := machine.Remote(rex.Client{}, "studio", t.TempDir()).Run(t.Context(), machine.Command{Program: "/bin/sh"}); err == nil || !strings.Contains(err.Error(), "rex not found") {
+	if _, err := machine.Remote(rex.Client{}, "studio", t.TempDir(), nothingLeft(t)).Run(t.Context(), machine.Command{Program: "/bin/sh"}); err == nil || !strings.Contains(err.Error(), "rex not found") {
 		t.Errorf("no rex: %v", err)
 	}
 }
 
-// A command that did its work is told from one that failed when only its files are left there, by
-// Run's error and by everything made of Run; one that failed stays a failure.
+// A command that did its work is no failure when only its files are left there, which leftBehind is
+// told; one that failed stays a failure, and says it itself.
 func TestRemoteLeftBehind(t *testing.T) {
 	t.Parallel()
 	f, _, home := studio(t)
@@ -132,20 +170,18 @@ func TestRemoteLeftBehind(t *testing.T) {
 		}
 		return f.Run(ctx, args...)
 	}
-	m := machine.Remote(c, "studio", t.TempDir())
+	var left []error
+	m := machine.Remote(c, "studio", t.TempDir(), func(err error) { left = append(left, err) })
 	sh := func(script string) ([]byte, error) {
 		return m.Run(t.Context(), machine.Command{Program: "/bin/sh", Args: []string{"-c", script}})
 	}
 	out, err := sh("echo out")
-	if left := (*machine.LeftBehind)(nil); !errors.As(err, &left) || string(out) != "out\n" || !strings.Contains(err.Error(), "is left on studio") {
-		t.Errorf("%q, %v", out, err)
-	}
-	if err := machine.Failure("sh", nil, err); err != nil {
-		t.Errorf("taken for a failure: %v", err)
+	if err != nil || string(out) != "out\n" || len(left) != 1 || !strings.Contains(left[0].Error(), "is left on studio") {
+		t.Errorf("%q, %v, left %v", out, err, left)
 	}
 	_, err = sh("exit 3")
-	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || exit.Code != 3 || machine.Failure("sh", nil, err) == nil {
-		t.Errorf("a failing command: %v", err)
+	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || exit.Code != 3 || !strings.Contains(err.Error(), "is left on studio") || len(left) != 1 {
+		t.Errorf("a failing command: %v, left %v", err, left)
 	}
 
 	dir := filepath.Join(home, "made")
@@ -216,7 +252,7 @@ func TestRemoteGivenUpWhileCopied(t *testing.T) {
 		}
 		return out, err
 	}
-	if _, err := machine.Remote(c, "studio", t.TempDir()).Run(ctx, machine.Command{Program: "test"}); !errors.Is(err, context.Canceled) {
+	if _, err := machine.Remote(c, "studio", t.TempDir(), nothingLeft(t)).Run(ctx, machine.Command{Program: "test"}); !errors.Is(err, context.Canceled) {
 		t.Error(err)
 	}
 	if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
@@ -240,7 +276,7 @@ func TestRemoteRefuses(t *testing.T) {
 	if err := m.WriteFile(t.Context(), "relative", nil, 0o644); err == nil {
 		t.Error("written to a relative path")
 	}
-	if _, err := machine.Remote(f.Client(), "studio", "").Run(t.Context(), machine.Command{Program: "p"}); err == nil {
+	if _, err := machine.Remote(f.Client(), "studio", "", nothingLeft(t)).Run(t.Context(), machine.Command{Program: "p"}); err == nil {
 		t.Error("ran with no temporary directory")
 	}
 	if calls := f.Calls(); len(calls) != 0 {

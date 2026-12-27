@@ -20,6 +20,8 @@ import (
 
 // Remote is the machine whose rex server is host, a host's label, reached through c, the main
 // machine's client. temp is a directory of the main machine for what is on its way there or back.
+// leftBehind is told, maybe by several calls at once, of files that could not be removed after a
+// command or a write that did its work, which is no error of it; a failed one's error says so itself.
 //
 // A command goes through files, since a terminal gives back a screen and not the bytes written to it:
 //
@@ -31,12 +33,13 @@ import (
 //
 // The status is read from its file, so a rex that failed is never taken for the command. The files
 // that hold the command, its environment and its input are only the user's to read, and are gone
-// once it starts. A command that is given up on has its window closed.
+// once it starts. That rests on `rex cp` keeping their modes. A command that is given up on has its
+// window closed.
 //
 // The machine needs sh, env, head, cat, mv, mkdir and rm, and a rex server that offers copies (no
 // --no-fs).
-func Remote(c rex.Client, host, temp string) Machine {
-	return remote{host: host, client: c.On(host), temp: temp, making: new(sync.Mutex)}
+func Remote(c rex.Client, host, temp string, leftBehind func(error)) Machine {
+	return remote{host: host, client: c.On(host), temp: temp, leftBehind: leftBehind, making: new(sync.Mutex)}
 }
 
 // Session is the label of the rex session commands run in, made when there is none. A project's tabs
@@ -49,6 +52,7 @@ const cleanWait = 30 * time.Second
 type remote struct {
 	host, temp string
 	client     rex.Client
+	leftBehind func(error)
 	making     *sync.Mutex // held while looking for the session, so commands at once make one
 }
 
@@ -93,12 +97,7 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 	}
 	var left error // what could not be removed, here or there
 	defer func() {
-		left = errors.Join(left, os.RemoveAll(stage))
-		if err == nil && left != nil {
-			err = &LeftBehind{left}
-			return
-		}
-		err = errors.Join(err, left)
+		err = r.cleaned(err, errors.Join(left, os.RemoveAll(stage)))
 	}()
 	name := ".quartermaster-" + rand.Text()
 	dir := filepath.Join(stage, name)
@@ -142,6 +141,16 @@ func (r remote) Run(ctx context.Context, c Command) (out []byte, err error) {
 		return nil, r.failed(ctx, err)
 	}
 	return outcome(c, back)
+}
+
+// cleaned is the error of work that came to err and left files behind for the reason left, nil when
+// it left none: work that was done has none, and leftBehind is told.
+func (r remote) cleaned(err, left error) error {
+	if err == nil && left != nil {
+		r.leftBehind(left)
+		return nil
+	}
+	return errors.Join(err, left)
 }
 
 // failed is err, of rex and never of the command, on r; ctx's own when it ended.
@@ -313,7 +322,7 @@ func (r remote) WriteFile(ctx context.Context, path string, data []byte, perm fs
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
+	defer func() { err = r.cleaned(err, os.RemoveAll(stage)) }()
 	file := filepath.Join(stage, "file")
 	if err := ReplaceFile(file, data, perm); err != nil {
 		return err

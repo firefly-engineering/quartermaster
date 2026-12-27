@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -309,8 +310,7 @@ func excludeOn(ctx context.Context, m machine.Machine, gitDir string) error {
 	old, err := m.CopyOut(ctx, path, maxExclude)
 	if errors.Is(err, machine.ErrNotRegular) {
 		// git's template (init.templateDir) made it a link: the clone gets a file of its own instead.
-		old, err = m.Run(ctx, machine.Command{Program: "cat", Args: []string{path}, MaxOutput: maxExclude})
-		err = machine.Failure("reading "+path, nil, err)
+		old, err = readLinked(ctx, m, path)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -319,6 +319,19 @@ func excludeOn(ctx context.Context, m machine.Machine, gitDir string) error {
 		return m.WriteFile(ctx, path, b, 0o644)
 	}
 	return nil
+}
+
+// readLinked is the file that the link at path on m names, empty when there is none.
+func readLinked(ctx context.Context, m machine.Machine, path string) ([]byte, error) {
+	_, err := m.Run(ctx, machine.Command{Program: "test", Args: []string{"-e", path}})
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && exit.Code == 1 {
+		return nil, nil
+	}
+	var b []byte
+	if err == nil {
+		b, err = m.Run(ctx, machine.Command{Program: "cat", Args: []string{path}, MaxOutput: maxExclude})
+	}
+	return b, machine.Failure("reading "+path, nil, err)
 }
 
 // withExcluded is old, an exclude file, with excluded as a line; added is false when it had it.

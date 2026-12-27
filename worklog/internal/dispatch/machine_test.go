@@ -66,23 +66,41 @@ func TestCloneOnMachine(t *testing.T) {
 }
 
 // A template of git's whose exclude file is a link is followed, and the file it names, which other
-// repositories share, is not written.
+// repositories share, is not written, nor made when it is not there.
 func TestCloneTemplateLink(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	shared, git := filepath.Join(dir, "shared"), filepath.Join(dir, "ws", ".git")
-	write(t, shared, "*.swp")
-	path := filepath.Join(git, "info", "exclude")
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.Symlink(shared, path)); err != nil {
-		t.Fatal(err)
-	}
-	if err := excludeOn(t.Context(), machine.Local(hosttools.Tools{}), git); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(path); err != nil || string(b) != "*.swp\n"+excluded+"\n" {
-		t.Errorf("exclude %q, %v", b, err)
-	}
-	if b, err := os.ReadFile(shared); err != nil || string(b) != "*.swp" {
-		t.Errorf("the shared file %q, %v", b, err)
+	for name, c := range map[string]struct {
+		shared *string
+		want   string
+	}{
+		"to a file":  {new("*.swp"), "*.swp\n" + excluded + "\n"},
+		"to nothing": {nil, excluded + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			shared, git := filepath.Join(dir, "shared"), filepath.Join(dir, "ws", ".git")
+			if c.shared != nil {
+				write(t, shared, *c.shared)
+			}
+			path := filepath.Join(git, "info", "exclude")
+			if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.Symlink(shared, path)); err != nil {
+				t.Fatal(err)
+			}
+			if err := excludeOn(t.Context(), machine.Local(hosttools.Tools{}), git); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != c.want {
+				t.Errorf("exclude %q, %v", b, err)
+			}
+			b, err := os.ReadFile(shared)
+			if c.shared == nil {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the shared file %q, %v; want none", b, err)
+				}
+			} else if err != nil || string(b) != *c.shared {
+				t.Errorf("the shared file %q, %v", b, err)
+			}
+		})
 	}
 }

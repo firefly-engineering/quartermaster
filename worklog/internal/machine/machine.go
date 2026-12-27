@@ -23,9 +23,8 @@ type Machine interface {
 	// Run runs c to its end, directly with no shell, and returns its standard output, byte for byte.
 	// One that exits non-zero returns a *command.ExitError, with its status and both its outputs; one
 	// that writes more than its MaxOutput, command.ErrOutput; one that ctx ended, ctx's error, soon
-	// after, even when something it started still holds its output. One that exited zero, but left
-	// files behind that could not be removed, returns its output and a *LeftBehind, which Failure
-	// takes for no failure. Any other error is a command that never ran, or whose outcome is not known.
+	// after, even when something it started still holds its output. Any other error is a command that
+	// never ran, or whose outcome is not known.
 	Run(ctx context.Context, c Command) ([]byte, error)
 	// CopyIn copies src, a file or a directory of the main machine, to dst, with its permissions. A
 	// src that is a link is followed; one inside a directory stays a link, to a path of m's: a caller
@@ -76,15 +75,6 @@ type NotFound string
 
 func (n NotFound) Error() string { return string(n) + " not found on PATH" }
 
-// LeftBehind is what is wrong after a command that ran to its end and exited zero, when only removing
-// the files it was run with failed. Its work is done: a caller neither undoes nor repeats it.
-type LeftBehind struct{ Err error }
-
-func (l *LeftBehind) Error() string { return l.Err.Error() }
-
-// Unwrap is why the files are still there.
-func (l *LeftBehind) Unwrap() error { return l.Err }
-
 // Remove removes path from m, with everything in it. A path that is not there is no error.
 func Remove(ctx context.Context, m Machine, path string) error {
 	_, err := m.Run(ctx, Command{Program: "rm", Args: []string{"-rf", "--", path}})
@@ -113,11 +103,8 @@ func Exists(ctx context.Context, m Machine, path string) (bool, error) {
 }
 
 // Failure is err, of a Run of the program called what, said with the first of its arguments and what
-// it wrote; nil when err is nil, or a *LeftBehind alone, whose command did what it was run for.
+// it wrote; nil when err is nil.
 func Failure(what string, args []string, err error) error {
-	if _, done := err.(*LeftBehind); done { // not errors.As: joined to another, it is a failure
-		return nil
-	}
 	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 		return fmt.Errorf("%s: %s", strings.Join(append([]string{what}, args...), " "), exit.Message())
 	}

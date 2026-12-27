@@ -30,7 +30,7 @@ func TestDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 	var exit *ExitError
-	if err := <-exited; !errors.As(err, &exit) || exit.Message() != "out\nerr" {
+	if err := <-exited; !errors.As(err, &exit) || exit.Code != 3 || exit.Message() != "out\nerr" {
 		t.Errorf("ended with %v", err)
 	}
 	if err, open := <-exited; err != nil || open {

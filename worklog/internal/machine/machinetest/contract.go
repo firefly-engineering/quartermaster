@@ -24,6 +24,8 @@ fail) printf 'why\n' >&2; exit 3 ;;
 where) pwd -P; printf '%s,%s' "${QM-unset}" "${HOME-unset}" ;;
 sleep) : >"$3"; PATH=/usr/bin:/bin:$PATH; exec sleep 20 ;;
 hold) : >"$3"; PATH=/usr/bin:/bin:$PATH; sleep 20 & wait ;;
+mode) PATH=/usr/bin:/bin:$PATH; ls -ld "$3" | cut -c1-10 ;;
+unlock) PATH=/usr/bin:/bin:$PATH; exec chmod -R u+w "$3" ;;
 esac
 `
 
@@ -48,6 +50,11 @@ func (f *Fake) Act(ctx context.Context, c machine.Command) (stdout, stderr []byt
 			return nil, []byte(err.Error()), 1
 		}
 		<-ctx.Done()
+	case "mode":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		stdout = append(stdout, f.files[args[2]].mode.String()+"\n"...)
+	case "unlock": // rm heeds no mode here
 	}
 	return stdout, nil, 0
 }
@@ -167,11 +174,11 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 			}
 		})
 	}
-	part("files", func(t *testing.T) { files(t, m, dir, binary) })
+	part("files", func(t *testing.T) { files(t, m, program, dir, binary) })
 }
 
 // files checks what m does with files, in dir.
-func files(t *testing.T, m machine.Machine, dir string, binary []byte) {
+func files(t *testing.T, m machine.Machine, program, dir string, binary []byte) {
 	t.Helper()
 	ctx := t.Context()
 	reads := func(path, want string) {
@@ -196,6 +203,22 @@ func files(t *testing.T, m machine.Machine, dir string, binary []byte) {
 		t.Fatal(err)
 	}
 
+	// As a nix store has them: nothing in it can be written, its directories included.
+	locked := map[string]fs.FileMode{"locked/sub/f": 0o444, "locked/sub": 0o555, "locked": 0o555}
+	if err := errors.Join(os.MkdirAll(filepath.Join(src, "locked/sub"), 0o755), os.WriteFile(filepath.Join(src, "locked/sub/f"), []byte("f"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"locked/sub/f", "locked/sub", "locked"} {
+		if err := os.Chmod(filepath.Join(src, path), locked[path]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { // so src can be removed
+		if err := errors.Join(os.Chmod(filepath.Join(src, "locked"), 0o755), os.Chmod(filepath.Join(src, "locked/sub"), 0o755)); err != nil {
+			t.Error(err)
+		}
+	})
+
 	in := dir + "/made/it's here"
 	exists(in, false)
 	for range 2 { // one that is there already is no error
@@ -204,13 +227,23 @@ func files(t *testing.T, m machine.Machine, dir string, binary []byte) {
 		}
 	}
 	exists(in, true)
-	for _, c := range []struct{ src, dst string }{{"one", "file"}, {"to-one", "followed"}, {"tree", "tree"}, {"to-tree", "tree2"}} {
+	for _, c := range []struct{ src, dst string }{{"one", "file"}, {"to-one", "followed"}, {"tree", "tree"}, {"to-tree", "tree2"}, {"locked", "locked"}} {
 		if err := m.CopyIn(ctx, filepath.Join(src, c.src), in+"/"+c.dst); err != nil {
 			t.Errorf("%s in: %v", c.src, err)
 		}
 	}
+	for path, mode := range locked {
+		want := mode.String()
+		if path != "locked/sub/f" {
+			want = (fs.ModeDir | mode).String()
+		}
+		out, err := m.Run(ctx, machine.Command{Program: program, Args: []string{"mode", "", in + "/" + path}})
+		if err != nil || strings.TrimSpace(string(out)) != want {
+			t.Errorf("%s has mode %q, %v; want %s", path, out, err, want)
+		}
+	}
 	var together sync.WaitGroup
-	for path, want := range map[string]string{"/file": "1", "/followed": "1", "/tree/a": "a", "/tree2/a": "a", "/tree/sub/b": string(binary)} {
+	for path, want := range map[string]string{"/file": "1", "/followed": "1", "/tree/a": "a", "/tree2/a": "a", "/tree/sub/b": string(binary), "/locked/sub/f": "f"} {
 		together.Go(func() { reads(in+path, want) })
 	}
 	together.Wait()
@@ -243,6 +276,9 @@ func files(t *testing.T, m machine.Machine, dir string, binary []byte) {
 	}
 	if err := m.WriteFile(ctx, in+"/none/x", nil, 0o644); err == nil {
 		t.Error("written in a directory that is not there")
+	}
+	if _, err := m.Run(ctx, machine.Command{Program: program, Args: []string{"unlock", "", in + "/locked"}}); err != nil {
+		t.Error(err)
 	}
 	for range 2 {
 		if err := machine.Remove(ctx, m, dir+"/made"); err != nil {
