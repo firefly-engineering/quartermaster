@@ -1,7 +1,15 @@
-// Package dash is `worklog dash`, the dashboard in a terminal (ADR 0031): a surface that shows the
-// view model (package viewmodel) and a record's detail, reads them again when a record changes, and
-// runs the `worklog` command of an action the developer invokes. It holds no rule of what is shown
-// where or offered, and writes no record. It is the one package that imports the terminal library.
+// Package dash is `worklog dash`, the view model in a terminal, live, with its actions invoked
+// (ADR 0031, spec §4.6): a surface that shows the view model (package viewmodel) and a record's
+// detail, reads them again when a record changes, and runs the `worklog` command of an action the
+// developer invokes. It holds no rule of what is shown where or offered, and writes no record. It
+// is the one package that imports the terminal library; what it shows is read by tools'
+// DashboardView (dashview.go).
+//
+// File roles: page.go (the sections as lines) and detail.go (a record), pure; program.go, the
+// Bubble Tea program; act.go, what is asked before an action (menu, confirmation, text, editor)
+// and the `worklog` command it runs through Options.Command; diff.go, a refused run's diff, read
+// while its detail is open; dash.go, [Print] for no terminal, [Run], and the stamp of the files
+// that tells when to read again.
 package dash
 
 import (

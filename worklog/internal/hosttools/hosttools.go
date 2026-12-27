@@ -1,6 +1,7 @@
-// Package hosttools is the host's programs as ready clients: rex, jj, git and gh. main resolves
-// their paths and environment once into a Tools, which every package takes, so a test stands in
-// an in-process fake where main has an executable.
+// Package hosttools is the host's programs as ready clients: rex, jj, git and gh. worklog's main
+// resolves their paths and environment once into a [Tools], taken by tools, dispatch, send,
+// review, engine and sandbox, so a test stands in an in-process fake where main has an
+// executable.
 //
 // Like every package but main, this one reads neither the environment nor the cwd.
 package hosttools

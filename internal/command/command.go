@@ -1,5 +1,12 @@
-// Package command runs an external executable directly, with no shell, for rex's client,
-// the tracker's gh and dispatch's jj and git.
+// Package command runs an external executable directly, with no shell and with injected env and
+// dir, for rex's client, the tracker's gh (through internal/tracker), dispatch's jj and git, and
+// a Linear workspace's `api_key_command`.
+//
+// [Call] adds a standard input and bounds on the output and the wait (for internal/decision), a
+// session of its own with no terminal (for `worklog dash`), and a process group of its own killed
+// whole (for worklog/internal/machine). [LookPath], [NotFound] and [Failure] are the one lookup
+// of a program on an environment's `PATH` and the one wording of a program that is not there or
+// failed.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the caller
 // gives the path, the directory and the whole environment.

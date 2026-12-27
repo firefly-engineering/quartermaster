@@ -1,7 +1,10 @@
 // Package checkout tells the kinds of checkout a dispatch makes on the host apart (ADR 0004, ADR
-// 0025), for the two that must agree on it: dispatch, which makes them, and the environment they are
-// on the same disk as. What becomes of a run's work is asked of its environment instead
-// (environment.Collected.Store).
+// 0025): [IsClone] reports whether a checkout has a store of its own, for the two that must agree
+// on it—dispatch, which makes them, and sandbox, the environment on the same disk. What else asks
+// whose store a run's commits are in asks its environment (environment.Collected.Store).
+//
+// trunk.go reads a main checkout's trunk and the files there, and computes [LockHash], the hash
+// of a `flake.lock` that playpen's devshell cache and a vm's template are kept by.
 package checkout
 
 import (

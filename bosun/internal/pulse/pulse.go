@@ -1,6 +1,6 @@
 // Package pulse is bosun's last step of a tick (docs/bosun.md, The pulse, ADR 0022): it reads
-// each configured quota's budget and tells the worklog, which brings the
-// pulse up to date on each surface that is on.
+// each configured account's budget from the Meter and, with the `[dispatch] max` cap, tells the
+// worklog's `pulse` verb, which brings the pulse up to date on each surface that is on.
 // The worklog counts the records and decides the verdict; bosun brings the cap and the budgets.
 package pulse
 

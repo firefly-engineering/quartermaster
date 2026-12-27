@@ -1,13 +1,15 @@
 // Package readystate keeps what bosun last saw of a listing of ready issues or of an owner's
-// triage candidates, so the next pass
-// can ask the tracker for the changes since instead of the whole list (docs/bosun.md, "Ready
-// issues since the last pass"). The state is one file, ready.json, in bosun's state directory.
+// triage candidates, so the next pass can ask the tracker for the changes since instead of the
+// whole list (docs/bosun.md, "Ready issues since the last pass"). The state is one file,
+// ready.json, in bosun's state directory.
 //
 // A listing is named by a key: a project, `owner/repo`, a whole owner's wildcard, `owner/*`, or
-// that wildcard's triage candidates, `triage owner/*`. For each key the Store keeps the start of the last
-// pass whose listing succeeded (the watermark), the start of the last full listing, and the
-// issues as that pass left them. It also keeps the comments read of a triage candidate, until
-// the issue changes (Comments).
+// that wildcard's triage candidates, `triage owner/*`. For each key the Store keeps the start of
+// the last pass whose listing succeeded (the watermark), the start of the last full listing, and
+// the kept ready issues (blocked ones too, with their blockers) or triage candidates as that pass
+// left them. It also keeps the comments read of a triage candidate until it changes (Comments),
+// the refs already announced as waiting, and the project the last round of triage candidates
+// started with.
 //
 // The package reads neither the environment nor the cwd: the caller gives the path and the
 // time.

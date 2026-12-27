@@ -1,5 +1,12 @@
 // Package worklog is bosun's client of the worklog's CLI: `worklog note [--config <file>]
-// <verb> [<json>]`, JSON in and out (spec §6). bosun never reads a note file itself.
+// <verb> [<json>]` (`read`, `record`, `part`, `item`, `batch`, `dispatch`, `workspace`,
+// `transition`), JSON in and out (spec §6). bosun never reads a note file itself.
+//
+// It reads a project's watched PRs and dispatch branches (from the records) and next Part number
+// (when the journal has its section), today's objectives and the open records, and one record by
+// id or ref in any state (each is internal/vocab's Record); and it writes a Part or a record,
+// dispatches one ([ErrClaimed] when refused as claimed), or moves one. A write returns the record
+// as the worklog wrote it.
 package worklog
 
 import (

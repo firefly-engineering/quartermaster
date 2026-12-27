@@ -1,5 +1,6 @@
-// Package signing tells a signing agent that would not sign from a commit that cannot be
-// signed, by what jj and ssh-keygen print when a commit's signature fails.
+// Package signing tells a signing agent that refused or could not be reached from any other
+// signing failure, by jj's and ssh-keygen's wording when a commit's signature fails, kept here
+// alone; it also provides the one retry of a lost connection (spec §9.2).
 package signing
 
 import (

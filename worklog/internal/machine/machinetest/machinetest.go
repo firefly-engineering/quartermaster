@@ -1,5 +1,6 @@
 // Package machinetest is a fake machine for the tests of the packages that take one, its files in
-// memory and its programs functions of the test's, and Contract, what every machine.Machine does.
+// memory (links followed as a disk follows them) and its programs functions of the test's, and
+// [Contract], the table every machine.Machine passes.
 package machinetest
 
 import (

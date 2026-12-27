@@ -1,8 +1,16 @@
-// Package viewmodel is the dashboard as data (ADR 0031): one pure function, Of, turns the records
-// into sections, their rows and the actions each row offers. It alone decides where a record shows.
-// A surface (Obsidian's files, the `attention` tool) shows what it says and invokes the actions,
-// so nothing here knows how any of them draws. Obsidian's formulas are a second copy of these
-// rules, which cannot be generated: the package dashboard takes its names from here.
+// Package viewmodel is the dashboard as data, with nothing of Obsidian's formats (ADR 0031,
+// spec §4.6): one pure function, [Of], turns the records, the day and the pulse's inputs into
+// sections, their rows and the actions each row offers, over record's predicates. It alone
+// decides where a record shows. A surface (Obsidian's files, the `attention` tool, `worklog
+// dash`) shows what it says and invokes the actions, so nothing here knows how any of them draws.
+// Obsidian's formulas are a second copy of these rules, which cannot be generated: the package
+// dashboard takes its names from here.
+//
+// File roles: action.go defines the verbs, which need a text or a confirmation, and
+// [Action.Command], the one place an action becomes a `worklog` command line (Obsidian's links
+// take their part of it, Verb.Item); rules.go holds Rank, Deep, Waiting, Queued and AboveMinimum;
+// question.go holds what a refused run asks, by its gate, whose words the `ask` formula takes;
+// pulse.go holds Count and Verdict.
 package viewmodel
 
 import (

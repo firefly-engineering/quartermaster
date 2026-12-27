@@ -1,7 +1,7 @@
-// Package breaker keeps the triage pass's circuit breaker (docs/bosun.md, "Triage") in one file,
-// breaker.json, of bosun's state directory: per project, the triages the pass started that have
-// not ended, how many ended in a row stalled with no comment, and whether the pass stopped
-// triaging the project for it.
+// Package breaker keeps the triage pass's circuit breaker (docs/bosun.md, "Triage", "The circuit
+// breaker") in one file, breaker.json, of bosun's state directory: per project, the triages the
+// pass started that have not ended, how many ended in a row stalled with no comment, and whether
+// the pass stopped triaging the project for it.
 //
 // The package reads neither the environment nor the cwd: the caller passes the file's path.
 package breaker

@@ -1,6 +1,7 @@
-// Package private is a project's private tracker config, shared by the worklog's and bosun's
-// (ADR 0017): the remote its beadwork branch is pushed to, and the checks that keep that branch
-// off every other remote.
+// Package private is a project's private tracker config (`private = { remote }`), shared by the
+// worklog's and bosun's (ADR 0017): the remote its beadwork branch is pushed to, the remote's
+// checks (it exists and its URL is not origin's) that keep that branch off every other remote,
+// and the runners over bw and git.
 //
 // Like every package but main, it reads neither the environment nor the cwd: git comes in as a
 // [Git] and the checkout as a path.

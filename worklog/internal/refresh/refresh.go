@@ -1,20 +1,24 @@
 // Package refresh reconciles the work-item records with GitHub, Linear, beadwork and rex (ADR 0003,
-// ADR 0021, spec §6 and §11): it moves a record only where the evidence proves the move, and
-// says why it left every other record it checked as it was.
+// ADR 0011, ADR 0021, spec §6, §7.2 and §11): it moves a record only where the evidence proves
+// the move, and says why it left every other record it checked as it was.
 //
 // Refresh runs in two steps, so nothing outside the vault runs under its lock:
-// [Reconciler.Gather] reads the records and asks gh and rex about them, and
+// [Reconciler.Gather] reads the records and asks gh and rex about them (reading only the GitHub
+// issues that changed, watch.go, spec §7.2), and
 // [Plan.Apply], inside a record mutation, applies what the evidence proved to the records as they
 // then are, skipping one that changed meanwhile. A record's run is not the plan's: package run
-// settles it during Gather, and writes the record itself (ADR 0028); the plan only reports it.
+// settles it during Gather, and writes the record itself (ADR 0028); the plan only reports what
+// it wrote (run.go).
 // Refresh reads no bucket and no day's note: a record is one work item, whatever the day
 // (ADR 0021).
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
 //   - rex, for every record with a pane: `blocked` is set while the pane's agent waits at a
-//     prompt and dropped once it does not or is gone, and only a change is written. The pane of a
-//     refused publish whose tab is closed is dropped (panes.go).
+//     prompt and dropped once it does not or is gone, and only a change is written. panes.go also
+//     tracks since when a sandboxed, unattended pane has reported `blocked` (blocked-panes.json)
+//     against `[refresh] blocked_after`. The pane of a refused publish whose tab is closed is
+//     dropped (panes.go).
 //   - GitHub, for a record with a ref to an issue or PR: a merged PR is
 //     DONE; an issue closed as completed is DONE, with the commit or PR that closed it; one
 //     closed as not planned or as a duplicate is DROPPED. An open one, a PR closed unmerged or
@@ -66,14 +70,17 @@
 // One step writes outside the vault, for a record whose marker is a fresh dispatch's (`pane` and
 // `ws`) that is DONE or DROPPED, or that this refresh moves there: when its pane's agent is idle
 // or done and still bearing the name the dispatch gave it, or no agent runs in the pane, Gather
-// closes the pane's tab, and once the tab is closed or gone removes the checkout; Apply moves
-// the record and drops `pane` and `ws`, in one mutation. A pane already gone just loses `pane`.
-// A running agent keeps its tab, and its checkout with it, for a later refresh, and a renamed one
-// keeps its tab: renaming it is how the developer keeps one. A session send's pane, with no
-// `ws`, is never closed. A jj workspace is snapshotted, forgotten in its project and deleted; a
-// git worktree is removed, never forced, so a dirty one stays. A checkout already gone is
-// forgotten, or pruned. A removal that fails keeps `ws` for a later refresh to retry. The
-// checkout's issue-<N> branch is never deleted.
+// closes the pane's tab, and once the tab is closed or gone has package run remove the checkout;
+// Apply moves the record and drops `pane` and `ws`, in one mutation. It also closes the tabs of
+// reviewers and responders once their files are read (read.go), and the tabs of finished triages
+// and replaced triage agents (ADR 0027). A pane already gone just loses `pane`. A running agent
+// keeps its tab, and its checkout with it, for a later refresh, and a renamed one keeps its tab:
+// renaming it is how the developer keeps one; kept.go (kept-tabs.json) reports `DONE`/`DROPPED`
+// records whose tabs stay open for a working or blocked agent past `[refresh] kept_tab_after`. A
+// session send's pane, with no `ws`, is never closed. A jj workspace is snapshotted, forgotten in
+// its project and deleted; a git worktree is removed, never forced, so a dirty one stays. A
+// checkout already gone is forgotten, or pruned. A removal that fails keeps `ws` for a later
+// refresh to retry. The checkout's issue-<N> branch is never deleted.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the tracker, jj and
 // git come in as a tracker.Tracker and Runners, rex as a rex.Client, and the projects' checkouts from the

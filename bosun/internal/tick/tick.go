@@ -1,9 +1,12 @@
-// Package tick is what one full `bosun tick` runs below main (docs/bosun.md): it produces the
-// effective project set ([Projects]), holds the state directory and one worklog client, and
-// hands them finished to the passes, in the order of ADR 0015.
+// Package tick is what one full `bosun tick` runs below main (docs/bosun.md): [Projects] makes the
+// effective project set (wildcards, private checks, `Projects.md`, the worklog's resolution, in
+// that order), one state type opens and saves the state directory's stores (nil is off), and the
+// passes are run with them and one worklog client, in the order of ADR 0015. [Tick.Due] decides whether
+// a firing runs a full tick.
 //
 // The package reads neither the environment nor the cwd, and finds no program: main resolves them
-// and hands the tick ready [Clients], with the state directory's path.
+// and hands the tick ready [Clients], with the state directory's path. Its tests are in process
+// (fakes_test.go), the steps' order included.
 package tick
 
 import (

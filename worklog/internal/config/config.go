@@ -1,5 +1,30 @@
 // Package config loads the worklog's configuration (docs/spec.md §3): built-in defaults,
 // then the user's worklog.toml, then the --config / --vault flags, later sources winning.
+// [Config.Flags] and its Command are the one place the command lines the worklog itself runs or
+// opens in a tab get their `--config` and `--vault`.
+//
+// It defines a project's `stages`, [Config.StagesFor], [Stages.OwingReview] (the review a run keeps when
+// its project drops the stage), and a review stage's cap of `rounds` (ADR 0029); harnesses,
+// `[[model]]` (weakest first, each with its channels) and `[tier_minimum]` (ADR 0024); that a
+// sandboxed harness's account needs a `model_minter` and a `github_minter` of either kind
+// (ADR 0025); the `[sandbox_devshell]` library, its `always` entries, and a project's
+// `sandbox_devshell` key ([Config.DevshellRefs]); and `[decisions]`, whose backend tables need
+// every key, with a threshold per decision, unset for one not asked (ADR 0030).
+//
+// machine.go holds the `[machine.<name>]` tables, a project's [Config.Pool] and
+// [Config.Isolations], and the closed list of [Config.Capabilities] (ADR 0033).
+//
+// environment.go holds the `[environment.<name>]` tables, the `vm` kind's keys and those it is
+// Missing, and the environment a project or its owner names (ADR 0032): [Place], where a run
+// works (its record's environment else its project's, chosen between here alone) and what follows
+// from it (Boxed, whether it is sandboxed; CanBox; CanReview, what a reviewer can run on; Claim,
+// what its record keeps), [Config.Boxable] (what playpen can run), [Config.ReviewEnvironment] (the one
+// rule of which environment reviews another's runs: itself when a playpen, else the default
+// playpen), [Config.PlaypenCommand] (a playpen environment's executable), and the warning for the
+// deprecated `sandbox`.
+//
+// surface.go holds `[dashboard] surfaces`: Shows and CheckSurface, asked by whatever writes for
+// Obsidian or the terminal (ADR 0031).
 //
 // The package reads neither the environment nor the cwd: main resolves the default path and
 // the home directory and passes them in Options.

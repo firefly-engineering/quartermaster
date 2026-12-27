@@ -1,9 +1,11 @@
-// Package trust edits the folders agy trusts: the array trustedWorkspaces of its settings file,
-// which a harness of kind antigravity names as trust_file (spec §3). agy asks about every folder
-// it was never told of, and a fresh checkout is one, so dispatch adds the checkout before it
-// starts the agent and refresh removes it with the checkout.
+// Package trust edits the folders agy trusts: adds a fresh checkout to, and removes it from,
+// trustedWorkspaces of a harness's trust_file (for a harness of kind antigravity, spec §3) or of
+// a sandboxed agy profile's settings file (spec §9.2). agy asks about every folder it was never
+// told of, and a fresh checkout is one, so dispatch adds the checkout before it starts the agent
+// and refresh removes it with the checkout.
 //
-// The file is agy's and the developer's: every other key and entry keeps its value.
+// The file is agy's and the developer's: every other key and entry keeps its value. [Added] does
+// the edit alone, for a file sandbox reads and writes on a run's machine.
 package trust
 
 import (

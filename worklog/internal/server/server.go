@@ -1,5 +1,6 @@
-// Package server is the worklog's MCP server: the prompts of docs/spec.md §8, served from
-// the worklog skill embedded in the binary (ADR 0005), and the tools of §6 from worklog/internal/tools.
+// Package server is the worklog's MCP server (`worklog serve`): the prompts of docs/spec.md §8,
+// cut and served from the worklog skill embedded in the binary (ADR 0005), and the tools of §6
+// from worklog/internal/tools.
 package server
 
 import (

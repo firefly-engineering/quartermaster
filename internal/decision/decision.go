@@ -1,10 +1,15 @@
-// Package decision puts one fixed question with fixed options to a cheap model, under a cap,
-// and returns an option or nothing (ADR 0030, docs/spec.md §9.4).
+// Package decision is the decision module (ADR 0030, docs/spec.md §9.4): [Module.Ask] puts one
+// fixed question with fixed options to the configured backend, [Gemini] (the Decisions API over
+// net/http) or [Claude] (a one-shot of the claude command), under a cap, and returns an option
+// with its probability or no answer with its cause.
+//
+// ledger.go counts the month's dollars and the day's calls against the caps in a state file,
+// before each call is made.
 //
 // The input a decision is asked about is hostile, and so is the reply: an answer is one of the
 // caller's options with its probability, never text a model or a server wrote, and every
 // failure is no answer, on which the caller's own default applies. The package holds no
-// decision of its own.
+// decision of its own (run's decide.go asks them).
 //
 // Like every package but main, this one reads neither the environment nor the cwd.
 package decision

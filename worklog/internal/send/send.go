@@ -1,14 +1,16 @@
-// Package send sends a prompt to a project's session (spec §9.1): the ▶ button handler,
-// prompt_send, and task_dispatch's session mode all send through it.
+// Package send is the one send path to a project's session (spec §9.1, §9.2): the ▶ button
+// handler, prompt_send, and task_dispatch's session mode all send through it. It also opens a
+// project's workspace on demand (`workspace_open` does that alone), closes the pane of a start
+// that is given up on, and holds the agent naming dispatch shares.
 //
 // Any web page can open the button's obsidian:// URI, so the only inputs are a date and a
 // record id, both validated. The prompt text comes from the user's own record (ADR 0021), and
 // reaches rex as an argument, never through a shell. The record's tier resolves to a channel
 // through config and the quotas' headroom (ADR 0024), and the channel's harness and model pick
-// the agent, or one is spawned when none is available (ADR 0011). Each send records the agent's
-// pane, model and harness on the record, through the engine; a dispatch
-// that claims the record (task_dispatch) moves it to IN_PROGRESS in that same mutation, before
-// the prompt is typed.
+// the agent, or one is spawned when none is available (ADR 0011; a triage gets an agent of its
+// own, whose tab refresh closes, ADR 0027). Each send records the agent's pane, model and harness
+// on the record, through the engine; a dispatch that claims the record (task_dispatch) moves it
+// to IN_PROGRESS in that same mutation, before the prompt is typed.
 package send
 
 import (

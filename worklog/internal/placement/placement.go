@@ -1,5 +1,7 @@
-// Package placement picks the machine a run goes to and how it is isolated there (ADR 0033). It is
-// pure: what is configured, what is running and which machines answer are its caller's to find out.
+// Package placement picks which machine of its project's pool a run goes to and how it is isolated
+// there (ADR 0033): [Choose], pure, over the machines as they are now, and [None], why there is
+// none and whether that is a wait. What is configured, what is running and which machines answer
+// are its caller's to find out.
 package placement
 
 import (

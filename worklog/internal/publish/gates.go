@@ -1,7 +1,20 @@
-// Package publish is the pure half of the publisher (spec §9.2, ADR 0025): the gates a sandboxed
-// run's reported changes pass before anything is signed or pushed, and the PR text made from the
-// worker's report. [Next] says what a run does next by them. It reads facts, never a repository:
-// the run package gathers them from jj, git and gh as data, and runs nothing of the worker's.
+// Package publish is the pure half of the publisher (spec §9.2, ADR 0025): the gates ([Check]:
+// bookmarks, branch, deny, size, and review for a run with a review stage) over facts package run
+// reads, judged from the run's fork point with trunk, before anything is signed or pushed. It
+// reads facts, never a repository: the run package gathers them from jj, git and gh as data, and
+// runs nothing of the worker's.
+//
+// File roles: next.go is the one rule of what a run does next ([Next]: rework, review, wait,
+// respond, refuse or publish, ADR 0029; [Run.WillRework], which dispatch asks too); report.go and
+// recommendations.go hold the worker report and reviewer recommendations parsers and prompt
+// formats ([ParseReport], [ReportFormat], [ParseRecommendations], [RecommendationsFormat],
+// [PlainText]); rounds.go manages the rounds of review and response ([ResponseDue],
+// [FinalReview], [ApplyResponses], [WithRecommendations]); decision.go formats a run's decisions
+// and their line in the PR body; the PR title and body are made from the worker's report with
+// goldmark (mentions and other issues' closing keywords neutralised, raw HTML escaped; [Refs]
+// lists the issues a run may close), and [Message] sanitises a commit's message (plain text:
+// closing keywords for other issues, mentions of logins not allowed and co-authors not configured
+// removed, the rest kept verbatim; [Keep] says what it may hold).
 package publish
 
 import (

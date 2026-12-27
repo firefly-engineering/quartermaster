@@ -1,5 +1,6 @@
 // Package config loads bosun's configuration (docs/bosun.md): built-in defaults, then the
-// user's bosun.toml, then the --config flag, later sources winning.
+// user's bosun.toml, then the --config flag, later sources winning. [Config.Expand] turns
+// `projects."<owner>/*"` tables into projects each tick.
 //
 // The package reads neither the environment nor the cwd: main resolves the default path and
 // passes it in Options.

@@ -1,7 +1,8 @@
-// Package basestest evaluates the expressions the dashboard generates for Obsidian's Bases, so
-// that a test can say what Obsidian would show. It knows the part of the language the generator
-// emits and refuses anything else, wherever it stands in an expression, so that no formula passes
-// unread. For tests only.
+// Package basestest evaluates the expressions the dashboard generates for Obsidian's Bases (a
+// tokenizer and a parser), so that a test can check the generated base's views and formulas
+// against viewtest's table and say what Obsidian would show. It knows the part of the language
+// the generator emits and refuses anything else, wherever it stands in an expression, so that no
+// formula passes unread. For tests only.
 //
 // The semantics are those of https://obsidian.md/help/bases/syntax and
 // https://obsidian.md/help/bases/functions. Where these are silent it takes JavaScript's, which the

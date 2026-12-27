@@ -1,8 +1,10 @@
-// Command bosun feeds agents and merges on a timer, one pass at a time (docs/bosun.md). It is
-// the second tool of the quartermaster suite (ADR 0009, ADR 0015).
+// Command bosun feeds agents and merges on a timer, one pass at a time (docs/bosun.md):
+// subcommands `version`, `tick` and `config check`. It is the second tool of the quartermaster
+// suite (ADR 0009, ADR 0015).
 //
 // main is the one place that reads the process's environment and home; it resolves the config
-// and state paths and the programs (clients.go), and passes them down.
+// and state paths, and clients.go looks up the tick's programs and builds its clients, once,
+// passing them down. Its tests are the command line's and one end-to-end tick.
 package main
 
 import (

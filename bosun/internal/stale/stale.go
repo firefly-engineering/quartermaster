@@ -1,6 +1,6 @@
 // Package stale keeps since when each ready issue has been skipped for the same unexpected
 // reason (docs/bosun.md, "Stale skips"), in one file, stale.json, of bosun's state directory. The
-// dispatch pass says why it skipped each one; a reason held longer than the configured time is
+// dispatch pass says why it skipped each one; a reason held longer than `[dispatch] stale_after` is
 // overdue, and the pass raises an event for it.
 //
 // The package reads neither the environment nor the cwd: the caller passes the file's path.

@@ -1,7 +1,8 @@
 // Package backoff is how bosun re-checks what it watches less often while it stays unchanged
-// (docs/bosun.md, "Backoff"): per watched ref, in a file of bosun's state directory, the time of
-// its next check and the interval that follows it. A check that finds nothing new doubles the
-// interval up to a cap; any change resets it to the base, which is the tick interval.
+// (docs/bosun.md, "Backoff"): per watched ref, in backoff.json of bosun's state directory, the
+// time of its next check and the interval that follows it. An unchanged watched PR or stack is
+// re-checked at doubling intervals up to a cap; any change resets it to the base, which is the
+// tick interval. A triage whose agent failed to start waits the same way.
 //
 // The package reads neither the environment nor the cwd: the caller passes the file's path.
 package backoff

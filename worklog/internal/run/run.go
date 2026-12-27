@@ -1,14 +1,33 @@
 // Package run is the path of a sandboxed worker's run from its report to its PRs (ADR 0025, spec
-// §9.2): which records have a run to look at, the report read and checked, the follow-ups, the
-// reviewer and its recommendations, the publisher (fetch, gates through package publish, format, sign,
-// push, PRs), the change to the record that results, and the removal of the run's checkout.
+// §9.2): which records have a run to look at, the report read and checked, the run's `stage`
+// (ADR 0029), the follow-ups, the reviewer and its recommendations, the rework and responder, the
+// publisher (fetch, gates through package publish, format, sign, push, PRs), the change to the
+// record that results, and the removal of the run's checkout.
 //
-// [Deps.Settle] is the one way in: it takes a record and leaves it written, under the run lock
-// (ADR 0028, spec §7). The reconciler (package refresh), `worklog publish` and `worklog reports`
-// are its callers, and hold none of a run's fields. The reconciler alone makes three more calls, each
-// for the order of a refresh: [Deps.RetryFollowups] before any record is settled, which writes the
-// follow-ups owed as Settle does, and [Deps.RemoveCheckout] and [Deps.SweepBookmarks] once a tab is
-// closed, which write no record.
+// [Deps.Settle] (settle.go) is the one way in: it takes a record and leaves it written, under the
+// run lock and with the one check that it is still the record judged (ADR 0028, spec §7). The
+// reconciler (package refresh), `worklog publish` and `worklog reports` are its callers, and hold
+// none of a run's fields. The reconciler alone also calls [Deps.RetryFollowups] before any record
+// is settled (which writes the follow-ups owed as Settle does), [Deps.RemoveCheckout] and
+// [Deps.SweepBookmarks] once a tab is closed (which write no record), and warns of what
+// [Deps.Unplaced] finds (a run whose environment is not configured).
+//
+// File roles: outcome.go holds what a run proves of its record and is the one place that turns it
+// into fields; report.go reads the worker's report and recommendations.go reads a reviewer's
+// recommendations for publish to parse—a run's files and its own store's commits are read only
+// through its environment's Collect; docs.go reads trunk's design documents for the reviewer;
+// followup.go handles follow-ups and their retry; worker.go handles a worker that stopped;
+// publish.go publishes reported changes (fetch, gates from the run's fork point with trunk, a
+// first publish rebased onto trunk's head unless it conflicts, format, sign, push, PRs), and
+// publisher.go handles a git project through a jj repository of the publisher's own over its
+// store; review.go dispatches one reviewer per report, rework.go runs the rework (a second
+// implementer in a checkout of its own before any review, and the way back to the first
+// implementation), and respond.go dispatches the responder that answers it, each when
+// publish.Next says so; decide.go puts decisions ("worth reworking" and "nothing new") to the
+// decision module, each asked once and kept on the record (ADR 0030); diff.go computes the diff
+// of the files a run was refused for (for `worklog dash` and `publish --confirm`); checkout.go
+// and clone.go remove a finished run's checkout—a clone after fetching its commits into the
+// project and abandoning those only the run keeps, with the sweep of stale fetch-back bookmarks.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: everything
 // comes in through [Deps].

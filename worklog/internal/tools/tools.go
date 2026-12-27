@@ -9,6 +9,10 @@
 // list its Def in [All]. A mutating tool does its edit inside [engine.Engine.Mutate], from
 // Deps.engine; nothing else writes a note.
 //
+// claim.go takes a record's lock for work started by hand (spec §9.3). click.go handles what
+// `worklog send` does with a ▶ or a choice ([Deps.Click], spec §9.1), which a test checks against what
+// the view model's rows offer.
+//
 // Like every package but main, this one reads neither the environment nor the cwd: [Deps]
 // carries the configuration, the clock, and the paths of jj, git, gh and rex.
 package tools

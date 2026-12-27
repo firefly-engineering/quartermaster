@@ -1,7 +1,16 @@
 // Package record is the worklog's store of work items: one note per item, `items/<id>.md` in
-// the vault, its state and everything a view shows in YAML frontmatter, its `qm-prompt` block
-// and free notes in the body (ADR 0021, spec §4a). Reading is direct; every write goes through
-// the engine as one mutation, which may include the day's journal.
+// the vault, its state and everything a view shows in YAML frontmatter (read and written with
+// yaml.v3 Node edits, unknown keys kept), slug ids, and its `qm-prompt` block and free notes in
+// the body (ADR 0021, spec §4.5). Reading is direct ([Store] get/by-ref/list); every write goes
+// through the engine as one mutation ([Tx] create/update/journal), which may include the day's
+// journal. [Tx.Claim] claims a record, or a batch with its members (ADR 0023).
+//
+// File roles: agentrun.go holds the record's run as one value ([AgentRun]), whose methods alone
+// decide what of it a claim, a move, a reopen or an unclaim keeps and set its phase and stage;
+// prefix.go holds the summaries' starts and the `left_triage`/`acked` flags of a record that
+// stores none (states, kinds, phases, those keys and ref ids are internal/vocab's); reopen.go is
+// the reopen itself (spec §4.3), which asks internal/vocab who may; waiting.go determines what
+// waits on the developer and the choices of a refused run ([Record.Choices], [CutChoice]).
 package record
 
 import (
