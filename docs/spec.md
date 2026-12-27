@@ -1340,10 +1340,9 @@ a button is clicked. Any web page can open an `obsidian://` URI, so the command 
 a date and an id and validates both: the date parses as ISO, the id is a record id (§4.5), the
 record exists in the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
 §3), where the send is recorded. The date names the journal and the commit only: a record is found by
-its id. An id `ritual-<name>` is a ritual item's ▶, unless its record has another `kind` (an issue of a
-repo named `ritual-*`), which `send` hands to
-`worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs no second Shell
-command.
+its id. A record of kind `ritual` is a ritual item's ▶, which `send` hands to
+`worklog ritual <name>` ([§6], `<name>` being the id after `ritual-`) after the same date, id and
+vault checks, so a vault needs no second Shell command.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is

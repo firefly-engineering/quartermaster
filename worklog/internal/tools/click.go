@@ -20,7 +20,7 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 	if err != nil {
 		r = nil
 	}
-	verb, err := clickVerb(id, choice, r)
+	verb, err := clickVerb(choice, r)
 	if err != nil {
 		return "", err
 	}
@@ -62,17 +62,17 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 	return sent.String(), nil
 }
 
-// clickVerb is what a click on record id, with choice made of it, does. r is the record, nil when
-// it cannot be read: a ritual's action needs none, and a send then says what is wrong. The first
-// action of a row of the dashboard's view model says the same beforehand.
-func clickVerb(id string, choice record.Choice, r *record.Record) (viewmodel.Verb, error) {
+// clickVerb is what a click on record r, with choice made of it, does. r is nil when it cannot be
+// read, and a send then says what is wrong. The first action of a row of the dashboard's view
+// model says the same beforehand.
+func clickVerb(choice record.Choice, r *record.Record) (viewmodel.Verb, error) {
 	switch {
 	case choice != "":
 		return viewmodel.Verb(choice), nil // Choose refuses one r does not have
-	case strings.HasPrefix(id, note.RitualPrefix) && (r == nil || r.Kind == record.KindRitual):
-		return viewmodel.VerbRitual, nil // the id alone is also that of an issue of a repo named ritual-*
 	case r == nil:
 		return viewmodel.VerbSend, nil
+	case r.Kind == record.KindRitual:
+		return viewmodel.VerbRitual, nil
 	case r.JumpsToPane():
 		return viewmodel.VerbJump, nil
 	}

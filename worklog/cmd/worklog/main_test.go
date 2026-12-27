@@ -600,8 +600,8 @@ func ritualHost(t *testing.T) (h host, vault string, fake *rextest.Fake) {
 	return h, vault, fake
 }
 
-// TestRitualOpensATab opens one tab through the verb and through a ▶ button's send, and none for
-// a sentence action, a bad date or another vault.
+// TestRitualOpensATab opens one tab through the verb and through a ▶ button's send on a ritual
+// record, and none for a missing record, a sentence action, a bad date or another vault.
 func TestRitualOpensATab(t *testing.T) {
 	t.Parallel()
 	h, vault, fake := ritualHost(t)
@@ -615,8 +615,30 @@ func TestRitualOpensATab(t *testing.T) {
 		t.Errorf("ritual wrote:\n%s\nwant:\n%s", fake.Writes(), want)
 	}
 
+	// No record for ritual-gcloud yet: send must fail and open no tab.
 	fake.ClearCalls()
 	out.Reset()
+	errb.Reset()
+	if code := run([]string{"send", vault, "2026-10-16", "ritual-gcloud"}, &out, &errb, h); code != 1 || errb.Len() == 0 {
+		t.Fatalf("send without record: code %d, stderr %q", code, errb.String())
+	}
+	if w := fake.Writes(); w != "" {
+		t.Errorf("send without record opened a tab:\n%s", w)
+	}
+
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ritual-gcloud", "ritual-claude"} {
+		rec := "---\nstate: TODO\nkind: ritual\ntitle: " + id + "\n---\n"
+		if err := os.WriteFile(filepath.Join(vault, "items", id+".md"), []byte(rec), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fake.ClearCalls()
+	out.Reset()
+	errb.Reset()
 	if code := run([]string{"send", vault, "2026-10-16", "ritual-gcloud"}, &out, &errb, h); code != 0 {
 		t.Fatalf("send: code %d, stderr %q", code, errb.String())
 	}
@@ -640,6 +662,101 @@ func TestRitualOpensATab(t *testing.T) {
 	}
 	if w := fake.Writes(); w != "" {
 		t.Errorf("a refused ritual opened a tab:\n%s", w)
+	}
+}
+
+// TestSendRitualPrefixedIssue: an issue record whose id starts with "ritual-" (such as a repo
+// named ritual-tools) is not taken for a ritual: its ▶ sends its prompt or jumps to its pane,
+// and its refused-run choices reach choice handling.
+func TestSendRitualPrefixedIssue(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	repo := t.TempDir()
+	vault := filepath.Join(repo, "worklog")
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(h.home, ".config", "quartermaster", "worklog.toml")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[vault]\nrepo = " + strconv.Quote(repo) + "\n" +
+		"[harness.claude]\nkind = \"claude\"\n" +
+		"[[model]]\nname = \"m\"\nchannels = [{ harness = \"claude\" }]\n" +
+		"[tier_minimum]\ndefault = \"m\"\n" +
+		"[projects.\"o/ritual-tools\"]\npath = \"/src/ritual-tools\"\n"
+	if err := os.WriteFile(cfg, []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := rextest.New(t)
+	fake.Edit(func(s *rextest.State) {
+		s.Workspace("w1", "ritual-tools")
+		s.Agent(rex.Agent{Kind: "claude", Name: "ritual-tools-claude-m", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/ritual-tools", Status: rex.Idle})
+		s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2"})
+	})
+	h.lookPath = func(name string) (string, error) {
+		if name == "rex" {
+			return fake.Bin, nil
+		}
+		return "", errors.New("not found")
+	}
+	h.exe = "/bin/worklog"
+
+	write := func(id, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(vault, "items", id+".md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("ritual-tools-7", "---\nstate: TODO\nkind: issue\ntitle: Fix thing\nrepo: o/ritual-tools\nref: o/ritual-tools#7\n---\n\n> [!prompt]- Prompt\n> ```qm-prompt id=ritual-tools-7 to=o/ritual-tools\n> /implement https://github.com/o/ritual-tools/issues/7\n> ```\n")
+	write("ritual-tools-8", "---\nstate: WAITING\nkind: issue\ntitle: Refused thing\nrepo: o/ritual-tools\nref: o/ritual-tools#8\nws: /ws/x\nphase: refused\ngate: size\nsummary: 'publish refused: size: x'\n---\n")
+	write("ritual-tools-9", "---\nstate: IN_PROGRESS\nkind: issue\ntitle: Prompted thing\nrepo: o/ritual-tools\npane: w1/p2\nblocked: true\n---\n")
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"send", vault, "2026-10-16", "ritual-tools-7"}, &out, &errb, h); code != 0 {
+		t.Fatalf("send issue: code %d, stderr %q", code, errb.String())
+	}
+	if w := fake.Writes(); !strings.Contains(w, "paste w1/p1 /implement https://github.com/o/ritual-tools/issues/7") || strings.Contains(w, "window run") {
+		t.Errorf("send issue wrote:\n%s", w)
+	}
+
+	fake.ClearCalls()
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"send", vault, "2026-10-16", "ritual-tools-9"}, &out, &errb, h); code != 0 {
+		t.Fatalf("jump issue: code %d, stderr %q", code, errb.String())
+	}
+	if got := fake.Writes(); got != "focus w1/p2\n" {
+		t.Errorf("jump issue wrote %q, want focus w1/p2", got)
+	}
+
+	fake.ClearCalls()
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"send", vault, "2026-10-16", "ritual-tools-8--publish-anyway"}, &out, &errb, h); code != 0 {
+		t.Fatalf("publish-anyway: code %d, stderr %q", code, errb.String())
+	}
+	if w := fake.Writes(); !strings.Contains(w, "window run w1 publish ritual-tools-8 ") ||
+		!strings.HasSuffix(w, "/bin/worklog publish --force --confirm --date 2026-10-16 ritual-tools-8\n") {
+		t.Errorf("publish-anyway wrote:\n%s", w)
+	}
+
+	// send-back reaches choice handling (refused by SendBack rather than as an invalid record id
+	// or a missing ritual): on a non-refused record, and on a refused run whose checkout is gone.
+	for _, tc := range []struct{ item, want string }{
+		{"ritual-tools-7--send-back", "is no refused run"},
+		{"ritual-tools-8--send-back", "not sent back: the run's checkout"},
+	} {
+		fake.ClearCalls()
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"send", vault, "2026-10-16", tc.item}, &out, &errb, h); code != 1 ||
+			!strings.Contains(errb.String(), tc.want) {
+			t.Errorf("%s: code %d, stderr %q, want %q", tc.item, code, errb.String(), tc.want)
+		}
+		if w := fake.Writes(); w != "" {
+			t.Errorf("%s wrote:\n%s", tc.item, w)
+		}
 	}
 }
 

@@ -1,6 +1,9 @@
 package tools
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -30,9 +33,75 @@ func TestClickDoesWhatTheRowOffers(t *testing.T) {
 				t.Fatalf("%s: %s is the command %q, %v", c.ID, want, args, err)
 			}
 			id, choice := record.CutChoice(args[3])
-			if got, err := clickVerb(id, choice, r); err != nil || id != c.ID || got != want {
+			if got, err := clickVerb(choice, r); err != nil || id != c.ID || got != want {
 				t.Errorf("%s: the click does %s of %s (%v), the row offers %s", c.ID, got, id, err, want)
 			}
 		}
+	}
+}
+
+// Click treats a record as a ritual only when its record exists and has kind ritual; an id with no
+// record, a non-ritual record whose id starts with "ritual-", a bad date or another vault opens no
+// ritual tab.
+func TestClickRitualByKind(t *testing.T) {
+	t.Parallel()
+	d, h := ritualRexDeps(t, new(bool))
+	vault, err := d.vault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, kind string) {
+		t.Helper()
+		p := filepath.Join(vault, "items", id+".md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("---\nstate: TODO\nkind: "+kind+"\ntitle: T\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Missing record: fails and opens no ritual tab.
+	if _, err := d.Click(t.Context(), vault, "2026-10-16", "ritual-gcloud"); err == nil {
+		t.Fatal("missing record succeeded")
+	}
+	if h.Writes() != "" {
+		t.Fatalf("missing record wrote to rex:\n%s", h.Writes())
+	}
+
+	// Non-ritual record whose id matches a configured ritual: never opens a ritual tab.
+	write("ritual-gcloud", "issue")
+	if got, err := clickVerb("", d.rec(t, "ritual-gcloud")); err != nil || got == viewmodel.VerbRitual {
+		t.Fatalf("issue record: got=%s err=%v", got, err)
+	}
+
+	// Ritual record: bad date and wrong vault refuse; valid call opens the tab.
+	write("ritual-gcloud", "ritual")
+	for _, tc := range []struct{ vault, date string }{
+		{t.TempDir(), "2026-10-16"},
+		{vault, "yesterday"},
+	} {
+		if _, err := d.Click(t.Context(), tc.vault, tc.date, "ritual-gcloud"); err == nil {
+			t.Errorf("%+v: succeeded", tc)
+		}
+	}
+	if h.Writes() != "" {
+		t.Fatalf("bad inputs wrote to rex:\n%s", h.Writes())
+	}
+	if out, err := d.Click(t.Context(), vault, "2026-10-16", "ritual-gcloud"); err != nil || !strings.Contains(out, "gcloud") {
+		t.Fatalf("ritual record: out=%q err=%v", out, err)
+	}
+	if want := "window run w1 ritual gcloud /home/me /bin/worklog ritual --run --date 2026-10-16 gcloud\n"; h.Writes() != want {
+		t.Errorf("writes:\n%s\nwant:\n%s", h.Writes(), want)
+	}
+
+	// Ritual record with a sentence action fails and opens no tab.
+	h.ClearCalls()
+	write("ritual-claude", "ritual")
+	if _, err := d.Click(t.Context(), vault, "2026-10-16", "ritual-claude"); err == nil || !strings.Contains(err.Error(), "sentence") {
+		t.Errorf("sentence ritual: err=%v", err)
+	}
+	if h.Writes() != "" {
+		t.Errorf("sentence ritual wrote to rex:\n%s", h.Writes())
 	}
 }
