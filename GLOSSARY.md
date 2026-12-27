@@ -131,6 +131,13 @@ The boundary a `fresh` **dispatch** runs inside when its **harness** opts in: th
 only its own checkout and the project's tools, and holds no credential that can write. It
 commits, writes its **report** and stops. Publishing happens outside.
 
+## Environment
+
+Where a **run**'s agent works, and the only thing the worklog asks to prepare, launch, collect
+from and remove ([ADR 0032](docs/adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
+A **sandbox** is the environment of kind playpen; a virtual machine and the host itself are the
+others. _Avoid_: sandbox, for the general case.
+
 ## Report
 
 The file a sandboxed worker leaves in its checkout to say how its work ended and what it asks
@@ -304,9 +311,15 @@ Creating a record claims nothing; dispatching it does.
 
 See **Note**: the day's note, which says what the day was and holds no work items.
 
+## Surface
+
+A way the developer sees the **dashboard** and acts on it: Obsidian's generated files, the
+terminal dashboard in rex, the `attention` tool. A surface shows the one view model and invokes
+verbs; it holds no rule ([ADR 0031](docs/adr/0031-a-surface-shows-one-view-model-and-invokes-verbs.md)).
+
 ## Dashboard
 
-The static note whose views, over the **records**, show *Waiting on you* (the agents and publishes
+The views over the **records** that every **surface** shows, in Obsidian a static note; they show *Waiting on you* (the agents and publishes
 waiting on the user for something specific), *Next*, what waits on the user (quick
 feedback and design sessions apart), what runs, what is in review, the agent queue and the
 backlog, led by the **pulse**.
