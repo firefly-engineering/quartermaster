@@ -1,0 +1,87 @@
+Pulse: design session
+Pipeline: 1/4 agents running · 1 queued · 2 in review
+On you: 3 waiting · 3 quick · 1 deep
+Budgets (2026-12-20 08:59 UTC):
+  work, ahead of pace: 5h 62% used of 50% elapsed, resets 2026-12-20 11:30 UTC · weekly 10% used of 30% elapsed, resets 2026-12-25 00:00 UTC
+  agy (Gemini Models): unknown, agy not found
+
+== Waiting on you: 3 ==
+  ⏳ Which way to go?  [discuss] [answer]
+     acme/api · waiting 4d
+     question: a queue or a table?
+  ⏳ Refused by the reviewer  [send back] [publish anyway]
+     acme/web · stage publish · waiting 2h
+     Send it back, or publish it anyway. publish refused: review: main.go:12: the lock is never released
+  🔄 Its agent waits at a prompt  [jump]
+     acme/web · stage implement · waiting 12m
+     its agent waits at a prompt
+
+== Next: 4 ==
+  🔍 A PR to review  [review]
+     acme/web · batch pair · stage publish · model opus (above the tier's minimum) · PR https://github.com/acme/web/pull/30 · https://example.com/design
+     opened the PR
+  ⏳ Which way to go?  [discuss] [answer]
+     acme/api · waiting 4d
+     question: a queue or a table?
+  ⬜ Pick a colour  [discuss]
+  ⬜ 日本語のとても長い題名 👩�💻 and �[31mred�]0;owned� text  [discuss]
+     a � reversed summary
+
+== Quick feedback: 1 ==
+  ⬜ Pick a colour  [discuss]
+
+== Design session: 1 ==
+  ⏳ Which way to go?  [discuss] [answer]
+     acme/api · waiting 4d
+     question: a queue or a table?
+
+== In progress: 1 ==
+  🔄 Its agent waits at a prompt  [jump]
+     acme/web · stage implement · model haiku · waiting 12m
+
+== In review: 1 ==
+  🔍 A PR to review  [review]
+     acme/web · batch pair · stage publish · model opus (above the tier's minimum) · PR https://github.com/acme/web/pull/30 · https://example.com/design
+     opened the PR
+
+== Agent queue: 1 ==
+  ⬜ Queued for an agent  [discuss]
+     acme/api
+
+== Backlog: 7 ==
+-- no project
+  ⬜ Pick a colour  [discuss]
+  ⬜ 日本語のとても長い題名 👩�💻 and �[31mred�]0;owned� text  [discuss]
+     a � reversed summary
+-- acme/api
+  ⏳ Which way to go?  [discuss] [answer]
+     waiting 4d
+     question: a queue or a table?
+  ⬜ Queued for an agent  [discuss]
+-- acme/web
+  ⏳ Refused by the reviewer  [send back] [publish anyway]
+     stage publish · model opus · waiting 2h
+     publish refused: review: main.go:12: the lock is never released
+  🔄 Its agent waits at a prompt  [jump]
+     stage implement · model haiku · waiting 12m
+  🔍 A PR to review  [review]
+     batch pair · stage publish · model opus (above the tier's minimum) · PR https://github.com/acme/web/pull/30 · https://example.com/design
+     opened the PR
+
+== Landed: 2 ==
+-- acme/api
+  ❌ Dropped today
+     dropped: not needed
+-- acme/web
+  ✅ Landed today
+     PR acme/web#31
+
+== Opened: 1 ==
+-- acme/api
+  ⬜ Queued for an agent  [discuss]
+
+== Still moving: 1 ==
+-- acme/web
+  ⏳ Refused by the reviewer  [send back] [publish anyway]
+     WAITING
+     publish refused: review: main.go:12: the lock is never released

@@ -47,12 +47,14 @@ type PulseOutput struct {
 	Result    string `json:"result" jsonschema:"written (the block changed), unchanged (it says the same, so the page is not touched) or kept (the page has no pulse markers: the developer's layout)"`
 	Committed bool   `json:"committed" jsonschema:"the page was committed as one jj change"`
 	Skipped   string `json:"skipped,omitempty" jsonschema:"why it was not committed"`
+	NotKept   string `json:"budgets_not_kept,omitempty" jsonschema:"why the cap and the budgets could not be kept for worklog dash, which goes on showing the previous ones; the page is up to date all the same"`
 }
 
 // pulse rewrites the pulse block of Dashboard.md (ADR 0022) and nothing else on the page: the
 // pipeline and what is on the developer from the records, the cap and the budgets from the input.
 // A block that differs only in its time is not rewritten, so a tick that changes nothing commits
-// nothing. A page not generated yet is created, with the block.
+// nothing. A page not generated yet is created, with the block. The input is kept in the state
+// directory for the terminal dashboard (DashboardView), which is no reason to fail when it cannot be.
 func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	if _, err := d.vault(); err != nil {
 		return PulseOutput{}, err
@@ -61,15 +63,8 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	if err != nil && len(rs) == 0 {
 		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 	} // a record that does not parse is no reason to leave the pulse stale
-	p := viewmodel.Pulse{Cap: in.Cap, At: d.today()}
-	for _, b := range in.Budgets {
-		db := viewmodel.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over, Failed: b.Failed}
-		for _, w := range b.Windows {
-			db.Windows = append(db.Windows, viewmodel.Use{Name: w.Name, Used: w.Used, Elapsed: w.Elapsed, Reset: w.Reset})
-		}
-		p.Budgets = append(p.Budgets, db)
-	}
-	p = viewmodel.Of(viewmodel.In{Records: rs, Pulse: p}).Pulse
+	kept := keptPulse{At: d.today(), PulseInput: in}
+	p := viewmodel.Of(viewmodel.In{Records: rs, Pulse: kept.model()}).Pulse
 	block := dashboard.Render(p)
 	result := PulseUnchanged
 	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
@@ -97,5 +92,9 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	if err != nil {
 		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 	}
-	return PulseOutput{Verdict: p.Verdict(), Result: result, Committed: res.Committed, Skipped: res.Skipped}, nil
+	out := PulseOutput{Verdict: p.Verdict(), Result: result, Committed: res.Committed, Skipped: res.Skipped}
+	if err := d.keepPulse(kept); err != nil {
+		out.NotKept = err.Error()
+	}
+	return out, nil
 }

@@ -31,6 +31,13 @@ remote controller, would have written them a third time. So (decided with the de
   refreshing as records change, and the developer's own layout would be overwritten.
 - **A server the surfaces subscribe to.** The vault is already the shared state and bosun writes
   it every minute; a watch on the directory is enough.
+- **Watch the directory through the system** (FSEvents, kqueue, inotify), in `worklog dash`. It looks
+  at the records' sizes and modification times every second instead, and reads them again when one
+  differs, with a full read every 30 seconds as the net. A record is written in two ways, renamed into
+  place by the engine and in place by Obsidian, and a look sees both alike on macOS and Linux; a watch
+  through kqueue, as Go's common library does on macOS, holds every record open, and it is one more
+  dependency. The price is one stat per record per second, finished records included: under 10 ms for
+  2000 files.
 
 ## Consequences
 

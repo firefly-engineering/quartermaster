@@ -34,6 +34,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dash"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -58,10 +59,13 @@ type host struct {
 	lookPath func(string) (string, error)
 	now      func() time.Time
 	exe      string    // this executable's path, which a ritual's tab runs; "" when unknown
-	stdin    io.Reader // what `quota record` reads; nil reads nothing
+	stdin    io.Reader // what `quota record` reads, and `dash` its keys from; nil reads nothing
 	wake     *waker    // run sets it: what a verb run by hand does to wake bosun
 	usage    string    // Claude's usage endpoint
 	tmp      string    // the directory for temporary files
+	// terminal is the size of the terminal this process reads from and writes to, ok false when it
+	// has none; nil is none.
+	terminal func() (width, height int, ok bool)
 	// decisionsURL is the Gemini Decisions endpoint.
 	decisionsURL string
 }
@@ -116,6 +120,7 @@ func osHost() host {
 		decisionsURL: decision.GeminiEndpoint, tmp: os.TempDir(),
 		getenv: os.Getenv, environ: os.Environ(), home: home, cwd: cwd,
 		lookPath: exec.LookPath, now: time.Now,
+		terminal: func() (int, int, bool) { return dash.Terminal(os.Stdin, os.Stdout) },
 	}
 }
 
@@ -135,6 +140,7 @@ func usage(stderr io.Writer) int {
 		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] <record-id>\n"+
 		"       worklog publish [--config <file>] [--vault <repo>] [--date <date>] [--force [--confirm]] <record-id>\n"+
 		"       worklog dashboard [--config <file>] [--vault <repo>] [--force]\n"+
+		"       worklog dash [--config <file>] [--vault <repo>]\n"+
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog config check [--config <file>]\n"+
 		"       worklog preflight [--config <file>]\n"+
@@ -167,6 +173,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return jump(args[1:], stdout, stderr, h)
 	case "dashboard":
 		return dashboardVerb(args[1:], stdout, stderr, h)
+	case "dash":
+		return dashVerb(args[1:], stdout, stderr, h)
 	case "migrate":
 		return migrateVerb(args[1:], stdout, stderr, h)
 	case "ritual":
@@ -212,6 +220,34 @@ func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog dashboard:", err)
+		return 1
+	}
+	return 0
+}
+
+// dashVerb is `worklog dash`: the dashboard in this terminal, live, until the developer quits it
+// (ADR 0031). With no terminal, or a dumb one, it prints the view once. It writes nothing.
+func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
+	cfg, rest, err := configFlags("dash", args, stderr, h)
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
+		return usage(stderr)
+	}
+	if err == nil {
+		d := deps(cfg, h)
+		o := dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Now: h.now}
+		live := false
+		if h.terminal != nil && h.getenv("TERM") != "dumb" {
+			o.Width, o.Height, live = h.terminal()
+		}
+		if live {
+			o.In, o.Out, o.Env, o.Color = h.stdin, stdout, h.environ, h.getenv("NO_COLOR") == ""
+			err = dash.Run(o)
+		} else {
+			err = dash.Print(stdout, o)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog dash:", err)
 		return 1
 	}
 	return 0
