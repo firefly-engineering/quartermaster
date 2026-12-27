@@ -74,13 +74,20 @@ type Use struct {
 	Reset   time.Time // zero when unknown
 }
 
+// OverPace reports whether u's share used is ahead of its elapsed share. A window with no reset
+// time has no elapsed share and is never over pace.
+func (u Use) OverPace() bool {
+	return !u.Reset.IsZero() && u.Used > u.Elapsed
+}
+
 // Budget is one account's budget.
 type Budget struct {
 	Account string
 	Pool    string
-	Unknown string // why its usage is unreadable; "" when read
-	Over    bool   // ahead of pace
-	Failed  string // why Windows are of a kept reading; "" when just read
+	Unknown string    // why its usage is unreadable; "" when read
+	Over    bool      // ahead of pace
+	Failed  string    // why Windows are of a kept reading; "" when just read
+	Taken   time.Time // when a kept reading was taken; zero for a live reading
 	Windows []Use
 }
 

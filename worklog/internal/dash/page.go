@@ -2,6 +2,7 @@ package dash
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ const (
 	heading
 	dim
 	alert
+	good
 	chosen
 )
 
@@ -78,12 +80,8 @@ func pageOf(m viewmodel.Model, now time.Time, width int) page {
 	add := func(st style, row int, s string) {
 		p.lines = append(p.lines, line{text: fit(s, width), style: st, row: row})
 	}
-	for i, s := range pulseLines(m.Pulse) {
-		st := plain
-		if i == 0 {
-			st = heading
-		}
-		add(st, -1, s)
+	for _, l := range pulseLines(m.Pulse, now, width) {
+		add(l.style, l.row, l.text)
 	}
 	for _, s := range m.Sections {
 		add(plain, -1, "")
@@ -207,58 +205,211 @@ func age(since string, now time.Time) string {
 	}
 }
 
+// Quota bar sizing and glyphs: block characters alone, eighths for the partial cell.
+const (
+	barMinWidth     = 12
+	barMaxWidth     = 40
+	barDefaultWidth = 20
+	barShareDiv     = 4
+
+	barFull  = '█'
+	barEmpty = '░'
+	barMark  = '│'
+
+	winIndent = gutter + gutter
+	colGap    = "  "
+)
+
+var barBlocks = [8]rune{barEmpty, '▏', '▎', '▍', '▌', '▋', '▊', '▉'}
+
+// barWidth is the bar's cell width for a pane of width cells: a quarter of the pane clamped
+// between barMinWidth and barMaxWidth, or barDefaultWidth when width has no limit.
+func barWidth(paneWidth int) int {
+	if paneWidth <= 0 {
+		return barDefaultWidth
+	}
+	return min(max(paneWidth/barShareDiv, barMinWidth), barMaxWidth)
+}
+
+// quotaBar draws a bar of width cells filled to used (0..1) in eighths, with a pace mark at
+// elapsed (0..1) when mark is true.
+func quotaBar(used, elapsed float64, mark bool, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	u := min(max(used, 0), 1)
+	eighths := int(math.Round(u * float64(width*8)))
+	full, rem := eighths/8, eighths%8
+
+	cells := make([]rune, width)
+	for i := range cells {
+		switch {
+		case i < full:
+			cells[i] = barFull
+		case i == full && rem > 0:
+			cells[i] = barBlocks[rem]
+		default:
+			cells[i] = barEmpty
+		}
+	}
+	if mark {
+		e := min(max(elapsed, 0), 1)
+		at := min(int(e*float64(width)), width-1)
+		cells[at] = barMark
+	}
+	return string(cells)
+}
+
+// shortDuration formats d in at most two units ("4d 15h", "3h 25m", "12m", "<1m", "0m").
+func shortDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0m"
+	}
+	if d < time.Minute {
+		return "<1m"
+	}
+	const day = 24 * time.Hour
+	switch {
+	case d >= day:
+		days := int(d / day)
+		hours := int((d % day) / time.Hour)
+		if hours == 0 {
+			return fmt.Sprintf("%dd", days)
+		}
+		return fmt.Sprintf("%dd %dh", days, hours)
+	case d >= time.Hour:
+		hours := int(d / time.Hour)
+		mins := int((d % time.Hour) / time.Minute)
+		if mins == 0 {
+			return fmt.Sprintf("%dh", hours)
+		}
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	default:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+}
+
+// resetIn is the time left from now until reset, or "" when reset is zero.
+func resetIn(reset, now time.Time) string {
+	if reset.IsZero() {
+		return ""
+	}
+	return shortDuration(reset.Sub(now))
+}
+
+// keptNote describes a kept reading's age and any read failure, "" for a live reading.
+func keptNote(b viewmodel.Budget, now time.Time) string {
+	switch {
+	case !b.Taken.IsZero() && b.Failed != "":
+		return "kept " + shortDuration(now.Sub(b.Taken)) + " old; " + b.Failed
+	case !b.Taken.IsZero():
+		return "kept " + shortDuration(now.Sub(b.Taken)) + " old"
+	case b.Failed != "":
+		return "kept reading; " + b.Failed
+	default:
+		return ""
+	}
+}
+
+// budgetStyle is the colour of b's lines, carrying only the pulse's verdict for that account.
+func budgetStyle(b viewmodel.Budget) style {
+	switch {
+	case b.Unknown != "":
+		return dim
+	case b.Over:
+		return alert
+	default:
+		return good
+	}
+}
+
 // pulseLines are the pulse, its verdict first.
-func pulseLines(p viewmodel.Pulse) []string {
+func pulseLines(p viewmodel.Pulse, now time.Time, width int) []line {
 	most := "-"
 	if p.Cap > 0 {
 		most = fmt.Sprint(p.Cap)
 	}
-	out := []string{
-		"Pulse: " + p.Verdict(),
-		fmt.Sprintf("Pipeline: %d/%s agents running%s%d queued%s%d in review", p.Running, most, sep, p.Queue, sep, p.InReview),
-		fmt.Sprintf("On you: %d waiting%s%d quick%s%d deep", p.OnYou, sep, p.Quick, sep, p.Deep),
+	out := []line{
+		{text: "Pulse: " + p.Verdict(), style: heading, row: -1},
+		{text: fmt.Sprintf("Pipeline: %d/%s agents running%s%d queued%s%d in review", p.Running, most, sep, p.Queue, sep, p.InReview), style: plain, row: -1},
+		{text: fmt.Sprintf("On you: %d waiting%s%d quick%s%d deep", p.OnYou, sep, p.Quick, sep, p.Deep), style: plain, row: -1},
 	}
 	if p.At.IsZero() {
-		return append(out, "Budgets: not known, bosun has written no pulse")
+		return append(out, line{text: "Budgets: not known, bosun has written no pulse", style: plain, row: -1})
 	}
 	at := " (" + p.At.UTC().Format(timeLayout) + ")"
 	if len(p.Budgets) == 0 {
-		return append(out, "Budgets: none configured"+at)
+		return append(out, line{text: "Budgets: none configured" + at, style: plain, row: -1})
 	}
-	out = append(out, "Budgets"+at+":")
-	for _, b := range p.Budgets {
-		out = append(out, gutter+clean(budget(b)))
-	}
-	return out
+	out = append(out, line{text: "Budgets" + at + ":", style: plain, row: -1})
+	return append(out, budgetLines(p.Budgets, now, width)...)
 }
 
-func budget(b viewmodel.Budget) string {
-	s := b.Account
-	if b.Pool != "" {
-		s += " (" + b.Pool + ")"
-	}
-	if b.Unknown != "" {
-		return s + ": unknown, " + b.Unknown
-	}
-	if b.Over {
-		s += ", ahead of pace"
-	}
-	var uses []string
-	for _, w := range b.Windows {
-		use := fmt.Sprintf("%s %.0f%% used", w.Name, w.Used*100)
-		if !w.Reset.IsZero() {
-			use += fmt.Sprintf(" of %.0f%% elapsed, resets %s", w.Elapsed*100, w.Reset.UTC().Format(timeLayout))
+// budgetLines formats each account and its windows with columns aligned across all accounts.
+func budgetLines(budgets []viewmodel.Budget, now time.Time, width int) []line {
+	barW := barWidth(width)
+	var nameW, resetW int
+	for _, b := range budgets {
+		if b.Unknown != "" {
+			continue
 		}
-		uses = append(uses, use)
+		for _, w := range b.Windows {
+			nameW = max(nameW, ansi.StringWidth(clean(w.Name)))
+			resetW = max(resetW, ansi.StringWidth(resetIn(w.Reset, now)))
+		}
 	}
-	if len(uses) == 0 {
-		uses = []string{"no window used"}
+	var out []line
+	for _, b := range budgets {
+		st := budgetStyle(b)
+		head := b.Account
+		if b.Pool != "" {
+			head += " (" + b.Pool + ")"
+		}
+		if b.Unknown != "" {
+			out = append(out, line{text: gutter + clean(head+": unknown, "+b.Unknown), style: st, row: -1})
+			continue
+		}
+		if b.Over {
+			head += ", ahead of pace"
+		}
+		if len(b.Windows) == 0 {
+			head += ": no window used"
+		}
+		if note := keptNote(b, now); note != "" {
+			head += " (" + note + ")"
+		}
+		out = append(out, line{text: gutter + clean(head), style: st, row: -1})
+		for _, w := range b.Windows {
+			name := clean(w.Name)
+			pct := fmt.Sprintf("%3.0f%%", min(max(w.Used, 0), 1)*100)
+			bar := quotaBar(w.Used, w.Elapsed, !w.Reset.IsZero(), barW)
+			reset := resetIn(w.Reset, now)
+
+			var sb strings.Builder
+			sb.WriteString(winIndent)
+			sb.WriteString(name)
+			sb.WriteString(strings.Repeat(" ", nameW-ansi.StringWidth(name)))
+			sb.WriteString(colGap)
+			sb.WriteString(bar)
+			sb.WriteString(colGap)
+			sb.WriteString(pct)
+			if reset != "" || w.OverPace() {
+				if reset != "" || resetW > 0 {
+					sb.WriteString(colGap)
+					sb.WriteString(reset)
+				}
+				if w.OverPace() {
+					if pad := resetW - ansi.StringWidth(reset); pad > 0 {
+						sb.WriteString(strings.Repeat(" ", pad))
+					}
+					sb.WriteString(colGap)
+					sb.WriteString("over pace")
+				}
+			}
+			out = append(out, line{text: sb.String(), style: st, row: -1})
+		}
 	}
-	s += ": " + strings.Join(uses, sep)
-	if b.Failed != "" {
-		s += " (kept reading; " + b.Failed + ")"
-	}
-	return s
+	return out
 }
 
 // span is the first and last line of row n, its section's heading with the first row of one.

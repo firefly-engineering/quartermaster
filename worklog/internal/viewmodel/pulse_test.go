@@ -2,10 +2,37 @@ package viewmodel
 
 import (
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
+
+func TestUseOverPace(t *testing.T) {
+	t.Parallel()
+	reset := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		use  Use
+		want bool
+	}{
+		{"under pace", Use{Name: "weekly", Used: 0.14, Elapsed: 0.18, Reset: reset}, false},
+		{"at pace", Use{Name: "5h", Used: 0.5, Elapsed: 0.5, Reset: reset}, false},
+		{"over pace", Use{Name: "5h", Used: 0.62, Elapsed: 0.5, Reset: reset}, true},
+		{"zero with reset", Use{Name: "5h", Used: 0, Elapsed: 0.2, Reset: reset}, false},
+		{"full over pace", Use{Name: "weekly", Used: 1, Elapsed: 0.75, Reset: reset}, true},
+		{"full at end of window", Use{Name: "weekly", Used: 1, Elapsed: 1, Reset: reset}, false},
+		{"no reset time", Use{Name: "5h", Used: 0.5, Elapsed: 0}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.use.OverPace(); got != tt.want {
+				t.Errorf("OverPace() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestVerdict(t *testing.T) {
 	t.Parallel()

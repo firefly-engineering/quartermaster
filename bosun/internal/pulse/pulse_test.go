@@ -54,8 +54,9 @@ func TestRunSendsTheCapAndEachQuotaOnce(t *testing.T) {
 			}},
 		},
 	}}
+	taken := reset.Add(-3 * time.Hour)
 	b := fakeBudgets{
-		"work/":                     {Verdict: quota.Verdict{State: quota.OnPace}, Windows: []quota.Use{{Name: "5h", Used: 0.4, Elapsed: 0.5, Reset: reset}}},
+		"work/":                     {Verdict: quota.Verdict{State: quota.OnPace}, Source: quota.SourceKept, Taken: taken, Windows: []quota.Use{{Name: "5h", Used: 0.4, Elapsed: 0.5, Reset: reset}}},
 		"gem/Claude and GPT models": {Verdict: quota.Verdict{State: quota.OnPace}},
 		"gem/Gemini Models":         {Verdict: quota.Verdict{State: quota.Over, Why: "5h window"}, Windows: []quota.Use{{Name: "5h", Used: 0.9, Elapsed: 0.1, Reset: reset}}},
 	}
@@ -76,7 +77,7 @@ func TestRunSendsTheCapAndEachQuotaOnce(t *testing.T) {
 	if g := p.Budgets[1]; g.Account != "gem" || g.Pool != "Gemini Models" || !g.Over || g.Unknown != "" || len(g.Windows) != 1 {
 		t.Errorf("gem %+v", g)
 	}
-	if w := p.Budgets[2]; w.Account != "work" || w.Over || w.Windows[0] != (worklog.Window{Name: "5h", Used: 0.4, Elapsed: 0.5, Reset: reset}) {
+	if w := p.Budgets[2]; w.Account != "work" || w.Over || !w.Taken.Equal(taken) || w.Windows[0] != (worklog.Window{Name: "5h", Used: 0.4, Elapsed: 0.5, Reset: reset}) {
 		t.Errorf("work %+v", w)
 	}
 }

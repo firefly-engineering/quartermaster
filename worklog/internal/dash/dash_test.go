@@ -41,9 +41,12 @@ var golden string
 var now = time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 
 const pulse = `{"at": "2026-12-20T08:59:00Z", "cap": 4, "budgets": [
-	{"account": "work", "over": true, "windows": [
+	{"account": "work", "over": true, "taken": "2026-12-20T08:55:00Z", "windows": [
 		{"name": "5h", "used": 0.62, "elapsed": 0.5, "reset": "2026-12-20T11:30:00Z"},
-		{"name": "weekly", "used": 0.1, "elapsed": 0.3, "reset": "2026-12-25T00:00:00Z"}]},
+		{"name": "weekly", "used": 1.0, "elapsed": 0.75, "reset": "2026-12-21T18:00:00Z"}]},
+	{"account": "antigravity", "pool": "Claude and GPT models", "windows": [
+		{"name": "weekly", "used": 0.14, "elapsed": 0.18, "reset": "2026-12-25T00:00:00Z"},
+		{"name": "5h", "used": 0}]},
 	{"account": "agy", "pool": "Gemini Models", "unknown": "agy not found"}]}`
 
 // fixture is the options of a dashboard over a copy of testdata/vault, whose clock stands still:

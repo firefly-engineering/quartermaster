@@ -110,6 +110,7 @@ type Budget struct {
 	Windows    []Use         // empty when the usage could not be read
 	Source     Source        // where the reading came from; empty when no reading was available
 	Age        time.Duration // age of the reading when judged; zero for a live reading
+	Taken      time.Time     // when a kept reading was taken; zero for a live reading
 	Failed     string        // why the last read failed, when the Verdict is from a kept reading
 	Slack      float64       // how far behind pace the worst window is (Slack); meaningless when the Verdict is Unknown
 	safeReason string        // failure reason stripped of command output and response bodies, for tick logs

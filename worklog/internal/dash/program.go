@@ -486,6 +486,8 @@ func (m *program) paint(l line) string {
 		st = st.Faint()
 	case alert:
 		st = st.Bold().ForegroundColor(ansi.Yellow)
+	case good:
+		st = st.ForegroundColor(ansi.Green)
 	case chosen:
 		st = st.Bold()
 	default:

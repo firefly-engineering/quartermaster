@@ -125,13 +125,17 @@ func (m Meter) Budget(ctx context.Context, a Account) Budget {
 	}
 	judge := func(ws []Window, taken, at time.Time, src Source) Budget {
 		slack, _ := Slack(ws, taken, at, m.Margin, m.Grace)
-		return Budget{
+		b := Budget{
 			Verdict: Evaluate(ws, taken, at, m.Margin, m.Grace),
 			Windows: Uses(ws, taken, at),
 			Source:  src,
 			Age:     max(at.Sub(taken), 0),
 			Slack:   slack,
 		}
+		if src == SourceKept {
+			b.Taken = taken
+		}
+		return b
 	}
 	switch a.Kind {
 	case KindAntigravity:

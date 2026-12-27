@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 )
@@ -28,6 +29,10 @@ func (q *quotaLog) Budget(ctx context.Context, a quota.Account) quota.Budget {
 	prev, ok := q.seen[a.Name]
 	if !ok || (prev.Source == "" && b.Source != "") {
 		q.seen[a.Name] = b
+	} else if prev.Source != "" && prev.Source != quota.SourceKept && b.Source == quota.SourceKept && b.Failed == "" {
+		// This tick already read the account live; the pulse's cache hit is that live reading.
+		b.Source = prev.Source
+		b.Taken = time.Time{}
 	}
 	return b
 }

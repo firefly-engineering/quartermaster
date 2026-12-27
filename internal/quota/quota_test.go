@@ -227,7 +227,7 @@ func TestMeterBudget(t *testing.T) {
 	}
 	m := Meter{Dir: dir, Now: func() time.Time { return now }}
 	b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-	if b.State != OnPace || len(b.Windows) != 1 || b.Source != SourceKept || b.Age != 0 {
+	if b.State != OnPace || len(b.Windows) != 1 || b.Source != SourceKept || b.Age != 0 || !b.Taken.Equal(now) {
 		t.Fatalf("budget = %+v", b)
 	}
 	u := b.Windows[0]
@@ -244,7 +244,7 @@ func TestMeterBudget(t *testing.T) {
 	}
 	// agy usage reports SourceAgy and zero age when it succeeds, and empty source when it fails.
 	agyOut, _ := fixtures.ReadFile("testdata/agy-usage.json")
-	if b := (Meter{Agy: func(context.Context) ([]byte, error) { return agyOut, nil }, Now: m.Now}).Budget(t.Context(), Account{Name: "antigravity", Kind: KindAntigravity, Pool: "Gemini Models"}); b.State != OnPace || b.Source != SourceAgy || b.Age != 0 {
+	if b := (Meter{Agy: func(context.Context) ([]byte, error) { return agyOut, nil }, Now: m.Now}).Budget(t.Context(), Account{Name: "antigravity", Kind: KindAntigravity, Pool: "Gemini Models"}); b.State != OnPace || b.Source != SourceAgy || b.Age != 0 || !b.Taken.IsZero() {
 		t.Errorf("agy budget = %+v", b)
 	}
 	if b := (Meter{Agy: func(context.Context) ([]byte, error) { return nil, errors.New("boom") }, Now: m.Now}).Budget(t.Context(), Account{Name: "antigravity", Kind: KindAntigravity}); b.State != Unknown || b.Source != "" {
@@ -275,7 +275,7 @@ func TestMeterUsageCommand(t *testing.T) {
 			},
 		}
 		b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-		if calls != 1 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.25 || b.Source != SourceUsageCommand || b.Age != 0 {
+		if calls != 1 || b.State != OnPace || len(b.Windows) != 1 || b.Windows[0].Used != 0.25 || b.Source != SourceUsageCommand || b.Age != 0 || !b.Taken.IsZero() {
 			t.Fatalf("calls=%d budget=%+v", calls, b)
 		}
 		r, err := Load(dir, "claude")
@@ -307,7 +307,7 @@ func TestMeterUsageCommand(t *testing.T) {
 					Claude: map[string]Runner{"claude": {Source: SourceUsageCommand, Run: tc.run}},
 				}
 				b := m.Budget(t.Context(), Account{Name: "claude", Kind: KindClaude})
-				if b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.8 || b.Source != SourceKept || b.Age != 5*time.Minute || b.Failed == "" {
+				if b.State != Over || len(b.Windows) != 1 || b.Windows[0].Used != 0.8 || b.Source != SourceKept || b.Age != 5*time.Minute || !b.Taken.Equal(taken) || b.Failed == "" {
 					t.Fatalf("budget = %+v, want Over from kept reading", b)
 				}
 				if r, err := Load(dir, "claude"); err != nil || !r.Taken.Equal(taken) {

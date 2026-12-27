@@ -1329,7 +1329,13 @@ records change.
 **In a terminal**, `worklog dash` shows the same view model ([ADR 0031]): the pulse, then every
 section in order, each row with its icon and title, the labels of the actions it offers and the
 fields its Obsidian view shows, which a test compares with the columns of the generated base; a
-section grouped by `repo` has a line per project. The age is counted from `waiting_since` alone. The arrows or `j`/`k` move between rows,
+section grouped by `repo` has a line per project. The age is counted from `waiting_since` alone. Under
+the pulse, each configured account's budget shows its name (and, for a kept reading, its age) followed
+by one line per window in columns aligned across all accounts: the window's name, a block-character bar
+(eighths for the partial cell, scaled to the pane's width between a minimum and a maximum) with a pace
+mark at the elapsed share, the percentage used, the time until reset in at most two units (empty when
+unknown), and `over pace` when the window is ahead of pace; colour carries only the account's pulse
+verdict, and an account whose usage could not be read shows its name and why with no bar. The arrows or `j`/`k` move between rows,
 tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
 its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
 back, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.

@@ -147,6 +147,16 @@ func TestTickReadsUsageOnce(t *testing.T) {
 	}
 }
 
+// TestTickPulseCarriesKeptTaken: when a kept reading stands in (no command or a failed one), the
+// pulse carries when it was taken so `worklog dash` can show its age.
+func TestTickPulseCarriesKeptTaken(t *testing.T) {
+	t.Parallel()
+	f := me(t, mergeTOML("me/app"), claudeOnly)
+	f.kept("claude", 25, 5*time.Minute, f.reset())
+	f.mustRun()
+	f.calls.want(t, `{"account":"claude","taken":"2026-12-19T11:55:00Z","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]}`)
+}
+
 func TestTickUsageCommandNonClaudeRefused(t *testing.T) {
 	t.Parallel()
 	f := setup(t, meTOML+"[account.gem]\nusage_command = [\"fetch\"]\n")
