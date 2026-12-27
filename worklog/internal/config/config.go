@@ -543,7 +543,7 @@ type Harness struct {
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`    // the arguments every model of the harness shares; a channel's follow
 	// SandboxCommand is the program of a sandboxed launch (a worker's or a reviewer's), one word
-	// as Command is; empty means Program. Only with Sandbox or a playpen environment.
+	// as Command is; empty means Program. Only with Sandbox or a playpen or vm environment.
 	SandboxCommand string `toml:"sandbox_command"`
 	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
 	// empty means Kind, so every harness of a kind shares one quota. Harnesses of one account
@@ -560,10 +560,10 @@ type Harness struct {
 	Sandbox string `toml:"sandbox"`
 	// SandboxToolchain is absolute paths every policy generated for the harness grants read-only
 	// as toolchain roots, beside its program: for a launcher, as Homebrew's agy, whose real binary
-	// lives elsewhere. Only with Sandbox or a playpen environment.
+	// lives elsewhere. Only with Sandbox or a playpen or vm environment.
 	SandboxToolchain []string `toml:"sandbox_toolchain"`
 	// SandboxArgs is arguments added only to a sandboxed launch of the harness (a worker's or a
-	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox or a playpen environment.
+	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox or a playpen or vm environment.
 	SandboxArgs []string `toml:"sandbox_args"`
 }
 
@@ -1220,8 +1220,9 @@ func validateHarnesses(cfg Config) error {
 		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
 		}
-		// A playpen environment may run the harness for one project or another.
-		boxed := cfg.Harness[name].Sandbox != "" || cfg.playpenConfigured()
+		// A playpen environment may run the harness for one project or another, and a vm's runs are
+		// reviewed in the default playpen.
+		boxed := cfg.Harness[name].Sandbox != "" || cfg.boundaryConfigured()
 		sc := cfg.Harness[name].SandboxCommand
 		if strings.ContainsFunc(sc, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.sandbox_command %q has whitespace: it is one word, and its arguments go in sandbox_args", name, sc)

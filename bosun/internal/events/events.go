@@ -66,6 +66,15 @@ func PreflightKind(environment, harness string) Kind {
 	return Kind(k)
 }
 
+// reviewPreflightPrefix starts the kind of the event of a harness that only a reviewer would be on. It is
+// not PreflightKind's start, so no name of a harness or an environment makes one the other.
+const reviewPreflightPrefix = "review-preflight-"
+
+// ReviewPreflightKind is the kind of the event of harness failing the preflight of a reviewer in the
+// default playpen, where no other run on it works: `review-preflight-<harness>`, sanitised as
+// [Project] does, with no repo.
+func ReviewPreflightKind(harness string) Kind { return Kind(reviewPreflightPrefix + Project(harness)) }
+
 // stalePrefix starts the kind of the event of a ready issue that stays skipped.
 const stalePrefix = "stale-"
 
@@ -342,6 +351,9 @@ func summary(kind Kind) string {
 	if strings.HasPrefix(string(kind), "preflight-") {
 		return "cleared: the preflight passes"
 	}
+	if strings.HasPrefix(string(kind), reviewPreflightPrefix) {
+		return "cleared: the preflight passes, or no review needs it"
+	}
 	if strings.HasPrefix(string(kind), stalePrefix) {
 		return "cleared: the issue is no longer skipped for that reason"
 	}
@@ -423,16 +435,29 @@ func RefreshFailed(err error) Event {
 // PreflightFailed is the event of harness failing its preflight in environment, "" for its own
 // sandbox key's, with the lines failures. It belongs to no project: its record has no repo.
 func PreflightFailed(environment, harness string, failures []string) Event {
-	why := make([]string, len(failures))
-	for i, f := range failures {
-		why[i] = strings.TrimPrefix(f, "harness "+harness+": ")
-	}
 	name := harness
 	if environment != "" {
 		name += " in environment " + environment
 	}
 	return Event{Kind: PreflightKind(environment, harness), Title: fmt.Sprintf("bosun holds dispatches to harness %s, its preflight fails: %s; fix it, the next tick checks again",
-		line(name, 60), line(strings.Join(why, "; "), 200))}
+		line(name, 60), lacks(harness, failures))}
+}
+
+// ReviewPreflightFailed is the event of harness failing, with the lines failures, the preflight of a
+// reviewer in the default playpen alone, which holds no dispatch. It belongs to no project: its
+// record has no repo.
+func ReviewPreflightFailed(harness string, failures []string) Event {
+	return Event{Kind: ReviewPreflightKind(harness), Title: fmt.Sprintf("a vm run's review on harness %s could not start in the default playpen, its preflight fails: %s; no dispatch is held; fix it, the next tick checks again",
+		line(harness, 60), lacks(harness, failures))}
+}
+
+// lacks is the lines of harness's failing preflight as one, each without the harness's name.
+func lacks(harness string, failures []string) string {
+	why := make([]string, len(failures))
+	for i, f := range failures {
+		why[i] = strings.TrimPrefix(f, "harness "+harness+": ")
+	}
+	return line(strings.Join(why, "; "), 200)
 }
 
 // Stale is the event of the ready issue ref of project repo, whose records have the id id, being

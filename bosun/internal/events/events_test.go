@@ -354,3 +354,21 @@ func TestPreflightFailedInAnEnvironment(t *testing.T) {
 		t.Errorf("kind %q", k)
 	}
 }
+
+// A harness that only a reviewer would be on has an event of its own, beside the one of the
+// harness's dispatches, and it says none is held.
+func TestReviewPreflightFailed(t *testing.T) {
+	t.Parallel()
+	e := events.ReviewPreflightFailed("claude", []string{"harness claude: tool nix not found"})
+	if e.Kind != "review-preflight-claude" || e.Repo != "" || strings.Contains(e.Title, "holds dispatches") ||
+		!strings.Contains(e.Title, "harness claude") || !strings.Contains(e.Title, "its preflight fails: tool nix not found; no dispatch is held") {
+		t.Errorf("event %+v", e)
+	}
+	n := &note{}
+	if _, err := tick(t, n, func(s events.Sink) {
+		s.Raise(e)
+		s.Raise(events.PreflightFailed("", "claude", []string{"x"}))
+	}); err != nil || len(n.log) != 2 {
+		t.Fatalf("log %q, %v", n.log, err)
+	}
+}
