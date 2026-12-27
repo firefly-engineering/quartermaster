@@ -6,6 +6,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -42,6 +43,11 @@ func checkoutPath(root, repo, name string) string {
 func SplitCheckout(ws string) (owner, repo, name string) {
 	dir := filepath.Dir(ws)
 	return filepath.Base(filepath.Dir(dir)), filepath.Base(dir), filepath.Base(ws)
+}
+
+// PlacedOf is ws, the checkout of r's run or its spare one, with the environment r records for it.
+func PlacedOf(r *record.Record, ws string) environment.Placed {
+	return environment.Placed{Checkout: CheckoutAt(ws), Claimed: r.EnvironmentOf(ws)}
 }
 
 // CheckoutAt is ws, a fresh dispatch's checkout, as its environment knows it.

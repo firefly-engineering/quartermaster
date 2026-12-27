@@ -17,10 +17,15 @@ import (
 // outlives a claim, a move, a reopen or an unclaim (ADR 0028): a field added here goes with the
 // run unless one of them keeps it. The run package fills in what a run comes to.
 type AgentRun struct {
-	Pane    string // the dispatch marker: the pane last sent to; SetPane changes it
-	WS      string // the dispatch marker: a fresh dispatch's workspace
-	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
-	Harness string // the harness it runs through, by its config name
+	Pane string // the dispatch marker: the pane last sent to; SetPane changes it
+	WS   string // the dispatch marker: a fresh dispatch's workspace
+	// Environment is the one the run was claimed in, whatever the configuration says since: its name,
+	// environment.BySandbox or environment.None. "" is a session's, or a record from before the key,
+	// whose environment is the configuration's to say (config.Config.Place). It is known while WS is
+	// left, to be collected from and removed.
+	Environment string
+	Model       string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
+	Harness     string // the harness it runs through, by its config name
 	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
 	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
 	// antigravity too.
@@ -40,6 +45,9 @@ type AgentRun struct {
 	// SpareWS is the run's other checkout beside WS, the one a rework left unused, which refresh
 	// removes once the run is published or the record finished. A claim keeps it.
 	SpareWS string
+	// SpareEnvironment is Environment for SpareWS, which a claim in another environment leaves where
+	// it is.
+	SpareEnvironment string
 	// ReviewRound is how many reviewers the run has been given, 0 for none: what caps the loop of
 	// review and respond. Recommendations are those of every round of this run, with what was done
 	// with each.
@@ -92,11 +100,19 @@ func (r *Record) Progress() runlog.Progress {
 // StartRun marks a record just claimed for a dispatch as having a run at work, at its first stage.
 func (a *AgentRun) StartRun() { a.Phase, a.Stage = PhaseWorking, StageImplement }
 
+// EnvironmentOf is the environment recorded for ws, the run's checkout or its spare one.
+func (a *AgentRun) EnvironmentOf(ws string) string {
+	if ws != "" && ws == a.SpareWS {
+		return a.SpareEnvironment
+	}
+	return a.Environment
+}
+
 // WorkIn makes ws the run's checkout. A spare one it now works in is a spare no longer.
 func (a *AgentRun) WorkIn(ws string) {
 	a.WS = ws
 	if a.SpareWS == ws {
-		a.SpareWS = ""
+		a.SpareWS, a.SpareEnvironment = "", ""
 	}
 }
 
@@ -109,10 +125,11 @@ func (a *AgentRun) Reach(p Phase, gate, reviewerStopped string) {
 // Turn has the run go to stage s.
 func (a *AgentRun) Turn(s Stage) { a.Stage = s }
 
-// StartRework has a second implementer work in ws: the first's checkout is the spare from then,
-// and its report the rework's to answer for.
+// StartRework has a second implementer work in ws, in the run's environment: the first's checkout is
+// the spare from then, and its report the rework's to answer for.
 func (a *AgentRun) StartRework(ws string) {
 	a.SpareWS, a.WS = a.WS, ws
+	a.SpareEnvironment = a.Environment
 	a.Rework, a.Report = &runlog.Rework{Report: a.Report}, ""
 }
 
@@ -120,6 +137,7 @@ func (a *AgentRun) StartRework(ws string) {
 // rework's session is not one to resume in the first's checkout.
 func (a *AgentRun) BackToFirst(rw *runlog.Rework) {
 	a.WS, a.SpareWS = a.SpareWS, a.WS
+	a.Environment, a.SpareEnvironment = a.SpareEnvironment, a.Environment
 	a.Rework, a.Report = rw, rw.Report
 	a.Session, a.Account = "", ""
 }
@@ -128,7 +146,7 @@ func (a *AgentRun) BackToFirst(rw *runlog.Rework) {
 const maxEarlier = 100
 
 // endDropping ends the run, for the next to start its own from nothing. What stays is not the
-// run's alone: the marker, which the next claim replaces, the checkouts on disk, the branches
+// run's alone: the marker, which the next claim replaces, the checkouts on disk with their environments, the branches
 // pushed with the gates forced for them, and the follow-ups, which are issues.
 func (a *AgentRun) endDropping() {
 	a.Phase, a.Stage, a.Gate, a.ReviewerStopped = "", "", "", ""
@@ -150,11 +168,11 @@ func (a *AgentRun) endKeeping() {
 	}
 }
 
-// reopen leaves nothing of the run but its spare checkout, its follow-ups, and, when the PR it
+// reopen leaves nothing of the run but its spare checkout, with that one's environment, its follow-ups, and, when the PR it
 // published is still open, its branches and history.
 func (a *AgentRun) reopen(prOpen bool) {
 	was := *a
-	*a = AgentRun{SpareWS: was.SpareWS, Followups: was.Followups}
+	*a = AgentRun{SpareWS: was.SpareWS, SpareEnvironment: was.SpareEnvironment, Followups: was.Followups}
 	if prOpen && len(was.Branches) > 0 {
 		was.endKeeping()
 		a.Branches, a.Earlier, a.Rework = was.Branches, was.Earlier, was.Rework
@@ -198,7 +216,7 @@ func (a *AgentRun) closed() {
 	a.Phase, a.Report = phase, report
 }
 
-// settle drops what the phase and the marker no longer allow. open is the record's.
+// settle drops what the phase, the marker and the checkouts no longer allow. open is the record's.
 func (a *AgentRun) settle(open bool) {
 	if a.Phase != PhaseRefused {
 		a.ReviewerStopped = ""
@@ -206,8 +224,19 @@ func (a *AgentRun) settle(open bool) {
 			a.Gate = ""
 		}
 	}
+	a.settleEnvironments()
 	if !open || a.Pane == "" {
 		a.Blocked, a.Unattended = false, false
+	}
+}
+
+// settleEnvironments drops the environment of each checkout that is not left.
+func (a *AgentRun) settleEnvironments() {
+	if a.WS == "" {
+		a.Environment = ""
+	}
+	if a.SpareWS == "" {
+		a.SpareEnvironment = ""
 	}
 }
 
@@ -276,6 +305,7 @@ func (a *AgentRun) clone() AgentRun {
 // before `phase` and `gate` were keys.
 func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary string) (err error) {
 	a.Pane, a.WS, a.SpareWS = str(KeyPane), str(KeyWS), str(KeySpareWS)
+	a.Environment, a.SpareEnvironment = str(KeyEnvironment), str(KeySpareEnv)
 	a.Model, a.Harness = str(KeyModel), str(KeyHarness)
 	a.Session, a.Account = str(KeySession), str(KeyAccount)
 	a.Report = str(KeyReport)

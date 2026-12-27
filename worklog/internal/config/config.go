@@ -190,7 +190,7 @@ type ReworkStage struct {
 // ReviewStage is a project's `stages.review` table.
 type ReviewStage struct {
 	// Tier is the reviewer's, ReviewTier when "". A model that may run it needs a channel on a
-	// harness a reviewer can be on (Config.CanReview).
+	// harness a reviewer can be on (Place.CanReview).
 	Tier string `toml:"tier"`
 	// Docs are the project's design documents the reviewer is given, as trunk has them: files or
 	// directories, relative to the repository's root. DefaultReviewDocs when nil; those that do

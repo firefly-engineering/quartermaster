@@ -134,7 +134,7 @@ func TestRecommendationsOfAReviewerElsewhere(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, rex.Working)
 	e.rec.Environment = environment.Set{Default: playpen(e.rec, e.state), ByName: map[string]environment.Environment{"far": playpen(e.rec, "")},
-		Name: func(string) string { return "far" }, Reviews: func(string) string { return "" }}
+		Name: func(string, string) string { return "far" }, Reviews: func(string) string { return "" }}
 	commit := e.reviewing()
 	e.reviewerWrites(recommendations(t, []string{commit}, advice))
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != PublishDone {

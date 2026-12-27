@@ -6,27 +6,31 @@ import (
 	"fmt"
 )
 
-// Runs is where runs work, each in its own project's environment and reviewed in its reviewer's
+// Runs is where runs work, each in its own environment and reviewed in its reviewer's
 // (Environments.Reviewer), for a caller that has a run already: it collects and removes them, and
 // can start none.
 type Runs interface {
-	// Collect is Environment.Collect, for the environment of c's project; the Recommendations are
+	// Collect is Environment.Collect, for the environment of the run in c; the Recommendations are
 	// its reviewer's environment's.
-	Collect(c Checkout) Collected
-	// Remove is Environment.Remove, for the environment of c's project and for its reviewer's: once
+	Collect(c Placed) Collected
+	// Remove is Environment.Remove, for the environment of the run in c and for its reviewer's: once
 	// when they are the same.
-	Remove(c Checkout) (left []string)
+	Remove(c Placed) (left []string)
+	// Missing is why the run in c has no environment to be collected from, an ErrNone, or nil when it
+	// has one. It looks at nothing of the run.
+	Missing(c Placed) error
 }
 
 // Environments are the configured environments. A run is prepared by one of them, and what an
 // environment answers of itself, Allows and Preflight, asked of it, which For, Reviewer or Named gives.
 type Environments interface {
 	Runs
-	// For is the environment of repo's runs; an ErrNone when there is none.
-	For(repo string) (Environment, error)
-	// Reviewer is the environment the reviewers of repo's runs work in, which may not be the runs';
+	// For is the environment of the run in c; an ErrNone when there is none. A c of a Repo alone is
+	// any new run of that project's.
+	For(c Placed) (Environment, error)
+	// Reviewer is the environment the reviewers of the run in c work in, which may not be the run's;
 	// an ErrNone when there is none.
-	Reviewer(repo string) (Environment, error)
+	Reviewer(c Placed) (Environment, error)
 	// Named is the environment called name, or for "" the one of a project that names none, which a
 	// harness's sandbox key means; an ErrNone when there is none.
 	Named(name string) (Environment, error)
@@ -37,9 +41,11 @@ var ErrNone = errors.New("no such environment is built")
 
 // Set is Environments over those made.
 type Set struct {
-	Default Environment              // Named("")
-	ByName  map[string]Environment   // the others
-	Name    func(repo string) string // the environment repo's project names, "" for none; nil is none
+	Default Environment            // Named("")
+	ByName  map[string]Environment // the others
+	// Name is the environment of a run of repo claimed in claimed, as Placed has it, "" for that of a
+	// project that names none (config.Config.Place); nil is always that.
+	Name func(repo, claimed string) string
 	// Reviews is the name of the environment that reviews the runs of the one called name, "" being
 	// Default for either; nil is each its own.
 	Reviews func(name string) string
@@ -59,10 +65,14 @@ func (s Set) Named(name string) (Environment, error) {
 	return e, nil
 }
 
-// names names the environment of repo's runs and that of their reviewers.
-func (s Set) names(repo string) (own, reviewer string) {
+// names names the environment of the run in c and that of its reviewers. One claimed in no named
+// environment is collected and removed as those of a project that names none are: by Default.
+func (s Set) names(c Placed) (own, reviewer string) {
 	if s.Name != nil {
-		own = s.Name(repo)
+		own = s.Name(c.Repo, c.Claimed)
+	}
+	if !Named(own) {
+		own = ""
 	}
 	if s.Reviews == nil {
 		return own, own
@@ -71,24 +81,30 @@ func (s Set) names(repo string) (own, reviewer string) {
 }
 
 // For implements Environments.
-func (s Set) For(repo string) (Environment, error) {
-	own, _ := s.names(repo)
+func (s Set) For(c Placed) (Environment, error) {
+	own, _ := s.names(c)
 	return s.Named(own)
 }
 
 // Reviewer implements Environments.
-func (s Set) Reviewer(repo string) (Environment, error) {
-	_, reviewer := s.names(repo)
+func (s Set) Reviewer(c Placed) (Environment, error) {
+	_, reviewer := s.names(c)
 	return s.Named(reviewer)
 }
 
+// Missing implements Runs.
+func (s Set) Missing(c Placed) error {
+	_, err := s.For(c)
+	return err
+}
+
 // Collect implements Runs: with no environment, each method of what it returns says so.
-func (s Set) Collect(c Checkout) Collected {
-	own, reviewer := s.names(c.Repo)
+func (s Set) Collect(c Placed) Collected {
+	own, reviewer := s.names(c)
 	if own == reviewer {
-		return s.collect(own, c)
+		return s.collect(own, c.Checkout)
 	}
-	return reviewedApart{Collected: s.collect(own, c), reviewer: s.collect(reviewer, c)}
+	return reviewedApart{Collected: s.collect(own, c.Checkout), reviewer: s.collect(reviewer, c.Checkout)}
 }
 
 func (s Set) collect(name string, c Checkout) Collected {
@@ -100,11 +116,11 @@ func (s Set) collect(name string, c Checkout) Collected {
 }
 
 // Remove implements Runs.
-func (s Set) Remove(c Checkout) []string {
-	own, reviewer := s.names(c.Repo)
-	left := s.remove(own, c)
+func (s Set) Remove(c Placed) []string {
+	own, reviewer := s.names(c)
+	left := s.remove(own, c.Checkout)
 	if reviewer != own {
-		left = append(left, s.remove(reviewer, c)...)
+		left = append(left, s.remove(reviewer, c.Checkout)...)
 	}
 	return left
 }

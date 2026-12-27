@@ -82,8 +82,8 @@ type Settings struct {
 	Filer tracker.Filer
 }
 
-// collect is the work of the run in ws: this package reads its files, and the commits of a run with a
-// store of its own, in no other way.
-func (d Deps) collect(ws string) environment.Collected {
-	return d.Environment.Collect(dispatch.CheckoutAt(ws))
+// collect is the work of the run in c (dispatch.CheckoutOf): this package reads its files,
+// and the commits of a run with a store of its own, in no other way.
+func (d Deps) collect(c environment.Placed) environment.Collected {
+	return d.Environment.Collect(c)
 }

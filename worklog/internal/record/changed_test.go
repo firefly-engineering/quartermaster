@@ -74,7 +74,7 @@ func TestHousekeepingKeepsChanged(t *testing.T) {
 			}
 			if _, err := s.Create(t.Context(), "2026-12-24", "test", &Record{
 				ID: "a", Kind: KindTriage, State: note.InProgress, Title: "a",
-				OldPanes: []string{"p1", "p2"}, AgentRun: AgentRun{SpareWS: "/ws/spare"},
+				OldPanes: []string{"p1", "p2"}, AgentRun: AgentRun{SpareWS: "/ws/spare", SpareEnvironment: "box"},
 			}); err != nil {
 				t.Fatal(err)
 			}

@@ -13,8 +13,8 @@ import (
 // fullRun is a run with every field set, in phase p.
 func fullRun(p Phase) AgentRun {
 	return AgentRun{
-		Pane: "p", WS: "/ws/1", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
-		Phase: p, Stage: StageReview, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2",
+		Pane: "p", WS: "/ws/1", Environment: "box", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
+		Phase: p, Stage: StageReview, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2", SpareEnvironment: "old",
 		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, AdviceNotKept: 3, Earlier: []runlog.ReviewItem{item(1, 1)},
 		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, Gate: runlog.GateReview, ReviewerStopped: "gone",
 		Branches: []string{"issue-1"}, Forced: []string{"size"}, Followups: []Followup{{Key: "k"}}, Blocked: true, Unattended: true,
@@ -48,10 +48,10 @@ func TestWhatOutlivesARun(t *testing.T) {
 		}
 	}
 	const (
-		marker  = "Pane WS Model Harness Session Account"
+		marker  = "Pane WS Environment Model Harness Session Account"
 		pushed  = "Branches Forced Followups"
 		agent   = " Blocked Unattended"
-		loop    = "Rework SpareWS ReviewRound Recommendations AdviceNotKept Earlier Decisions "
+		loop    = "Rework SpareWS SpareEnvironment ReviewRound Recommendations AdviceNotKept Earlier Decisions "
 		refusal = "Gate ReviewerStopped "
 	)
 	move := func(to note.State, summary string) func(*Record) error {
@@ -65,11 +65,11 @@ func TestWhatOutlivesARun(t *testing.T) {
 		do    func(*Record) error
 		want  string
 	}{
-		{"claim", note.Waiting, PhaseRefused, claim, marker + " Rework SpareWS Earlier~ " + pushed},
-		{"claim of a published run", note.InReview, PhasePublished, claim, marker + " Rework SpareWS Earlier~ " + pushed},
-		{"claim from the backlog, a branch pushed", note.Todo, "", claim, marker + " Rework SpareWS Earlier~ " + pushed},
+		{"claim", note.Waiting, PhaseRefused, claim, marker + " Rework SpareWS SpareEnvironment Earlier~ " + pushed},
+		{"claim of a published run", note.InReview, PhasePublished, claim, marker + " Rework SpareWS SpareEnvironment Earlier~ " + pushed},
+		{"claim from the backlog, a branch pushed", note.Todo, "", claim, marker + " Rework SpareWS SpareEnvironment Earlier~ " + pushed},
 		{"claim from the backlog, nothing pushed", note.Todo, "", func(r *Record) error { r.Branches = nil; return claim(r) },
-			marker + " SpareWS Forced Followups"},
+			marker + " SpareWS SpareEnvironment Forced Followups"},
 
 		{"to TODO", note.Waiting, PhaseRefused, move(note.Todo, "x"), ""},
 		{"to IN_PROGRESS", note.Waiting, PhaseRefused, move(note.InProgress, "x"), marker + " Report Stage " + loop + pushed + agent},
@@ -82,17 +82,17 @@ func TestWhatOutlivesARun(t *testing.T) {
 		{"restated, a refused report", note.Waiting, PhaseRefusedReport, move(note.Waiting, "x"), marker + " Report Phase Stage " + loop + "Gate " + pushed + agent},
 		{"restated", note.Waiting, PhaseRefused, move(note.Waiting, "x"), marker + " Report Phase Stage " + loop + refusal + pushed + agent},
 		{"to IN_REVIEW", note.InProgress, PhaseWorking, move(note.InReview, "x"), marker + " Report Stage " + loop + pushed + agent},
-		{"to DONE", note.InProgress, PhaseWorking, move(note.Done, "x"), marker + " Report SpareWS Branches Followups"},
+		{"to DONE", note.InProgress, PhaseWorking, move(note.Done, "x"), marker + " Report SpareWS SpareEnvironment Branches Followups"},
 		{"to DONE, published", note.InReview, PhasePublished, move(note.Done, "x"), marker + " Report Phase Stage " + loop + "Branches Followups"},
-		{"to DROPPED", note.Waiting, PhaseRefused, move(note.Dropped, "x"), marker + " Report SpareWS Branches Followups"},
+		{"to DROPPED", note.Waiting, PhaseRefused, move(note.Dropped, "x"), marker + " Report SpareWS SpareEnvironment Branches Followups"},
 		{"to DROPPED, published", note.InReview, PhasePublished, move(note.Dropped, "x"), marker + " Report Phase Stage " + loop + "Branches Followups"},
 
-		{"reopen by the developer", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByDeveloper, false) }, "SpareWS Followups"},
+		{"reopen by the developer", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByDeveloper, false) }, "SpareWS SpareEnvironment Followups"},
 		{"reopen by the developer, its pr open", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByDeveloper, true) },
-			"Rework SpareWS Earlier~ Branches Followups"},
-		{"reopen by bosun", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByBosun, false) }, "SpareWS Followups"},
+			"Rework SpareWS SpareEnvironment Earlier~ Branches Followups"},
+		{"reopen by bosun", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByBosun, false) }, "SpareWS SpareEnvironment Followups"},
 		{"reopen by bosun, its pr open", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByBosun, true) },
-			"Rework SpareWS Earlier~ Branches Followups"},
+			"Rework SpareWS SpareEnvironment Earlier~ Branches Followups"},
 
 		{"unclaim", note.Waiting, PhaseRefused, func(r *Record) error {
 			was := r.Clone()
@@ -181,5 +181,52 @@ func TestOldWaitGetsPhaseOnWrite(t *testing.T) {
 				t.Errorf("phase %q, changed %q, %v", r.Phase, r.Changed, err)
 			}
 		})
+	}
+}
+
+// Each checkout's environment is known for as long as that checkout is left, through a rework and back
+// and a claim made in another environment; it goes with it, and is none of a session's.
+func TestEnvironmentOutlivesItsCheckoutNoLonger(t *testing.T) {
+	t.Parallel()
+	r := &Record{ID: "a", State: note.Waiting, AgentRun: AgentRun{WS: "/ws/1", Environment: "box"}}
+	kept := func(when, first, rework string) {
+		t.Helper()
+		r.settle(nil)
+		src, err := r.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Parse("a", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		of := func(ws string) string {
+			if ws != got.WS && ws != got.SpareWS {
+				return ""
+			}
+			return got.EnvironmentOf(ws)
+		}
+		if of("/ws/1") != first || of("/ws/1-rework") != rework {
+			t.Errorf("%s: the first in %q, the rework in %q, want %q and %q", when, of("/ws/1"), of("/ws/1-rework"), first, rework)
+		}
+	}
+	r.StartRework("/ws/1-rework")
+	kept("in a rework", "box", "box")
+	r.BackToFirst(&runlog.Rework{Outcome: runlog.ReworkKept})
+	kept("back to the first", "box", "box")
+	if err := r.Claim("again", day); err != nil {
+		t.Fatal(err)
+	}
+	r.WorkIn("/ws/1")
+	r.Environment = "far"
+	kept("claimed again elsewhere", "far", "box")
+	r.WS = ""
+	kept("with the spare alone left", "", "box")
+	r.WorkIn("/ws/1-rework")
+	r.Environment = "far"
+	kept("the spare worked in", "", "far")
+	r.WS = ""
+	if kept("with none left", "", ""); r.Environment != "" || r.SpareEnvironment != "" {
+		t.Errorf("environments %q and %q of no checkout", r.Environment, r.SpareEnvironment)
 	}
 }

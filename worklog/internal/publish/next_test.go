@@ -59,6 +59,7 @@ func TestNext(t *testing.T) {
 		return Run{Stages: staged(true, rounds), AtWork: true, Progress: runlog.Progress{
 			Stage: vocab.StageReview, Phase: vocab.PhaseReview, Round: round, Recommendations: before}}
 	}
+	unstaged := func(r *Run) { r.Stages = config.Stages{} }
 	answered := ReviewItem{Round: 1, Recommendation: advise, Answer: AnswerDone}
 	other := Recommendation{Class: Advice, File: "b.go", Line: 2, Text: "shorten"}
 
@@ -146,6 +147,27 @@ func TestNext(t *testing.T) {
 			want:  Step{Do: DoRefuse, Stage: vocab.StageReview}},
 		{name: "a stopped reviewer refuses", run: reviewed(2, 1), facts: facts(func(f *Facts) { f.ReviewerStopped = "idle" }), gate: GateReview,
 			want: Step{Do: DoRefuse, Stage: vocab.StageReview, ReviewerStopped: "idle"}},
+
+		// refuse, for a review owed when the project lost the stage
+		{name: "at its review, the stage gone", run: with(reviewed(2, 1), unstaged), facts: changed(), gate: GateReview,
+			want: Step{Do: DoRefuse}},
+		{name: "refused by its review, the stage gone", facts: changed(), gate: GateReview,
+			run: with(reviewed(2, 1, ReviewItem{Round: 1, Recommendation: block}), func(r *Run) {
+				unstaged(r)
+				r.Phase, r.AtWork = vocab.PhaseRefused, false
+			}),
+			want: Step{Do: DoRefuse}},
+		{name: "answered, the stage gone", facts: changed(), gate: GateReview,
+			run: with(reviewed(2, 1, answered), func(r *Run) {
+				unstaged(r)
+				r.Stage, r.Phase = vocab.StageRespond, vocab.PhaseAwaiting
+			}),
+			want: Step{Do: DoRefuse}},
+		{name: "another gate leaves the review owed", run: with(reviewed(2, 1), unstaged), facts: large, gate: GateSize,
+			want: Step{Do: DoRefuse}},
+		{name: "forced past the review it owes", force: []string{GateSize, GateReview}, facts: large,
+			run:  with(reviewed(2, 1), func(r *Run) { unstaged(r); r.Force = true }),
+			want: Step{Do: DoPublish, Stage: vocab.StagePublish}},
 
 		// publish
 		{name: "no stage", run: Run{AtWork: true}, facts: changed(), want: Step{Do: DoPublish, Stage: vocab.StagePublish, Followups: true}},

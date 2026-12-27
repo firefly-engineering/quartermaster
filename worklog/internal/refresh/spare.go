@@ -22,11 +22,14 @@ func (g *gatherer) spares(ctx context.Context, recs []*record.Record, p *Plan) {
 		if rec.SpareWS == "" || !over || rec.Pane != "" && rec.WS != "" {
 			continue
 		}
+		if g.deps().Misplaced(rec, rec.SpareWS) {
+			continue // it stays, as Gather warned
+		}
 		if reason := g.deps().RemoveCheckout(ctx, rec, rec.SpareWS); reason != "" {
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Reason: reason})
 			continue
 		}
-		g.forget(p, rec.ID, rec.SpareWS)
+		g.forget(p, rec, rec.SpareWS)
 		p.spares = append(p.spares, spare{rec.ID, rec.SpareWS})
 	}
 }

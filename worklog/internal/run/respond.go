@@ -32,7 +32,7 @@ func (d Deps) respond(ctx context.Context, rec *record.Record, members []*record
 		return none, err
 	}
 	return d.Respond(ctx, dispatch.StageRun{
-		ID: rec.ID, Repo: repo, WS: rec.WS, Pane: rec.Pane,
+		ID: rec.ID, Repo: repo, WS: rec.WS, Environment: rec.Environment, Pane: rec.Pane,
 		Tier: rec.Tier, Previous: channel.Previous{Model: rec.Model, Harness: rec.Harness},
 		Files:  map[string][]byte{publish.AskedFile: asked},
 		Prompt: respondPrompt(repo, tickets, private(rec, members)),

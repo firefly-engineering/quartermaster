@@ -132,14 +132,15 @@ The boundary a `fresh` **dispatch** runs inside when its project's **environment
 none named, when its **harness** opts in: the worker sees
 only its own checkout and the project's tools, and holds no credential that can write. It
 commits, writes its **report** and stops. Publishing happens outside. A run's reviewer is always in one,
-whatever the project's environment.
+whatever the run's environment.
 
 ## Environment
 
 Where a **run**'s agent works, and the only thing the worklog asks to prepare, launch, collect
 from and remove ([ADR 0032](docs/adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
 A **sandbox** is the environment of kind playpen; a virtual machine and the host itself are the
-others. The config names environments, and a project or an owner picks one.
+others. The config names environments, and a project or an owner picks one. An open run keeps the
+one it was claimed in, which its **record** holds.
 _Avoid_: sandbox, for the general case.
 
 

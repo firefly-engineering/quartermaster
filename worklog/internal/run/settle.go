@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -134,6 +136,12 @@ func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.
 	if d.Store == nil || d.Date == "" {
 		return res, errors.New("a record store and date are needed to settle a run")
 	}
+	if why := d.unplaced(rec, rec.WS); why != "" { // its worker is not looked at either: it may have reported
+		if ask.Publish { // the reconciler warns of it for every record (Unplaced)
+			res.Why = why
+		}
+		return res, nil
+	}
 	var o *outcome
 	if d.asked(rec, ask) || ask.Publish && owesFollowups(rec) {
 		unlock, err := d.lockRun(ctx)
@@ -224,12 +232,47 @@ func readsReport(rec *record.Record) bool {
 	return rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec)
 }
 
-// unboxed warns of a sandboxed run the configuration no longer sandboxes, as when its project was
-// moved to the host with the run open: no refresh reads its report or publishes its changes. The
-// record does not say where its run works, so it is told by what only a sandboxed run leaves, a
-// report not applied yet or a wait on the publisher. "" for any other.
+// Unplaced is what is held up of rec's run, one line for each environment that one of its checkouts was
+// claimed in and that the configuration no longer has, or cannot build: no other takes its place. None
+// when there is none, and for a record that names no environment.
+func (d Deps) Unplaced(rec *record.Record) (lines []string) {
+	run := d.unplaced(rec, rec.WS)
+	if run != "" {
+		lines = append(lines, run)
+	}
+	if run == "" || rec.SpareEnvironment != rec.Environment {
+		if spare := d.unplaced(rec, rec.SpareWS); spare != "" {
+			lines = append(lines, spare)
+		}
+	}
+	return lines
+}
+
+// Misplaced reports whether Unplaced has a line for ws, a checkout of rec, which cannot be removed.
+func (d Deps) Misplaced(rec *record.Record, ws string) bool { return d.unplaced(rec, ws) != "" }
+
+// unplaced is Unplaced's line for ws, the run's checkout or its spare one, "" for none.
+func (d Deps) unplaced(rec *record.Record, ws string) string {
+	name := rec.EnvironmentOf(ws)
+	if ws == "" || name == "" || d.Environment.Missing(dispatch.PlacedOf(rec, ws)) == nil {
+		return ""
+	}
+	held, until := "its checkout cannot be removed", "it is"
+	switch {
+	case ws == rec.SpareWS:
+		held = "its spare checkout cannot be removed"
+	case rec.State == note.InProgress || rec.State == note.Waiting:
+		held, until = "its report is not read, its changes are not published and its checkout cannot be removed", "the run is finished"
+	}
+	return fmt.Sprintf("its run was claimed in environment %q, which the configuration no longer has, or cannot build: "+
+		"%s: configure [environment.%s] again until %s", name, held, name, until)
+}
+
+// unboxed warns of a sandboxed run the configuration no longer sandboxes: its record, from before the
+// key, does not say where it works, or the environment it names was made the host. No refresh reads its report or publishes its changes. It is
+// told by what only a sandboxed run leaves, a report not applied yet or a wait on the publisher. "" for any other.
 func (d Deps) unboxed(ctx context.Context, rec *record.Record) string {
-	if d.Boxed == nil || rec.WS == "" || d.Boxed(rec) {
+	if d.Boxed == nil || rec.WS == "" || rec.Environment == environment.None || d.Boxed(rec) {
 		return ""
 	}
 	switch open := rec.State == note.InProgress || rec.State == note.Waiting; {
@@ -238,8 +281,12 @@ func (d Deps) unboxed(ctx context.Context, rec *record.Record) string {
 	default:
 		return ""
 	}
+	again := "name its project's sandboxed environment again"
+	if rec.Environment != "" {
+		again = fmt.Sprintf("make [environment.%s] a sandboxed one again", rec.Environment)
+	}
 	return rec.ID + ": its run was sandboxed and, by the configuration, no longer is, so its report is not read and " +
-		"its changes are not published: name its project's sandboxed environment again until the run is finished"
+		"its changes are not published: " + again + " until the run is finished"
 }
 
 // asked reports whether ask has anything to do with rec's run.

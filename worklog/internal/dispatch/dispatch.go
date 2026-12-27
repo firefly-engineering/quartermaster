@@ -86,7 +86,7 @@ type Dispatcher struct {
 	// Tracker reads the labels of a run's issue, one of which opts it out of the rework (OptedOut).
 	Tracker tracker.Tracker
 	// Environment is where the agent of a sandboxed run works (ADR 0032), each in the environment
-	// its project names; nil refuses its fresh dispatch.
+	// it was claimed in, its project's at a new claim; nil refuses its fresh dispatch.
 	Environment environment.Environments
 	// TempDir is where a throwaway repository for origin's branches is made (originBundle); ""
 	// refuses to make one rather than reading TMPDIR.
@@ -362,24 +362,26 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		if err := checkRunCheckout(ws); err != nil {
 			return Result{}, fmt.Errorf("%s: not sent back: %w: dispatch it `fresh` to start over", rec.ID, err)
 		}
-		l.sandboxed, l.files = true, j.back.files
+		// It goes on with the refused run, where that was claimed; any other dispatch starts one anew.
+		l.sandboxed, l.files, l.claimed = true, j.back.files, rec.Environment
 	}
+	place := d.Config.Place(j.repo, l.claimed)
 	release := func() {}
 	defer func() { release() }() // when nothing was claimed
 	sandboxCheckout, bundled := "", false
 	stages, optedOut := d.Config.StagesFor(j.repo), false
 	l.check = func(on channel.Resolved) (err error) {
-		held, err := d.admit(ctx, j.repo, rec)
+		held, err := d.admit(ctx, place.Name, rec)
 		if err != nil {
 			return err
 		}
 		release = held
-		boxed := d.Config.Boxed(j.repo, on.HarnessName)
+		boxed := place.Boxed(on.HarnessName)
 		if boxed {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
 		}
 		if sandboxCheckout == config.CheckoutWorkspace {
-			env, err := d.Environment.For(j.repo)
+			env, err := d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: j.repo}, Claimed: l.claimed})
 			if err != nil {
 				return fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
 			}
@@ -409,7 +411,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	// left is what a failure leaves, once there is something and until the record is claimed.
 	left := ""
 	l.prepare = func(on channel.Resolved) (reused bool, err error) {
-		boxed := d.Config.Boxed(j.repo, on.HarnessName)
+		boxed := place.Boxed(on.HarnessName)
 		if reused, err = d.workspace(ctx, j.repo, mainCheckout, ws, wsName, sandboxCheckout); err != nil {
 			return false, err
 		}
@@ -446,6 +448,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				r.StartRun()
 				r.SetPane(a.Pane) // before ws is set
 				r.WorkIn(ws)
+				r.Environment = place.Claim(a.Harness)
 				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended
@@ -460,7 +463,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		release() // the run is counted from here
 		release = func() {}
 		l.closing = send.Closing(send.Item(rec.ID), res.Path)
-		if d.Config.Boxed(j.repo, a.Harness) {
+		if place.Boxed(a.Harness) {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 			// The run's first report is judged from the record as claimed.
 			if (publish.Run{Progress: claimed.Progress(), Stages: stages, OptedOut: optedOut}).WillRework() {

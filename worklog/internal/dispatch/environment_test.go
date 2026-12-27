@@ -110,7 +110,7 @@ func (f *fixture) apart(t *testing.T, kind string) (own, reviewer *environmentte
 	f.names(config.Environment{Kind: kind})
 	f.d.Config.Account = minted
 	f.d.Environment = environment.Set{Default: reviewer, ByName: map[string]environment.Environment{"box": own},
-		Name: func(string) string { return "box" }, Reviews: f.d.Config.ReviewEnvironment}
+		Name: func(string, string) string { return "box" }, Reviews: f.d.Config.ReviewEnvironment}
 	return own, reviewer
 }
 
@@ -153,7 +153,7 @@ func TestStageStaysInItsOwnEnvironment(t *testing.T) {
 	f := newFixture(t)
 	own, reviewer := f.apart(t, config.KindPlaypen)
 	f.d.Environment = environment.Set{Default: reviewer, ByName: map[string]environment.Environment{"box": own},
-		Name: func(string) string { return "box" }, Reviews: func(string) string { return "" }}
+		Name: func(string, string) string { return "box" }, Reviews: func(string) string { return "" }}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
 	write(t, filepath.Join(ws, "a.txt"), "a\n")
 	if _, err := f.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: ws, Prompt: "Answer it."}); err != nil {
@@ -278,10 +278,10 @@ func TestAdmitRefusesAChangedRecord(t *testing.T) {
 	f.names(config.Environment{Kind: config.KindHost, Max: 1})
 	read := f.rec(t, "r-11")
 	f.set(t, "r-11", func(r *record.Record) { r.WorkIn(filepath.Join(f.root, "o", "r", "issue-11-rework")) })
-	if _, err := f.d.admit(context.Background(), "o/r", read); err == nil || !strings.Contains(err.Error(), "changed meanwhile") {
+	if _, err := f.d.admit(context.Background(), "box", read); err == nil || !strings.Contains(err.Error(), "changed meanwhile") {
 		t.Errorf("err %v", err)
 	}
-	release, err := f.d.admit(context.Background(), "o/r", f.rec(t, "r-11")) // the refusal let go of the lock
+	release, err := f.d.admit(context.Background(), "box", f.rec(t, "r-11")) // the refusal let go of the lock
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 )
 
 // The fetch of a sandboxed run's commits out of its environment: the publisher's, and the one that
@@ -37,18 +38,17 @@ func (d Deps) abandonRun(ctx context.Context, repoDir, run string) error {
 	return err
 }
 
-// jjFetchRun fetches the bookmarks of the sandboxed run in ws, which has a store of its own, into
+// jjFetchRun fetches the bookmarks of run, a sandboxed one, which has a store of its own, into
 // the jj project as qm/<name>/<bookmark>. jj fetches from a remote alone, so the run's branches are
 // handed over to a throwaway bare repository first, which borrows project's objects and so takes
 // only the run's own, and jjFetch fetches that. It is <PublisherDir>/.fetch/<owner>/<repo>/<name>,
 // which is no publisher's repository, as no owner's name starts with a dot. One a killed fetch left is replaced: the
 // caller holds the run lock.
-func (d Deps) jjFetchRun(ctx context.Context, project, ws, name string) (err error) {
+func (d Deps) jjFetchRun(ctx context.Context, project string, run environment.Placed) (err error) {
 	if d.PublisherDir == "" {
 		return errors.New("no state directory to fetch the run's commits through: set HOME or XDG_STATE_HOME")
 	}
-	owner, repo, _ := dispatch.SplitCheckout(ws)
-	handed := filepath.Join(d.PublisherDir, ".fetch", owner, repo, name)
+	handed := filepath.Join(d.PublisherDir, ".fetch", filepath.FromSlash(run.Repo), run.Name)
 	store, err := d.signingJJ(ctx, "-R", project, "--ignore-working-copy", "git", "root")
 	if err != nil {
 		return err
@@ -64,10 +64,10 @@ func (d Deps) jjFetchRun(ctx context.Context, project, ws, name string) (err err
 	if err := os.WriteFile(filepath.Join(handed, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644); err != nil {
 		return err
 	}
-	if err := d.collect(ws).Fetch(ctx, handed, "+refs/heads/*:refs/heads/*"); err != nil {
+	if err := d.collect(run).Fetch(ctx, handed, "+refs/heads/*:refs/heads/*"); err != nil {
 		return err
 	}
-	return d.jjFetch(ctx, project, handed, name)
+	return d.jjFetch(ctx, project, handed, run.Name)
 }
 
 // jjFetch fetches the repository at from into the jj project, as the remote qm-<name>, added and

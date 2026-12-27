@@ -66,7 +66,7 @@ func sandboxedDeps(t *testing.T, git Runner) Deps {
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
 		})}}
-	d.Environment = playpen(d, t.TempDir())
+	d.Environment = playpens(d, t.TempDir())
 	return d
 }
 
@@ -308,7 +308,7 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec.Git = bookmarks(t, "feat")
-			rec.Environment = playpen(rec, t.TempDir())
+			rec.Environment = playpens(rec, t.TempDir())
 			if got := v.reports(rec, "w"); got["w"] == "" {
 				t.Errorf("Reports = %v, want w", got)
 			}
@@ -469,7 +469,7 @@ func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
 	}
 	// Once the bookmark exists, the report applies as usual.
 	rec.Git = bookmarks(t, "feat")
-	rec.Environment = playpen(rec, t.TempDir())
+	rec.Environment = playpens(rec, t.TempDir())
 	applied, skipped = v.run(rec)
 	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
 		applied[0].Publish != PublishAwaiting {
@@ -538,7 +538,7 @@ func TestRewordedRefusalIsKept(t *testing.T) {
 	gone.Rex = rextest.New(t).Client()
 	unread := rec
 	unread.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
-	unread.Environment = playpen(unread, t.TempDir())
+	unread.Environment = playpens(unread, t.TempDir())
 	for name, d := range map[string]Deps{"idle": rec, "gone": gone, "unchecked": unread} {
 		if applied, _ := v.run(d); len(applied) != 0 || v.all() != before {
 			t.Errorf("%s: applied %+v", name, applied)
@@ -554,7 +554,7 @@ func TestRewordedRefusalIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.Git = bookmarks(t, "feat")
-	rec.Environment = playpen(rec, t.TempDir())
+	rec.Environment = playpens(rec, t.TempDir())
 	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].Publish != PublishAwaiting {
 		t.Errorf("passing: applied %+v", applied)
 	}
@@ -571,7 +571,7 @@ func TestOldRefusalKeepsItsSummary(t *testing.T) {
 	// A report that cannot be checked gives no reason to keep: the real one would then differ.
 	down := rec
 	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
-	down.Environment = playpen(down, t.TempDir())
+	down.Environment = playpens(down, t.TempDir())
 	unread := v.all()
 	if applied, _ := v.run(down); len(applied) != 0 || v.all() != unread {
 		t.Errorf("unchecked: applied %+v, record %+v", applied, v.get("w"))
@@ -624,7 +624,7 @@ func TestRefusalKeepsTheAppliedReport(t *testing.T) {
 	}
 	down := rec
 	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
-	down.Environment = playpen(down, t.TempDir())
+	down.Environment = playpens(down, t.TempDir())
 	down.Rex = rextest.New(t).Client() // its worker is gone
 	v.run(down)
 	if r := v.get("w"); r.Phase != record.PhaseRefusedReport || r.Report != applied {
@@ -691,7 +691,7 @@ func TestExitedWorkersRefusedReportSaysWhy(t *testing.T) {
 				t.Errorf("applied %+v", applied)
 			}
 			rec.Git = bookmarks(t, "feat")
-			rec.Environment = playpen(rec, t.TempDir())
+			rec.Environment = playpens(rec, t.TempDir())
 			applied, skipped := v.run(rec)
 			if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != PublishAwaiting {
 				t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
@@ -732,6 +732,11 @@ func playpen(d Deps, state string) environment.Environment {
 	return sandbox.New(config.Config{Projects: d.Projects}, hosttools.Tools{
 		Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return d.Git(ctx, args...) },
 	}, sandbox.Paths{Dir: state})
+}
+
+// playpens has every run of d's work in playpen.
+func playpens(d Deps, state string) environment.Runs {
+	return environment.Set{Default: playpen(d, state)}
 }
 
 // A report refused for what its file is, or not there, says so, and is told from one that could not
@@ -790,7 +795,7 @@ type listing struct {
 	n *int
 }
 
-func (l listing) Collect(c environment.Checkout) environment.Collected {
+func (l listing) Collect(c environment.Placed) environment.Collected {
 	return listed{l.Runs.Collect(c), l.n}
 }
 

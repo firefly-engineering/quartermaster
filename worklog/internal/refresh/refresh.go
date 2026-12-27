@@ -281,6 +281,9 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	}
 	var batches, triagePanes []*record.Record
 	for _, rec := range recs {
+		for _, line := range g.deps().Unplaced(rec) {
+			p.warnings = append(p.warnings, rec.ID+": "+line)
+		}
 		if rec.Batch != "" {
 			members[rec.Batch] = append(members[rec.Batch], rec)
 		}
@@ -590,18 +593,22 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 		}
 		m.Pane, m.Tab = rec.Pane, tab
 	}
+	if g.deps().Misplaced(rec, rec.WS) {
+		return m, "" // it stays, as Gather warned
+	}
 	if reason := g.deps().RemoveCheckout(ctx, rec, rec.WS); reason != "" {
 		return m, reason
 	}
 	m.Workspace = rec.WS
-	g.forget(p, rec.ID, rec.WS)
+	g.forget(p, rec, rec.WS)
 	return m, ""
 }
 
-// forget drops what is kept of ws, a removed checkout of record id: what its environment
+// forget drops what is kept of ws, a removed checkout of rec: what its environment
 // keeps of its run and its place in the trust files.
-func (g *gatherer) forget(p *Plan, id, ws string) {
-	for _, left := range g.Environment.Remove(dispatch.CheckoutAt(ws)) {
+func (g *gatherer) forget(p *Plan, rec *record.Record, ws string) {
+	id := rec.ID
+	for _, left := range g.Environment.Remove(dispatch.PlacedOf(rec, ws)) {
 		p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but %s", id, ws, left))
 	}
 	for _, f := range g.TrustFiles {

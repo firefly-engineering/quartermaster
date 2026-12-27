@@ -47,7 +47,7 @@ func TestPublishWithNoCheckoutOnTheHost(t *testing.T) {
 				Store: environment.Own, Branches: []string{"feat"}, Bundle: bundle, Git: hosttools.Program(e.git, e.env),
 				Files: map[environment.File][]byte{environment.Report: report},
 			})
-			e.rec.Environment = env
+			e.rec.Environment = environment.Set{Default: env}
 			e.pol.Format = []string{"sh", "-c", "echo formatted > a.txt"}
 
 			applied, skipped := e.v.run(e.rec)
@@ -85,7 +85,7 @@ func TestPublishOfAGoneCheckout(t *testing.T) {
 	env := environmenttest.New(t)
 	env.Hold(dispatch.CheckoutAt(e.ws), environmenttest.Work{
 		Store: environment.Gone, Branches: []string{"feat"}, Files: map[environment.File][]byte{environment.Report: report}})
-	e.rec.Environment = env
+	e.rec.Environment = environment.Set{Default: env}
 	_, skipped := e.v.run(e.rec)
 	if len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "the run's checkout is gone") {
 		t.Errorf("skipped %+v", skipped)

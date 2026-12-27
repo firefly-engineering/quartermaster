@@ -34,6 +34,10 @@ const FaultReason = "the reviewer's recommendations "
 // blocking items follow.
 const BlockingReason = "the reviewer's blocking recommendations: "
 
+// OwedReason starts the review gate's refusal of a run that was at its review, or answering one, when
+// its project lost the review stage; what is missing follows.
+const OwedReason = "its project has no review stage any more, and "
+
 // AwaitingReview is what a run says while it waits on a reviewer's recommendations, and the review
 // gate's reason when a force passes it with none.
 const AwaitingReview = "awaiting the reviewer's recommendations"

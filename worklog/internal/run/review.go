@@ -72,7 +72,7 @@ func (d Deps) reviewFacts(ctx context.Context, f *publish.Facts, rec *record.Rec
 		return nil
 	}
 	var err error
-	if f.Recommendations, f.ReviewFault, err = readRecommendations(ctx, d.collect(rec.WS)); err != nil {
+	if f.Recommendations, f.ReviewFault, err = readRecommendations(ctx, d.collect(dispatch.PlacedOf(rec, rec.WS))); err != nil {
 		return fmt.Errorf("review: %w", err)
 	}
 	// Commits that are not the run's refuse the file as a whole.
@@ -149,7 +149,7 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 		}
 	}
 	return d.Review(ctx, dispatch.ReviewRun{
-		ID: rec.ID, Repo: p.repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier, Answered: answered,
+		ID: rec.ID, Repo: p.repo, WS: rec.WS, Environment: rec.Environment, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier, Answered: answered,
 		Prompt: reviewPrompt(p.repo, rec.WS, tickets, fork, top, docs, changes, commits, step.Final),
 	})
 }

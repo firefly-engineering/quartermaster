@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
@@ -75,9 +76,10 @@ func (d Deps) signingJJ(ctx context.Context, args ...string) (out []byte, err er
 // repository never exports, so a branch the publisher signed and the worker then moved would be
 // a conflict on import. Either way, what an earlier fetch of the run left is abandoned first
 // (abandonRun).
-func (d Deps) fetchRun(ctx context.Context, project, pub, ws, name string) error {
+func (d Deps) fetchRun(ctx context.Context, project, pub string, run environment.Placed) error {
+	name := run.Name
 	if pub == project {
-		return d.jjFetchRun(ctx, project, ws, name)
+		return d.jjFetchRun(ctx, project, run)
 	}
 	jj := func(args ...string) (string, error) {
 		out, err := d.signingJJ(ctx, append([]string{"-R", pub, "--ignore-working-copy"}, args...)...)
@@ -92,7 +94,7 @@ func (d Deps) fetchRun(ctx context.Context, project, pub, ws, name string) error
 	}
 	gitDir = strings.TrimSpace(gitDir)
 	prefix := "refs/heads/" + qmPrefix + name + "/"
-	if err := d.collect(ws).Fetch(ctx, gitDir, gitCloneFetchRefspecs(name)...); err != nil {
+	if err := d.collect(run).Fetch(ctx, gitDir, gitCloneFetchRefspecs(name)...); err != nil {
 		return err
 	}
 	if _, err := jj("git", "import"); err != nil {

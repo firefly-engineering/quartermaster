@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 )
 
 // boxes is a config whose claude harness playpen can run, with no sandbox key: a project's
@@ -76,10 +78,10 @@ environment = "far"
 		if got := cfg.ReviewEnvironment(name); got != c.reviewer {
 			t.Errorf("%s: reviewed in %q, want %q", c.repo, got, c.reviewer)
 		}
-		if got := cfg.CanReview(c.repo, "claude"); got != c.reviews {
+		if got := cfg.Place(c.repo, "").CanReview("claude"); got != c.reviews {
 			t.Errorf("%s: reviewed on claude %v", c.repo, got)
 		}
-		if cfg.CanBox(c.repo, "pi") || cfg.CanReview(c.repo, "pi") {
+		if cfg.CanBox(c.repo, "pi") || cfg.Place(c.repo, "").CanReview("pi") {
 			t.Errorf("%s: pi, which playpen cannot run, can be boxed", c.repo)
 		}
 	}
@@ -136,5 +138,53 @@ func TestSandboxDeprecated(t *testing.T) {
 	}
 	if !cfg.Boxed("o/r", "claude") || cfg.Boxed("o/r", "pi") {
 		t.Error("a project that names no environment does not follow the sandbox key")
+	}
+}
+
+// Where a claimed run works is what its record keeps, whatever its project names since, on the harnesses
+// playpen can run once its place is known; a claim records it, a name or why there is none.
+func TestPlace(t *testing.T) {
+	t.Parallel()
+	cfg := Config{
+		Account:     map[string]Account{"claude": {ModelMinter: []string{"m"}, GitHubMinter: []string{"m"}}},
+		Harness:     map[string]Harness{"claude": {Kind: "claude"}, "keyed": {Kind: "claude", Sandbox: SandboxPlaypen}},
+		Environment: map[string]Environment{"box": {Kind: KindPlaypen}, "open": {Kind: KindHost}},
+		Projects:    Projects{Repos: map[string]Project{"o/box": {Environment: "box"}, "o/open": {Environment: "open"}}},
+	}
+	for _, c := range []struct {
+		repo, claimed         string
+		name                  string
+		claude, keyed         bool   // Boxed on each
+		canClaude, canKeyed   bool   // CanBox on each
+		review                bool   // CanReview on claude
+		reviewer              string // ReviewEnvironment
+		claimClaude, claimKey string
+	}{
+		{"o/none", "", "", false, true, false, true, false, "", "+none", "+sandbox"},
+		{"o/box", "", "box", true, true, true, true, true, "box", "box", "box"},
+		{"o/open", "box", "box", true, true, true, true, true, "box", "box", "box"},
+		{"o/box", "open", "open", false, false, false, false, true, "", "open", "open"},
+		{"o/box", "+none", "+none", false, false, false, false, true, "", "+none", "+none"},
+		{"o/none", "+sandbox", "+sandbox", true, true, true, true, true, "", "+sandbox", "+sandbox"},
+		{"o/box", "+sandbox", "+sandbox", true, true, true, true, true, "", "+sandbox", "+sandbox"},
+		{"o/none", "box", "box", true, true, true, true, true, "box", "box", "box"},
+		{"o/box", "gone", "gone", true, true, true, true, true, "gone", "gone", "gone"},
+	} {
+		p := cfg.Place(c.repo, c.claimed)
+		at := c.repo + " claimed in " + c.claimed
+		if p.Name != c.name || p.Claim("claude") != c.claimClaude || p.Claim("keyed") != c.claimKey {
+			t.Errorf("%s: %q, claims %q and %q", at, p.Name, p.Claim("claude"), p.Claim("keyed"))
+		}
+		if p.Boxed("claude") != c.claude || p.Boxed("keyed") != c.keyed || p.CanBox("claude") != c.canClaude || p.CanBox("keyed") != c.canKeyed {
+			t.Errorf("%s: boxed %v %v, can be %v %v", at, p.Boxed("claude"), p.Boxed("keyed"), p.CanBox("claude"), p.CanBox("keyed"))
+		}
+		if got := cfg.ReviewEnvironment(p.Name); got != c.reviewer || p.CanReview("claude") != c.review {
+			t.Errorf("%s: reviewed in %q, on claude %v", at, got, p.CanReview("claude"))
+		}
+	}
+	for _, name := range []string{environment.BySandbox, environment.None} {
+		if err := validateEnvironments(Config{Environment: map[string]Environment{name: {Kind: KindHost}}}); err == nil {
+			t.Errorf("an environment can be named %s", name)
+		}
 	}
 }

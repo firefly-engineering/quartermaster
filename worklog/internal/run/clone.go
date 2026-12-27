@@ -10,10 +10,11 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// cloneRemove fetches the commits of ws, a sandboxed run's clone of project (ADR 0025), into
+// cloneRemove fetches the commits of run's checkout, ws, a sandboxed run's clone of project (ADR 0025), into
 // project, abandons those only that run keeps (abandonRun), in project and in the publisher's
 // repository of a git project, removes the qm/<name>/... bookmarks for that run, then deletes ws.
 // Its record is closed, so nothing publishes them again. A fetch or cleanup that fails leaves ws
@@ -26,16 +27,16 @@ import (
 // worker committed and bookmarked (jj) or put on a branch (git); uncommitted edits and
 // unbookmarked commits go with the directory. An abandoned commit is hidden, not lost: it stays in
 // the store until that is collected, to be had by its id.
-func (d Deps) cloneRemove(ctx context.Context, project, ws string) error {
-	owner, rname, name := dispatch.SplitCheckout(ws)
+func (d Deps) cloneRemove(ctx context.Context, project string, run environment.Placed) error {
+	ws, name := run.Path, run.Name
 	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
 	repoDir := project
 	var err error
 	if dispatch.IsJJ(project) {
-		err = d.jjFetchRun(ctx, project, ws, name)
+		err = d.jjFetchRun(ctx, project, run)
 	} else {
-		repoDir = d.publisherJJ(owner + "/" + rname)
-		err = d.collect(ws).Fetch(ctx, filepath.Join(project, ".git"), gitCloneFetchRefspecs(name)...)
+		repoDir = d.publisherJJ(run.Repo)
+		err = d.collect(run).Fetch(ctx, filepath.Join(project, ".git"), gitCloneFetchRefspecs(name)...)
 	}
 	if err != nil {
 		return fmt.Errorf("fetching the clone's commits into %s: %w", project, err)
@@ -46,7 +47,7 @@ func (d Deps) cloneRemove(ctx context.Context, project, ws string) error {
 		}
 	}
 	match := func(b string) bool { return strings.HasPrefix(b, qmPrefix+name+"/") }
-	if err := d.dropProjectBookmarks(ctx, project, owner+"/"+rname, match); err != nil {
+	if err := d.dropProjectBookmarks(ctx, project, run.Repo, match); err != nil {
 		return fmt.Errorf("removing %s's fetch-back bookmarks in %s: %w", name, project, err)
 	}
 	return os.RemoveAll(ws)

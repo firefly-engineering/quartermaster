@@ -67,7 +67,7 @@ func TestDeps(t *testing.T) {
 	// and the publisher's repositories side by side.
 	state := filepath.Join(h.home, ".local", "state", "quartermaster", "worklog")
 	reviewed := func(d tools.Deps) string {
-		b, err := d.Environment.Collect(environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}).File(t.Context(), environment.Recommendations, 9)
+		b, err := d.Environment.Collect(environment.Placed{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}}).File(t.Context(), environment.Recommendations, 9)
 		if err != nil {
 			return err.Error()
 		}

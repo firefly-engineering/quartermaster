@@ -228,9 +228,9 @@ func (v *vault) gather(rec Reconciler) Plan {
 	if rec.Environment == nil {
 		// Playpen's: these tests' checkouts and reports are on disk.
 		git := rec.Git
-		rec.Environment = sandbox.New(config.Config{Projects: rec.Projects}, hosttools.Tools{
+		rec.Environment = environment.Set{Default: sandbox.New(config.Config{Projects: rec.Projects}, hosttools.Tools{
 			Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return git(ctx, args...) },
-		}, sandbox.Paths{Dir: v.t.TempDir()})
+		}, sandbox.Paths{Dir: v.t.TempDir()})}
 	}
 	return rec.Gather(v.t.Context(), rs)
 }
@@ -1158,7 +1158,7 @@ func TestRemovedCheckoutDropsItsRun(t *testing.T) {
 			v := newVault(t)
 			v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
 			plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(),
-				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, Environment: env})
+				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, Environment: environment.Set{Default: env}})
 			if w := plan.Warnings(); !slices.Equal(w, c.warnings) {
 				t.Errorf("warnings %q, want %q", w, c.warnings)
 			}

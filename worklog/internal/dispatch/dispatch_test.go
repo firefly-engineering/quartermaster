@@ -1393,13 +1393,16 @@ func (b *box) now() environment.Environments {
 	})
 }
 
-func (b *box) For(repo string) (environment.Environment, error) { return b.now().For(repo) }
-func (b *box) Reviewer(repo string) (environment.Environment, error) {
-	return b.now().Reviewer(repo)
+func (b *box) For(c environment.Placed) (environment.Environment, error) {
+	return b.now().For(c)
 }
-func (b *box) Named(name string) (environment.Environment, error)   { return b.now().Named(name) }
-func (b *box) Collect(c environment.Checkout) environment.Collected { return b.now().Collect(c) }
-func (b *box) Remove(c environment.Checkout) []string               { return b.now().Remove(c) }
+func (b *box) Reviewer(c environment.Placed) (environment.Environment, error) {
+	return b.now().Reviewer(c)
+}
+func (b *box) Named(name string) (environment.Environment, error) { return b.now().Named(name) }
+func (b *box) Collect(c environment.Placed) environment.Collected { return b.now().Collect(c) }
+func (b *box) Remove(c environment.Placed) []string               { return b.now().Remove(c) }
+func (b *box) Missing(c environment.Placed) error                 { return b.now().Missing(c) }
 
 // inEnvironment makes the fixture's harness a claude one that runs in a fake environment, with
 // nothing of playpen: o/r has a trunk and an origin to clone.
@@ -1413,7 +1416,7 @@ func (f *fixture) inEnvironment(t *testing.T) *environmenttest.Fake {
 	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n"+exectest.JJGit(t))
 	f.d.Host = f.host(append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg))
 	env := environmenttest.New(t)
-	f.d.Environment = env
+	f.d.Environment = environment.Set{Default: env}
 	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--model", "opus"}}}
 	return env
 }
@@ -1820,11 +1823,12 @@ func TestStagesAskTheirEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"--model", "opus"}
+	second := CheckoutAt(again.Workspace)
 	runs := []environment.Run{
 		{Checkout: first, Harness: "glm", Args: args},
 		{Checkout: first, Harness: "glm", Args: args, Review: true, Files: map[string][]byte{
 			DiffFile: []byte("the diff\n"), AnsweredFile: []byte("answers\n"), DocsDir + "/docs/adr/0001-x.md": []byte("decided\n")}},
-		{Checkout: CheckoutAt(again.Workspace), Harness: "glm", Args: args, ReadOnly: []string{first.Path}, Files: files},
+		{Checkout: second, Harness: "glm", Args: args, ReadOnly: []string{first.Path}, Files: files},
 	}
 	if got := env.Prepared(); !reflect.DeepEqual(got, runs) {
 		t.Errorf("prepared %+v\nwant %+v", got, runs)
@@ -2278,7 +2282,7 @@ func TestStageStartsANewAgent(t *testing.T) {
 func TestReviewNeedsASandbox(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.d.Environment = environmenttest.New(t)
+	f.d.Environment = environment.Set{Default: environmenttest.New(t)}
 	_, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: filepath.Join(f.root, "o", "r", "issue-11"), Prompt: "Judge it."})
 	if err == nil || !strings.Contains(err.Error(), "sandboxed") {
 		t.Fatalf("err %v", err)
@@ -2343,7 +2347,7 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	ctx := context.Background()
 	// Another run of the project, whose agent has not reported yet.
 	other := environment.Run{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-12", Path: t.TempDir()}, Harness: "glm"}
-	env, err := f.box.For("o/r")
+	env, err := f.box.For(environment.Placed{Checkout: environment.Checkout{Repo: "o/r"}})
 	if err != nil {
 		t.Fatal(err)
 	}
