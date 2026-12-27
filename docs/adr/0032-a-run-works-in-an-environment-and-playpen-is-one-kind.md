@@ -113,10 +113,30 @@ left stays in its environment when a claim moves the run. A run's stages are not
 project's in today's config, so the open runs of a project moved to the host are published with no rework or
 review. A run already at its review, or answering one, is refused at the review gate instead: a move must not
 publish what a blocking recommendation stops ([ADR 0029](0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)).
-The developer forces it, sends it back, or gives the project its review stage again.
+The developer forces it, sends it back, or gives the project its review stage again. (Amended below: the
+review is recorded.)
 
 A known limit, for the `vm` kind: a new `fresh` dispatch of a moved project reuses the run's checkout and
 records the new environment over the old one, so what the earlier environment kept of the run is never
 removed. Today nothing is lost by it, as every playpen keeps its runs in one state directory and the host
 keeps nothing. A virtual machine would be leaked: before `vm` is built, such a claim has to remove the run
 from the environment recorded before it.
+
+## Amendment: an open run keeps its review (2026-12-27)
+
+Decided with the developer on [#706](https://github.com/firefly-engineering/quartermaster/issues/706), as
+a run could still be published unreviewed because its project's configuration changed:
+
+- **A claim records that a review is owed** (`review_owed`), and the run keeps its review stage whatever
+  the configuration says later. If no reviewer can be started, the run is not published; `worklog publish
+  --force` is the way out. A new `fresh` dispatch decides it anew; a refused run sent
+  back is the same work, and still owes it. So does one sent back from its review, or from answering
+  one, whose record has no key: sending it back is no way past that review either.
+- **Only that it is owed is recorded**, not the stage's `tier`, `rounds` or `docs`: those are today's
+  configuration's, or the built-in defaults.
+- **The rework is not kept.** It is no gate on what is published, so turning it off takes effect on open
+  runs.
+
+A record without the key follows the configuration, with the refusal above for one already at its review.
+That is a record from before the key, and also a run claimed with no review stage: it is reviewed if its
+project is given one later, and can lose it again.

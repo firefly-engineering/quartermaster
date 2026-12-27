@@ -40,6 +40,10 @@ type AgentRun struct {
 	Phase Phase
 	// Stage is which agent's turn the run is at, "" for none (ADR 0029).
 	Stage Stage
+	// ReviewOwed is whether the run was claimed with a review stage, which it then keeps whatever its
+	// project's stages are since; NextOwesReview decides it at a claim. False is a run claimed with none,
+	// or a record from before the key: the configuration alone says whether that one is reviewed.
+	ReviewOwed bool
 	// Rework is the run's rework (ADR 0029), or the settled one of a run before it, nil for none.
 	Rework *runlog.Rework
 	// SpareWS is the run's other checkout beside WS, the one a rework left unused, which refresh
@@ -103,6 +107,14 @@ func (r *Record) Progress() runlog.Progress {
 // StartRun marks a record just claimed for a dispatch as having a run at work, at its first stage.
 func (a *AgentRun) StartRun() { a.Phase, a.Stage = PhaseWorking, StageImplement }
 
+// NextOwesReview reports whether the run that a claim is about to start after a owes a review: one that
+// has a review stage does (staged), and so does a run sent back, when a owed one or was at its
+// review, or answering one, whatever became of the stage since. It is asked before the claim, which
+// ends a.
+func (a *AgentRun) NextOwesReview(staged, sentBack bool) bool {
+	return staged || sentBack && (a.ReviewOwed || a.Stage == StageReview || a.Stage == StageRespond)
+}
+
 // EnvironmentOf is the environment recorded for ws, the run's checkout or its spare one.
 func (a *AgentRun) EnvironmentOf(ws string) string {
 	if ws != "" && ws == a.SpareWS {
@@ -159,7 +171,8 @@ const maxEarlier = 100
 // pushed with the gates forced for them, and the follow-ups, which are issues.
 func (a *AgentRun) endDropping() {
 	a.Phase, a.Stage, a.Gate, a.ReviewerStopped, a.Refusal = "", "", "", "", nil
-	a.Report = "" // any report in the checkout is the next run's
+	a.ReviewOwed = false // the next run's is NextOwesReview's to say
+	a.Report = ""        // any report in the checkout is the next run's
 	a.ReviewRound, a.Recommendations, a.AdviceNotKept, a.Earlier, a.Rework = 0, nil, 0, nil, nil
 	a.Decisions = nil // the next run asks anew (ADR 0030)
 	a.Blocked, a.Unattended = false, false
@@ -367,9 +380,10 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 	if a.Forced, err = list(m, KeyForced); err != nil {
 		return err
 	}
-	// Anything but true is false: refresh writes these keys, and rewrites them.
+	// Anything but true is false: only this program writes these keys.
 	a.Blocked = str(KeyBlocked) == "true"
 	a.Unattended = str(KeyUnattended) == "true"
+	a.ReviewOwed = str(KeyOwed) == "true"
 	a.Followups, err = followups(m)
 	return err
 }

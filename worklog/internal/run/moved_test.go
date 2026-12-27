@@ -2,10 +2,13 @@ package run
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -175,9 +178,10 @@ func TestUnplacedSaysWhatIsPending(t *testing.T) {
 	}
 }
 
-// A run whose project loses its review stage while a review is owed is refused at the review gate, and
-// again on a plain publish: only a forced one publishes it. One not at its review yet owes none.
-func TestReviewOwedOutlivesItsStage(t *testing.T) {
+// A run whose record does not say it owes a review (`review_owed`), and whose project loses its
+// review stage while it is at one, is refused at the review gate, and again on a plain publish: only a
+// forced one publishes it. One not at its review yet owes none.
+func TestReviewUnderWayOutlivesItsStage(t *testing.T) {
 	t.Parallel()
 	refused := func(t *testing.T, e *reviewEnv, stage record.Stage, want string) {
 		t.Helper()
@@ -218,11 +222,95 @@ func TestReviewOwedOutlivesItsStage(t *testing.T) {
 	t.Run("not reviewed yet", func(t *testing.T) {
 		t.Parallel()
 		e := newReviewEnv(t, rex.Working)
-		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-		e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+		e.changed()
 		e.rec.Stages = nil
 		if s := e.v.settle(e.rec); len(s.applied) != 1 || s.applied[0].Publish != PublishDone || len(s.warnings) != 0 {
 			t.Errorf("settled %+v", s)
 		}
 	})
+}
+
+// A run claimed with a review stage is reviewed before it is published though its project has none any
+// more, or is on the host: at the built-in tier, documents and rounds, its blocking items refusing it.
+func TestClaimedReviewOutlivesItsStage(t *testing.T) {
+	t.Parallel()
+	for _, now := range []string{"box", "open"} {
+		t.Run("its project in "+now, func(t *testing.T) {
+			t.Parallel()
+			e := newOwedEnv(t, rex.Working)
+			state := e.rec.Environment // where the reviewer writes
+			inConfig(t, &e.rec, now)
+			e.rec.Environment = state
+			e.reviewing()
+			if r := e.reviews[0]; r.Tier != config.ReviewTier || r.Environment != environment.BySandbox {
+				t.Errorf("review %+v", r)
+			}
+			e.reviewerWrites(recommendations(t, []string{e.head("feat")}, blocking))
+			e.rec.Respond = func(context.Context, dispatch.StageRun) (dispatch.Started, error) {
+				return dispatch.Started{Pane: "w1/p6"}, nil
+			}
+			// The built-in rounds are more than one, so the first review is answered.
+			a, s := e.v.run(e.rec)
+			applied1(t, a, s, PublishRespond)
+			if e.originHas("feat") != "" {
+				t.Error("it was pushed")
+			}
+		})
+	}
+	t.Run("published once reviewed", func(t *testing.T) {
+		t.Parallel()
+		e := newOwedEnv(t, rex.Working)
+		e.reviewing()
+		e.reviewerWrites(recommendations(t, []string{e.head("feat")}))
+		a, s := e.v.run(e.rec)
+		applied1(t, a, s, PublishDone)
+	})
+	t.Run("forced", func(t *testing.T) {
+		t.Parallel()
+		e := newOwedEnv(t, rex.Working)
+		e.reviewing()
+		e.force()
+	})
+	t.Run("opted out", func(t *testing.T) {
+		t.Parallel()
+		e := newOwedEnv(t, rex.Working)
+		e.trk.Add(tracker.Issue{Ref: ticketRef, Title: "Add a", Labels: []string{config.DefaultOptOutLabel}})
+		e.changed()
+		a, s := e.v.run(e.rec)
+		applied1(t, a, s, PublishDone)
+	})
+}
+
+// A reviewer that cannot be launched leaves the run that owes a review unpublished, and each refresh says
+// of which record, and why.
+func TestClaimedReviewWithNoReviewerIsNotPublished(t *testing.T) {
+	t.Parallel()
+	e := newOwedEnv(t, rex.Working)
+	e.rec.Review = func(context.Context, dispatch.ReviewRun) (string, error) {
+		return "", errors.New("no channel to review on")
+	}
+	e.changed()
+	for range 2 {
+		_, skipped := e.v.run(e.rec)
+		if !slices.ContainsFunc(skipped, func(s Skipped) bool { return s.Item == "r-7" && strings.Contains(s.Reason, "no channel to review on") }) {
+			t.Errorf("skipped %+v", skipped)
+		}
+		if r := e.v.get("r-7"); r.Phase != record.PhaseAwaiting || r.State != note.InProgress || len(r.Branches) != 0 || e.originHas("feat") != "" {
+			t.Errorf("record %+v", r)
+		}
+	}
+}
+
+// newOwedEnv is a reviewEnv whose run was claimed with a review stage its project lost since.
+func newOwedEnv(t *testing.T, status string) *reviewEnv {
+	t.Helper()
+	e := newReviewEnv(t, status)
+	e.rec.Stages = func(string) config.Stages { return config.Stages{} }
+	if _, err := e.v.store.Update(t.Context(), date, "t", "r-7", func(r *record.Record) error {
+		r.ReviewOwed, r.Environment = true, environment.BySandbox
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return e
 }

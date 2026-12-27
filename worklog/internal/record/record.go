@@ -47,6 +47,7 @@ const (
 	KeyReport      = "report"
 	KeyPhase       = "phase"
 	KeyStage       = "stage"
+	KeyOwed        = "review_owed"
 	KeyRework      = "rework"
 	KeySpareWS     = "spare_ws"
 	KeySpareEnv    = "spare_environment"
@@ -329,6 +330,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setStr(m, KeyPhase, string(r.Phase), false))
 	set(setStr(m, KeyOldPublish, "", false))
 	set(setStr(m, KeyStage, string(r.Stage), false))
+	set(setBool(m, KeyOwed, r.ReviewOwed))
 	set(setInt(m, KeyRound, r.ReviewRound))
 	set(setRework(m, r.Rework))
 	set(setStr(m, KeySpareWS, r.SpareWS, false))
@@ -418,7 +420,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyEnvironment, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyEnvironment, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)
