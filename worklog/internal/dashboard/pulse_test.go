@@ -8,107 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
-
-func TestVerdict(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		c    Counts
-		want string
-	}{
-		{"nothing at all", Counts{}, VerdictAFK},
-		{"agents running, queue waiting", Counts{Running: 2, Queue: 3}, VerdictAFK},
-		{"in review only", Counts{Running: 1, InReview: 4, Quick: 4}, VerdictQuick},
-		{"a quick item", Counts{Running: 1, Quick: 1}, VerdictQuick},
-		{"a blocked pane", Counts{Running: 1, OnYou: 1}, VerdictQuick},
-		{"empty pipeline, queue blocked", Counts{Queue: 2}, VerdictQuick},
-		{"empty pipeline, empty queue", Counts{}, VerdictAFK},
-		{"deep beats quick", Counts{Running: 1, Quick: 5, Deep: 1}, VerdictDesign},
-		{"deep with nothing running", Counts{Queue: 1, Deep: 1}, VerdictDesign},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			if got := tt.c.Verdict(); got != tt.want {
-				t.Errorf("verdict = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func rec(state note.State, kind record.Kind, mut func(*record.Record)) *record.Record {
-	r := &record.Record{State: state, Kind: kind}
-	if mut != nil {
-		mut(r)
-	}
-	return r
-}
-
-func TestCount(t *testing.T) {
-	t.Parallel()
-	rs := []*record.Record{
-		rec(note.InProgress, record.KindIssue, func(r *record.Record) { r.WS = "/ws/a" }),
-		rec(note.InProgress, record.KindIssue, func(r *record.Record) { r.WS = "/ws/b" }),
-		rec(note.InProgress, record.KindIssue, nil), // a session dispatch: no fresh workspace
-		rec(note.Todo, record.KindIssue, func(r *record.Record) { r.Route = "claude" }),
-		rec(note.Todo, record.KindBatch, func(r *record.Record) { r.Route = "/mass-implement" }),
-		rec(note.Todo, record.KindIssue, nil), // the backlog
-		rec(note.InReview, record.KindIssue, nil),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Phase = record.PhaseQuestion }),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Phase = record.PhaseStuck }),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) { r.Phase = record.PhaseExited }),
-		rec(note.Todo, record.KindDecision, func(r *record.Record) { r.Tier = "design" }),
-		rec(note.Todo, record.KindTriage, nil),
-		rec(note.Todo, record.KindEvent, nil),
-		rec(note.Done, record.KindDecision, nil), // finished
-		rec(note.InProgress, record.KindIssue, func(r *record.Record) { r.Blocked, r.Pane = true, "s/b" }),
-		rec(note.Waiting, record.KindIssue, func(r *record.Record) {
-			r.Summary, r.Phase = "publish refused: deny: x", record.PhaseRefused
-		}),
-	}
-	want := Counts{Running: 2, Queue: 2, InReview: 1, Quick: 5, Deep: 2, OnYou: 5}
-	if got := Count(rs); got != want {
-		t.Errorf("counts = %+v, want %+v", got, want)
-	}
-}
-
-// Running counts the same agents bosun's caps do (ADR 0028): IN_PROGRESS with a checkout, and
-// either no phase or one whose traits say an agent runs.
-func TestCountRunningByPhase(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name  string
-		ws    string
-		phase record.Phase
-		want  int
-	}{
-		{"checkout, no phase", "/ws/a", "", 1},
-		{"checkout, working", "/ws/a", record.PhaseWorking, 1},
-		{"checkout, review", "/ws/a", record.PhaseReview, 1},
-		{"checkout, awaiting", "/ws/a", record.PhaseAwaiting, 0},
-		{"checkout, refused", "/ws/a", record.PhaseRefused, 0},
-		{"no checkout, no phase", "", "", 0},
-		{"no checkout, working", "", record.PhaseWorking, 0},
-		{"no checkout, review", "", record.PhaseReview, 0},
-		{"no checkout, awaiting", "", record.PhaseAwaiting, 0},
-		{"no checkout, refused", "", record.PhaseRefused, 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			r := rec(note.InProgress, record.KindIssue, func(r *record.Record) {
-				r.WS = tt.ws
-				r.Phase = tt.phase
-			})
-			if got := Count([]*record.Record{r}).Running; got != tt.want {
-				t.Errorf("Running = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
 
 var at = time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
 
@@ -178,17 +79,17 @@ func parseDonuts(t *testing.T, rendered string) (row string, docs []svgDoc) {
 
 func TestRenderSaysEverythingInACalloutOfTheVerdict(t *testing.T) {
 	t.Parallel()
-	p := Pulse{
-		Counts: Counts{Running: 2, Queue: 3, InReview: 1, Quick: 2, Deep: 0}, Cap: 4, At: at,
-		Budgets: []Budget{
-			{Account: "work", Windows: []Use{
+	p := viewmodel.Pulse{
+		Counts: viewmodel.Counts{Running: 2, Queue: 3, InReview: 1, Quick: 2, Deep: 0}, Cap: 4, At: at,
+		Budgets: []viewmodel.Budget{
+			{Account: "work", Windows: []viewmodel.Use{
 				{Name: "5h", Used: 0.41, Elapsed: 0.62, Reset: time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)},
 				{Name: "weekly", Used: 0.1, Elapsed: 0.3, Reset: time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)}}},
-			{Account: "gem", Pool: "Gemini Models", Over: true, Windows: []Use{{Name: "5h", Used: 0.9, Elapsed: 0.2, Reset: at.Add(time.Hour)}}},
+			{Account: "gem", Pool: "Gemini Models", Over: true, Windows: []viewmodel.Use{{Name: "5h", Used: 0.9, Elapsed: 0.2, Reset: at.Add(time.Hour)}}},
 			{Account: "home", Unknown: "no reading kept:\npipe it"},
 		},
 	}
-	got := p.Render()
+	got := Render(p)
 	lines := strings.Split(strings.Trim(got, "\n"), "\n")
 	wantHead := []string{
 		"> [!warning] quick unblock",
@@ -231,12 +132,12 @@ func TestRenderSaysEverythingInACalloutOfTheVerdict(t *testing.T) {
 		}
 	}
 
-	for v, typ := range map[string]string{VerdictAFK: "success", VerdictQuick: "warning", VerdictDesign: "danger"} {
+	for v, typ := range map[string]string{viewmodel.VerdictAFK: "success", viewmodel.VerdictQuick: "warning", viewmodel.VerdictDesign: "danger"} {
 		if callouts[v] != typ {
 			t.Errorf("callout of %q = %q", v, callouts[v])
 		}
 	}
-	if got := (Pulse{At: at}).Render(); !strings.Contains(got, "[!success] AFK ok") || !strings.Contains(got, "0/- agents") || !strings.Contains(got, "> **Budgets** none configured\n") {
+	if got := Render(viewmodel.Pulse{At: at}); !strings.Contains(got, "[!success] AFK ok") || !strings.Contains(got, "0/- agents") || !strings.Contains(got, "> **Budgets** none configured\n") {
 		t.Errorf("empty render:\n%s", got)
 	}
 }
@@ -269,9 +170,9 @@ func TestRenderDonutGeometry(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := Pulse{At: at, Budgets: []Budget{{Account: "claude", Windows: []Use{
+			got := Render(viewmodel.Pulse{At: at, Budgets: []viewmodel.Budget{{Account: "claude", Windows: []viewmodel.Use{
 				{Name: "5h", Used: tt.used, Elapsed: tt.elapsed, Reset: reset},
-			}}}}.Render()
+			}}}})
 			_, svgs := parseDonuts(t, got)
 			if len(svgs) != 1 {
 				t.Fatalf("got %d donuts, want 1", len(svgs))
@@ -332,9 +233,9 @@ func TestRenderDonutColours(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := Pulse{At: at, Budgets: []Budget{{Account: "claude", Windows: []Use{
+			got := Render(viewmodel.Pulse{At: at, Budgets: []viewmodel.Budget{{Account: "claude", Windows: []viewmodel.Use{
 				{Name: "5h", Used: tt.used, Elapsed: tt.elapsed, Reset: reset},
-			}}}}.Render()
+			}}}})
 			_, svgs := parseDonuts(t, got)
 			if len(svgs) != 1 || len(svgs[0].Circles) != 2 {
 				t.Fatalf("unexpected donut: %+v", svgs)
@@ -348,11 +249,11 @@ func TestRenderDonutColours(t *testing.T) {
 
 func TestRenderUnknownAccountDonut(t *testing.T) {
 	t.Parallel()
-	got := Pulse{At: at, Budgets: []Budget{
+	got := Render(viewmodel.Pulse{At: at, Budgets: []viewmodel.Budget{
 		{Account: "home", Unknown: "no reading kept"},
 		{Account: "idle"},
-		{Account: "fresh", Windows: []Use{{Name: "5h", Used: 0.3}}},
-	}}.Render()
+		{Account: "fresh", Windows: []viewmodel.Use{{Name: "5h", Used: 0.3}}},
+	}})
 	_, svgs := parseDonuts(t, got)
 	if len(svgs) != 3 {
 		t.Fatalf("got %d donuts, want 3", len(svgs))
@@ -380,9 +281,9 @@ func TestRenderUnknownAccountDonut(t *testing.T) {
 
 func TestRenderKeptReadingSaysWhy(t *testing.T) {
 	t.Parallel()
-	got := Pulse{At: at, Budgets: []Budget{
-		{Account: "claude", Failed: "HTTP 401", Windows: []Use{{Name: "5h", Used: 0.3}}},
-	}}.Render()
+	got := Render(viewmodel.Pulse{At: at, Budgets: []viewmodel.Budget{
+		{Account: "claude", Failed: "HTTP 401", Windows: []viewmodel.Use{{Name: "5h", Used: 0.3}}},
+	}})
 	_, svgs := parseDonuts(t, got)
 	if len(svgs) != 1 || svgs[0].Title != "claude 5h: 30% used (kept reading; HTTP 401)" {
 		t.Errorf("donuts = %+v", svgs)
@@ -391,12 +292,12 @@ func TestRenderKeptReadingSaysWhy(t *testing.T) {
 
 func TestRenderEscapesSVGText(t *testing.T) {
 	t.Parallel()
-	got := Pulse{At: at, Budgets: []Budget{
-		{Account: `a<b&"c"`, Pool: `p>q's`, Windows: []Use{
+	got := Render(viewmodel.Pulse{At: at, Budgets: []viewmodel.Budget{
+		{Account: `a<b&"c"`, Pool: `p>q's`, Windows: []viewmodel.Use{
 			{Name: `5h<x>`, Used: 0.2, Elapsed: 0.5, Reset: at.Add(time.Hour)},
 		}},
 		{Account: `<bad>&1`, Unknown: "err <boom>\n& more"},
-	}}.Render()
+	}})
 	row, svgs := parseDonuts(t, got)
 	if strings.Contains(row, "<bad>") || strings.Contains(row, "<boom>") || strings.Contains(row, "<x>") {
 		t.Errorf("unescaped angle brackets in SVG row:\n%s", row)
@@ -421,7 +322,7 @@ func TestRenderEscapesSVGText(t *testing.T) {
 func TestWithPulseWritesOnlyBetweenTheMarkers(t *testing.T) {
 	t.Parallel()
 	page := Page()
-	block := Pulse{At: at}.Render()
+	block := Render(viewmodel.Pulse{At: at})
 	got, changed := WithPulse(page, block)
 	if !changed {
 		t.Fatal("the empty block was not replaced")
@@ -431,11 +332,11 @@ func TestWithPulseWritesOnlyBetweenTheMarkers(t *testing.T) {
 		t.Errorf("the page changed outside the block:\n%s", got)
 	}
 	// The same pulse a minute later is no change; a different one is.
-	later := Pulse{At: at.Add(time.Minute)}.Render()
+	later := Render(viewmodel.Pulse{At: at.Add(time.Minute)})
 	if again, changed := WithPulse(got, later); changed || string(again) != string(got) {
 		t.Errorf("a new time alone rewrote the block:\n%s", again)
 	}
-	if _, changed := WithPulse(got, Pulse{Counts: Counts{Deep: 1}, At: at}.Render()); !changed {
+	if _, changed := WithPulse(got, Render(viewmodel.Pulse{Counts: viewmodel.Counts{Deep: 1}, At: at})); !changed {
 		t.Error("a different verdict did not rewrite the block")
 	}
 	// What the regeneration keeps is what WithPulse wrote.
@@ -452,7 +353,7 @@ func TestWithPulseWritesOnlyBetweenTheMarkers(t *testing.T) {
 func TestRenderRoundsToSteps(t *testing.T) {
 	t.Parallel()
 	mk := func(elapsed float64) string {
-		return Pulse{At: at, Budgets: []Budget{{Account: "a", Windows: []Use{{Name: "5h", Used: 0.5, Elapsed: elapsed, Reset: at.Add(time.Hour)}}}}}.Render()
+		return Render(viewmodel.Pulse{At: at, Budgets: []viewmodel.Budget{{Account: "a", Windows: []viewmodel.Use{{Name: "5h", Used: 0.5, Elapsed: elapsed, Reset: at.Add(time.Hour)}}}}})
 	}
 	if _, changed := WithPulse(append([]byte(PulseStart), append([]byte(mk(0.61)), PulseEnd...)...), mk(0.62)); changed {
 		t.Error("61% to 62% elapsed rewrote the block")

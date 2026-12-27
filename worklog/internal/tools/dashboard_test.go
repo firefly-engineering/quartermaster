@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 func runDashboard(t *testing.T, d Deps, in string) DashboardOutput {
@@ -180,7 +181,7 @@ func TestPulseWritesTheBlockOnceAndCommitsNothingUnchanged(t *testing.T) {
 	const in = `{"cap":3,"budgets":[{"account":"work","windows":[{"name":"5h","used":0.4,"elapsed":0.5,"reset":"2026-12-20T12:00:00Z"}]}]}`
 
 	first := runPulse(t, d, in)
-	if first.Result != PulseWritten || !first.Committed || first.Verdict != dashboard.VerdictDesign {
+	if first.Result != PulseWritten || !first.Committed || first.Verdict != viewmodel.VerdictDesign {
 		t.Fatalf("first pulse: %+v", first)
 	}
 	block := pulseOf(t, d)
@@ -226,7 +227,7 @@ func TestPulseKeepsAPageWithNoMarkers(t *testing.T) {
 func TestPulseCreatesThePageWhenThereIsNone(t *testing.T) {
 	t.Parallel()
 	d := newDeps(t, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), nil, true)
-	if out := runPulse(t, d, `{}`); out.Result != PulseWritten || out.Verdict != dashboard.VerdictAFK {
+	if out := runPulse(t, d, `{}`); out.Result != PulseWritten || out.Verdict != viewmodel.VerdictAFK {
 		t.Fatalf("pulse = %+v", out)
 	}
 	if got := results(runDashboard(t, d, "")); got[1] != DashboardUnchanged {

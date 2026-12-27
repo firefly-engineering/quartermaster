@@ -9,6 +9,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 func fixture(t *testing.T, name string) []byte {
@@ -112,11 +113,11 @@ func TestUpkeepRegeneratesTheFirstDashboard(t *testing.T) {
 
 	mine := Files{Base: edit(t, src, "summary, next]", "next]"), Page: append(page, "\nmine\n"...)}
 	next, warnings = keep(t, mine, Refresh)
-	if !hasView(next.Base, ViewQuick) || !hasView(next.Base, ViewDesign) || embeds(next.Page)(ViewQuick) ||
+	if !hasView(next.Base, viewmodel.SectionQuick) || !hasView(next.Base, viewmodel.SectionDesign) || embeds(next.Page)(viewmodel.SectionQuick) ||
 		len(warnings) != 2 || !strings.Contains(warnings[0], `view "Next"`) || !strings.Contains(warnings[1], partPage) {
 		t.Errorf("edited: warnings %q, base:\n%s\npage:\n%s", warnings, next.Base, next.Page)
 	}
-	if b := decode(t, next.Base); slices.Contains(b.Views[b.view(ViewNext)].Order, "summary") {
+	if b := decode(t, next.Base); slices.Contains(b.Views[b.view(viewmodel.SectionNext)].Order, "summary") {
 		t.Errorf("the edit was lost:\n%s", next.Base)
 	}
 }
@@ -136,7 +137,7 @@ func TestUpkeepKeepsAnEditedPart(t *testing.T) {
 	if b.Formulas[publishAnywayFormula] == "" || b.Formulas[askFormula] != want.Formulas[askFormula] {
 		t.Errorf("formulas: %v", b.Formulas)
 	}
-	if b.Views[b.view(ViewNext)].Limit != 7 || b.view("Mine") < 0 || slices.Contains(b.Views[b.view(ViewWaiting)].Order, formulaPublish) ||
+	if b.Views[b.view(viewmodel.SectionNext)].Limit != 7 || b.view("Mine") < 0 || slices.Contains(b.Views[b.view(viewmodel.SectionWaiting)].Order, formulaPublish) ||
 		!bytes.Contains(next.Base, []byte("displayName: Work")) {
 		t.Errorf("an edit was lost:\n%s", next.Base)
 	}
@@ -165,7 +166,7 @@ func TestUpkeepNamesWhatIsMissing(t *testing.T) {
 	cur, _ := keep(t, Files{}, Write)
 	_, root := baseRoot(cur.Base)
 	views := lookup(root, "views")
-	views.Content = slices.DeleteFunc(views.Content, func(v *yaml.Node) bool { return viewName(v) == ViewBacklog })
+	views.Content = slices.DeleteFunc(views.Content, func(v *yaml.Node) bool { return viewName(v) == viewmodel.SectionBacklog })
 	formulas := lookup(root, "formulas")
 	i := slices.IndexFunc(formulas.Content, func(n *yaml.Node) bool { return n.Value == ageFormula })
 	formulas.Content = slices.Delete(formulas.Content, i, i+2)
@@ -178,8 +179,8 @@ func TestUpkeepNamesWhatIsMissing(t *testing.T) {
 	if !bytes.Equal(next.Base, src) || len(warnings) != 1 || !strings.Contains(warnings[0], `lacks formula "age", view "Backlog"`) {
 		t.Errorf("warnings %q, base:\n%s", warnings, next.Base)
 	}
-	cur.Page = edit(t, cur.Page, "\n## Backlog\n\n"+embedOf(ViewBacklog)+"\n", "")
-	if _, warnings = keep(t, cur, Refresh); slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, ViewBacklog) }) {
+	cur.Page = edit(t, cur.Page, "\n## Backlog\n\n"+embedOf(viewmodel.SectionBacklog)+"\n", "")
+	if _, warnings = keep(t, cur, Refresh); slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, viewmodel.SectionBacklog) }) {
 		t.Errorf("misses a view nothing shows: %q", warnings)
 	}
 }
@@ -190,7 +191,7 @@ func TestUpkeepMissesADaysView(t *testing.T) {
 	cur, _ := keep(t, Files{}, Write)
 	_, root := baseRoot(cur.Base)
 	views := lookup(root, "views")
-	views.Content = slices.DeleteFunc(views.Content, func(v *yaml.Node) bool { return viewName(v) == ViewLanded })
+	views.Content = slices.DeleteFunc(views.Content, func(v *yaml.Node) bool { return viewName(v) == viewmodel.SectionLanded })
 	src, err := yaml.Marshal(root)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +255,7 @@ func TestUpkeepAddsTheWaitingSectionOnce(t *testing.T) {
 	t.Parallel()
 	mine := append(fixture(t, "before-waiting.md"), "\nmine\n"...)
 	next, _ := keep(t, Files{Base: fixture(t, "before-waiting.base"), Page: mine}, Refresh)
-	if !bytes.Contains(next.Page, []byte(embedOf(ViewWaiting))) || !bytes.HasSuffix(next.Page, []byte("\nmine\n")) {
+	if !bytes.Contains(next.Page, []byte(embedOf(viewmodel.SectionWaiting))) || !bytes.HasSuffix(next.Page, []byte("\nmine\n")) {
 		t.Fatalf("page:\n%s", next.Page)
 	}
 	next.Page = mine
@@ -273,7 +274,7 @@ func TestUpkeepNeverPutsBackAViewTakenOut(t *testing.T) {
 	t.Parallel()
 	_, root := baseRoot(fixture(t, "before-choices.base"))
 	views := lookup(root, "views")
-	views.Content = slices.DeleteFunc(views.Content, func(v *yaml.Node) bool { return viewName(v) == ViewBacklog })
+	views.Content = slices.DeleteFunc(views.Content, func(v *yaml.Node) bool { return viewName(v) == viewmodel.SectionBacklog })
 	src, err := yaml.Marshal(root)
 	if err != nil {
 		t.Fatal(err)
@@ -281,14 +282,14 @@ func TestUpkeepNeverPutsBackAViewTakenOut(t *testing.T) {
 	cur := Files{Base: src, Page: Page()}
 	for i, mode := range []Mode{Refresh, Refresh, Write, Refresh} {
 		next, warnings := keep(t, cur, mode)
-		if hasView(next.Base, ViewBacklog) || len(warnings) != 1 || !strings.Contains(warnings[0], `lacks view "Backlog"`) {
+		if hasView(next.Base, viewmodel.SectionBacklog) || len(warnings) != 1 || !strings.Contains(warnings[0], `lacks view "Backlog"`) {
 			t.Fatalf("upkeep %d: warnings %q, base:\n%s", i, warnings, next.Base)
 		}
 		cur = next
 	}
 	cur.Page = nil
 	next, _ := keep(t, cur, Write)
-	if embeds(next.Page)(ViewBacklog) || !embeds(next.Page)(ViewQueue) {
+	if embeds(next.Page)(viewmodel.SectionBacklog) || !embeds(next.Page)(viewmodel.SectionQueue) {
 		t.Errorf("page:\n%s", next.Page)
 	}
 	if _, warnings := keep(t, next, Refresh); len(warnings) != 0 {

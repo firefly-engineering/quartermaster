@@ -47,6 +47,10 @@ func (r *Record) JumpsToPane() bool {
 	return r.Open() && r.Pane != "" && r.Blocked && r.Phase != PhaseRefused
 }
 
+// Reviewable reports whether r has a PR that waits on the developer's review: its ▶ then opens that
+// review, even when it has a prompt.
+func (r *Record) Reviewable() bool { return r.State == note.InReview && r.PR != "" }
+
 // Choice is what the developer can make of a refused run (spec §9.2): a link of its row on the
 // dashboard, whose URL is the record's ▶ with Suffix after the id.
 type Choice string

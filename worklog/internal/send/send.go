@@ -32,6 +32,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // available are the agent statuses a prompt may be typed into. A working agent would queue
@@ -181,9 +182,8 @@ type action struct {
 func (s Sender) action(r *record.Record) (action, error) {
 	switch r.State {
 	case note.InReview:
-		// A PR waiting on the developer is reviewed, not prompted again: even a record that has a
-		// prompt. One with no pr has nothing to review, and takes the default.
-		if r.PR != "" {
+		// One with no pr has nothing to review, and takes the default.
+		if r.Reviewable() {
 			return action{review: true}, nil
 		}
 		return s.defaultAction(r)
@@ -193,6 +193,20 @@ func (s Sender) action(r *record.Record) (action, error) {
 	default:
 		return s.defaultAction(r)
 	}
+}
+
+// Verb is what a send of r does, as the dashboard's rows name it: review, discuss or send.
+func Verb(r *record.Record) (viewmodel.Verb, error) {
+	a, err := Sender{}.action(r)
+	switch {
+	case err != nil:
+		return "", err
+	case a.review:
+		return viewmodel.VerbReview, nil
+	case a.discuss:
+		return viewmodel.VerbDiscuss, nil
+	}
+	return viewmodel.VerbSend, nil
 }
 
 // defaultAction is the prompt r carries, or, with none, a discussion.

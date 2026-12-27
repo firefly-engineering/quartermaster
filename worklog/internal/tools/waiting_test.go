@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // attention lists what the dashboard's *Waiting on you* does (record.WaitsOnDeveloper), from the
@@ -153,7 +153,7 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 	if r := d.rec(t, "plain-unattended"); !r.Blocked || !r.WaitsOnDeveloper() {
 		t.Fatalf("at t0 after refresh: plain-unattended not blocked: %+v", r)
 	}
-	if got := dashboard.Count([]*record.Record{d.rec(t, "boxed-unattended")}); got.Running != 1 || got.OnYou != 0 || got.Verdict() != dashboard.VerdictAFK {
+	if got := viewmodel.Count([]*record.Record{d.rec(t, "boxed-unattended")}); got.Running != 1 || got.OnYou != 0 || got.Verdict() != viewmodel.VerdictAFK {
 		t.Fatalf("at t0 pulse for boxed-unattended = %+v, verdict %q", got, got.Verdict())
 	}
 
@@ -184,7 +184,7 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 	if r := d.rec(t, "boxed-unattended"); !r.Blocked || !r.WaitsOnDeveloper() {
 		t.Fatalf("at t0+2m1s (after refresh): boxed-unattended should be blocked: %+v", r)
 	}
-	if got := dashboard.Count([]*record.Record{d.rec(t, "boxed-unattended")}); got.OnYou != 1 || got.Verdict() != dashboard.VerdictQuick {
+	if got := viewmodel.Count([]*record.Record{d.rec(t, "boxed-unattended")}); got.OnYou != 1 || got.Verdict() != viewmodel.VerdictQuick {
 		t.Fatalf("at t0+2m1s pulse for boxed-unattended = %+v, verdict %q", got, got.Verdict())
 	}
 	if got, want := inSessionItems(), []string{"boxed-attended", "boxed-unattended", "plain-unattended"}; !slices.Equal(got, want) {

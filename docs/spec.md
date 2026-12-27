@@ -891,7 +891,34 @@ The dashboard answers one question at a glance: can the developer step out, do t
 feedback, or do they need a design session ([ADR 0022])? `worklog dashboard` (also the `dashboard`
 tool, verb `dashboard`) writes four files at the vault's root, the folder Obsidian opens, beside the
 dated notes and `items/` (`<vault.repo>/<vault.dir>`, the root the engine and `record.Dir` resolve
-against):
+against).
+
+**The view model** ([ADR 0031]). Which records a section has, what a row shows and what it offers
+is one pure function's answer (`viewmodel.Of`), from the records, the day, the projects switched off
+and what bosun knows of the pulse. `attention` ([§6]) lists its rows that wait on the developer, and
+the files below are Obsidian's rendering of it, whose formulas are a second copy of the rules. The
+sections are the views below, by the same names and in the same order: the page's, then the day's.
+A manual action whose box is ticked waits for nothing, though the sections have it until its record
+closes. A row has the actions of its record, whichever section it is in, the first being what its ▶ does:
+
+| Action | Offered on | Command |
+|---|---|---|
+| `send`, `discuss` | an open record that has none of the others first: `send` with a prompt block, else `discuss` | `worklog send … <id>` |
+| `review` | `IN_REVIEW` with a `pr` | the same |
+| `jump` | `blocked`, with a `pane`, unless `phase: refused` | the same |
+| `ritual` | a ritual whose action is a command; one whose action is a sentence offers nothing | the same |
+| `send back`, `publish anyway` | a refused run, instead of any other ([§9.1]); publishing asks for confirmation | `worklog send … <id>--send-back`, `<id>--publish-anyway` |
+| `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note transition`, to `WAITING` with the summary `answer: <text>`, one line, always in the configured vault ([bosun](bosun.md#once-per-state)) |
+
+Obsidian's formulas differ where they cannot see what the code does: a `WAITING` record with a
+summary that asks and no `phase` is listed as asking until a write stores the phase ([§4.5]); a
+refusal written before the `gate` key links no *publish anyway*, the gate being in its summary; the
+action's label goes by `route` and `state`, not by the prompt block, the `pr` or the ritual, though
+the click does what the table says; and they link no `answer`, and *publish anyway* in *Waiting on
+you* alone. The pulse and `attention` count the records of a project switched off, which no section
+has.
+
+The files:
 
 - `Work items.base`: Bases views over `file.inFolder("items")`, in Obsidian's syntax
   (<https://obsidian.md/help/bases/syntax>). Every view shows the same columns: the state's icon
@@ -1285,7 +1312,8 @@ a button is clicked. Any web page can open an `obsidian://` URI, so the command 
 a date and an id and validates both: the date parses as ISO, the id is a record id (§4.5), the
 record exists in the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
 §3), where the send is recorded. The date names the journal and the commit only: a record is found by
-its id. An id `ritual-<name>` is a ritual item's ▶, which `send` hands to
+its id. An id `ritual-<name>` is a ritual item's ▶, unless its record has another `kind` (an issue of a
+repo named `ritual-*`), which `send` hands to
 `worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs no second Shell
 command.
 
@@ -2456,6 +2484,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0025]: adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md
 [ADR 0027]: adr/0027-bosun-triages-new-issues-and-decides-in-code-who-filed-them.md
 [ADR 0030]: adr/0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md
+[ADR 0031]: adr/0031-a-surface-shows-one-view-model-and-invokes-verbs.md
 [ADR 0028]: adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal

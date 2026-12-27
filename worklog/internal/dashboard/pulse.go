@@ -4,113 +4,13 @@ import (
 	"fmt"
 	"html"
 	"math"
-	"slices"
 	"strings"
-	"time"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-)
-
-// The verdicts of the pulse: what the developer should do now (ADR 0022).
-const (
-	VerdictAFK    = "AFK ok"
-	VerdictQuick  = "quick unblock"
-	VerdictDesign = "design session"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // callouts maps a verdict to its Obsidian callout type, so each is coloured differently.
-var callouts = map[string]string{VerdictAFK: "success", VerdictQuick: "warning", VerdictDesign: "danger"}
-
-// Counts is what the records say of the pipeline and of what waits on the developer.
-type Counts struct {
-	Running  int // agents running: IN_PROGRESS records with a fresh checkout whose phase runs an agent (vocab.AgentRunning)
-	Queue    int // the agent queue's depth: TODO issues with a route
-	InReview int // records IN_REVIEW
-	Quick    int // records waiting on the developer that are not Deep, a PR in review included
-	Deep     int // records waiting on the developer that are Deep
-	OnYou    int // the rows of *Waiting on you*, which Quick and Deep count too where they ask
-}
-
-// Waiting is the Go twin of the filter *Quick feedback* and *Design session* share: an open
-// record that asks something of the developer, by its phase while WAITING or by its kind.
-func Waiting(r *record.Record) bool {
-	if r.State == note.Done || r.State == note.Dropped {
-		return false
-	}
-	if r.State == note.Waiting && r.Asks() {
-		return true
-	}
-	return slices.Contains(waitingKinds, r.Kind)
-}
-
-// Count reads rs once.
-func Count(rs []*record.Record) Counts {
-	var c Counts
-	for _, r := range rs {
-		switch {
-		case r.AgentRunning():
-			c.Running++
-		case (r.Kind == record.KindIssue || r.Kind == record.KindBatch) && r.State == note.Todo && r.Route != "":
-			c.Queue++
-		case r.State == note.InReview:
-			c.InReview++
-		}
-		if r.WaitsOnDeveloper() {
-			c.OnYou++
-		}
-		if r.State == note.InReview {
-			c.Quick++ // a PR waiting on review is the developer's to look at
-		} else if Waiting(r) {
-			if Deep(r.Tier, r.Phase) {
-				c.Deep++
-			} else {
-				c.Quick++
-			}
-		}
-	}
-	return c
-}
-
-// Verdict is `design session` when anything is deep, else `quick unblock` when anything is in
-// *Waiting on you* or quick
-// or the pipeline is empty with its queue blocked (nothing runs though work is queued: the
-// pulse is written after the passes, so a queue they could start is not left), else `AFK ok`.
-func (c Counts) Verdict() string {
-	switch {
-	case c.Deep > 0:
-		return VerdictDesign
-	case c.OnYou > 0, c.Quick > 0, c.Running == 0 && c.Queue > 0:
-		return VerdictQuick
-	}
-	return VerdictAFK
-}
-
-// Use is one window of an account's budget.
-type Use struct {
-	Name    string
-	Used    float64   // 0 to 1
-	Elapsed float64   // 0 to 1
-	Reset   time.Time // zero when unknown
-}
-
-// Budget is one account's budget.
-type Budget struct {
-	Account string
-	Pool    string
-	Unknown string // why its usage is unreadable; "" when read
-	Over    bool   // ahead of pace
-	Failed  string // why Windows are of a kept reading; "" when just read
-	Windows []Use
-}
-
-// Pulse is everything the block says.
-type Pulse struct {
-	Counts
-	Cap     int // [dispatch] max; 0 when none is set
-	Budgets []Budget
-	At      time.Time
-}
+var callouts = map[string]string{viewmodel.VerdictAFK: "success", viewmodel.VerdictQuick: "warning", viewmodel.VerdictDesign: "danger"}
 
 // updatedPrefix starts the block's last line, the one a rewrite leaves alone when nothing else
 // changed.
@@ -184,7 +84,7 @@ func writeDonut(b *strings.Builder, d donut) {
 		donutCX, donutCY, escapeSVG(d.center), donutCX, escapeSVG(d.caption))
 }
 
-func windowDonut(account, label string, w Use) donut {
+func windowDonut(account, label string, w viewmodel.Use) donut {
 	used, elapsed := pct(w.Used), pct(w.Elapsed)
 	d := donut{
 		title:   fmt.Sprintf("%s %s: %d%% used", label, w.Name, used),
@@ -203,8 +103,8 @@ func windowDonut(account, label string, w Use) donut {
 	return d
 }
 
-// Render is the pulse block's text, a callout of the verdict's type, between newlines.
-func (p Pulse) Render() string {
+// Render is p as the pulse block's text, a callout of the verdict's type, between newlines.
+func Render(p viewmodel.Pulse) string {
 	v := p.Verdict()
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n> [!%s] %s\n", callouts[v], v)

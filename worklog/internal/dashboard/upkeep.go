@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // The dashboard's files are generated, and the developer may edit them. What a newer binary
@@ -74,7 +75,7 @@ const (
 	partLayout  = "layout, which is not a base's"
 	partFilters = "filters"
 	partPage    = "page"
-	partSection = `section "` + ViewWaiting + `"`
+	partSection = `section "` + viewmodel.SectionWaiting + `"`
 	partSnippet = "snippet"
 )
 
@@ -289,7 +290,7 @@ func (u *upkeep) base(cur []byte, cfg config.Config, embedded func(view string) 
 		lacking := len(u.lacks)
 		// A vault with no manifest may have lost any view but those that are newer than it.
 		ofDay := slices.Contains(note.DaySections, name)
-		adds := !u.fresh || name == ViewWaiting || ofDay || first && (name == ViewQuick || name == ViewDesign)
+		adds := !u.fresh || name == viewmodel.SectionWaiting || ofDay || first && (name == viewmodel.SectionQuick || name == viewmodel.SectionDesign)
 		if u.takes(partView(name), nodeDigest(now), nodeDigest(v), now != nil, adds) {
 			if empty(views) {
 				views = &yaml.Node{Kind: yaml.SequenceNode}
@@ -335,16 +336,16 @@ func (u *upkeep) base(cur []byte, cfg config.Config, embedded func(view string) 
 func (u *upkeep) page(cur, base []byte) []byte {
 	has := embeds(cur)
 	gen := PageKeeping(cur)
-	shown := u.whole || !slices.ContainsFunc(Views, func(v string) bool { return !has(v) && !hasView(base, v) })
+	shown := u.whole || !slices.ContainsFunc(viewmodel.PageSections, func(v string) bool { return !has(v) && !hasView(base, v) })
 	written := shown && u.takes(partPage, pageDigest(cur), pageDigest(gen), cur != nil, true)
 	const sectionDigest = "1" // it is there or not: its content is the embed
 	switch known := len(u.man.Parts[partSection]) > 0; {
-	case written || has(ViewWaiting):
+	case written || has(viewmodel.SectionWaiting):
 		u.man.Parts[partSection] = []string{sectionDigest}
 	case known: // the developer took it out
 	default:
 		added := cur
-		if hasView(base, ViewWaiting) {
+		if hasView(base, viewmodel.SectionWaiting) {
 			added = AddToPage(cur)
 		}
 		done := !bytes.Equal(added, cur)
@@ -360,7 +361,7 @@ func (u *upkeep) page(cur, base []byte) []byte {
 		return cur
 	}
 	if cur == nil && u.mode != Force {
-		for _, v := range Views {
+		for _, v := range viewmodel.PageSections {
 			if !hasView(base, v) {
 				gen = bytes.Replace(gen, []byte("\n"+Section(v)), nil, 1)
 			}
