@@ -1,0 +1,60 @@
+package viewmodel_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	vm "github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
+)
+
+func TestCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		verb vm.Verb
+		text string
+		want []string // nil for a refusal
+	}{
+		{vm.VerbSend, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
+		{vm.VerbReview, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
+		{vm.VerbJump, "", []string{"send", "/vault", "2026-12-20", "web-7"}},
+		{vm.VerbSendBack, "", []string{"send", "/vault", "2026-12-20", "web-7--send-back"}},
+		{vm.VerbPublishAnyway, "", []string{"send", "/vault", "2026-12-20", "web-7--publish-anyway"}},
+		{vm.VerbAnswer, " use \"b\" ", []string{"note", "transition", `{"date":"2026-12-20","item":"web-7","summary":"answer: use \"b\"","to":"WAITING"}`}},
+		{vm.VerbAnswer, " ", nil},
+		{vm.VerbSend, "hello", nil},
+	} {
+		a := vm.Action{Verb: tc.verb, ID: "web-7"}
+		got, err := a.Command("/vault", "2026-12-20", tc.text)
+		if !slices.Equal(got, tc.want) || (err != nil) != (tc.want == nil) {
+			t.Errorf("%s %q: %q, %v, want %q", tc.verb, tc.text, got, err, tc.want)
+		}
+		if a.NeedsText() != (tc.verb == vm.VerbAnswer) || a.Confirms() != (tc.verb == vm.VerbPublishAnyway) {
+			t.Errorf("%s: needs a text %v, confirms %v", tc.verb, a.NeedsText(), a.Confirms())
+		}
+	}
+}
+
+// What a choice's action hands to `worklog send` names that choice.
+func TestItemNamesTheChoice(t *testing.T) {
+	t.Parallel()
+	for v, want := range map[vm.Verb]record.Choice{vm.VerbSendBack: record.ChoiceSendBack, vm.VerbPublishAnyway: record.ChoicePublish, vm.VerbDiscuss: ""} {
+		if id, c := record.CutChoice(v.Item("web-7")); id != "web-7" || c != want {
+			t.Errorf("%s: record %q, choice %q", v, id, c)
+		}
+	}
+}
+
+func TestLabels(t *testing.T) {
+	t.Parallel()
+	r := record.Record{ID: "a", Route: "/implement"}
+	if err := r.SetPrompt("o/r", "Do it."); err != nil {
+		t.Fatal(err)
+	}
+	if got := vm.Of(vm.In{Records: []*record.Record{&r}}).Section(vm.SectionBacklog).Rows[0].Actions; len(got) != 1 || got[0].Label != "/implement" {
+		t.Errorf("a routed send: %+v", got)
+	}
+	if got := vm.VerbPublishAnyway.Label(); got != "publish anyway" {
+		t.Errorf("label %q", got)
+	}
+}

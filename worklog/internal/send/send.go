@@ -177,13 +177,13 @@ type action struct {
 
 // action picks what a send does for record r, by its state: the one place a record's action is
 // decided at click time (ADR 0022). A state with a flow of its own takes a case before the
-// default, which is the prompt the record carries, or, with none, a discussion.
+// default, which is the prompt the record carries, or, with none, a discussion. The dashboard's
+// rows say the same beforehand (viewmodel.Action).
 func (s Sender) action(r *record.Record) (action, error) {
 	switch r.State {
 	case note.InReview:
-		// A PR waiting on the developer is reviewed, not prompted again: even a record that has a
-		// prompt. One with no pr has nothing to review, and takes the default.
-		if r.PR != "" {
+		// One with no pr has nothing to review, and takes the default.
+		if r.Reviewable() {
 			return action{review: true}, nil
 		}
 		return s.defaultAction(r)

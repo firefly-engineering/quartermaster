@@ -3,6 +3,8 @@ package dashboard
 import (
 	"slices"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 func TestAddToPageLeavesWhatItCannotPlace(t *testing.T) {
@@ -23,7 +25,7 @@ func TestAddToPageLeavesWhatItCannotPlace(t *testing.T) {
 // Each view of a day reads its own date key, against the embedding note's, and no event.
 func TestDayViewsFilterOnTheNotesDate(t *testing.T) {
 	t.Parallel()
-	keys := map[string]string{ViewLanded: "closed", ViewOpened: "created", ViewMoving: "changed"}
+	keys := map[string]string{viewmodel.SectionLanded: "closed", viewmodel.SectionOpened: "created", viewmodel.SectionMoving: "changed"}
 	for _, v := range dayViews() {
 		for _, want := range []string{"this.date.isEmpty() == false", keys[v.Name] + " == this.date", `kind != "event"`} {
 			if !slices.Contains(v.Filters.And, want) {

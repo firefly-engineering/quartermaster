@@ -1,0 +1,136 @@
+// Package viewtest is a table of records that covers what the dashboard tells apart, with the
+// sections each belongs to and the actions its row offers. It is data, a record being its source,
+// so that whatever shows the dashboard can be checked against the same table.
+package viewtest
+
+import (
+	"slices"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	vm "github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
+)
+
+// Day is the day the sections of a day are of.
+const Day = "2026-12-20"
+
+// Inactive is the project that is switched off.
+const Inactive = "acme/off"
+
+// Config is the config the actions are of: it has the ritual of one Case, and one whose action is a
+// sentence.
+func Config() config.Config {
+	return config.Config{Rituals: []config.Ritual{
+		{Name: "login", Action: config.RitualAction{Argv: []string{"login"}}},
+		{Name: "water", Action: config.RitualAction{Text: "Water the plants."}},
+	}}
+}
+
+// Case is one record and what the dashboard makes of it.
+type Case struct {
+	ID       string
+	Front    string // its frontmatter
+	Prompt   bool   // it carries a prompt
+	Sections []string
+	Actions  []vm.Verb
+	// Formulas says where Obsidian's formulas knowingly differ, "" where they do not.
+	Formulas string
+}
+
+// Source is the record's file.
+func (c Case) Source() (string, error) {
+	src := "---\n" + c.Front + "---\n"
+	if c.Prompt {
+		p, err := note.RenderPrompt(c.ID, note.PromptUnit{To: "acme/web", Body: "Do it."})
+		if err != nil {
+			return "", err
+		}
+		src += p
+	}
+	return src, nil
+}
+
+const (
+	noPhase   = "they read the phase from the summary until a write stores it"
+	noGate    = "they read no gate from a summary, so they link no publish anyway"
+	noPR      = "their label is the review's, though the click sends"
+	byRoute   = "their label goes by the route, though the click goes by the prompt"
+	noAnswer  = "they link no answer"
+	oneAction = "publish anyway is linked in Waiting on you alone"
+)
+
+func verbs(v ...vm.Verb) []vm.Verb { return v }
+
+// in is the sections given and the backlog, which has every open record. A day's come after it.
+func in(s ...string) []string { return slices.Concat(s, []string{vm.SectionBacklog}) }
+
+// Cases is the table. Sections are in the dashboard's order.
+var Cases = []Case{
+	// The states.
+	{ID: "todo", Front: "state: TODO\nkind: issue\n", Sections: in(), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "todo-prompt", Front: "state: TODO\nkind: issue\n", Prompt: true, Sections: in(), Actions: verbs(vm.VerbSend), Formulas: byRoute},
+	{ID: "todo-pinned", Front: "state: TODO\nkind: issue\nnext: 2\n", Sections: in(vm.SectionNext), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "queued", Front: "state: TODO\nkind: issue\nroute: /implement\n", Prompt: true, Sections: in(vm.SectionQueue), Actions: verbs(vm.VerbSend)},
+	{ID: "queued-no-prompt", Front: "state: TODO\nkind: issue\nroute: /implement\n", Sections: in(vm.SectionQueue), Actions: verbs(vm.VerbDiscuss), Formulas: byRoute},
+	{ID: "queued-batch", Front: "state: TODO\nkind: batch\nroute: /mass-implement\n", Prompt: true, Sections: in(vm.SectionQueue), Actions: verbs(vm.VerbSend)},
+	{ID: "in-progress", Front: "state: IN_PROGRESS\nkind: issue\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "in-review", Front: "state: IN_REVIEW\nkind: issue\nphase: published\npr: acme/web#4\n", Prompt: true, Sections: in(vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbReview)},
+	{ID: "in-review-no-pr", Front: "state: IN_REVIEW\nkind: issue\n", Sections: in(vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbDiscuss), Formulas: noPR},
+	{ID: "waiting-by-hand", Front: "state: WAITING\nkind: issue\nsummary: on a call\n", Sections: in(), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "done", Front: "state: DONE\nkind: decision\nnext: 1\nrun: x\n"},
+	{ID: "dropped", Front: "state: DROPPED\nkind: issue\nphase: stuck\nblocked: true\npane: w1/p1\n"},
+
+	// The phases.
+	{ID: "working", Front: "state: IN_PROGRESS\nkind: issue\nphase: working\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "awaiting", Front: "state: IN_PROGRESS\nkind: issue\nphase: awaiting\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "reviewing", Front: "state: IN_PROGRESS\nkind: issue\nphase: review\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "question", Front: "state: WAITING\nkind: issue\nphase: question\nsummary: 'question: which?'\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "question-design", Front: "state: WAITING\nkind: issue\nphase: question\ntier: design\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionDesign), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "question-architecture", Front: "state: WAITING\nkind: issue\nphase: question\ntier: architecture\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionDesign), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "question-moved-on", Front: "state: IN_PROGRESS\nkind: issue\nphase: question\n", Sections: in(vm.SectionNext, vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "question-no-phase", Front: "state: WAITING\nkind: issue\nsummary: 'question: which?'\n", Sections: in(), Actions: verbs(vm.VerbDiscuss), Formulas: noPhase},
+	{ID: "stuck", Front: "state: WAITING\nkind: issue\nphase: stuck\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionDesign), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "stalled", Front: "state: WAITING\nkind: issue\nphase: stalled\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "exited", Front: "state: WAITING\nkind: issue\nphase: exited\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "refused-report", Front: "state: WAITING\nkind: issue\nphase: refused-report\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "refused", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: deny\nws: /ws/a\npane: w1/p1\nblocked: true\n", Prompt: true, Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack, vm.VerbPublishAnyway), Formulas: oneAction},
+	{ID: "refused-hard", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: branch\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)},
+	{ID: "refused-old-key", Front: "state: WAITING\nkind: issue\npublish: refused\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)},
+	{ID: "refused-old-gate", Front: "state: WAITING\nkind: issue\npublish: refused\nws: /ws/a\nsummary: 'publish refused: deny: x'\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack, vm.VerbPublishAnyway), Formulas: noGate},
+	{ID: "refused-no-checkout", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: deny\npane: w1/p1\nblocked: true\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "refused-moved-on", Front: "state: IN_PROGRESS\nkind: issue\nphase: refused\ngate: deny\nws: /ws/a\n", Sections: in(vm.SectionWaiting, vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+
+	// The panes.
+	{ID: "blocked", Front: "state: IN_PROGRESS\nkind: issue\nphase: working\nws: /ws/a\npane: w1/p1\nblocked: true\n", Prompt: true, Sections: in(vm.SectionWaiting, vm.SectionInProgress), Actions: verbs(vm.VerbJump)},
+	{ID: "blocked-in-review", Front: "state: IN_REVIEW\nkind: issue\npr: acme/web#4\npane: w1/p1\nblocked: true\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbJump)},
+	{ID: "blocked-no-pane", Front: "state: TODO\nkind: issue\nblocked: true\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "pane", Front: "state: IN_PROGRESS\nkind: issue\npane: w1/p1\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
+
+	// The kinds.
+	{ID: "no-kind", Front: "state: TODO\nroute: /implement\n", Prompt: true, Sections: in(), Actions: verbs(vm.VerbSend)},
+	{ID: "sent", Front: "state: TODO\nkind: send\nroute: /implement\n", Prompt: true, Sections: in(), Actions: verbs(vm.VerbSend)},
+	{ID: "decision", Front: "state: TODO\nkind: decision\n", Sections: in(vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "decision-design", Front: "state: TODO\nkind: decision\ntier: design\n", Sections: in(vm.SectionNext, vm.SectionDesign), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "triage", Front: "state: TODO\nkind: triage\nref: acme/web#7\n", Sections: in(vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "triage-asks", Front: "state: WAITING\nkind: triage\nphase: question\nref: acme/web#7\nsummary: 'question: how?'\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss, vm.VerbAnswer), Formulas: noAnswer},
+	{ID: "triage-asks-repo", Front: "state: WAITING\nkind: triage\nphase: question\nsummary: 'question: which repo?'\n", Sections: in(vm.SectionWaiting, vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "triage-answered", Front: "state: WAITING\nkind: triage\nref: acme/web#7\nsummary: 'answer: so'\n", Sections: in(vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "action", Front: "state: TODO\nkind: action\nchanged: " + Day + "\n", Sections: append(in(vm.SectionQuick), vm.SectionMoving), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "action-ticked", Front: "state: TODO\nkind: action\ndone: true\nchanged: " + Day + "\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "ritual-login", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbRitual), Formulas: "their label is discuss"},
+	{ID: "ritual-tools-7", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: branch\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)}, // a repo named ritual-tools
+	{ID: "ritual-water", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick)},
+	{ID: "event", Front: "state: TODO\nkind: event\ncreated: " + Day + "\nchanged: " + Day + "\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "event-asks", Front: "state: WAITING\nkind: event\nphase: question\npane: w1/p1\nblocked: true\n", Sections: in(vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbJump)},
+
+	// The day.
+	{ID: "landed", Front: "state: DONE\nkind: issue\ncreated: " + Day + "\nclosed: " + Day + "\nchanged: " + Day + "\n", Sections: []string{vm.SectionLanded, vm.SectionOpened}},
+	{ID: "landed-dropped", Front: "state: DROPPED\nkind: issue\nclosed: " + Day + "\n", Sections: []string{vm.SectionLanded}},
+	{ID: "landed-event", Front: "state: DONE\nkind: event\nclosed: " + Day + "\n"},
+	{ID: "reopened", Front: "state: TODO\nkind: issue\nclosed: " + Day + "\n", Sections: in(), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "opened", Front: "state: TODO\nkind: issue\ncreated: " + Day + "\n", Sections: append(in(), vm.SectionOpened), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "moving", Front: "state: TODO\nkind: issue\ncreated: 2026-12-19\nchanged: " + Day + "\n", Sections: append(in(), vm.SectionMoving), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "moved-before", Front: "state: TODO\nkind: issue\nchanged: 2026-12-19\n", Sections: in(), Actions: verbs(vm.VerbDiscuss)},
+
+	{ID: "inactive", Front: "state: WAITING\nkind: decision\nphase: question\nrepo: " + Inactive + "\ncreated: " + Day + "\n"},
+}

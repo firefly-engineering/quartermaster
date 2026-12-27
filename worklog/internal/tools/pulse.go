@@ -7,6 +7,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // What pulse did to the page.
@@ -60,15 +61,16 @@ func (d Deps) pulse(ctx context.Context, in PulseInput) (PulseOutput, error) {
 	if err != nil && len(rs) == 0 {
 		return PulseOutput{}, fmt.Errorf("pulse: %w", err)
 	} // a record that does not parse is no reason to leave the pulse stale
-	p := dashboard.Pulse{Counts: dashboard.Count(rs), Cap: in.Cap, At: d.today()}
+	p := viewmodel.Pulse{Cap: in.Cap, At: d.today()}
 	for _, b := range in.Budgets {
-		db := dashboard.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over, Failed: b.Failed}
+		db := viewmodel.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over, Failed: b.Failed}
 		for _, w := range b.Windows {
-			db.Windows = append(db.Windows, dashboard.Use{Name: w.Name, Used: w.Used, Elapsed: w.Elapsed, Reset: w.Reset})
+			db.Windows = append(db.Windows, viewmodel.Use{Name: w.Name, Used: w.Used, Elapsed: w.Elapsed, Reset: w.Reset})
 		}
 		p.Budgets = append(p.Budgets, db)
 	}
-	block := p.Render()
+	p = viewmodel.Of(viewmodel.In{Records: rs, Pulse: p}).Pulse
+	block := dashboard.Render(p)
 	result := PulseUnchanged
 	res, err := d.engine().MutateFiles(ctx, d.today().Format(time.DateOnly), "pulse",
 		func(r engine.Reader) (engine.Plan, error) {

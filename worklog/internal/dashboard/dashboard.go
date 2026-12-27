@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // File names, relative to the vault root: the folder Obsidian opens, beside the dated notes.
@@ -31,38 +32,6 @@ const (
 	// Appearance, CSS snippets).
 	SnippetFile = ".obsidian/snippets/quartermaster-dashboard.css"
 )
-
-// The views, by name: the headings of the page and the `#` of each embed.
-const (
-	ViewWaiting    = "Waiting on you"
-	ViewNext       = "Next"
-	ViewQuick      = "Quick feedback"
-	ViewDesign     = "Design session"
-	ViewInProgress = "In progress"
-	ViewInReview   = "In review"
-	ViewQueue      = "Agent queue"
-	ViewBacklog    = "Backlog"
-)
-
-// The views a day's note embeds, named as its sections. Each shows the records of the embedding
-// note's `date`, so the page, which has none, does not embed them.
-const (
-	ViewLanded = note.LandedSection
-	ViewOpened = note.OpenedSection
-	ViewMoving = note.MovingSection
-)
-
-// Views lists the views of the page in the order it shows them.
-var Views = []string{ViewWaiting, ViewNext, ViewQuick, ViewDesign, ViewInProgress, ViewInReview, ViewQueue, ViewBacklog}
-
-// nextLimit caps *Next*: the page answers "what first", not "everything".
-const nextLimit = 20
-
-// The kinds of record that wait on the developer whatever their summary: a view filters on the
-// record's `kind` property, never on its file name.
-var waitingKinds = []record.Kind{
-	record.KindDecision, record.KindTriage, record.KindAction, record.KindRitual, record.KindEvent,
-}
 
 // Bases' own names: the file properties and the formula namespace.
 const (
@@ -112,6 +81,10 @@ const (
 	iconSendBack = "↩ "
 	iconPublish  = "⏫ "
 )
+
+// AboveMark prefixes a record's model in the dashboard's `model` column when the model ranks
+// strictly above the record's tier's minimum (ADR 0024).
+const AboveMark = "↑ "
 
 type base struct {
 	Filters  filter            `yaml:"filters"`
@@ -199,27 +172,27 @@ func asked() string {
 	return phased(phases, record.AskedPrefixes)
 }
 
-// deep is the expression of Deep: a design tier, or a worker that is stuck.
+// deep is the expression of viewmodel.Deep: a design tier, or a worker that is stuck.
 func deep() string {
 	var or []string
-	for _, t := range DeepTiers {
+	for _, t := range viewmodel.DeepTiers {
 		or = append(or, fmt.Sprintf("%s == %q", record.KeyTier, t))
 	}
-	return "(" + strings.Join(append(or, phased([]record.Phase{DeepPhase}, []string{record.StuckPrefix})), " || ") + ")"
+	return "(" + strings.Join(append(or, phased([]record.Phase{viewmodel.DeepPhase}, []string{record.StuckPrefix})), " || ") + ")"
 }
 
 // waiting is the filter of what waits on the developer: a record that asks something of them,
 // by its phase or by its kind, not finished. *Quick feedback* and *Design session* split it
-// by Deep.
+// by viewmodel.Deep.
 func waiting() []string {
 	return append(open(), fmt.Sprintf("((%s && %s) || %s)",
 		is(record.KeyState, note.Waiting), asked(), waitsByKind()))
 }
 
-// waitsByKind is the expression for a record of waitingKinds.
+// waitsByKind is the expression for a record of viewmodel.WaitingKinds.
 func waitsByKind() string {
 	var kinds []string
-	for _, k := range waitingKinds {
+	for _, k := range viewmodel.WaitingKinds {
 		kinds = append(kinds, fmt.Sprintf("%s == %q", record.KeyKind, k))
 	}
 	return strings.Join(kinds, " || ")
@@ -233,7 +206,7 @@ func action() string {
 		jumps(), labelJump, is(record.KeyState, note.InReview), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
 	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", if(%s, %s, link(%s, %s)))",
 		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped),
-		chooses(), choiceLink(record.ChoiceSendBack, iconSendBack), record.KeyRun, label)
+		chooses(), choiceLink(viewmodel.VerbSendBack, iconSendBack), record.KeyRun, label)
 }
 
 // chooses is the Bases twin of a record that has record.Choices.
@@ -250,16 +223,16 @@ func forceable() string {
 	return "(" + strings.Join(or, " || ") + ")"
 }
 
-// choiceLink is the link that makes choice c of a refused run: the record's `run` URL ends with
+// choiceLink is the link that makes choice v of a refused run: the record's `run` URL ends with
 // its id (note.RunURL), which the choice follows.
-func choiceLink(c record.Choice, icon string) string {
-	return fmt.Sprintf("link(%s + %q, %q)", record.KeyRun, c.Suffix(), icon+c.Label())
+func choiceLink(v viewmodel.Verb, icon string) string {
+	return fmt.Sprintf("link(%s + %q, %q)", record.KeyRun, v.Item(""), icon+v.Label())
 }
 
 // publishAnyway is the formula of a refused run's second choice, "" where --force passes nothing.
 func publishAnyway() string {
 	return fmt.Sprintf("if(%s.isEmpty() || !(%s && %s), \"\", %s)",
-		record.KeyRun, chooses(), forceable(), choiceLink(record.ChoicePublish, iconPublish))
+		record.KeyRun, chooses(), forceable(), choiceLink(viewmodel.VerbPublishAnyway, iconPublish))
 }
 
 // asks and blocked are the two ways a record waits on the developer, the parts of
@@ -281,20 +254,11 @@ func jumps() string {
 	return fmt.Sprintf("(%s.isEmpty() == false && %s && !%s)", record.KeyPane, blocked(), refused())
 }
 
-// askBlocked is what a row asks when only its pane says it waits.
-const askBlocked = "its agent waits at a prompt"
-
-// What a refused run's row asks, before its summary, which names the gate and what it refused.
-const (
-	askSendBack = "Send it back"
-	askPublish  = ", or publish it anyway"
-)
-
 // ask is what a row of *Waiting on you* asks: the summary in full, after the choices of a refused
-// run, or askBlocked.
+// run, or viewmodel.AskBlocked.
 func ask() string {
 	return fmt.Sprintf("if(%s, %q + if(%s, %q, \"\") + \". \" + %s, if(%s, %s, %q))",
-		chooses(), askSendBack, forceable(), askPublish, record.KeySummary, asks(), record.KeySummary, askBlocked)
+		chooses(), viewmodel.AskSendBack, forceable(), viewmodel.AskPublish, record.KeySummary, asks(), record.KeySummary, viewmodel.AskBlocked)
 }
 
 // age is how long ago a record started to wait. A waiting record or an event written before
@@ -311,26 +275,26 @@ func prLink() string {
 		record.KeyPR, labelPR)
 }
 
-// rank is the formula of *Next*'s rank, the twin of Rank.
+// rank is the formula of *Next*'s rank, the twin of viewmodel.Rank.
 func rank() string {
 	var decisions []string
-	for _, k := range DecisionKinds {
+	for _, k := range viewmodel.DecisionKinds {
 		decisions = append(decisions, fmt.Sprintf("%s == %q", record.KeyKind, k))
 	}
 	return fmt.Sprintf("if(%s || %s, %d, if(%s, %d, if(%s, %d, if(%s, %d, if(%s.isEmpty() == false, %d, %d)))))",
-		is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), NotRanked,
-		is(record.KeyState, note.InReview), RankReview,
-		asked(), RankAsked,
-		strings.Join(decisions, " || "), RankDecision,
-		record.KeyNext, RankPinned, NotRanked)
+		is(record.KeyState, note.Done), is(record.KeyState, note.Dropped), viewmodel.NotRanked,
+		is(record.KeyState, note.InReview), viewmodel.RankReview,
+		asked(), viewmodel.RankAsked,
+		strings.Join(decisions, " || "), viewmodel.RankDecision,
+		record.KeyNext, viewmodel.RankPinned, viewmodel.NotRanked)
 }
 
-// modelDisplay is the formula of the model column, the Bases twin of AboveMinimum: empty when
+// modelDisplay is the formula of the model column, the Bases twin of viewmodel.AboveMinimum: empty when
 // the record has no `model`, prefixed with AboveMark when `model` ranks strictly above the
 // record's tier's minimum (ADR 0024), and `model` as written otherwise (at or below minimum,
 // or a model no longer in config).
 func modelDisplay(cfg config.Config) string {
-	names, rank := modelRanks(cfg.Models)
+	names, rank := viewmodel.ModelRanks(cfg.Models)
 	// cutoff is the first index in names strictly above a tier's minimum, or len(names) when
 	// no configured model ranks above it (minimum at top, absent, or unknown).
 	cutoff := func(minModel string) int {
@@ -382,7 +346,7 @@ func modelDisplay(cfg config.Config) string {
 // shows the ask, so it has its own columns.
 func waitingView() view {
 	return view{
-		Type: "table", Name: ViewWaiting,
+		Type: "table", Name: viewmodel.SectionWaiting,
 		Filters: &filter{And: append(open(), notEvent(),
 			fmt.Sprintf("(%s || %s)", asks(), blocked()))},
 		Order: []string{formulaWait, formulaPublish, record.KeyTitle, record.KeyRepo, record.KeyStage, formulaAsk, formulaAge},
@@ -426,7 +390,7 @@ func dayDropped() string {
 // agent's prompt, else its kind, since a triage or a manual action often has no summary.
 func dayWhy() string {
 	return fmt.Sprintf("if((%s || %s) && %s.isEmpty() == false, %s, if(%s, %q, if(%s, %s, \"\")))",
-		asks(), waitsByKind(), record.KeySummary, record.KeySummary, blocked(), askBlocked, waitsByKind(), record.KeyKind)
+		asks(), waitsByKind(), record.KeySummary, record.KeySummary, blocked(), viewmodel.AskBlocked, waitsByKind(), record.KeyKind)
 }
 
 // dayViews are the views a day's note embeds, in its sections' order.
@@ -440,14 +404,14 @@ func dayViews() []view {
 			},
 		}
 	}
-	landed := table(ViewLanded, append(onDay(record.KeyClosed),
+	landed := table(viewmodel.SectionLanded, append(onDay(record.KeyClosed),
 		fmt.Sprintf("(%s || %s)", is(record.KeyState, note.Done), is(record.KeyState, note.Dropped))),
 		[]string{formulaIcon, formulaDayItem, formulaDayPR, record.KeyRepo, formulaDayDropped})
 	landed.ColumnSize[formulaDayDropped] = 420
-	opened := table(ViewOpened, onDay(record.KeyCreated),
+	opened := table(viewmodel.SectionOpened, onDay(record.KeyCreated),
 		[]string{formulaIcon, formulaDayItem, formulaDayPR, record.KeyRepo})
 	// A manual action ticked in Obsidian is finished, whatever its state says (spec §4.4).
-	moving := table(ViewMoving, append(append(onDay(record.KeyChanged), open()...), record.KeyDone+" != true"),
+	moving := table(viewmodel.SectionMoving, append(append(onDay(record.KeyChanged), open()...), record.KeyDone+" != true"),
 		[]string{formulaIcon, record.KeyState, formulaDayItem, formulaDayPR, record.KeyRepo, formulaDayWhy})
 	moving.ColumnSize[notePrefix+record.KeyState] = 120
 	moving.ColumnSize[formulaDayWhy] = 420
@@ -467,10 +431,10 @@ func build(cfg config.Config) base {
 	table := func(name string, and ...string) view {
 		return view{Type: "table", Name: name, Filters: &filter{And: and}, Order: cols, ColumnSize: sizes}
 	}
-	next := table(ViewNext, append(open(), fmt.Sprintf("%s > %d", formulaRank, NotRanked))...)
+	next := table(viewmodel.SectionNext, append(open(), fmt.Sprintf("%s > %d", formulaRank, viewmodel.NotRanked))...)
 	next.Sort = []sort{{Property: formulaRank, Direction: sortAsc}, {Property: record.KeyNext, Direction: sortAsc}}
-	next.Limit = nextLimit
-	backlog := table(ViewBacklog, open()...)
+	next.Limit = viewmodel.NextLimit
+	backlog := table(viewmodel.SectionBacklog, open()...)
 	backlog.GroupBy = &groupBy{Property: record.KeyRepo, Direction: sortAsc}
 	return base{
 		// The base's filters apply to every view: an inactive project's records are in none.
@@ -495,11 +459,11 @@ func build(cfg config.Config) base {
 		Views: append([]view{
 			waitingView(),
 			next,
-			table(ViewQuick, append(waiting(), "!"+deep())...),
-			table(ViewDesign, append(waiting(), deep())...),
-			table(ViewInProgress, is(record.KeyState, note.InProgress)),
-			table(ViewInReview, is(record.KeyState, note.InReview)),
-			table(ViewQueue, fmt.Sprintf("(%[1]s == %[2]q || %[1]s == %[3]q)", record.KeyKind, record.KindIssue, record.KindBatch), is(record.KeyState, note.Todo),
+			table(viewmodel.SectionQuick, append(waiting(), "!"+deep())...),
+			table(viewmodel.SectionDesign, append(waiting(), deep())...),
+			table(viewmodel.SectionInProgress, is(record.KeyState, note.InProgress)),
+			table(viewmodel.SectionInReview, is(record.KeyState, note.InReview)),
+			table(viewmodel.SectionQueue, fmt.Sprintf("(%[1]s == %[2]q || %[1]s == %[3]q)", record.KeyKind, record.KindIssue, record.KindBatch), is(record.KeyState, note.Todo),
 				record.KeyRoute+".isEmpty() == false"),
 			backlog,
 		}, dayViews()...),
@@ -539,7 +503,7 @@ func Page() []byte { return PageKeeping(nil) }
 func PageKeeping(cur []byte) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\ncssclasses:\n  - %s\n---\n# Dashboard\n\n%s%s%s\n", PageClass, PulseStart, pulseBody(cur), PulseEnd)
-	for _, v := range Views {
+	for _, v := range viewmodel.PageSections {
 		fmt.Fprintf(&b, "\n## %s\n\n![[%s#%s]]\n", v, BaseFile, v)
 	}
 	return []byte(b.String())

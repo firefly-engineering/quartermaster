@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // AttentionInput is attention's input.
@@ -54,7 +55,8 @@ type AsyncView struct {
 }
 
 // attention lists what waits on the user (ADR 0014): blocked agent panes, read from rex, and
-// the open records that ask something or wait on a decision. It never writes. Rex failing
+// the open records that ask something or wait on a decision, as the dashboard's view model has them
+// (ADR 0031), those of a project switched off included. It never writes. Rex failing
 // leaves the records' half.
 func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput, error) {
 	out := AttentionOutput{InSession: []InSessionView{}, Async: []AsyncView{}}
@@ -101,35 +103,29 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		out.InSession = append(out.InSession, v)
 	}
 
-	for _, r := range rs {
-		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane, Stage: string(r.Stage)}
-		waiting := r.State == note.Waiting
-		switch {
-		case r.Phase == record.PhaseRefused:
-			v.Why, v.Text = "publish refused", r.Reason()
-			for _, c := range r.Choices() {
-				v.Choices = append(v.Choices, c.Label())
+	for _, r := range viewmodel.Of(viewmodel.In{Records: rs, Config: d.Config}).OnYou {
+		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane, Stage: string(r.Stage), Why: string(r.Why)}
+		switch r.Why {
+		case viewmodel.WhyBlocked:
+			continue // in_session has it, from rex
+		case viewmodel.WhyRefused:
+			v.Text = r.Reason
+			for _, a := range r.Actions {
+				if a.Verb == viewmodel.VerbSendBack || a.Verb == viewmodel.VerbPublishAnyway {
+					v.Choices = append(v.Choices, a.Label)
+				}
 			}
-		case waiting && r.Phase == record.PhaseQuestion:
-			v.Why, v.Text = "question", r.Reason()
-		case waiting && r.Phase == record.PhaseStuck:
-			v.Why, v.Text, v.Tier = "stuck", r.Reason(), r.Tier
-			v.Ref = refString(r)
-		case waiting && r.Phase == record.PhaseExited:
-			v.Why, v.Text = "exited", r.Reason()
-		case waiting && r.Phase.Traits().WaitsOnDeveloper:
-			v.Why, v.Text = "stalled", r.Reason()
-		case r.Kind == record.KindDecision:
-			v.Why = "decision"
-		case r.Kind == record.KindTriage:
-			v.Why, v.Ref = "triage", refString(r)
-		case r.Kind == record.KindRitual:
+		case viewmodel.WhyStuck:
+			v.Text, v.Tier, v.Ref = r.Reason, r.Tier, r.Ref
+		case viewmodel.WhyQuestion, viewmodel.WhyExited, viewmodel.WhyStalled:
+			v.Text = r.Reason
+		case viewmodel.Why(record.KindTriage):
+			v.Ref = r.Ref
+		case viewmodel.Why(record.KindRitual):
 			name := strings.TrimPrefix(r.ID, note.RitualPrefix)
-			v.Why, v.Title, v.Text, v.Scope = "ritual", name, r.Summary, ritualScope(d.Config.Rituals, name)
-		case r.Kind == record.KindEvent:
-			v.Why, v.Text = "event", r.Summary
-		default:
-			continue
+			v.Title, v.Text, v.Scope = name, r.Summary, ritualScope(d.Config.Rituals, name)
+		case viewmodel.Why(record.KindEvent):
+			v.Text = r.Summary
 		}
 		out.Async = append(out.Async, v)
 	}

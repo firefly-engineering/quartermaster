@@ -1,4 +1,4 @@
-package dashboard
+package viewmodel
 
 import (
 	"slices"
@@ -8,8 +8,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// The words of the dashboard's rules. The views' formulas are generated from them and the Go
-// functions below read them, so the base and a caller (bosun's pulse) cannot drift apart.
+// The words of the dashboard's rules. The functions below read them and the formulas of Obsidian's
+// views are generated from them, so the two cannot name different ones.
 var (
 	// DeepTiers are the tiers of work that needs a design session with the developer.
 	DeepTiers = []string{"design", "architecture"}
@@ -17,11 +17,14 @@ var (
 	DeepPhase = record.PhaseStuck
 	// DecisionKinds are the kinds that rank as decisions in *Next*.
 	DecisionKinds = []record.Kind{record.KindDecision, record.KindTriage}
+	// WaitingKinds are the kinds that wait on the developer whatever their summary.
+	WaitingKinds = []record.Kind{
+		record.KindDecision, record.KindTriage, record.KindAction, record.KindRitual, record.KindEvent,
+	}
 )
 
-// AboveMark prefixes a record's model in the dashboard's `model` column when the model ranks
-// strictly above the record's tier's minimum (ADR 0024).
-const AboveMark = "↑ "
+// NextLimit caps *Next*: the page answers "what first", not "everything".
+const NextLimit = 20
 
 // The ranks of *Next*, best first. NotRanked is a record *Next* leaves out.
 const (
@@ -58,6 +61,17 @@ func Rank(r record.Record) int {
 	return NotRanked
 }
 
+// Waiting reports whether r is in *Quick feedback* or *Design session*, which Deep splits: an open
+// record that asks something of the developer, by its phase while WAITING or by its kind.
+func Waiting(r *record.Record) bool {
+	return r.Open() && (r.State == note.Waiting && r.Asks() || slices.Contains(WaitingKinds, r.Kind))
+}
+
+// Queued reports whether r is in the agent queue: a TODO issue, or batch, with a route.
+func Queued(r *record.Record) bool {
+	return (r.Kind == record.KindIssue || r.Kind == record.KindBatch) && r.State == note.Todo && r.Route != ""
+}
+
 func isDecision(k record.Kind) bool { return slices.Contains(DecisionKinds, k) }
 
 // AboveMinimum reports whether model ranks strictly above tier's minimum model in cfg (ADR 0024),
@@ -67,7 +81,7 @@ func AboveMinimum(cfg config.Config, tier, model string) bool {
 	if model == "" {
 		return false
 	}
-	_, rank := modelRanks(cfg.Models)
+	_, rank := ModelRanks(cfg.Models)
 	mRank, ok := rank[model]
 	if !ok {
 		return false
@@ -79,9 +93,9 @@ func AboveMinimum(cfg config.Config, tier, model string) bool {
 	return mRank > minRank
 }
 
-// modelRanks returns the ordered model names (weakest first, non-empty, first occurrence kept)
+// ModelRanks returns the ordered model names (weakest first, non-empty, first occurrence kept)
 // and each name's rank index.
-func modelRanks(models []config.Model) (names []string, rank map[string]int) {
+func ModelRanks(models []config.Model) (names []string, rank map[string]int) {
 	rank = make(map[string]int, len(models))
 	for _, m := range models {
 		if m.Name == "" {

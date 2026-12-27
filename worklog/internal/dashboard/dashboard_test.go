@@ -16,6 +16,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files")
@@ -82,7 +83,7 @@ func TestViewsFilterOnKindNotFileNames(t *testing.T) {
 func TestDayWhyWithoutSummary(t *testing.T) {
 	t.Parallel()
 	got := dayWhy()
-	fallback := `summary.isEmpty() == false, summary, if(` + blocked() + `, "` + askBlocked + `", if(` + waitsByKind() + `, kind, "")))`
+	fallback := `summary.isEmpty() == false, summary, if(` + blocked() + `, "` + viewmodel.AskBlocked + `", if(` + waitsByKind() + `, kind, "")))`
 	if !strings.HasSuffix(got, fallback) {
 		t.Errorf("day_why is\n%s\nwant it to end in\n%s", got, fallback)
 	}
@@ -116,7 +117,7 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 		if err := yaml.Unmarshal(Base(cfg), &b); err != nil {
 			t.Fatalf("%s: %v", cfgName, err)
 		}
-		want := slices.Concat(Views, note.DaySections)
+		want := slices.Concat(viewmodel.PageSections, note.DaySections)
 		if len(b.Views) != len(want) {
 			t.Fatalf("%s: %d views, want %d", cfgName, len(b.Views), len(want))
 		}
@@ -151,7 +152,7 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 			for _, s := range v.Sort {
 				check(v.Name+" sort", s.Property)
 			}
-			if v.Name != ViewNext && len(v.Sort) != 0 {
+			if v.Name != viewmodel.SectionNext && len(v.Sort) != 0 {
 				t.Errorf("%s %s is sorted: only Next is", cfgName, v.Name)
 			}
 			if v.GroupBy.Property != "" {
@@ -174,14 +175,14 @@ func TestNextIsDerivedAndSortedByRankThenNext(t *testing.T) {
 	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
-	v := b.Views[slices.Index(Views, ViewNext)]
+	v := b.Views[slices.Index(viewmodel.PageSections, viewmodel.SectionNext)]
 	want := []string{formulaRank, record.KeyNext}
-	if v.Name != ViewNext || len(v.Sort) != 2 || v.Sort[0].Property != want[0] || v.Sort[1].Property != want[1] ||
+	if v.Name != viewmodel.SectionNext || len(v.Sort) != 2 || v.Sort[0].Property != want[0] || v.Sort[1].Property != want[1] ||
 		v.Sort[0].Direction != "ASC" || v.Sort[1].Direction != "ASC" {
 		t.Errorf("Next's sort is %+v", v.Sort)
 	}
-	if v.Limit != nextLimit {
-		t.Errorf("Next's limit is %d, want %d", v.Limit, nextLimit)
+	if v.Limit != viewmodel.NextLimit {
+		t.Errorf("Next's limit is %d, want %d", v.Limit, viewmodel.NextLimit)
 	}
 	if !slices.Contains(v.Filters.And, formulaRank+" > 0") {
 		t.Errorf("Next does not filter on the rank: %v", v.Filters.And)
@@ -211,69 +212,6 @@ func TestRankFormulaFollowsRank(t *testing.T) {
 	}
 }
 
-func TestRank(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		r    record.Record
-		want int
-	}{
-		"in review, no next":        {record.Record{State: note.InReview}, RankReview},
-		"in review, pinned":         {record.Record{State: note.InReview, Next: 1, AgentRun: record.AgentRun{Phase: record.PhaseQuestion}}, RankReview},
-		"question":                  {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseQuestion}}, RankAsked},
-		"stuck":                     {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseStuck}}, RankAsked},
-		"stalled":                   {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseStalled}}, RankAsked},
-		"exited":                    {record.Record{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseExited}}, RankAsked},
-		"decision":                  {record.Record{State: note.Waiting, Kind: record.KindDecision}, RankDecision},
-		"triage":                    {record.Record{State: note.Todo, Kind: record.KindTriage}, RankDecision},
-		"pinned":                    {record.Record{State: note.Todo, Next: 3}, RankPinned},
-		"plain":                     {record.Record{State: note.Todo, Kind: record.KindIssue, Summary: "queued"}, NotRanked},
-		"action kind is not ranked": {record.Record{State: note.Waiting, Kind: record.KindAction}, NotRanked},
-		"done and pinned":           {record.Record{State: note.Done, Next: 1}, NotRanked},
-		"dropped in review":         {record.Record{State: note.Dropped, AgentRun: record.AgentRun{Phase: record.PhaseStuck}}, NotRanked},
-	} {
-		if got := Rank(tc.r); got != tc.want {
-			t.Errorf("%s: rank %d, want %d", name, got, tc.want)
-		}
-	}
-}
-
-// An IN_REVIEW record with no `next` sorts before every other ranked record: it ranks first.
-func TestInReviewWithNoNextComesFirst(t *testing.T) {
-	t.Parallel()
-	review := Rank(record.Record{State: note.InReview})
-	for _, r := range []record.Record{
-		{State: note.Waiting, AgentRun: record.AgentRun{Phase: record.PhaseQuestion}}, {State: note.Waiting, Kind: record.KindDecision}, {State: note.Todo, Next: 1},
-	} {
-		if got := Rank(r); got <= review {
-			t.Errorf("%+v ranks %d, not after IN_REVIEW's %d", r, got, review)
-		}
-	}
-	if review != 1 {
-		t.Errorf("IN_REVIEW ranks %d, want 1", review)
-	}
-}
-
-func TestDeep(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		tier  string
-		phase record.Phase
-		want  bool
-	}{
-		"design":       {"design", "", true},
-		"architecture": {"architecture", record.PhaseQuestion, true},
-		"stuck":        {"", record.PhaseStuck, true},
-		"stuck, tier":  {"quick-fix", record.PhaseStuck, true},
-		"question":     {"", record.PhaseQuestion, false},
-		"no tier":      {"", "", false},
-		"other tier":   {"complex-implementation", record.PhaseStalled, false},
-	} {
-		if got := Deep(tc.tier, tc.phase); got != tc.want {
-			t.Errorf("%s: %v, want %v", name, got, tc.want)
-		}
-	}
-}
-
 // The two views are one filter and its negation: a record that waits is in exactly one.
 func TestQuickAndDesignSplitTheWaitingFilter(t *testing.T) {
 	t.Parallel()
@@ -290,7 +228,7 @@ func TestQuickAndDesignSplitTheWaitingFilter(t *testing.T) {
 	for _, v := range b.Views {
 		by[v.Name] = v.Filters.And
 	}
-	quick, design := by[ViewQuick], by[ViewDesign]
+	quick, design := by[viewmodel.SectionQuick], by[viewmodel.SectionDesign]
 	n := len(waiting())
 	if len(quick) != n+1 || len(design) != n+1 || !slices.Equal(quick[:n], design[:n]) || !slices.Equal(quick[:n], waiting()) {
 		t.Fatalf("the views do not share the waiting filter:\nquick %v\ndesign %v", quick, design)
@@ -345,9 +283,9 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 	if err := yaml.Unmarshal(Base(config.Defaults()), &b); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range b.Views[:len(Views)] {
+	for _, v := range b.Views[:len(viewmodel.PageSections)] {
 		cols := []string{record.KeyRepo, formulaAction, formulaModel, formulaAge}
-		if v.Name == ViewWaiting {
+		if v.Name == viewmodel.SectionWaiting {
 			cols = []string{formulaWait, formulaPublish, record.KeyTitle, record.KeyRepo, formulaAsk, formulaAge}
 		}
 		for _, col := range cols {
@@ -360,63 +298,6 @@ func TestEveryViewShowsTheRepoAndTheAction(t *testing.T) {
 		}
 		if slices.Contains(v.Order, record.KeyModel) {
 			t.Errorf("%s shows the raw model property", v.Name)
-		}
-	}
-}
-
-func TestAboveMinimum(t *testing.T) {
-	t.Parallel()
-	ladder := config.Config{
-		Models: []config.Model{{Name: "haiku"}, {Name: "sonnet"}, {Name: "opus"}},
-		TierMinimum: map[string]string{
-			config.DefaultTier:     "sonnet",
-			"basic-implementation": "haiku",
-			"architecture":         "opus",
-		},
-	}
-	for name, tc := range map[string]struct {
-		cfg         config.Config
-		tier, model string
-		want        bool
-	}{
-		"at minimum":           {ladder, "basic-implementation", "haiku", false},
-		"above minimum":        {ladder, "basic-implementation", "sonnet", true},
-		"well above minimum":   {ladder, "basic-implementation", "opus", true},
-		"below minimum":        {ladder, "architecture", "sonnet", false},
-		"at top minimum":       {ladder, "architecture", "opus", false},
-		"no model":             {ladder, "basic-implementation", "", false},
-		"unknown model":        {ladder, "basic-implementation", "retired-model", false},
-		"empty tier at min":    {ladder, "", "sonnet", false},
-		"empty tier above min": {ladder, "", "opus", true},
-		"empty tier below min": {ladder, "", "haiku", false},
-		"unlisted tier at min": {ladder, "quick-fix", "sonnet", false},
-		"unlisted tier above":  {ladder, "quick-fix", "opus", true},
-		"default config":       {config.Defaults(), "basic-implementation", config.DefaultModel, false},
-		"empty config":         {config.Config{}, "basic-implementation", "opus", false},
-		"unknown tier minimum": {
-			config.Config{
-				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
-				TierMinimum: map[string]string{config.DefaultTier: "gone"},
-			},
-			"basic-implementation", "opus", false,
-		},
-		"missing default key, explicit tier": {
-			config.Config{
-				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
-				TierMinimum: map[string]string{"basic-implementation": "haiku"},
-			},
-			"basic-implementation", "opus", true,
-		},
-		"missing default key, unlisted tier": {
-			config.Config{
-				Models:      []config.Model{{Name: "haiku"}, {Name: "opus"}},
-				TierMinimum: map[string]string{"basic-implementation": "haiku"},
-			},
-			"quick-fix", "opus", false,
-		},
-	} {
-		if got := AboveMinimum(tc.cfg, tc.tier, tc.model); got != tc.want {
-			t.Errorf("%s: AboveMinimum(%q, %q) = %v, want %v", name, tc.tier, tc.model, got, tc.want)
 		}
 	}
 }
@@ -517,7 +398,7 @@ func TestModelFormulaMatchesAboveMinimum(t *testing.T) {
 					t.Fatalf("%s (%q, %q): eval %q: %v", name, tier, model, expr, err)
 				}
 				want := model
-				if AboveMinimum(tc.cfg, tier, model) {
+				if viewmodel.AboveMinimum(tc.cfg, tier, model) {
 					want = AboveMark + model
 				}
 				if got != want {
@@ -725,7 +606,7 @@ func TestPageIsScopedAndLeavesThePulseSpot(t *testing.T) {
 	if !strings.Contains(page, PulseStart+PulseEnd) {
 		t.Errorf("no empty pulse block:\n%s", page)
 	}
-	if strings.Index(page, PulseStart) > strings.Index(page, "## "+Views[0]) {
+	if strings.Index(page, PulseStart) > strings.Index(page, "## "+viewmodel.PageSections[0]) {
 		t.Errorf("the pulse is not above the views:\n%s", page)
 	}
 }

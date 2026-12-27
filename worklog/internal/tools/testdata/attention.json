@@ -1,0 +1,178 @@
+{
+  "in_session": [
+    {
+      "pane": "w1/p1",
+      "agent": "claude",
+      "name": "web-1",
+      "workspace": "web",
+      "item": "blocked",
+      "project": "acme/web",
+      "title": "at a prompt"
+    },
+    {
+      "pane": "w1/p2",
+      "agent": "claude",
+      "name": "web-2",
+      "workspace": "web",
+      "item": "decision",
+      "title": "a decision"
+    },
+    {
+      "pane": "w1/p3",
+      "agent": "claude",
+      "name": "web-3",
+      "workspace": "web"
+    }
+  ],
+  "async": [
+    {
+      "item": "decision-asks",
+      "title": "a stuck decision",
+      "state": "WAITING",
+      "why": "stuck",
+      "text": "beyond me",
+      "tier": "architecture"
+    },
+    {
+      "item": "decision",
+      "title": "a decision",
+      "state": "TODO",
+      "why": "decision",
+      "pane": "w1/p2"
+    },
+    {
+      "item": "event-asks",
+      "title": "an event",
+      "state": "WAITING",
+      "why": "question",
+      "text": "now?"
+    },
+    {
+      "item": "event",
+      "title": "an event",
+      "state": "TODO",
+      "why": "event",
+      "text": "GitHub: low budget"
+    },
+    {
+      "project": "acme/web",
+      "item": "exited",
+      "title": "exited",
+      "state": "WAITING",
+      "stage": "implement",
+      "why": "exited",
+      "text": "gone",
+      "pane": "w1/p7"
+    },
+    {
+      "item": "question-two",
+      "title": "asks too",
+      "state": "WAITING",
+      "why": "question",
+      "text": "and this?"
+    },
+    {
+      "project": "acme/web",
+      "item": "question",
+      "title": "asks",
+      "state": "WAITING",
+      "stage": "implement",
+      "why": "question",
+      "text": "which?"
+    },
+    {
+      "item": "refused-hard",
+      "title": "refused hard",
+      "state": "WAITING",
+      "stage": "publish",
+      "why": "publish refused",
+      "text": "branch: x",
+      "choices": [
+        "send back"
+      ]
+    },
+    {
+      "item": "refused-left",
+      "title": "left",
+      "state": "IN_PROGRESS",
+      "why": "publish refused",
+      "text": "deny: x"
+    },
+    {
+      "item": "refused-no-ws",
+      "title": "no checkout",
+      "state": "WAITING",
+      "why": "publish refused",
+      "text": "deny: x"
+    },
+    {
+      "item": "refused-report",
+      "title": "report",
+      "state": "WAITING",
+      "why": "stalled",
+      "text": "report skipped: no"
+    },
+    {
+      "project": "acme/web",
+      "item": "refused",
+      "title": "refused",
+      "state": "WAITING",
+      "stage": "publish",
+      "why": "publish refused",
+      "text": "deny: x",
+      "pane": "w1/p8",
+      "choices": [
+        "send back",
+        "publish anyway"
+      ]
+    },
+    {
+      "item": "ritual-login",
+      "title": "login",
+      "state": "TODO",
+      "why": "ritual",
+      "text": " expired ",
+      "scope": "global"
+    },
+    {
+      "item": "ritual-orphan",
+      "title": "orphan",
+      "state": "TODO",
+      "why": "ritual",
+      "text": "expired"
+    },
+    {
+      "item": "stalled",
+      "title": "stalled",
+      "state": "WAITING",
+      "why": "stalled",
+      "text": "worker idle in pane w1/p9",
+      "pane": "w1/p9"
+    },
+    {
+      "item": "stuck",
+      "title": "stuck",
+      "state": "WAITING",
+      "why": "stuck",
+      "text": "too hard",
+      "ref": "acme/web#5",
+      "tier": "basic-implementation"
+    },
+    {
+      "project": "acme/web",
+      "item": "triage-asks",
+      "title": "a triage asks",
+      "state": "WAITING",
+      "why": "question",
+      "text": "how?"
+    },
+    {
+      "project": "acme/web",
+      "item": "triage",
+      "title": "to triage",
+      "state": "TODO",
+      "why": "triage",
+      "ref": "acme/web#6"
+    }
+  ]
+}
