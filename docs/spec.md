@@ -1554,7 +1554,10 @@ after the same date, id and vault checks, so a vault needs no second Shell comma
 repo named `ritual-*` has another `kind`, and a record of kind `ritual` without the `ritual-` prefix
 has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When
 `--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
-tab `send` opens: review, ritual and publish anyway.
+tab `send` opens: review, ritual and publish anyway. A prompted session cannot carry them: the agent
+is told to update the record through the worklog skill, whose MCP server runs on its own config, so
+sending from a vault other than the MCP server's may cause the agent to look for the record in the
+default vault and leave it `IN_PROGRESS`.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is

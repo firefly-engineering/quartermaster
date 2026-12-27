@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dash"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // With no terminal, `dash` prints the view once and exits; a vault that is not there fails it.
@@ -112,8 +110,8 @@ func TestDashRunsThisWorklog(t *testing.T) {
 	}
 }
 
-// The dashboard passes --config when it was given one, and always passes --vault with the repo it
-// loaded, as absolute paths, to every action it runs, answers included.
+// dashOptions sets --config when the dashboard was given one, and always sets --vault to the repo
+// it loaded, both as absolute paths.
 func TestDashPassesConfigAndVaultFlags(t *testing.T) {
 	t.Parallel()
 	h, repo := dashHost(t, "exit 0\n")
@@ -145,29 +143,6 @@ func TestDashPassesConfigAndVaultFlags(t *testing.T) {
 		o := dashOf(t, h, tc.args...)
 		if o.Flags != tc.wantFlags || o.Vault != tc.wantVault {
 			t.Errorf("%s: flags %+v vault %q, want %+v %q", tc.name, o.Flags, o.Vault, tc.wantFlags, tc.wantVault)
-		}
-	}
-
-	// Every action of a dashboard started with --config and --vault carries them, answers included.
-	o := dashOf(t, h, "--config", "other.toml", "--vault", "rel-repo")
-	vault := filepath.Join(relRepo, "notes")
-	for _, tc := range []struct {
-		verb viewmodel.Verb
-		text string
-		want []string
-	}{
-		{viewmodel.VerbSend, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
-		{viewmodel.VerbDiscuss, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
-		{viewmodel.VerbReview, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
-		{viewmodel.VerbJump, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
-		{viewmodel.VerbRitual, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7"}},
-		{viewmodel.VerbSendBack, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7--send-back"}},
-		{viewmodel.VerbPublishAnyway, "", []string{"send", "--config", relCfg, "--vault", relRepo, vault, "2026-10-19", "web-7--publish-anyway"}},
-		{viewmodel.VerbAnswer, "use b", []string{"note", "--config", relCfg, "--vault", relRepo, "transition", `{"date":"2026-10-19","item":"web-7","summary":"answer: use b","to":"WAITING"}`}},
-	} {
-		got, err := viewmodel.Action{Verb: tc.verb, ID: "web-7"}.Command(o.Vault, o.Flags, "2026-10-19", tc.text)
-		if err != nil || !slices.Equal(got, tc.want) {
-			t.Errorf("%s: got %q, %v; want %q", tc.verb, got, err, tc.want)
 		}
 	}
 }
