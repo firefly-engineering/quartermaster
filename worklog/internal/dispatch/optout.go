@@ -26,22 +26,30 @@ func OptedOut(ctx context.Context, trk tracker.Tracker, label string, rec *recor
 		of = members
 	}
 	for _, r := range of {
-		labels := r.Labels
-		if r.Ref != (note.Ref{}) {
-			if trk == nil {
-				return false, errors.New("no tracker")
-			}
-			is, err := trk.Issue(ctx, r.Ref)
-			if err != nil {
-				return false, fmt.Errorf("the labels of %s: %w", r.Ref, err)
-			}
-			labels = is.Labels
+		labels, err := labelsOf(ctx, trk, r)
+		if err != nil {
+			return false, err
 		}
 		if !slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, label) }) {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// labelsOf is the labels of r's issue, read from trk as it is now, or r's own when it has none.
+func labelsOf(ctx context.Context, trk tracker.Tracker, r *record.Record) ([]string, error) {
+	if r.Ref == (note.Ref{}) {
+		return r.Labels, nil
+	}
+	if trk == nil {
+		return nil, errors.New("no tracker")
+	}
+	is, err := trk.Issue(ctx, r.Ref)
+	if err != nil {
+		return nil, fmt.Errorf("the labels of %s: %w", r.Ref, err)
+	}
+	return is.Labels, nil
 }
 
 // MayRework reports whether the first report of rec's run may yet be reworked (publish.Run), in a

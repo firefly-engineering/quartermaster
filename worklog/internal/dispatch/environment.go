@@ -15,7 +15,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// ErrFull is the error of a fresh dispatch into an environment at its cap.
+// ErrFull is the error of a fresh dispatch into an environment at its cap, which is only read when no
+// machine is configured to be this one (config.Config.Machined).
 var ErrFull = errors.New(vocab.EnvironmentFull)
 
 // Boxed reports whether the agent of r works inside a boundary: a fresh dispatch's, whose
@@ -55,34 +56,62 @@ func Unfit(cfg config.Config, envs environment.Environments, repo, harness strin
 	return lacking(cfg, envs, repo, harness)
 }
 
-// lacking is what of a project's needs the place a run of repo on harness works in does not allow,
-// nil for none.
+// lacking is what of a project's needs the place a run of repo on harness works in does not give, nil
+// for none, on this machine with none configured.
 func lacking(cfg config.Config, envs environment.Environments, repo, harness string) error {
-	name, env := cfg.EnvironmentOf(repo)
-	where := fmt.Sprintf("its environment %q, of kind %s,", name, env.Kind)
+	name, _ := cfg.EnvironmentOf(repo)
+	kind := kindOf(cfg, repo, harness)
+	where := fmt.Sprintf("its environment %q, of kind %s,", name, kind)
 	if name == "" {
 		where = "the sandbox of harness " + harness
 	}
-	allows := environment.Host
-	if cfg.Boxed(repo, harness) {
-		allows = environment.Allows{}
-		if envs != nil {
-			e, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}})
-			if err != nil {
-				return err
-			}
-			allows = e.Allows()
-		}
+	allows, err := allowed(cfg, envs, repo, kind)
+	if err != nil {
+		return err
 	}
-	if lacks := allows.Lacks(cfg.Projects.Project(repo).Needs); len(lacks) > 0 {
+	here := cfg.Candidate("").Capabilities
+	needs := cfg.Projects.Project(repo).Needs
+	if lacks := environment.Lacks(needs, here, "", allows); len(lacks) > 0 {
+		return fmt.Errorf("projects.%s needs %s, which this machine is not known to have: declare it in the capabilities of a [machine.<name>]",
+			strconv.Quote(repo), strings.Join(lacks, ", "))
+	}
+	if lacks := environment.Lacks(needs, here, kind, allows); len(lacks) > 0 {
 		return fmt.Errorf("projects.%s needs %s, which %s does not allow: name an environment that does",
 			strconv.Quote(repo), strings.Join(lacks, ", "), where)
 	}
 	return nil
 }
 
-// CheckEnvironments is what cfg's environments lack: each one a key its kind needs, and each configured project or owner whose runs would lack a need, on any harness its work
-// may use when it names no environment.
+// kindOf is the kind of environment a new run of repo on harness works in, when the project's
+// environment or the harness's sandbox says.
+func kindOf(cfg config.Config, repo, harness string) string {
+	if name, env := cfg.EnvironmentOf(repo); name != "" {
+		return env.Kind
+	}
+	if cfg.Boxed(repo, harness) {
+		return config.KindPlaypen
+	}
+	return config.KindHost
+}
+
+// allowed is what an environment of kind lets a new run of repo do.
+func allowed(cfg config.Config, envs environment.Environments, repo, kind string) (environment.Allows, error) {
+	switch {
+	case kind == config.KindHost:
+		return environment.Host, nil
+	case envs == nil:
+		return environment.Allows{}, nil
+	}
+	e, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: cfg.ClaimOf(repo, kind)})
+	if err != nil {
+		return environment.Allows{}, err
+	}
+	return e.Allows(), nil
+}
+
+// CheckEnvironments is what cfg's environments and machines lack: each environment a key its kind needs,
+// and each configured project or owner whose runs would lack a need, on any harness its work
+// may use when nothing says how they are isolated.
 func CheckEnvironments(cfg config.Config, envs environment.Environments) []error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
@@ -92,11 +121,15 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 	}
 	for _, key := range cfg.Projects.Keys() {
 		harnesses := []string{""}
-		if name, _ := cfg.EnvironmentOf(key); name == "" {
+		if cfg.Isolations(key) == nil {
 			harnesses = harnessesOf(cfg, key)
 		}
 		for _, h := range harnesses {
-			if err := lacking(cfg, envs, key, h); err != nil {
+			check := lacking
+			if cfg.Placed(key) {
+				check = unplaceable
+			}
+			if err := check(cfg, envs, key, h); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -164,15 +197,24 @@ func (d Dispatcher) admit(ctx context.Context, name string, rec *record.Record) 
 		return nil, fmt.Errorf("%s: not dispatched: %w: environment %q is at its cap (%d/%d): %s",
 			id, ErrFull, name, len(running), env.Max, strings.Join(ids, ", "))
 	}
-	now, err := d.store().Get(id)
-	if err != nil {
+	if err := d.unchanged(rec); err != nil {
 		return nil, err
 	}
+	return unlock, nil
+}
+
+// unchanged refuses rec, as a dispatch read it before it waited for a lock, when it can no longer be
+// claimed or its agent or checkout is another by now.
+func (d Dispatcher) unchanged(rec *record.Record) error {
+	now, err := d.store().Get(rec.ID)
+	if err != nil {
+		return err
+	}
 	if err := d.store().CheckClaim(now); err != nil {
-		return nil, fmt.Errorf("not dispatched: %w", err)
+		return fmt.Errorf("not dispatched: %w", err)
 	}
 	if now.Pane != rec.Pane || now.WS != rec.WS {
-		return nil, fmt.Errorf("%s: not dispatched: its agent or checkout changed meanwhile: dispatch it again", id)
+		return fmt.Errorf("%s: not dispatched: its agent or checkout changed meanwhile: dispatch it again", rec.ID)
 	}
-	return unlock, nil
+	return nil
 }

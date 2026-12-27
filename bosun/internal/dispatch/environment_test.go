@@ -78,3 +78,44 @@ func TestPreflightByEnvironment(t *testing.T) {
 		t.Errorf("out %q", out.String())
 	}
 }
+
+func busyMachines(id string) error {
+	return errors.Join(worklog.ErrBusy, errors.New(id+": mac is at its cap (1/1)"))
+}
+
+// TestBusyMachinesSayOneLine: a project whose machines are busy says so once a tick, and it is no
+// failure. The issues that need what a busy one has wait together, none of them tried again, and one
+// that needs less of a machine still starts.
+func TestBusyMachinesSayOneLine(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1, "needs:macos"))
+	f.Add(ready("o/a", 2, "Needs:macos"))
+	f.Add(ready("o/a", 3, "needs:linux"))
+	f.Add(ready("o/a", 4))
+	n := &notes{failDisp: map[string]error{"a-1": busyMachines("a-1"), "a-2": busyMachines("a-2"), "a-3": busyMachines("a-3")}}
+	cfg := ghCfg(1, "o/a")
+	cfg.NeedsLabelPrefix = "needs:"
+	out, err := exec(t, n, f, nil, cfg)
+	if err != nil {
+		t.Fatalf("busy machines are a failure: %v", err)
+	}
+	if strings.Count(out, "o/a waits on its machines: ") != 1 || !strings.Contains(out, "dispatched ^a-4 in o/a") ||
+		slices.ContainsFunc(n.log, func(l string) bool { return strings.Contains(l, "a-2") }) {
+		t.Errorf("log %q, out:\n%s", n.log, out)
+	}
+}
+
+// TestBusyMachinesHoldUnblock: an unblock waits for its one machine, with no record of it written, and
+// gives its slot to the picks, which may go to another.
+func TestBusyMachinesHoldUnblock(t *testing.T) {
+	t.Parallel()
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}, failDisp: map[string]error{"r-5": busyMachines("r-5")}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 7))
+	out, err := unblockPass(t, n, rv, nil, f, 1)
+	if err != nil || strings.Count(out, "waits on its machines") != 1 || !strings.Contains(out, "dispatched ^r-7 in o/r") {
+		t.Errorf("err %v, log %q, out:\n%s", err, n.log, out)
+	}
+}

@@ -101,6 +101,7 @@ workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<ow
 # review = "🔍"
 # respond = "💬"
 # triage = "🏷️"
+# needs_label_prefix = "needs:"  # in [dispatch]: an issue's label needs:<capability> adds a need to its project's (the default); "" reads none
 
 [review]                        # optional: `worklog review`; no default, a reviewer is the developer's choice (§9.1)
 # command = ["tuicr"]           # tuicr's argv, never a shell line; its first word is looked up on PATH
@@ -125,11 +126,20 @@ github_minter = ["mint-gh-read-only"]         # argv: a read-only GitHub token
 # Optional: the environments a project's runs may work in (ADR 0032); none by default, and nothing is sandboxed then.
 [environment.box]               # a name of your own, which a project or an owner gives as its `environment`
 kind = "playpen"                # "playpen", "vm" (no agent runs in one yet) or "host", no boundary at all
-max = 2                         # optional: the most runs with an agent running in it at once; 0 or absent is no cap
 # command = "~/bin/playpen"     # optional, playpen only: its executable; [playpen] command when absent
 
 [environment.open]
 kind = "host"
+
+# Optional: the machines runs may go to (ADR 0033); none by default, and every run works on this one.
+[machine.ash]                   # a name of your own; with no `rex` it is this machine, the one the worklog runs on
+capabilities = ["macos", "aarch64", "nix", "playpen", "host", "claude"]  # what it has, declared and never probed
+max = 3                         # optional: the most runs with an agent running there at once; 0 or absent is no cap
+
+[machine.shirka]
+rex = "shirka"                  # the label of a rex host (no run goes to another machine yet)
+capabilities = ["linux", "x86_64", "nix", "host"]
+max = 3
 
 # Optional: a Linux guest of Tart's for each run, with nix inside (ADR 0032, §9.2).
 # [environment.guest]
@@ -218,7 +228,12 @@ environment = "box"             # where its runs work; without one, each harness
 
 [projects."firefly-engineering/toolbox"]
 environment = "open"            # the repo's replaces its owner's
-needs = ["nix"]                 # optional: what a run needs of its environment, refused when it lacks it; "nix" is the one need
+needs = ["nix"]                 # optional: the capabilities a run needs of its machine and its environment
+
+[projects."firefly-engineering/turnkey"]
+pool = ["ash", "shirka"]        # optional: the machines its runs may go to; this one alone when absent
+needs = ["nix"]
+isolation = ["playpen", "host"] # optional: the kinds of environment it accepts, preferred first; its environment's kind when absent
 
 # Optional: a second implementer reworks a run before it is reviewed or published (§9.2); off by default.
 # [projects."arbora-partners/IaC".stages.rework]
@@ -393,7 +408,9 @@ command`, which is there whatever the config names. When the run or its project 
 the reviewer runs on the channels whose harness playpen can run, whatever a harness's `sandbox` says.
 The project's `needs` are not asked of it. No key chooses its environment.
 
-`max`, for any kind, caps the runs with an agent running in the environment, whatever their projects:
+`max`, for any kind, is deprecated: a machine's `max` (below) takes its place, and nothing reads it once a
+`[machine.<name>]` is this machine; `worklog config check` and `refresh` warn of each, naming the machine's.
+Until then it caps the runs with an agent running in the environment, whatever their projects:
 the records bosun's caps count ([bosun.md](bosun.md#dispatch)). A `fresh` dispatch over it is refused
 before anything is made, naming the runs that hold the places. Such dispatches are made one at a
 time ([§7]), so two never take the last place. The later agents of a run (rework, review, response) are counted
@@ -412,13 +429,57 @@ of `refresh`'s, and is tried again by each one. A reviewer, always in a playpen,
 the lock change after that check, the agent's preparation refuses with the same error. Until an agent can
 run in a guest ([§9.2]), a `vm` refuses every run for that first.
 
-A project's `needs`, likewise inherited, lists what a run must be able to do inside; `nix`, to
-evaluate and build with nix, is the one need there is. playpen does not allow it, the host does.
+A project's `needs`, likewise inherited, lists the **capabilities** a run must have, from a closed list:
+the systems `linux` and `macos`, the architectures `x86_64` and `aarch64`, `nix`, the kinds of environment
+and the names of the configured harnesses. One question answers a need, of the machine and the environment
+together: the machine has to declare it, and the environment to let it through. So `nix`, to evaluate and build
+with nix, is not had in playpen, which does not allow it, and is on the host; and a kind of environment is
+had only by a run in one of that kind. A harness that is needed is one the machine must have, and does not
+choose what the run starts on. With no machine configured this one has nix, every kind of environment and every
+harness, and no known system or architecture, so a need of one is refused until a `[machine.<name>]` declares it.
 Without an environment, a run that its harness sandboxes is held to playpen's allowances. A
 dispatch whose environment lacks a need, or is of kind `vm`, is refused before anything is made.
 `worklog config check` reports each lack, for every configured project and owner. A run whose record has no
 `environment`, left from before its project named a `vm` environment, is not taken for playpen's: `refresh` keeps its checkout, and says why. Every other command still
 loads such a config, so one project's mistake does not stop the others' work.
+
+A **machine** ([ADR 0033]) is `[machine.<name>]`, a place runs happen: `rex`, the label of the rex host that
+reaches it, absent for this machine, which one table at most is; its `capabilities`, declared and never
+probed; and `max`, the most runs with an agent running there, whatever their environments and projects,
+counted as an environment's are. A reviewer always works on this machine and holds a place there, none on its
+run's. A project's `pool` lists the machines its runs may go to, and its `isolation` the kinds of environment it accepts,
+preferred first; each is inherited from the owner's table and replaced whole, and a project that names an
+`environment` of its own and no `isolation` accepts that one's kind alone, whatever its owner's says. With no `pool`, or an empty one, that is this
+machine, by its table when it has one, whose capabilities and cap then hold for every such project. With
+no `isolation` it is the kind of the `environment` the project names, and with neither each run's
+harness says, by its `sandbox`. The project's `environment` is what a run isolated as its kind works in; with none of
+that kind, `playpen` is the default playpen and `host` no environment, recorded as `+sandbox` and `+none`. A project
+whose `isolation` leaves out its `environment`'s kind never works in that one.
+
+A `fresh` dispatch chooses the machine and the isolation, before the channel and before anything is made:
+
+1. **What it needs** is the project's `needs` and what the issue's labels add, each `needs:<capability>`, by
+   `[dispatch] needs_label_prefix`, compared ignoring case; for a batch, those of every member. The labels
+   are read from the tracker then, and a dispatch that cannot read them is refused. They are not read when no
+   machine is configured for the project's runs.
+2. **Which machines can take it:** those of the pool that have every need under an isolation the project
+   accepts. The run gets the first such isolation, so a project that needs nix and accepts `["playpen",
+   "host"]` works on the host, and one that accepts `["playpen"]` alone never does. When none can, the
+   dispatch fails, and says of each what it lacks.
+3. **Which of them is free:** a machine at its cap is passed over, and so is one whose rex server does not
+   answer within ten seconds. The one with the most free slots takes the run, the first in the pool's order
+   when several have as many, and one with no `max` counts as the freest. When none is free the dispatch
+   is refused with `no machine of its pool is free`, naming the runs in the way: that is a wait, and bosun
+   tells it from a failure ([bosun.md](bosun.md#caps)).
+
+The machine's name goes on the record as `machine` ([§4.5]), and the run stays there: a run sent back goes to its own
+machine, whose cap alone is asked, and a new `fresh` dispatch of a record with a checkout left goes to the
+machine that has it, in the pool still or not, and is refused when that one can no longer take it. A run whose
+machine is configured no longer cannot be sent back, and counts as one on this machine meanwhile. **No run goes to another machine
+yet**: a dispatch that chooses one is refused, naming
+[#727](https://github.com/firefly-engineering/quartermaster/issues/727), and makes nothing.
+
+`worklog config check` names each project whose needs no machine of its pool could give.
 
 `[dispatch.unattended_label_prefixes]`, optional, maps each unattended agent role — the stage names
 of the shared vocabulary that run an agent, plus triage (`implement`, `rework`, `review`, `respond`,
@@ -522,12 +583,18 @@ After merging, each of these is a load error:
   of the three, a negative `max`, a `command` and another kind than `playpen`, or a key of kind `vm`'s
   and another kind; a `vm`'s `base` is not `<flake>#<name>` or names a flake by a relative or `~` path, its `ssh_key` not absolute, its `ssh_user`
   no login, or its `memory_gb` or `disk_gb` negative;
-- a project's or owner's `environment` names no `[environment.<name>]`, or its `needs` has one the
-  worklog does not know;
-- a project's or owner's environment is of kind `playpen` and leaves a tier with no channel in its
-  perimeter that playpen can run, or is of kind `host` and its runs have a `rework` or a `review`
+- a project's or owner's `environment` names no `[environment.<name>]`, or its `needs` has one that is
+  no capability;
+- a `[machine.<name>]` has a name that does not match `[a-z][a-z0-9_-]*`, a `rex` with whitespace or that starts
+  with `-`, an unknown or repeated capability, or a negative `max`; two have the same `rex`, or none; or, with a machine
+  configured, a harness has the name of another capability;
+- a project's or owner's `pool` names no `[machine.<name>]`, or one twice; its `isolation` is empty, has an
+  unknown or repeated kind, has `vm` with no `environment` of that kind, or has `host` for runs with a `rework` or a
+  `review` stage;
+- a project's or owner's runs may be isolated by `playpen`, by its environment or its `isolation`, which leaves a tier with no channel in its
+  perimeter that playpen can run, or its environment is of kind `host` and its runs have a `rework` or a `review`
   stage (`stages = {}` turns off an owner's, but not its deprecated `publish.review`);
-- `dispatch.unattended_label_prefix` or any value in `dispatch.unattended_label_prefixes` holds a control character or a newline, or `dispatch.unattended_label_prefixes` has an unknown role key;
+- `dispatch.needs_label_prefix`, `dispatch.unattended_label_prefix` or any value in `dispatch.unattended_label_prefixes` holds a control character or a newline, or `dispatch.unattended_label_prefixes` has an unknown role key;
 - `playpen.command` is empty;
 - a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
   has an empty item or names (lowercase letters, digits and `-`) no entry;
@@ -603,7 +670,7 @@ workspace is found in rex's live state when it is needed (§9.2), and its **peri
 configured account that is not `reserved` ([ADR 0024]). In the `projects` table, `root` is a string
 and every other key is either an `<owner>/*` table applying to every repo of that owner or an
 `owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`,
-`sandbox_checkout`, `sandbox_devshell`, `environment`, `needs`);
+`sandbox_checkout`, `sandbox_devshell`, `environment`, `needs`, `pool`, `isolation`);
 `root` is never an `owner/repo`, so the two do not collide. `accounts` lists the account names the
 project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
 account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout ([ADR 0025],
@@ -887,6 +954,7 @@ no view shows. Code: `worklog/internal/record`.
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
 | `old_panes` | list | the panes of triage agents the record no longer uses, whose tabs `refresh` has yet to close ([ADR 0027]). A record of kind `triage` with no `ws` adds its `pane` here, in the same write, when a reopen clears it, a send or a claim replaces it, or its `kind` changes (which clears `pane`); a pane that is `pane` again leaves the list |
 | `environment` | string | where the run of a `fresh` dispatch was claimed ([§3]): an environment's name, `+sandbox` or `+none`, written with `ws` in the same write and dropped with it. Absent for a session's work, and on a record from before the key, whose run follows the config |
+| `machine` | string | the configured machine the run of a `fresh` dispatch was claimed on ([§3]), by its name, written with `ws` in the same write. A rework is made there too, so it is `spare_ws`'s as well and is dropped with the last of the two checkouts. Absent when this machine has no name, for a session's work, and on a record from before the key: the run is then on this machine |
 | `model`, `harness` | string | what ran the record's last worker ([ADR 0024]): the model's name in `[[model]]` and the harness's in `[harness]`, written with `pane` in the same write; `tier` says what the task needs and is never rewritten for them. An unblock or a re-dispatch reuses them while the quota is available (§9.1) |
 | `session`, `account` | string | the id of the claude session of a `fresh` dispatch's worker, and the account the worker's claude session or antigravity conversation was started on, written by the claim. An antigravity record has `account` alone, and a harness of another kind neither. A later dispatch resumes it ([§9.2]) |
 | `report` | string | the content hash (hex SHA-256) of the last report `refresh` applied from a sandboxed worker ([§9.2]) |
@@ -976,12 +1044,12 @@ in the code (`record.AgentRun`), and its methods alone decide what each event ke
 
 | Event | Kept |
 |---|---|
-| claim | the marker and `environment` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, and the history (below) |
+| claim | the marker, `environment` and `machine` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, and the history (below) |
 | unclaim | all of it, as before the claim |
 | change of `state`, still open | all but the `phase`, with its `gate`, `reviewer_stopped` and `refusal`; `awaiting` and `review` stay, unless the record moves to `WAITING` to ask |
 | close, published | all but `forced`, `blocked` and `unattended` |
-| close, not published | the marker, `environment`, `report`, `spare_ws` with its `spare_environment`, `branches`, `followups`, and a phase of `awaiting` or `review` |
-| reopen | `spare_ws` with its `spare_environment`, `followups`, and with the pr still open `branches` and the history |
+| close, not published | the marker, `environment`, `machine`, `report`, `spare_ws` with its `spare_environment`, `branches`, `followups`, and a phase of `awaiting` or `review` |
+| reopen | `spare_ws` with its `spare_environment` and `machine`, `followups`, and with the pr still open `branches` and the history |
 
 **Every open record has a `run`** ([ADR 0022]): on a vault with a Shell commands id and name, and with Obsidian's surface on ([§4.6]), a
 write that leaves a record not `DONE` or `DROPPED` without one sets it, and `refresh` and
@@ -1404,7 +1472,7 @@ tool's fields.
 | `preflight` | What each sandboxed harness's launch lacks on the process's `PATH` ([§9.2]): `{}` returns `{harnesses: [{harness, environment?, review_only?, failures?, warnings?}]}`, every configured harness by name, as its own `sandbox` has it run, then, when a `vm` environment is configured, each harness playpen can run that sets no `sandbox`, in the default playpen, which reviews the runs of a `vm`, with `review_only` true and no `environment`: it says what a reviewer on the harness would lack, and nothing of a dispatch on it; then each `playpen` or `vm` environment (§3) with every harness playpen can run, whatever its `sandbox`, named in `environment`; `failures` one line each naming the harness, what is missing and the `PATH`'s entry count or the path tried. For a sandboxed harness, its sandboxed program (`sandbox_command`, else `command`) must resolve (symlinks followed) to an executable file, and `nix`, `playpen.command` (or the environment's `command`) and the program of each of its account's minters must resolve; the worklog's state directory must be known (`HOME` or `XDG_STATE_HOME`). A program that starts with `#!` is one line of `warnings`, not a failure: what it runs must lie under the harness's `sandbox_toolchain` or the launch is refused. For a `vm` environment, the same for each harness: `tart` and `ssh` must resolve, its keys be set and its base be installed, a `tart` that does not list its machines within ten seconds being one failure; with all of that there it still fails, as runs in a `vm` are not built yet. It starts nothing, mints nothing and calls no network; it needs no journal. `worklog preflight [--config <file>]` is the same check for a terminal, which also asks the builder of a `vm` environment's missing base to build one line within a minute (the tool does not, as bosun runs it every tick): one line per failure, exit 1, else exit 0; each warning is a line starting `warning:`; a line of a named environment names it first, and one of a `review_only` entry starts `a review in the default playpen:`. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
 | `dashboard` | Write `Work items.base`, `Dashboard.md`, `Projects.md` and the CSS snippet ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Refused with Obsidian's surface off. Returns `{files: [{path, result}], warnings?, committed, skipped?}`, `warnings` one line per file that holds edits or lacks a part, each `result` `written` (new, overwritten by `force`, or brought up to date, [§4.6]), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for every file. | — |
-| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts`, `linear` and `environment`, plus `default_accounts` (every non-reserved account) and `account_kinds` (each configured account name to its harness kind): `{default_accounts, account_kinds?, projects: [{repo, linear?: {team, project?}, accounts, environment?}]}`, `accounts` without those playpen cannot run on when its environment is of that kind, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team, perimeter and environment from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
+| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts`, `linear` and `environment`, plus `default_accounts` (every non-reserved account) and `account_kinds` (each configured account name to its harness kind): `{default_accounts, account_kinds?, projects: [{repo, linear?: {team, project?}, accounts, environment?}], followup_label?, needs_label_prefix?}`, `accounts` without those playpen cannot run on when a machine of its pool would give its runs that isolation, `environment` absent when its kind is none it accepts, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team, perimeter and environment from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`). | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?, unattended?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt, `unattended` true when no person chose the dispatch ([§9.2]). Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. A record of kind `triage` is dispatched in `session` mode only; one of kind `decision`, `action`, `ritual` or `event` is refused. | `task_dispatch` |
@@ -1506,6 +1574,11 @@ claimed, or it fails, so the count stands. Only such dispatches take it, as only
 cap: it holds back no `refresh` or `publish`, nor they it. As the wait may have been long, the dispatch
 reads its record again first, and refuses one that is claimed, or whose `pane` or `ws` changed. It comes
 before `vault.lock`, and is never held with `run.lock`. Any other dispatch takes neither.
+
+A `fresh` dispatch that may go to a configured machine with a `max` holds one lock instead, `machines.lock`,
+from the count of the runs on each machine of its pool until its record is claimed, or it fails, with the same
+second look at its record. It is one lock for them all, as the choice compares them, so such dispatches are made one at a time.
+The machines are asked whether they answer before it is taken.
 
 A `refresh` settles the runs while it gathers its evidence, before the mutation that writes the
 rest, so it may make several commits; it reports them all together. One that fails part way
@@ -1894,7 +1967,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `command` (or `kind`) and `args` of the channel the item's tier resolves to inside the
      project's perimeter (§9.1 step 2), the harness's `args` first, then the channel's; a record
      that ran before keeps its channel while it is inside the perimeter and available, as an
-     unblock needs. The claim writes `pane`, `ws`, `environment`, `model` and `harness`
+     unblock needs. The claim writes `pane`, `ws`, `environment`, `machine`, `model` and `harness`
      together. The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
      `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch; `<repo>-<team>-<n>`, … for a Linear
      ref, its identifier lowercased; `<repo>-bw-a1b2`, … for a private task, its id lowercased) that no live agent has as its
@@ -2824,6 +2897,7 @@ lacks parses as absent, and a checkbox in any section is a manual action.
 [ADR 0030]: adr/0030-discrete-decisions-may-be-put-to-a-cheap-model-under-a-budget.md
 [ADR 0031]: adr/0031-a-surface-shows-one-view-model-and-invokes-verbs.md
 [ADR 0032]: adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md
+[ADR 0033]: adr/0033-a-run-goes-to-a-machine-matched-by-capabilities.md
 [ADR 0028]: adr/0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md
 [§3]: #3-configuration
 [§4]: #4-records-and-the-journal

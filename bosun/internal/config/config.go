@@ -42,11 +42,14 @@ type Config struct {
 	// PrivateOff is the projects whose private tracker the tick turned off, by
 	// owner/repo, each with why: its remote is not one of the checkout's (ADR 0017).
 	PrivateOff map[string]string `toml:"-"`
-	Filter     *Filter           `toml:"filter"` // every project's, unless it has its own
-	Worklog    Worklog           `toml:"worklog"`
-	Backoff    Backoff           `toml:"backoff"`
-	Dispatch   *Limits           `toml:"dispatch"` // the global cap; required once a project has a dispatch table
-	Pace       *Pace             `toml:"pace"`     // nil runs a full tick at every firing
+	// NeedsLabelPrefix starts an issue's label that adds a need to its project's (vocab.Needs, ADR
+	// 0033), "" for none. It is not a bosun.toml key: the tick sets it from `worklog note projects`.
+	NeedsLabelPrefix string  `toml:"-"`
+	Filter           *Filter `toml:"filter"` // every project's, unless it has its own
+	Worklog          Worklog `toml:"worklog"`
+	Backoff          Backoff `toml:"backoff"`
+	Dispatch         *Limits `toml:"dispatch"` // the global cap; required once a project has a dispatch table
+	Pace             *Pace   `toml:"pace"`     // nil runs a full tick at every firing
 	// Linear is each Linear workspace bosun calls, by URL key: its API key's command.
 	Linear  map[string]LinearWorkspace `toml:"linear"`
 	GitHub  GitHub                     `toml:"github"`

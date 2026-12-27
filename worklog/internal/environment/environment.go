@@ -10,7 +10,6 @@ package environment
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -172,7 +171,7 @@ const (
 )
 
 // Allows is what an environment lets an agent inside do. A field left at its zero value allows
-// nothing.
+// nothing. What a run there lacks is Lacks's to say, of it and its machine's capabilities.
 type Allows struct {
 	Nix     bool    // nix builds and evaluates inside
 	Network Network // what the agent can reach
@@ -190,14 +189,3 @@ const NetworkOpen Network = "open"
 
 // Host is what an agent with no boundary may do: all the developer may.
 var Host = Allows{Nix: true, Network: NetworkOpen, SharedStore: true}
-
-// NeedNix is the need of a project whose work evaluates and builds with nix.
-const NeedNix = "nix"
-
-// Needs is what a project may say its runs need of their environment.
-var Needs = []string{NeedNix}
-
-// Lacks is those of needs that a does not allow, in order. A need it does not know is one.
-func (a Allows) Lacks(needs []string) []string {
-	return slices.DeleteFunc(slices.Clone(needs), func(n string) bool { return n == NeedNix && a.Nix })
-}

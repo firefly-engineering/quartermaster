@@ -659,6 +659,15 @@ rework or response that waits is `refresh`'s to start: it raises no event, and t
 warning, one for each run. No dispatch meets this wait yet, as every one into a `vm` is held or refused
 for want of runs in a guest ([Preflight](#preflight)).
 
+A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuration)). bosun knows none of
+them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is
+at its cap or does not answer. bosun tells that refusal by its text too, and prints
+`dispatch: o/web waits on its machines: ` and the refusal, once a tick for the project. The slot goes to the next
+candidate, and the project's other issues with the same needs, as their `needs:` labels say, wait with no
+dispatch tried: one that needs a full Mac does not hold back one that a free Linux machine can take. An unblock
+goes back to the machine that has its checkout, so it waits for that one alone, and holds back no pick. This is an expected
+skip as well. A run that **no** machine of the pool could ever take is a failure, and raises the project's event.
+
 ### Backpressure
 
 Step 4 of the ADR: agents must not outrun the developer's reviews. `[dispatch] max_in_review`

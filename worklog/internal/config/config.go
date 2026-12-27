@@ -74,6 +74,9 @@ type Config struct {
 	// Environment is the places a project's runs may work in (ADR 0032), keyed by name. None by
 	// default.
 	Environment map[string]Environment `toml:"environment"`
+	// Machine is the machines runs may go to (ADR 0033), keyed by name. None by default: every run
+	// then works on this one.
+	Machine map[string]Machine `toml:"machine"`
 }
 
 // Decisions is the [decisions] table (ADR 0030, spec §9.4): which backend answers a decision.
@@ -287,7 +290,7 @@ func (c Config) PublishFor(repo string) Publish {
 }
 
 // SandboxPlaypen is the one value of a harness's sandbox (ADR 0025).
-const SandboxPlaypen = "playpen"
+const SandboxPlaypen = KindPlaypen
 
 // Playpen is the [playpen] table: how a sandboxed fresh dispatch reaches playpen (ADR 0025).
 type Playpen struct {
@@ -443,6 +446,9 @@ type Dispatch struct {
 	// its tab's label, followed by a space (spec §3, §9.1, §9.2); "" turns that role's off.
 	// Defaults fills every role but implement, which is in the map only when the file sets it.
 	UnattendedLabelPrefixes map[Role]string `toml:"unattended_label_prefixes"`
+	// NeedsLabelPrefix starts an issue's label that adds a need to its project's, by the capability
+	// after it (ADR 0033): DefaultNeedsLabelPrefix unless set; "" reads none.
+	NeedsLabelPrefix string `toml:"needs_label_prefix"`
 }
 
 // Prefix returns the unattended tab label prefix for role (spec §3, §9.1, §9.2).
@@ -748,9 +754,16 @@ type Project struct {
 	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
 	// the owner's `<owner>/*` table's, else leaves it to each harness's sandbox.
 	Environment string `toml:"environment"`
-	// Needs is what a run of the project must be able to do inside its environment, each one of
-	// environment.Needs. Nil inherits the owner's; an explicit empty list needs nothing.
+	// Needs is what a run of the project needs of its machine and its environment, each one of
+	// Config.Capabilities. Nil inherits the owner's; an explicit empty list needs nothing.
 	Needs []string `toml:"needs"`
+	// Pool is the machines its runs may go to (ADR 0033), each a [machine.<name>]. Nil inherits the
+	// owner's; an explicit empty list is this machine alone, as is none (Config.Pool).
+	Pool []string `toml:"pool"`
+	// Isolation is the kinds of environment the project accepts, in order of preference. Nil inherits
+	// the owner's, unless the project names an environment of its own, else is the kind of Environment
+	// (Config.Isolations).
+	Isolation []string `toml:"isolation"`
 }
 
 // The values of a project's sandbox_checkout (ADR 0025).
@@ -861,6 +874,12 @@ func (p Projects) Project(repo string) Project {
 		}
 		if r.Needs != nil {
 			pr.Needs = r.Needs
+		}
+		if r.Pool != nil {
+			pr.Pool = r.Pool
+		}
+		if r.Isolation != nil || r.Environment != "" {
+			pr.Isolation = r.Isolation // an environment of its own says how it is isolated too
 		}
 	}
 	if _, off := lookupFold(p.PrivateOff, repo); off {
@@ -979,6 +998,7 @@ func Defaults() Config {
 			WorkspaceRoot:           "~/.local/share/quartermaster/worklog/workspaces",
 			UnattendedLabelPrefix:   DefaultUnattendedLabelPrefix,
 			UnattendedLabelPrefixes: defaultRolePrefixes(),
+			NeedsLabelPrefix:        DefaultNeedsLabelPrefix,
 		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},
@@ -1033,6 +1053,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, err
 	}
 	if err := validateEnvironments(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validateMachines(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := validateAccounts(cfg); err != nil {
@@ -1111,6 +1134,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Decisions *Decisions                `toml:"decisions"`
 
 		Environment map[string]Environment `toml:"environment"`
+		Machine     map[string]Machine     `toml:"machine"`
 	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Dashboard: &cfg.Dashboard, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -1139,6 +1163,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	cfg.Rituals = file.Rituals
 	cfg.SandboxDevshell = file.Devshell
 	cfg.Environment = file.Environment
+	cfg.Machine = file.Machine
 	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
 		v := file.Projects[key]
 		if key == "root" {
@@ -1178,7 +1203,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 }
 
 // validateDispatch checks the dispatch label prefixes: every role key is a known Role,
-// and no prefix holds a control character or newline.
+// and no prefix, that of the needs' labels included, holds a control character or newline.
 func validateDispatch(d Dispatch) error {
 	checkPrefix := func(field, p string) error {
 		if strings.ContainsFunc(p, unicode.IsControl) {
@@ -1187,6 +1212,9 @@ func validateDispatch(d Dispatch) error {
 		return nil
 	}
 	if err := checkPrefix("dispatch.unattended_label_prefix", d.UnattendedLabelPrefix); err != nil {
+		return err
+	}
+	if err := checkPrefix("dispatch.needs_label_prefix", d.NeedsLabelPrefix); err != nil {
 		return err
 	}
 	for _, role := range slices.Sorted(maps.Keys(d.UnattendedLabelPrefixes)) {
@@ -1512,9 +1540,13 @@ func validateAccounts(cfg Config) error {
 		if err := checkPerimeter(cfg, at, cfg.AllowedAccounts(key), allTiers, nil); err != nil {
 			return err
 		}
-		if name, env := cfg.EnvironmentOf(key); env.Kind == KindPlaypen {
+		if slices.Contains(cfg.Isolations(key), KindPlaypen) {
+			in := "a playpen, which its isolation accepts,"
+			if name, env := cfg.EnvironmentOf(key); env.Kind == KindPlaypen {
+				in = fmt.Sprintf("its environment %q", name)
+			}
 			if err := checkPerimeter(cfg, at, cfg.AllowedAccounts(key), allTiers, cfg.Boxable); err != nil {
-				return fmt.Errorf("%w that its environment %q can run: that takes a claude or antigravity harness whose account sets model_minter and github_minter", err, name)
+				return fmt.Errorf("%w that %s can run: that takes a claude or antigravity harness whose account sets model_minter and github_minter", err, in)
 			}
 		}
 	}
@@ -1706,8 +1738,8 @@ func validateStages(cfg Config) error {
 	})
 }
 
-// deprecations is a warning for each project table that sets a deprecated key, and one for the
-// harnesses that set sandbox.
+// deprecations is a warning for each project table that sets a deprecated key, one for the
+// harnesses that set sandbox, and one for each environment with a cap.
 func deprecations(cfg Config) []string {
 	var out []string
 	_ = eachProject(cfg.Projects, func(key string, pr Project) error {
@@ -1719,7 +1751,7 @@ func deprecations(cfg Config) []string {
 	if w := deprecatedSandbox(cfg); w != "" {
 		out = append(out, w)
 	}
-	return out
+	return append(out, deprecatedMax(cfg)...)
 }
 
 // githubLogin reports whether s is a GitHub login: 1 to 39 letters, digits and single hyphens,

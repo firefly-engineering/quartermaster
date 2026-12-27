@@ -246,7 +246,7 @@ func (r *run) holdPicks(repos []string) bool {
 // pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
 // the slots left admit. One that finds a cap full is passed over, not the end of the walk: a later
 // one may belong to a project with room. So is one whose environment is full, or not prepared for
-// the project, whose slot goes to the next.
+// the project, or whose machines are all busy, whose slot goes to the next.
 func (r *run) pick(ctx context.Context, repos []string, left slots) {
 	var cs []candidate
 	for _, repo := range repos {
@@ -264,7 +264,7 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 		}
 	}
 	for _, c := range cs {
-		if c.kind == implement && r.environmentHolds(c.repo) || !left.take(c) {
+		if c.kind == implement && (r.environmentHolds(c.repo) || r.busy[r.machinesKey(c)]) || !left.take(c) {
 			continue
 		}
 		err := c.run(ctx)
@@ -275,6 +275,13 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 		case c.kind == implement && errors.Is(err, worklog.ErrNotReady): // a triage starts in no environment
 			left.giveBack(c)
 			r.waitsOnTemplate(c.repo, err)
+		case errors.Is(err, worklog.ErrBusy):
+			left.giveBack(c)
+			if r.busy == nil {
+				r.busy = map[string]bool{}
+			}
+			r.busy[r.machinesKey(c)] = true
+			r.waitsOnMachines(c.repo, err)
 		case err == nil && c.kind == triage:
 			r.triaged[c.repo] = triageStarted
 		case err != nil && c.kind == triage:
@@ -374,9 +381,37 @@ func (r *run) settleTemplates(repos []string) {
 	}
 }
 
+// machinesKey tells the machines c may go to from those of other work: its project's pool, less what the
+// needs its issues' labels add rule out. Work of one key waits together, and an issue that needs one busy
+// machine holds back none that another could take.
+func (r *run) machinesKey(c candidate) string {
+	var labels []string
+	for _, is := range c.starts() {
+		labels = append(labels, is.Labels...)
+	}
+	return strings.Join(append([]string{c.repo}, vocab.Needs(labels, r.cfg.NeedsLabelPrefix)...), "\n")
+}
+
+// waitsOnMachines says that work of project repo waits on its machines, as the worklog's refusal err
+// has it: once a tick for the project, whatever waits.
+func (r *run) waitsOnMachines(repo string, err error) {
+	if r.saidBusy[repo] {
+		return
+	}
+	if r.saidBusy == nil {
+		r.saidBusy = map[string]bool{}
+	}
+	r.saidBusy[repo] = true
+	r.reach(repo, freshWanted) // a machine may be asked for before the template is, so this says nothing of it
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	if err := r.say(fmt.Sprintf("dispatch: %s waits on its machines: %s", repo, first)); err != nil {
+		r.report(err)
+	}
+}
+
 // skipped keeps that the ready issue ref of project repo was skipped for reason, which is
 // unexpected. Every skip that is not said here is an expected one: a cap, an environment's
-// included, a template not made, a quota, a preflight, an open blocker, a claimed record, a ritual, or its project
+// or a machine's included, a template not made, a quota, a preflight, an open blocker, a claimed record, a ritual, or its project
 // switched off.
 func (r *run) skipped(ref tracker.Ref, repo, reason string) {
 	r.skips = append(r.skips, stale.Skip{Ref: ref.String(), ID: vocab.RecordID(ref), Repo: repo, Reason: reason})
@@ -507,6 +542,9 @@ type run struct {
 	full map[string]bool
 	// fresh is how far each project's work for a new agent got (settleTemplates).
 	fresh map[string]freshState
+	// busy holds the work the worklog refused for want of a free machine (machinesKey), and saidBusy
+	// the projects the report has said it of.
+	busy, saidBusy map[string]bool
 	// saidPreflight holds the failing harnesses whose hold the report has said, by worklog.PreflightKey.
 	saidPreflight map[string]bool
 	failed        map[string]error       // the first failure of each project, which the error event names

@@ -13,7 +13,7 @@ import (
 // fullRun is a run with every field set, in phase p.
 func fullRun(p Phase) AgentRun {
 	return AgentRun{
-		Pane: "p", WS: "/ws/1", Environment: "box", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
+		Pane: "p", WS: "/ws/1", Environment: "box", Machine: "ash", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
 		Phase: p, Stage: StageReview, ReviewOwed: true, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2", SpareEnvironment: "old",
 		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, AdviceNotKept: 3, Earlier: []runlog.ReviewItem{item(1, 1)},
 		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, Gate: runlog.GateReview, ReviewerStopped: "gone",
@@ -49,7 +49,7 @@ func TestWhatOutlivesARun(t *testing.T) {
 		}
 	}
 	const (
-		marker  = "Pane WS Environment Model Harness Session Account"
+		marker  = "Pane WS Environment Machine Model Harness Session Account"
 		pushed  = "Branches Forced Followups"
 		agent   = " Blocked Unattended"
 		loop    = "ReviewOwed Rework SpareWS SpareEnvironment ReviewRound Recommendations AdviceNotKept Earlier Decisions "
@@ -88,12 +88,12 @@ func TestWhatOutlivesARun(t *testing.T) {
 		{"to DROPPED", note.Waiting, PhaseRefused, move(note.Dropped, "x"), marker + " Report SpareWS SpareEnvironment Branches Followups"},
 		{"to DROPPED, published", note.InReview, PhasePublished, move(note.Dropped, "x"), marker + " Report Phase Stage " + loop + "Branches Followups"},
 
-		{"reopen by the developer", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByDeveloper, false) }, "SpareWS SpareEnvironment Followups"},
+		{"reopen by the developer", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByDeveloper, false) }, "Machine SpareWS SpareEnvironment Followups"},
 		{"reopen by the developer, its pr open", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByDeveloper, true) },
-			"Rework SpareWS SpareEnvironment Earlier~ Branches Followups"},
-		{"reopen by bosun", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByBosun, false) }, "SpareWS SpareEnvironment Followups"},
+			"Machine Rework SpareWS SpareEnvironment Earlier~ Branches Followups"},
+		{"reopen by bosun", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByBosun, false) }, "Machine SpareWS SpareEnvironment Followups"},
 		{"reopen by bosun, its pr open", note.Done, PhasePublished, func(r *Record) error { return r.Reopen(ByBosun, true) },
-			"Rework SpareWS SpareEnvironment Earlier~ Branches Followups"},
+			"Machine Rework SpareWS SpareEnvironment Earlier~ Branches Followups"},
 
 		{"unclaim", note.Waiting, PhaseRefused, func(r *Record) error {
 			was := r.Clone()
@@ -227,7 +227,7 @@ func TestEnvironmentOutlivesItsCheckoutNoLonger(t *testing.T) {
 	r.Environment = "far"
 	kept("the spare worked in", "", "far")
 	r.WS = ""
-	if kept("with none left", "", ""); r.Environment != "" || r.SpareEnvironment != "" {
-		t.Errorf("environments %q and %q of no checkout", r.Environment, r.SpareEnvironment)
+	if kept("with none left", "", ""); r.Environment != "" || r.SpareEnvironment != "" || r.Machine != "" {
+		t.Errorf("environments %q and %q, machine %q of no checkout", r.Environment, r.SpareEnvironment, r.Machine)
 	}
 }

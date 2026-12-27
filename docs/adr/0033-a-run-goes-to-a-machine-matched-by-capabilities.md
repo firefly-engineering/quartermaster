@@ -60,3 +60,23 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
   the machine interface later.
 - playpen on Linux is playpen's own work, and until it exists a Linux machine offers `host` only.
 - Machines are not chosen by cost, and a run does not move between machines.
+
+## Amendment: what the choice does where two rules meet (2026-12-27)
+
+The decision left these open. The answers were made with its implementation
+([#726](https://github.com/firefly-engineering/quartermaster/issues/726)), and are the developer's to
+confirm on its pull request:
+
+- **A run gets the first accepted isolation that gives it its needs**, not the first its machine
+  offers whatever it lacks. A project that needs nix and accepts playpen, then the host, works on the
+  host of a machine that offers both, as playpen does not allow nix.
+- **A record with a checkout left goes back to its machine**, in the pool still or not, and is refused
+  when that one can no longer take it: an unblock needs the checkout, and no run moves.
+- **A project's own `environment` beats its owner's `isolation`**, so a project that asked for a
+  boundary never loses it to its owner's table.
+- **An issue's labels are read once a machine is configured.** Before, `needs:` labels a repo already
+  uses for something else change nothing.
+- **A machine with no cap is the freest there is**, so of two the first in the pool takes every run.
+- **A label that names no capability refuses the dispatch.** Ignoring it would send the run to a
+  machine that may lack what the issue asked for.
+- **An environment's own cap holds until this machine is configured**, and is not read after.

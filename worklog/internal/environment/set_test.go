@@ -3,6 +3,7 @@ package environment_test
 import (
 	"cmp"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -147,13 +148,28 @@ func TestSetReviewerOfNoEnvironment(t *testing.T) {
 	}
 }
 
+// What a run lacks is asked of its machine and its environment at once.
 func TestLacks(t *testing.T) {
 	t.Parallel()
-	if got := (environment.Allows{}).Lacks([]string{environment.NeedNix}); len(got) != 1 {
-		t.Errorf("lacks %q", got)
-	}
-	if got := environment.Host.Lacks(environment.Needs); len(got) != 0 {
-		t.Errorf("the host lacks %q", got)
+	mac := []string{environment.MacOS, environment.NeedNix, environment.KindPlaypen, environment.KindHost, "claude"}
+	boxed := environment.Allows{}
+	for name, c := range map[string]struct {
+		needs  []string
+		kind   string
+		allows environment.Allows
+		want   []string
+	}{
+		"nothing needed":               {nil, environment.KindPlaypen, boxed, nil},
+		"nix, which the boundary bars": {[]string{"nix", "macos"}, environment.KindPlaypen, boxed, []string{"nix"}},
+		"nix on the host":              {[]string{"nix", "macos", "claude"}, environment.KindHost, environment.Host, nil},
+		"what the machine has not":     {[]string{"linux", "nix", "agy"}, environment.KindHost, environment.Host, []string{"linux", "agy"}},
+		"another isolation":            {[]string{"playpen"}, environment.KindHost, environment.Host, []string{"playpen"}},
+		"the isolation it is":          {[]string{"playpen"}, environment.KindPlaypen, boxed, nil},
+		"no environment known yet":     {[]string{"nix", "playpen", "vm"}, "", boxed, []string{"vm"}},
+	} {
+		if got := environment.Lacks(c.needs, mac, c.kind, c.allows); !slices.Equal(got, c.want) {
+			t.Errorf("%s: lacks %q, want %q", name, got, c.want)
+		}
 	}
 }
 

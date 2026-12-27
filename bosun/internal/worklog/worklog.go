@@ -385,11 +385,16 @@ var ErrFull = errors.New(vocab.EnvironmentFull)
 // run the command the error names, which is no failure.
 var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
 
+// ErrBusy is the error of a fresh dispatch the worklog refused because each machine of its project's
+// pool that could take the run is at its cap or does not answer (ADR 0033): the work waits, which is
+// no failure. A run that no machine of the pool could ever take is one.
+var ErrBusy = errors.New(vocab.MachinesBusy)
+
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
 // into an agent the developer started. A batch's members are claimed with it, and one that someone else
 // has refuses the dispatch, as ErrClaimed; an environment at its cap refuses a fresh one, as ErrFull,
-// and one not prepared for the project, as ErrNotReady.
+// one not prepared for the project, as ErrNotReady, and a pool with no machine free, as ErrBusy.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
 }
@@ -408,6 +413,9 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
 		return notReady{err}
+	}
+	if err != nil && strings.Contains(err.Error(), vocab.MachinesBusy) {
+		return busy{err}
 	}
 	return asClaimed(err)
 }
@@ -438,6 +446,12 @@ type notReady struct{ error }
 
 func (e notReady) Is(target error) bool { return target == ErrNotReady }
 func (e notReady) Unwrap() error        { return e.error }
+
+// busy is the refusal of a pool with no machine free, as the worklog says it, which is ErrBusy.
+type busy struct{ error }
+
+func (e busy) Is(target error) bool { return target == ErrBusy }
+func (e busy) Unwrap() error        { return e.error }
 
 // OpenWorkspace opens the rex workspace of project repo when it has none (`workspace`,
 // workspace_open), and reports whether it did.
@@ -732,6 +746,8 @@ type ProjectConfigs struct {
 	Repos           map[string]ProjectInfo // by owner/repo
 	Wildcards       map[string]ProjectInfo // by owner, from `<owner>/*`
 	FollowupLabel   string                 // the label of filed follow-ups; "" from an older worklog
+	// NeedsLabelPrefix starts an issue's label that adds a need (vocab.Needs); "" for none.
+	NeedsLabelPrefix string
 }
 
 // LinearFor returns the effective Linear mapping of repo: its explicit entry, else its owner's
@@ -801,17 +817,19 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 			Accounts    []string `json:"accounts"`
 			Environment string   `json:"environment"`
 		} `json:"projects"`
-		FollowupLabel string `json:"followup_label"`
+		FollowupLabel    string `json:"followup_label"`
+		NeedsLabelPrefix string `json:"needs_label_prefix"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return ProjectConfigs{}, fmt.Errorf("worklog note projects: %w", err)
 	}
 	pcs := ProjectConfigs{
-		DefaultAccounts: v.DefaultAccounts,
-		AccountKinds:    v.AccountKinds,
-		Repos:           map[string]ProjectInfo{},
-		Wildcards:       map[string]ProjectInfo{},
-		FollowupLabel:   v.FollowupLabel,
+		DefaultAccounts:  v.DefaultAccounts,
+		AccountKinds:     v.AccountKinds,
+		Repos:            map[string]ProjectInfo{},
+		Wildcards:        map[string]ProjectInfo{},
+		FollowupLabel:    v.FollowupLabel,
+		NeedsLabelPrefix: v.NeedsLabelPrefix,
 	}
 	for _, p := range v.Projects {
 		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts, Environment: p.Environment}

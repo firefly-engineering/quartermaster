@@ -21,9 +21,13 @@ type launch struct {
 	id   string // the record's id, for errors
 	repo string // the project, owner/repo
 	ws   string // the run's checkout, whose name the agent bears
-	// claimed is the environment the agent's run was claimed in, as its record keeps it. "" is a new
-	// run, or one whose record does not say: it goes where its project's do (config.Config.Place).
+	// claimed is the environment the agent's run was claimed in, as its record keeps it, or the one
+	// chosen for a new run. "" is a new run nothing was chosen for, or one whose record does not say: it
+	// goes where its project's do (config.Config.Place).
 	claimed string
+	// chosen says package placement chose where the run works (Dispatcher.place), so what its project
+	// needs is not asked again.
+	chosen bool
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
 	// either is none.
 	pane, prevWS string
@@ -99,7 +103,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		switch {
 		case l.review:
 			return nil
-		case l.claimed == "":
+		case l.claimed == "" && !l.chosen:
 			err = Unfit(d.Config, d.Environment, l.repo, harness)
 		case place.Named():
 			err = buildable(d.Config, place.Name)

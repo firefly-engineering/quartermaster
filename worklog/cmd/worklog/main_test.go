@@ -1471,6 +1471,44 @@ worklog config check: projects."p/unnamed" needs nix, which the sandbox of harne
 	}
 }
 
+// `config check` names each project whose needs or isolations no machine of its pool has.
+func TestConfigCheckMachines(t *testing.T) {
+	t.Parallel()
+	code, stderr := checkConfig(t, `[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.ash]
+capabilities = ["macos", "nix", "playpen", "host"]
+[machine.shirka]
+rex = "shirka"
+capabilities = ["linux", "nix", "host"]
+[projects."o/*"]
+pool = ["shirka", "ash"]
+isolation = ["playpen", "host"]
+needs = ["linux", "nix"]
+[projects."o/claude"]
+needs = ["claude"]
+[projects."o/boxed"]
+isolation = ["playpen"]
+[projects."p/unsaid"]
+needs = ["linux"]
+`)
+	want := `worklog config check: projects."o/boxed": no machine of its pool can take it: shirka does not offer playpen; ash lacks linux, nix in playpen
+worklog config check: projects."o/claude": no machine of its pool can take it: shirka lacks claude in host; ash lacks claude in playpen, and claude in host
+worklog config check: projects."p/unsaid": on harness claude, no machine of its pool can take it: ash lacks linux in host
+`
+	if code != 1 || stderr != want {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
+	code, stderr = checkConfig(t, "[projects.\"o/r\"]\nneeds = [\"linux\"]\n")
+	if want := `projects."o/r" needs linux, which this machine is not known to have: declare it`; code != 1 || !strings.Contains(stderr, want) {
+		t.Errorf("with no machine: code %d, stderr:\n%s", code, stderr)
+	}
+}
+
 // checkConfig is `worklog config check` of body, which prints nothing on stdout and looks for no program.
 func checkConfig(t *testing.T, body string) (code int, stderr string) {
 	t.Helper()

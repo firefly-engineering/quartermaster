@@ -265,6 +265,18 @@ func TestDispatchIntoAFullEnvironment(t *testing.T) {
 	}
 }
 
+// TestDispatchWithNoMachineFree: the worklog's wait for a machine is ErrBusy alone.
+func TestDispatchWithNoMachineFree(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: web-9: not dispatched: " + vocab.MachinesBusy + ": ash is at its cap (2/2): ^a, ^b")
+	}, "")
+	err := c.Dispatch(t.Context(), "web-9", Fresh)
+	if !errors.Is(err, ErrBusy) || errors.Is(err, ErrFull) || errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "(2/2)") {
+		t.Errorf("busy: %v", err)
+	}
+}
+
 // TestEnvironments: a project's environment is its entry's, else its owner's, and names its
 // harnesses' preflight.
 func TestEnvironments(t *testing.T) {
