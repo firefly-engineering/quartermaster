@@ -380,10 +380,16 @@ var ErrClaimed = errors.New(vocab.Refused)
 // runs work in is at its cap (ADR 0032): the work waits for a place, which is no failure.
 var ErrFull = errors.New(vocab.EnvironmentFull)
 
+// ErrNotReady is the error of a dispatch the worklog refused because the environment its project's
+// runs work in must be prepared for the project first (ADR 0032): the work waits for the developer to
+// run the command the error names, which is no failure.
+var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
+
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
 // into an agent the developer started. A batch's members are claimed with it, and one that someone else
-// has refuses the dispatch, as ErrClaimed; an environment at its cap refuses a fresh one, as ErrFull.
+// has refuses the dispatch, as ErrClaimed; an environment at its cap refuses a fresh one, as ErrFull,
+// and one not prepared for the project, as ErrNotReady.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
 }
@@ -399,6 +405,9 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 	_, err := c.call(ctx, "dispatch", in)
 	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentFull) {
 		return full{err}
+	}
+	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
+		return notReady{err}
 	}
 	return asClaimed(err)
 }
@@ -422,6 +431,13 @@ type full struct{ error }
 
 func (e full) Is(target error) bool { return target == ErrFull }
 func (e full) Unwrap() error        { return e.error }
+
+// notReady is the refusal of an environment not prepared for the project, as the worklog says it,
+// which is ErrNotReady.
+type notReady struct{ error }
+
+func (e notReady) Is(target error) bool { return target == ErrNotReady }
+func (e notReady) Unwrap() error        { return e.error }
 
 // OpenWorkspace opens the rex workspace of project repo when it has none (`workspace`,
 // workspace_open), and reports whether it did.

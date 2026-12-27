@@ -342,7 +342,8 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 //
 // An `IN_REVIEW` item holds no slot: its idle agent is not running. An unblock moves it to
 // `IN_PROGRESS`, so each takes one slot of the global cap and one of its project's, and is held
-// back, to be tried next pass, when either is full, or its environment is. A dispatch that fails
+// back, to be tried next pass, when either is full, or its environment is, or is not prepared for the
+// project. A dispatch that fails
 // still takes its slot, unless that environment is what refused it. It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
@@ -353,13 +354,16 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 			if it.Repo == repo && it.State == vocab.InReview && it.Marker().Ws != "" {
 				if rit, held := r.gate.holds(repo, it.Tier); held {
 					r.sayHeldItem(repo, it, rit)
+					r.reach(repo, freshWanted)
 					continue // a due ritual covers its agent's login
 				}
 				if why, held := r.quotaHolds(repo, it.Tier); held {
 					r.sayQuotaItem(repo, it, why)
+					r.reach(repo, freshWanted)
 					continue // no channel that may run its tier has headroom
 				}
 				if r.preflightHolds(repo, it.Tier, it.Marker().Model, it.Marker().Harness) {
+					r.reach(repo, freshWanted)
 					continue // its agent could not be launched
 				}
 				items = append(items, it)
@@ -411,6 +415,7 @@ func readFingerprint(pr automerge.Open, checks []automerge.Check, comments []aut
 
 func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.Item, left *slots) {
 	if r.Reviews == nil {
+		r.reach(repo, freshWanted)
 		return // gh is not available: the picks report it for the project's issues
 	}
 	var opens []automerge.Open
@@ -429,7 +434,8 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			return
 		}
 		if busy {
-			continue // its worker is still on it
+			r.reach(repo, freshWanted) // what its PRs lack is not read
+			continue                   // its worker is still on it
 		}
 		if !loaded {
 			var err error
@@ -450,7 +456,9 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			continue
 		}
 		if len(works) == 0 {
-			if !wait { // a mergeability not computed yet is read again next tick
+			if wait { // a mergeability not computed yet is read again next tick
+				r.reach(repo, freshWanted)
+			} else {
 				r.Backoff.Observe(key, fingerprint)
 			}
 			continue
@@ -471,11 +479,12 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			}
 			continue
 		}
+		r.reach(repo, freshWanted)
 		if left.global <= 0 || left.project[repo] <= 0 {
 			continue // a cap is full: the evidence waits for a slot, and the item is due next pass
 		}
-		if r.full[r.environmentKey(repo)] {
-			continue // so is its environment
+		if r.environmentHolds(repo) {
+			continue // so is its environment, or it is not prepared for the project
 		}
 		r.takeSlot(left, repo, it.ID)
 		var instruction string
@@ -497,6 +506,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 				r.waitsOnEnvironment(repo, err)
 				continue
 			}
+			if errors.Is(err, worklog.ErrNotReady) {
+				r.giveSlot(left, repo)
+				r.waitsOnTemplate(repo, err)
+				continue
+			}
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
 		}
@@ -508,6 +522,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 			r.byID[it.ID] = rec
 		}
 		r.changed()
+		r.reach(repo, freshStarts)
 		lines := []string{dispatchLine(it.ID, done+1)}
 		said := make([]string, len(works))
 		for i, w := range works {

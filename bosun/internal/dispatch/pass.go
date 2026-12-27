@@ -189,6 +189,7 @@ func (p Pass) Run(ctx context.Context, cfg config.Config) error {
 	}
 	r.settle(repos, !held)
 	r.settleStale(repos)
+	r.settleTemplates(repos)
 	return errors.Join(r.errs...)
 }
 
@@ -244,8 +245,8 @@ func (r *run) holdPicks(repos []string) bool {
 
 // pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
 // the slots left admit. One that finds a cap full is passed over, not the end of the walk: a later
-// one may belong to a project with room. So is one whose environment is full, whose slot goes to
-// the next.
+// one may belong to a project with room. So is one whose environment is full, or not prepared for
+// the project, whose slot goes to the next.
 func (r *run) pick(ctx context.Context, repos []string, left slots) {
 	var cs []candidate
 	for _, repo := range repos {
@@ -263,7 +264,7 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 		}
 	}
 	for _, c := range cs {
-		if c.kind == implement && r.full[r.environmentKey(c.repo)] || !left.take(c) {
+		if c.kind == implement && r.environmentHolds(c.repo) || !left.take(c) {
 			continue
 		}
 		err := c.run(ctx)
@@ -271,6 +272,9 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 		case errors.Is(err, worklog.ErrFull):
 			left.giveBack(c)
 			r.waitsOnEnvironment(c.repo, err)
+		case c.kind == implement && errors.Is(err, worklog.ErrNotReady): // a triage starts in no environment
+			left.giveBack(c)
+			r.waitsOnTemplate(c.repo, err)
 		case err == nil && c.kind == triage:
 			r.triaged[c.repo] = triageStarted
 		case err != nil && c.kind == triage:
@@ -300,15 +304,79 @@ func (r *run) waitsOnEnvironment(repo string, err error) {
 		r.full = map[string]bool{}
 	}
 	r.full[r.environmentKey(repo)] = true
+	r.reach(repo, freshStarts) // the worklog asks for the template before it counts the places
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	if err := r.say(fmt.Sprintf("dispatch: %s waits on its environment %s: %s", repo, r.cfg.Projects[repo].Environment, first)); err != nil {
 		r.report(err)
 	}
 }
 
+// environmentHolds reports whether the worklog refused a dispatch of project repo this pass that any
+// other fresh one of it would be refused as: its environment is full, or not prepared for it.
+func (r *run) environmentHolds(repo string) bool {
+	return r.full[r.environmentKey(repo)] || r.fresh[repo] == freshWaits
+}
+
+// freshState is what a pass learned of a project's work for a new agent in its environment, of which
+// settleTemplates makes the template event. A later state wins.
+type freshState int
+
+const (
+	freshNone   freshState = iota // none was seen
+	freshWanted                   // some was seen, or may be there, and was not tried
+	freshStarts                   // the project's template is there: a dispatch got past it
+	freshWaits                    // a dispatch was refused for want of it
+)
+
+// reach keeps that project repo's work for a new agent is at state s, unless it is further.
+func (r *run) reach(repo string, s freshState) {
+	if r.fresh == nil {
+		r.fresh = map[string]freshState{}
+	}
+	r.fresh[repo] = max(r.fresh[repo], s)
+}
+
+// waitsOnTemplate keeps that the environment of project repo's runs is not prepared for it, as the
+// worklog's refusal err says, naming the command, and says so once: nothing more of the project goes
+// into it this pass, and the environment's other projects go on.
+func (r *run) waitsOnTemplate(repo string, err error) {
+	if r.fresh[repo] == freshWaits {
+		return
+	}
+	r.reach(repo, freshWaits)
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	if err := r.say(fmt.Sprintf("dispatch: %s waits on its template: %s", repo, first)); err != nil {
+		r.report(err)
+	}
+}
+
+// settleTemplates raises the template event of each project whose dispatch was refused for want of its
+// template, and clears that of one whose dispatch was not, or that has nothing waiting: all its issues
+// were listed, no work seen was held back untried, no run is between two stages, whose next agent only
+// the worklog's refresh starts, and nothing failed. Of any other the pass cannot tell, and the event
+// stays. An unblock in backoff had nothing to do at its last check. One switched off has nothing waiting.
+func (r *run) settleTemplates(repos []string) {
+	for _, it := range r.day.Items {
+		if it.State == vocab.InProgress && it.Phase == vocab.PhaseAwaiting {
+			r.reach(it.Repo, freshWanted)
+		}
+	}
+	for _, repo := range repos {
+		switch st := r.fresh[repo]; {
+		case st == freshWaits:
+			r.Events.Raise(events.TemplateMissing(r.cfg.Projects[repo].Environment, repo))
+		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil:
+			r.Events.Clear(events.Template, repo)
+		}
+	}
+	for _, repo := range r.Off {
+		r.Events.Clear(events.Template, repo)
+	}
+}
+
 // skipped keeps that the ready issue ref of project repo was skipped for reason, which is
 // unexpected. Every skip that is not said here is an expected one: a cap, an environment's
-// included, a quota, a preflight, an open blocker, a claimed record, a ritual, or its project
+// included, a template not made, a quota, a preflight, an open blocker, a claimed record, a ritual, or its project
 // switched off.
 func (r *run) skipped(ref tracker.Ref, repo, reason string) {
 	r.skips = append(r.skips, stale.Skip{Ref: ref.String(), ID: vocab.RecordID(ref), Repo: repo, Reason: reason})
@@ -437,6 +505,8 @@ type run struct {
 	errs            []error
 	// full holds the environments the worklog refused a dispatch into for want of room (environmentKey).
 	full map[string]bool
+	// fresh is how far each project's work for a new agent got (settleTemplates).
+	fresh map[string]freshState
 	// saidPreflight holds the failing harnesses whose hold the report has said, by worklog.PreflightKey.
 	saidPreflight map[string]bool
 	failed        map[string]error       // the first failure of each project, which the error event names
@@ -901,6 +971,7 @@ func (r *run) holds(repo, tier, what string) bool {
 // implement is the candidate that starts the work of m alone: a new work item and its fresh
 // dispatch, or the fresh dispatch of the `TODO` item an earlier pass left.
 func (r *run) implement(m member) (candidate, bool) {
+	r.reach(m.repo, freshWanted)
 	ref := m.issue.Ref.String()
 	tier, _, _, _ := tierOf(m.issue, r.cfg.Projects[m.repo].Dispatch.Tier)
 	// The preflight is asked of the channel the record itself resolves to: its own tier, and the
@@ -929,6 +1000,7 @@ func (r *run) implement(m member) (candidate, bool) {
 			return fmt.Errorf("dispatch: %s: ^%s stays TODO: %w", ref, id, err)
 		}
 		r.changed()
+		r.reach(m.repo, freshStarts)
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", ref, id, m.repo))
 	}
 	return c, true

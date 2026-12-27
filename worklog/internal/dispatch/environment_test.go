@@ -3,17 +3,21 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -286,4 +290,92 @@ func TestAdmitRefusesAChangedRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
+}
+
+const prepareBox = "run `worklog environment prepare box o/r`"
+
+// A new agent whose environment is not prepared for its project is refused before anything is closed,
+// made or claimed, at each stage that starts one there: a fresh dispatch, one again, a response, a
+// rework and a run sent back. Its review, in another environment, goes on, and so does all of it once the
+// environment is prepared.
+func TestNotReadyRefusesBeforeAnythingChanges(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	own, reviewer := f.apart(t, config.KindPlaypen) // no agent runs in a vm yet, whose reviewer is apart
+	f.d.Environment = environment.Set{Default: reviewer, ByName: map[string]environment.Environment{"box": own},
+		Name: func(string, string) string { return "box" }, Reviews: func(string) string { return "" }}
+	ctx := t.Context()
+	fresh := func() error {
+		_, err := f.d.Dispatch(ctx, date, ref(t, "o/r#11"), Fresh, "")
+		return err
+	}
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	refused := func(what string, start func() error) {
+		t.Helper()
+		own.NotReady("o/r", prepareBox)
+		defer own.NotReady("o/r", "")
+		records, writes, prepared := f.records(t), f.rex.Writes(), len(own.Prepared())
+		err := start()
+		if !errors.Is(err, environment.ErrNotReady) || !strings.Contains(err.Error(), vocab.EnvironmentNotReady) || !strings.Contains(err.Error(), prepareBox) ||
+			strings.Contains(err.Error(), vocab.Refused) || strings.Contains(err.Error(), vocab.EnvironmentFull) {
+			t.Errorf("%s: err %v, want it not ready", what, err)
+		}
+		if f.records(t) != records || f.rex.Writes() != writes || len(own.Prepared()) != prepared || !missing(ws+reworkSuffix) {
+			t.Errorf("%s: something changed; rex writes %q", what, strings.TrimPrefix(f.rex.Writes(), writes))
+		}
+	}
+
+	refused("fresh", fresh)
+	if !missing(ws) {
+		t.Error("a checkout was made")
+	}
+	own.NotReady("x/y", "another project's")
+	if err := fresh(); err != nil {
+		t.Fatal(err)
+	}
+	pane := f.rec(t, "r-11").Pane
+	f.rex.Edit(func(s *rextest.State) { s.Block(pane).Status = rex.Idle }) // so its tab may close
+
+	stage := StageRun{ID: "r-11", Repo: "o/r", WS: ws, Pane: pane, Prompt: "Answer it."}
+	refused("response", func() error { _, err := f.d.Stage(ctx, stage); return err })
+	refused("rework", func() error {
+		_, err := f.d.Rework(ctx, ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"})
+		return err
+	})
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	refused("fresh again", fresh)
+	f.set(t, "r-11", func(r *record.Record) {
+		r.State, r.Phase, r.Gate = note.Waiting, record.PhaseRefused, publish.GateDeny
+		r.Summary = record.RefusedPrefix + " deny: a.txt"
+	})
+	refused("sent back", func() error { _, err := f.d.SendBack(ctx, date, "r-11"); return err })
+
+	own.NotReady("o/r", prepareBox)
+	if _, err := f.d.Review(ctx, ReviewRun{ID: "r-11", Repo: "o/r", WS: ws, Pane: pane, Prompt: "Judge it."}); err != nil {
+		t.Errorf("its review: %v", err)
+	}
+}
+
+// An environment that is full and not prepared for the project says the second, which bosun's reading of
+// the first relies on; and one that is prepared no more by the time the agent is says so alike.
+func TestNotReadyBeforeFullAndAtPrepare(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := f.inEnvironment(t)
+	f.names(config.Environment{Kind: config.KindPlaypen, Max: 1})
+	f.d.Config.Account = minted
+	f.members(t)
+	f.running(t, "r-1")
+	env.NotReady("o/r", prepareBox)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !errors.Is(err, environment.ErrNotReady) || errors.Is(err, ErrFull) {
+		t.Errorf("full too: %v", err)
+	}
+
+	f.names(config.Environment{Kind: config.KindPlaypen})
+	env.NotReady("o/r", "")
+	env.Fail(fmt.Errorf("%w: %s", environment.ErrNotReady, prepareBox))
+	before := f.records(t)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !errors.Is(err, environment.ErrNotReady) || f.records(t) != before {
+		t.Errorf("at Prepare: %v", err)
+	}
 }

@@ -607,13 +607,26 @@ func TestEnvironment(t *testing.T) {
 		t.Errorf("allows %+v", a)
 	}
 	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}
-	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); err == nil || !strings.Contains(err.Error(), "has no template ready") {
-		t.Errorf("with no template: %v", err)
+	_, atPrepare := f.vm.Prepare(t.Context(), environment.Run{Checkout: c})
+	for what, err := range map[string]error{"asked": f.vm.ReadyFor(t.Context(), "o/r"), "at Prepare": atPrepare} {
+		if !errors.Is(err, environment.ErrNotReady) || !strings.Contains(err.Error(), "run `worklog environment prepare far o/r`") {
+			t.Errorf("with no template, %s: %v", what, err)
+		}
 	}
 	if got := f.ours(prefix); len(got) != 0 {
 		t.Errorf("it built %q", got)
 	}
 	f.build(t, "o/r")
+	if err := f.vm.ReadyFor(t.Context(), "o/r"); err != nil {
+		t.Errorf("with its template: %v", err)
+	}
+	hung := f.vm
+	hung.at.Bounds.List = 10 * time.Millisecond
+	f.Edit(func(s *vmtest.State) { s.TartHung = true })
+	if err := hung.ReadyFor(t.Context(), "o/r"); err == nil || errors.Is(err, environment.ErrNotReady) {
+		t.Errorf("a tart that does not answer, which preparing does not help: %v", err)
+	}
+	f.Edit(func(s *vmtest.State) { s.TartHung = false })
 	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); !errors.Is(err, environment.ErrNoRuns) {
 		t.Errorf("err %v", err)
 	}

@@ -332,3 +332,18 @@ func TestRefresh(t *testing.T) {
 		t.Errorf("refresh = %+v", r)
 	}
 }
+
+// TestDispatchIntoAnEnvironmentNotReady: the worklog's refusal for want of a project's template is
+// ErrNotReady, however it is wrapped, and no other refusal.
+func TestDispatchIntoAnEnvironmentNotReady(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: worklog: web-9: not dispatched: " + vocab.EnvironmentNotReady + ": run `worklog environment prepare box o/web`")
+	}, "")
+	for _, mode := range []string{Fresh, Session} {
+		err := c.Dispatch(t.Context(), "web-9", mode)
+		if !errors.Is(err, ErrNotReady) || errors.Is(err, ErrFull) || errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "prepare box o/web") {
+			t.Errorf("not ready: %v", err)
+		}
+	}
+}

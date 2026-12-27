@@ -140,3 +140,22 @@ a run could still be published unreviewed because its project's configuration ch
 A record without the key follows the configuration, with the refusal above for one already at its review.
 That is a record from before the key, and also a run claimed with no review stage: it is reviewed if its
 project is given one later, and can lose it again.
+
+## Amendment: an environment is asked whether it is ready for a project (2026-12-27)
+
+"The worklog asks it five things and assumes no more" is now six. The template amendment has a run wait for
+its template, but preflight is given harnesses and no project, so only prepare found one missing, after the
+checkout was made. [#719](https://github.com/firefly-engineering/quartermaster/issues/719) left two ways
+open, a preflight given the project or an error of the dispatch's own. This takes some of both, and is
+the developer's to confirm on its pull request:
+
+- **The sixth question is whether the environment is ready for a project.** A `vm` answers by the template of
+  the project's trunk; a playpen and the host always are. Preflight stays about harnesses.
+- **It is asked before anything is closed, made or claimed, and before the cap is counted**, at every start
+  of an agent there: a fresh dispatch and each later stage. So a refusal at the cap says that the template
+  is there. A lock that changes after the question is refused by prepare, with the same error.
+- **The refusal is an error of its own, naming the command that ends the wait**, `worklog environment
+  prepare <name> <owner/repo>`. That command also takes a project that has moved elsewhere, while an open run
+  of it was claimed in the environment.
+- **The wait is the project's alone.** A full environment holds every project's work in it; a missing template
+  holds one project, and the environment's others go on.

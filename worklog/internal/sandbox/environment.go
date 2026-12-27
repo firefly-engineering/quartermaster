@@ -63,6 +63,9 @@ func (unbounded) Preflight(_ context.Context, harnesses ...string) []environment
 	return make([]environment.Readiness, len(harnesses))
 }
 
+// ReadyFor implements environment.Environment: the host is as it is.
+func (unbounded) ReadyFor(context.Context, string) error { return nil }
+
 // Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
 // it is.
 func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, error) {
@@ -111,6 +114,9 @@ func (b boundary) Preflight(_ context.Context, harnesses ...string) []environmen
 
 // errNoState is a playpen with nowhere to keep a run's policy.
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+
+// ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
+func (boundary) ReadyFor(context.Context, string) error { return nil }
 
 // Prepare implements environment.Environment. The launch holds its profile's Lock until it has
 // started.

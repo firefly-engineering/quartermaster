@@ -575,7 +575,7 @@ A ready issue that does not start, tick after tick, is otherwise only a line in 
 `[dispatch] stale_after` set (a positive Go duration; no default), each ready issue the pass
 skips has a reason that is one of two kinds, decided where the skip is made:
 
-- **expected**: a cap is full, a [quota](#quota) or a [preflight](#preflight) holds the harness,
+- **expected**: a cap is full, the project's [template](#caps) is not made, a [quota](#quota) or a [preflight](#preflight) holds the harness,
   the issue has an open [blocker](#blocked-issues), its record is claimed (`IN_PROGRESS`,
   `IN_REVIEW`, `WAITING`), its project is switched off, or a [ritual](#rituals) is due;
 - **unexpected**: everything else, among them a `TODO` record of another kind than `issue`, a
@@ -643,6 +643,21 @@ prints one line, `dispatch: o/web waits on its environment box: ` and the refusa
 runs holding the places; it dispatches nothing more into that environment this tick, whatever the
 project, and gives the slot to the next candidate. An unblock is refused alike, and its evidence
 waits for the next tick. This is an expected skip too: no event, no failed tick.
+
+An environment may also have to be prepared for a project first, as a `vm` whose template for the
+project's `flake.lock` is not made ([spec §3](spec.md#3-configuration)). The worklog refuses the
+dispatch before anything is made, before it counts the places, and bosun tells it by its text too. The
+wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and the
+refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches nothing more
+of that project into its environment this tick, gives the slot back, and goes on with the others, those of the same
+environment included. It is an expected skip, for a pick and an unblock alike: no failed tick, no stale-skip
+clock, no backoff. A triage works in the project's session, so it never waits for this. No tick ends this wait, though, only you: it raises one `template` [event](#events) per
+project. The event closes once a dispatch of the project gets past that check, or a tick finds none of the
+project's work waiting for one. A tick that cannot tell (a full cap, a hold, a due ritual, a failure, a run
+between two stages) leaves the event open, so it may outlast the preparation until the next try. A
+rework or response that waits is `refresh`'s to start: it raises no event, and the tick prints `refresh`'s
+warning, one for each run. No dispatch meets this wait yet, as every one into a `vm` is held or refused
+for want of runs in a guest ([Preflight](#preflight)).
 
 ### Backpressure
 
@@ -1153,7 +1168,7 @@ summary `stuck: unblocked 3 times today` and prints one line saying so. It is th
 
 An `IN_REVIEW` item holds no slot ([Caps](#caps)), but its unblock moves it to `IN_PROGRESS`, so
 each unblock takes one slot of the global cap and one of its project's, before the picks see
-what is left. With either full, the unblock is held and the item is due again next pass. A
+what is left. With either full, or the project's [template](#caps) not made, the unblock is held and the item is due again next pass. A
 dispatch that fails still takes its slot. The step hands the free slots to the picks as a value: the [threshold](#backpressure) on
 `IN_REVIEW` items is a check in front of the picks alone, and leaves unblocking to run.
 
@@ -1460,6 +1475,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
+| `template` | `bosun-template-<project>` | the project's work waits for its environment to be [prepared for it](#caps) | ``bosun waits to dispatch in o/r, environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

@@ -95,6 +95,7 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 // takes one slot, and is held back by what holds its own tier.
 func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 	repo, tier := best.repo, ms[0].tier
+	r.reach(repo, freshWanted)
 	if slices.ContainsFunc(ms, func(m member) bool { return m.tier != tier }) {
 		tier = mixedTier
 	}
@@ -145,6 +146,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 			return fmt.Errorf("dispatch: %s: ^%s is not started: %w", what, b.ID, err)
 		}
 		r.changed()
+		r.reach(repo, freshStarts)
 		return r.say(fmt.Sprintf("dispatch: %s: dispatched ^%s in %s", what, b.ID, repo))
 	}
 	return c, true

@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // Environment is one kind of place a run's agent works in, for the configuration it was made with.
@@ -21,9 +23,14 @@ type Environment interface {
 	// in their order: together, so that an environment looks once at what they share. It makes
 	// nothing a run uses, and what it waits on is bounded.
 	Preflight(ctx context.Context, harnesses ...string) []Readiness
+	// ReadyFor is nil when a new agent of project repo can be prepared, as far as the project goes,
+	// and an ErrNotReady when the developer must prepare the environment for it first. It is asked
+	// before anything is closed, made or claimed for the agent, and makes nothing itself.
+	ReadyFor(ctx context.Context, repo string) error
 	// Prepare readies r's agent: the tools, the minted credentials, the read-only grants and the
 	// files. What it returns is the launch line, and all a rex tab needs to run it. An error leaves
-	// nothing to undo, and nothing for Launch.Started to be called on.
+	// nothing to undo, and nothing for Launch.Started to be called on. It is an ErrNotReady when what
+	// ReadyFor found is there no more.
 	Prepare(ctx context.Context, r Run) (Launch, error)
 	// Collect hands over the work of the run in c, whether or not it is there yet: nothing is read
 	// before a method of what it returns is called.
@@ -103,6 +110,10 @@ type Launch struct {
 // ErrRefused is what a launch the environment itself refused is, whatever its text: starting it
 // again would be refused again.
 var ErrRefused = errors.New("the environment refused the run")
+
+// ErrNotReady is an environment that lacks what the runs of a project start from. The work waits until
+// the developer makes it, with the command the error names; trying again before that changes nothing.
+var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
 
 // Collected is a run's work as it leaves the environment, its commits and the files its stages
 // leave, each by transfer: the caller is given no path to them, so an environment that shares no

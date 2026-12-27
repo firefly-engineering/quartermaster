@@ -19,7 +19,7 @@ import (
 // environmentVerb is `worklog environment prepare [--config <file>] <name> [<owner/repo>]` (spec
 // §9.2): it builds what the runs of the vm environment called name start from, its base and the
 // template of the project, or of every project the config lists that names it, and prints what it did.
-// A project that does not name it is refused, and an owner whose table does is told of, as its projects
+// A project that does not name it is refused, unless an open run of it was claimed there, and an owner whose table does is told of, as its projects
 // are not listed. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
 func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if len(args) == 0 || args[0] != "prepare" {
@@ -45,7 +45,11 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		v, err = vm.New(cfg, name, vmPaths(h, hostTools(h)))
 	}
 	if in, _ := cfg.EnvironmentOf(repo); err == nil && repo != "" && in != name {
-		err = fmt.Errorf("no run of %s would use it: its environment is %q, not %q", repo, in, name)
+		// A run claimed there before its project moved still starts its later agents there.
+		open, listErr := deps(cfg, h).OpenRunIn(repo, name)
+		if !open {
+			err = errors.Join(fmt.Errorf("no run of %s would use it: its environment is %q, not %q, and no open run of it was claimed there", repo, in, name), listErr)
+		}
 	}
 	if err == nil {
 		say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }

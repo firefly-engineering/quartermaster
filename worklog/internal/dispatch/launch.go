@@ -78,7 +78,8 @@ func (u *unprompted) Error() string {
 func (u *unprompted) Unwrap() error { return u.err }
 
 // launch starts l's agent. In order: the channel, whether its environment can take it (Unfit), its
-// preflight and l.check, which refuse before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
+// preflight, whether it is ready for the project (environment.ErrNotReady) and l.check, which refuse
+// before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
 // is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken.
 func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
@@ -151,6 +152,11 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		}
 		if lacks := env.Preflight(ctx, on.HarnessName)[0].Failures; len(lacks) > 0 {
 			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
+		}
+		// Before l.check, so before the cap (Dispatcher.admit): bosun takes a refusal at the cap to
+		// say that this one passed.
+		if err := env.ReadyFor(ctx, l.repo); err != nil {
+			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 	}
 	if l.check != nil {

@@ -6,10 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // fakeTart keeps each machine as a file in $0's directory's vms, and the one running in vms.on; `run`
@@ -163,6 +165,50 @@ environment = "open"
 		t.Errorf("stdout %q", stdout)
 	}
 	templates("good", "last", "unlisted")
+}
+
+// A project that moved to another environment is still prepared in the one an open run of it was claimed
+// in, as that run's later agents start there; a finished run, another project's or one claimed elsewhere
+// does not count, and a record that does not read is told of.
+func TestEnvironmentPrepareMovedProject(t *testing.T) {
+	t.Parallel()
+	const claimed = "state: IN_REVIEW\nenvironment: guest\nws: /ws/o/moved/issue-1\n"
+	for name, tt := range map[string]struct {
+		record string
+		code   int
+		stderr string
+	}{
+		"open":              {claimed, 0, ""},
+		"finished":          {strings.Replace(claimed, "IN_REVIEW", "DONE", 1), 1, "no open run of it was claimed there"},
+		"another project's": {strings.Replace(claimed, "o/moved", "o/other", 1), 1, "no open run of it was claimed there"},
+		"claimed elsewhere": {strings.Replace(claimed, "guest", "open", 1), 1, "no open run of it was claimed there"},
+		"unreadable":        {"state: [\n", 1, "r-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			vault := t.TempDir()
+			h, bin, cfg := guestHost(t, "[projects.\"o/moved\"]\nenvironment = \"open\"\n[vault]\nrepo = "+strconv.Quote(vault)+"\n")
+			for path, body := range map[string]string{
+				filepath.Join(h.cwd, "o", "moved", "flake.lock"):      "{}",
+				filepath.Join(vault, "worklog", record.Dir, "r-1.md"): "---\nkind: issue\ntitle: t\n" + tt.record + "---\n",
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, stderr := runHost(t, h, tt.code, "environment", "prepare", "--config", cfg, "guest", "o/moved")
+			if !strings.Contains(stderr, tt.stderr) || tt.code == 0 && stderr != "" {
+				t.Errorf("stderr %q, want %q", stderr, tt.stderr)
+			}
+			made, err := filepath.Glob(filepath.Join(bin, "vms", "qm-vm-template-*"))
+			if err != nil || (len(made) == 1) != (tt.code == 0) {
+				t.Errorf("templates %q, err %v", made, err)
+			}
+		})
+	}
 }
 
 // `worklog environment prepare` builds the base with the programs on PATH and prints what it did,

@@ -140,7 +140,7 @@ func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Re
 // lacks is Preflight's failures. There is always one while no agent runs in a guest
 // (environment.ErrNoRuns), so bosun holds the work instead of trying dispatches that are refused. The
 // builder is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it.
-// That a project has no template is not seen here, as no project is given: only Prepare refuses it.
+// That a project has no template is not seen here, as no project is given: ReadyFor says it.
 func (v VM) lacks(ctx context.Context) (failures []string) {
 	if err := v.ready(); err != nil {
 		return []string{err.Error()}
@@ -168,13 +168,20 @@ func (v VM) lacks(ctx context.Context) (failures []string) {
 	return append(failures, environment.ErrNoRuns.Error())
 }
 
-// Prepare implements environment.Environment: it refuses every run, one whose template is not ready
-// for that. It never makes one: that takes minutes.
-func (v VM) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
+// ReadyFor implements environment.Environment: repo's template must be there. It never makes one:
+// that takes minutes.
+func (v VM) ReadyFor(ctx context.Context, repo string) error {
 	if err := v.ready(); err != nil {
-		return environment.Launch{}, err
+		return err
 	}
-	if _, _, err := v.templateReady(ctx, r.Repo); err != nil {
+	_, _, err := v.templateReady(ctx, repo)
+	return err
+}
+
+// Prepare implements environment.Environment: it refuses every run, one whose template is not ready
+// for that, as the lock may have changed since ReadyFor.
+func (v VM) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
+	if err := v.ReadyFor(ctx, r.Repo); err != nil {
 		return environment.Launch{}, err
 	}
 	return environment.Launch{}, environment.ErrNoRuns
@@ -259,8 +266,8 @@ func (v VM) trunk(ctx context.Context, repo string) (dir, rev string, t template
 		base: strings.TrimPrefix(base, basePrefix), repo: label(name)}, nil
 }
 
-// templateReady is repo's template for its trunk's flake.lock, and every machine there is; an error
-// saying how to make it when it is not there.
+// templateReady is repo's template for its trunk's flake.lock, and every machine there is; an
+// environment.ErrNotReady saying how to make it when it is not there.
 func (v VM) templateReady(ctx context.Context, repo string) (template, []machine, error) {
 	_, _, t, err := v.trunk(ctx, repo)
 	if err != nil {
@@ -268,8 +275,8 @@ func (v VM) templateReady(ctx context.Context, repo string) (template, []machine
 	}
 	all, err := v.list(ctx)
 	if err == nil && !has(all, t.name()) {
-		err = fmt.Errorf("environment %q has no template ready for the flake.lock of %s's trunk: run `worklog environment prepare %s %s`, which takes minutes",
-			v.name, repo, v.name, repo)
+		err = fmt.Errorf("%w: environment %q has no template ready for the flake.lock of %s's trunk: run `worklog environment prepare %s %s`, which takes minutes",
+			environment.ErrNotReady, v.name, repo, v.name, repo)
 	}
 	return t, all, err
 }
