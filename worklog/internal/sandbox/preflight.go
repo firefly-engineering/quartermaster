@@ -13,16 +13,12 @@ import (
 )
 
 // Preflight is what a sandboxed launch of harness lacks on env's PATH, one line each, none when
-// it lacks nothing or the harness is not sandboxed: the harness's program, nix, the configured
-// playpen command and the program of each minter of its account. A program that is a `#!` script
+// it lacks nothing: the harness's program, nix, command, the environment's playpen, and the program of each minter of its account. A program that is a `#!` script
 // is a warning, not a failure: a wrapper launches when what it runs lies under the harness's
 // sandbox_toolchain, which the script is not read to find out. It only reads files: nothing is
 // started, minted or fetched.
-func Preflight(cfg config.Config, env []string, harness string) (failures, warnings []string) {
+func Preflight(cfg config.Config, command string, env []string, harness string) (failures, warnings []string) {
 	h := cfg.Harness[harness]
-	if h.Sandbox == "" {
-		return nil, nil
-	}
 	need := func(what, name string) (string, bool) {
 		path, err := resolve(name, env)
 		if err != nil {
@@ -40,7 +36,7 @@ func Preflight(cfg config.Config, env []string, harness string) (failures, warni
 		}
 	}
 	need("tool", "nix")
-	need("playpen.command", cfg.Playpen.Command)
+	need("playpen.command", command)
 	account := cfg.Account[h.AccountName()]
 	for _, m := range []struct {
 		what string

@@ -237,7 +237,8 @@ func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
 	switch store {
 	case environment.Gone:
 		// Its bookmarks would be looked for among the project's own, where another's may have the name.
-		return nil, errors.New("the run's checkout is gone, and its commits with it")
+		return nil, fmt.Errorf("the run's checkout is gone: put %s back, or, when it was a workspace of the project, "+
+			"whose repository still has the run's commits, push them by hand; a clone's went with it", rec.WS)
 	case environment.Own:
 		if err := d.fetchRun(ctx, checkout, p.dir, rec.WS, run); err != nil {
 			return nil, fmt.Errorf("fetching the run's commits: %w", err)

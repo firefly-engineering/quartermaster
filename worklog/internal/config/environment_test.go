@@ -81,12 +81,8 @@ environment = "far"
 	if got := cfg.RunAccounts("o/open"); !slices.Equal(got, []string{"claude", "omp"}) {
 		t.Errorf("o/open may run on %q", got)
 	}
-	in := cfg.Within("box")
-	if in.Playpen.Command != home+"/bin/playpen" || in.Harness["claude"].Sandbox != SandboxPlaypen || in.Harness["pi"].Sandbox != "" {
-		t.Errorf("within box: playpen %q, harnesses %+v", in.Playpen.Command, in.Harness)
-	}
-	if cfg.Playpen.Command != "playpen" || cfg.Harness["claude"].Sandbox != "" {
-		t.Error("Within changed the config it was made from")
+	if box, none := cfg.PlaypenCommand("box"), cfg.PlaypenCommand(""); box != home+"/bin/playpen" || none != "playpen" {
+		t.Errorf("playpen is %q in box, %q in none", box, none)
 	}
 }
 

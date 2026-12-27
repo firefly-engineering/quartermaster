@@ -32,10 +32,8 @@ func TestPreflight(t *testing.T) {
 	}
 	cfg := func(command, minter string) config.Config {
 		return config.Config{
-			Playpen: config.Playpen{Command: "playpen"},
 			Harness: map[string]config.Harness{
-				"glm":  {Kind: "claude", Command: command, Sandbox: config.SandboxPlaypen},
-				"bare": {Kind: "claude", Command: "absent"},
+				"glm": {Kind: "claude", Command: command},
 			},
 			Account: map[string]config.Account{"claude": {ModelMinter: []string{minter}, GitHubMinter: []string{"mint"}}},
 		}
@@ -57,7 +55,6 @@ func TestPreflight(t *testing.T) {
 		warns   []string
 	}{
 		{"all present", cfg("", "mint"), env, "glm", nil, nil},
-		{"unsandboxed", cfg("", "mint"), nil, "bare", nil, nil},
 		{"nothing on PATH", cfg("", "mint"), []string{"PATH=/nowhere:/none"}, "glm", []string{
 			"harness glm: program claude not found on PATH (2 entries)",
 			"harness glm: tool nix not found on PATH (2 entries)",
@@ -80,7 +77,7 @@ func TestPreflight(t *testing.T) {
 		{"an absent sandbox_command", sandboxed("claude", "/no/claude"), env, "glm", []string{"harness glm: program /no/claude does not exist"}, nil},
 		{"not executable", cfg(plain, "mint"), env, "glm", []string{"harness glm: program " + plain + " is not an executable file"}, nil},
 	} {
-		got, warns := Preflight(c.cfg, c.env, c.harness)
+		got, warns := Preflight(c.cfg, "playpen", c.env, c.harness)
 		if !slices.Equal(got, c.want) || !slices.Equal(warns, c.warns) {
 			t.Errorf("%s: got %q and %q, want %q and %q", c.name, got, warns, c.want, c.warns)
 		}

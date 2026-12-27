@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 )
 
@@ -29,12 +28,6 @@ type HarnessPreflight struct {
 // preflight checks, with their environment, that each sandboxed harness can be launched.
 func (d Deps) preflight(context.Context, PreflightInput) (PreflightOutput, error) {
 	return PreflightOutput{Harnesses: Preflights(d.Config, d.Environment)}, nil
-}
-
-// CheckEnvironments is what a dispatch would refuse of cfg's environments, for `worklog config check`
-// (dispatch.CheckEnvironments).
-func CheckEnvironments(cfg config.Config, envs environment.Environments) []error {
-	return dispatch.CheckEnvironments(cfg, envs)
 }
 
 // Preflights is the preflight of every harness of cfg in each of envs that a run may start it in.

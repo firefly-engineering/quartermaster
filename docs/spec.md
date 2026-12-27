@@ -310,7 +310,8 @@ The environment a project names decides for all its `fresh` dispatches, whatever
 even on a harness that sets `sandbox`. A project that names none has each run follow its harness's
 `sandbox`. A session's agent is in no environment. Whether a run is sandboxed is read from the
 config each time, not kept on the record: change a project's environment while it has no run open,
-or a sandboxed run's report is no longer read.
+or a sandboxed run's report is no longer read. `refresh` warns of such a run once it has a report not
+applied yet, or waits on the publisher, for as long as the config stays so.
 
 `max`, for any kind, caps the runs with an agent running in the environment, whatever their projects:
 the records bosun's caps count ([bosun.md](bosun.md#dispatch)). A `fresh` dispatch over it is refused
@@ -1628,7 +1629,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
      found at the path is reused as it is, and so is a workspace or worktree there, whatever the
      harness's `sandbox` is by then.
-     A checkout reused by a sandboxed harness has any `.quartermaster/report.json` left by the run
+     A checkout that is reused has any `.quartermaster/report.json` left by the run
      before removed before the agent starts, without following a symlink or running git or jj in
      the checkout (a `.quartermaster` that is not a directory is refused), and claiming the record
      clears its `report` hash (put back on a failed prompt paste), so the new run's report is
@@ -1865,7 +1866,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `[[` `]]` removed, so nothing the dashboard renders from it is clickable; each bookmark is
      checked against the branches collect lists, playpen's with `git ls-remote --heads <ws>` run in the project's main checkout, never in the
      clone (jj and git load a clone's own config, which the worker writes), and must be a branch
-     head of the clone (a jj clone is colocated, so its bookmarks are), listed once; a title is one line. A
+     head of the clone (a jj clone is colocated, so its bookmarks are), listed once; a title is one line. What collect could not hand over for the environment's own
+     failure (a file that cannot be read, a kind not built) is no fault of the report's: a rework is
+     not given up for it, and recommendations it keeps back leave the publish to be retried. A
      report that fails a check is skipped with why, and the record is left as it is while its worker
      works. Once that worker is `idle` or `done`, the record goes to `WAITING` with `stalled: report
      skipped: <why>; worker idle in pane <pane>` (the reason cut to plain text as a summary is), or,

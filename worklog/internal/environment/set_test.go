@@ -18,12 +18,12 @@ func TestSet(t *testing.T) {
 	set := environment.Set{Default: other, ByName: map[string]environment.Environment{"box": box},
 		Name: func(repo string) string { return names[repo] }}
 	for _, repo := range []string{"o/boxed", "o/none"} {
-		if _, err := set.Prepare(t.Context(), environment.Run{Checkout: environment.Checkout{Repo: repo, Name: "issue-1", Path: t.TempDir()}}); err != nil {
-			t.Fatal(err)
+		if left := set.Remove(environment.Checkout{Repo: repo, Name: "issue-1", Path: t.TempDir()}); len(left) != 0 {
+			t.Fatal(left)
 		}
 	}
-	if len(box.Prepared()) != 1 || box.Prepared()[0].Repo != "o/boxed" || len(other.Prepared()) != 1 {
-		t.Errorf("box prepared %+v, the default %+v", box.Prepared(), other.Prepared())
+	if len(box.Removed()) != 1 || box.Removed()[0].Repo != "o/boxed" || len(other.Removed()) != 1 {
+		t.Errorf("box removed %+v, the default %+v", box.Removed(), other.Removed())
 	}
 	for _, c := range []struct {
 		get  func(string) (environment.Environment, error)
@@ -37,19 +37,18 @@ func TestSet(t *testing.T) {
 
 	far := environment.Checkout{Repo: "o/far", Name: "issue-1", Path: t.TempDir()}
 	run := set.Collect(far)
-	_, prepared := set.Prepare(t.Context(), environment.Run{Checkout: far})
 	_, stored := run.Store(t.Context())
 	_, branches := run.Branches(t.Context())
 	_, file := run.File(t.Context(), environment.Report, 1)
 	_, forRepo := set.For("o/far")
 	_, named := set.Named("vm")
-	for what, err := range map[string]error{"prepare": prepared, "store": stored, "branches": branches, "file": file,
+	for what, err := range map[string]error{"store": stored, "branches": branches, "file": file,
 		"fetch": run.Fetch(t.Context(), t.TempDir()), "for": forRepo, "named": named} {
 		if !errors.Is(err, environment.ErrNone) {
 			t.Errorf("%s of a run whose environment was never made: %v", what, err)
 		}
 	}
-	if left := set.Remove(far); len(left) != 1 || !strings.Contains(left[0], `environment "vm"`) || len(other.Removed()) != 0 {
+	if left := set.Remove(far); len(left) != 1 || !strings.Contains(left[0], `environment "vm"`) || len(other.Removed()) != 1 {
 		t.Errorf("remove left %q; the default removed %+v", left, other.Removed())
 	}
 }

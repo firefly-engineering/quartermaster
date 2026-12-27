@@ -1,6 +1,7 @@
 package run
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,5 +54,14 @@ func TestReadRecommendations(t *testing.T) {
 	nowhere := playpen(Deps{}, "").Collect(environment.Checkout{Repo: "o/r", Name: "issue-1"})
 	if _, _, err := readRecommendations(t.Context(), nowhere); err == nil {
 		t.Error("read with nowhere for a reviewer")
+	}
+}
+
+// An environment that cannot hand the file over is an error, to try again, and no fault of the file's.
+func TestReadRecommendationsOfNoEnvironment(t *testing.T) {
+	t.Parallel()
+	run := environment.Set{}.Collect(environment.Checkout{Repo: "o/r", Name: "issue-1"})
+	if r, fault, err := readRecommendations(t.Context(), run); !errors.Is(err, environment.ErrNone) || r != nil || fault != "" {
+		t.Errorf("%+v, %q, %v", r, fault, err)
 	}
 }

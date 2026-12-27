@@ -65,20 +65,9 @@ func boxedKind(kind string) bool { return kind == quota.KindClaude || kind == qu
 
 func noProgram(argv []string) bool { return len(argv) == 0 || argv[0] == "" }
 
-// Within is c as the playpen environment called name sees it: its command, and sandbox set on
-// every harness it can run and on no other.
-func (c Config) Within(name string) Config {
-	c.Playpen.Command = cmp.Or(c.Environment[name].Command, c.Playpen.Command)
-	hs := maps.Clone(c.Harness)
-	for n, h := range hs {
-		h.Sandbox = ""
-		if c.Boxable(n) {
-			h.Sandbox = SandboxPlaypen
-		}
-		hs[n] = h
-	}
-	c.Harness = hs
-	return c
+// PlaypenCommand is the playpen executable of the playpen environment called name.
+func (c Config) PlaypenCommand(name string) string {
+	return cmp.Or(c.Environment[name].Command, c.Playpen.Command)
 }
 
 // RunAccounts is the accounts a fresh dispatch of repo may draw on: its perimeter, less, when its

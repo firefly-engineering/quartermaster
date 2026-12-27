@@ -22,9 +22,14 @@ type Paths struct {
 	System            string
 }
 
-// New is playpen's environment (ADR 0032) for cfg's harnesses and projects, on host's programs.
+// New is playpen's environment (ADR 0032) for cfg's projects that name none, on host's programs: it
+// runs the harnesses that set sandbox.
 func New(cfg config.Config, host hosttools.Tools, at Paths) environment.Environment {
-	return boundary{cfg: cfg, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
+	return newBoundary(cfg, host, at, cfg.Playpen.Command, func(harness string) bool { return cfg.Harness[harness].Sandbox != "" })
+}
+
+func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command string, runs func(harness string) bool) boundary {
+	return boundary{cfg: cfg, command: command, runs: runs, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
 }
 
 // Environments are cfg's environments: playpen's for the projects that name none, and one for each
@@ -36,8 +41,8 @@ func Environments(cfg config.Config, host hosttools.Tools, at func(command strin
 	for name, e := range cfg.Environment {
 		switch e.Kind {
 		case config.KindPlaypen:
-			in := cfg.Within(name)
-			out.ByName[name] = New(in, host, at(in.Playpen.Command))
+			command := cfg.PlaypenCommand(name)
+			out.ByName[name] = newBoundary(cfg, host, at(command), command, cfg.Boxable)
 		case config.KindHost:
 			out.ByName[name] = unbounded{out.Default}
 		}
@@ -65,8 +70,10 @@ func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, 
 // boundary is Playpen as an environment.Environment: it finds in cfg what a Run needs of the
 // configuration.
 type boundary struct {
-	cfg config.Config
-	p   Playpen
+	cfg     config.Config
+	command string                    // its playpen executable, as configured
+	runs    func(harness string) bool // whether it runs the harness of that name
+	p       Playpen
 }
 
 // Allows implements environment.Environment. Playpen confines what an agent can read, write and
@@ -82,8 +89,11 @@ func (b boundary) Allows() environment.Allows {
 // Preflight implements environment.Environment: Preflight's lines, and the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer.
 func (b boundary) Preflight(harness string) (failures, warnings []string) {
-	failures, warnings = Preflight(b.cfg, b.p.Host.Env, harness)
-	if b.cfg.Harness[harness].Sandbox != "" && (b.p.Dir == "" || b.p.Agents == "") {
+	if !b.runs(harness) {
+		return nil, nil
+	}
+	failures, warnings = Preflight(b.cfg, b.command, b.p.Host.Env, harness)
+	if b.p.Dir == "" || b.p.Agents == "" {
 		failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
 	}
 	return failures, warnings

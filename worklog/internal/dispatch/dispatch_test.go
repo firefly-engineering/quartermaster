@@ -1396,9 +1396,6 @@ func (b *box) For(repo string) (environment.Environment, error)     { return b.n
 func (b *box) Named(name string) (environment.Environment, error)   { return b.now().Named(name) }
 func (b *box) Collect(c environment.Checkout) environment.Collected { return b.now().Collect(c) }
 func (b *box) Remove(c environment.Checkout) []string               { return b.now().Remove(c) }
-func (b *box) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
-	return b.now().Prepare(ctx, r)
-}
 
 // inEnvironment makes the fixture's harness a claude one that runs in a fake environment, with
 // nothing of playpen: o/r has a trunk and an origin to clone.
@@ -2328,7 +2325,11 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	ctx := context.Background()
 	// Another run of the project, whose agent has not reported yet.
 	other := environment.Run{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-12", Path: t.TempDir()}, Harness: "glm"}
-	before, err := f.box.Prepare(ctx, other)
+	env, err := f.box.For("o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := env.Prepare(ctx, other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2352,7 +2353,7 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	// Bounds a wait for a lock that was kept; long, as it covers all of Prepare on a busy machine.
 	short, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	again, err := f.box.Prepare(short, other)
+	again, err := env.Prepare(short, other)
 	if err != nil {
 		t.Fatalf("the failed dispatch kept the profile's lock: %v", err)
 	}

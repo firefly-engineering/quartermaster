@@ -412,9 +412,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		res.Reused = reused
 		left = "workspace " + ws + " is left in place"
-		// A sandboxed run starts with no report from the run before, so refresh never confuses an
-		// earlier report with this run's.
-		if reused && boxed {
+		// A run starts with no report from the one before, so refresh never takes an earlier report
+		// for this run's: an unsandboxed one writes none, and one left would look like its own.
+		if reused {
 			if err := removeReport(ws); err != nil {
 				return false, fmt.Errorf("removing the previous run's report: %w", err)
 			}

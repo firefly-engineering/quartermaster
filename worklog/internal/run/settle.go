@@ -159,6 +159,9 @@ func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.
 		res.Record = rec
 		o = d.judge(ctx, rec, members, ask, &res)
 	} else if !ask.Publish {
+		if w := d.unboxed(ctx, rec); w != "" {
+			res.Warnings = append(res.Warnings, w)
+		}
 		o = d.stopped(ctx, rec, "", &res)
 	}
 	if o == nil {
@@ -213,8 +216,30 @@ func joinReasons(reasons ...string) string {
 // reports through its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
 // again (vocab.PhaseTraits).
 func (d Deps) has(rec *record.Record) bool {
-	return d.Boxed != nil && d.Boxed(rec) &&
-		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))
+	return d.Boxed != nil && d.Boxed(rec) && readsReport(rec)
+}
+
+// readsReport reports whether rec is at a point where its worker's report would be read.
+func readsReport(rec *record.Record) bool {
+	return rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec)
+}
+
+// unboxed warns of a sandboxed run the configuration no longer sandboxes, as when its project was
+// moved to the host with the run open: no refresh reads its report or publishes its changes. The
+// record does not say where its run works, so it is told by what only a sandboxed run leaves, a
+// report not applied yet or a wait on the publisher. "" for any other.
+func (d Deps) unboxed(ctx context.Context, rec *record.Record) string {
+	if d.Boxed == nil || rec.WS == "" || d.Boxed(rec) {
+		return ""
+	}
+	switch open := rec.State == note.InProgress || rec.State == note.Waiting; {
+	case open && rec.AwaitsPublisher():
+	case readsReport(rec) && d.readReport(ctx, rec, rec.Report).reason == "":
+	default:
+		return ""
+	}
+	return rec.ID + ": its run was sandboxed and, by the configuration, no longer is, so its report is not read and " +
+		"its changes are not published: name its project's sandboxed environment again until the run is finished"
 }
 
 // asked reports whether ask has anything to do with rec's run.

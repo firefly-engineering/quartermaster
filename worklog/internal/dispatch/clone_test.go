@@ -307,9 +307,13 @@ func TestFreshReusesEitherKind(t *testing.T) {
 		h.Sandbox = ""
 		f.d.Config.Harness["glm"] = h
 		f.set(t, "r-11", waiting)
+		write(t, filepath.Join(f.root, "o", "r", "issue-11", publish.ReportFile), "{}")
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 		if err != nil || !res.Reused || !checkout.IsClone(res.Workspace) {
 			t.Fatalf("%+v %v", res, err)
+		}
+		if !missing(filepath.Join(res.Workspace, publish.ReportFile)) {
+			t.Error("the report of the run before is left, as if this one's")
 		}
 	})
 	t.Run("a workspace, the sandbox now on", func(t *testing.T) {

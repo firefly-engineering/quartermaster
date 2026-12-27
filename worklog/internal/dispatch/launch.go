@@ -115,12 +115,12 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 	}
+	var env environment.Environment // a sandboxed run's
 	if boxed {
 		if d.Environment == nil {
 			return none, fmt.Errorf("%s: not dispatched: no environment to sandbox its agent in", l.id)
 		}
-		env, err := d.Environment.For(l.repo)
-		if err != nil {
+		if env, err = d.Environment.For(l.repo); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 		if lacks, _ := env.Preflight(on.HarnessName); len(lacks) > 0 {
@@ -195,7 +195,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	// the wait.
 	var over []func([]byte) error
 	if boxed {
-		line, err := d.Environment.Prepare(ctx, environment.Run{
+		line, err := env.Prepare(ctx, environment.Run{
 			Checkout: CheckoutAt(l.ws),
 			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.

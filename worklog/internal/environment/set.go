@@ -6,19 +6,17 @@ import (
 	"fmt"
 )
 
-// Runs is where runs work, each in its own project's environment: all a caller needs that has a run
-// already.
+// Runs is where runs work, each in its own project's environment, for a caller that has a run
+// already: it collects and removes them, and can start none.
 type Runs interface {
-	// Prepare is Environment.Prepare, in the environment of r's project.
-	Prepare(ctx context.Context, r Run) (Launch, error)
 	// Collect is Environment.Collect, for the environment of c's project.
 	Collect(c Checkout) Collected
 	// Remove is Environment.Remove, for the environment of c's project.
 	Remove(c Checkout) (left []string)
 }
 
-// Environments are the configured environments. What an environment answers of itself, Allows and
-// Preflight, is asked of one of them, which For or Named gives.
+// Environments are the configured environments. A run is prepared by one of them, and what an
+// environment answers of itself, Allows and Preflight, asked of it, which For or Named gives.
 type Environments interface {
 	Runs
 	// For is the environment of repo's runs; an ErrNone when there is none.
@@ -58,15 +56,6 @@ func (s Set) For(repo string) (Environment, error) {
 		return s.Named("")
 	}
 	return s.Named(s.Name(repo))
-}
-
-// Prepare implements Runs.
-func (s Set) Prepare(ctx context.Context, r Run) (Launch, error) {
-	e, err := s.For(r.Repo)
-	if err != nil {
-		return Launch{}, err
-	}
-	return e.Prepare(ctx, r)
 }
 
 // Collect implements Runs: with no environment, each method of what it returns says so.
