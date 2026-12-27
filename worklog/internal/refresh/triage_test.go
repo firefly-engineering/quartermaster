@@ -736,8 +736,8 @@ func TestTriageClosesItsAgentsTab(t *testing.T) {
 			v.add("r-1", fm)
 			router := tracker.Router{GitHub: gh}
 			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos(),
-				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+				Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+				Models:    []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
 			_, skipped, err := v.apply(plan)
 			if err != nil {
 				t.Fatal(err)
@@ -786,8 +786,8 @@ func TestWhichRepoTriageRefresh(t *testing.T) {
 			v.add("which-repo-eng-1", fm)
 			router := tracker.Router{GitHub: gh, Linear: lin}
 			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos(),
-				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+				Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+				Models:    []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
 			_, skipped, err := v.apply(plan)
 			if err != nil {
 				t.Fatal(err)
@@ -839,8 +839,8 @@ func TestTriageClosesReplacedAgentsTabs(t *testing.T) {
 			v.add("r-1", "state: "+c.state+"\nkind: "+c.kind+"\nrepo: o/r\nref: o/r#1\ntitle: one\npane: w1/p2\nold_panes: [w1/p1, w1/p9, w1/p2]\n")
 			router := tracker.Router{GitHub: gh}
 			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: repos(),
-				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+				Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+				Models:    []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
 			if _, _, err := v.apply(plan); err != nil {
 				t.Fatal(err)
 			}

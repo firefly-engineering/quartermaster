@@ -9,6 +9,7 @@ package environment
 import (
 	"context"
 	"errors"
+	"slices"
 )
 
 // Environment is one kind of place a run's agent works in, for the configuration it was made with.
@@ -148,3 +149,17 @@ type Network string
 
 // NetworkOpen is every host: credentials may be confined, traffic is not.
 const NetworkOpen Network = "open"
+
+// Host is what an agent with no boundary may do: all the developer may.
+var Host = Allows{Nix: true, Network: NetworkOpen, SharedStore: true}
+
+// NeedNix is the need of a project whose work evaluates and builds with nix.
+const NeedNix = "nix"
+
+// Needs is what a project may say its runs need of their environment.
+var Needs = []string{NeedNix}
+
+// Lacks is those of needs that a does not allow, in order. A need it does not know is one.
+func (a Allows) Lacks(needs []string) []string {
+	return slices.DeleteFunc(slices.Clone(needs), func(n string) bool { return n == NeedNix && a.Nix })
+}

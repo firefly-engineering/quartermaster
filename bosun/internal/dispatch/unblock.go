@@ -342,8 +342,8 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 //
 // An `IN_REVIEW` item holds no slot: its idle agent is not running. An unblock moves it to
 // `IN_PROGRESS`, so each takes one slot of the global cap and one of its project's, and is held
-// back, to be tried next pass, when either is full. A dispatch that fails still takes its slot.
-// It never starts a second agent in a checkout: the worklog closes the
+// back, to be tried next pass, when either is full, or its environment is. A dispatch that fails
+// still takes its slot, unless that environment is what refused it. It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	r.pruneWatched(repos)
@@ -474,6 +474,9 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		if left.global <= 0 || left.project[repo] <= 0 {
 			continue // a cap is full: the evidence waits for a slot, and the item is due next pass
 		}
+		if r.full[r.environmentKey(repo)] {
+			continue // so is its environment
+		}
 		r.takeSlot(left, repo, it.ID)
 		var instruction string
 		if len(prs) == 1 {
@@ -487,6 +490,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 				if err := r.say(fmt.Sprintf("dispatch: %s: unblock ^%s skipped: it was claimed or finished meanwhile", repo, it.ID)); err != nil {
 					r.report(err)
 				}
+				continue
+			}
+			if errors.Is(err, worklog.ErrFull) {
+				r.giveSlot(left, repo)
+				r.waitsOnEnvironment(repo, err)
 				continue
 			}
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))

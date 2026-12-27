@@ -1384,12 +1384,16 @@ type box struct {
 	at   sandbox.Paths
 }
 
-func (b *box) now() environment.Environment { return sandbox.New(b.d.Config, b.host, b.at) }
-
-func (b *box) Allows() environment.Allows { return b.now().Allows() }
-func (b *box) Preflight(harness string) (failures, warnings []string) {
-	return b.now().Preflight(harness)
+func (b *box) now() environment.Environments {
+	return sandbox.Environments(b.d.Config, b.host, func(command string) sandbox.Paths {
+		at := b.at
+		at.Exe = command
+		return at
+	})
 }
+
+func (b *box) For(repo string) (environment.Environment, error)     { return b.now().For(repo) }
+func (b *box) Named(name string) (environment.Environment, error)   { return b.now().Named(name) }
 func (b *box) Collect(c environment.Checkout) environment.Collected { return b.now().Collect(c) }
 func (b *box) Remove(c environment.Checkout) []string               { return b.now().Remove(c) }
 func (b *box) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
@@ -1490,10 +1494,39 @@ func TestFreshSandboxPreflight(t *testing.T) {
 
 // A sandboxed harness's fresh agent is typed as playpen's run of the harness's program, by its
 // absolute path, with the generated policy and the project's profile.
+// It is the same line whether the harness's sandbox key says so or the project's environment does.
 func TestFreshSandboxed(t *testing.T) {
 	t.Parallel()
+	for name, by := range map[string]func(*fixture){
+		"by the sandbox key": func(*fixture) {},
+		"by the project's environment": func(f *fixture) {
+			f.names(config.Environment{Kind: config.KindPlaypen})
+		},
+		"by an environment with a playpen of its own": func(f *fixture) {
+			f.names(config.Environment{Kind: config.KindPlaypen, Command: f.d.Config.Playpen.Command})
+			f.d.Config.Playpen.Command = "/no/playpen"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testFreshSandboxed(t, by)
+		})
+	}
+}
+
+// names has o/r's owner name an environment, box, as env, and drops the harness's sandbox key.
+func (f *fixture) names(env config.Environment) {
+	h := f.d.Config.Harness["glm"]
+	h.Sandbox = ""
+	f.d.Config.Harness["glm"] = h
+	f.d.Config.Environment = map[string]config.Environment{"box": env}
+	f.d.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: "box"}}
+}
+
+func testFreshSandboxed(t *testing.T, by func(*fixture)) {
 	f := newFixture(t)
 	playpen, claude, dir := f.sandboxed(t)
+	by(f)
 	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 		t.Fatal(err)
 	}

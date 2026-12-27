@@ -259,7 +259,11 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		}
 		return res, nil
 	}
-	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, Instruction(pr, comments, v.Config.Harness[r.Harness].Sandbox != ""))
+	repo, err := dispatch.ProjectOf(r)
+	if err != nil {
+		return Result{}, err
+	}
+	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, Instruction(pr, comments, v.Config.Boxed(repo, r.Harness)))
 	if err != nil {
 		if alive {
 			return Result{}, fmt.Errorf("a fresh agent did not start: %w", err)
@@ -290,10 +294,10 @@ func (v Reviewer) workerHarness(r *record.Record) config.Harness {
 }
 
 // sandboxed reports whether r's live worker runs inside a sandbox (ADR 0025): only a fresh
-// dispatch (r.WS set) on a harness that sets Sandbox does, matching refresh's report reader.
-// A session agent (r.WS empty) is never wrapped, even when its harness opts into playpen.
+// dispatch does, as refresh's report reader has it. A session agent (r.WS empty) is never
+// wrapped, whatever its project's environment or its harness's sandbox.
 func (v Reviewer) sandboxed(r *record.Record) bool {
-	return r.WS != "" && v.Config.Harness[r.Harness].Sandbox != ""
+	return dispatch.Boxed(v.Config, r)
 }
 
 // merge asks whether to merge pr, and does only on `y`. The PR is merged alone with

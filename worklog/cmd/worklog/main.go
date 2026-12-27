@@ -34,6 +34,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -378,7 +379,8 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 
 // configVerb is `worklog config check [--config <file>]`: it loads the configuration as every
 // other verb does, prints nothing but a line per deprecated key and exits 0 when it loads, and
-// prints the loader's error and exits 1 otherwise. It touches no vault, state directory, checkout or program on PATH.
+// prints the loader's error, or what a dispatch would refuse of its environments, and exits 1
+// otherwise. It touches no vault, state directory, checkout or program on PATH.
 func configVerb(args []string, stderr io.Writer, h host) int {
 	if len(args) == 0 || args[0] != "check" {
 		return usage(stderr)
@@ -397,6 +399,15 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
+		return 1
+	}
+	// What a dispatch would refuse is refused here; only what an environment allows is asked of it,
+	// so its programs are not looked for.
+	envs := sandbox.Environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} })
+	if errs := dispatch.CheckEnvironments(cfg, envs); len(errs) > 0 {
+		for _, err := range errs {
+			_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
+		}
 		return 1
 	}
 	for _, w := range cfg.Warnings {
@@ -427,15 +438,17 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	code := 0
-	box := runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})
-	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
-		failures, warnings := box.Preflight(name)
-		for _, line := range failures {
-			_, _ = fmt.Fprintln(stdout, line)
+	for _, p := range tools.Preflights(cfg, runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})) {
+		in := ""
+		if p.Environment != "" {
+			in = "environment " + p.Environment + ": "
+		}
+		for _, line := range p.Failures {
+			_, _ = fmt.Fprintln(stdout, in+line)
 			code = 1
 		}
-		for _, line := range warnings {
-			_, _ = fmt.Fprintln(stdout, "warning:", line)
+		for _, line := range p.Warnings {
+			_, _ = fmt.Fprintln(stdout, "warning:", in+line)
 		}
 	}
 	return code
@@ -791,12 +804,14 @@ func stateDir(h host, elem ...string) string {
 	return filepath.Join(append([]string{base}, elem...)...)
 }
 
-// runEnvironment is where sandboxed runs work (ADR 0032), playpen's: playpen.command found on
-// PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
+// runEnvironment is where sandboxed runs work (ADR 0032), each in the environment its project names:
+// playpen's, its command found on PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
 // own agent state directories under the same base, as playpen derives them.
-func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environment {
-	return sandbox.New(cfg, ht, sandbox.Paths{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), Home: h.home,
-		Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")})
+func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environments {
+	return sandbox.Environments(cfg, ht, func(command string) sandbox.Paths {
+		return sandbox.Paths{Exe: h.path(command), Nix: h.path("nix"), Home: h.home,
+			Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")}
+	})
 }
 
 // ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its

@@ -1392,7 +1392,7 @@ func TestPublishReview(t *testing.T) {
 	if r := cfg.StagesFor("o/r").Review; r.Tier != ReviewTier || !slices.Equal(r.Docs, DefaultReviewDocs) {
 		t.Errorf("review stage %+v", r)
 	}
-	if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], `projects."o/*".publish.review is deprecated`) ||
+	if len(cfg.Warnings) != 3 || !strings.Contains(cfg.Warnings[0], `projects."o/*".publish.review is deprecated`) ||
 		!strings.Contains(cfg.Warnings[0], `projects."o/*".stages.review`) || !strings.Contains(cfg.Warnings[1], `projects."x/y".stages.review`) {
 		t.Errorf("warnings %q", cfg.Warnings)
 	}
@@ -1701,7 +1701,7 @@ func TestStages(t *testing.T) {
 			t.Errorf("%s: %+v", repo, r)
 		}
 	}
-	if len(cfg.Warnings) != 0 || cfg.Stages.OptOutLabel != DefaultOptOutLabel || DefaultOptOutLabel != "no-stages" {
+	if len(cfg.Warnings) != 1 || cfg.Stages.OptOutLabel != DefaultOptOutLabel || DefaultOptOutLabel != "no-stages" {
 		t.Errorf("warnings %q, label %q", cfg.Warnings, cfg.Stages.OptOutLabel)
 	}
 	if cfg, err := Load(Options{Home: home, Config: write(t, "[stages]\nopt_out_label = \"quick\"\n")}); err != nil || cfg.Stages.OptOutLabel != "quick" {

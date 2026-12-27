@@ -41,3 +41,36 @@ github_minter = ["mint"]
 		t.Errorf("code %d, stdout %q, stderr %q", code, out.String(), errb.String())
 	}
 }
+
+// Each playpen environment is checked for each harness it can run, sandbox key or not, and says so.
+func TestPreflightEnvironment(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.environ = []string{"PATH=" + t.TempDir()}
+	cfg := filepath.Join(h.cwd, "worklog.toml")
+	if err := os.WriteFile(cfg, []byte(`[harness.claude]
+kind = "claude"
+[harness.pi]
+kind = "omp"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[environment.box]
+kind = "playpen"
+command = "other-playpen"
+[environment.open]
+kind = "host"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"preflight", "--config", cfg}, &out, &errb, h)
+	if code != 1 || !strings.Contains(out.String(), "other-playpen") {
+		t.Errorf("code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	for line := range strings.Lines(out.String()) {
+		if !strings.HasPrefix(line, "environment box: harness claude: ") {
+			t.Errorf("line %q", line)
+		}
+	}
+}

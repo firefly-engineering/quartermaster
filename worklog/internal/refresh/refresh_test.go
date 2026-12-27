@@ -1006,8 +1006,8 @@ func TestFinishingRefreshClosesTabAndCheckout(t *testing.T) {
 			gh.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 1}, Title: "one"})
 			router := tracker.Router{GitHub: gh}
 			plan := v.gather(Reconciler{Tracker: router, Sources: router, Rex: rx.Client(), Projects: projects,
-				Run:    run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-				Models: []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
+				Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+				Models:    []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}})
 			if _, skipped, err := v.apply(plan); err != nil || len(skipped) != 0 {
 				t.Fatalf("apply err=%v skipped=%+v", err, skipped)
 			}

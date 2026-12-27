@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -38,9 +39,15 @@ func sandboxedWS(t *testing.T, report string) string {
 	return ws
 }
 
+// boxedBy says a record's run is sandboxed by its harness's sandbox key alone (dispatch.Boxed).
+func boxedBy(harnesses map[string]config.Harness) func(*record.Record) bool {
+	cfg := config.Config{Harness: harnesses}
+	return func(r *record.Record) bool { return dispatch.Boxed(cfg, r) }
+}
+
 func sandboxedReconciler(t *testing.T) Reconciler {
 	return Reconciler{Rex: rextest.New(t).Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
-		Run: run.Settings{Harnesses: map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}}}
+		Run: run.Settings{Boxed: boxedBy(map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}})}}
 }
 
 // The runs are settled once and reported among the other changes in record-id order, a batch

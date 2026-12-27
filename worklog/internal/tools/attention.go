@@ -94,8 +94,8 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		}
 		v := InSessionView{Pane: a.Pane, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
 		if r, ok := byPane[a.Pane]; ok {
-			if !blocked.WaitsOnDeveloper(r, d.Config.Harness, now, after) {
-				if blocked.Untimed(r, d.Config.Harness) {
+			if !blocked.WaitsOnDeveloper(r, d.boxed, now, after) {
+				if blocked.Untimed(r, d.boxed) {
 					out.Warnings = append(out.Warnings, fmt.Sprintf("pane %s of %s reports blocked and no refresh has timed it yet: it is listed once a refresh has seen it blocked longer than [refresh] blocked_after; if this lasts, refresh is not running or cannot write blocked-panes.json", a.Pane, r.ID))
 				}
 				continue

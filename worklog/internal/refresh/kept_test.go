@@ -167,10 +167,10 @@ func TestKeptTabsTriage(t *testing.T) {
 	})
 
 	rec := Reconciler{
-		Rex:      rx.Client(),
-		Models:   []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
-		Run:      run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-		KeptTabs: &KeptTabs{Dir: dir, Now: func() time.Time { return now }},
+		Rex:       rx.Client(),
+		Models:    []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
+		Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+		KeptTabs:  &KeptTabs{Dir: dir, Now: func() time.Time { return now }},
 	}
 	recs := []*record.Record{
 		{ID: "web-9", State: note.Done, Kind: record.KindTriage, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 9}, AgentRun: record.AgentRun{Pane: "w1/p1"}},
@@ -224,10 +224,10 @@ func TestKeptTabsMultiPaneClearsClock(t *testing.T) {
 	}
 
 	rec := Reconciler{
-		Rex:      rx.Client(),
-		Models:   []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
-		Run:      run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-		KeptTabs: &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
+		Rex:       rx.Client(),
+		Models:    []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
+		Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+		KeptTabs:  &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
 	}
 	recs := []*record.Record{
 		{ID: "web-9", State: note.Done, Kind: record.KindTriage, Repo: "acme/web", Ref: tracker.Ref{Repo: "acme/web", N: 9}, AgentRun: record.AgentRun{Pane: "w1/p1"}},
@@ -312,12 +312,12 @@ func TestKeptTabsOldPanes(t *testing.T) {
 
 	gitOK := func(context.Context, ...string) ([]byte, error) { return nil, nil }
 	rec := Reconciler{
-		Rex:      rx.Client(),
-		Git:      gitOK,
-		Projects: config.Projects{Root: "/src"},
-		Models:   []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
-		Run:      run.Settings{Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}}},
-		KeptTabs: &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
+		Rex:       rx.Client(),
+		Git:       gitOK,
+		Projects:  config.Projects{Root: "/src"},
+		Models:    []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "claude"}}}},
+		Harnesses: map[string]config.Harness{"claude": {Kind: "claude"}},
+		KeptTabs:  &KeptTabs{Dir: dir, After: 15 * time.Minute, Now: func() time.Time { return now }},
 	}
 	// web-1 starts with only old pane w1/p1; web-2 is open so its old pane w1/p3 must not report.
 	recs := []*record.Record{

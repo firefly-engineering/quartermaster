@@ -376,10 +376,14 @@ const (
 // bosun's (ADR 0021).
 var ErrClaimed = errors.New(vocab.Refused)
 
+// ErrFull is the error of a fresh dispatch the worklog refused because the environment its project's
+// runs work in is at its cap (ADR 0032): the work waits for a place, which is no failure.
+var ErrFull = errors.New(vocab.EnvironmentFull)
+
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
 // into an agent the developer started. A batch's members are claimed with it, and one that someone else
-// has refuses the dispatch, as ErrClaimed.
+// has refuses the dispatch, as ErrClaimed; an environment at its cap refuses a fresh one, as ErrFull.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
 }
@@ -393,6 +397,9 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 		in["instruction"] = instruction
 	}
 	_, err := c.call(ctx, "dispatch", in)
+	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentFull) {
+		return full{err}
+	}
 	return asClaimed(err)
 }
 
@@ -409,6 +416,12 @@ type claimed struct{ error }
 
 func (e claimed) Is(target error) bool { return target == ErrClaimed }
 func (e claimed) Unwrap() error        { return e.error }
+
+// full is the refusal of an environment at its cap, as the worklog says it, which is ErrFull.
+type full struct{ error }
+
+func (e full) Is(target error) bool { return target == ErrFull }
+func (e full) Unwrap() error        { return e.error }
 
 // OpenWorkspace opens the rex workspace of project repo when it has none (`workspace`,
 // workspace_open), and reports whether it did.
@@ -524,29 +537,37 @@ func (c *Client) Reports(ctx context.Context) (map[string]string, error) {
 // Preflight is one harness's answer to [Client.Preflight], one line each: what its sandboxed
 // launch lacks, and what may get it refused.
 type Preflight struct {
-	Failures []string `json:"failures"`
-	Warnings []string `json:"warnings"`
+	Harness     string   `json:"harness"`
+	Environment string   `json:"environment"` // the configured environment the launch is in; "" for the harness's own sandbox key's
+	Failures    []string `json:"failures"`
+	Warnings    []string `json:"warnings"`
+}
+
+// PreflightKey names harness in the configured environment called environment, as
+// `<environment>/<harness>`; the harness alone for "", its own sandbox key's.
+func PreflightKey(environment, harness string) string {
+	if environment == "" {
+		return harness
+	}
+	return environment + "/" + harness
 }
 
 // Preflight is what each harness's sandboxed launch lacks on the worklog's PATH, which is
-// bosun's (`preflight`): every configured harness by name.
+// bosun's (`preflight`): every configured harness by PreflightKey.
 func (c *Client) Preflight(ctx context.Context) (map[string]Preflight, error) {
 	out, err := c.call(ctx, "preflight", map[string]any{})
 	if err != nil {
 		return nil, err
 	}
 	var v struct {
-		Harnesses []struct {
-			Harness string `json:"harness"`
-			Preflight
-		} `json:"harnesses"`
+		Harnesses []Preflight `json:"harnesses"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return nil, fmt.Errorf("worklog note preflight: %w", err)
 	}
 	hm := make(map[string]Preflight, len(v.Harnesses))
 	for _, h := range v.Harnesses {
-		hm[h.Harness] = h.Preflight
+		hm[PreflightKey(h.Environment, h.Harness)] = h
 	}
 	return hm, nil
 }
@@ -671,6 +692,8 @@ type Linear struct {
 type ProjectInfo struct {
 	Linear   *Linear
 	Accounts []string // effective perimeter; nil when omitted (older worklog)
+	// Environment is the environment its runs work in (ADR 0032); "" when it names none.
+	Environment string
 }
 
 // ProjectConfigs is what `worklog note projects` returns: each declared project and `<owner>/*`
@@ -712,6 +735,17 @@ func (p ProjectConfigs) AccountsFor(repo string) []string {
 	return p.DefaultAccounts
 }
 
+// EnvironmentFor returns the environment repo's runs work in: its explicit entry's, which the
+// worklog has merged with its owner's, else its owner's `<owner>/*` one; "" for none.
+func (p ProjectConfigs) EnvironmentFor(repo string) string {
+	if r, ok := lookupFold(p.Repos, repo); ok {
+		return r.Environment
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	w, _ := lookupFold(p.Wildcards, owner)
+	return w.Environment
+}
+
 func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
 	if v, ok := m[key]; ok {
 		return v, true
@@ -735,9 +769,10 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		DefaultAccounts []string          `json:"default_accounts"`
 		AccountKinds    map[string]string `json:"account_kinds"`
 		Projects        []struct {
-			Repo     string   `json:"repo"`
-			Linear   *Linear  `json:"linear"`
-			Accounts []string `json:"accounts"`
+			Repo        string   `json:"repo"`
+			Linear      *Linear  `json:"linear"`
+			Accounts    []string `json:"accounts"`
+			Environment string   `json:"environment"`
 		} `json:"projects"`
 		FollowupLabel string `json:"followup_label"`
 	}
@@ -752,7 +787,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		FollowupLabel:   v.FollowupLabel,
 	}
 	for _, p := range v.Projects {
-		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts}
+		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts, Environment: p.Environment}
 		if owner, star, ok := strings.Cut(p.Repo, "/"); ok && star == "*" {
 			pcs.Wildcards[owner] = info
 		} else {

@@ -342,3 +342,15 @@ func TestQuotaEventPerQuota(t *testing.T) {
 		t.Errorf("log %q", n.log)
 	}
 }
+
+// A harness that fails its preflight in a configured environment has an event of its own.
+func TestPreflightFailedInAnEnvironment(t *testing.T) {
+	t.Parallel()
+	e := events.PreflightFailed("box", "claude", []string{"harness claude: tool nix not found"})
+	if e.Kind != "preflight-claude-in-box" || !strings.Contains(e.Title, "harness claude in environment box, its preflight fails: tool nix") {
+		t.Errorf("event %+v", e)
+	}
+	if k := events.PreflightKind("", "claude"); k != "preflight-claude" {
+		t.Errorf("kind %q", k)
+	}
+}

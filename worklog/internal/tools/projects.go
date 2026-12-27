@@ -20,7 +20,9 @@ type ProjectLinear struct {
 type ProjectConfig struct {
 	Repo     string         `json:"repo" jsonschema:"owner/repo, or <owner>/* for an owner table"`
 	Linear   *ProjectLinear `json:"linear,omitempty" jsonschema:"the project's Linear mapping, absent when its issues are its repo's"`
-	Accounts []string       `json:"accounts" jsonschema:"the accounts the project's work may use (ADR 0024), sorted"`
+	Accounts []string       `json:"accounts" jsonschema:"the accounts a fresh dispatch of the project may use (ADR 0024), sorted: its perimeter, less those the playpen environment it names cannot run on"`
+	// Environment is the environment the project or its owner names.
+	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032); absent when it names none, and each harness's sandbox key decides"`
 }
 
 // ProjectsReadOutput is projects_read's result.
@@ -44,7 +46,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 	}
 	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
 		w := d.Config.Projects.Wildcards[owner]
-		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(d.Config.WildcardAccounts(owner))}
+		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(d.Config.RunAccounts(owner + "/*")), Environment: w.Environment}
 		if l := w.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}
@@ -52,7 +54,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 	}
 	for _, repo := range slices.Sorted(maps.Keys(d.Config.Projects.Repos)) {
 		pr := d.Config.Projects.Project(repo)
-		v := ProjectConfig{Repo: repo, Accounts: nonNil(d.Config.AccountsFor(repo))}
+		v := ProjectConfig{Repo: repo, Accounts: nonNil(d.Config.RunAccounts(repo)), Environment: pr.Environment}
 		if l := pr.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}

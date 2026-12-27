@@ -27,6 +27,41 @@ func New(cfg config.Config, host hosttools.Tools, at Paths) environment.Environm
 	return boundary{cfg: cfg, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
 }
 
+// Environments are cfg's environments: playpen's for the projects that name none, and one for each
+// [environment.<name>] of kind playpen or host. A kind that is not built has none, and a run in it is
+// an environment.ErrNone. at is where playpen's finds its programs, given its command.
+func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Environments {
+	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
+		Name: func(repo string) string { return cfg.Projects.Project(repo).Environment }}
+	for name, e := range cfg.Environment {
+		switch e.Kind {
+		case config.KindPlaypen:
+			in := cfg.Within(name)
+			out.ByName[name] = New(in, host, at(in.Playpen.Command))
+		case config.KindHost:
+			out.ByName[name] = unbounded{out.Default}
+		}
+	}
+	return out
+}
+
+// unbounded is the host as an environment.Environment: an agent in it starts with nothing prepared.
+// Its checkouts are directories on this disk, as playpen's are, so they are collected and removed
+// as playpen's: one may be left from before its project named the host.
+type unbounded struct{ environment.Environment }
+
+// Allows implements environment.Environment.
+func (unbounded) Allows() environment.Allows { return environment.Host }
+
+// Preflight implements environment.Environment.
+func (unbounded) Preflight(string) (failures, warnings []string) { return nil, nil }
+
+// Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
+// it is.
+func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, error) {
+	return environment.Launch{}, errors.New("the host has no boundary to prepare a run in")
+}
+
 // boundary is Playpen as an environment.Environment: it finds in cfg what a Run needs of the
 // configuration.
 type boundary struct {

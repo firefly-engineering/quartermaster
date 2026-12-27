@@ -168,7 +168,7 @@ func withoutInactive(ctx context.Context, cfg config.Config, src Sources, out io
 	return cfg, nil
 }
 
-// resolve sets each project's Linear source and accounts perimeter in cfg from the worklog's
+// resolve sets each project's Linear source, accounts perimeter and environment in cfg from the worklog's
 // config (spec §3, ADR 0024), through `worklog note projects`.
 func resolve(ctx context.Context, cfg *config.Config, src Sources) error {
 	if !hasPass(*cfg) {
@@ -183,6 +183,7 @@ func resolve(ctx context.Context, cfg *config.Config, src Sources) error {
 		return err
 	}
 	cfg.ResolveAccounts(pcs.AccountsFor)
+	cfg.ResolveEnvironments(pcs.EnvironmentFor)
 	cfg.Triage.FollowupLabel = pcs.FollowupLabel
 	byRepo := map[string]config.LinearSource{}
 	for repo := range cfg.Projects {

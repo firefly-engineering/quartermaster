@@ -56,7 +56,7 @@ func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab string, k
 // longer. It plans dropping each closed pane from the record. A record WAITING on the developer
 // keeps its pane and its tab.
 func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *Plan) {
-	cfg := config.Config{Harness: g.Run.Harnesses, Models: g.Models}
+	cfg := config.Config{Harness: g.Harnesses, Models: g.Models}
 	for _, rec := range recs {
 		ref := ""
 		if rec.Ref != (tracker.Ref{}) {

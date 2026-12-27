@@ -127,7 +127,8 @@ isolated checkout and a new agent (`fresh`). Its mode is independent of the **ti
 
 ## Sandbox
 
-The boundary a `fresh` **dispatch** runs inside when its **harness** opts in: the worker sees
+The boundary a `fresh` **dispatch** runs inside when its project's **environment** is one, or, with
+none named, when its **harness** opts in: the worker sees
 only its own checkout and the project's tools, and holds no credential that can write. It
 commits, writes its **report** and stops. Publishing happens outside.
 
@@ -136,7 +137,8 @@ commits, writes its **report** and stops. Publishing happens outside.
 Where a **run**'s agent works, and the only thing the worklog asks to prepare, launch, collect
 from and remove ([ADR 0032](docs/adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
 A **sandbox** is the environment of kind playpen; a virtual machine and the host itself are the
-others. _Avoid_: sandbox, for the general case.
+others. The config names environments, and a project or an owner picks one.
+_Avoid_: sandbox, for the general case.
 
 ## Report
 

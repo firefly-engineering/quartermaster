@@ -35,16 +35,16 @@ type Deps struct {
 	GH       Runner          // runs gh, to publish; nil publishes nothing
 	Projects config.Projects // where a run's project is checked out
 	// Environment hands over a run's commits, report and recommendations; required.
-	Environment environment.Environment
+	Environment environment.Runs
 	// Agents lists rex's agents, for a caller that reads them once; nil asks Rex.
 	Agents func(context.Context) ([]rex.Agent, error)
 }
 
 // Settings is what only a run needs: what the reconciler has no other use for.
 type Settings struct {
-	// Harnesses are the configured harnesses, by name: a record whose harness sets a sandbox has
-	// its worker's report file read (report.go).
-	Harnesses map[string]config.Harness
+	// Boxed reports whether a record's run is sandboxed (dispatch.Boxed, over the whole
+	// configuration): one whose is has its worker's report file read (report.go). Nil is none.
+	Boxed func(*record.Record) bool
 	// Publish is a project's publisher gates (config.PublishFor): a sandboxed run's reported
 	// changes are published (publish.go). Nil publishes nothing: they wait, awaiting.
 	Publish func(repo string) config.Publish

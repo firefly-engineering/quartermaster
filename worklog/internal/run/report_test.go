@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -53,12 +54,18 @@ func bookmarks(t *testing.T, have ...string) Runner {
 	}
 }
 
+// boxedBy says a record's run is sandboxed by its harness's sandbox key alone (dispatch.Boxed).
+func boxedBy(harnesses map[string]config.Harness) func(*record.Record) bool {
+	cfg := config.Config{Harness: harnesses}
+	return func(r *record.Record) bool { return dispatch.Boxed(cfg, r) }
+}
+
 func sandboxedDeps(t *testing.T, git Runner) Deps {
 	d := Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
-		Settings: Settings{Harnesses: map[string]config.Harness{
+		Settings: Settings{Boxed: boxedBy(map[string]config.Harness{
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
-		}}}
+		})}}
 	d.Environment = playpen(d, t.TempDir())
 	return d
 }

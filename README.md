@@ -191,7 +191,8 @@ cannot be written, the error names the agent's pane.
 
 ## Sandboxed harnesses
 
-A harness with `sandbox = "playpen"` starts its `fresh` dispatches inside
+A project that names an [environment](docs/spec.md#3-configuration) of kind `playpen`, or, with none
+named, a harness with the deprecated `sandbox = "playpen"`, has its `fresh` dispatches start inside
 [playpen](docs/adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)
 ([spec §9.2](docs/spec.md#92-task_dispatch)). Whatever process dispatches needs these on its own
 `PATH`, which for [bosun](docs/bosun.md#packaging)'s timer is not your shell's:
@@ -199,7 +200,7 @@ A harness with `sandbox = "playpen"` starts its `fresh` dispatches inside
 - the harness's program, `sandbox_command` when set, else `command`. It may be a wrapper script, such as Homebrew's for `agy`, only if what
   the script runs lies under the harness's `sandbox_toolchain`, or playpen refuses the launch;
 - `nix`, which builds the project's devshell closure;
-- playpen (`playpen.command`);
+- playpen (the environment's `command`, else `playpen.command`);
 - the program of the account's `model_minter` and `github_minter`.
 
 A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it

@@ -33,7 +33,7 @@
 //     or DROPPED (after this refresh's own moves), the batch moves to DONE (DROPPED when every
 //     member is DROPPED), closing its tab and removing its checkout in the same refresh. A batch
 //     with any open member, or with none, stays open.
-//   - the run, for an IN_PROGRESS record with a `ws` whose harness is sandboxed (ADR 0025), which
+//   - the run, for an IN_PROGRESS record with a `ws` that is sandboxed (ADR 0025), which
 //     package run settles: the worker's `.quartermaster/report.json`, read from the checkout's
 //     working directory as hostile input. A WAITING report moves the record with its sanitised
 //     summary; an IN_REVIEW one marks it `phase: awaiting` for the publisher, or `phase: review`
@@ -111,12 +111,13 @@ type Reconciler struct {
 	TrustFiles []string
 	// Environment is where sandboxed runs work: removing a checkout removes what it keeps of the
 	// checkout's run. Required, as run.Deps has it.
-	Environment environment.Environment
+	Environment environment.Runs
 	// Run is what only a sandboxed run's path from report to PR needs (package run).
 	Run run.Settings
-	// Models are the configured models, whose names, with Run.Harnesses, tell a triage's agent
-	// by its name (triageAgents).
-	Models []config.Model
+	// Models and Harnesses are the configured ones, whose names tell a triage's agent by its name
+	// (triageAgents).
+	Models    []config.Model
+	Harnesses map[string]config.Harness
 
 	// Sources are the trackers a project's triage candidates are listed from (see triage.go): a
 	// Router used for its three sides only, as its own Triage refuses. A nil side is a tracker

@@ -209,11 +209,11 @@ func joinReasons(reasons ...string) string {
 	return strings.Join(out, "; ")
 }
 
-// has reports whether rec has a run to look at. Its worker is sandboxed, so it reports through
-// its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
+// has reports whether rec has a run to look at. Its worker is sandboxed (Settings.Boxed), so it
+// reports through its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
 // again (vocab.PhaseTraits).
 func (d Deps) has(rec *record.Record) bool {
-	return rec.WS != "" && d.Harnesses[rec.Harness].Sandbox != "" &&
+	return d.Boxed != nil && d.Boxed(rec) &&
 		(rec.State == note.InProgress || reportWasRefused(rec) || reportWaiting(rec))
 }
 

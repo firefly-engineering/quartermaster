@@ -40,7 +40,18 @@ func (e *Engine) prep() (vault string, isJJ bool, timeout time.Duration, err err
 // vault.lock, so mutations proceed freely while it is held; its lock order with MutateFiles is
 // always run.lock first, then vault.lock. The OS frees the lock when its holder dies
 // (spec §7, §11).
-func (e *Engine) LockRun(ctx context.Context) (func(), error) {
+func (e *Engine) LockRun(ctx context.Context) (func(), error) { return e.lockBeside(ctx, runLockFile) }
+
+// LockEnvironment is LockRun on `environment-<name>.lock`, the lock of the configured environment
+// called name, which a fresh dispatch into it holds while its count of the runs there must stand
+// (spec §7). It is apart from the run lock: neither waits for the other. Like it, it comes before
+// vault.lock. A caller never holds both.
+func (e *Engine) LockEnvironment(ctx context.Context, name string) (func(), error) {
+	return e.lockBeside(ctx, "environment-"+name+".lock")
+}
+
+// lockBeside takes the lock file beside vault.lock, as LockRun says.
+func (e *Engine) lockBeside(ctx context.Context, file string) (func(), error) {
 	vault, isJJ, timeout, err := e.prep()
 	if err != nil {
 		return nil, err
@@ -60,7 +71,7 @@ func (e *Engine) LockRun(ctx context.Context) (func(), error) {
 			return nil, err
 		}
 	}
-	return lockWithWait(ctx, filepath.Join(vault, lockDir, runLockFile), 0, e.onLockWait)
+	return lockWithWait(ctx, filepath.Join(vault, lockDir, file), 0, e.onLockWait)
 }
 
 // lock takes an exclusive flock on the file at path, creating it and its directory, and
