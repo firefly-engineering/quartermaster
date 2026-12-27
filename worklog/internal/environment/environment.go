@@ -4,8 +4,7 @@
 // Collect, whose Collected hands over a run's commits, fetched into a repository of the caller's,
 // and its files, as capped bytes, never a path; and Remove) and the types both sides name,
 // including capability.go (the names of the capabilities, and [Lacks], the one answer to what a run
-// does not get of its needs, from its machine and its environment together) and [ErrNoRuns], the
-// refusal of a run in a vm.
+// does not get of its needs, from its machine and its environment together).
 // Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
 // is an in-memory fake for tests, holding a run's commits (a git bundle) and files too.
 //
@@ -35,10 +34,10 @@ type Environment interface {
 	// in their order: together, so that an environment looks once at what they share. It makes
 	// nothing a run uses, and what it waits on is bounded.
 	Preflight(ctx context.Context, harnesses ...string) []Readiness
-	// ReadyFor is nil when a new agent of project repo can be prepared, as far as the project goes,
-	// and a *NotReadyError when the developer must prepare the environment for it first. It is asked
+	// ReadyFor is nil when an agent on harness can be prepared in checkout c, as far as c's project
+	// goes, and a *NotReadyError when the developer must prepare the environment for it first. It is asked
 	// before anything is closed, made or claimed for the agent, and makes nothing itself.
-	ReadyFor(ctx context.Context, repo string) error
+	ReadyFor(ctx context.Context, c Checkout, harness string) error
 	// Prepare readies r's agent: the tools, the minted credentials, the read-only grants and the
 	// files. What it returns is the launch line, and all a rex tab needs to run it. An error leaves
 	// nothing to undo, and nothing for Launch.Started to be called on. It is a *NotReadyError when what
@@ -48,8 +47,8 @@ type Environment interface {
 	// before a method of what it returns is called.
 	Collect(c Checkout) Collected
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
-	// once the checkout itself is gone. It returns what it could not, one line each, each
-	// completing "the checkout is removed but ".
+	// once the checkout itself is gone, or of a run that moved to another environment with its work. It
+	// returns what it could not, one line each, each completing "the checkout is removed but ".
 	Remove(c Checkout) (left []string)
 }
 
@@ -102,11 +101,27 @@ type Run struct {
 	// Files are what the agent is given, by slash-separated path in the directory it starts in. An
 	// implementer's are each directly under publish.ReportDir, and one with nil content is removed.
 	Files map[string][]byte
+	// Past is what becomes of the work the environment holds of an earlier agent of the checkout. Only
+	// an environment that keeps the checkout itself (Allows.OffHost) reads it.
+	Past Past
 }
+
+// Past is what an agent starts from when the environment keeps the checkout itself.
+type Past int
+
+const (
+	// PastKept goes on with what is there, and starts anew when nothing is.
+	PastKept Past = iota
+	// PastNone starts anew: what is there was given to nobody, and is removed.
+	PastNone
+	// PastNeeded goes on with what is there, and is refused when nothing is.
+	PastNeeded
+)
 
 // Launch is a prepared agent, ready to start.
 type Launch struct {
-	// Argv is the command line the agent's tab types. Arguments added at its end are the harness's.
+	// Argv is the command line the agent's tab types. Arguments added at its end are the harness's, and
+	// may only be words that a shell reads as they are.
 	Argv []string
 	// Dir is the directory the tab starts in.
 	Dir string
@@ -117,6 +132,19 @@ type Launch struct {
 	// up: until then the environment may hold back another launch. Calling it
 	// again does nothing. Nil when it holds none.
 	Started func()
+	// Renew readies another start of Argv, once the agent of one start did not come up. Nil when there
+	// is nothing to ready.
+	Renew func(ctx context.Context) error
+	// Undo removes what Prepare made for an agent that is given up on before it was given any work, its
+	// credentials above all, and nothing that an earlier agent left. Nil when it made nothing.
+	Undo func(ctx context.Context) error
+	// SetAside renames the report an earlier agent left (publish.ReportFile), so that none is collected,
+	// and returns what puts it back. Nil when the checkout is on the host, for the caller to do it there.
+	SetAside func(ctx context.Context) (restore func(ctx context.Context) error, err error)
+	// ReadOnly is where the agent finds each of Run.ReadOnly; nil is where they were given.
+	ReadOnly []string
+	// Warnings are for the developer: the agent starts all the same.
+	Warnings []string
 }
 
 // ErrRefused is what a launch the environment itself refused is, whatever its text: starting it
@@ -131,12 +159,17 @@ type NotReadyError struct {
 	Environment string // its name
 	Repo        string // the project, owner/repo
 	Lacks       string // what is not there: "no template ready for …"
+	First       string // what the developer must do before the command makes it, "" for nothing
 }
 
 // Error names the command that makes what is not there.
 func (e *NotReadyError) Error() string {
-	return fmt.Sprintf("%s: environment %q has %s: run `worklog environment prepare %s %s`, which takes minutes",
-		vocab.EnvironmentNotReady, e.Environment, e.Lacks, e.Environment, e.Repo)
+	first := ""
+	if e.First != "" {
+		first = e.First + ", then "
+	}
+	return fmt.Sprintf("%s: environment %q has %s: %srun `worklog environment prepare %s %s`, which takes minutes",
+		vocab.EnvironmentNotReady, e.Environment, e.Lacks, first, e.Environment, e.Repo)
 }
 
 // Collected is a run's work as it leaves the environment, its commits and the files its stages
@@ -204,7 +237,20 @@ type Allows struct {
 	SharedStore bool
 	// NoSharedStore is why SharedStore is false, for the developer; "" when there is no more to say.
 	NoSharedStore string
+	// OffHost is true when the environment keeps the run's checkout itself. The one on the host is then
+	// what the agent's was made from: no agent ever writes there, and its work is had by Collect alone.
+	OffHost bool
 }
+
+// The credentials a claude agent inside a boundary is given: the host each is for, the variable of the
+// harness's environment it is in, and the start of the paths it is for, on either host.
+const (
+	ModelHost      = "api.anthropic.com"
+	ModelToken     = "CLAUDE_CODE_OAUTH_TOKEN"
+	GitHubHost     = "api.github.com"
+	GitHubToken    = "GH_TOKEN"
+	CredentialPath = "/"
+)
 
 // Network is what an agent can reach from its environment.
 type Network string

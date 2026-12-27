@@ -1,0 +1,629 @@
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
+)
+
+// guests is o/r's environment box, a vm on fake programs whose guests run for real what they are told,
+// with its template ready, and the default playpen, a fake, which reviews its runs.
+type guests struct {
+	*fixture
+	tart     *vmtest.Fake
+	vm       vm.VM
+	reviewer *environmenttest.Fake
+	home     string // the developer's
+}
+
+const foreignVM = "ash-devbox"
+
+func (f *fixture) inGuests(t *testing.T) *guests {
+	t.Helper()
+	write(t, filepath.Join(f.jjRepo, "flake.lock"), "{}\n")
+	g := &guests{fixture: f, reviewer: f.inEnvironment(t), tart: vmtest.New(t, foreignVM), home: t.TempDir()}
+	g.tart.Real(t, []string{"PATH=" + os.Getenv("PATH")})
+	write(t, filepath.Join(g.home, ".claude", "CLAUDE.md"), "the developer's rules\n")
+	write(t, filepath.Join(g.home, ".claude", "skills", "implement", "SKILL.md"), "the skill\n")
+	key := filepath.Join(t.TempDir(), "key")
+	write(t, key+".pub", "ssh-ed25519 AAAA\n")
+	f.names(config.Environment{Kind: config.KindVM, Base: "path:/guests#agent", SSHKey: key, SSHUser: "devbox", MemoryGB: 8})
+	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{vmtest.Mint}, GitHubMinter: []string{vmtest.Mint}}}
+	var err error
+	if g.vm, err = vm.New(f.d.Config, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.d.Host,
+		Dir: t.TempDir(), Home: g.home, Run: g.tart.Run, Start: g.tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Poll: time.Millisecond}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.vm.Build(t.Context(), "o/r", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	f.d.TempDir = t.TempDir()
+	f.d.Environment = environment.Set{Default: g.reviewer, ByName: map[string]environment.Environment{"box": g.vm},
+		Name: func(repo, claimed string) string { return f.d.Config.Place(repo, claimed).Name }, Reviews: f.d.Config.ReviewEnvironment}
+	f.rex.Edit(func(s *rextest.State) {
+		s.Execs = map[string]string{vmtest.SSH: "ssh"}
+		s.Apps = map[string]string{vmtest.SSH: "claude-code"}
+	})
+	g.tart.Forget()
+	return g
+}
+
+// guest is the one guest there is, whose home is a directory of the test's.
+func (g *guests) guest(t *testing.T) vmtest.Machine {
+	t.Helper()
+	all := g.all()
+	if len(all) != 1 {
+		t.Fatalf("guests %q, want one", all)
+	}
+	return g.tart.Machine(all[0])
+}
+
+func (g *guests) all() []string {
+	return slices.DeleteFunc(g.tart.Machines(), func(m string) bool { return !strings.HasPrefix(m, "qm-vm-run-") })
+}
+
+// typed is the words of the last command line typed into a shell.
+func (g *guests) typed(t *testing.T) []string {
+	t.Helper()
+	var line string
+	for _, c := range g.rex.Calls() {
+		if _, text, ok := strings.Cut(c, " "+vmtest.SSH+" "); ok && strings.HasPrefix(c, "paste ") {
+			line = vmtest.SSH + " " + text
+		}
+	}
+	out, err := exec.Command("/bin/sh", "-c", "printf '%s\\0' "+line).Output()
+	if err != nil || line == "" {
+		t.Fatalf("no launch line was typed: %q, %v", line, err)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+// harness runs what the last tab typed, as its shell does, and returns what the harness printed.
+func (g *guests) harness(t *testing.T) (string, error) {
+	t.Helper()
+	words := g.typed(t)
+	out, err := g.tart.Run(t.Context(), command.Call{Path: words[0], Args: words[1:]})
+	return string(out), err
+}
+
+// noToken checks that no command line and nothing typed holds a token.
+func (g *guests) noToken(t *testing.T) {
+	t.Helper()
+	for _, l := range append(g.tart.Calls(), g.rex.Calls()...) {
+		if strings.Contains(l, "SECRET") {
+			t.Errorf("a token is in %s", l)
+		}
+	}
+	if m := g.tart.Machine(foreignVM); m.State != "stopped" || m.MemoryMB != "" {
+		t.Errorf("the developer's machine is now %+v", m)
+	}
+}
+
+func (g *guests) fresh(t *testing.T) Result {
+	t.Helper()
+	res, err := g.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// idle has the agent end its turn, so that its tab may close.
+func (g *guests) idle(pane string) {
+	g.rex.Edit(func(s *rextest.State) { s.Block(pane).Status = rex.Idle })
+}
+
+// work commits a file in the guest, as its worker does, and leaves a report.
+func (g *guests) work(t *testing.T, name string) (commit string) {
+	t.Helper()
+	at := filepath.Join(g.guest(t).Home, "project")
+	write(t, filepath.Join(at, name), name+"\n")
+	g.run(t, g.jjBin, "-R", at, "commit", "-m", name)
+	g.run(t, g.jjBin, "-R", at, "bookmark", "set", "--allow-backwards", "feat", "-r", "@-")
+	write(t, filepath.Join(at, publish.ReportFile), "{}")
+	return strings.TrimSpace(g.run(t, g.gitBin, "-C", at, "rev-parse", "feat"))
+}
+
+// A fresh dispatch starts one guest from the template, whose checkout is the run's at its fork point, a
+// commit the template has never seen, and opens one tab, whose line is an ssh to it. The harness starts
+// with both tokens, in no command line, once their file is gone.
+func TestFreshInAGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	// Trunk moves on, with the same flake.lock.
+	write(t, filepath.Join(f.jjRepo, "b.txt"), "b\n")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "commit", "-m", "b")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "set", "main", "-r", "@-")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "git", "export")
+	trunk := strings.TrimSpace(f.run(t, f.jjBin, "-R", f.jjRepo, "log", "--no-graph", "-r", "main", "-T", "commit_id"))
+	res := g.fresh(t)
+
+	m := g.guest(t)
+	at := filepath.Join(m.Home, "project")
+	if r := f.rec(t, "r-11"); r.State != note.InProgress || r.WS != res.Workspace || r.Environment != "box" || r.Pane != res.Pane {
+		t.Errorf("record %+v", r)
+	}
+	if got := strings.TrimSpace(f.run(t, f.gitBin, "-C", at, "rev-parse", "HEAD")); got != trunk {
+		t.Errorf("the guest's checkout is at %s, want %s", got, trunk)
+	}
+	for file, want := range map[string]string{"b.txt": "b\n", "../.claude/CLAUDE.md": "the developer's rules\n", "../.claude/skills/implement/SKILL.md": "the skill\n"} {
+		if b, err := os.ReadFile(filepath.Join(at, file)); string(b) != want {
+			t.Errorf("%s in the guest is %q, %v", file, b, err)
+		}
+	}
+	if got := strings.TrimSpace(f.run(t, f.gitBin, "-C", at, "config", "--get", "remote.origin.url")); got != "https://github.com/o/r.git" {
+		t.Errorf("origin is %q", got)
+	}
+	if !IsJJ(at) {
+		t.Error("the guest's checkout of a jj project has no jj")
+	}
+	who := exec.Command(f.jjBin, "-R", at, "log", "--no-graph", "-r", "@", "-T", "author.email()")
+	who.Env = append(slices.Clone(f.toolchain), "JJ_CONFIG="+filepath.Join(m.Home, "run", "jj.toml"))
+	if out, err := who.Output(); err != nil || string(out) != "dev@example.com" {
+		t.Errorf("the worker commits as %q, %v", out, err)
+	}
+
+	words := g.typed(t)
+	if words[0] != vmtest.SSH || !slices.Contains(words, "devbox@"+m.Name) || !slices.Contains(words, "-t") || !slices.Contains(words, "run/launch") {
+		t.Errorf("typed %q", words)
+	}
+	file := filepath.Join(m.Home, "run", "tokens")
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the token file: %v, %v", fi, err)
+	}
+	out, err := g.harness(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "model=SECRET-model github=SECRET-github\nin project\nargs --model opus --session-id "; !strings.HasPrefix(out, want) {
+		t.Errorf("the harness printed %q, want %q", out, want)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the token file is left: %v", err)
+	}
+	if _, err := g.harness(t); err == nil {
+		t.Error("the wrapper started the harness again, with no token")
+	}
+	runs := 0
+	for _, c := range g.tart.Calls() {
+		if strings.HasPrefix(c, "tart run") {
+			runs++
+		}
+	}
+	if runs != 1 || strings.Count(g.rex.Writes(), "window new") != 1 {
+		t.Errorf("%d guests started; rex writes:\n%s", runs, g.rex.Writes())
+	}
+	g.noToken(t)
+}
+
+// A session that cannot be resumed starts again with its tokens, which the first start used up.
+func TestLostSessionInAGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	g.idle(g.fresh(t).Pane)
+	file := filepath.Join(g.guest(t).Home, "run", "tokens")
+	gone := false
+	client := f.d.Host.Rex
+	f.d.Host.Rex.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "--resume") { // the wrapper took them
+			gone = os.Remove(file) == nil
+			return nil, errors.New("no such session")
+		}
+		return client.Run(ctx, args...)
+	}
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	g.fresh(t)
+	if out, err := g.harness(t); !gone || err != nil || !strings.HasPrefix(out, "model=SECRET-model") {
+		t.Errorf("gone %v; the harness printed %q, %v", gone, out, err)
+	}
+}
+
+// A later agent goes to the same guest, started again from its own disk when it was found stopped, with
+// the checkout as the worker left it: a response, a run sent back, whose report is set aside, and a
+// dispatch again.
+func TestLaterAgentsGoToTheSameGuest(t *testing.T) {
+	t.Parallel()
+	for name, again := range map[string]func(*testing.T, *guests, Result) error{
+		"response": func(t *testing.T, g *guests, res Result) error {
+			_, err := g.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Environment: "box", Pane: res.Pane, Prompt: "Answer.",
+				Files: map[string][]byte{publish.AskedFile: []byte("asked")}})
+			if b, _ := os.ReadFile(filepath.Join(g.guest(t).Home, "project", publish.AskedFile)); string(b) != "asked" {
+				t.Errorf("the file it was given is %q", b)
+			}
+			return err
+		},
+		"sent back": func(t *testing.T, g *guests, _ Result) error {
+			g.set(t, "r-11", func(r *record.Record) { r.Phase, r.Report = record.PhaseAwaiting, "beef" })
+			_, err := g.d.SendBackConflict(t.Context(), date, conflictRun("abc"))
+			if _, serr := os.Stat(filepath.Join(g.guest(t).Home, "project", OriginBundle)); serr != nil {
+				t.Errorf("origin's branches did not come: %v", serr)
+			}
+			return err
+		},
+		"dispatched again": func(t *testing.T, g *guests, _ Result) error {
+			g.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+			res, err := g.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+			if !res.Reused || len(res.Warnings) != 0 {
+				t.Errorf("result %+v", res)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			g := f.inGuests(t)
+			res := g.fresh(t)
+			g.idle(res.Pane)
+			g.work(t, "done.txt")
+			m := g.guest(t)
+			write(t, filepath.Join(m.Home, "project", "unsaved"), "x")
+			if _, err := g.tart.Run(t.Context(), command.Call{Path: vmtest.Tart, Args: []string{"stop", m.Name}}); err != nil { // the host restarted
+				t.Fatal(err)
+			}
+			if err := again(t, g, res); err != nil {
+				t.Fatal(err)
+			}
+			now := g.guest(t)
+			if now.Name != m.Name || now.State != "running" {
+				t.Errorf("the guest is %+v, was %+v", now, m)
+			}
+			at := filepath.Join(now.Home, "project")
+			if missing(filepath.Join(at, "done.txt")) || missing(filepath.Join(at, "unsaved")) {
+				t.Error("the worker's checkout is not as it left it")
+			}
+			if gone := missing(filepath.Join(at, publish.ReportFile)); gone != (name != "response") {
+				t.Errorf("the report before is gone: %v", gone)
+			}
+			if out, err := g.harness(t); err != nil || !strings.HasPrefix(out, "model=SECRET-model") {
+				t.Errorf("the harness printed %q, %v", out, err)
+			}
+			g.noToken(t)
+		})
+	}
+}
+
+// A run sent back whose worker takes no prompt has its report back, and its guest.
+func TestSentBackToAGuestThatIsNotPrompted(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	g.idle(g.fresh(t).Pane)
+	g.work(t, "done.txt")
+	f.set(t, "r-11", func(r *record.Record) { r.Phase, r.Report = record.PhaseAwaiting, "beef" })
+	f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} })
+	if _, err := f.d.SendBackConflict(t.Context(), date, conflictRun("abc")); err == nil {
+		t.Fatal("it was prompted")
+	}
+	if missing(filepath.Join(g.guest(t).Home, "project", publish.ReportFile)) {
+		t.Error("the report is gone")
+	}
+}
+
+// A dispatch that starts no agent leaves no guest, no checkout and no claim, whichever step failed, and
+// the next one starts afresh. So does one after a worklog that was killed in between.
+func TestFreshInAGuestFails(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		set  func(*guests)
+		want string
+	}{
+		"no ssh":      {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Silent = true }) }, "did not answer over ssh within"},
+		"no checkout": {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Exits["bundle unbundle"] = 1 }) }, "failed with status 1"},
+		"no token":    {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Fail["mint "] = "revoked" }) }, "the model_minter of account claude: it exited with status 0: revoked"},
+		"no agent":    {func(g *guests) { g.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"start": ""} }) }, "start failed"},
+		"no prompt":   {func(g *guests) { g.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} }) }, "prompt failed"},
+		"ssh breaks":  {func(g *guests) { g.tart.Edit(func(s *vmtest.State) { s.Exits["tar -xf"] = 255 }) }, "ssh did not reach qm-vm-run-"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			g := f.inGuests(t)
+			if name == "no ssh" {
+				g.shortBoot(t)
+			}
+			tc.set(g)
+			_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "\x1b") {
+				t.Errorf("err %v, want %q", err, tc.want)
+			}
+			if left := g.all(); len(left) != 0 || !missing(filepath.Join(f.root, "o", "r", "issue-11")) || f.rec(t, "r-11").WS != "" || f.rec(t, "r-11").State != note.Todo {
+				t.Errorf("left guests %q, record %+v", left, f.rec(t, "r-11"))
+			}
+			g.tart.Edit(func(s *vmtest.State) { s.Silent, s.Exits, s.Fail = false, map[string]int{}, map[string]string{} })
+			f.rex.Edit(func(s *rextest.State) { s.Fail = nil })
+			if _, err := g.vm.StartGuest(t.Context(), "o/r", "issue-11"); err != nil { // the killed worklog's
+				t.Fatal(err)
+			}
+			g.fresh(t)
+			g.guest(t)
+		})
+	}
+}
+
+// shortBoot has the guests given up on soon.
+func (g *guests) shortBoot(t *testing.T) {
+	t.Helper()
+	key := g.d.Config.Environment["box"].SSHKey
+	v, err := vm.New(g.d.Config, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: g.d.Host,
+		Dir: filepath.Dir(key), Run: g.tart.Run, Start: g.tart.Start, Bounds: vm.Bounds{Boot: 50 * time.Millisecond, Poll: time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Build(t.Context(), "o/r", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	set := g.d.Environment.(environment.Set)
+	set.ByName = map[string]environment.Environment{"box": v}
+	g.d.Environment, g.vm = set, v
+}
+
+// The review of a run in a guest is started in the default playpen, over the commits collected, which its
+// checkout on the host is brought to: no guest is started or asked for it.
+func TestReviewOfAGuestStartsNone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	g.idle(res.Pane)
+	top := g.work(t, "done.txt")
+	collected := t.TempDir()
+	f.run(t, f.gitBin, "init", "-q", "--bare", collected)
+	write(t, filepath.Join(collected, "objects", "info", "alternates"), filepath.Join(res.Workspace, ".git", "objects")+"\n")
+	if err := g.vm.Collect(CheckoutAt(res.Workspace)).Fetch(t.Context(), collected, "+refs/heads/*:refs/heads/*"); err != nil {
+		t.Fatal(err)
+	}
+	g.tart.Forget()
+	if _, err := f.d.Review(t.Context(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Environment: "box", Pane: res.Pane,
+		GitDir: collected, Top: top, Prompt: "Judge it."}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := g.tart.Calls(); len(calls) != 0 {
+		t.Errorf("the review asked the vm: %q", calls)
+	}
+	if p := g.reviewer.Prepared(); len(p) != 1 || !p[0].Review || p[0].Path != res.Workspace {
+		t.Errorf("prepared %+v", p)
+	}
+	if missing(filepath.Join(res.Workspace, "done.txt")) {
+		t.Error("the reviewer's checkout is not at the run's commits")
+	}
+}
+
+// A rework has a guest of its own, with a copy of the first implementation that its prompt names and that
+// it cannot write. One that fails leaves the first's guest alone.
+func TestReworkInAGuestOfItsOwn(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	g.idle(res.Pane)
+	top := g.work(t, "done.txt")
+	first := g.guest(t)
+	run := ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", About: func(at string) string { return "The first is at " + at + "." },
+		GitDir: filepath.Join(first.Home, "project", ".git"), Top: top}
+	f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"prompt": ""} })
+	if _, err := f.d.Rework(t.Context(), run); err == nil {
+		t.Fatal("it was prompted")
+	}
+	if left := g.guest(t); left.Name != first.Name {
+		t.Errorf("left %q, want the first's %q", left.Name, first.Name)
+	}
+	f.rex.Edit(func(s *rextest.State) { s.Fail = nil })
+	if _, err := f.d.Rework(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	all := g.all()
+	if len(all) != 2 {
+		t.Fatalf("guests %q", all)
+	}
+	second := g.tart.Machine(all[slices.IndexFunc(all, func(m string) bool { return m != first.Name })])
+	const at = "read-only/0-issue-11"
+	if !strings.Contains(g.rex.Writes(), "The first is at ~/"+at+".") {
+		t.Errorf("the prompt does not name the copy:\n%s", g.rex.Writes())
+	}
+	if fi, err := os.Stat(filepath.Join(second.Home, at, "done.txt")); err != nil || fi.Mode().Perm()&0o222 != 0 {
+		t.Errorf("the copy: %v, %v", fi, err)
+	}
+	if !missing(filepath.Join(second.Home, "project", "done.txt")) {
+		t.Error("the rework starts from the first implementation")
+	}
+	g.noToken(t)
+}
+
+// A run whose project moves to another environment is dispatched there with the commits of its guest,
+// which is then deleted. One that comes from elsewhere is refused while its checkout is there.
+func TestMovedOutOfAGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	g.idle(res.Pane)
+	top := g.work(t, "done.txt")
+	f.d.Config.Environment["to"] = config.Environment{Kind: config.KindPlaypen}
+	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "to"}
+	set := f.d.Environment.(environment.Set)
+	set.ByName["to"] = environmenttest.New(t)
+	set.Name = func(repo, claimed string) string { return f.d.Config.Place(repo, claimed).Name }
+	f.d.Environment = set
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	if res = g.fresh(t); len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "uncommitted there is gone") {
+		t.Errorf("warnings %q", res.Warnings)
+	}
+	if r := f.rec(t, "r-11"); r.Environment != "to" || len(g.all()) != 0 {
+		t.Errorf("claimed in %q, guests %q", r.Environment, g.all())
+	}
+	if got := strings.TrimSpace(f.run(t, f.gitBin, "-C", res.Workspace, "rev-parse", "refs/heads/feat")); got != top {
+		t.Errorf("the checkout has %s, want %s", got, top)
+	}
+
+	f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "box"}
+	g.idle(res.Pane)
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), `was not made for environment "box"`) || len(g.all()) != 0 {
+		t.Errorf("err %v, guests %q", err, g.all())
+	}
+}
+
+// The cap of an environment of guests counts its runs, and a guest whose run is gone is no run.
+func TestGuestsAtTheCap(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	env := f.d.Config.Environment["box"]
+	env.Max = 1
+	f.d.Config.Environment["box"] = env
+	g.fresh(t)
+	write(t, f.path("r-12"), "---\nstate: TODO\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#12\n---\n")
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#12"), Fresh, ""); !errors.Is(err, ErrFull) {
+		t.Errorf("err %v, want it full", err)
+	}
+	g.guest(t)
+}
+
+// A guest that has the run's work is the run's, even when its checkout on the host is gone.
+func TestGuestOutlivesTheCheckoutOnTheHost(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	g.idle(res.Pane)
+	g.work(t, "done.txt")
+	m := g.guest(t)
+	if err := os.RemoveAll(res.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	g.fresh(t)
+	if now := g.guest(t); now.Name != m.Name || missing(filepath.Join(now.Home, "project", "done.txt")) {
+		t.Errorf("the work is gone: guest %q, was %q", now.Name, m.Name)
+	}
+}
+
+// What a dispatch killed before its claim left, a checkout and a guest, is made anew by the next one. While
+// that dispatch lives, the next is refused and removes nothing.
+func TestKilledDispatchIntoAGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	done, err := making(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(ws, "half"), "x")
+	if _, err := g.vm.StartGuest(t.Context(), "o/r", "issue-11"); err != nil {
+		t.Fatal(err)
+	}
+	left := g.guest(t)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "another dispatch is making it") || missing(filepath.Join(ws, "half")) {
+		t.Errorf("err %v", err)
+	}
+	g.guest(t)
+	done() // the lock goes with its process, and the file stays
+	write(t, makingFile(ws), "")
+	g.fresh(t)
+	if now := g.guest(t); now.Home == left.Home || !missing(filepath.Join(ws, "half")) || !missing(makingFile(ws)) {
+		t.Errorf("what was left is still there: %+v", now)
+	}
+}
+
+// A login in origin's url goes to no guest.
+func TestGuestGetsNoLogin(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	f.run(t, f.jjBin, "-R", f.jjRepo, "git", "remote", "set-url", "origin", "https://me:SECRET@example.com/o/r.git")
+	g.fresh(t)
+	if b, err := os.ReadFile(filepath.Join(g.guest(t).Home, "project", ".git", "config")); err != nil || !strings.Contains(string(b), "https://example.com/o/r.git") {
+		t.Errorf("the guest's git config: %v\n%s", err, b)
+	}
+	g.noToken(t)
+}
+
+// A later agent that does not start leaves its guest, with no credentials in it.
+func TestLaterAgentThatDoesNotStart(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	g.idle(res.Pane)
+	f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"start": ""} })
+	if _, err := f.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Environment: "box", Pane: res.Pane, Prompt: "Answer."}); err == nil {
+		t.Fatal("it started")
+	}
+	if !missing(filepath.Join(g.guest(t).Home, "run", "tokens")) {
+		t.Error("the token file is left")
+	}
+}
+
+// The commits of a git run brought back are on its branch, though a reviewer's checkout had left it, and
+// git runs none of the developer's filters on what a worker wrote.
+func TestBringBackAGitRun(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ws := filepath.Join(f.root, "o", "g", "issue-1")
+	f.run(t, f.gitBin, "clone", "-q", f.gitRepo, ws)
+	f.run(t, f.gitBin, "-C", ws, "switch", "-q", "-c", "issue-1")
+	f.run(t, f.gitBin, "-C", ws, "config", "filter.lfs.smudge", "echo filtered")
+	work := filepath.Join(t.TempDir(), "work")
+	f.run(t, f.gitBin, "clone", "-q", ws, work)
+	commit := func(body string) string {
+		write(t, filepath.Join(work, "a.bin"), body)
+		write(t, filepath.Join(work, ".gitattributes"), "*.bin filter=lfs export-ignore\n")
+		f.run(t, f.gitBin, "-C", work, "add", ".")
+		f.run(t, f.gitBin, "-C", work, "commit", "-q", "-m", body)
+		return strings.TrimSpace(f.run(t, f.gitBin, "-C", work, "rev-parse", "HEAD"))
+	}
+	ran := func(want string) {
+		t.Helper()
+		if b, err := os.ReadFile(filepath.Join(ws, "a.bin")); string(b) != want {
+			t.Errorf("a.bin is %q, %v, want %q", b, err, want)
+		}
+	}
+	if err := f.d.takeCommit(t.Context(), ws, filepath.Join(work, ".git"), commit("one")); err != nil {
+		t.Fatal(err)
+	}
+	ran("one")
+	if got := f.run(t, f.gitBin, "-C", ws, "archive", "HEAD"); !strings.Contains(got, "a.bin") {
+		t.Error("an archive leaves out what the worker says")
+	}
+	top := commit("two")
+	bundle := filepath.Join(t.TempDir(), "b")
+	f.run(t, f.gitBin, "-C", work, "bundle", "create", "-q", bundle, "--branches")
+	data, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := environmenttest.New(t)
+	run := environment.Placed{Checkout: CheckoutAt(ws)}
+	env.Hold(run.Checkout, environmenttest.Work{Store: environment.Own, Bundle: data, Git: f.d.Host.Git})
+	f.d.Environment = environment.Set{Default: env}
+	if there, err := f.d.bringBack(t.Context(), run); err != nil || !there {
+		t.Fatal(there, err)
+	}
+	ran("two")
+	if got := strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "rev-parse", "--symbolic-full-name", "HEAD")); got != "refs/heads/issue-1" ||
+		strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "rev-parse", "HEAD")) != top {
+		t.Errorf("HEAD is %s", got)
+	}
+}

@@ -151,11 +151,11 @@ func (f *Fake) Preflight(_ context.Context, harnesses ...string) []environment.R
 }
 
 // ReadyFor implements environment.Environment.
-func (f *Fake) ReadyFor(_ context.Context, repo string) error {
+func (f *Fake) ReadyFor(_ context.Context, c environment.Checkout, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if name := f.notReady[repo]; name != "" {
-		return &environment.NotReadyError{Environment: name, Repo: repo, Lacks: "no template ready"}
+	if name := f.notReady[c.Repo]; name != "" {
+		return &environment.NotReadyError{Environment: name, Repo: c.Repo, Lacks: "no template ready"}
 	}
 	return nil
 }

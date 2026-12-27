@@ -1,0 +1,192 @@
+package run
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
+)
+
+// inGuest prepares e's run in a guest, and has every run of e's work in its environment, a vm on fake
+// programs whose guests run for real what they are told. at is the run's checkout in its guest.
+func (e *pubEnv) inGuest() (tart *vmtest.Fake, v vm.VM, at string) {
+	e.t.Helper()
+	if dispatch.IsJJ(e.project) {
+		e.do(e.jj, "", "-R", e.project, "git", "fetch")
+	} else {
+		e.do(e.git, e.project, "fetch", "origin")
+	}
+	tart = vmtest.New(e.t)
+	tart.Real(e.t, e.env)
+	key := filepath.Join(e.t.TempDir(), "key")
+	e.write(key+".pub", "ssh-ed25519 AAAA\n")
+	cfg := config.Config{Projects: e.rec.Projects, Harness: map[string]config.Harness{"box": {Kind: "claude"}},
+		Account:     map[string]config.Account{"claude": {ModelMinter: []string{vmtest.Mint}, GitHubMinter: []string{vmtest.Mint}}},
+		Environment: map[string]config.Environment{"box": {Kind: config.KindVM, Base: "path:/guests#agent", SSHKey: key, SSHUser: "devbox", MemoryGB: 8}}}
+	v, err := vm.New(cfg, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Dir: e.t.TempDir(), Home: e.t.TempDir(),
+		Host: hosttools.Tools{Git: hosttools.Program(e.git, e.env), JJ: hosttools.Program(e.jj, e.env), Env: e.env},
+		Run:  tart.Run, Start: tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Poll: time.Millisecond}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := v.Build(e.t.Context(), "o/r", func(string) {}); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := v.Prepare(e.t.Context(), environment.Run{Checkout: dispatch.CheckoutAt(e.ws), Harness: "box"}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.rec.Environment = environment.Set{Default: v}
+	return tart, v, filepath.Join(tart.Machine(guestsOf(tart)[0]).Home, "project")
+}
+
+func guestsOf(tart *vmtest.Fake) []string {
+	return slices.DeleteFunc(tart.Machines(), func(m string) bool { return !strings.HasPrefix(m, "qm-vm-run-") })
+}
+
+// A run in a guest publishes the pull request that a playpen run of the same commits does, though none of
+// them is in its checkout on the host. Once it is settled its guest is deleted, and its checkout.
+func TestPublishFromAGuest(t *testing.T) {
+	t.Parallel()
+	for name, jjProject := range map[string]bool{"jj": true, "git": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			type published struct {
+				prs []ghPR
+				log string
+			}
+			run := func(guest bool) published {
+				e := newPubEnvOf(t, jjProject)
+				var tart *vmtest.Fake
+				var v vm.VM
+				host := e.ws
+				if guest {
+					tart, v, e.ws = e.inGuest()
+				}
+				commit := e.gitCommit
+				if jjProject {
+					commit = e.commit
+				}
+				commit("main", "feat", map[string]string{"a.txt": "a\n"})
+				commit("feat", "more", map[string]string{"b.txt": "b\n"})
+				e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"}, publish.Change{Bookmark: "more", Title: "c", Body: "d"})
+				e.ws = host
+				applied, skipped := e.v.run(e.rec)
+				if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+					t.Fatalf("guest %v: applied %+v\nskipped %+v", guest, applied, skipped)
+				}
+				if c := e.originHas("more"); c == "" || !e.signed(c) {
+					t.Errorf("guest %v: origin's %q is missing or unsigned", guest, c)
+				}
+				got := published{prs: e.gh.prs, log: e.do(e.git, "", "--git-dir", e.origin, "log", "--format=%T %an %ae %s", "more")}
+				e.close(jjProject)
+				if guest {
+					if left := v.Remove(dispatch.CheckoutAt(host)); len(left) != 0 || len(guestsOf(tart)) != 0 {
+						t.Errorf("left %q, guests %q", left, guestsOf(tart))
+					}
+				}
+				if _, err := os.Stat(host); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("guest %v: the checkout is left: %v", guest, err)
+				}
+				return got
+			}
+			playpen, guest := run(false), run(true)
+			if !slices.Equal(guest.prs, playpen.prs) || guest.log != playpen.log || len(guest.prs) != 2 {
+				t.Errorf("a guest published %+v\nplaypen %+v", guest, playpen)
+			}
+		})
+	}
+}
+
+// The checkout on the host of a run whose guest somebody deleted is removed all the same.
+func TestRemoveCheckoutOfAGoneGuest(t *testing.T) {
+	t.Parallel()
+	for name, jjProject := range map[string]bool{"jj": true, "git": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnvOf(t, jjProject)
+			_, v, _ := e.inGuest()
+			if left := v.Remove(dispatch.CheckoutAt(e.ws)); len(left) != 0 {
+				t.Fatal(left)
+			}
+			e.close(jjProject)
+			if _, err := os.Stat(e.ws); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("it is left: %v", err)
+			}
+		})
+	}
+}
+
+// What a guest hands over is nobody's but its worker's: a report that is no plain small file is refused by
+// what it is, commits that are no bundle are not taken in, and nothing it says is repeated.
+func TestAHostileGuest(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	tart, v, at := e.inGuest()
+	c := dispatch.CheckoutAt(e.ws)
+	file := filepath.Join(at, publish.ReportFile)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(publish.Report{State: publish.ReportInReview})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	e.write(secret, string(b))
+	for name, tc := range map[string]struct {
+		make func() error
+		want error
+	}{
+		"none":        {func() error { return nil }, fs.ErrNotExist},
+		"a symlink":   {func() error { return os.Symlink(secret, file) }, environment.Symlink},
+		"a directory": {func() error { return os.Mkdir(file, 0o755) }, environment.NotRegular},
+		"a FIFO":      {func() error { return syscall.Mkfifo(file, 0o644) }, environment.NotRegular},
+		"too large":   {func() error { return os.WriteFile(file, make([]byte, len(b)+1), 0o644) }, environment.TooLarge},
+		"a report":    {func() error { return os.WriteFile(file, b, 0o644) }, nil},
+	} {
+		if err := errors.Join(os.RemoveAll(file), tc.make()); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := v.Collect(c).File(t.Context(), environment.Report, len(b)); !errors.Is(err, tc.want) || (err == nil) != (string(got) == string(b)) {
+			t.Errorf("%s: %q, %v, want %v", name, got, err, tc.want)
+		}
+	}
+	if _, err := v.Collect(c).File(t.Context(), environment.Recommendations, 1); !errors.Is(err, environment.ErrNoReviewer) {
+		t.Errorf("recommendations from a guest: %v", err)
+	}
+
+	into := t.TempDir()
+	e.do(e.git, "", "init", "-q", "--bare", into)
+	fetch := func() error { return v.Collect(c).Fetch(t.Context(), into, "+refs/heads/*:refs/heads/*") }
+	tart.Edit(func(s *vmtest.State) { s.Says = map[string]string{"git bundle create": "no bundle"} })
+	if err := fetch(); err == nil {
+		t.Error("what is no bundle was fetched")
+	}
+	tart.Edit(func(s *vmtest.State) { s.Says, s.Exits = nil, map[string]int{"git bundle create": 128} })
+	if err := fetch(); err == nil || strings.ContainsAny(err.Error(), "\x1b") || strings.Contains(err.Error(), "words") {
+		t.Errorf("a guest's words are repeated: %v", err)
+	}
+	if got := e.do(e.git, "", "--git-dir", into, "for-each-ref"); got != "" {
+		t.Errorf("fetched %q", got)
+	}
+	// One that says nothing at all does not hold the publisher.
+	tart.Edit(func(s *vmtest.State) { s.Exits = map[string]int{"cat": 255} })
+	if _, err := v.Collect(c).File(t.Context(), environment.Report, len(b)); err == nil || errors.As(err, new(*command.ExitError)) {
+		t.Errorf("err %v", err)
+	}
+}

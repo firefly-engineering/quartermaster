@@ -20,6 +20,10 @@ import (
 // waitDelay bounds the wait for what a killed program started and left holding its output.
 const waitDelay = 5 * time.Second
 
+// maxSaid bounds what a program writes, the log of a build above all: a guest that an agent worked in may
+// write to its ssh without end.
+const maxSaid = 64 << 20
+
 // call runs the program at path, named what in errors, with env added to the host's environment.
 func (v VM) call(ctx context.Context, what, path string, env []string, args ...string) (string, error) {
 	if path == "" {
@@ -29,7 +33,8 @@ func (v VM) call(ctx context.Context, what, path string, env []string, args ...s
 	if err := os.MkdirAll(v.at.Dir, 0o755); err != nil {
 		return "", err
 	}
-	out, err := v.at.Run(ctx, command.Call{Path: path, Dir: v.at.Dir, Env: slices.Concat(v.at.Host.Env, env), Args: args, WaitDelay: waitDelay})
+	out, err := v.at.Run(ctx, command.Call{Path: path, Dir: v.at.Dir, Env: slices.Concat(v.at.Host.Env, env), Args: args,
+		MaxOutput: maxSaid, WaitDelay: waitDelay})
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("%s: %w", what, ctx.Err())
 	}

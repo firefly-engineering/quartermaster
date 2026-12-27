@@ -68,6 +68,9 @@ type fixture struct {
 	shellBin  string   // the sandboxed devshell's PATH, once sandboxed
 }
 
+// about is a rework's ReworkRun.About, for a test that does not read it.
+func about(string) string { return "Notes." }
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{rex: rextest.New(t), root: filepath.Join(t.TempDir(), "ws")}
@@ -1872,17 +1875,17 @@ func TestStagesAskTheirEnvironment(t *testing.T) {
 	files := map[string][]byte{publish.ReportDir + "/x.json": []byte("x")}
 	rec := f.rec(t, "r-11")
 	rec.Pane = pane
-	again, err := f.d.Rework(ctx, ReworkRun{Record: rec, Repo: "o/r", Files: files})
+	again, err := f.d.Rework(ctx, ReworkRun{Record: rec, Repo: "o/r", Files: files, About: about})
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := []string{"--model", "opus"}
 	second := CheckoutAt(again.Workspace)
 	runs := []environment.Run{
-		{Checkout: first, Harness: "glm", Args: args},
-		{Checkout: first, Harness: "glm", Args: args, Review: true, Files: map[string][]byte{
+		{Checkout: first, Harness: "glm", Args: args, Past: environment.PastNone},
+		{Checkout: first, Harness: "glm", Args: args, Review: true, Past: environment.PastNone, Files: map[string][]byte{
 			DiffFile: []byte("the diff\n"), AnsweredFile: []byte("answers\n"), DocsDir + "/docs/adr/0001-x.md": []byte("decided\n")}},
-		{Checkout: second, Harness: "glm", Args: args, ReadOnly: []string{first.Path}, Files: files},
+		{Checkout: second, Harness: "glm", Args: args, Past: environment.PastNone, ReadOnly: []string{first.Path}, Files: files},
 	}
 	if got := env.Prepared(); !reflect.DeepEqual(got, runs) {
 		t.Errorf("prepared %+v\nwant %+v", got, runs)
@@ -1999,7 +2002,7 @@ func TestLaterStagesWaitForTheAgentBefore(t *testing.T) {
 	write(t, mine, "x")
 	before := f.rex.Writes()
 	_, review := f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."})
-	_, rework := f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"})
+	_, rework := f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", About: about})
 	_, stage := f.d.Stage(context.Background(), StageRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Answer."})
 	for name, err := range map[string]error{"review": review, "rework": rework, "respond": stage} {
 		var kept *Kept
@@ -2045,7 +2048,7 @@ func TestRework(t *testing.T) {
 	})
 	rec := f.rec(t, "r-11")
 	before := len(f.rex.Writes())
-	got, err := f.d.Rework(context.Background(), ReworkRun{Record: rec, Repo: "o/r", Tier: rec.Tier, About: "About the first.",
+	got, err := f.d.Rework(context.Background(), ReworkRun{Record: rec, Repo: "o/r", Tier: rec.Tier, About: func(string) string { return "About the first." },
 		Files: map[string][]byte{publish.LessonsFile: []byte("lessons\n")}})
 	if err != nil {
 		t.Fatal(err)
@@ -2231,7 +2234,7 @@ func TestReworkFailureLeavesNoCheckout(t *testing.T) {
 				tc.fail(s, playpen)
 			})
 			before := len(f.rex.Writes())
-			_, err = f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"})
+			_, err = f.d.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", About: about})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v, want %q", err, tc.want)
 			}
@@ -2271,7 +2274,7 @@ func TestReworkOfAGitProjectKeepsTheBranch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := f.d.Rework(context.Background(), ReworkRun{Record: rec, Repo: "o/g"})
+	got, err := f.d.Rework(context.Background(), ReworkRun{Record: rec, Repo: "o/g", About: about})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2945,7 +2948,7 @@ func TestRoleLabelPrefixes(t *testing.T) {
 			setIdle(f)
 			stageD := f.d
 			stageD.Unattended = false
-			rewk, err := stageD.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", Tier: f.rec(t, "r-11").Tier, About: "Notes."})
+			rewk, err := stageD.Rework(context.Background(), ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", Tier: f.rec(t, "r-11").Tier, About: about})
 			if err != nil {
 				t.Fatalf("rework: %v", err)
 			}

@@ -125,31 +125,32 @@ func TestAgentList(t *testing.T) {
 func TestSupervisedAgent(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name               string
+		name, fg           string
 		status             string
 		wantKind, wantStat string
 	}{
-		{"claude under playpen", supervisedStatus("working", 22, "claude-code"), "claude", "working"},
-		{"supervisor with no report", `{"records":[]}`, "", ""},
-		{"stale report from another pid", supervisedStatus("idle", 99, "claude-code"), "", ""},
-		{"report owned by another program", status("idle", 22), "", ""},
-		{"report with no app", supervisedStatus("idle", 22, ""), "", ""},
-		{"non-root report", `{"records":[{"id":"sub","state":"idle","app":"claude-code","owner":{"pid":22,"name":"playpen"}}]}`, "", ""},
+		{"claude under playpen", "playpen", supervisedStatus("working", 22, "claude-code"), "claude", "working"},
+		{"claude in a guest, under ssh", "ssh", strings.ReplaceAll(supervisedStatus("working", 22, "claude-code"), "playpen", "ssh"), "claude", "working"},
+		{"supervisor with no report", "playpen", `{"records":[]}`, "", ""},
+		{"stale report from another pid", "playpen", supervisedStatus("idle", 99, "claude-code"), "", ""},
+		{"report owned by another program", "playpen", status("idle", 22), "", ""},
+		{"report with no app", "playpen", supervisedStatus("idle", 22, ""), "", ""},
+		{"non-root report", "playpen", `{"records":[{"id":"sub","state":"idle","app":"claude-code","owner":{"pid":22,"name":"playpen"}}]}`, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			f := &fakeRex{t: t, fg: "playpen", status: tt.status, started: true}
+			f := &fakeRex{t: t, fg: tt.fg, status: tt.status, started: true}
 			c := Client{Run: f.run}
 			got, err := c.AgentList(t.Context())
 			var want []Agent
 			if tt.wantKind != "" {
-				want = []Agent{{Kind: tt.wantKind, Name: "web-claude", Workspace: sess, Tab: sess + "/window:w2", Pane: sess + "/" + agent, Cwd: "/src/web", Status: tt.wantStat}}
+				want = []Agent{{Kind: tt.wantKind, Name: "web-claude", Workspace: sess, Tab: sess + "/window:w2", Pane: sess + "/" + agent, Cwd: "/src/web", Status: tt.wantStat, Remote: tt.fg == "ssh"}}
 			}
 			if err != nil || !slices.Equal(got, want) {
 				t.Fatalf("AgentList = %+v, %v; want %+v", got, err, want)
 			}
 			p, err := c.PaneGet(t.Context(), sess+"/"+agent)
-			wantPane := Pane{ID: sess + "/" + agent, Workspace: sess, Tab: sess + "/window:w2", Cwd: "/src/web", Kind: tt.wantKind, Status: tt.wantStat}
+			wantPane := Pane{ID: sess + "/" + agent, Workspace: sess, Tab: sess + "/window:w2", Cwd: "/src/web", Kind: tt.wantKind, Status: tt.wantStat, Remote: tt.fg == "ssh"}
 			if err != nil || p != wantPane {
 				t.Fatalf("PaneGet = %+v, %v; want %+v", p, err, wantPane)
 			}

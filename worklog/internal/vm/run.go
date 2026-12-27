@@ -1,0 +1,725 @@
+package vm
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	remote "github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+)
+
+// What a run's guest has beside the project's clone, all under its user's home. runDir is only that
+// user's to read, and holds what each launch writes anew: the wrapper that the tab's command line names,
+// the token file it reads and deletes, and the run's identity. readOnly holds the copies of what the
+// agent may only read. forkRef, in the clone, is the commit the run started from.
+const (
+	runDir   = "run"
+	wrapper  = runDir + "/launch"
+	tokens   = runDir + "/tokens"
+	jjFile   = runDir + "/jj.toml"
+	gitFile  = runDir + "/gitconfig"
+	bundled  = runDir + "/in.bundle"
+	readOnly = "read-only"
+	forkRef  = "refs/quartermaster/fork"
+)
+
+// Prepare implements environment.Environment: r's agent is to run in the guest of its checkout, a new one
+// cloned from the project's template, or the one an earlier agent worked in, started again when it was
+// found stopped. The launch line is an ssh to the guest that runs the wrapper there, and holds no token.
+//
+// A new guest that cannot be made ready is deleted. One that was there is left as it is: it holds the
+// run's only copy of the work.
+func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
+	var none environment.Launch
+	h := v.cfg.Harness[r.Harness]
+	switch {
+	case r.Review:
+		return none, errors.New("a reviewer runs in a playpen, never in a guest")
+	case !v.cfg.BoxableIn(config.KindVM, r.Harness):
+		return none, fmt.Errorf("harness %s cannot run in a vm: only one of kind claude whose account has both minters can", r.Harness)
+	case r.Shared:
+		return none, errors.New(v.Allows().NoSharedStore)
+	}
+	name, err := v.guestOf(ctx, r.Checkout)
+	if err != nil {
+		return none, err
+	}
+	var warnings []string
+	switch {
+	case name != "" && r.Past == environment.PastNone:
+		// A worklog killed before it claimed the run left it (StartGuest).
+		if warnings, err = v.StopGuest(ctx, r.Repo, r.Name); err != nil {
+			return none, fmt.Errorf("the guest an earlier dispatch left: %w", err)
+		}
+		name = ""
+	case name == "" && r.Past == environment.PastNeeded:
+		return none, fmt.Errorf("%w: dispatch it `fresh` to start over", errNoGuest)
+	case name == "" && r.Past == environment.PastKept:
+		warnings = append(warnings, "the run had no guest any more: its agent starts over in a new one, from the commit its checkout on the host is at")
+	}
+	if name == "" {
+		if err := v.ReadyFor(ctx, r.Checkout, r.Harness); err != nil {
+			return none, err
+		}
+	}
+	// Before a guest is made for nothing.
+	secret, err := v.mint(ctx, h.AccountName())
+	if err != nil {
+		return none, err
+	}
+	var g Guest
+	undo := func(ctx context.Context) error {
+		_, err := v.StopGuest(context.WithoutCancel(ctx), r.Repo, r.Name)
+		return err
+	}
+	made := name == ""
+	if made {
+		if g, err = v.StartGuest(ctx, r.Repo, r.Name); err != nil {
+			return none, err
+		}
+		defer func() {
+			if err != nil {
+				err = errors.Join(err, undo(ctx))
+			}
+		}()
+	} else if g, err = v.reach(ctx, r.Checkout); err != nil {
+		return none, err
+	}
+	if err := v.give(ctx, g, r, made); err != nil {
+		return none, fmt.Errorf("the files of the run's guest: %w", err)
+	}
+	if made {
+		if err := v.populate(ctx, g, r); err != nil {
+			return none, fmt.Errorf("the checkout in the run's guest: %w", err)
+		}
+	}
+	line := environment.Launch{Dir: r.Path, Warnings: warnings}
+	for i, dir := range r.ReadOnly {
+		to := fmt.Sprintf("%s/%d-%s", readOnly, i, label(filepath.Base(dir)))
+		if err := v.copyOf(ctx, g, dir, to); err != nil {
+			return none, fmt.Errorf("the copy of %s in the run's guest: %w", dir, err)
+		}
+		line.ReadOnly = append(line.ReadOnly, "~/"+to)
+	}
+	// Last, so that it is there no longer than it must.
+	line.Renew = func(ctx context.Context) error {
+		_, err := v.in(ctx, g, v.at.Bounds.Ask, secret, 0, "umask 077 && rm -f "+tokens+" && cat >"+tokens)
+		return err
+	}
+	if err := line.Renew(ctx); err != nil {
+		return none, fmt.Errorf("the credentials of the run's guest: %w", err)
+	}
+	if made {
+		line.Undo = undo
+	}
+	if !made {
+		// What was there stays, but for the credentials of an agent that did not take them.
+		line.Undo = func(ctx context.Context) error {
+			_, err := v.in(context.WithoutCancel(ctx), g, v.at.Bounds.Ask, nil, 0, "rm -f "+tokens)
+			return err
+		}
+	}
+	line.SetAside = func(ctx context.Context) (func(context.Context) error, error) { return v.setAside(ctx, g) }
+	last := len(g.SSH) - 1
+	line.Argv = slices.Concat(g.SSH[:last], []string{"-t", g.SSH[last], wrapper})
+	return line, nil
+}
+
+// setAside renames the report in g's checkout, if there is one, to a name nothing reads. restore, which is
+// never nil, puts it back where none is, as after an ssh that broke once it had renamed it.
+func (v VM) setAside(ctx context.Context, g Guest) (restore func(context.Context) error, err error) {
+	report, aside := project+"/"+publish.ReportFile, project+"/"+publish.ReportFile+".sent-back"
+	run := func(ctx context.Context, line string) error {
+		_, err := v.in(ctx, g, v.at.Bounds.Ask, nil, 0, line)
+		return err
+	}
+	return func(ctx context.Context) error {
+		return run(ctx, "[ -e "+report+" ] || [ ! -e "+aside+" ] || mv "+aside+" "+report)
+	}, run(ctx, "rm -rf "+aside+" && if [ -e "+report+" ]; then mv "+report+" "+aside+"; fi")
+}
+
+// wrap is the wrapper that starts program in a guest with args, then the arguments it is given itself:
+// it takes the tokens out of their file, which it deletes, into the harness's environment, and enters
+// the project's devshell. The devshell is the profile that Prepare entered at the run's fork point, so
+// nothing a worker did to its flake keeps a later agent from starting. gitConfig says there is one.
+func wrap(program string, args []string, gitConfig bool) []byte {
+	var b strings.Builder
+	b.WriteString(`#!/bin/sh
+# Written by the worklog at each launch of an agent in this guest.
+set -eu
+tokens="$HOME/` + tokens + `"
+if [ ! -f "$tokens" ]; then
+	echo "the credentials of this launch were used already: dispatch the run again" >&2
+	exit 1
+fi
+{ IFS= read -r ` + environment.ModelToken + `; IFS= read -r ` + environment.GitHubToken + `; } <"$tokens"
+rm -f "$tokens"
+export ` + environment.ModelToken + " " + environment.GitHubToken + `
+export JJ_CONFIG="$HOME/` + jjFile + `" GIT_CONFIG_NOSYSTEM=1
+export PAGER=cat GIT_PAGER=cat JJ_PAGER=cat GH_PAGER=cat GH_PROMPT_DISABLED=1
+`)
+	if gitConfig {
+		b.WriteString("export GIT_CONFIG_GLOBAL=\"$HOME/" + gitFile + "\"\n")
+	}
+	b.WriteString("cd \"$HOME/" + project + "\"\nexec " + inDevshell + remote.Quote(program))
+	for _, a := range args {
+		b.WriteString(" " + remote.Quote(a))
+	}
+	b.WriteString(" \"$@\"\n")
+	return []byte(b.String())
+}
+
+// inDevshell starts a line that runs a command in the devshell the guest entered last.
+const inDevshell = `nix develop "$HOME/` + devshell + `" -c `
+
+// give writes what each launch gives the guest anew: the wrapper, the run's identity, claude's settings,
+// the developer's own rules and skills, and r's files, by a tar over ssh. made is a guest just made, in
+// which claude never ran.
+func (v VM) give(ctx context.Context, g Guest, r environment.Run, made bool) error {
+	isJJ := checkout.IsJJ(v.cfg.Projects.Project(r.Repo).Path)
+	name, email, err := checkout.Identity(ctx, v.at.Host, v.cfg.Projects.Project(r.Repo).Path, v.at.Dir, isJJ)
+	if err != nil {
+		return err
+	}
+	identity, err := checkout.JJConfig(name, email)
+	if err != nil {
+		return err
+	}
+	settings, err := checkout.ClaudeSettings(r.Args)
+	if err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	t := tar.NewWriter(&b)
+	file := func(name string, mode fs.FileMode, data []byte) error {
+		if err := t.WriteHeader(&tar.Header{Name: name, Mode: int64(mode), Size: int64(len(data))}); err != nil {
+			return err
+		}
+		_, err := t.Write(data)
+		return err
+	}
+	errs := []error{file(wrapper, 0o700, wrap(v.program(r.Harness), r.Args, !isJJ)), file(jjFile, 0o600, identity),
+		file(gitFile, 0o600, checkout.GitConfig(name, email)), file(".claude/settings.json", 0o644, settings)}
+	if made {
+		errs = append(errs, file(".claude.json", 0o600, []byte(`{"`+checkout.ClaudeOnboarded+`": true}`)))
+	}
+	if v.at.Home != "" {
+		for _, n := range []string{"CLAUDE.md", "skills"} {
+			errs = append(errs, tree(file, filepath.Join(v.at.Home, ".claude", n), ".claude/"+n))
+		}
+	}
+	clear := "rm -rf .claude/CLAUDE.md .claude/skills"
+	for name, data := range r.Files {
+		if path.Dir(name) != publish.ReportDir {
+			return fmt.Errorf("%s is not directly under %s", name, publish.ReportDir)
+		}
+		clear += " " + remote.Quote(project+"/"+name)
+		if data != nil {
+			errs = append(errs, file(project+"/"+name, 0o644, data))
+		}
+	}
+	if err := errors.Join(append(errs, t.Close())...); err != nil {
+		return err
+	}
+	_, err = v.in(ctx, g, v.at.Bounds.Send, b.Bytes(), 0, "umask 077 && mkdir -p "+runDir+" && "+clear+" && umask 022 && tar -xf -")
+	return err
+}
+
+// tree gives file each file at or under src, through every symlink, by its path at or under name. Hidden
+// entries, as a .trash, are left out, as playpen's copy of the same does, and a src that is not there is none.
+func tree(file func(name string, mode fs.FileMode, data []byte) error, src, name string) error {
+	fi, err := os.Stat(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		return file(name, fi.Mode().Perm()|0o200, b)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		if err := tree(file, filepath.Join(src, e.Name()), name+"/"+e.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// populate brings the project's clone in g, a guest just made, from its template's trunk to where r's
+// checkout on the host is, which dispatch made and no agent wrote: what the template lacks goes in as a
+// bundle, then the refs, the remote and the checkout. The devshell is entered there once, as the wrapper
+// uses the profile that leaves.
+func (v VM) populate(ctx context.Context, g Guest, r environment.Run) error {
+	git := func(args ...string) (string, error) {
+		out, err := hosttools.Run(ctx, "git", v.at.Host.Git, "", append([]string{"-C", r.Path}, args...)...)
+		return strings.TrimSpace(out), err
+	}
+	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return err
+	}
+	origin, err := git("config", "--get", "remote.origin.url") // as it is written: insteadOf is the host's
+	if err != nil {
+		return err
+	}
+	origin = noLogin(origin)
+	refs, err := git("for-each-ref", "--format=%(if)%(symref)%(then)%(else)update %(refname) %(objectname)%(end)", "refs/heads/", "refs/remotes/origin/")
+	if err != nil {
+		return err
+	}
+	bundle, err := v.missing(ctx, g, git, head)
+	if err != nil {
+		return err
+	}
+	if _, err := v.in(ctx, g, v.at.Bounds.Send, bundle, 0,
+		"cat >"+bundled+" && git -C "+project+" bundle unbundle \"$HOME/"+bundled+"\" >/dev/null && rm -f "+bundled); err != nil {
+		return fmt.Errorf("sending what its template lacks: %w", err)
+	}
+	updates := "update " + forkRef + " " + head + "\n"
+	for l := range strings.Lines(refs) {
+		if l = strings.TrimSpace(l); l != "" {
+			updates += l + "\n"
+		}
+	}
+	// By its standard input, so that no branch's name is a word of a shell.
+	if _, err := v.in(ctx, g, v.at.Bounds.Ask, []byte(updates), 0, "git -C "+project+" update-ref --stdin"); err != nil {
+		return err
+	}
+	steps := []string{"cd " + project, "git remote add origin " + remote.Quote(origin),
+		"mkdir -p .git/info", "echo " + publish.ReportDir + "/ >>.git/info/exclude"}
+	if main, err := git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+		steps = append(steps, "git symbolic-ref refs/remotes/origin/HEAD "+remote.Quote(main))
+	}
+	if branch, err := git("symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		steps = append(steps, "git switch --quiet "+remote.Quote(branch))
+	} else {
+		steps = append(steps, "git checkout --quiet --detach "+head)
+	}
+	steps = append(steps, `nix develop --profile "$HOME/`+devshell+`" -c true`)
+	if checkout.IsJJ(r.Path) {
+		steps = append(steps, `JJ_CONFIG="$HOME/`+jjFile+`" `+inDevshell+"jj git init --quiet --colocate .")
+	}
+	_, err = v.in(ctx, g, v.at.Bounds.Send, nil, 0, strings.Join(steps, " && "))
+	return err
+}
+
+// noLogin is the remote's url with no user or password of a web one, which may push: the guest gets the minted
+// tokens alone, and what is typed holds none.
+func noLogin(remote string) string {
+	u, err := url.Parse(remote)
+	if err != nil || u.User == nil || u.Scheme != "https" && u.Scheme != "http" {
+		return remote
+	}
+	u.User = nil
+	return u.String()
+}
+
+// missing is a bundle of head and every branch of the checkout that git runs in, without the history that
+// the project's clone in g has, when head sits on it.
+func (v VM) missing(ctx context.Context, g Guest, git func(...string) (string, error), head string) ([]byte, error) {
+	out, err := v.in(ctx, g, v.at.Bounds.Ask, nil, maxNames, "git -C "+project+" rev-parse --verify "+trunkRef)
+	if err != nil {
+		return nil, err
+	}
+	have := strings.TrimSpace(string(out))
+	if _, err := hex.DecodeString(have); err != nil || have == "" {
+		return nil, errors.New("its clone names no trunk")
+	}
+	file, err := os.CreateTemp(v.at.Dir, "to-guest-*.bundle")
+	if err != nil {
+		return nil, err
+	}
+	_ = file.Close()
+	defer func() { _ = os.Remove(file.Name()) }()
+	args := []string{"bundle", "create", "--quiet", file.Name(), "--branches", "--remotes=origin", "HEAD"}
+	// Its parents, and not itself, are left out: a bundle of nothing is an error.
+	if _, err := git("merge-base", "--is-ancestor", have, head); err == nil {
+		args = append(args, "--not", have+"^@")
+	}
+	if _, err := git(args...); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(file.Name())
+}
+
+// copyOf puts the files of the commit that the checkout dir on the host is at in the guest at to, with no
+// repository, not to be written.
+func (v VM) copyOf(ctx context.Context, g Guest, dir, to string) error {
+	files, err := hosttools.Run(ctx, "git", v.at.Host.Git, "", "-C", dir, "archive", "--format=tar", "HEAD")
+	if err != nil {
+		return err
+	}
+	_, err = v.in(ctx, g, v.at.Bounds.Send, []byte(files), 0, "mkdir -p "+to+" && tar -xf - -C "+to+" && chmod -R a-w "+to)
+	return err
+}
+
+// program is the harness's program as a guest is to have it: by its name alone, since a path is the
+// host's.
+func (v VM) program(harness string) string {
+	return filepath.Base(v.cfg.Harness[harness].SandboxProgram())
+}
+
+// What a minter is asked: playpen's protocol, version 1 (its docs/spec.md §7.2), as the guest gets the
+// tokens of the same minters that a playpen would.
+type (
+	mintRequest struct {
+		Version int       `json:"version"`
+		Route   mintRoute `json:"route"`
+		Scope   *struct{} `json:"scope"`
+	}
+	mintRoute struct {
+		Host       string `json:"host"`
+		PathPrefix string `json:"path_prefix"`
+	}
+)
+
+// maxMinted bounds what a minter writes.
+const maxMinted = 64 << 10
+
+// mint is the token file of a launch on account: the model's token, then GitHub's, a line each. A
+// minter's answer is in no error, only what it wrote to standard error. Nothing renews a token in a guest: a playpen's broker mints again as one
+// expires, and a run here has what it started with.
+func (v VM) mint(ctx context.Context, account string) ([]byte, error) {
+	a := v.cfg.Account[account]
+	var out []byte
+	for _, m := range []struct {
+		what, host string
+		argv       []string
+	}{{"model_minter", environment.ModelHost, a.ModelMinter}, {"github_minter", environment.GitHubHost, a.GitHubMinter}} {
+		token, err := v.mintOne(ctx, m.host, m.argv)
+		if err != nil {
+			return nil, fmt.Errorf("the %s of account %s: %w", m.what, account, err)
+		}
+		out = append(append(out, token...), '\n')
+	}
+	return out, nil
+}
+
+func (v VM) mintOne(ctx context.Context, host string, argv []string) (string, error) {
+	if len(argv) == 0 {
+		return "", errors.New("it is not set")
+	}
+	exe, err := command.LookPath(argv[0], v.at.Host.Env)
+	if err != nil {
+		return "", err
+	}
+	ask, err := json.Marshal(mintRequest{Version: 1, Route: mintRoute{host, environment.CredentialPath}})
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, v.at.Bounds.Mint)
+	defer cancel()
+	out, err := v.at.Run(ctx, command.Call{Path: exe, Dir: v.at.Dir, Env: v.at.Host.Env, Args: argv[1:], Stdin: append(ask, '\n'),
+		MaxOutput: maxMinted, Group: true, WaitDelay: waitDelay})
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
+		return "", fmt.Errorf("it exited with status %d: %s", exit.Code, publish.Printable(tail(strings.TrimSpace(string(exit.Stderr)))))
+	}
+	if err != nil {
+		return "", err
+	}
+	var minted struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(out, &minted) != nil || minted.Token == "" {
+		return "", errors.New("it gave no token")
+	}
+	if strings.ContainsFunc(minted.Token, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return "", errors.New("its token holds a character none has")
+	}
+	return minted.Token, nil
+}
+
+// errNoGuest is a run whose guest is not there.
+var errNoGuest = errors.New("the run's guest is gone")
+
+// guestOf is the name of the guest of the run in c, "" when it has none.
+func (v VM) guestOf(ctx context.Context, c environment.Checkout) (string, error) {
+	if err := v.able("tart", "ssh"); err != nil {
+		return "", err
+	}
+	all, err := v.list(ctx)
+	if err != nil {
+		return "", err
+	}
+	return guestIn(all, c.Repo, c.Name).Name, nil
+}
+
+// guestIn is the guest of the run called run of repo among all, the zero machine when it has none.
+func guestIn(all []machine, repo, run string) machine {
+	for _, m := range all {
+		if strings.HasPrefix(m.Name, guestRun(repo, run)) {
+			return m
+		}
+	}
+	return machine{}
+}
+
+// reach is the guest of the run in c once it answers over ssh, an errNoGuest when it has none. One found
+// stopped, as when the host restarted, is started again from its own disk, with the checkout as the worker
+// left it. One that does not answer is left: it holds the run's work.
+func (v VM) reach(ctx context.Context, c environment.Checkout) (Guest, error) {
+	if err := v.able("tart", "ssh"); err != nil {
+		return Guest{}, err
+	}
+	release, err := v.lock(ctx, guestRun(c.Repo, c.Name))
+	if err != nil {
+		return Guest{}, err
+	}
+	defer release()
+	all, err := v.list(ctx)
+	if err != nil {
+		return Guest{}, err
+	}
+	m := guestIn(all, c.Repo, c.Name)
+	var address string
+	switch m.State {
+	case "":
+		return Guest{}, errNoGuest
+	case running:
+		address, err = v.answer(ctx, m.Name, nil)
+	default:
+		address, _, err = v.boot(ctx, m.Name)
+	}
+	if err != nil {
+		// What is quoted may be the guest's words, for a terminal.
+		return Guest{}, fmt.Errorf("the run's guest %s, which holds its work and is kept (once nothing in it is needed, stop it and `tart delete` it): %s",
+			m.Name, publish.Printable(err.Error()))
+	}
+	return v.guest(m.Name, address), nil
+}
+
+// in runs line, a shell command, in g, given stdin, for bound at most, and returns its output, of max
+// bytes at most, 0 being the few that a command with nothing to say may. An agent may have worked there: what the guest says of a failure is
+// not repeated, only its status, and ssh's own is 255.
+func (v VM) in(ctx context.Context, g Guest, bound time.Duration, stdin []byte, max int, line string) ([]byte, error) {
+	if max == 0 {
+		max = maxNames
+	}
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	out, err := v.at.Run(bounded, command.Call{Path: g.SSH[0], Dir: v.at.Dir, Env: v.at.Host.Env, Args: append(slices.Clone(g.SSH[1:]), line),
+		Stdin: stdin, MaxOutput: max, WaitDelay: waitDelay})
+	exit := (*command.ExitError)(nil)
+	switch {
+	case ctx.Err() == nil && bounded.Err() != nil:
+		return nil, fmt.Errorf("%s did not finish within %s", g.Name, bound)
+	case errors.As(err, &exit) && exit.Code == sshFailed:
+		return nil, fmt.Errorf("ssh did not reach %s", g.Name)
+	case errors.As(err, &exit):
+		return nil, &inside{guest: g.Name, code: exit.Code}
+	}
+	return out, err
+}
+
+// sshFailed is the status of an ssh that failed itself.
+const sshFailed = 255
+
+// inside is a command that failed in a guest.
+type inside struct {
+	guest string
+	code  int
+}
+
+func (i *inside) Error() string {
+	return fmt.Sprintf("a command in %s failed with status %d", i.guest, i.code)
+}
+
+// Collect implements environment.Environment.
+func (v VM) Collect(c environment.Checkout) environment.Collected { return collected{v, c} }
+
+// Remove implements environment.Environment: the guest is stopped and deleted, once. One that cannot be
+// is told of, for the developer.
+func (v VM) Remove(c environment.Checkout) (left []string) {
+	warnings, err := v.StopGuest(context.Background(), c.Repo, c.Name)
+	if err != nil {
+		return []string{fmt.Sprintf("not its guest in environment %q: %v; `tart list` names it, %s…: stop and delete it by hand", v.name, err, guestRun(c.Repo, c.Name))}
+	}
+	for _, w := range warnings {
+		left = append(left, "not all the templates kept for it: "+w)
+	}
+	return left
+}
+
+// collected is the work of the run in c, as an environment.Collected.
+//
+// Everything in the guest is the worker's: git, the shell and what they print. So the commands here run
+// in the guest alone, whose agent could do no less, and only their bytes come out, capped: a list of
+// names, a file's content, and a bundle, which the host's git reads as it would one from anybody, by a
+// fetch that takes objects and refs and nothing of a repository's configuration.
+type collected struct {
+	v VM
+	c environment.Checkout
+}
+
+const (
+	maxNames = 1 << 20
+	// maxBundle bounds a run's commits, held in memory.
+	maxBundle = 512 << 20
+)
+
+// Store implements environment.Collected.
+func (w collected) Store(ctx context.Context) (environment.Store, error) {
+	name, err := w.v.guestOf(ctx, w.c)
+	if err != nil || name == "" {
+		return environment.Gone, err
+	}
+	return environment.Own, nil
+}
+
+func (w collected) ask(ctx context.Context, bound time.Duration, max int, line string) ([]byte, error) {
+	g, err := w.v.reach(ctx, w.c)
+	if err != nil {
+		return nil, err
+	}
+	return w.v.in(ctx, g, bound, nil, max, line)
+}
+
+// Branches implements environment.Collected. A jj checkout is colocated, so its bookmarks are the
+// branches under refs/heads.
+func (w collected) Branches(ctx context.Context) ([]string, error) {
+	const under = "refs/heads/"
+	out, err := w.ask(ctx, w.v.at.Bounds.Ask, maxNames, "git -C "+project+" for-each-ref '--format=%(refname)' "+under)
+	if err != nil {
+		return nil, fmt.Errorf("the guest's bookmarks could not be listed: %w", err)
+	}
+	var names []string
+	for l := range strings.Lines(string(out)) {
+		if name, ok := strings.CutPrefix(strings.TrimSuffix(l, "\n"), under); ok {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// bundleBranches prints a bundle of every branch, and nothing when there is none. The history before the
+// run's fork point is left out, as the project has it, but not the fork point itself: a branch still there
+// is one of the run's too. A branch older than that, or a fork point the worker deleted, gets the whole
+// history instead.
+const bundleBranches = "cd " + project + " || exit 1; [ -n \"$(git for-each-ref --count=1 refs/heads/)\" ] || exit 0; " +
+	"base=$(git rev-parse '" + forkRef + "^@' 2>/dev/null) || base=; " +
+	"git bundle create --quiet - --branches --not $base || git bundle create --quiet - --branches"
+
+// Fetch implements environment.Collected.
+func (w collected) Fetch(ctx context.Context, gitDir string, refspecs ...string) (err error) {
+	if w.v.at.Host.Git == nil {
+		return command.NotFound("git")
+	}
+	bundle, err := w.ask(ctx, w.v.at.Bounds.Send, maxBundle, bundleBranches)
+	if err != nil {
+		return fmt.Errorf("bundling the run's commits: %w", err)
+	}
+	if len(bundle) == 0 {
+		return nil
+	}
+	file, err := os.CreateTemp(w.v.at.Dir, "from-guest-*.bundle")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.Remove(file.Name())) }()
+	_, err = file.Write(bundle)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	_, err = w.v.at.Host.Git(ctx, "", append([]string{"--git-dir", gitDir, "fetch", "--no-tags", file.Name()}, refspecs...)...)
+	return command.Failure("git", []string{"fetch"}, err)
+}
+
+// The statuses that readReport exits with, for what is there in the report's place.
+const (
+	notThere = iota + 3
+	aSymlink
+	notRegular
+)
+
+// readReport prints the report.
+var readReport = fmt.Sprintf(`d=%s/%s f=%s/%s; [ ! -L "$d" ] && [ ! -L "$f" ] || exit %d; [ -e "$f" ] || exit %d; [ -f "$f" ] || exit %d; exec cat "$f"`,
+	project, publish.ReportDir, project, publish.ReportFile, aSymlink, notThere, notRegular)
+
+// File implements environment.Collected: the report from the checkout's working directory, never from a
+// commit. No reviewer works in a guest.
+func (w collected) File(ctx context.Context, f environment.File, limit int) ([]byte, error) {
+	if f != environment.Report {
+		return nil, environment.ErrNoReviewer
+	}
+	out, err := w.ask(ctx, w.v.at.Bounds.Ask, limit, readReport)
+	if errors.Is(err, command.ErrOutput) {
+		return nil, environment.TooLarge
+	}
+	if errors.Is(err, errNoGuest) {
+		return nil, fmt.Errorf("%w: %w", err, fs.ErrNotExist)
+	}
+	if said := (*inside)(nil); errors.As(err, &said) {
+		switch said.code {
+		case notThere:
+			return nil, fs.ErrNotExist
+		case aSymlink:
+			return nil, environment.Symlink
+		case notRegular:
+			return nil, environment.NotRegular
+		}
+	}
+	return out, err
+}
+
+// listPrograms prints the name of every program on the PATH of the devshell it runs in.
+const listPrograms = `sh -c 'IFS=:; for d in $PATH; do for f in "$d"/*; do [ -f "$f" ] && [ -x "$f" ] && printf "%s\n" "${f##*/}"; done; done; true'`
+
+// programs is the file that keeps, one name a line, what a guest cloned from the template called name can
+// run in its project's devshell.
+func (v VM) programs(name string) string { return filepath.Join(v.at.Dir, "programs", name) }
+
+// equipped is an environment.NotReadyError when the template called name, of repo, lacks harness's program.
+// What it has was listed as it was warmed: no guest is booted to ask.
+func (v VM) equipped(name, repo, harness string) error {
+	program := v.program(harness)
+	has, err := v.runs(name, program)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return &environment.NotReadyError{Environment: v.name, Repo: repo,
+			Lacks: fmt.Sprintf("a template of %s made before its programs were listed, which must be made again", repo)}
+	case err != nil:
+		return err
+	case !has:
+		return &environment.NotReadyError{Environment: v.name, Repo: repo,
+			Lacks: fmt.Sprintf("guests of %s with no %q, the program of harness %s, and the worklog installs none", repo, program, harness),
+			First: fmt.Sprintf("add it to the guest's configuration, whose `base` must then name the new one, or to the project's devshell, run `tart delete %s`", name)}
+	}
+	return nil
+}
+
+// runs reports whether a guest cloned from the template called name can run program, by the list made as it
+// was warmed; an fs.ErrNotExist when there is none.
+func (v VM) runs(name, program string) (bool, error) {
+	has, err := os.ReadFile(v.programs(name))
+	return slices.Contains(strings.Split(string(has), "\n"), program), err
+}

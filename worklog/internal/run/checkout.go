@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -48,6 +49,13 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	case err != nil:
 	case store == environment.Own:
 		err = d.cloneRemove(ctx, project, run)
+	case !there && checkout.IsClone(ws):
+		// Its guest is gone, and its work with it: what is left is the clone that the guest's was made from.
+		repoDir := project
+		if !dispatch.IsJJ(project) {
+			repoDir = d.publisherJJ(repo)
+		}
+		err = d.dropRun(ctx, project, repoDir, run)
 	case dispatch.IsJJ(project):
 		err = d.jjRemove(ctx, project, ws, there)
 	default:

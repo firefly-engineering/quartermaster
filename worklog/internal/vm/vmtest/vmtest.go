@@ -1,21 +1,30 @@
 // Package vmtest is a fake of the programs the vm environments run, for the tests of what drives
 // them: Tart and its machines, ssh into them, nix's builds, and the git of one project, all in
 // memory and in process. No machine is started; a machine "runs" until it is stopped.
+//
+// With Real, a guest is a directory of the test's too, its user's home, and what is run in it over ssh is
+// run there by sh, with the test's own git and jj: only nix, sync and the harness are stand-ins (bin).
 package vmtest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
@@ -25,7 +34,15 @@ const (
 	SSH  = "/fake/ssh"
 	Nix  = "/fake/nix"
 	Git  = "/fake/git"
+	// Mint is a minter, which gives the token of MintedModel or MintedGitHub for the host it is asked of.
+	Mint         = "/fake/mint"
+	MintedModel  = "SECRET-model"
+	MintedGitHub = "SECRET-github"
 )
+
+// Harness is the harness's program in a guest. It prints its credentials, whether their file is still
+// there, its directory and its arguments.
+const Harness = "claude"
 
 // Rev is the trunk commit of every project.
 const Rev = "0123456789abcdef0123456789abcdef01234567"
@@ -62,6 +79,12 @@ type State struct {
 	Answers string
 	// Orphans are the machines deleted while their `tart run` went on.
 	Orphans []string
+	// Programs are what every devshell can run.
+	Programs []string
+	// Exits makes each line run in a guest, by a part of it, end with this status.
+	Exits map[string]int
+	// Says is what a line run in a guest, by a part of it, prints in place of running.
+	Says map[string]string
 	// StopStatus is what a `tart run` that was stopped ends with, nil for status 0.
 	StopStatus error
 }
@@ -80,6 +103,7 @@ type Machine struct {
 	Warm        bool   // a devshell was entered in it
 	MACAddress  string
 	MachineID   string     // a clone has its source's, and one without makes its own as it boots
+	Home        string     // its user's home, with Real
 	exited      chan error // not nil while its `tart run` goes on
 }
 
@@ -92,16 +116,56 @@ type Fake struct {
 	env   map[string][]string // each program's last one, by its path, and each nix build's, by its attribute
 	macs  int                 // given out, as ids are
 	ids   int
+	homes string // where the guests' homes are, with Real
+	bin   string // what a guest runs in place of the real thing
+	path  string // the PATH that git and jj are found on
+	git   string
 }
 
 // New is a fake whose projects have a flake.lock, and with these machines, stopped.
 func New(t testing.TB, machines ...string) *Fake {
 	t.Helper()
-	f := &Fake{s: State{Lock: "lock 1", Fail: map[string]string{}}, store: t.TempDir(), env: map[string][]string{}}
+	f := &Fake{s: State{Lock: "lock 1", Fail: map[string]string{}, Exits: map[string]int{}, Programs: []string{"sh", Harness}}, store: t.TempDir(), env: map[string][]string{}}
 	for _, m := range machines {
 		f.s.Machines = append(f.s.Machines, Machine{Name: m, State: "stopped", MACAddress: f.mac()})
 	}
 	return f
+}
+
+// stand are the programs that stand in for a guest's own. nix enters no devshell: it runs what it is given.
+var stand = map[string]string{
+	"sync": "exit 0",
+	"nix":  `while [ "$1" != -c ]; do shift; done; shift; exec "$@"`,
+	Harness: `echo "model=$` + environment.ModelToken + ` github=$` + environment.GitHubToken + `"
+[ -e "$HOME/run/tokens" ] && echo "the token file is there"
+echo "in ${PWD#"$HOME"/}"
+echo "args $*"`,
+}
+
+// Real has every machine made from now on keep a home, and run there what it is told over ssh, with the
+// git and jj that env's PATH has.
+func (f *Fake) Real(t testing.TB, env []string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.homes, f.bin, f.path = t.TempDir(), t.TempDir(), command.PathOf(env)
+	t.Cleanup(func() { // what a guest made read-only is the test's to remove
+		_ = filepath.WalkDir(f.homes, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(path, 0o755)
+			}
+			return nil
+		})
+	})
+	var err error
+	if f.git, err = command.LookPath("git", env); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range stand {
+		if err := exectest.WriteScript(filepath.Join(f.bin, name), body+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // mac is a new MAC address.
@@ -201,7 +265,22 @@ func (f *Fake) push(args []string) error {
 		return refuse("no route to %s", to)
 	}
 	m.Project = true
+	if m.Home == "" {
+		return nil
+	}
+	args = slices.Clone(args)
+	args[len(args)-2] = filepath.Join(m.Home, "project")
+	cmd := exec.Command(f.git, args...)
+	cmd.Env = f.guestEnv(m)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return refuse("%s", out)
+	}
 	return nil
+}
+
+// guestEnv is the environment of what runs in m.
+func (f *Fake) guestEnv(m *Machine) []string {
+	return []string{"HOME=" + m.Home, "PATH=" + f.bin + ":" + f.path, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_COUNT=0"}
 }
 
 func (f *Fake) vcs(program string, args []string) ([]byte, error) {
@@ -245,8 +324,10 @@ func (f *Fake) Run(ctx context.Context, c command.Call) ([]byte, error) {
 		return nil, err
 	}
 	f.env[c.Path] = c.Env
-	if _, attribute, ok := strings.Cut(c.Args[len(c.Args)-1], ".config."); ok && c.Path == Nix {
-		f.env[attribute] = c.Env
+	if c.Path == Nix {
+		if _, attribute, ok := strings.Cut(c.Args[len(c.Args)-1], ".config."); ok {
+			f.env[attribute] = c.Env
+		}
 	}
 	switch c.Path {
 	case Git:
@@ -257,7 +338,9 @@ func (f *Fake) Run(ctx context.Context, c command.Call) ([]byte, error) {
 		}
 		return f.tart(c.Args)
 	case SSH:
-		return nil, f.ssh(c.Args)
+		return f.ssh(c)
+	case Mint:
+		return mint(c)
 	case Nix:
 		if f.s.Hung {
 			return nil, f.hang(ctx)
@@ -285,42 +368,123 @@ func (f *Fake) hang(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (f *Fake) ssh(args []string) error {
-	to, line := args[len(args)-2], args[len(args)-1]
-	_, address, _ := strings.Cut(to, "@")
+// mint is a minter's answer to the request on its standard input.
+func mint(c command.Call) ([]byte, error) {
+	var ask struct {
+		Version int
+		Route   struct{ Host string }
+	}
+	if err := json.Unmarshal(c.Stdin, &ask); err != nil || ask.Version != 1 {
+		return nil, refuse("not a request: %s", c.Stdin)
+	}
+	token := map[string]string{environment.ModelHost: MintedModel, environment.GitHubHost: MintedGitHub}[ask.Route.Host]
+	return json.Marshal(map[string]string{"token": token, "expires_at": "2027-01-01T00:00:00Z"})
+}
+
+// remote is what ssh is told in args: where to go, and the line to run there.
+func remote(args []string) (address, line string) {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-F", "-i", "-o":
+			i++
+		case "-t":
+		default:
+			_, address, _ = strings.Cut(args[i], "@")
+			return address, strings.Join(args[i+1:], " ")
+		}
+	}
+	return "", ""
+}
+
+func (f *Fake) ssh(c command.Call) ([]byte, error) {
+	address, line := remote(c.Args)
 	m := f.at(address)
+	if m == nil || !m.Installed {
+		return nil, &command.ExitError{Code: 255, Stderr: []byte("connection refused")}
+	}
+	for part, status := range f.s.Exits {
+		if strings.Contains(line, part) {
+			return nil, &command.ExitError{Code: status, Stderr: []byte("the guest's \x1b[2J words")}
+		}
+	}
+	for part, says := range f.s.Says {
+		if strings.Contains(line, part) {
+			return []byte(says), nil
+		}
+	}
+	// Never run for real: they would ask this machine, or change it.
 	switch {
-	case m == nil || !m.Installed:
-		return refuse("connection refused")
 	case f.s.LockedOut && m.System != "":
-		return refuse("permission denied")
+		return nil, refuse("permission denied")
+	case strings.HasPrefix(line, "grep "):
+		if !strings.Contains(line, m.MACAddress) {
+			return nil, refuse("another machine answers at its address")
+		}
+		return nil, nil
 	case f.s.SudoAsks && m.System != "" && strings.Contains(line, "sudo -n "):
-		return refuse("sudo: a password is required")
+		return nil, refuse("sudo: a password is required")
 	case strings.Contains(line, "/sshd -T"):
 		if m.System == "" || f.s.Passwords != "" && strings.Contains(line, `"user=`+f.s.Passwords+`,`) {
-			return refuse("exit status 1")
+			return nil, refuse("exit status 1")
 		}
-	case strings.HasPrefix(line, "grep ") && !strings.Contains(line, m.MACAddress):
-		return refuse("another machine answers at its address")
+		return nil, nil
 	case strings.Contains(line, "/bin/switch-to-configuration boot"):
 		if m.Copied == "" || !strings.Contains(line, " "+m.Copied+"/bin/") {
-			return refuse("no such system")
+			return nil, refuse("no such system")
 		}
 		m.Boots = m.Copied
 		if strings.Contains(line, "--delete-generations old") && strings.Contains(line, "rm -f /etc/nixos/configuration.nix") {
 			m.Bootstrap = false
 		}
+		return nil, nil
 	case strings.Contains(line, "/run/current-system"):
 		if m.System == "" || !strings.Contains(line, " = "+m.System+" ") {
-			return refuse("it booted another system")
+			return nil, refuse("it booted another system")
 		}
+		return nil, nil
+	case line == "sudo -n true":
+		return nil, nil
 	case strings.Contains(line, "/etc/machine-id"):
 		m.MachineID = ""
-	case !strings.Contains(line, "nix develop"):
-	case !m.Project:
-		return refuse("no project")
-	default:
-		m.Warm = true
+		return nil, nil
+	}
+	enters := strings.Contains(line, "nix develop")
+	if enters && !m.Project {
+		return nil, refuse("no project")
+	}
+	m.Warm = m.Warm || enters
+	if strings.Contains(line, "for d in $PATH") {
+		return []byte(strings.Join(f.s.Programs, "\n") + "\n"), nil
+	}
+	if m.Home == "" {
+		return nil, nil
+	}
+	cmd := exec.Command("/bin/sh", "-c", line)
+	cmd.Dir, cmd.Env, cmd.Stdin = m.Home, f.guestEnv(m), bytes.NewReader(c.Stdin)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return nil, &command.ExitError{Code: exit.ExitCode(), Stderr: stderr.Bytes()}
+	}
+	if err == nil && c.MaxOutput > 0 && len(out) > c.MaxOutput {
+		return nil, command.ErrOutput
+	}
+	return out, err
+}
+
+// home gives m, just made, a home: a copy of from's when it is not "".
+func (f *Fake) home(m *Machine, from string) error {
+	if f.homes == "" {
+		return nil
+	}
+	f.ids++
+	m.Home = filepath.Join(f.homes, strconv.Itoa(f.ids)) // never a deleted machine's
+	if from == "" {
+		return os.Mkdir(m.Home, 0o755)
+	}
+	if out, err := exec.Command("/bin/cp", "-Rp", from, m.Home).CombinedOutput(); err != nil {
+		return refuse("%s", out)
 	}
 	return nil
 }
@@ -366,8 +530,10 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 	case "list":
 		return json.Marshal(f.s.Machines)
 	case "create": // --linux <name> --disk-size <GB>
-		f.s.Machines = append(f.s.Machines, Machine{Name: args[1], State: "stopped", DiskGB: args[3], MACAddress: f.mac()})
-		return nil, nil
+		m := Machine{Name: args[1], State: "stopped", DiskGB: args[3], MACAddress: f.mac()}
+		err := f.home(&m, "")
+		f.s.Machines = append(f.s.Machines, m)
+		return nil, err
 	case "get": // --format json <name>
 		args = args[2:]
 	}
@@ -385,6 +551,9 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 		to := *m
 		to.Name, to.State, to.exited = args[1], "stopped", nil
 		to.MACAddress = f.mac()
+		if err := f.home(&to, m.Home); err != nil {
+			return nil, err
+		}
 		f.s.Machines = append(f.s.Machines, to)
 	case "set": // <name> --memory <MB>
 		m.MemoryMB = args[2]

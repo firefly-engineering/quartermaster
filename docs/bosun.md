@@ -368,9 +368,8 @@ A harness is checked once for the projects that name no environment, by its `san
 checked the same way when a project's `isolation` alone puts its runs there: its event is
 `preflight-<harness>-in-default-playpen`, and the report calls it `+sandbox`. A project whose machines would not
 all give its runs the same isolation is held by the environment it names, if any. A `vm`
-environment always fails for now, its base installed or not, as no agent runs in one yet
-([#676](https://github.com/firefly-engineering/quartermaster/issues/676)): configuring one raises its events, and
-naming it for a project holds that project's work, instead of a refused dispatch every tick.
+environment is checked for harnesses of kind `claude` alone, the only ones it runs. That a project's guests lack
+the harness's program is not a failed check but the wait for a template ([caps](#caps)).
 
 The runs of a `vm` are reviewed in the default playpen, so with a `vm` environment configured, each
 harness playpen can run that sets no `sandbox` is checked there too, for a reviewer alone (the
@@ -648,7 +647,7 @@ project, and gives the slot to the next candidate. An unblock is refused alike, 
 waits for the next tick. This is an expected skip too: no event, no failed tick.
 
 An environment may also have to be prepared for a project first, as a `vm` whose template for the
-project's `flake.lock` is not made ([spec §3](spec.md#3-configuration)). The worklog refuses the
+project's `flake.lock` is not made, or lacks the harness's program ([spec §3](spec.md#3-configuration)). The worklog refuses the
 dispatch before anything is made, before it counts the places, and bosun tells it by its text too. The
 wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and
 the refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches
@@ -686,9 +685,6 @@ The event stays open, so it may outlast the preparation, while:
   `refresh` started no run in the project's present environment;
 - for a project that pass does not visit, `refresh` failed or was held, or an owner's repos could not
   be listed, whoever the project's owner is.
-
-No dispatch meets this wait yet, as every one into a `vm` is held or refused for want of runs in a
-guest ([Preflight](#preflight)).
 
 A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuration)). bosun knows none of
 them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is

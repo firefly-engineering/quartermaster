@@ -59,6 +59,7 @@ type Agent struct {
 	Pane      string
 	Cwd       string
 	Status    string // what the program last reported; "" when it reported nothing
+	Remote    bool   // runs behind an ssh: Cwd is where that was started, not the agent's
 }
 
 // IsBlocked reports whether the agent waits at a prompt, which attention lists and refresh keeps
@@ -79,6 +80,7 @@ type Pane struct {
 	Cwd       string
 	Kind      string // the agent in the pane, as Agent's Kind; "" for none
 	Status    string
+	Remote    bool // as Agent's
 }
 
 // Runner runs rex with args and returns its standard output. A run that exits non-zero
@@ -254,7 +256,7 @@ func (c Client) AgentList(ctx context.Context) ([]Agent, error) {
 				return nil, err
 			}
 			if p.Kind != "" {
-				agents = append(agents, Agent{Kind: p.Kind, Name: p.Label, Workspace: p.Workspace, Tab: p.Tab, Pane: p.ID, Cwd: p.Cwd, Status: p.Status})
+				agents = append(agents, Agent{Kind: p.Kind, Name: p.Label, Workspace: p.Workspace, Tab: p.Tab, Pane: p.ID, Cwd: p.Cwd, Status: p.Status, Remote: p.Remote})
 			}
 		}
 	}
@@ -575,7 +577,7 @@ type view struct {
 
 // pane reads block b of session as a Pane. Its Kind is the name of the program in its
 // foreground when that is not the block's shell, and its Status what that program last
-// reported, "" when it reported nothing. When the foreground is a sandbox supervisor (playpen),
+// reported, "" when it reported nothing. When the foreground is a supervisor (isSupervisor),
 // Kind comes from the status record's app (ADR 0025), and with no such record the pane holds
 // no agent (Kind is "").
 func (c Client) pane(ctx context.Context, session string, b block) (view, error) {
@@ -620,7 +622,7 @@ func (c Client) pane(ctx context.Context, session string, b block) (view, error)
 				if k == "" {
 					continue
 				}
-				v.Kind = k
+				v.Kind, v.Remote = k, pr.Foreground.Name == ssh
 			}
 			v.Status, v.Reported = r.State, string(r.Updated)
 		}
@@ -628,9 +630,12 @@ func (c Client) pane(ctx context.Context, session string, b block) (view, error)
 	return v, nil
 }
 
-// isSupervisor reports whether name is a sandbox supervisor whose foreground pane holds the
-// agent it runs rather than being an agent itself (ADR 0025).
-func isSupervisor(name string) bool { return name == "playpen" }
+// isSupervisor reports whether name is a program whose foreground pane holds the agent it runs rather
+// than being an agent itself: a sandbox's (ADR 0025), or the ssh to the guest an agent runs in, whose
+// status comes through the terminal as a local one's does (ADR 0032).
+func isSupervisor(name string) bool { return name == "playpen" || name == ssh }
+
+const ssh = "ssh"
 
 // appKind is the agent kind for a program_status record's app field, used when a sandbox
 // supervisor is in the foreground (ADR 0025).

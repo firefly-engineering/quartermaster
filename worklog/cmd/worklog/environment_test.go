@@ -245,7 +245,7 @@ func TestEnvironmentPrepare(t *testing.T) {
 	if out, _ := try(0, "environment", "prepare", "--config", cfg, "guest"); !strings.HasSuffix(out, ": already there\n") || strings.Count(out, "\n") != 1 {
 		t.Errorf("prepare again: %q", out)
 	}
-	if out, _ := try(1, "preflight", "--config", cfg); strings.Contains(out, missing) || strings.Count(out, "environment guest: runs in a vm are not built yet") != 1 {
+	if out, _ := try(1, "preflight", "--config", cfg); strings.Contains(out, missing) || !strings.Contains(out, "environment guest: harness claude: model_minter mint not found on PATH") {
 		t.Errorf("preflight after: %q", out)
 	}
 	for name, want := range map[string]string{"open": `is of kind "host"`, "empty": "lacks base, ssh_key, ssh_user, memory_gb", "nope": "no [environment.nope] table"} {

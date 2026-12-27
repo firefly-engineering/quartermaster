@@ -64,7 +64,7 @@ func (unbounded) Preflight(_ context.Context, harnesses ...string) []environment
 }
 
 // ReadyFor implements environment.Environment: the host is as it is.
-func (unbounded) ReadyFor(context.Context, string) error { return nil }
+func (unbounded) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
 
 // Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
 // it is.
@@ -120,7 +120,7 @@ func (b boundary) Preflight(_ context.Context, harnesses ...string) []environmen
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 
 // ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
-func (boundary) ReadyFor(context.Context, string) error { return nil }
+func (boundary) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
 
 // errElsewhere refuses what is only done on the main machine, for a run on another (Playpen.Machine).
 var errElsewhere = errors.New("not supported for a run on another machine yet")

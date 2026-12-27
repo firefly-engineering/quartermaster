@@ -172,12 +172,15 @@ func (p Place) Boxed(harness string) bool {
 }
 
 // CanBox reports whether an agent there on harness works inside a boundary, and can.
-func (p Place) CanBox(harness string) bool { return p.Boxed(harness) && p.CanReview(harness) }
+func (p Place) CanBox(harness string) bool {
+	return p.Boxed(harness) && p.CanReview(harness) && p.cfg.BoxableIn(p.cfg.Environment[p.Name].Kind, harness)
+}
 
 // CanReview reports whether a reviewer of a run there can be on harness: any that
 // playpen can run once the place is known, by the run's claim or its project's environment, whether or
 // not the harness still sets sandbox; else, for a run not claimed yet or a record from before the key,
-// one that sets it. It is CanBox but for a run on the host, whose reviewer is in a playpen all the same.
+// one that sets it. It is CanBox but for a run on the host or in a vm, whose reviewer is in a playpen all
+// the same.
 func (p Place) CanReview(harness string) bool {
 	return p.cfg.Boxable(harness) && (p.Name != "" || p.cfg.Harness[harness].Sandbox != "")
 }
@@ -202,6 +205,12 @@ func (c Config) Boxable(harness string) bool {
 	h := c.Harness[harness]
 	a := c.Account[h.AccountName()]
 	return h.Sandbox != "" || boxedKind(h.Kind) && !noProgram(a.ModelMinter) && !noProgram(a.GitHubMinter)
+}
+
+// BoxableIn is Boxable for a run in an environment of kind: a vm's guest runs claude alone, as an
+// antigravity login outlives no hour and nothing in a guest renews it.
+func (c Config) BoxableIn(kind, harness string) bool {
+	return c.Boxable(harness) && (kind != KindVM || c.Harness[harness].Kind == quota.KindClaude)
 }
 
 // CanBox reports whether a run of repo on harness works inside a boundary, and can.
@@ -231,19 +240,22 @@ func (c Config) PlaypenCommand(name string) string {
 }
 
 // RunAccounts is the accounts a fresh dispatch of repo may draw on, isolated as one of isolations: its
-// perimeter, less, when playpen is one, those playpen cannot run on.
+// perimeter, less those that cannot run in a boundary that is one of them.
 func (c Config) RunAccounts(repo string, isolations []string) []string {
 	accounts := c.AccountsFor(repo)
-	if !slices.Contains(isolations, KindPlaypen) {
-		return accounts
-	}
-	able := map[string]bool{}
-	for name, h := range c.Harness {
-		if c.Boxable(name) {
-			able[h.AccountName()] = true
+	for _, kind := range isolations {
+		if kind != KindPlaypen && kind != KindVM {
+			continue
 		}
+		able := map[string]bool{}
+		for name, h := range c.Harness {
+			if c.BoxableIn(kind, name) {
+				able[h.AccountName()] = true
+			}
+		}
+		accounts = slices.DeleteFunc(accounts, func(a string) bool { return !able[a] })
 	}
-	return slices.DeleteFunc(accounts, func(a string) bool { return !able[a] })
+	return accounts
 }
 
 // Keys is every key of the projects table but root: each `<owner>/*`, then each owner/repo,

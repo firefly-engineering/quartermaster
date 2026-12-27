@@ -48,7 +48,11 @@ func reportDir(ws string) (there bool, err error) {
 
 // asideReport is a report set aside, under a name nothing reads, until its run's next agent is told.
 // Nil is none.
-type asideReport struct{ report, aside string }
+type asideReport struct {
+	report, aside string
+	// back puts back one that the run's environment set aside, in a checkout it keeps itself.
+	back func(context.Context) error
+}
 
 // setReportAside renames ws's report, following no link, as removeReport. It returns nil when there is
 // none.
@@ -70,16 +74,19 @@ func setReportAside(ws string) (*asideReport, error) {
 }
 
 // restore puts the report back.
-func (a *asideReport) restore() error {
-	if a == nil {
+func (a *asideReport) restore(ctx context.Context) error {
+	switch {
+	case a == nil:
 		return nil
+	case a.back != nil:
+		return a.back(context.WithoutCancel(ctx))
 	}
 	return os.Rename(a.aside, a.report)
 }
 
 // discard deletes it. One that stays is harmless: nothing reads it, and the next set aside replaces it.
 func (a *asideReport) discard() {
-	if a != nil {
+	if a != nil && a.back == nil {
 		_ = os.RemoveAll(a.aside)
 	}
 }
@@ -431,18 +438,10 @@ const BundleNote = "Your checkout cannot fetch: origin's branches as of this dis
 	"Bring them in with `git fetch " + OriginBundle + " '+refs/remotes/origin/*:refs/remotes/origin/*'`, " +
 	"after which jj sees each as `<branch>@origin`."
 
-// originBundle writes origin's branches, as `refs/remotes/origin/*`, to OriginBundle in ws, a
-// sandboxed run's clone of project reused by a dispatch again, so its worker can rebase onto a base
-// that moved (ADR 0025): the sandbox cannot fetch. As cloneRemove in run, it runs no git or jj
-// in the clone, whose config and hooks are the worker's: a throwaway bare repository fetches origin
-// over HTTPS and writes the bundle, and only the file lands in ws.
-//
-// shortcut: the fetch and the bundle are of origin's whole history each time; borrow the
-// project's objects (alternates) and bundle only what the clone lacks if repositories grow large.
-func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err error) {
-	if d.TempDir == "" {
-		return errors.New("no temporary directory for origin's branches")
-	}
+// placeOriginBundle is originBundle to OriginBundle in ws, a sandboxed run's clone of project reused by a
+// dispatch again. As cloneRemove in run, it runs no git or jj in the clone, whose config and hooks are
+// the worker's: only the file lands in ws.
+func (d Dispatcher) placeOriginBundle(ctx context.Context, project, ws string) error {
 	dir := filepath.Join(ws, filepath.Dir(OriginBundle))
 	// The worker could have made the directory a link out of its checkout.
 	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
@@ -457,6 +456,32 @@ func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err e
 	path := filepath.Join(ws, OriginBundle)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	return d.originBundle(ctx, project, func(_ string, bundle func(string) error) error { return bundle(path) })
+}
+
+// originBundleData is originBundle's file.
+func (d Dispatcher) originBundleData(ctx context.Context, project string) (data []byte, err error) {
+	err = d.originBundle(ctx, project, func(tmp string, bundle func(string) error) error {
+		path := filepath.Join(tmp, "out.bundle")
+		if err := bundle(path); err != nil {
+			return err
+		}
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
+}
+
+// originBundle writes origin's branches, as `refs/remotes/origin/*`, to a bundle, so the worker of a run
+// dispatched again can rebase onto a base that moved (ADR 0025): the sandbox cannot fetch. A throwaway
+// bare repository fetches origin over HTTPS and writes the bundle.
+//
+// shortcut: the fetch and the bundle are of origin's whole history each time; borrow the
+// project's objects (alternates) and bundle only what the clone lacks if repositories grow large.
+func (d Dispatcher) originBundle(ctx context.Context, project string, use func(tmp string, bundle func(path string) error) error) (err error) {
+	if d.TempDir == "" {
+		return errors.New("no temporary directory for origin's branches")
 	}
 	remote, err := d.origin(ctx, project, IsJJ(project))
 	if err != nil {
@@ -473,7 +498,24 @@ func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err e
 	if _, err := d.run(ctx, "git", d.Host.Git, tmp, "-C", tmp, "fetch", "--no-tags", "-q", HTTPSURL(remote), "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 		return err
 	}
-	// git writes path.lock and renames it: an existing lock, a link the worker planted, fails it.
-	_, err = d.run(ctx, "git", d.Host.Git, tmp, "-C", tmp, "bundle", "create", "-q", path, "--remotes=origin")
+	return use(tmp, func(path string) error {
+		// git writes path.lock and renames it: an existing lock, a link the worker planted, fails it.
+		_, err := d.run(ctx, "git", d.Host.Git, tmp, "-C", tmp, "bundle", "create", "-q", path, "--remotes=origin")
+		return err
+	})
+}
+
+// takeCommit brings ws, the checkout on the host of a run whose environment keeps its own
+// (environment.Allows.OffHost), to commit of the repository gitDir, which has the run's collected ones, for
+// an agent that reads the run there. No agent ever wrote in ws, so git may run in it, and its files stay
+// plain (plainFiles), for an environment that takes them from there.
+func (d Dispatcher) takeCommit(ctx context.Context, ws, gitDir, commit string) error {
+	if _, err := d.run(ctx, "git", d.Host.Git, "", "-C", ws, "fetch", "--quiet", "--no-tags", "--recurse-submodules=no", gitDir, commit); err != nil {
+		return err
+	}
+	if _, err := plainFiles(ws); err != nil {
+		return err
+	}
+	_, err := d.run(ctx, "git", d.Host.Git, "", "-C", ws, "checkout", "--quiet", "--force", "--no-recurse-submodules", "--detach", commit)
 	return err
 }

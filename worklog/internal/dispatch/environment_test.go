@@ -71,7 +71,7 @@ func TestFreshHostEnvironment(t *testing.T) {
 	}
 }
 
-// What an environment cannot give is refused before anything is made: a vm, in which no agent runs yet, and
+// What an environment cannot give is refused before anything is made:
 // a need it does not allow, by the environment the project names or by its harness's sandbox.
 func TestFreshUnfitEnvironment(t *testing.T) {
 	t.Parallel()
@@ -79,8 +79,6 @@ func TestFreshUnfitEnvironment(t *testing.T) {
 		set  func(*fixture)
 		want string
 	}{
-		"vm": {func(f *fixture) { f.names(config.Environment{Kind: config.KindVM}) },
-			`environment "box": runs in a vm are not built yet: running an agent in a guest comes next`},
 		"nix in playpen": {func(f *fixture) {
 			f.names(config.Environment{Kind: config.KindPlaypen, Max: 1})
 			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "box", Needs: []string{environment.NeedNix}}
@@ -306,7 +304,7 @@ func isNotReady(err error) bool {
 func TestNotReadyRefusesBeforeAnythingChanges(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	own, reviewer := f.apart(t, config.KindPlaypen) // no agent runs in a vm yet, whose reviewer is apart
+	own, reviewer := f.apart(t, config.KindPlaypen)
 	f.d.Environment = environment.Set{Default: reviewer, ByName: map[string]environment.Environment{"box": own},
 		Name: func(string, string) string { return "box" }, Reviews: func(string) string { return "" }}
 	ctx := t.Context()
@@ -344,7 +342,7 @@ func TestNotReadyRefusesBeforeAnythingChanges(t *testing.T) {
 	stage := StageRun{ID: "r-11", Repo: "o/r", WS: ws, Pane: pane, Prompt: "Answer it."}
 	refused("response", func() error { _, err := f.d.Stage(ctx, stage); return err })
 	refused("rework", func() error {
-		_, err := f.d.Rework(ctx, ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r"})
+		_, err := f.d.Rework(ctx, ReworkRun{Record: f.rec(t, "r-11"), Repo: "o/r", About: about})
 		return err
 	})
 	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })

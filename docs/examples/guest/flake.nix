@@ -13,6 +13,14 @@
             networking.hostName = "agent";
             system.stateVersion = "26.05";
           }
+          # The harness that agents run in the guest: the worklog installs none.
+          (
+            { lib, pkgs, ... }:
+            {
+              environment.systemPackages = [ pkgs.claude-code ];
+              nixpkgs.config.allowUnfreePredicate = pkg: lib.getName pkg == "claude-code";
+            }
+          )
         ];
       };
     };

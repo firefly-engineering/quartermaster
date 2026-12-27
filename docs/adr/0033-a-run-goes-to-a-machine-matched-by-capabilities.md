@@ -95,3 +95,9 @@ the developer, and stand from its merge:
 - **A label that names no capability refuses the dispatch.** Ignoring it would send the run to a
   machine that may lack what the issue asked for.
 - **An environment's own cap holds until this machine is configured**, and is not read after.
+
+## Amendment: an agent runs in a vm (2026-12-28)
+
+"A `vm` that is accepted and offered is chosen, and refused" ends with
+[#748](https://github.com/firefly-engineering/quartermaster/issues/748): it is chosen like any other
+isolation, for a harness that can run in one, and `config check` no longer names it.

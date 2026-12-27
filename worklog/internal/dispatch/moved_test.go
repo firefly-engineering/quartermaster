@@ -147,7 +147,7 @@ func TestMovedRunStaysWhereItWasClaimed(t *testing.T) {
 	}{
 		"response": {"box", stage, "box", "box"},
 		"rework": {"box", func(f *fixture, r *record.Record) error {
-			_, err := f.d.Rework(context.Background(), ReworkRun{Record: r, Repo: "o/r"})
+			_, err := f.d.Rework(context.Background(), ReworkRun{Record: r, Repo: "o/r", About: about})
 			return err
 		}, "box", "box"},
 		"sent back": {"box", func(f *fixture, r *record.Record) error {

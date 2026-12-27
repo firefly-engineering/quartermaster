@@ -52,6 +52,11 @@ type launch struct {
 	readOnly []string
 	// files are what the agent's environment gives it (environment.Run.Files).
 	files map[string][]byte
+	// goesOn is an agent that goes on with the run's work, which its environment must still have.
+	goesOn bool
+	// kept is an agent whose run has worked in its environment, which may still have that work, even if
+	// the checkout on the host had to be made anew.
+	kept bool
 	// prompt is what the agent is told, in its unattended form, and closing the paragraphs after
 	// it, as written; "" for none.
 	prompt, closing string
@@ -69,8 +74,9 @@ type launch struct {
 type launched struct {
 	Started
 	session session
-	to      string // the label of the project's workspace
-	closed  string // the tabs closed first, joined by ", "
+	to      string             // the label of the project's workspace
+	closed  string             // the tabs closed first, joined by ", "
+	line    environment.Launch // a sandboxed agent's
 }
 
 // unprompted is an agent that started and did not take its prompt.
@@ -89,8 +95,9 @@ func (u *unprompted) Unwrap() error { return u.err }
 // preflight, whether it is ready for the project (environment.NotReadyError) and l.check, which refuse
 // before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
-// is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken.
-func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
+// is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken. What the
+// environment made for an agent that is not told its work is undone.
+func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err error) {
 	var none launched
 	project := d.Config.Projects.Project(l.repo)
 	switch {
@@ -110,7 +117,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		case l.claimed == "" && !l.chosen:
 			err = Unfit(d.Config, d.Environment, l.repo, harness)
 		case place.Named():
-			err = buildable(d.Config, place.Name)
+			err = configured(d.Config, place.Name)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: not dispatched: %w", l.id, err)
@@ -150,7 +157,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 			return none, err
 		}
 	}
-	run := environment.Placed{Checkout: CheckoutAt(l.ws), Claimed: l.claimed}
+	run := d.placed(l)
 	var env environment.Environment // a sandboxed run's
 	if boxed {
 		if d.Environment == nil {
@@ -168,7 +175,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		}
 		// Before l.check, so before the cap (Dispatcher.admit): bosun takes a refusal at the cap to
 		// say that this one passed.
-		if err := env.ReadyFor(ctx, l.repo); err != nil {
+		if err := env.ReadyFor(ctx, run.Checkout, on.HarnessName); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 	}
@@ -239,15 +246,32 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	// An environment's refusal is a line on a screen rex sees as an agent not started yet: it ends
 	// the wait.
 	var over []func([]byte) error
+	var line environment.Launch
 	if boxed {
-		line, err := env.Prepare(ctx, environment.Run{
+		past := environment.PastKept
+		switch {
+		case l.goesOn:
+			past = environment.PastNeeded
+		case !reused && !l.kept:
+			past = environment.PastNone
+		}
+		if line, err = env.Prepare(ctx, environment.Run{
 			Checkout: run.Checkout,
 			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.
 			Shared: project.Checkout() == config.CheckoutWorkspace && !checkout.IsClone(l.ws),
-		})
-		if err != nil {
+			Past:   past,
+		}); err != nil {
 			return none, err
+		}
+		if line.Undo != nil {
+			defer func() {
+				if err != nil {
+					if uerr := line.Undo(ctx); uerr != nil {
+						err = fmt.Errorf("%w; what was made for the agent is left: %w", err, uerr)
+					}
+				}
+			}()
 		}
 		if line.Started != nil {
 			started = line.Started
@@ -266,7 +290,13 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	var gave *send.GivenUp
 	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, environment.ErrRefused) && ctx.Err() == nil {
 		s = s.lost()
-		pane, err = start()
+		err = nil
+		if line.Renew != nil {
+			err = line.Renew(ctx)
+		}
+		if err == nil {
+			pane, err = start()
+		}
 	}
 	started()
 	if err != nil {
@@ -277,7 +307,8 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	if w := on.Warning(); w != "" {
 		out.Warnings = []string{w}
 	}
-	out.session, out.to = s, space.Label
+	out.Warnings = append(out.Warnings, line.Warnings...)
+	out.session, out.to, out.line = s, space.Label, line
 	// The agent is idle, with nothing to work on: the claim goes to disk before it is told.
 	if l.claim != nil {
 		if err := l.claim(out); err != nil {
@@ -293,6 +324,20 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		return none, &unprompted{pane: pane, err: err}
 	}
 	return out, nil
+}
+
+// placed is where l's agent works, as its environment is found by.
+func (d Dispatcher) placed(l *launch) environment.Placed {
+	return environment.Placed{Checkout: CheckoutAt(l.ws), Claimed: l.claimed}
+}
+
+// offHost reports whether the environment of the run in c keeps its checkout itself (Allows.OffHost).
+func (d Dispatcher) offHost(c environment.Placed) bool {
+	if d.Environment == nil {
+		return false
+	}
+	env, err := d.Environment.For(c)
+	return err == nil && env.Allows().OffHost
 }
 
 // modelsOn is cfg's models with only their channels whose harness can take the agent, as can says. Every model stays, so the ranks hold; one left with none has nothing to resolve to.

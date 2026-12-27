@@ -246,7 +246,7 @@ func startable(cfg config.Config, repo, tier string, isolations []string) map[st
 	all, out := harnessesOf(cfg, repo, cfg.Models[from:]), map[string][]string{}
 	for _, kind := range isolations {
 		can := slices.DeleteFunc(slices.Clone(all), func(h string) bool {
-			return kind != "" && kind != config.KindHost && !cfg.Boxable(h)
+			return kind != "" && kind != config.KindHost && !cfg.BoxableIn(kind, h)
 		})
 		if len(can) > 0 {
 			out[kind] = can
@@ -301,8 +301,7 @@ func RunEnvironment(cfg config.Config, envs environment.Environments, repo strin
 }
 
 // unplaceable is why no machine of the pool of the project or owner table repo could ever take its
-// runs on harness, which matters only when nothing else says how they are isolated, or would give them a
-// vm, in which none runs yet; nil when neither.
+// runs on harness, which matters only when nothing else says how they are isolated; nil when one could.
 func unplaceable(cfg config.Config, envs environment.Environments, repo, harness string) error {
 	isolations, on := cfg.Isolations(repo), ""
 	if isolations == nil {
@@ -314,11 +313,6 @@ func unplaceable(cfg config.Config, envs environment.Environments, repo, harness
 	}
 	if _, err := placement.Choose(candidates(cfg, cfg.Pool(repo)), want); err != nil {
 		return fmt.Errorf("projects.%s: %s%w", strconv.Quote(repo), on, err)
-	}
-	for _, m := range takers(cfg, repo, want) {
-		if m.isolation == config.KindVM {
-			return fmt.Errorf("projects.%s: %s would isolate its runs by %s: %w", strconv.Quote(repo), m, m.isolation, environment.ErrNoRuns)
-		}
 	}
 	return nil
 }

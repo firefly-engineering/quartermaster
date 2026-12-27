@@ -894,7 +894,7 @@ func environments(cfg config.Config, ht hosttools.Tools, at func(command string)
 // vmPaths is where the vm environments find their programs, on PATH, and keep their state.
 func vmPaths(h host, ht hosttools.Tools) vm.Paths {
 	return vm.Paths{Tart: h.path("tart"), SSH: h.path("ssh"), Nix: h.path("nix"), Git: h.path("git"), Host: ht,
-		Dir: stateDir(h, "quartermaster", "worklog", "vm")}
+		Dir: stateDir(h, "quartermaster", "worklog", "vm"), Home: h.home}
 }
 
 // ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its

@@ -71,8 +71,8 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 		in(environment.BySandbox, false, cfg.Boxable)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		if cfg.Environment[name].Kind != config.KindHost {
-			in(name, false, cfg.Boxable)
+		if kind := cfg.Environment[name].Kind; kind != config.KindHost {
+			in(name, false, func(h string) bool { return cfg.BoxableIn(kind, h) })
 		}
 	}
 	return out
