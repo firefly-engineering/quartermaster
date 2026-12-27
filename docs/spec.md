@@ -347,7 +347,7 @@ Its `kind` is one of three:
   absent, and `builders`, nix's option of that name for the base's build, `""` for this machine's own
   builder, nix's own setting when absent. The first four have no default, and `worklog config check`
   names each one missing. A flake on this machine is named in `base` by its absolute path, with no `~`.
-  A changed `base`, key or `disk_gb` makes a new base; `base` is compared as
+  A changed `base`, key or `disk_gb` makes a new base, and so does a worklog that installs one another way; `base` is compared as
   it is written, so pin a revision in it and change that to take a new one: `worklog environment prepare`
   warns of one with none as it makes the base ([§9.2]).
 
@@ -356,14 +356,13 @@ Its `kind` is one of three:
   environment's `ssh_user`, and `modules` are NixOS modules. It calls the
   [devbox](https://github.com/firefly-engineering/devbox) that this repo's `flake.lock` pins, the one the
   worklog is written against, with that devbox's nixpkgs, for `aarch64-linux` under Tart, and
-  adds the user, git, jj and nix's flakes. **The installed guest is not that whole configuration**: devbox's installer
-  installs a system of its own, with nix, git, vim and sshd, and takes from yours only the
-  login, `devbox.nix.substituters` and `devbox.nix.trustedPublicKeys`, `networking.hostName` and
-  `system.stateVersion`. The rest, jj and your other modules, reaches a guest only when it is rebuilt to the
-  configuration, which the worklog does not do
-  ([#733](https://github.com/firefly-engineering/quartermaster/issues/733)); put `ssh_key`'s public half in your modules if you do, as only the
-  installer's system has it. `devbox.vm` is not read either: `memory_gb` and
-  `disk_gb` are.
+  adds the user, git, jj, nix's flakes, NetworkManager and the caches of `devbox.nix.substituters` and
+  `devbox.nix.trustedPublicKeys`. **A guest is that whole configuration**, your modules included: devbox's
+  installer first installs a small system of its own, which the base is then switched from ([§9.2]).
+  `ssh_key` is the only way in: the configuration lets in the public key whose path is in
+  `DEVBOX_PARENT_PUBKEY`, which the worklog sets as it builds, under `--impure`, and it has no password login,
+  for root neither, and no mutable users, so a password is one your modules configure, for the console or sudo. Its user has sudo with no password. A base whose sshd takes passwords, or whose sudo asks for one, because a module of yours says so or the `lib.mkGuest` is an older one, is not kept ([§9.2]). Evaluated without that variable, it lets nobody in.
+  `devbox.vm` is not read: `memory_gb` and `disk_gb` are.
 
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
@@ -2671,14 +2670,18 @@ project that does not name the environment is refused, as no run would use its t
 it was claimed there before the project moved ([§3]): that run's later agents still start from it. Such a
 project is prepared only when it is named, as the wait's line does. It prints
 a line for each thing made, found or deleted, makes nothing that is there already, and removes what it
-half made when it fails or is interrupted, and what one that was killed left, the link that keeps an
-installer image in the nix store included; of these, one that cannot be deleted is told of and left. A project with no checkout or no `flake.lock` is refused before
+half made when it fails or is interrupted, and what one that was killed left, the links that keep an
+installer image and a system in the nix store included; of these, one that cannot be deleted is told of and left. A project with no checkout or no `flake.lock` is refused before
 the base is built. It has three kinds of machine, all in Tart's local list:
 
-- The **base**, `qm-vm-base-…`, one for each `base`, key and `disk_gb`: nix builds devbox's installer
-  image with the public key in it, and an empty machine booted with it attached installs itself and
-  powers off. It is then booted once, and one that does not answer over ssh is not kept.
-  When the flake does not provide the installer, the error says that `base` must name a guest made with this quartermaster's `lib.mkGuest` ([§3]).
+- The **base**, `qm-vm-base-…`, one for each `base`, key and `disk_gb`, and for each way the worklog has
+  had of installing one: nix builds devbox's installer image with the public key in it, and the system of the
+  whole configuration ([§3]). An empty machine booted with the image attached installs devbox's small system and
+  powers off. It is booted, sent the whole system (`nix copy`, as root, whom only the installer's system lets in), and set to
+  boot it from then on (`switch-to-configuration boot`). It is then booted again, and one that does not answer over
+  ssh, booted another system, has a sudo that asks its user for a password, or has an sshd that takes passwords (`sshd -T`, which leaves
+  out what a `Match` block sets), is not kept, and the error says which.
+  When the flake does not provide the installer or the system, the error says that `base` must name a guest made with this quartermaster's `lib.mkGuest` ([§3]).
   Before the build, the builder is asked to build one line, and one that does not within a minute fails the preparation: nix would wait on a stopped one for ten.
   Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.
 - A **template**, `qm-vm-template-…`, one for each project, base and hash of the `flake.lock` at the trunk of
@@ -2798,7 +2801,7 @@ The flake exports:
 | `homeManagerModules.default` | `programs.quartermaster.worklog` ([§10.1]) and `programs.quartermaster.bosun` ([`bosun.md`](bosun.md)) |
 | `overlays.default` | `worklog` and `bosun` |
 | `lib.mkGuest` | makes the NixOS configuration of a `vm` environment's guest ([§3]) |
-| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds and the variables it sets |
+| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds and the variables it sets; with that of the public key set, that the guest lets the key in, refuses passwords and has jj |
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, as in toolbox. The dev shell
 and the package's Go come from toolbox.

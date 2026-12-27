@@ -159,3 +159,20 @@ the developer's to confirm on its pull request:
   of it was claimed in the environment.
 - **The wait is the project's alone.** A full environment holds every project's work in it; a missing template
   holds one project, and the environment's others go on.
+
+## Amendment: a base is switched to its whole configuration (2026-12-27)
+
+devbox's installer installs a small system of its own, so a base had neither jj nor the caller's modules.
+[#733](https://github.com/firefly-engineering/quartermaster/issues/733) left two ways open: switch the base to
+the whole configuration as it is prepared, or have devbox install that. This takes the first, as the issue's
+triage recommended, and is the developer's to confirm on its pull request:
+
+- **The worklog switches the base.** It builds the whole system on the host, copies it to the installed guest,
+  sets it to boot, and keeps the base only once it has come back as that system.
+- **`lib.mkGuest` authorizes the worklog's key**, from the variable devbox's installer reads. Only the
+  installer's system had it, so the switch would have locked the worklog out.
+- **Passwords are locked.** The installer gives the user and root a known one. The whole configuration has no
+  password login and no mutable users, and a base whose sshd still takes passwords is not kept.
+- **Not devbox.** Its installer writes a bootstrap system as text into the image, and means a rebuild over ssh
+  to replace it. To install the whole configuration, the image would have to carry the caller's flake or its
+  built system: a change to devbox, for a step the worklog can do with what devbox already gives.

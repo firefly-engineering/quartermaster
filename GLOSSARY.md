@@ -172,7 +172,8 @@ some, and a project lists those it accepts, in order.
 ## Base
 
 What the **templates** of a `vm` **environment** are cloned from: a virtual machine installed once, from
-the image nix builds of the configured reference. It holds no project.
+the image nix builds of the configured reference, then switched to that reference's whole
+configuration. It holds no project.
 
 ## Template
 
