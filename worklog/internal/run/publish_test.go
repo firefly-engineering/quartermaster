@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -724,8 +725,7 @@ func TestPublishRunsNothingOfTheRun(t *testing.T) {
 
 	// The project's formatter: configured from trunk ({trunk} holds TRUNK), it adds FORMATTED.
 	formatter := filepath.Join(t.TempDir(), "fmt")
-	e.write(formatter, "#!/bin/sh\ntest -f \"$1/TRUNK\" || exit 3\necho ok > FORMATTED\n")
-	if err := os.Chmod(formatter, 0o755); err != nil {
+	if err := exectest.WriteScript(formatter, "test -f \"$1/TRUNK\" || exit 3\necho ok > FORMATTED\n"); err != nil {
 		t.Fatal(err)
 	}
 	e.pol.Format = []string{formatter, "{trunk}"}
@@ -1164,8 +1164,7 @@ func TestPublishReuseAfterRewriteAndFormat(t *testing.T) {
 	e.pol.Coauthors = []string{"pal@example.com"}
 	e.pol.Mentions = []string{"me"}
 	formatter := filepath.Join(t.TempDir(), "fmt")
-	e.write(formatter, "#!/bin/sh\necho ok > FORMATTED\n")
-	if err := os.Chmod(formatter, 0o755); err != nil {
+	if err := exectest.WriteScript(formatter, "echo ok > FORMATTED\n"); err != nil {
 		t.Fatal(err)
 	}
 	e.pol.Format = []string{formatter}

@@ -4,12 +4,13 @@ import (
 	"context"
 	"embed"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 )
 
 // Embedded, not read from disk: a file the test opens by a relative path keys Go's test cache
@@ -435,7 +436,7 @@ func TestCommandRunner(t *testing.T) {
 	dir := t.TempDir()
 	writeScript := func(name, body string) string {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		if err := exectest.WriteScript(p, body); err != nil {
 			t.Fatal(err)
 		}
 		return p
