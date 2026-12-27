@@ -2,10 +2,8 @@ package dispatch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -66,44 +64,6 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 func checkRunCheckout(ws string) error {
 	if fi, err := os.Stat(ws); err != nil || !fi.IsDir() {
 		return fmt.Errorf("the run's checkout %s is gone", ws)
-	}
-	return nil
-}
-
-// writeInto writes files into checkout ws, each directly under publish.ReportDir. The sandboxed
-// agent before could have made that directory, or a file in it, a link out of the checkout: the
-// directory must be one, and a file is made anew.
-func writeInto(ws string, files map[string][]byte) error {
-	dir := filepath.Join(ws, publish.ReportDir)
-	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	} else if !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
-	}
-	for name, data := range files {
-		path := filepath.Join(ws, filepath.FromSlash(name))
-		if filepath.Dir(path) != dir {
-			return fmt.Errorf("%s is not directly under %s", name, publish.ReportDir)
-		}
-		// RemoveAll follows no link, and takes a directory left in the file's place too.
-		if err := os.RemoveAll(path); err != nil {
-			return err
-		}
-		if data == nil {
-			continue
-		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(data)
-		if err = errors.Join(err, f.Close()); err != nil {
-			return err
-		}
 	}
 	return nil
 }

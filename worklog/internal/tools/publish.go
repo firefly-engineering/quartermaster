@@ -22,7 +22,7 @@ func (d Deps) runs(date string) run.Deps {
 	return run.Deps{
 		Tracker: d.router(), Rex: d.Host.Rex,
 		JJ: run.Command("jj", d.Host.JJ), Git: run.Command("git", d.Host.Git), GH: ghRunner(d),
-		Projects: d.Config.Projects, SandboxDir: d.Sandbox.Dir,
+		Projects: d.Config.Projects, Environment: d.Environment,
 		Settings: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
 			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
 			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework,

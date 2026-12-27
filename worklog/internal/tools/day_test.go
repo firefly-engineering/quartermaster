@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
@@ -45,8 +46,9 @@ func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps
 		}
 	}
 	d := Deps{
-		Config: config.Config{Vault: config.Vault{Repo: repo, Dir: "worklog", Name: "worklog"}},
-		Now:    func() time.Time { return now },
+		Config:      config.Config{Vault: config.Vault{Repo: repo, Dir: "worklog", Name: "worklog"}},
+		Now:         func() time.Time { return now },
+		Environment: environmenttest.New(t),
 	}
 	if !jj {
 		return d

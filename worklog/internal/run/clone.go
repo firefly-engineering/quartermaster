@@ -36,13 +36,14 @@ func (d Deps) cloneRemove(ctx context.Context, project, ws string) error {
 		return nil
 	}
 	owner, rname, name := dispatch.SplitCheckout(ws)
+	commits := d.collect(ws).Commits
 	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
 	repoDir := project
 	if dispatch.IsJJ(project) {
-		err = d.jjFetch(ctx, project, ws, name)
+		err = d.jjFetch(ctx, project, commits, name)
 	} else {
 		repoDir = d.publisherJJ(owner + "/" + rname)
-		_, err = d.Git(ctx, append([]string{"-C", project, "fetch", "--no-tags", ws}, gitCloneFetchRefspecs(name)...)...)
+		_, err = d.Git(ctx, append([]string{"-C", project, "fetch", "--no-tags", commits}, gitCloneFetchRefspecs(name)...)...)
 	}
 	if err != nil {
 		return fmt.Errorf("fetching the clone's commits into %s: %w", project, err)

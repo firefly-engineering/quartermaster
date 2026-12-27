@@ -34,6 +34,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,11 +49,11 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
@@ -83,8 +84,9 @@ type Dispatcher struct {
 	Beadwork tracker.Tracker
 	// Tracker reads the labels of a run's issue, one of which opts it out of the rework (OptedOut).
 	Tracker tracker.Tracker
-	// Sandbox prepares the fresh dispatch of a harness with sandbox = "playpen" (ADR 0025).
-	Sandbox sandbox.Playpen
+	// Environment is where the agent of a harness that sets sandbox works (ADR 0032); nil refuses
+	// its fresh dispatch.
+	Environment environment.Environment
 	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
 	// (send.Sender.Unattended), and any tab a fresh or session dispatch spawns gets
 	// Config.Dispatch's prefix for its role before its label. A later stage (Review, Stage,
@@ -357,8 +359,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
 		}
 		if sandboxCheckout == config.CheckoutWorkspace {
-			if err := d.Sandbox.CheckShared(); err != nil {
-				return fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+			if a := d.Environment.Allows(); !a.SharedStore {
+				return fmt.Errorf("%s: not dispatched: %s", rec.ID, cmp.Or(a.NoSharedStore, "its environment cannot share the project's store: use \"clone\""))
 			}
 		}
 		// The marker must be writable before anything is made that it would record.
@@ -403,7 +405,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			}
 		}
 		// agy asks about a folder it does not know, and the agent would wait on the answer. A
-		// sandboxed agy trusts it in its profile's own file (sandbox.Prepare), never the host's.
+		// sandboxed one is its environment's to settle, never the host's trust file.
 		if on.Harness.TrustFile != "" && !boxed {
 			if err := trust.Add(on.Harness.TrustFile, ws); err != nil {
 				return false, fmt.Errorf("trusting the checkout in trust_file: %w", err)
@@ -469,18 +471,6 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
 	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
 	return res, nil
-}
-
-// errRefused is a launch playpen refused.
-var errRefused = errors.New("playpen refused the run")
-
-// refused is playpen's refusal on screen as an error, nil when it shows none. The command line
-// typed into the pane is never one: a refusal's line starts `playpen: refusal.`.
-func refused(screen []byte) error {
-	if line := sandbox.Refusal(screen); line != "" {
-		return fmt.Errorf("%w: %s", errRefused, line)
-	}
-	return nil
 }
 
 // stillRunning is an agent before that is working or blocked, so nothing starts in its place.

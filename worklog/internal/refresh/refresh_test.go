@@ -21,11 +21,12 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -222,6 +223,9 @@ func (v *vault) gather(rec Reconciler) Plan {
 	}
 	if rec.Run.Store == nil {
 		rec.Run.Store, rec.Run.Date = v.store, date // where the runs are written, as the tool sets it
+	}
+	if rec.Environment == nil {
+		rec.Environment = environmenttest.New(v.t)
 	}
 	return rec.Gather(v.t.Context(), rs)
 }
@@ -1124,60 +1128,37 @@ func TestRemovedCheckoutIsUntrusted(t *testing.T) {
 	}
 }
 
-// TestRemovedCheckoutDropsItsSandbox: the refresh that removes a checkout removes its run's
-// sandbox directory, its policy and GC root, and the reviewer's work directory inside it, and
-// leaves another run's; a kept checkout keeps it. The worker's $TMPDIR is not among them: it is
-// playpen's run scratch, which playpen removes (TestPolicyLeavesTMPDIRToPlaypen in sandbox).
-func TestRemovedCheckoutDropsItsSandbox(t *testing.T) {
+// TestRemovedCheckoutDropsItsRun: the refresh that removes a checkout has its environment remove
+// the run, and warns of what is left; a kept checkout keeps it.
+func TestRemovedCheckoutDropsItsRun(t *testing.T) {
 	t.Parallel()
 	const ws = "/ws/o/r/issue-1"
+	run := []environment.Checkout{{Repo: "o/r", Name: "issue-1", Path: ws}}
 	for _, c := range []struct {
-		name string
-		git  error
-	}{{"removed", nil}, {"checkout kept", errors.New("dirty")}} {
+		name     string
+		git      error
+		left     []string
+		removed  []environment.Checkout
+		warnings []string
+	}{
+		{name: "removed", removed: run},
+		{name: "something is left", left: []string{"not its x: y"}, removed: run,
+			warnings: []string{"i1: its checkout " + ws + " is removed but not its x: y"}},
+		{name: "checkout kept", git: errors.New("dirty")},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			for _, name := range []string{"issue-1", "issue-10"} {
-				run := sandbox.RunDir(dir, "o/r", name)
-				reviewWork := sandbox.ReviewDir(dir, "o/r", name)
-				if err := os.MkdirAll(reviewWork, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(run, "policy.yaml"), []byte("version: 1\n"), 0o444); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(reviewWork, "scratch.tmp"), []byte("temp\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			// A sandboxed agy trusted the checkout in its profile's settings file.
-			agents := t.TempDir()
-			trusted := filepath.Join(agents, "qm-o-r-agy", "agy", ".gemini", "antigravity-cli", "settings.json")
-			if err := os.MkdirAll(filepath.Dir(trusted), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(trusted, []byte(`{"trustedWorkspaces": ["`+ws+`", "/other"]}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			env := environmenttest.New(t)
+			env.Leave(c.left...)
 			v := newVault(t)
 			v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
 			plan := v.gather(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(),
-				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, SandboxDir: dir, SandboxAgents: agents})
-			if b, _ := os.ReadFile(trusted); strings.Contains(string(b), ws) != (c.git != nil) {
-				t.Errorf("the agy profile's trusted folders: %s", b)
+				Git: (&gitCalls{err: c.git}).run, Projects: config.Projects{Root: "/src"}, Environment: env})
+			if w := plan.Warnings(); !slices.Equal(w, c.warnings) {
+				t.Errorf("warnings %q, want %q", w, c.warnings)
 			}
-			if w := plan.Warnings(); len(w) != 0 {
-				t.Errorf("warnings %q", w)
-			}
-			if _, err := os.Stat(sandbox.RunDir(dir, "o/r", "issue-1")); (err == nil) != (c.git != nil) {
-				t.Errorf("issue-1's run directory: %v", err)
-			}
-			if _, err := os.Stat(sandbox.ReviewDir(dir, "o/r", "issue-1")); (err == nil) != (c.git != nil) {
-				t.Errorf("issue-1's review work directory: %v", err)
-			}
-			if _, err := os.Stat(sandbox.RunDir(dir, "o/r", "issue-10")); err != nil {
-				t.Errorf("issue-10's run directory: %v", err)
+			if got := env.Removed(); !slices.Equal(got, c.removed) {
+				t.Errorf("removed %v, want %v", got, c.removed)
 			}
 		})
 	}

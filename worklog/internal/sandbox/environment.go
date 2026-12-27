@@ -1,0 +1,194 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+)
+
+// Paths is where playpen's environment finds its programs and keeps its state, as Playpen's
+// fields of the same names have them.
+type Paths struct {
+	Exe, Nix          string
+	Dir, Agents, Home string
+	System            string
+}
+
+// New is playpen's environment (ADR 0032) for cfg's harnesses and projects, on host's programs.
+func New(cfg config.Config, host hosttools.Tools, at Paths) environment.Environment {
+	return boundary{cfg: cfg, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
+}
+
+// boundary is Playpen as an environment.Environment: it finds in cfg what a Run needs of the
+// configuration.
+type boundary struct {
+	cfg config.Config
+	p   Playpen
+}
+
+// Allows implements environment.Environment. Playpen confines what an agent can read, write and
+// authenticate as, never the network; the nix daemon is outside its reach (ADR 0025).
+func (b boundary) Allows() environment.Allows {
+	a := environment.Allows{Network: environment.NetworkOpen, SharedStore: true}
+	if err := b.p.CheckShared(); err != nil {
+		a.SharedStore, a.NoSharedStore = false, err.Error()
+	}
+	return a
+}
+
+// Preflight implements environment.Environment.
+func (b boundary) Preflight(harness string) (failures, warnings []string) {
+	return Preflight(b.cfg, b.p.Host.Env, harness)
+}
+
+// Prepare implements environment.Environment. The launch holds its profile's Lock until it has
+// started.
+func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
+	var none environment.Launch
+	h := b.cfg.Harness[r.Harness]
+	run := Run{
+		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
+		Program: h.SandboxProgram(), Args: r.Args, Account: b.cfg.Account[h.AccountName()],
+		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: h.SandboxToolchain,
+		Devshells: b.cfg.DevshellRefs(r.Repo), Library: b.cfg.SandboxDevshell,
+	}
+	dir := r.Path
+	if r.Review {
+		if b.p.Dir == "" {
+			return none, errors.New("no sandbox state directory for the reviewer")
+		}
+		dir = ReviewDir(b.p.Dir, r.Repo, r.Name)
+		run.Review = dir
+		if err := fill(dir, r.Files); err != nil {
+			return none, err
+		}
+	} else if len(r.Files) > 0 {
+		if err := writeInto(dir, r.Files); err != nil {
+			return none, err
+		}
+	}
+	unlock, err := b.p.Lock(ctx, run)
+	if err != nil {
+		return none, fmt.Errorf("sandboxing the run: %w", err)
+	}
+	argv, err := b.p.Prepare(ctx, run)
+	if err != nil {
+		unlock()
+		return none, fmt.Errorf("sandboxing the run: %w", err)
+	}
+	return environment.Launch{Argv: argv, Dir: dir, Refused: refused, Started: sync.OnceFunc(unlock)}, nil
+}
+
+// Collect implements environment.Environment: the checkout is the run's own, on the host.
+func (b boundary) Collect(c environment.Checkout) environment.Collected {
+	out := environment.Collected{Commits: c.Path, Report: filepath.Join(c.Path, publish.ReportFile)}
+	if b.p.Dir != "" {
+		out.Recommendations = filepath.Join(ReviewDir(b.p.Dir, c.Repo, c.Name), publish.RecommendationsFile)
+	}
+	return out
+}
+
+// Remove implements environment.Environment: the trust of the run's agy profiles, then the run's
+// directory.
+func (b boundary) Remove(c environment.Checkout) (left []string) {
+	if b.p.Dir == "" {
+		return nil
+	}
+	if b.p.Agents != "" {
+		if err := Untrust(b.p.Agents, b.p.Dir, c.Repo, c.Name, c.Path); err != nil {
+			left = append(left, fmt.Sprintf("still trusted by its agy profile: %v; remove it there by hand", err))
+		}
+	}
+	if err := Remove(b.p.Dir, c.Repo, c.Name); err != nil {
+		left = append(left, fmt.Sprintf("not its sandbox's policy: %v; remove it by hand", err))
+	}
+	return left
+}
+
+// refusal is playpen's refusal line, as an environment.ErrRefused.
+type refusal string
+
+func (r refusal) Error() string { return "playpen refused the run: " + string(r) }
+
+// Is reports r an environment.ErrRefused.
+func (r refusal) Is(target error) bool { return target == environment.ErrRefused }
+
+// refused is playpen's refusal on screen as an error, nil when it shows none. The command line
+// typed into the pane is never one: a refusal's line starts `playpen: refusal.`.
+func refused(screen []byte) error {
+	if line := Refusal(screen); line != "" {
+		return refusal(line)
+	}
+	return nil
+}
+
+// fill makes dir, a reviewer's directory, anew, holding files, read-only, by their slash-separated
+// paths in it.
+func fill(dir string, files map[string][]byte) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for name, data := range files {
+		rel := filepath.FromSlash(name)
+		if !filepath.IsLocal(rel) {
+			return fmt.Errorf("%s is not inside the reviewer's directory", name)
+		}
+		at := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(at, data, 0o444); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeInto writes files into checkout ws, each directly under publish.ReportDir. The sandboxed
+// agent before could have made that directory, or a file in it, a link out of the checkout: the
+// directory must be one, and a file is made anew.
+func writeInto(ws string, files map[string][]byte) error {
+	dir := filepath.Join(ws, publish.ReportDir)
+	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	for name, data := range files {
+		path := filepath.Join(ws, filepath.FromSlash(name))
+		if filepath.Dir(path) != dir {
+			return fmt.Errorf("%s is not directly under %s", name, publish.ReportDir)
+		}
+		// RemoveAll follows no link, and takes a directory left in the file's place too.
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+		if data == nil {
+			continue
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(data)
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -19,7 +19,7 @@ import (
 // inside the checkout and a text cut down to plain text with no link, and each commit a full
 // commit id.
 
-// RecommendationsFile is the reviewer's file in its working directory (sandbox.ReviewDir).
+// RecommendationsFile is the reviewer's file in its working directory.
 const RecommendationsFile = "recommendations.json"
 
 // The limits on a recommendations file. A file over any of them is refused as a whole.

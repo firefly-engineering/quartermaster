@@ -5,18 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
 // launch is one new agent on a run (spec §9.2): what a fresh dispatch, a rework, a review and a
 // response each say of theirs. Dispatcher.launch owns the order they share. The hooks may set the
-// fields read after them: prompt and closing last of all.
+// fields read after them: files, then prompt and closing last of all.
 type launch struct {
 	id   string // the record's id, for errors
 	repo string // the project, owner/repo
@@ -33,13 +32,12 @@ type launch struct {
 	role       config.Role
 	// rec is the record whose session the agent may resume; nil always starts a new one.
 	rec *record.Record
-	// review is the directory a reviewer starts in, in place of the checkout, which it only
-	// reads; "" for any other agent.
-	review string
+	// review is true for a reviewer, which only reads the checkout and starts in a directory of
+	// its environment's.
+	review bool
 	// readOnly are directories the agent may read beside its checkout.
 	readOnly []string
-	// files are written into the checkout before the agent starts, and one with nil content is
-	// removed from it (writeInto).
+	// files are what the agent's environment gives it (environment.Run.Files).
 	files map[string][]byte
 	// prompt is what the agent is told, in its unattended form, and closing the paragraphs after
 	// it, as written; "" for none.
@@ -76,8 +74,8 @@ func (u *unprompted) Unwrap() error { return u.err }
 
 // launch starts l's agent. In order: the channel, its preflight and l.check, which refuse before
 // anything is closed or made; the tabs of the agents before, under CloseTab's guards; the
-// project's workspace and the agent's name, which the close may have freed; l.prepare and the
-// files; the agent, sandboxed when its harness is; l.claim; the prompt. An *unprompted error is a
+// project's workspace and the agent's name, which the close may have freed; l.prepare; the agent,
+// in its environment, given its files, when its harness is sandboxed; l.claim; the prompt. An *unprompted error is a
 // prompt that was not taken.
 func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	var none launched
@@ -101,8 +99,13 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	if l.sandboxed && !boxed {
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
 	}
-	if lacks, _ := sandbox.Preflight(d.Config, d.Sandbox.Host.Env, on.HarnessName); len(lacks) > 0 {
-		return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
+	if boxed {
+		if d.Environment == nil {
+			return none, fmt.Errorf("%s: not dispatched: no environment to sandbox its agent in", l.id)
+		}
+		if lacks, _ := d.Environment.Preflight(on.HarnessName); len(lacks) > 0 {
+			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
+		}
 	}
 	if l.check != nil {
 		if err := l.check(on); err != nil {
@@ -151,18 +154,11 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 			return none, err
 		}
 	}
-	if len(l.files) > 0 {
-		if err := writeInto(l.ws, l.files); err != nil {
-			return none, err
-		}
-	}
 
 	// A claude or antigravity worker's session is resumed, or a new one started to resume later.
 	// A reviewer has none: no later agent goes on with it.
 	cwd, s := l.ws, session{}
-	if l.review != "" {
-		cwd = l.review
-	} else {
+	if !l.review {
 		rec := l.rec
 		if rec == nil {
 			rec = &record.Record{}
@@ -170,34 +166,31 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		s = newSession(rec, on, l.ws, reused)
 	}
 
-	// A sandboxed harness starts through playpen, its program and arguments after playpen's. Its
-	// profile's launch lock is held until the agent has reported its first status.
+	// A sandboxed harness starts through its environment, its program and arguments last on the
+	// launch line. The environment is told once the agent has reported its first status.
 	args := on.Argv()
-	release := func() {}
-	defer func() { release() }()
-	// playpen refuses with one line and exits, which rex sees as an agent not started yet: its
-	// line on the screen ends the wait.
+	started := func() {}
+	defer func() { started() }()
+	// An environment's refusal is a line on a screen rex sees as an agent not started yet: it ends
+	// the wait.
 	var over []func([]byte) error
 	if boxed {
-		run := sandbox.Run{
-			Repo: l.repo, Project: project.Path, Checkout: l.ws, Name: name, Review: l.review, ReadOnly: l.readOnly,
+		line, err := d.Environment.Prepare(ctx, environment.Run{
+			Checkout: CheckoutAt(l.ws),
+			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.
-			Shared:  project.Checkout() == config.CheckoutWorkspace && !IsClone(l.ws),
-			Program: harness.SandboxProgram(), Args: on.SandboxArgv(), Account: d.Config.Account[harness.AccountName()],
-			Kind: harness.Kind, Harness: on.HarnessName, AccountName: harness.AccountName(), Toolchain: harness.SandboxToolchain,
-			Devshells: d.Config.DevshellRefs(l.repo), Library: d.Config.SandboxDevshell,
-		}
-		unlock, err := d.Sandbox.Lock(ctx, run)
+			Shared: project.Checkout() == config.CheckoutWorkspace && !IsClone(l.ws),
+		})
 		if err != nil {
-			return none, fmt.Errorf("sandboxing the run: %w", err)
+			return none, err
 		}
-		release = sync.OnceFunc(unlock)
-		argv, err := d.Sandbox.Prepare(ctx, run)
-		if err != nil {
-			return none, fmt.Errorf("sandboxing the run: %w", err)
+		if line.Started != nil {
+			started = line.Started
 		}
-		harness.Command, args = argv[0], argv[1:]
-		over = append(over, refused)
+		if line.Refused != nil {
+			over = append(over, line.Refused)
+		}
+		cwd, harness.Command, args = line.Dir, line.Argv[0], line.Argv[1:]
 	}
 	start := func() (string, error) {
 		return send.Start(ctx, c, harness, s.argv(args), space.ID, cwd, agent, label, over...)
@@ -206,11 +199,11 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	// A session that cannot be resumed gets a new agent, once, in its place; a refused launch
 	// would be refused again. Its tab is closed first, so two agents never write in one checkout.
 	var gave *send.GivenUp
-	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, errRefused) && ctx.Err() == nil {
+	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, environment.ErrRefused) && ctx.Err() == nil {
 		s = s.lost()
 		pane, err = start()
 	}
-	release()
+	started()
 	if err != nil {
 		return none, err
 	}

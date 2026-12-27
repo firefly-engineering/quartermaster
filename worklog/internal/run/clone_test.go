@@ -13,6 +13,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -57,7 +58,7 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 	e.d = Deps{
 		JJ: Command("jj", hosttools.Program(e.jj, e.env)), Git: Command("git", hosttools.Program(e.git, e.env)),
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: e.project}}},
-		Settings: Settings{Store: newVault(t).store},
+		Settings: Settings{Store: newVault(t).store}, Environment: environmenttest.New(t),
 	}
 	e.origin = bare
 	return e

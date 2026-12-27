@@ -12,6 +12,9 @@
 // its own under Dir, holding its policy and, for a worker's, its jj (and for a git project, git)
 // config and its GC root for the closure, which refresh removes with the run's checkout (Remove).
 //
+// New is the package as the worklog uses it, an environment (ADR 0032); everything else here is
+// playpen's own, which other packages name in tests alone.
+//
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen
 // carries the executables' paths, their environment and the directories.
 package sandbox
@@ -99,18 +102,6 @@ type Run struct {
 	// checkout.
 	ReadOnly []string
 }
-
-// DiffFile is the changes under review in a reviewer's directory (ReviewDir), written before the
-// reviewer starts.
-const DiffFile = "diff.patch"
-
-// AnsweredFile is, in the directory of a run's final reviewer, the recommendations of the rounds
-// before it with their answers.
-const AnsweredFile = "answered.json"
-
-// DocsDir is the directory in a reviewer's directory holding the project's design documents as
-// trunk has them, at their paths in the repository.
-const DocsDir = "design"
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
 func Profile(repo string) string { return "qm-" + strings.Replace(repo, "/", "-", 1) }

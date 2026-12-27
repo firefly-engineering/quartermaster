@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -41,4 +42,10 @@ func checkoutPath(root, repo, name string) string {
 func SplitCheckout(ws string) (owner, repo, name string) {
 	dir := filepath.Dir(ws)
 	return filepath.Base(filepath.Dir(dir)), filepath.Base(dir), filepath.Base(ws)
+}
+
+// CheckoutAt is ws, a fresh dispatch's checkout, as its environment knows it.
+func CheckoutAt(ws string) environment.Checkout {
+	owner, repo, name := SplitCheckout(ws)
+	return environment.Checkout{Repo: owner + "/" + repo, Name: name, Path: ws}
 }

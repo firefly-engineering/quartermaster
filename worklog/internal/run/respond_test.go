@@ -18,7 +18,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // respondEnv is reviewEnv with a cap of rounds and a fake dispatch of responders, whose agents
@@ -129,7 +128,7 @@ func TestRespondLoop(t *testing.T) {
 		t.Errorf("the first review is final: %s\n%s", first.Answered, first.Prompt)
 	}
 	if !strings.Contains(last.Prompt, "This is the last review of this run") || !strings.Contains(last.Prompt, "give no advice") ||
-		!strings.Contains(last.Prompt, sandbox.AnsweredFile) || strings.Contains(last.Prompt, "zebra") || strings.Contains(last.Prompt, "because 1") ||
+		!strings.Contains(last.Prompt, dispatch.AnsweredFile) || strings.Contains(last.Prompt, "zebra") || strings.Contains(last.Prompt, "because 1") ||
 		!strings.Contains(string(last.Answered), `"text": "zebra"`) || !strings.Contains(string(last.Answered), `"reason": "because 1"`) {
 		t.Errorf("answered %s\nprompt:\n%s", last.Answered, last.Prompt)
 	}

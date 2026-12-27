@@ -22,7 +22,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // reviewEnv is pubEnv with a review stage: a sandbox state directory, the ticket in a fake
@@ -46,7 +45,6 @@ func newReviewEnv(t *testing.T, status string) *reviewEnv {
 	*e.stage.Rounds = 1 // no response follows: respond_test has those
 	e.rec.Stages = func(string) config.Stages { return config.Stages{Review: &e.stage} }
 	e.rec.OptOutLabel = config.DefaultOptOutLabel
-	e.rec.SandboxDir = t.TempDir()
 	e.trk = trackertest.New(t)
 	e.trk.Add(tracker.Issue{Ref: ticketRef, Title: "Add a", Body: "Please add a."})
 	e.rec.Tracker = e.trk
@@ -67,11 +65,11 @@ func newReviewEnv(t *testing.T, status string) *reviewEnv {
 // reviewerWrites writes body as the reviewer's recommendations file.
 func (e *reviewEnv) reviewerWrites(body string) {
 	e.t.Helper()
-	dir := sandbox.ReviewDir(e.rec.SandboxDir, "o/r", "issue-7")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	file := e.rec.Environment.Collect(dispatch.CheckoutAt(e.ws)).Recommendations
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
-	e.write(filepath.Join(dir, publish.RecommendationsFile), body)
+	e.write(file, body)
 }
 
 // recommendations is a file holding items on commits.
@@ -309,7 +307,7 @@ func TestPublishReviewDocsAreTrunks(t *testing.T) {
 	if !maps.Equal(got, want) {
 		t.Errorf("docs %q, want %q", got, want)
 	}
-	if p := e.reviews[0].Prompt; !strings.Contains(p, "\"docs/adr/0001-a.md\"") || !strings.Contains(p, sandbox.DocsDir+"/") {
+	if p := e.reviews[0].Prompt; !strings.Contains(p, "\"docs/adr/0001-a.md\"") || !strings.Contains(p, dispatch.DocsDir+"/") {
 		t.Errorf("prompt:\n%s", p)
 	}
 }
