@@ -37,10 +37,13 @@ import (
 const guestSystem = "aarch64-linux"
 
 // project is the directory of the project's clone in a template, under its user's home, and
-// trunkRef the ref its trunk is pushed to.
+// trunkRef the ref its trunk is pushed to. devshell is the nix profile its devshell is entered as, under
+// that home too and not in the clone: it keeps the shell's closure from a garbage collection in the
+// template and in every guest, whatever becomes of the clone.
 const (
 	project  = "project"
 	trunkRef = "refs/quartermaster/trunk"
+	devshell = "devshell"
 )
 
 // Paths is where the kind finds its programs, "" for one not found, and keeps its state.
@@ -121,8 +124,12 @@ func (v VM) Allows() environment.Allows {
 	return environment.Allows{Nix: true, Network: environment.NetworkOpen, NoSharedStore: "a vm shares no directory with the host"}
 }
 
-// Preflight implements environment.Environment, the same for every harness. The builder is asked only
-// for Paths.AskBuilder, and while there is no base, as nothing else needs it.
+// SamePreflight implements environment.Environment: a guest lacks the same whatever the harness.
+func (v VM) SamePreflight() bool { return true }
+
+// Preflight implements environment.Environment. It never passes while no agent runs in a guest
+// (environment.ErrNoRuns), so bosun holds the work instead of trying dispatches that are refused. The
+// builder is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it.
 func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []string) {
 	if err := v.ready(); err != nil {
 		return []string{err.Error()}, nil
@@ -151,7 +158,7 @@ func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []strin
 			}
 		}
 	}
-	return failures, nil
+	return append(failures, environment.ErrNoRuns.Error()), nil
 }
 
 // Prepare implements environment.Environment: it refuses every run, one whose template is not ready
@@ -267,7 +274,15 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, base, as, dir, rev, say) }); err != nil {
 		return fmt.Errorf("the template of %s: %w", repo, err)
 	}
-	return v.prune(ctx, t, say)
+	// Trunk may have moved in the minutes that took, and another preparation made its template.
+	_, _, now, err := v.trunk(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("the old templates of %s are left to the next prepare: %w", repo, err)
+	}
+	if now.lock != t.lock {
+		say(fmt.Sprintf("the flake.lock of %s's trunk changed meanwhile: prepare it again, unless another preparation has", repo))
+	}
+	return v.prune(ctx, now, say)
 }
 
 // make has the machine called name there: made by the function given, under another name it is to
@@ -442,7 +457,7 @@ func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(stri
 		return fmt.Errorf("sending the project's trunk: %w", err)
 	}
 	say(fmt.Sprintf("entering the devshell at trunk %.12s, which takes minutes", rev))
-	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop -c true && sync"); err != nil {
+	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop --profile \"$HOME/"+devshell+"\" -c true && sync"); err != nil {
 		return fmt.Errorf("entering the devshell: %w", err)
 	}
 	return v.powerOff(ctx, name, exited)

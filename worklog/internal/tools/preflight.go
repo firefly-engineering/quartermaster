@@ -33,31 +33,27 @@ func (d Deps) preflight(ctx context.Context, _ PreflightInput) (PreflightOutput,
 // Preflights is the preflight of every harness of cfg in each of envs that a run may start it in.
 func Preflights(ctx context.Context, cfg config.Config, envs environment.Environments) []HarnessPreflight {
 	out := []HarnessPreflight{}
-	// A vm lacks the same whatever the harness, and may take a while to say so: it is asked once.
-	asked := map[string]HarnessPreflight{}
-	check := func(env environment.Environment, name, harness string) (failures, warnings []string) {
-		if cfg.Environment[name].Kind != config.KindVM {
-			return env.Preflight(ctx, harness)
-		}
-		p, ok := asked[name]
-		if !ok {
-			p.Failures, p.Warnings = env.Preflight(ctx, harness)
-			asked[name] = p
-		}
-		return p.Failures, p.Warnings
-	}
 	in := func(name string, runs func(harness string) bool) {
 		env, err := envs.Named(name)
+		var asked *HarnessPreflight // the answer that does for every harness, once there is one
 		for _, h := range slices.Sorted(maps.Keys(cfg.Harness)) {
-			if runs(h) {
-				p := HarnessPreflight{Harness: h, Environment: name}
-				if err != nil {
-					p.Failures = []string{err.Error()}
-				} else if name != "" || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
-					p.Failures, p.Warnings = check(env, name, h)
-				}
-				out = append(out, p)
+			if !runs(h) {
+				continue
 			}
+			p := HarnessPreflight{Harness: h, Environment: name}
+			switch {
+			case err != nil:
+				p.Failures = []string{err.Error()}
+			case name == "" && cfg.Harness[h].Sandbox == "": // with no environment named, only that key puts a run in one
+			case asked != nil:
+				p.Failures, p.Warnings = asked.Failures, asked.Warnings
+			default:
+				p.Failures, p.Warnings = env.Preflight(ctx, h)
+				if env.SamePreflight() {
+					asked = &p
+				}
+			}
+			out = append(out, p)
 		}
 	}
 	in("", func(string) bool { return true })

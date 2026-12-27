@@ -137,6 +137,9 @@ func (f *Fake) Preflight(_ context.Context, harness string) (failures, warnings 
 	return slices.Clone(f.lacks[harness]), slices.Clone(f.warns[harness])
 }
 
+// SamePreflight implements environment.Environment: a test sets what each harness lacks.
+func (f *Fake) SamePreflight() bool { return false }
+
 // Prepare implements environment.Environment: the launch line is Program, the run's harness and
 // its arguments.
 func (f *Fake) Prepare(_ context.Context, r environment.Run) (environment.Launch, error) {

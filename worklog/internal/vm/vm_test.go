@@ -107,6 +107,7 @@ func TestBuild(t *testing.T) {
 		"--option builders  path:/guests#nixosConfigurations.agent.config.system.build.devboxInstaller",
 		"tart run --no-graphics --no-audio --disk ", ":ro qm-vm-new-base-",
 		" push --quiet --no-verify ", vmtest.Rev + ":" + trunkRef,
+		` && nix develop --profile "$HOME/devshell" -c true && sync`,
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("no %q in the calls:\n%s", want, calls)
@@ -153,6 +154,32 @@ func TestBuild(t *testing.T) {
 		t.Errorf("templates %q, said %q", got, f.said)
 	}
 	f.untouched(t)
+}
+
+// A preparation that trunk moved under prunes by the trunk there is when it ends: it leaves the template
+// that another preparation made meanwhile, and deletes its own.
+func TestBuildWhileTrunkMoves(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	var newer []string
+	var said []string
+	err := f.vm.Build(t.Context(), "o/r", func(l string) {
+		said = append(said, l)
+		if strings.HasPrefix(l, "entering the devshell") {
+			f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+			f.build(t, "o/r")
+			newer = f.ours(templatePrefix)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.ours(templatePrefix); len(newer) != 1 || !slices.Equal(got, newer) {
+		t.Errorf("templates %q, want the newer one, %q", got, newer)
+	}
+	if !strings.Contains(strings.Join(said, "\n"), "the flake.lock of o/r's trunk changed meanwhile") {
+		t.Errorf("said %q", said)
+	}
 }
 
 // Another base reference, key or disk is another base; the templates of the old one are kept, since
@@ -420,6 +447,7 @@ func TestNamesAreApart(t *testing.T) {
 // Preflight says what is missing, and asks the builder only when a base has yet to be built.
 func TestPreflight(t *testing.T) {
 	t.Parallel()
+	const noRuns = "runs in a vm are not built yet"
 	check := func(f *fixture, want ...string) {
 		t.Helper()
 		got, warnings := f.vm.Preflight(t.Context(), "claude")
@@ -434,18 +462,18 @@ func TestPreflight(t *testing.T) {
 		}
 	}
 	f := newFixture(t, nil)
-	check(f, "is not installed: run `worklog environment prepare far`")
+	check(f, "is not installed: run `worklog environment prepare far`", noRuns)
 	f.Edit(func(s *vmtest.State) { s.Hung = true })
-	check(f, "is not installed", "did not answer within 100ms: start it, or name another with environment.far.builders")
+	check(f, "is not installed", "did not answer within 100ms: start it, or name another with environment.far.builders", noRuns)
 	if err := f.vm.Build(t.Context(), "", func(string) {}); err == nil || !strings.Contains(err.Error(), "did not answer within") || len(f.ours(prefix)) != 0 {
 		t.Errorf("a build with that builder: %v", err)
 	}
 	f.vm.at.AskBuilder = false // as bosun's tick
-	check(f, "is not installed")
+	check(f, "is not installed", noRuns)
 	f.Edit(func(s *vmtest.State) { s.Hung = false })
 	f.build(t, "")
 	f.Forget()
-	check(f)
+	check(f, noRuns) // with nothing else missing, bosun still holds the work
 	if calls := f.Calls(); len(calls) != 1 {
 		t.Errorf("calls %q", calls)
 	}

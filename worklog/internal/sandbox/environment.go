@@ -61,6 +61,9 @@ func (unbounded) Allows() environment.Allows { return environment.Host }
 // Preflight implements environment.Environment.
 func (unbounded) Preflight(context.Context, string) (failures, warnings []string) { return nil, nil }
 
+// SamePreflight implements environment.Environment.
+func (unbounded) SamePreflight() bool { return true }
+
 // Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
 // it is.
 func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, error) {
@@ -102,6 +105,9 @@ func (b boundary) Preflight(_ context.Context, harness string) (failures, warnin
 	}
 	return failures, warnings
 }
+
+// SamePreflight implements environment.Environment: each harness has a program and minters of its own.
+func (b boundary) SamePreflight() bool { return false }
 
 // errNoState is a playpen with nowhere to keep a run's policy.
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")

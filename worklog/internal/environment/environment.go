@@ -22,6 +22,9 @@ type Environment interface {
 	// launch refused, and hold nothing back. It makes nothing a run uses, and what it
 	// waits on is bounded.
 	Preflight(ctx context.Context, harness string) (failures, warnings []string)
+	// SamePreflight is true when what Preflight answers does not depend on the harness: a caller that
+	// checks several asks it once for all of them, as an answer may take a while.
+	SamePreflight() bool
 	// Prepare readies r's agent: the tools, the minted credentials, the read-only grants and the
 	// files. What it returns is the launch line, and all a rex tab needs to run it. An error leaves
 	// nothing to undo, and nothing for Launch.Started to be called on.

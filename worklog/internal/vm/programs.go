@@ -66,13 +66,16 @@ func (v VM) tart(ctx context.Context, verb string, args ...string) (string, erro
 	return v.call(ctx, "tart "+verb, v.at.Tart, []string{noPrune}, append([]string{verb}, args...)...)
 }
 
-// change runs a tart verb that makes, changes, stops or deletes the machine called name, which must
-// be one of this kind's: every such call goes through here, or through start.
-func (v VM) change(ctx context.Context, verb, name string, args ...string) error {
+// change runs a tart command that makes, changes, stops or deletes the machine called name, which must
+// be one of this kind's: every such call goes through here, or through start. The line is before, a verb
+// and what goes ahead of the name, then name itself, put there here so that it is the one checked, then
+// after.
+func (v VM) change(ctx context.Context, before []string, name string, after ...string) error {
+	verb := before[0]
 	if err := owned(name); err != nil {
 		return fmt.Errorf("tart %s: %w", verb, err)
 	}
-	_, err := v.tart(ctx, verb, args...)
+	_, err := v.tart(ctx, verb, slices.Concat(before[1:], []string{name}, after)...)
 	return err
 }
 
@@ -93,22 +96,24 @@ func (v VM) list(ctx context.Context) ([]machine, error) {
 
 // create makes name, an empty machine for a Linux guest.
 func (v VM) create(ctx context.Context, name string) error {
-	return v.change(ctx, "create", name, "--linux", name, "--disk-size", strconv.Itoa(v.env.Disk()))
+	return v.change(ctx, []string{"create", "--linux"}, name, "--disk-size", strconv.Itoa(v.env.Disk()))
 }
 
 // clone makes to, a copy of from that shares its disk until either writes.
 func (v VM) clone(ctx context.Context, from, to string) error {
-	return v.change(ctx, "clone", to, from, to)
+	return v.change(ctx, []string{"clone", from}, to)
 }
 
 func (v VM) setMemory(ctx context.Context, name string) error {
-	return v.change(ctx, "set", name, name, "--memory", strconv.Itoa(v.env.MemoryGB<<10))
+	return v.change(ctx, []string{"set"}, name, "--memory", strconv.Itoa(v.env.MemoryGB<<10))
 }
 
-func (v VM) stop(ctx context.Context, name string) error { return v.change(ctx, "stop", name, name) }
+func (v VM) stop(ctx context.Context, name string) error {
+	return v.change(ctx, []string{"stop"}, name)
+}
 
 func (v VM) delete(ctx context.Context, name string) error {
-	return v.change(ctx, "delete", name, name)
+	return v.change(ctx, []string{"delete"}, name)
 }
 
 // start boots name, with no window or sound, in a process that outlives this one; exited gives that
