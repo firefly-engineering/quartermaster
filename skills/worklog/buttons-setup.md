@@ -41,7 +41,8 @@ The ▶ buttons need the community **Shell commands** plugin
    or the reason it refused.
 
 `worklog` finds the command's id by itself, in
-`.obsidian/plugins/obsidian-shellcommands/data.json`. Once the command exists, every
+`.obsidian/plugins/obsidian-shellcommands/data.json`. Once the command exists, and
+with the `obsidian` surface on (`[dashboard] surfaces` in the config lists it, or is not set), every
 record with a prompt that it writes carries its ▶ in its `run` property, which the dashboard shows.
 
 ## After `data.json` changes outside Obsidian

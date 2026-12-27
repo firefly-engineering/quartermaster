@@ -718,8 +718,10 @@ The judgement stays here:
   worklog's record `<id>`. Leave that line out of the prompt. A session that receives it
   runs the matching phase here, against that record.
 
-When Obsidian's dashboard shows no ▶, the vault lacks the Shell commands setup. Point the user at
-[`buttons-setup.md`](buttons-setup.md) once.
+When Obsidian's dashboard shows no ▶, first check that the config's `[dashboard] surfaces`, when it is
+set, lists `obsidian`: with that surface off no record gets a link, and a `Dashboard.md` left in the
+vault still shows the records. Tell the user so; no setup changes it. When it is on, the vault lacks
+the Shell commands setup: point the user at [`buttons-setup.md`](buttons-setup.md) once.
 
 To send a prompt yourself, call `prompt_send` with the record's id. It records the pane it
 sent to on the record, unless the record was dispatched `fresh` (its `ws` keeps that worker),

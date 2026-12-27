@@ -56,12 +56,12 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	if cfg.Dashboard.Surfaces == nil {
 		// With no file there is nothing to add the key to.
 		if _, err := os.Stat(cmp.Or(opts.Config, opts.DefaultPath)); err == nil {
-			var all []string
-			for _, s := range config.Surfaces() {
-				all = append(all, strconv.Quote(string(s)))
+			var on []string
+			for _, s := range config.Unstated() {
+				on = append(on, strconv.Quote(string(s)))
 			}
-			_, _ = fmt.Fprintf(stderr, "worklog config check: notice: every surface is on, as no key says which:"+
-				" [dashboard] surfaces = [%s] states it, and leaving one out turns it off\n", strings.Join(all, ", "))
+			_, _ = fmt.Fprintf(stderr, "worklog config check: notice: no key says which surfaces are on, so the two from before it are:"+
+				" [dashboard] surfaces = [%s] states that, and leaving one out turns it off\n", strings.Join(on, ", "))
 		}
 	}
 	return 0

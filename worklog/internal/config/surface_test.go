@@ -41,6 +41,17 @@ func TestSurfaces(t *testing.T) {
 	}
 }
 
+// With no key only the surfaces from before there was one are on, not whatever a config may name.
+func TestNoKeyTurnsOnNothingNew(t *testing.T) {
+	t.Parallel()
+	if (Config{}).Shows("web") {
+		t.Error("a surface that is not of the two is on with no key")
+	}
+	if got := Unstated(); !slices.Equal(got, []Surface{Obsidian, Terminal}) {
+		t.Errorf("on with no key: %q", got)
+	}
+}
+
 func TestSurfacesRefused(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[string]string{

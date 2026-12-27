@@ -89,7 +89,7 @@ dir = "worklog"                           # Obsidian vault, relative to repo
 name = "worklog"                          # Obsidian vault name, for obsidian:// URIs
 
 [dashboard]
-surfaces = ["obsidian", "terminal"]       # where the dashboard is shown and acted on (§4.6); one left out is off, and both are on with no key
+surfaces = ["obsidian", "terminal"]       # where the dashboard is shown and acted on (§4.6); one left out is off, and these two are on with no key
 
 [dispatch]
 workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<owner>/<repo>/issue-<n>, <team>-<n> for a Linear issue, or <item-id> for a batch
