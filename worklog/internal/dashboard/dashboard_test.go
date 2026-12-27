@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard/basestest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
@@ -248,7 +248,7 @@ func TestActionFormula(t *testing.T) {
 	f := action()
 	for _, want := range []string{
 		`run.isEmpty()`, `state == "DONE"`, `state == "DROPPED"`, `link(run, `,
-		`if(state == "IN_REVIEW", "🔍 review"`, `blocked == true`, `"⤴ jump"`, `"▶ " + route`, `"💬 discuss"`,
+		`if(state == "IN_REVIEW" && pr.isEmpty() == false, "🔍 review"`, `if(kind == "ritual", link(run, "🔁 ritual")`, `blocked == true`, `"⤴ jump"`, `"▶ " + route`, `"💬 discuss"`,
 	} {
 		if !strings.Contains(f, want) {
 			t.Errorf("action formula lacks %s: %s", want, f)
@@ -259,15 +259,16 @@ func TestActionFormula(t *testing.T) {
 // A refused run's row links its two choices, each where record.Choices has it, and never jumps.
 func TestChoiceFormulas(t *testing.T) {
 	t.Parallel()
-	const refusal = `(state == "WAITING" && (phase == "refused" || publish == "refused") && ws.isEmpty() == false)`
-	const gates = `(gate == "deny" || gate == "size" || gate == "review")`
+	const refusal = `(state == "WAITING" && (phase == "refused" || (phase.isEmpty() && publish == "refused")) && ws.isEmpty() == false)`
+	const gates = `(gate == "deny" || gate == "size" || gate == "review" || (phase.isEmpty() && publish == "refused" && ` +
+		`(summary.isEmpty() == false && (summary.startsWith("publish refused: deny: ") || summary.startsWith("publish refused: size: ") || summary.startsWith("publish refused: review: ")))))`
 	if f, want := publishAnyway(), `if(run.isEmpty() || !(`+refusal+` && `+gates+`), "", link(run + "--publish-anyway", "⏫ publish anyway"))`; f != want {
 		t.Errorf("publish anyway:\n%s\nwant\n%s", f, want)
 	}
 	if f, want := action(), `if(`+refusal+`, link(run + "--send-back", "↩ send back"), link(run, `; !strings.Contains(f, want) {
 		t.Errorf("action:\n%s\nlacks\n%s", f, want)
 	}
-	if f, want := ask(), `if(`+refusal+`, "Send it back" + if(`+gates+`, ", or publish it anyway", "") + ". " + summary, `; !strings.HasPrefix(f, want) {
+	if f, want := ask(), `if(`+refusal+`, "Send it back" + if(`+gates+`, ", or publish it anyway", "") + ". " + if(summary.isEmpty(), "", summary), `; !strings.HasPrefix(f, want) {
 		t.Errorf("ask:\n%s\nlacks\n%s", f, want)
 	}
 }
@@ -388,12 +389,16 @@ func TestModelFormulaMatchesAboveMinimum(t *testing.T) {
 		if expr == "" {
 			t.Fatalf("%s: missing %q formula", name, modelFormula)
 		}
+		formula, err := basestest.Parse(expr)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if tc.exact != "" && expr != tc.exact {
 			t.Errorf("%s: formula = %q, want %q", name, expr, tc.exact)
 		}
 		for _, tier := range tc.tiers {
 			for _, model := range tc.models {
-				got, err := evalBasesExpr(expr, map[string]string{record.KeyTier: tier, record.KeyModel: model})
+				got, err := formula.Eval(basestest.Env{File: basestest.Note{Props: map[string]any{record.KeyTier: tier, record.KeyModel: model}}})
 				if err != nil {
 					t.Fatalf("%s (%q, %q): eval %q: %v", name, tier, model, expr, err)
 				}
@@ -407,194 +412,6 @@ func TestModelFormulaMatchesAboveMinimum(t *testing.T) {
 			}
 		}
 	}
-}
-
-// evalBasesExpr evaluates the Obsidian Bases formula subset used by the model formula
-// (if, ==, ||, +, .isEmpty(), string literals, and property identifiers) so tests prove the
-// generated formula agrees with AboveMinimum.
-func evalBasesExpr(src string, props map[string]string) (string, error) {
-	p := &exprParser{src: src, props: props}
-	v, err := p.parseOr()
-	if err != nil {
-		return "", err
-	}
-	p.skipWS()
-	if p.pos != len(p.src) {
-		return "", &exprErr{p.pos, "trailing input: " + p.src[p.pos:]}
-	}
-	s, ok := v.(string)
-	if !ok {
-		return "", &exprErr{0, "result is not a string"}
-	}
-	return s, nil
-}
-
-type exprErr struct {
-	pos int
-	msg string
-}
-
-func (e *exprErr) Error() string { return e.msg }
-
-type exprParser struct {
-	src   string
-	pos   int
-	props map[string]string
-}
-
-func (p *exprParser) skipWS() {
-	for p.pos < len(p.src) && (p.src[p.pos] == ' ' || p.src[p.pos] == '\t' || p.src[p.pos] == '\n') {
-		p.pos++
-	}
-}
-
-func (p *exprParser) peek(s string) bool {
-	p.skipWS()
-	return strings.HasPrefix(p.src[p.pos:], s)
-}
-
-func (p *exprParser) eat(s string) bool {
-	if p.peek(s) {
-		p.pos += len(s)
-		return true
-	}
-	return false
-}
-
-func (p *exprParser) parseOr() (any, error) {
-	left, err := p.parseEq()
-	if err != nil {
-		return nil, err
-	}
-	for p.eat("||") {
-		right, err := p.parseEq()
-		if err != nil {
-			return nil, err
-		}
-		lb, lok := left.(bool)
-		rb, rok := right.(bool)
-		if !lok || !rok {
-			return nil, &exprErr{p.pos, "|| expects booleans"}
-		}
-		left = lb || rb
-	}
-	return left, nil
-}
-
-func (p *exprParser) parseEq() (any, error) {
-	left, err := p.parseAdd()
-	if err != nil {
-		return nil, err
-	}
-	if p.eat("==") {
-		right, err := p.parseAdd()
-		if err != nil {
-			return nil, err
-		}
-		return left == right, nil
-	}
-	return left, nil
-}
-
-func (p *exprParser) parseAdd() (any, error) {
-	left, err := p.parsePrimary()
-	if err != nil {
-		return nil, err
-	}
-	for p.eat("+") {
-		right, err := p.parsePrimary()
-		if err != nil {
-			return nil, err
-		}
-		ls, lok := left.(string)
-		rs, rok := right.(string)
-		if !lok || !rok {
-			return nil, &exprErr{p.pos, "+ expects strings"}
-		}
-		left = ls + rs
-	}
-	return left, nil
-}
-
-func (p *exprParser) parsePrimary() (any, error) {
-	p.skipWS()
-	if p.pos >= len(p.src) {
-		return nil, &exprErr{p.pos, "unexpected end of expression"}
-	}
-	if p.src[p.pos] == '"' {
-		return p.parseString()
-	}
-	if p.eat("(") {
-		v, err := p.parseOr()
-		if err != nil {
-			return nil, err
-		}
-		if !p.eat(")") {
-			return nil, &exprErr{p.pos, "missing )"}
-		}
-		return v, nil
-	}
-	start := p.pos
-	for p.pos < len(p.src) && (p.src[p.pos] == '_' || p.src[p.pos] >= 'a' && p.src[p.pos] <= 'z' ||
-		p.src[p.pos] >= 'A' && p.src[p.pos] <= 'Z' || p.src[p.pos] >= '0' && p.src[p.pos] <= '9') {
-		p.pos++
-	}
-	ident := p.src[start:p.pos]
-	if ident == "" {
-		return nil, &exprErr{p.pos, "unexpected char: " + p.src[p.pos:p.pos+1]}
-	}
-	if ident == "if" && p.eat("(") {
-		cond, err := p.parseOr()
-		if err != nil {
-			return nil, err
-		}
-		if !p.eat(",") {
-			return nil, &exprErr{p.pos, "if: missing first comma"}
-		}
-		thenVal, err := p.parseOr()
-		if err != nil {
-			return nil, err
-		}
-		if !p.eat(",") {
-			return nil, &exprErr{p.pos, "if: missing second comma"}
-		}
-		elseVal, err := p.parseOr()
-		if err != nil {
-			return nil, err
-		}
-		if !p.eat(")") {
-			return nil, &exprErr{p.pos, "if: missing )"}
-		}
-		b, ok := cond.(bool)
-		if !ok {
-			return nil, &exprErr{p.pos, "if: condition is not bool"}
-		}
-		if b {
-			return thenVal, nil
-		}
-		return elseVal, nil
-	}
-	val := p.props[ident]
-	if p.eat(".isEmpty()") {
-		return val == "", nil
-	}
-	return val, nil
-}
-
-func (p *exprParser) parseString() (string, error) {
-	start := p.pos
-	p.pos++ // opening quote
-	for p.pos < len(p.src) {
-		c := p.src[p.pos]
-		p.pos++
-		if c == '"' {
-			return strconv.Unquote(p.src[start:p.pos])
-		}
-		if c == '\\' && p.pos < len(p.src) {
-			p.pos++
-		}
-	}
-	return "", &exprErr{p.pos, "unterminated string"}
 }
 
 func TestPageIsScopedAndLeavesThePulseSpot(t *testing.T) {

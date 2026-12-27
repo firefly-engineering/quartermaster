@@ -77,6 +77,7 @@ const (
 	labelDiscuss = "💬 discuss"
 	labelPR      = "🔗 PR"
 	labelJump    = "⤴ jump"
+	labelRitual  = "🔁 ritual"
 
 	iconSendBack = "↩ "
 	iconPublish  = "⏫ "
@@ -140,6 +141,10 @@ func icon() string {
 	return b.String()
 }
 
+// textOf is key's text, "" for a record without it: what `+` makes of an absent property is not
+// documented.
+func textOf(key string) string { return fmt.Sprintf("if(%[1]s.isEmpty(), \"\", %[1]s)", key) }
+
 // startsWithAny is the expression for a summary that starts with one of prefixes. A record
 // with no summary is guarded out first.
 func startsWithAny(prefixes []string) string {
@@ -200,12 +205,13 @@ func waitsByKind() string {
 
 // action is the formula of the action column: nothing for a finished record or one with no
 // `run`, else the `run` URL as a link whose label says what clicking does. A refused run's is
-// the choice to send it back.
+// the choice to send it back. A ritual with a `run` has a command to run (ritual.Apply).
 func action() string {
-	label := fmt.Sprintf("if(%s, %q, if(%s, %q, if(%s.isEmpty() == false, %q + %s, %q)))",
-		jumps(), labelJump, is(record.KeyState, note.InReview), labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
-	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", if(%s, %s, link(%s, %s)))",
+	label := fmt.Sprintf("if(%s, %q, if(%s && %s.isEmpty() == false, %q, if(%s.isEmpty() == false, %q + %s, %q)))",
+		jumps(), labelJump, is(record.KeyState, note.InReview), record.KeyPR, labelReview, record.KeyRoute, labelRoute, record.KeyRoute, labelDiscuss)
+	return fmt.Sprintf("if(%s.isEmpty() || %s || %s, \"\", if(%s == %q, link(%s, %q), if(%s, %s, link(%s, %s))))",
 		record.KeyRun, is(record.KeyState, note.Done), is(record.KeyState, note.Dropped),
+		record.KeyKind, record.KindRitual, record.KeyRun, labelRitual,
 		chooses(), choiceLink(viewmodel.VerbSendBack, iconSendBack), record.KeyRun, label)
 }
 
@@ -214,13 +220,16 @@ func chooses() string {
 	return fmt.Sprintf("(%s && %s && %s.isEmpty() == false)", is(record.KeyState, note.Waiting), refused(), record.KeyWS)
 }
 
-// forceable is the Bases twin of runlog.Forceable, of the record's gate.
+// forceable is the Bases twin of runlog.Forceable, of the record's gate, which a refusal under the
+// old key has in its summary alone.
 func forceable() string {
-	var or []string
+	var or, old []string
 	for _, g := range publish.ForceGates {
 		or = append(or, fmt.Sprintf("%s == %q", record.KeyGate, g))
+		old = append(old, record.RefusedPrefix+" "+g+": ")
 	}
-	return "(" + strings.Join(or, " || ") + ")"
+	return fmt.Sprintf("(%s || (%s.isEmpty() && %s == %q && %s))", strings.Join(or, " || "),
+		record.KeyPhase, record.KeyOldPublish, record.PhaseRefused, startsWithAny(old))
 }
 
 // choiceLink is the link that makes choice v of a refused run: the record's `run` URL ends with
@@ -246,7 +255,7 @@ func blocked() string { return record.KeyBlocked + " == true" }
 func refused() string {
 	// The old key too: a record not written since the phase replaced it has only that.
 	// Its value for a refusal was the phase's name.
-	return fmt.Sprintf("(%s == %q || %s == %q)", record.KeyPhase, record.PhaseRefused, record.KeyOldPublish, record.PhaseRefused)
+	return fmt.Sprintf("(%[1]s == %[2]q || (%[1]s.isEmpty() && %[3]s == %[2]q))", record.KeyPhase, record.PhaseRefused, record.KeyOldPublish)
 }
 
 // jumps is the Bases twin of record.JumpsToPane, for an open record.
@@ -258,7 +267,7 @@ func jumps() string {
 // run, or viewmodel.AskBlocked.
 func ask() string {
 	return fmt.Sprintf("if(%s, %q + if(%s, %q, \"\") + \". \" + %s, if(%s, %s, %q))",
-		chooses(), viewmodel.AskSendBack, forceable(), viewmodel.AskPublish, record.KeySummary, asks(), record.KeySummary, viewmodel.AskBlocked)
+		chooses(), viewmodel.AskSendBack, forceable(), viewmodel.AskPublish, textOf(record.KeySummary), asks(), record.KeySummary, viewmodel.AskBlocked)
 }
 
 // age is how long ago a record started to wait. A waiting record or an event written before
@@ -383,7 +392,7 @@ func dayPR() string {
 
 // dayDropped says that a record was dropped, and why.
 func dayDropped() string {
-	return fmt.Sprintf("if(%s, \"dropped: \" + %s, \"\")", is(record.KeyState, note.Dropped), record.KeySummary)
+	return fmt.Sprintf("if(%s, \"dropped: \" + %s, \"\")", is(record.KeyState, note.Dropped), textOf(record.KeySummary))
 }
 
 // dayWhy is why a record waits on the developer, "" for one that does not: its summary, else its

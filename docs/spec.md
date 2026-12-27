@@ -911,12 +911,15 @@ closes. A row has the actions of its record, whichever section it is in, the fir
 | `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note transition`, to `WAITING` with the summary `answer: <text>`, one line, always in the configured vault ([bosun](bosun.md#once-per-state)) |
 
 Obsidian's formulas differ where they cannot see what the code does: a `WAITING` record with a
-summary that asks and no `phase` is listed as asking until a write stores the phase ([§4.5]); a
-refusal written before the `gate` key links no *publish anyway*, the gate being in its summary; the
-action's label goes by `route` and `state`, not by the prompt block, the `pr` or the ritual, though
-the click does what the table says; and they link no `answer`, and *publish anyway* in *Waiting on
-you* alone. The pulse and `attention` count the records of a project switched off, which no section
-has.
+summary that asks and no `phase` is listed as asking until a write stores the phase ([§4.5]); the
+label of a send goes by `route`, not by the prompt block, though the click does what the table says;
+a ritual that is no longer configured keeps its link;
+and they link no `answer`, and *publish anyway* in *Waiting on you* alone. These differences are
+written down, record by record, in the view model's table of cases (`viewmodel/viewtest`), and a test of
+the package `dashboard` evaluates the generated base on that table: it fails on any other difference
+in the records a view has, the actions its rows link, or their icon, rank, ask, reason and age, on a view
+the view model has no section for, and on a function or an operator its evaluator does not know. The pulse and `attention` count the records of a project switched off,
+which no section has.
 
 The files:
 
@@ -928,10 +931,10 @@ The files:
   for a waiting record or an event without one). The summary is plain prose ([§4.5]): Bases renders
   a text property with a link inside it as raw Markdown.
   The **action** is a formula, never the raw `run` URL: empty for a finished record or one with no
-  `run`, else `link(run, label)`, the label `🔍 review` for an `IN_REVIEW` record, `▶ <route>` for
-  one with a route, else `💬 discuss` ([§9.1]); `⤴ jump` when the record waits in its pane
-  (`blocked`, with a `pane`, unless `phase: refused`), and `↩ send back`, a choice's link ([§9.1]), for a refused run
-  (`WAITING`, `phase: refused`, with a `ws`). The **model** formula is generated from the
+  `run`, else `link(run, label)`, the label `🔁 ritual` for a ritual, `🔍 review` for an
+  `IN_REVIEW` record with a `pr`, `▶ <route>` for one with a route, else `💬 discuss` ([§9.1]);
+  `⤴ jump` when the record waits in its pane (`blocked`, with a `pane`, unless `phase: refused`), and
+  `↩ send back`, a choice's link ([§9.1]), for a refused run (`WAITING`, `phase: refused`, with a `ws`). The **model** formula is generated from the
   config's ranked `[[model]]` list and `[tier_minimum]` ([ADR 0024]): empty when the record has no
   `model`, prefixed with `↑ ` when `model` ranks strictly above the record's tier's minimum (an
   empty or unlisted tier uses `default`), and `model` as written otherwise (at or below its
@@ -957,8 +960,9 @@ The files:
     the summary, which names a refusal's gate and reason: for the review gate, the file, line and
     text of each open `blocking` recommendation), or `blocked` (the ask is that its agent
     waits at a prompt). A refused run's row asks for a choice, and says so before the summary: its
-    action is `↩ send back`, and *publish anyway* links `⏫ publish anyway` when its `gate` is one
-    `--force` passes (*deny*, *size*, *review*; [§9.2]). It never offers a jump: nothing in its pane
+    action is `↩ send back`, and *publish anyway* links `⏫ publish anyway` when its `gate`, or the
+    one its summary names when it is from before that key, is one `--force` passes (*deny*, *size*,
+    *review*; [§9.2]). It never offers a jump: nothing in its pane
     can be acted on. It replaces no view: such a record is in the others too.
   - *Landed*, *Opened* and *Still moving*, which the page does not embed: a day's note does
     ([§4.1]), and each shows the records of that day. In a base embedded in a note, `this` is the
