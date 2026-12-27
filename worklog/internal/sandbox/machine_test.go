@@ -3,12 +3,14 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
@@ -280,6 +282,123 @@ func TestPrepareNeedsLocal(t *testing.T) {
 		if _, err := p.Prepare(t.Context(), Run{Repo: "o/r"}); err == nil || !strings.Contains(err.Error(), "another machine needs") {
 			t.Errorf("%+v: %v", p, err)
 		}
+	}
+}
+
+// The refusal comes before anything is written, on either machine.
+func TestPrepareNeedsLocalFirst(t *testing.T) {
+	t.Parallel()
+	for name, r := range map[string]environment.Run{
+		"reviewer":    {Review: true, Files: map[string][]byte{"diff": []byte("diff")}},
+		"later stage": {Files: map[string][]byte{publish.ReportDir + "/new": []byte("new")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, m := t.TempDir(), machinetest.New(nil)
+			env := boundary{
+				cfg: config.Config{Harness: map[string]config.Harness{"h": {Kind: quota.KindAntigravity, Command: "agent"}}},
+				p:   Playpen{Exe: "/opt/playpen", Machine: m, Dir: filepath.Join(root, "state"), Agents: filepath.Join(root, "agents"), System: "aarch64-darwin"},
+			}
+			before := tree(t, root)
+			r.Harness, r.Checkout = "h", environment.Checkout{Repo: "o/r", Name: "issue-1", Path: filepath.Join(root, "ws")}
+			if _, err := env.Prepare(t.Context(), r); err == nil || !strings.Contains(err.Error(), "another machine needs") {
+				t.Errorf("err %v", err)
+			}
+			if ran := m.Ran(); len(ran) != 0 {
+				t.Errorf("ran %v there", ran)
+			}
+			if after := tree(t, root); after != before {
+				t.Errorf("this disk was changed:\n%s", after)
+			}
+		})
+	}
+}
+
+// What only the main machine can do is refused for a run on another, and what is at the run's paths
+// here is left alone.
+func TestElsewhereRefused(t *testing.T) {
+	t.Parallel()
+	root, ctx := t.TempDir(), t.Context()
+	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: filepath.Join(root, "ws")}
+	env := boundary{
+		cfg: config.Config{Harness: map[string]config.Harness{"h": {Kind: quota.KindClaude, Command: "agent", Sandbox: config.SandboxPlaypen}}},
+		p:   Playpen{Machine: machinetest.New(nil), Dir: filepath.Join(root, "state"), Agents: filepath.Join(root, "agents"), Local: filepath.Join(root, "here")},
+	}
+	writeT(t, filepath.Join(c.Path, publish.ReportFile), "{}")
+	writeT(t, filepath.Join(ReviewDir(env.p.Dir, c.Repo, c.Name), publish.RecommendationsFile), "{}")
+	writeT(t, settingsFile(geminiDir(env.p.Agents, "qm-o-r-agy")), `{"trustedWorkspaces": ["`+c.Path+`"]}`)
+	before := tree(t, root)
+
+	if left := env.Remove(c); len(left) != 1 || !strings.Contains(left[0], errElsewhere.Error()) {
+		t.Errorf("Remove left %q", left)
+	}
+	if ready := env.Preflight(ctx, "h"); len(ready[0].Failures) != 1 || !strings.Contains(ready[0].Failures[0], errElsewhere.Error()) {
+		t.Errorf("Preflight %+v", ready)
+	}
+	got := env.Collect(c)
+	_, store := got.Store(ctx)
+	_, branches := got.Branches(ctx)
+	_, report := got.File(ctx, environment.Report, 10)
+	_, recommendations := got.File(ctx, environment.Recommendations, 10)
+	for what, err := range map[string]error{"Store": store, "Branches": branches, "Fetch": got.Fetch(ctx, root), "the report": report, "the recommendations": recommendations} {
+		if !errors.Is(err, errElsewhere) {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if after := tree(t, root); after != before {
+		t.Errorf("this disk was changed:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// A copy that cannot be staged leaves the profile's last one; a source that is gone removes it.
+func TestRefreshKeepsLastCopy(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	p := Playpen{Dir: t.TempDir()}
+	src, dst := filepath.Join(home, "skills"), filepath.Join(t.TempDir(), "skills")
+	kept := filepath.Join(dst, "s", "SKILL.md")
+	writeT(t, filepath.Join(src, "s", "SKILL.md"), "a skill")
+	if err := p.refresh(t.Context(), src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "gone"), filepath.Join(src, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.refresh(t.Context(), src, dst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a dangling link: %v", err)
+	}
+	if b, err := os.ReadFile(kept); err != nil || string(b) != "a skill" {
+		t.Errorf("the last copy: %q, %v", b, err)
+	}
+	if err := os.RemoveAll(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.refresh(t.Context(), src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy of a source that is gone: %v", err)
+	}
+}
+
+// Untrust gives up on a launch that keeps the state lock, and leaves the trust.
+func TestUntrustGivesUp(t *testing.T) {
+	t.Parallel()
+	agents, dir := t.TempDir(), t.TempDir()
+	file := settingsFile(geminiDir(agents, "qm-o-r-agy"))
+	writeT(t, file, `{"trustedWorkspaces": ["/ws/issue-1"]}`)
+	synctest.Test(t, func(t *testing.T) {
+		release, err := lockState(t.Context(), dir, "qm-o-r-agy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if err := Untrust(agents, dir, dir, "o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
+			t.Errorf("err %v", err)
+		}
+	})
+	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), "/ws/issue-1") {
+		t.Errorf("%s, %v", b, err)
 	}
 }
 

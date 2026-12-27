@@ -1982,7 +1982,15 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`; the developer's
      `~/.claude/CLAUDE.md` as `rules/developer.md` (playpen writes the directory's `CLAUDE.md`)
      and `~/.claude/skills`, copied through their symlinks at each dispatch. The developer's
-     `settings.json` is never copied. The tab then types `playpen run --policy <file> --profile
+     `settings.json` is never copied. What a launch writes in a profile's agent state, on either
+     harness kind, it writes under a second lock per profile,
+     `<sandbox state>/locks/<profile>.state.lock`, held for the seeding alone, not until the agent has
+     started. A `refresh` that drops a finished run's checkout from an agy profile's trusted folders
+     takes it too, for at most 10 seconds in all: past that it leaves the trust and warns to remove it
+     by hand. The agent can write its state, so the seeding follows no link an agent left there: one in
+     place of `rules` or `.claude.json`, or of agy's `.gemini`, `antigravity-cli` or its `cache`,
+     `settings.json` or `onboarding.json`, fails the dispatch, which names the path, and so does every
+     later one of that profile until the developer removes the link. The tab then types `playpen run --policy <file> --profile
      qm-<owner>-<repo> --agent claude -- <program> <args…>`, with `<program>` the
      harness's `sandbox_command`, else `command`, from the checkout, with `<args…>`
      the harness's `args`, its `sandbox_args`, then the channel's `args`. A launch playpen
@@ -2021,8 +2029,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      <args…>`, with `<args…>` the harness's `args`, its `sandbox_args`, then the channel's `args`;
      the harness's own arguments (`args` and `sandbox_args`) carry the permission mode, and
      quartermaster adds none.
-     Two launches of one profile would race on the login file the wrapper writes, so a lock per
-     profile (`<sandbox state>/locks/<profile>.lock`) is held from before the policy is
+     Two launches of one agy profile would race on the login file the wrapper writes, so a launch lock
+     per profile (`<sandbox state>/locks/<profile>.lock`), beside the state lock above, is held from before the policy is
      generated until the agent has reported its first status to rex, or the dispatch has failed;
      a second dispatch on the same profile waits for it. The phantom and a token file's content
      are never printed, logged or put in an error.

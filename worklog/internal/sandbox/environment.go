@@ -103,6 +103,10 @@ func (b boundary) Preflight(_ context.Context, harnesses ...string) []environmen
 		if !b.cfg.Boxable(harness) {
 			continue
 		}
+		if b.p.Machine != nil {
+			out[i].Failures = []string{fmt.Sprintf("harness %s: %v", harness, errElsewhere)}
+			continue
+		}
 		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
 		if b.p.Dir == "" || b.p.Agents == "" {
 			failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
@@ -118,10 +122,16 @@ var errNoState = errors.New("no state directory for the sandbox's policy: set HO
 // ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
 func (boundary) ReadyFor(context.Context, string) error { return nil }
 
+// errElsewhere refuses what is only done on the main machine, for a run on another (Playpen.Machine).
+var errElsewhere = errors.New("not supported for a run on another machine yet")
+
 // Prepare implements environment.Environment. The launch holds its profile's Lock until it has
 // started.
 func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
 	var none environment.Launch
+	if err := b.p.ready(); err != nil {
+		return none, fmt.Errorf("sandboxing the run: %w", err)
+	}
 	h := b.cfg.Harness[r.Harness]
 	run := Run{
 		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
@@ -131,9 +141,6 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 	}
 	dir := r.Path
 	if r.Review {
-		if b.p.Dir == "" {
-			return none, errNoState
-		}
 		dir = ReviewDir(b.p.Dir, r.Repo, r.Name)
 		run.Review = dir
 		if err := fill(ctx, b.p.machine(), dir, r.Files); err != nil {
@@ -158,14 +165,20 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 
 // Collect implements environment.Environment.
 func (b boundary) Collect(c environment.Checkout) environment.Collected {
+	if b.p.Machine != nil {
+		return elsewhere{}
+	}
 	return collected{b: b, c: c}
 }
 
 // Remove implements environment.Environment: the trust of the run's agy profiles, then the run's
-// directory.
+// directory. Both are left on another machine, never looked for at their paths on this one.
 func (b boundary) Remove(c environment.Checkout) (left []string) {
 	if b.p.Dir == "" {
 		return nil
+	}
+	if b.p.Machine != nil {
+		return []string{fmt.Sprintf("not its sandbox's policy, nor its agy profile's trust: %v; remove them there by hand", errElsewhere)}
 	}
 	if b.p.Agents != "" {
 		if err := Untrust(b.p.Agents, b.p.Dir, b.p.local(), c.Repo, c.Name, c.Path); err != nil {

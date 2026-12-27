@@ -58,7 +58,8 @@ type Playpen struct {
 	Host hosttools.Tools
 	// Machine is the run's machine, where all of Prepare happens but its locks and the staged copy of
 	// the developer's files; nil is the main one, with Host's programs. Exe, Nix, Dir, Agents and a
-	// Run's paths are on it. One that is set needs Local and System too.
+	// Run's paths are on it. One that is set needs Local and System too. Only Prepare works on another
+	// machine yet: the environment's Preflight, Collect and Remove refuse one (errElsewhere).
 	Machine machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
@@ -159,19 +160,27 @@ func (r Run) profile() string {
 	return profile
 }
 
+// ready refuses a p that lacks what every run is prepared with. It is asked before anything is written,
+// on either machine: without Local, what is the main one's would be put at a path of the other's.
+func (p Playpen) ready() error {
+	switch {
+	case p.Dir == "" || p.Agents == "":
+		return errNoState
+	case p.Exe == "":
+		return errors.New("playpen not found: install it, or set playpen.command")
+	case p.Machine != nil && (p.Local == "" || p.System == ""):
+		return errors.New("a run on another machine needs a directory of this one, and that machine's system")
+	}
+	return nil
+}
+
 // Prepare generates r's policy, checks it with playpen, seeds the profile's agent state (claude's,
 // or agy's, with its launch wrapper) and returns the command line that launches the agent:
 // playpen, then its arguments. An agy run also removes the account's old kept login. Hold Lock
 // around it and the launch.
 func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
-	if p.Exe == "" {
-		return nil, errors.New("playpen not found: install it, or set playpen.command")
-	}
-	if p.Dir == "" || p.Agents == "" {
-		return nil, errNoState
-	}
-	if p.Machine != nil && (p.Local == "" || p.System == "") {
-		return nil, errors.New("a run on another machine needs a directory of this one, and that machine's system")
+	if err := p.ready(); err != nil {
+		return nil, err
 	}
 	if r.shared() {
 		if err := p.CheckShared(); err != nil {
@@ -846,14 +855,11 @@ func setTrue(ctx context.Context, m machine.Machine, file string, perm fs.FileMo
 
 // refresh replaces dst, on the machine, with a copy of src, on the main one, symlinks dereferenced; a
 // src that is gone removes dst. dst's directory is there. The copy goes through a staged one, as the
-// links are to files of the main machine.
+// links are to files of the main machine, and dst is left as it was until that one is whole.
 func (p Playpen) refresh(ctx context.Context, src, dst string) (err error) {
 	m := p.machine()
-	if err := machine.Remove(ctx, m, dst); err != nil {
-		return err
-	}
 	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return machine.Remove(ctx, m, dst)
 	}
 	if err := os.MkdirAll(p.local(), 0o755); err != nil {
 		return err
@@ -865,6 +871,9 @@ func (p Playpen) refresh(ctx context.Context, src, dst string) (err error) {
 	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
 	whole := filepath.Join(stage, "copy")
 	if err := copyTree(src, whole); err != nil {
+		return err
+	}
+	if err := machine.Remove(ctx, m, dst); err != nil {
 		return err
 	}
 	return m.CopyIn(ctx, whole, dst)

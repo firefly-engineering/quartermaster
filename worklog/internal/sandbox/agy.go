@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
@@ -178,20 +179,26 @@ func (p Playpen) trust(ctx context.Context, profile, folder string) error {
 	return m.WriteFile(ctx, file, b, 0o600)
 }
 
+// untrustWait bounds Untrust's wait for launches that write the profiles' state: a slow one must not
+// hold up a refresh, which can leave the trust behind and say so.
+const untrustWait = 10 * time.Second
+
 // Untrust drops a finished run of repo, whose checkout ws is called name, from the trusted
 // folders of repo's agy profiles under agents: ws from the worker's, its reviewer's directory
 // under dir from the reviewer's. A profile that has no settings file is left alone. Call it
 // before Remove: a path is matched by its real path, resolved through its parent once it is gone.
-// locks is Playpen's local.
+// locks is Playpen's local. It waits for the profiles' lockState no longer than untrustWait in all.
 func Untrust(agents, dir, locks, repo, name, ws string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), untrustWait)
+	defer cancel()
 	drop := func(profile, folder string) error {
 		file := settingsFile(geminiDir(agents, profile))
 		if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		unlock, err := lockState(context.Background(), locks, profile)
+		unlock, err := lockState(ctx, locks, profile)
 		if err != nil {
-			return err
+			return fmt.Errorf("waiting for a launch of profile %s: %w", profile, err)
 		}
 		defer unlock()
 		return trust.Remove(file, realPath(folder))
