@@ -117,7 +117,7 @@ func TestTemplateEventCloses(t *testing.T) {
 		{"refused at the cap, which comes after", func(s *staleTicks) { s.n.failDisp = map[string]error{"r-1": fullEnv("r-1")} }, nil, true},
 		{"no machine free, which may be asked first", func(s *staleTicks) { s.n.failDisp = map[string]error{"r-1": busyMachines("r-1")} }, nil, false},
 		{"nothing ready", func(s *staleTicks) { s.gh = trackertest.New(s.t) }, nil, true},
-		{"switched off", func(s *staleTicks) { s.cfg, s.off = ghCfg(3), []string{"o/r"} }, nil, true},
+		{"switched off, which is the tick's to close", func(s *staleTicks) { s.cfg, s.off = ghCfg(3), []string{"o/r"} }, nil, false},
 		{"still missing", func(s *staleTicks) { s.n.failDisp = map[string]error{"r-1": notReady("r-1", "o/r")} }, nil, false},
 		{"cap full", func(s *staleTicks) {
 			s.cfg.Dispatch.Max = 1
@@ -137,14 +137,7 @@ func TestTemplateEventCloses(t *testing.T) {
 			s.gh = trackertest.New(s.t)
 			s.n.day.Items = append(s.n.day.Items, awaiting)
 		}, nil, false},
-		{"dispatched, with a run between two stages and no refresh", func(s *staleTicks) {
-			s.n.day.Items = append(s.n.day.Items, awaiting)
-		}, nil, false},
-		{"dispatched, with a run the refresh did not say waits", func(s *staleTicks) {
-			s.n.day.Items = append(s.n.day.Items, awaiting)
-		}, func(p *Pass) { p.Refreshed = true }, true},
-		{"switched off, with a run between two stages", func(s *staleTicks) {
-			s.cfg, s.off = ghCfg(3), []string{"o/r"}
+		{"dispatched, with a run between two stages", func(s *staleTicks) {
 			s.n.day.Items = append(s.n.day.Items, awaiting)
 		}, nil, false},
 		{"an unblock not looked at", func(s *staleTicks) {

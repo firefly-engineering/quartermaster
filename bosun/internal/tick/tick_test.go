@@ -232,8 +232,10 @@ func TestTickTemplateOfARun(t *testing.T) {
 	)
 	read := func(records ...string) string { return `{"records":[` + strings.Join(records, ",") + `]}` }
 	visited, other := webTOML(t), "[dispatch]\nmax = 4\n"+dispatchTOML("o/api", tiers(t)[0], 2)
+	both := visited + dispatchTOML("o/api", tiers(t)[0], 2)
 	hold := strings.Replace(visited, "max = 4\n", "max = 4\nmax_in_review = 1\n", 1)
 	const review = `{"id":"web-9","kind":"issue","repo":"o/web","state":"IN_REVIEW"}`
+	off := func(f *fixture) { f.wl.on("active ", `{"inactive":["o/web"],"added":[]}`) }
 	for _, tt := range []struct {
 		name, toml, read, refresh string
 		set                       func(f *fixture)
@@ -253,9 +255,18 @@ func TestTickTemplateOfARun(t *testing.T) {
 			set: func(f *fixture) { f.gh.fail("issue list -R o/web ", "boom") }},
 		{name: "the refresh failed", toml: visited, read: read(event, awaiting), fails: true,
 			set: func(f *fixture) { f.wl.fail("refresh ", "boom") }},
-		{name: "a dispatch gets past the check, a run awaits for another reason", toml: visited, read: read(event, awaiting), close: true},
+		{name: "a dispatch gets past the check, a run awaits for another reason", toml: visited, read: read(event, awaiting)},
 		{name: "the refresh failed, not visited", toml: other, read: read(event), fails: true,
 			set: func(f *fixture) { f.wl.fail("refresh ", "boom") }},
+		{name: "switched off", toml: both, read: read(event, working), close: true, set: off},
+		{name: "switched off, with no other project", toml: visited, read: read(event), close: true, set: off},
+		{name: "switched off, with no other project and a run between two stages", toml: visited, read: read(event, awaiting), set: off},
+		{name: "switched off, a run that waits", toml: both, read: read(awaiting), refresh: waits, raise: true, set: off},
+		{name: "switched off, a run that awaits for another reason", toml: both, read: read(event, awaiting), set: off},
+		{name: "switched off, the refresh failed", toml: both, read: read(event), fails: true,
+			set: func(f *fixture) { off(f); f.wl.fail("refresh ", "boom") }},
+		{name: "switched off, an owner not listed", toml: both + dispatchTOML("o/*", tiers(t)[0], 2), read: read(event), fails: true,
+			set: func(f *fixture) { off(f); f.gh.fail("repo list o ", "HTTP 502") }},
 		{name: "an owner not listed", toml: other + dispatchTOML("o/*", tiers(t)[0], 2), read: read(event), fails: true,
 			set: func(f *fixture) { f.gh.fail("repo list o ", "HTTP 502") }},
 	} {

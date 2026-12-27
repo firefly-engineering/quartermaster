@@ -650,24 +650,40 @@ waits for the next tick. This is an expected skip too: no event, no failed tick.
 An environment may also have to be prepared for a project first, as a `vm` whose template for the
 project's `flake.lock` is not made ([spec §3](spec.md#3-configuration)). The worklog refuses the
 dispatch before anything is made, before it counts the places, and bosun tells it by its text too. The
-wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and the
-refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches nothing more
-of that project into its environment this tick, gives the slot back, and goes on with the others, those of the same
-environment included. It is an expected skip, for a pick and an unblock alike: no failed tick, no stale-skip
-clock, no backoff. A triage works in the project's session, so it never waits for this. No tick ends this wait, though, only you: it raises one `template` [event](#events) per
-project. A rework or response waits alike. It is `refresh`'s to start, so the tick prints `refresh`'s
-warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the dispatch
-pass: it names the environment the run was claimed in, which may not be the one the project names now, and it
-is the one shown when a dispatch waits too.
+wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and
+the refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches
+nothing more of that project into its environment this tick, gives the slot back, and goes on with
+the others, those of the same environment included. It is an expected skip, for a pick and an unblock
+alike: no failed tick, no stale-skip clock, no backoff. A triage works in the project's session, so
+it never waits for this. No tick ends this wait, though, only you: it raises one `template`
+[event](#events) per project.
 
-The event closes once neither waits: `refresh` names no run of the project, and a dispatch of it gets past that
-check, or a tick finds none of its work waiting for one and no run of it between two stages (`phase: awaiting`).
-Such a run that `refresh` did not name may still have failed before it came to the check, so without a dispatch
-that got past it the event stays until the run goes on, as it does when `refresh` failed. A tick that cannot tell (a full cap, no machine free, a hold, a due ritual, a failure) leaves the event open too, so it may
-outlast the preparation until the next try. For a project the dispatch pass does not visit only the
-runs count, and a `refresh` that failed closes nothing there; nor does a tick that could not list an owner's
-repos. No dispatch meets this wait yet, as every one into a `vm` is held or refused
-for want of runs in a guest ([Preflight](#preflight)).
+A rework or response waits alike. It is `refresh`'s to start, so the tick prints `refresh`'s warning,
+one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
+dispatch pass. The event names the environment the run was claimed in, which may not be the one the
+project names now, and it is the one shown when a dispatch waits too.
+
+The event of a project that the dispatch pass visits closes when `refresh` names no run of it, none of
+its runs is between two stages (`phase: awaiting`), and either:
+
+- a dispatch of the project gets past the check; or
+- the pass looked at all of the project's work and found none waiting for a new agent.
+
+That of any other project, a switched-off one included, has only its runs to wait for. It closes when
+`refresh` succeeded and named no run of it, and none is between two stages. With every project
+switched off nothing is refreshed, and the second alone decides.
+
+The event stays open, so it may outlast the preparation, while:
+
+- a run is between two stages, though `refresh` did not name it: it may have failed before it came to
+  the check, and it may be claimed in another environment, of which a dispatch into the project's
+  present one proves nothing;
+- the dispatch pass cannot tell: a full cap, no machine free, a hold, a due ritual, a failure;
+- for a project that pass does not visit, `refresh` failed or was held, or an owner's repos could not
+  be listed, whoever the project's owner is.
+
+No dispatch meets this wait yet, as every one into a `vm` is held or refused for want of runs in a
+guest ([Preflight](#preflight)).
 
 A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuration)). bosun knows none of
 them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is

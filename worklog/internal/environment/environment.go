@@ -1,10 +1,11 @@
 // Package environment is where a run's agent works (ADR 0032): the [Environment] interface
-// (Allows; Preflight of several harnesses at once; ReadyFor a project, else an [ErrNotReady], a
-// [NotReadyError] naming both, which makes its runs wait; Prepare, whose Launch is the line a rex tab types; Collect, whose Collected
-// hands over a run's commits, fetched into a repository of the caller's, and its files, as capped
-// bytes, never a path; and Remove) and the types both sides name, including capability.go (the
-// names of the capabilities, and [Lacks], the one answer to what a run does not get of its needs,
-// from its machine and its environment together) and [ErrNoRuns], the refusal of a run in a vm.
+// (Allows; Preflight of several harnesses at once; ReadyFor a project, else a [NotReadyError]
+// naming both, which makes its runs wait; Prepare, whose Launch is the line a rex tab types;
+// Collect, whose Collected hands over a run's commits, fetched into a repository of the caller's,
+// and its files, as capped bytes, never a path; and Remove) and the types both sides name,
+// including capability.go (the names of the capabilities, and [Lacks], the one answer to what a run
+// does not get of its needs, from its machine and its environment together) and [ErrNoRuns], the
+// refusal of a run in a vm.
 // Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
 // is an in-memory fake for tests, holding a run's commits (a git bundle) and files too.
 //
@@ -35,12 +36,12 @@ type Environment interface {
 	// nothing a run uses, and what it waits on is bounded.
 	Preflight(ctx context.Context, harnesses ...string) []Readiness
 	// ReadyFor is nil when a new agent of project repo can be prepared, as far as the project goes,
-	// and an ErrNotReady when the developer must prepare the environment for it first. It is asked
+	// and a *NotReadyError when the developer must prepare the environment for it first. It is asked
 	// before anything is closed, made or claimed for the agent, and makes nothing itself.
 	ReadyFor(ctx context.Context, repo string) error
 	// Prepare readies r's agent: the tools, the minted credentials, the read-only grants and the
 	// files. What it returns is the launch line, and all a rex tab needs to run it. An error leaves
-	// nothing to undo, and nothing for Launch.Started to be called on. It is an ErrNotReady when what
+	// nothing to undo, and nothing for Launch.Started to be called on. It is a *NotReadyError when what
 	// ReadyFor found is there no more.
 	Prepare(ctx context.Context, r Run) (Launch, error)
 	// Collect hands over the work of the run in c, whether or not it is there yet: nothing is read
@@ -122,12 +123,10 @@ type Launch struct {
 // again would be refused again.
 var ErrRefused = errors.New("the environment refused the run")
 
-// ErrNotReady is an environment that lacks what the runs of a project start from. The work waits until
-// the developer makes it, with the command the error names; trying again before that changes nothing.
-var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
-
-// NotReadyError is the ErrNotReady of an environment for a project, both as values for who reports the
-// wait. Every ErrNotReady is one.
+// NotReadyError is an environment that lacks what the runs of a project start from. The work waits
+// until the developer makes it, with the command the error names; trying again before that changes
+// nothing. It is the one error that says so, and there is no sentinel beside it: whoever finds the
+// wait has the environment and the project to report it with.
 type NotReadyError struct {
 	Environment string // its name
 	Repo        string // the project, owner/repo
@@ -136,12 +135,9 @@ type NotReadyError struct {
 
 // Error names the command that makes what is not there.
 func (e *NotReadyError) Error() string {
-	return fmt.Sprintf("%v: environment %q has %s: run `worklog environment prepare %s %s`, which takes minutes",
-		ErrNotReady, e.Environment, e.Lacks, e.Environment, e.Repo)
+	return fmt.Sprintf("%s: environment %q has %s: run `worklog environment prepare %s %s`, which takes minutes",
+		vocab.EnvironmentNotReady, e.Environment, e.Lacks, e.Environment, e.Repo)
 }
-
-// Unwrap makes it an ErrNotReady.
-func (e *NotReadyError) Unwrap() error { return ErrNotReady }
 
 // Collected is a run's work as it leaves the environment, its commits and the files its stages
 // leave, each by transfer: the caller is given no path to them, so an environment that shares no

@@ -110,9 +110,6 @@ type Pass struct {
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
 	// caller saves it after Run.
 	Ready *readystate.Store
-	// Refreshed says that the worklog's refresh ran this tick, so the template event of a run that waits
-	// for its environment is raised already. False leaves such an event open while a run may wait.
-	Refreshed bool
 	// Changed, when set, is told of what the pass saw or did that keeps bosun active
 	// (docs/bosun.md, "Pace"): an issue newly ready, a dispatch, an unblock.
 	Changed func()
@@ -367,25 +364,20 @@ func (r *run) waitsOnTemplate(repo string, err error) {
 	}
 }
 
-// settleTemplates raises the template event of each project whose dispatch was refused for want of its
-// template, and clears that of one whose dispatch was not, or that has nothing waiting: all its issues
-// were listed, no work seen was held back untried and nothing failed. Of any other the pass cannot
-// tell, and the event stays, as it does while a run awaits the worklog's refresh, unless that ran and a
-// dispatch got past the template: the tick raises it for a run that the refresh said waits. An unblock in backoff had nothing to do at its last check. A
-// project switched off has no dispatch waiting.
+// settleTemplates raises the template event of each project whose dispatch was refused for want of
+// its template. It clears that of one whose dispatch was not, or that has nothing waiting: all its
+// issues were listed, no work seen was held back untried and nothing failed. Of any other the pass
+// cannot tell, and the event stays. It stays too while a run awaits the worklog's refresh, which
+// alone knows what for: the run may have been claimed in another environment, of which a dispatch
+// into the project's present one proves nothing. An unblock in backoff had nothing to do at its last
+// check. The events of the projects the pass does not visit are the tick's to clear.
 func (r *run) settleTemplates(repos []string) {
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
 			r.Events.Raise(events.TemplateMissing(r.cfg.Projects[repo].Environment, repo))
-		case events.AwaitsRefresh(r.day.Items, repo) && (st != freshStarts || !r.Refreshed):
-			// The run may wait, in this environment or, claimed before the project named it, in another.
+		case events.AwaitsRefresh(r.day.Items, repo):
 		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil:
-			r.Events.Clear(events.Template, repo)
-		}
-	}
-	for _, repo := range r.Off {
-		if !events.AwaitsRefresh(r.day.Items, repo) {
 			r.Events.Clear(events.Template, repo)
 		}
 	}

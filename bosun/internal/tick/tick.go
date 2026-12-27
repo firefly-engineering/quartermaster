@@ -89,12 +89,11 @@ type run struct {
 	*Tick
 	cfg   config.Config // the effective one, once Projects has made it
 	out   io.Writer
-	ev    events.Sink
+	ev    *events.Recorder
 	state *state
 	// unlisted says that an owner's repos could not be listed, so cfg may lack some.
-	unlisted  bool
-	refreshed bool   // the worklog's refresh ran
-	changed   func() // told of what keeps bosun active
+	unlisted bool
+	changed  func() // told of what keeps bosun active
 }
 
 // Run runs the passes, under the pass lock, saying what they did on out. A tick that finds
@@ -160,7 +159,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
-	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx) })
+	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, set.Off) })
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),
 		skippable(held, "dispatch", func() error { return r.dispatchPass(ctx, failing, set.Off, qm) }))

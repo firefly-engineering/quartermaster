@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
@@ -615,7 +616,7 @@ func TestEnvironment(t *testing.T) {
 	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}
 	_, atPrepare := f.vm.Prepare(t.Context(), environment.Run{Checkout: c})
 	for what, err := range map[string]error{"asked": f.vm.ReadyFor(t.Context(), "o/r"), "at Prepare": atPrepare} {
-		if !errors.Is(err, environment.ErrNotReady) || !strings.Contains(err.Error(), "run `worklog environment prepare far o/r`") {
+		if _, ok := errors.AsType[*environment.NotReadyError](err); !ok || !strings.Contains(err.Error(), "run `worklog environment prepare far o/r`") {
 			t.Errorf("with no template, %s: %v", what, err)
 		}
 	}
@@ -629,7 +630,7 @@ func TestEnvironment(t *testing.T) {
 	hung := f.vm
 	hung.at.Bounds.List = 10 * time.Millisecond
 	f.Edit(func(s *vmtest.State) { s.TartHung = true })
-	if err := hung.ReadyFor(t.Context(), "o/r"); err == nil || errors.Is(err, environment.ErrNotReady) {
+	if err := hung.ReadyFor(t.Context(), "o/r"); err == nil || strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
 		t.Errorf("a tart that does not answer, which preparing does not help: %v", err)
 	}
 	f.Edit(func(s *vmtest.State) { s.TartHung = false })

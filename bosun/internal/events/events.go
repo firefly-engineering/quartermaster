@@ -109,20 +109,10 @@ func OpenStale(items []worklog.Item, repo string) []Kind {
 	return kinds
 }
 
-// OpenTemplates is the projects with an open event of kind [Template], among day's open records.
-func OpenTemplates(day worklog.Day) []string {
-	var repos []string
-	for _, i := range day.Items {
-		if n, _ := open(day, Template, i.Repo); n > 0 && !slices.Contains(repos, i.Repo) {
-			repos = append(repos, i.Repo)
-		}
-	}
-	return repos
-}
-
 // AwaitsRefresh reports whether a run of project repo, among the open records items, awaits the
-// worklog's refresh, which publishes it or starts its next agent. Unless that refresh said so, nobody can tell
-// that the run does not wait for its environment to be prepared: its [Template] event is not cleared.
+// worklog's refresh, which publishes it or starts its next agent. Unless that refresh said so,
+// nobody can tell that the run does not wait for its environment to be prepared, so its [Template]
+// event is not cleared.
 func AwaitsRefresh(items []worklog.Item, repo string) bool {
 	return slices.ContainsFunc(items, func(i worklog.Item) bool {
 		return i.Repo == repo && i.State == vocab.InProgress && i.Phase == vocab.PhaseAwaiting
@@ -176,6 +166,13 @@ type Recorder struct {
 	out     io.Writer // where an event the note could not take goes; nil for nowhere
 	raised  map[key]Event
 	cleared map[key]bool
+	settled []settling
+}
+
+// settling is one [Recorder.Settle].
+type settling struct {
+	kind Kind
+	gone func(open []worklog.Item, repo string) bool
 }
 
 // New is a Recorder whose events go to out when the note cannot take them.
@@ -191,11 +188,20 @@ func (r *Recorder) Raise(e Event) {
 	}
 }
 
-// Empty reports whether nothing was raised or cleared: Flush would do nothing.
-func (r *Recorder) Empty() bool { return len(r.raised) == 0 && len(r.cleared) == 0 }
+// Empty reports whether nothing was raised, cleared or settled: Flush would do nothing.
+func (r *Recorder) Empty() bool {
+	return len(r.raised) == 0 && len(r.cleared) == 0 && len(r.settled) == 0
+}
 
 // Clear implements [Sink].
 func (r *Recorder) Clear(kind Kind, repo string) { r.cleared[key{kind, repo}] = true }
+
+// Settle clears, in [Recorder.Flush], each open event of kind for whose project gone holds, given
+// the open records that Flush reads. It is for the projects that no pass visits, which only their
+// open events name. A Raise of the same kind and project wins, as over a Clear.
+func (r *Recorder) Settle(kind Kind, gone func(open []worklog.Item, repo string) bool) {
+	r.settled = append(r.settled, settling{kind, gone})
+}
 
 // Project is the part of an item id that names repo (owner/repo): lowercased, with every rune
 // outside `a-z0-9` replaced by `-`, so `Firefly-Engineering/quartermaster` is
@@ -290,6 +296,17 @@ func next(ctx context.Context, notes Records, kind Kind, repo string) (int, erro
 // fails goes to out too, is joined into the error that Flush returns, and leaves the other
 // events to be written.
 func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
+	if r.Empty() {
+		return nil
+	}
+	day, dayErr := notes.Day(ctx)
+	for _, s := range r.settled { // none when the day could not be read: it has no records
+		for _, i := range day.Items {
+			if n, _ := open(day, s.kind, i.Repo); n > 0 && s.gone(day.Items, i.Repo) {
+				r.Clear(s.kind, i.Repo)
+			}
+		}
+	}
 	keys := make([]key, 0, len(r.raised)+len(r.cleared))
 	for k := range r.raised {
 		keys = append(keys, k)
@@ -299,20 +316,16 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 			keys = append(keys, k)
 		}
 	}
-	if r.Empty() {
-		return nil
-	}
 	slices.SortFunc(keys, func(a, b key) int {
 		return strings.Compare(string(a.kind)+" "+a.repo, string(b.kind)+" "+b.repo)
 	})
-	day, err := notes.Day(ctx)
-	if err != nil {
+	if dayErr != nil {
 		for _, k := range keys {
 			if e, ok := r.raised[k]; ok {
 				r.say(ID(k.kind, k.repo, 1), e.Title)
 			}
 		}
-		return fmt.Errorf("events: %w", err)
+		return fmt.Errorf("events: %w", dayErr)
 	}
 	var errs []error
 	for _, k := range keys {
