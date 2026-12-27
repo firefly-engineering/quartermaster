@@ -151,29 +151,31 @@ func (p Playpen) seedAgy(ctx context.Context, profile, work string) error {
 	if err != nil {
 		return err
 	}
-	if err := p.trust(ctx, profile, real); err != nil {
+	if err := p.editSettings(ctx, profile, func(b []byte) ([]byte, error) { return trust.Added(b, real) }); err != nil {
 		return err
 	}
 	if p.Home == "" {
 		return nil
 	}
-	if err := p.refresh(ctx, filepath.Join(p.Home, ".gemini", "GEMINI.md"), filepath.Join(gemini, "GEMINI.md")); err != nil {
+	if err := p.refresh(ctx, profile, filepath.Join(p.Home, ".gemini", "GEMINI.md"), filepath.Join(gemini, "GEMINI.md")); err != nil {
 		return err
 	}
-	return p.refresh(ctx, filepath.Join(p.Home, ".gemini", "skills"), filepath.Join(gemini, "skills"))
+	return p.refresh(ctx, profile, filepath.Join(p.Home, ".gemini", "skills"), filepath.Join(gemini, "skills"))
 }
 
-// trust adds folder, a real path, to the trusted folders of an agy profile, whose lockState is held.
-func (p Playpen) trust(ctx context.Context, profile, folder string) error {
+// editSettings replaces the settings file of an agy profile, whose lockState is held, with what edit
+// makes of its content, unless that is nil. That no directory of it is a link is for the caller to have
+// checked; a link in place of the file is refused.
+func (p Playpen) editSettings(ctx context.Context, profile string, edit func([]byte) ([]byte, error)) error {
 	m, file := p.machine(), settingsFile(geminiDir(p.Agents, profile))
 	b, err := readState(ctx, m, file)
 	if err != nil {
 		return err
 	}
-	if b, err = trust.Added(b, folder); err != nil {
+	if b, err = edit(b); err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
-	if b == nil { // trusted already
+	if b == nil { // nothing to change
 		return nil
 	}
 	return m.WriteFile(ctx, file, b, 0o600)
@@ -184,26 +186,29 @@ func (p Playpen) trust(ctx context.Context, profile, folder string) error {
 const untrustWait = 10 * time.Second
 
 // Untrust drops a finished run of repo, whose checkout ws is called name, from the trusted
-// folders of repo's agy profiles under agents: ws from the worker's, its reviewer's directory
-// under dir from the reviewer's. A profile that has no settings file is left alone. Call it
+// folders of repo's agy profiles: ws from the worker's, its reviewer's directory from the
+// reviewer's. A profile that has no settings file is left alone, and so is one where the agent left a
+// link in the file's place or a directory's, which is an error, as it is to seedAgy. Call it
 // before Remove: a path is matched by its real path, resolved through its parent once it is gone.
-// locks is Playpen's local. It waits for the profiles' lockState no longer than untrustWait in all.
-func Untrust(agents, dir, locks, repo, name, ws string) error {
+// It is for a run on the main machine. One call, for both profiles, takes no longer than untrustWait.
+func (p Playpen) Untrust(repo, name, ws string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), untrustWait)
 	defer cancel()
 	drop := func(profile, folder string) error {
-		file := settingsFile(geminiDir(agents, profile))
-		if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(settingsFile(geminiDir(p.Agents, profile))); errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		unlock, err := lockState(ctx, locks, profile)
+		unlock, err := lockState(ctx, p.local(), profile)
 		if err != nil {
 			return fmt.Errorf("waiting for a launch of profile %s: %w", profile, err)
 		}
 		defer unlock()
-		return trust.Remove(file, realPath(folder))
+		if err := machine.MkdirIn(ctx, p.machine(), p.Agents, 0o700, profile, agyAgent, ".gemini", "antigravity-cli"); err != nil {
+			return err
+		}
+		return p.editSettings(ctx, profile, func(b []byte) ([]byte, error) { return trust.Removed(b, realPath(folder)) })
 	}
-	return errors.Join(drop(AgyProfile(Profile(repo)), ws), drop(AgyProfile(ReviewProfile(repo)), ReviewDir(dir, repo, name)))
+	return errors.Join(drop(AgyProfile(Profile(repo)), ws), drop(AgyProfile(ReviewProfile(repo)), ReviewDir(p.Dir, repo, name)))
 }
 
 // realPath is path with its symlinks resolved, through its parent when path is gone, else path.

@@ -779,7 +779,8 @@ func bypasses(args []string) bool {
 // since playpen writes the directory's CLAUDE.md, and skills, copied through their symlinks.
 // Launches of one profile take turns at it.
 func (p Playpen) seed(ctx context.Context, dir string, args []string) error {
-	unlock, err := lockState(ctx, p.local(), filepath.Base(filepath.Dir(dir)))
+	profile := filepath.Base(filepath.Dir(dir))
+	unlock, err := lockState(ctx, p.local(), profile)
 	if err != nil {
 		return err
 	}
@@ -810,10 +811,10 @@ func (p Playpen) seed(ctx context.Context, dir string, args []string) error {
 		return err
 	}
 	rule := filepath.Join(dir, "rules", "developer.md")
-	if err := p.refresh(ctx, filepath.Join(p.Home, ".claude", "CLAUDE.md"), rule); err != nil {
+	if err := p.refresh(ctx, profile, filepath.Join(p.Home, ".claude", "CLAUDE.md"), rule); err != nil {
 		return err
 	}
-	return p.refresh(ctx, filepath.Join(p.Home, ".claude", "skills"), filepath.Join(dir, "skills"))
+	return p.refresh(ctx, profile, filepath.Join(p.Home, ".claude", "skills"), filepath.Join(dir, "skills"))
 }
 
 // maxState bounds a state file of an agent's, which it writes.
@@ -855,20 +856,20 @@ func setTrue(ctx context.Context, m machine.Machine, file string, perm fs.FileMo
 
 // refresh replaces dst, on the machine, with a copy of src, on the main one, symlinks dereferenced; a
 // src that is gone removes dst. dst's directory is there. The copy goes through a staged one, as the
-// links are to files of the main machine, and dst is left as it was until that one is whole.
-func (p Playpen) refresh(ctx context.Context, src, dst string) (err error) {
-	m := p.machine()
+// links are to files of the main machine, and dst is left as it was until that one is whole. The stage
+// is at one path for each profile, whose lockState is held, so a launch clears what a killed one left.
+func (p Playpen) refresh(ctx context.Context, profile, src, dst string) (err error) {
+	m, stage := p.machine(), filepath.Join(p.local(), "stage-"+profile)
+	if err := os.RemoveAll(stage); err != nil {
+		return err
+	}
 	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
 		return machine.Remove(ctx, m, dst)
 	}
-	if err := os.MkdirAll(p.local(), 0o755); err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp(p.local(), "stage-*")
-	if err != nil {
-		return err
-	}
 	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		return err
+	}
 	whole := filepath.Join(stage, "copy")
 	if err := copyTree(src, whole); err != nil {
 		return err

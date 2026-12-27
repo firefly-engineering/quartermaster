@@ -1986,8 +1986,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      harness kind, it writes under a second lock per profile,
      `<sandbox state>/locks/<profile>.state.lock`, held for the seeding alone, not until the agent has
      started. A `refresh` that drops a finished run's checkout from an agy profile's trusted folders
-     takes it too, for at most 10 seconds in all: past that it leaves the trust and warns to remove it
-     by hand. The agent can write its state, so the seeding follows no link an agent left there: one in
+     takes it too, for at most 10 seconds for each checkout: past that it leaves the trust and warns to
+     remove it by hand, as it does on a link where a dispatch would refuse one. The agent can write its state, so the seeding follows no link an agent left there: one in
      place of `rules` or `.claude.json`, or of agy's `.gemini`, `antigravity-cli` or its `cache`,
      `settings.json` or `onboarding.json`, fails the dispatch, which names the path, and so does every
      later one of that profile until the developer removes the link. The tab then types `playpen run --policy <file> --profile

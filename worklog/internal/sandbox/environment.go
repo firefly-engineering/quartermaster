@@ -181,7 +181,7 @@ func (b boundary) Remove(c environment.Checkout) (left []string) {
 		return []string{fmt.Sprintf("not its sandbox's policy, nor its agy profile's trust: %v; remove them there by hand", errElsewhere)}
 	}
 	if b.p.Agents != "" {
-		if err := Untrust(b.p.Agents, b.p.Dir, b.p.local(), c.Repo, c.Name, c.Path); err != nil {
+		if err := b.p.Untrust(c.Repo, c.Name, c.Path); err != nil {
 			left = append(left, fmt.Sprintf("still trusted by its agy profile: %v; remove it there by hand", err))
 		}
 	}

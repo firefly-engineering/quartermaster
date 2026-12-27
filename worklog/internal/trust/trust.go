@@ -36,9 +36,7 @@ func Remove(path, dir string) error {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return edit(path, func(dirs []string) []string {
-		return slices.DeleteFunc(slices.Clone(dirs), func(d string) bool { return d == dir })
-	})
+	return edit(path, removing(dir))
 }
 
 // edit replaces the trusted folders of the file at path with what change makes of them, and
@@ -83,6 +81,16 @@ func edit(path string, change func([]string) []string) error {
 // is already. It is Add for a file the caller reads and writes, as one on another machine, and keeps
 // from being edited by two at once.
 func Added(settings []byte, dir string) ([]byte, error) { return edited(settings, adding(dir)) }
+
+// Removed is settings with dir no longer trusted; nil when it was not. It is to Remove as Added is to
+// Add.
+func Removed(settings []byte, dir string) ([]byte, error) { return edited(settings, removing(dir)) }
+
+func removing(dir string) func([]string) []string {
+	return func(dirs []string) []string {
+		return slices.DeleteFunc(slices.Clone(dirs), func(d string) bool { return d == dir })
+	}
+}
 
 func adding(dir string) func([]string) []string {
 	return func(dirs []string) []string {

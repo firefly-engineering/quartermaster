@@ -358,13 +358,21 @@ func TestRefreshKeepsLastCopy(t *testing.T) {
 	src, dst := filepath.Join(home, "skills"), filepath.Join(t.TempDir(), "skills")
 	kept := filepath.Join(dst, "s", "SKILL.md")
 	writeT(t, filepath.Join(src, "s", "SKILL.md"), "a skill")
-	if err := p.refresh(t.Context(), src, dst); err != nil {
+	// What a launch that was killed had staged is no part of the copy, and is gone after it.
+	stale := filepath.Join(p.Dir, "stage-p")
+	writeT(t, filepath.Join(stale, "copy", "s", "OLD.md"), "an old skill")
+	if err := p.refresh(t.Context(), "p", src, dst); err != nil {
 		t.Fatal(err)
+	}
+	for _, path := range []string{stale, filepath.Join(dst, "s", "OLD.md")} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s of a killed launch: %v", path, err)
+		}
 	}
 	if err := os.Symlink(filepath.Join(home, "gone"), filepath.Join(src, "dangling")); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.refresh(t.Context(), src, dst); !errors.Is(err, os.ErrNotExist) {
+	if err := p.refresh(t.Context(), "p", src, dst); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a dangling link: %v", err)
 	}
 	if b, err := os.ReadFile(kept); err != nil || string(b) != "a skill" {
@@ -373,7 +381,7 @@ func TestRefreshKeepsLastCopy(t *testing.T) {
 	if err := os.RemoveAll(src); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.refresh(t.Context(), src, dst); err != nil {
+	if err := p.refresh(t.Context(), "p", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dst); !errors.Is(err, os.ErrNotExist) {
@@ -393,12 +401,41 @@ func TestUntrustGivesUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer release()
-		if err := Untrust(agents, dir, dir, "o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
+		if err := (Playpen{Agents: agents, Dir: dir}).Untrust("o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
 			t.Errorf("err %v", err)
 		}
 	})
 	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), "/ws/issue-1") {
 		t.Errorf("%s, %v", b, err)
+	}
+}
+
+// Untrust follows no link an agent left in its state, the settings file's or a directory's: it fails,
+// and what the link leads to keeps its content.
+func TestUntrustLinkedState(t *testing.T) {
+	t.Parallel()
+	for _, link := range []string{"agy", "agy/.gemini", "agy/.gemini/antigravity-cli", "agy/.gemini/antigravity-cli/settings.json"} {
+		t.Run(link, func(t *testing.T) {
+			t.Parallel()
+			agents, away := t.TempDir(), t.TempDir()
+			profile := filepath.Join(agents, "qm-o-r-agy")
+			file := settingsFile(geminiDir(agents, "qm-o-r-agy"))
+			writeT(t, file, `{"trustedWorkspaces": ["/ws/issue-1"]}`)
+			moved := filepath.Join(away, "moved")
+			if err := os.Rename(filepath.Join(profile, link), moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(moved, filepath.Join(profile, link)); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, away)
+			if err := (Playpen{Agents: agents, Dir: t.TempDir()}).Untrust("o/r", "issue-1", "/ws/issue-1"); err == nil || !strings.Contains(err.Error(), filepath.Join(profile, link)) {
+				t.Errorf("err %v, want one that names the link", err)
+			}
+			if after := tree(t, away); after != before {
+				t.Errorf("changed through the link:\n%s\nwas\n%s", after, before)
+			}
+		})
 	}
 }
 

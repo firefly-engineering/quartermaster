@@ -41,9 +41,10 @@ type Machine interface {
 	// CopyOut is the file at path, which has at most limit bytes: ErrTooLarge for one with more,
 	// ErrNotRegular for anything but a regular file, a link included, and an fs.ErrNotExist for none.
 	//
-	// It is not for a file an agent can write: a link in place of one of path's directories is
-	// followed, so the agent could have any file read. Reading those needs a root nothing is opened
-	// outside of, as sandbox's readFile has.
+	// A link in place of one of path's directories is followed, so an agent that can write them could
+	// have any file read. It is for a file of an agent's only once the caller has checked those
+	// directories with MkdirIn, and where what an agent still at work there may swap after, as MkdirIn
+	// says, can be borne. Any other needs a root nothing is opened outside of, as sandbox's readFile has.
 	CopyOut(ctx context.Context, path string, limit int) ([]byte, error)
 	// Rex is the client of the machine's rex server, for its tabs.
 	Rex() rex.Client
