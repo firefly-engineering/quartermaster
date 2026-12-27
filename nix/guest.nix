@@ -1,6 +1,7 @@
-# lib.mkGuest: the NixOS configuration of a guest of a `vm` environment (ADR 0032, docs/spec.md §3).
-# The worklog builds its devbox installer. That installs a system of devbox's own, which takes a
-# few options from this configuration and not the rest: the spec lists them.
+# lib.mkGuest: the NixOS configuration of a guest of a `vm` environment, built with the pinned
+# devbox (ADR 0032, docs/spec.md §3). The worklog builds its devbox installer. That installs a
+# system of devbox's own, which takes a few options from this configuration and not the rest: the
+# spec lists them.
 { devbox }:
 {
   # The environment's `ssh_user`.

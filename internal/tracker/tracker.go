@@ -3,18 +3,18 @@
 // `ready-for-agent` issues or those awaiting triage (ADR 0018), comment, and set a label or a
 // state.
 //
-// Optional interfaces carry owner-wide and history queries: [RepoLister] lists an owner's
-// unarchived repos (implemented by GitHub); [OwnerReader] lists an owner's ready issues in one
-// search, and [OwnerTriager] its triage candidates; [ChangeReader] finds refs updated in an owner
-// since a time and reads issues in one GraphQL query per repo, for refresh; and [ReopenReader]
-// reports when an issue was last reopened (GitHub's, Linear's and beadwork's).
-//
 // GitHub (over gh), Linear (over Linear's GraphQL API with net/http) and beadwork (ADR 0017)
-// implement it, each refusing the others' refs. Beadwork is a project's private tracker, over the
-// bw CLI run in the project's main checkout. PR state (CI, review, merge) is not here: code
-// always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
+// implement [Tracker], each refusing the others' refs. Beadwork is a project's private tracker,
+// over the bw CLI run in the project's main checkout. PR state (CI, review, merge) is not here:
+// code always lives on GitHub, whatever tracks its work. The one PR fact an issue read carries is
 // Issue.PullRequest and Merged, because a note links an issue and a PR alike as `/issues/<n>`,
 // so a ref alone does not say which it names.
+//
+// Optional interfaces carry owner-wide and history queries: [RepoLister] lists an owner's
+// unarchived repos, [OwnerReader] lists an owner's ready issues in one search, and [OwnerTriager]
+// its triage candidates (all three implemented by GitHub alone); [ChangeReader] finds refs updated
+// in an owner since a time and reads issues in one GraphQL query per repo, for refresh; and
+// [ReopenReader] reports when an issue was last reopened (GitHub's, Linear's and beadwork's).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the
 // GitHub implementation runs gh through a Runner its caller builds, the Beadwork one runs bw

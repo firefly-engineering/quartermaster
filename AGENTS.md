@@ -83,7 +83,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `docs/examples/guest/flake.nix` | the spec's example of a guest flake, evaluated by the flake check `guest` |
 | `docs/embed.go` | embeds documentation for tests that validate documented examples |
 | `.claude-plugin/plugin.json` | the skill bundle's manifest |
-| `nix/` | package, skill bundle, home-manager module, `lib.mkGuest` (`guest.nix`: a `vm` environment's guest, with the pinned devbox), checks |
+| `nix/` | package, skill bundle, home-manager module, guest builder for vm environments, and checks |
 
 ## Development
 

@@ -190,6 +190,14 @@ Read the details with ` + "`go doc ./<path>`" + `.
 		assertHasError(t, errs, "bosun/internal/undoc", "no row")
 		assertHasError(t, errs, "bosun/internal/undoc", "no package doc comment")
 	})
+
+	t.Run("missing_package_root_fails", func(t *testing.T) {
+		t.Parallel()
+		fsys := baseFS()
+		delete(fsys, "bosun/cmd/bosun/main.go")
+		delete(fsys, "bosun/internal/tick/tick.go")
+		assertHasError(t, checkLayout(validMD, fsys), "bosun", "file does not exist")
+	})
 }
 
 func assertHasError(t *testing.T, errs []string, parts ...string) {
@@ -369,9 +377,6 @@ func nodeText(n ast.Node, src []byte) string {
 func findPackages(fsys fs.FS, roots []string) ([]string, error) {
 	pkgSet := make(map[string]bool)
 	for _, root := range roots {
-		if _, err := fs.Stat(fsys, root); err != nil {
-			continue
-		}
 		err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err

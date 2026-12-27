@@ -5,11 +5,11 @@
 // Mode session prompts the project's session through package send, the path of
 // `worklog send`, which records the prompted pane on the record. Mode fresh gives the ref,
 // or a batch, a jj workspace of its own (ADR 0004), or for a sandboxed harness a local,
-// hardlinked clone (or a jj workspace by the project's `sandbox_checkout`, clone.go: HTTPSURL,
-// and origin's branches as a bundle file when it is reused; ADR 0025), starts an agent there
-// under rex, then records the agent's pane, workspace and environment on the record, through the
-// engine. A sandboxed harness's host `trust_file` is left alone; a sandboxed agent is prepared by
-// the run's environment, told once it has started. Dispatched fresh again, as after an
+// hardlinked clone (clone.go: HTTPSURL, and origin's branches as a bundle file when it is reused;
+// ADR 0025), or a jj workspace when the project's `sandbox_checkout` says so, starts an agent
+// there under rex, then records the agent's pane, workspace and environment on the record,
+// through the engine. A sandboxed harness's host `trust_file` is left alone; a sandboxed agent is
+// prepared by the run's environment, told once it has started. Dispatched fresh again, as after an
 // escalation, it reuses the workspace, and first closes its previous agent's tab under the guards
 // refresh closes a finished one's with (CloseTab), or refuses while that agent runs. It finds it
 // by the record's marker and, for a record with none, by the name it is about to give the new
