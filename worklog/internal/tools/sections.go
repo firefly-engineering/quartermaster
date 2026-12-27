@@ -3,15 +3,20 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dashboard"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 )
 
 // daySections are the sections of the day's own records, rendered: a heading and the embed of the
-// view of its name.
-func daySections() []string {
+// view of its name. They are Obsidian's: none with its surface off.
+func (d Deps) daySections() []string {
 	var out []string
+	if !d.Config.Shows(config.Obsidian) {
+		return out
+	}
 	for _, name := range note.DaySections {
 		out = append(out, dashboard.Section(name))
 	}
@@ -54,6 +59,9 @@ type DaySectionsOutput struct {
 // daySectionsAdd adds the day sections to the note of a date that lacks them: how a note written
 // before them gains them, as nothing else touches an earlier day's note.
 func (d Deps) daySectionsAdd(ctx context.Context, in DaySectionsInput) (DaySectionsOutput, error) {
+	if err := d.Config.CheckSurface(config.Obsidian); err != nil {
+		return DaySectionsOutput{}, fmt.Errorf("day_sections: %w, and the sections only embed its views", err)
+	}
 	if in.Date == "" {
 		return DaySectionsOutput{}, errors.New("name the note's date, YYYY-MM-DD: day_open adds the sections to today's")
 	}

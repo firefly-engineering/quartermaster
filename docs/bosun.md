@@ -232,7 +232,9 @@ property per project, named `owner/repo` (`true` or `false`; a missing key means
 (spec §4.6, [ADR 0022](adr/0022-the-dashboard-says-what-to-do-next.md)). Each tick bosun
 reads it through a `worklog note` verb, never by parsing the vault itself, and skips an inactive
 project: no dispatch, no unblock and no merge, said once on the output. The property only narrows:
-a project this config does not declare stays untouched whatever `Projects.md` says.
+a project this config does not declare stays untouched whatever `Projects.md` says. The file is the
+vault's, not Obsidian's: the same verb makes it when there is none, whatever `[dashboard] surfaces` in
+the worklog's config says, and without Obsidian the property is edited as text.
 
 ### Filter
 
@@ -1409,7 +1411,8 @@ After its passes, each tick rewrites the pulse at the top of the dashboard (spec
 [ADR 0022](adr/0022-the-dashboard-says-what-to-do-next.md)) through a worklog verb that writes
 only that block of the vault, with no commit when it is unchanged, and keeps the cap and the budgets in
 `pulse.json` in the worklog's state directory for `worklog dash` (when it cannot, the tick says so and
-goes on): the pipeline (agents running against
+goes on). A surface that the worklog's `[dashboard] surfaces` leaves out is skipped by that verb, with
+no error and no event. The pulse says: the pipeline (agents running against
 [`[dispatch] max`](#caps), the agent queue's depth, PRs in review), what is on the developer
 (waiting on you, quick and deep), each configured quota's budget as [Quota](#quota) reads it (one inline SVG
 donut per window on a single callout line, showing used percentage against an elapsed tick and

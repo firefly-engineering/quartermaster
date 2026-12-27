@@ -204,7 +204,7 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // dashboardVerb writes the vault's Work items.base and Dashboard.md (ADR 0021); a file the
-// developer edited is kept unless --force.
+// developer edited is kept unless --force. It is refused when the config turns Obsidian's surface off.
 func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 	var force bool
 	cfg, rest, err := configFlagsWith("dashboard", args, stderr, h, func(fs *flag.FlagSet) {
@@ -228,11 +228,15 @@ func dashboardVerb(args []string, stdout, stderr io.Writer, h host) int {
 
 // dashVerb is `worklog dash`: the dashboard in this terminal, live, until the developer quits it
 // (ADR 0031). With no terminal, or a dumb one, it prints the view once. It writes nothing itself:
-// an action the developer invokes is a `worklog` of its own.
+// an action the developer invokes is a `worklog` of its own. Either form is refused when the config
+// turns the terminal's surface off.
 func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 	cfg, rest, err := configFlags("dash", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
 		return usage(stderr)
+	}
+	if err == nil {
+		err = cfg.CheckSurface(config.Terminal)
 	}
 	if err == nil {
 		o := dashOptions(cfg, h)

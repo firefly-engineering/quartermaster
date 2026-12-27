@@ -3,7 +3,7 @@ name: worklog
 description: >-
   Keep the worklog in the Obsidian vault (~/src/github.com/sigma/worklog) through the
   worklog MCP server's tools: one record per work item, a dashboard of the open ones led
-  by the next actions as ▶ buttons, and one journal note per working day, across every
+  by the next actions, each started from it, and one journal note per working day, across every
   project. Use to open the day (objectives), to record a human unblock session or its
   decisions, to queue or record an AFK agent batch (mass-implement results, PR stacks,
   merges), to capture a new bug, HITL need or work item sent to another repo (IaC agent
@@ -15,13 +15,14 @@ description: >-
 
 Every **work item** is a **record**: one note, `items/<id>.md` in the vault, whose
 properties hold its state and everything a view shows. A record outlives the day: it stays
-open until it is closed, so what is open is read in one place, the **dashboard**
-(`Dashboard.md`), and never copied from day to day. The dashboard's job is to **lower the
+open until it is closed, so what is open is read in one place, the **dashboard**,
+and never copied from day to day. The dashboard's job is to **lower the
 barrier to action**. Someone glancing at it sees what to do next, what waits on them and
-what is running, and starts the next action with one click on its ▶.
+what is running, and starts the next action from its row. The config says which **surfaces**
+show it ([The dashboard](#the-dashboard)): Obsidian, the terminal, both or neither.
 
 One **journal** per working day, `YYYY-MM-DD.md`, says what the day was: a status line, the
-day's objectives, views of the records that landed, opened and moved that day, and its Parts,
+day's objectives, in Obsidian views of the records that landed, opened and moved that day, and its Parts,
 which link the records they concern. It is a **living
 document**: each update rewrites it into the current state, and the vault's jj history keeps
 the timeline.
@@ -41,7 +42,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
 | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
 | `objective_set` | add, refine, progress or settle an objective |
-| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and a prompt that gives it its ▶; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` because its agent stalled or exited, back to `TODO`; a `kind` changes on a `TODO` record only |
+| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and the prompt that starting it sends; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` because its agent stalled or exited, back to `TODO`; a `kind` changes on a `TODO` record only |
 | `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
 | `item_transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
 | `part_write` | create or rewrite one Part whole: project, number, kind, title, icon and body |
@@ -52,7 +53,7 @@ Without it, stop and say so: never edit a record or the journal by hand instead.
 | `rituals` | run every configured ritual's check and keep one `ritual-<name>` record per ritual, `DONE` once its check passes |
 | `prompt_send` | send a record's prompt to an available agent of its tier's harness in its project's workspace; records the pane on it and leaves its state |
 | `task_dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
-| `dashboard` | write `Work items.base` and `Dashboard.md`, once per vault: `refresh` then keeps the parts the user has not edited up to date, and its `warnings` name the others |
+| `dashboard` | write Obsidian's `Work items.base` and `Dashboard.md`, once per vault: `refresh` then keeps the parts the user has not edited up to date, and its `warnings` name the others; refused when the `obsidian` surface is off |
 | `migrate` | a one-off: turn the open work of a note of the old layout into records |
 | `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing, and a warning for a program that is a script |
 | `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
@@ -63,9 +64,9 @@ reaches a pane `attention` lists with `worklog jump <record-id | pane-id>` (`--b
 returns); `jump` is a command for the user, not a tool.
 
 A due ritual is something only the user can renew, as a login. A record of kind `ritual` is
-theirs: never run its action, and never move it by hand. Its ▶, present when the action is a
-command, opens a rex tab that runs the action and then re-checks it, closing the record when
-the check passes; a sentence action has no ▶. `worklog ritual <name>` is that button's
+theirs: never run its action, and never move it by hand. Starting it from the dashboard, when the
+action is a command, opens a rex tab that runs the action and then re-checks it, closing the record
+when the check passes; a sentence action cannot be started. `worklog ritual <name>` is the same
 command, for the user, not a tool.
 
 `prompt_send` is the tool form of the ▶'s `worklog send`: see [Buttons](#buttons). The server
@@ -126,7 +127,7 @@ shows, the `qm-prompt` block and free notes. The ones you set:
 | `labels` | the issue's own labels; a kind is never a label |
 | `summary`, `pr`, `links` | the last transition's evidence in plain prose, the PR, and the other URLs the summary linked |
 | `next` | its rank in *Next*, absent when it is not in it |
-| `run` | its ▶ URL |
+| `run` | its ▶ URL, for Obsidian; none is added while that surface is off |
 
 A record's **id** comes from its ref: `quartermaster-268` for `firefly-engineering/quartermaster#268`,
 `acme-eng-412` for the Linear issue `acme/ENG-412`. One ref has one record, so "is this issue
@@ -193,8 +194,11 @@ ambiguous. Link every PR, run and commit.
 
 ## The dashboard
 
-`Dashboard.md` embeds the views of `Work items.base`, each a filter over `items/`, never a
-second copy:
+The dashboard is a set of views over `items/`, never a second copy. `[dashboard] surfaces` in the
+config says where the user sees it: `obsidian`, the vault's `Dashboard.md`, which embeds the views of
+`Work items.base`; `terminal`, `worklog dash`, a program for the user to run in a tab, not a tool.
+Without the key both are on. `attention` always works. A tool that is only for a surface that is off
+refuses and says so: do not work around it, and point the user at the surface they have. The views:
 
 - ***Waiting on you***, directly under the pulse: one row per agent or publish that waits on
   the user for something specific, with the ask and how long it has waited: a `WAITING` record
@@ -212,7 +216,9 @@ second copy:
 - ***In progress***, ***In review***, ***Agent queue*** (`issue` records that are `TODO`
   with a route) and ***Backlog***, grouped by project.
 
-A record's ▶ is its `run` property, a URL that renders as a link a click opens, so the
+**In a terminal**, the user runs `worklog dash`: it refreshes itself, and `a` on a row starts its action.
+
+**In Obsidian**, a record's ▶ is its `run` property, a URL that renders as a link a click opens, so the
 button works in a view. Run `dashboard` once per vault, then open `Dashboard` in Obsidian;
 the views refresh as the records change. The developer may edit the files: each `refresh`, and a
 later `dashboard`, regenerates only the formulas, views and other parts nobody edited, adds the
@@ -225,8 +231,8 @@ The journal's layout comes from [`template.md`](template.md), and the server ren
 
 1. **Status**: one line, where the day stands.
 2. **Objectives**: each with its progress (`2/3 decisions`, `stack in review`) and state.
-3. ***Landed***, ***Opened*** and ***Still moving***: views of the records closed, created and
-   changed that day, read by the note's `date`. Nobody writes in them: no line per item, by you or
+3. ***Landed***, ***Opened*** and ***Still moving***, with the `obsidian` surface on: views of the
+   records closed, created and changed that day, read by the note's `date`. Nobody writes in them: no line per item, by you or
    by any tool. `day_read` leaves them out.
 4. One `##` section per project worked on today, in the order they first appear. Each holds
    the day's Parts. The first `part_write` for a project writes its section.
@@ -244,8 +250,8 @@ line or a short table; the jj history keeps the long version.
 **Next** is ranked, not written: `next_set` takes at most five record ids in the order to
 take them, gives them the ranks 1 to n and clears every other rank. Each is a step the user
 takes now: a decision to settle, a batch to start, a stack to review, a request to send to
-another repo, a manual operation that is due. A record you rank needs its own ▶ when a session
-can start it: it is its `run`. Rebuild *Next* at the end of every phase, and
+another repo, a manual operation that is due. A record you rank needs a prompt when a session
+can start it: its ▶ sends it. Rebuild *Next* at the end of every phase, and
 leave out what has closed.
 
 ## The day's cycle
@@ -268,7 +274,7 @@ result, then `status_set` and `next_set`.
 ### Open
 
 1. Call `day_open`. It writes today's journal: the status line, and the previous note's
-   **unmet objectives** as written, the rows not `DONE` or `DROPPED`, then the day sections. Nothing else is
+   **unmet objectives** as written, the rows not `DONE` or `DROPPED`, then, for Obsidian, the day sections. Nothing else is
    carried over: the open work is already on the dashboard, and one record stays open
    until it closes. When today's note already exists — prepared ahead, or opened lazily by an
    earlier write — `day_open` keeps it: it adds only the objectives the note does not carry
@@ -435,11 +441,11 @@ not closed into a record, with `kind` taken from its bucket, and leaves every no
 The old notes stay as history, and `day_read` with a `date` still reads them. It is idempotent:
 a record that exists is left alone and listed, so a second run writes nothing. Its result's
 `ids` maps each old item id to its record's id: use it to relink a Part or a prompt. Run it once,
-then `dashboard`, then work only in records. Never write a bucket or a carry-over verdict.
+then `dashboard` when the `obsidian` surface is on, then work only in records. Never write a bucket or a carry-over verdict.
 
 ## Routes
 
-Every open record carries a **route**: the next skill that moves it. Its ▶ sends
+Every open record carries a **route**: the next skill that moves it. Starting it sends
 that skill's command. Write it as the record's `route`.
 
 | Shape | Route |
@@ -553,7 +559,7 @@ When you read a worker's report, act on it once:
      mark it done. The button label names the run, as `re-dispatch in trunk`.
   2. `item_transition` keeps it `WAITING`, the old tier and the reason as its summary:
      `escalated from <tier>; stuck: <reason>`.
-  3. `next_set` ranks it in *Next*, its ▶ being its `run`.
+  3. `next_set` ranks it in *Next*, where the user starts it.
 
   The user starts it: nothing re-dispatches on its own. Asked to dispatch it, call
   `task_dispatch` as that prompt says. It reuses the checkout, closes the last worker's
@@ -682,24 +688,26 @@ verdict.
 ## Buttons
 
 A ▶ runs `worklog send`, which types a record's prompt into a session: the user's agent for
-a project, in a pane of the project's workspace. Nothing is pasted by hand. The ▶ is the
+a project, in a pane of the project's workspace. Nothing is pasted by hand. In Obsidian the ▶ is the
 record's `run` property, a link to `worklog send <vault> <date> <record-id>` through the
-Shell commands plugin; the dashboard shows it as a link a click opens.
+Shell commands plugin, which the dashboard shows as a link a click opens. In `worklog dash` it is the
+row's action, `a`, which runs the same command and needs no `run`. What this skill says of a ▶ is
+true of both.
 
 Give a record a prompt with `item_upsert`: `prompt.to` is the project the prompt goes
 to, as `owner/repo` (`arbora-partners/trunk`), and `prompt.text` the prompt. The server writes
-the `qm-prompt` block in the record's body and sets `run`; [`template.md`](template.md) shows
+the `qm-prompt` block in the record's body and, for Obsidian, sets `run`; [`template.md`](template.md) shows
 the journal, [`buttons-setup.md`](buttons-setup.md) why the link carries only a reference.
 Records of the old layout hold `herdr-prompt` blocks: they are still read and sent, and an
 `item_upsert` of their record writes `qm-prompt`.
 
 A `TODO` record whose route is a command (`/triage`, `/implement`) needs a prompt: its ▶ is
-how that command gets sent, and without a prompt it has none. `item_upsert` and `next_set`
+how that command gets sent, and without a prompt it only starts a discussion. `item_upsert` and `next_set`
 write such a record all the same, and return a `warnings` line naming it: give it a prompt. A
 route that is not a command, as `inline`, does not warn.
 
 Once a prompt has been sent and done its job, drop it: `item_upsert` with `"prompt": null`
-removes the prompt and its `run`, so no stale ▶ re-sends it. Leaving `prompt` out is refused,
+removes the prompt, so no stale ▶ re-sends it. Leaving `prompt` out is refused,
 not a drop.
 
 The judgement stays here:
@@ -710,7 +718,7 @@ The judgement stays here:
   worklog's record `<id>`. Leave that line out of the prompt. A session that receives it
   runs the matching phase here, against that record.
 
-When the dashboard shows no ▶, the vault lacks the Shell commands setup. Point the user at
+When Obsidian's dashboard shows no ▶, the vault lacks the Shell commands setup. Point the user at
 [`buttons-setup.md`](buttons-setup.md) once.
 
 To send a prompt yourself, call `prompt_send` with the record's id. It records the pane it

@@ -3,6 +3,7 @@ package worklog_test
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -14,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/events"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/pulse"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/tick"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
@@ -74,6 +78,7 @@ func TestRealWorklog(t *testing.T) {
 		return command.Run(ctx, bin, "", env, args)
 	}
 	t.Run("record round trip", func(t *testing.T) { recordRoundTrip(t, run) })
+	t.Run("obsidian off", func(t *testing.T) { tickWithObsidianOff(t, bin) })
 	c := worklog.New(run, cfg)
 
 	p, err := c.Project(t.Context(), "o/r")
@@ -338,16 +343,16 @@ func TestRealWorklog(t *testing.T) {
 	// The pulse: the first writes the block into a page the dashboard has not made yet, a second
 	// with nothing changed leaves the page's bytes as they were.
 	page := filepath.Join(vault, "Dashboard.md")
-	pulse := worklog.Pulse{Cap: 4, Budgets: []worklog.Budget{{Account: "work", Windows: []worklog.Window{
+	told := worklog.Pulse{Cap: 4, Budgets: []worklog.Budget{{Account: "work", Windows: []worklog.Window{
 		{Name: "5h", Used: 0.4, Elapsed: 0.5, Reset: time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)}}}}}
-	if r, err := c.Pulse(t.Context(), pulse); err != nil || r.Result != "written" || r.Verdict != "quick unblock" {
+	if r, err := c.Pulse(t.Context(), told); err != nil || r.Result != "written" || r.Verdict != "quick unblock" {
 		t.Fatalf("first pulse: %+v, %v", r, err)
 	}
 	first, err := os.ReadFile(page)
 	if err != nil || !strings.Contains(string(first), "[!warning] quick unblock") || !strings.Contains(string(first), "<svg ") || !strings.Contains(string(first), "work 5h: 40% used of 50% elapsed") {
 		t.Fatalf("the page after the pulse (%v):\n%s", err, first)
 	}
-	if r, err := c.Pulse(t.Context(), pulse); err != nil || r.Result != "unchanged" {
+	if r, err := c.Pulse(t.Context(), told); err != nil || r.Result != "unchanged" {
 		t.Fatalf("second pulse: %+v, %v", r, err)
 	}
 	if again, err := os.ReadFile(page); err != nil || string(again) != string(first) {
@@ -575,6 +580,60 @@ func same(got, want worklog.Item) bool {
 
 func has(items []worklog.Item, want worklog.Item) bool {
 	return slices.ContainsFunc(items, func(it worklog.Item) bool { return same(it, want) })
+}
+
+// tickWithObsidianOff takes a tick's two steps that touch the dashboard's files, the projects and
+// the pulse, against a worklog whose only surface is the terminal: Projects.md, the store's, is made,
+// completed and read, and the pulse writes no page, fails nothing and has nothing to say.
+func tickWithObsidianOff(t *testing.T, bin string) {
+	home := t.TempDir()
+	vault := filepath.Join(home, "worklog")
+	if err := os.MkdirAll(filepath.Join(vault, "items"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(home, "worklog.toml")
+	if err := os.WriteFile(cfg, []byte("[vault]\nrepo = "+strconv.Quote(home)+"\n[dashboard]\nsurfaces = [\"terminal\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := worklog.New(func(ctx context.Context, args ...string) ([]byte, error) {
+		return command.Run(ctx, bin, "", []string{"HOME=" + home}, args)
+	}, cfg)
+	active := func() []string {
+		t.Helper()
+		var out strings.Builder
+		set, err := tick.Projects(t.Context(), config.Config{Projects: map[string]config.Project{
+			"o/on": {Dispatch: &config.Dispatch{Max: 1}}, "o/off": {Dispatch: &config.Dispatch{Max: 1}},
+		}}, tick.Sources{Worklog: func() (tick.ProjectReader, error) { return c, nil }}, &out, events.New(&out))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Sorted(maps.Keys(set.Config.Projects))
+	}
+	if got := active(); !slices.Equal(got, []string{"o/off", "o/on"}) {
+		t.Errorf("the first tick's projects: %v", got)
+	}
+	file := filepath.Join(vault, "Projects.md")
+	src, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(src), "o/off: true\n") {
+		t.Fatalf("Projects.md after the first tick: %v\n%s", err, src)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(src), "o/off: true", "o/off: false", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := active(); !slices.Equal(got, []string{"o/on"}) {
+		t.Errorf("the projects with o/off switched off: %v", got)
+	}
+
+	var out strings.Builder
+	if err := (pulse.Pass{Notes: c, Cap: 4, Out: &out}).Run(t.Context()); err != nil || out.Len() != 0 {
+		t.Errorf("the pulse: %v, said %q", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(vault, "Dashboard.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the pulse wrote Obsidian's page: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".local", "state", "quartermaster", "worklog", "pulse.json")); err != nil || !strings.Contains(string(b), `"cap": 4`) {
+		t.Errorf("the pulse kept for the terminal: %v\n%s", err, b)
+	}
 }
 
 // recordRoundTrip has the worklog that run runs encode records and the client decode them, and

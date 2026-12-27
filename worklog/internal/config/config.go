@@ -38,9 +38,11 @@ import (
 
 // Config is the resolved configuration. Every path in it has had `~` expanded.
 type Config struct {
-	Vault    Vault              `toml:"vault"`
-	Dispatch Dispatch           `toml:"dispatch"`
-	Harness  map[string]Harness `toml:"harness"` // keyed by the harness's name
+	Vault    Vault    `toml:"vault"`
+	Dispatch Dispatch `toml:"dispatch"`
+	// Dashboard says which surfaces show the dashboard (ADR 0031); see Shows.
+	Dashboard Dashboard          `toml:"dashboard"`
+	Harness   map[string]Harness `toml:"harness"` // keyed by the harness's name
 	// Models are the models a harness serves, weakest first: the order is each one's rank
 	// (ADR 0024). TierMinimum maps a tier, or default, to the weakest model that may run it.
 	Models      []Model            `toml:"model"`
@@ -982,6 +984,9 @@ func Load(opts Options) (Config, error) {
 		cfg.Vault.Repo = repo
 	}
 
+	if err := validateSurfaces(cfg.Dashboard); err != nil {
+		return Config{}, err
+	}
 	if err := validateHarnesses(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1048,6 +1053,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	file := struct {
 		Vault     *Vault                    `toml:"vault"`
 		Dispatch  *Dispatch                 `toml:"dispatch"`
+		Dashboard *Dashboard                `toml:"dashboard"`
 		Harness   map[string]Harness        `toml:"harness"`
 		Models    []Model                   `toml:"model"`
 		Minimum   map[string]string         `toml:"tier_minimum"`
@@ -1066,7 +1072,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Decisions *Decisions                `toml:"decisions"`
 
 		Environment map[string]Environment `toml:"environment"`
-	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
+	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Dashboard: &cfg.Dashboard, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)

@@ -25,6 +25,8 @@ Built today:
 - `worklog dashboard [--force]`: write `Work items.base` and `Dashboard.md` into the vault
   (beside the dated notes), then open `Dashboard` in Obsidian: the views over the records. `refresh`
   keeps them up to date with the binary, but for the parts you edit, which only `--force` replaces.
+  Refused when `[dashboard] surfaces` in the config leaves out `obsidian`, as `worklog dash` is without
+  `terminal` ([spec §3](docs/spec.md#3-configuration)).
 - `worklog dash`: the same dashboard in a terminal, live, with each record's detail and every action a row
   offers (`a`); piped, it prints the view once ([spec §4.6](docs/spec.md#46-the-dashboard)).
 - `worklog migrate [--date <date>]`: a one-off that turns the open work of the latest note of the
@@ -58,7 +60,8 @@ The config file defaults to `$XDG_CONFIG_HOME/quartermaster/worklog.toml`, else
 `~/.config/quartermaster/worklog.toml`; a missing default file is not an error.
 `worklog config check [--config <file>]` loads the config and exits 0 when valid without touching
 the vault, state directory or network (the home-manager module runs it when building `worklog.toml`). `--vault`
-overrides `vault.repo`, the repo that holds the vault. `[harness.<name>]` names the agent
+overrides `vault.repo`, the repo that holds the vault. `[dashboard] surfaces = ["obsidian", "terminal"]` says
+where you see the dashboard; the one you leave out writes nothing, and with no such key both are on. `[harness.<name>]` names the agent
 programs, `[[model]]` lists the models they serve, weakest first, each with its channels (a
 harness, the arguments that select the model on it, and the quota it draws on), and
 `[tier_minimum]` maps each work item's tier to the weakest model that may run it; by default
@@ -109,7 +112,7 @@ worklog note transition '{"item": "web-14", "to": "DONE", "summary": "merged in 
 | `status` | `status_set` | rewrites the status line |
 | `verdict` | `carryover_verdict` | removed: the journal has no carry-over |
 | `migrate` | `migrate` | turns the open work of the old layout into records |
-| `dashboard` | `dashboard` | writes `Work items.base` and `Dashboard.md` |
+| `dashboard` | `dashboard` | writes `Work items.base` and `Dashboard.md`, for Obsidian |
 | `refresh` | `refresh` | reconciles the records with GitHub, Linear and rex |
 | `rituals` | `rituals` | runs the configured rituals' checks and keeps their records |
 | `projects` | `projects_read` | lists the configured projects and `<owner>/*` tables, with their Linear teams and effective accounts |
@@ -147,7 +150,7 @@ writes the records, and leaves every note as history.
 
 `day_open` — or today's first journal write (`objective_set`, `part_write`, `status_set`) — writes
 today's journal (UTC) from the template: the status line and the previous note's unmet objectives,
-copied as written, then *Landed*, *Opened* and *Still moving*, views of the records closed, created
+copied as written, then, for Obsidian, *Landed*, *Opened* and *Still moving*, views of the records closed, created
 and changed that day.
 Nothing else is carried over; the open work is on the dashboard. A journal that
 already exists (prepared ahead or opened lazily) is kept by `day_open`, which adds only the unmet
@@ -367,7 +370,7 @@ oh-my-pi reads the same `mcpServers` JSON from `~/.omp/agent/mcp.json`, or from
 
 ## Obsidian ▶ buttons
 
-Each ▶ in a record's `run` property runs `worklog send` through the community
+With `obsidian` among your surfaces, each ▶ in a record's `run` property runs `worklog send` through the community
 [Shell commands](https://publish.obsidian.md/shellcommands) plugin
 ([spec §9.1](docs/spec.md#91-worklog-send--buttons)).
 

@@ -35,13 +35,14 @@ type Window struct {
 // PulseResult is what the worklog did with the block.
 type PulseResult struct {
 	Verdict   string `json:"verdict"`
-	Result    string `json:"result"` // written, unchanged or kept
+	Result    string `json:"result"` // written, unchanged, kept or off
 	Committed bool   `json:"committed"`
 	NotKept   string `json:"budgets_not_kept"` // why `worklog dash` goes on showing the previous budgets
 }
 
-// Pulse rewrites the pulse block of the dashboard (`pulse`): written, unchanged (nothing
-// committed) or kept (the page has no markers).
+// Pulse has the worklog bring the pulse up to date on the surfaces its config turns on (`pulse`): the
+// block of Obsidian's page is written, unchanged (nothing committed), kept (the page has no markers) or
+// off (Obsidian's surface is).
 func (c *Client) Pulse(ctx context.Context, p Pulse) (PulseResult, error) {
 	out, err := c.call(ctx, "pulse", p)
 	if err != nil {

@@ -1141,7 +1141,7 @@ func TestConfigCheck(t *testing.T) {
 	gitRepo := t.TempDir()
 	h.cwd = dir
 	valid := filepath.Join(dir, "valid.toml")
-	body := "[vault]\nrepo = \"~/does-not-exist\"\n[projects.\"o/r\"]\npath = " + strconv.Quote(gitRepo) + "\nsandbox_checkout = \"workspace\"\nprivate = { remote = \"priv\" }\n"
+	body := "[vault]\nrepo = \"~/does-not-exist\"\n[dashboard]\nsurfaces = [\"terminal\"]\n[projects.\"o/r\"]\npath = " + strconv.Quote(gitRepo) + "\nsandbox_checkout = \"workspace\"\nprivate = { remote = \"priv\" }\n"
 	if err := os.WriteFile(valid, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}

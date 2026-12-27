@@ -65,7 +65,7 @@ func (d Deps) batchUpsert(ctx context.Context, in BatchUpsertInput) (BatchUpsert
 	if err != nil {
 		return BatchUpsertOutput{}, err
 	}
-	cmdID, err := shellCommandID(vault)
+	cmdID, err := d.shellCommandID(vault)
 	if err != nil {
 		return BatchUpsertOutput{}, err
 	}

@@ -79,7 +79,7 @@ func (d Deps) migrate(ctx context.Context, in MigrateInput) (MigrateOutput, erro
 	cands, merged := mergeRefs(cands)
 	renumber(cands)
 	assignIDs(cands)
-	cmdID, err := shellCommandID(vault)
+	cmdID, err := d.shellCommandID(vault)
 	if err != nil {
 		return MigrateOutput{}, err
 	}

@@ -167,8 +167,8 @@ func All(d Deps) []Tool {
 			Name: "day_open", Verb: "open",
 			Description: "Create today's journal (ADR 0021): the status line and the previous note's unmet objectives, as " +
 				"written. No Next, no buckets, no carry-over: the open work items are records, on the dashboard. A note " +
-				"prepared ahead is kept: it gains only the unmet objectives and the sections (Landed, Opened, Still moving: " +
-				"views of the day's records) it lacks, and its status line reads open. " +
+				"prepared ahead is kept: it gains only the unmet objectives and, with the obsidian surface on, the sections (Landed, Opened, Still moving: " +
+				"Obsidian views of the day's records) it lacks, and its status line reads open. " +
 				"One that does not parse is refused.",
 			Run: d.dayOpen,
 		},
@@ -176,14 +176,15 @@ func All(d Deps) []Tool {
 			Name: "day_sections", Verb: "sections",
 			Description: "Add to the note of a date the sections Landed, Opened and Still moving it lacks, under its " +
 				"objectives: each embeds a view of that day's records. day_open does it for today's note; this is for a " +
-				"note of an earlier day, which gains them only when the developer asks. A note that has them is left alone.",
+				"note of an earlier day, which gains them only when the developer asks. A note that has them is left alone. The views are Obsidian's: refused " +
+				"when [dashboard] surfaces in the config leaves obsidian out.",
 			Run: d.daySectionsAdd,
 		},
 		Def[DayReadInput, DayReadOutput]{
 			Name: "day_read", Verb: "read", ReadOnly: true,
 			Description: "Return the day's journal as structured data (status, objectives, Parts, parse errors; not the Landed, Opened and Still moving sections, which only embed views) and the open " +
 				"records: those in Next first, by rank, then by project and id, each with its state, ref, tier, route, " +
-				"summary, rank, ▶ link, prompt and dispatch marker. Optional repo (owner/repo) filters records to that " +
+				"summary, rank, ▶ link (Obsidian's, if it has one), prompt and dispatch marker. Optional repo (owner/repo) filters records to that " +
 				"project and the journal to status, objectives and that project's section, dropping bosun, carry_over and " +
 				"process. A date reads an older note, of the old layout " +
 				"too, for history; the records are always the open ones now. Today's journal need not exist: with none, \"note\" is " +
@@ -214,10 +215,10 @@ func All(d Deps) []Tool {
 			Description: "Create a work item, a record items/<id>.md, or update one: title (a leading link to the record's " +
 				"own ref and its : or — separator are dropped; a title left empty is refused), repo, ref (owner/repo#N, " +
 				"<workspace>/<TEAM>-<N> for Linear, or beadwork:owner/repo/<task>; it names the record), tier, route, " +
-				"labels, free notes, and a prompt for its ▶ link. The id is derived from the ref; a record with no ref " +
+				"labels, free notes, and the prompt that starting it sends. The id is derived from the ref; a record with no ref " +
 				"names its own. There is no bucket. An update changes only the fields given and keeps the state, summary " +
 				"and rank. It warns, and writes all the same, when the record is TODO with a /… route and no prompt, " +
-				"so no ▶ link",
+				"so starting it cannot send that command",
 			Run: d.itemUpsert,
 		},
 		Def[BatchUpsertInput, BatchUpsertOutput]{
@@ -287,7 +288,8 @@ func All(d Deps) []Tool {
 		},
 		Def[DashboardInput, DashboardOutput]{
 			Name: "dashboard", Verb: "dashboard",
-			Description: "Write Work items.base (the Bases views over the records: Waiting on you, Next, Quick feedback, Design session, " +
+			Description: "Write the dashboard's files for Obsidian; refused when [dashboard] surfaces in the config leaves obsidian out (the developer then has " +
+				"`worklog dash`, if terminal is on). They are Work items.base (the Bases views over the records: Waiting on you, Next, Quick feedback, Design session, " +
 				"In progress, In review, Agent queue, Backlog; and Landed, Opened, Still moving, which a day's note embeds) and Dashboard.md (which embeds the others) at the vault's root, " +
 				"beside the dated notes, Projects.md (one checkbox property per project, which switches it on or off), and the CSS " +
 				"snippet .obsidian/snippets/quartermaster-dashboard.css, which the developer enables once in Obsidian. A view, " +
@@ -298,13 +300,13 @@ func All(d Deps) []Tool {
 		},
 		Def[PulseInput, PulseOutput]{
 			Name: "pulse", Verb: "pulse",
-			Description: "Rewrite the pulse block at the top of Dashboard.md (ADR 0022), between its markers and nothing else on the page: " +
+			Description: "Bring the pulse up to date on the surfaces that are on. For obsidian, rewrite the pulse block at the top of Dashboard.md (ADR 0022), between its markers and nothing else on the page: " +
 				"the pipeline (agents running against the cap, the agent queue's depth, records in review) and what is on the developer " +
 				"(quick and deep counts) from the records, the cap and each account's budget from the input, and a verdict (AFK ok, " +
 				"quick unblock, design session) as a callout of its own type. A block that differs only in its updated time is not " +
-				"rewritten, and nothing is committed. A page with no markers is the developer's and is kept. Every call also keeps " +
+				"rewritten, and nothing is committed. A page with no markers is the developer's and is kept. For terminal, keep " +
 				"the cap and the budgets, with the time, in pulse.json in the worklog's state directory, outside the vault, for " +
-				"worklog dash; budgets_not_kept says why when it could not, which fails nothing. bosun calls it at the end of each tick.",
+				"worklog dash; budgets_not_kept says why when it could not, which fails nothing. A surface that is off is no failure: result is then off for obsidian. bosun calls it at the end of each tick.",
 			Run: d.pulse,
 		},
 		Def[RefreshInput, RefreshOutput]{

@@ -43,4 +43,8 @@ remote controller, would have written them a third time. So (decided with the de
 
 - ADR 0021's "the dashboard is generated files" becomes "Obsidian's surface is generated files".
 - A terminal library is a new dependency, of the `worklog` binary only.
+- `[dashboard] surfaces` turns the surfaces on. "No surface is a default" has one exception, for
+  compatibility: a config without the key keeps both, so none written before it changes meaning,
+  and `worklog config check` says that the key can state it.
+- `Projects.md`, which bosun reads, is the store's and not Obsidian's: it is kept whatever is on.
 - A rule changed in the view model and not in the formulas fails a test, not a morning.
