@@ -17,10 +17,12 @@ package tracker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Label is the triage label that marks an issue an agent may pick up.
@@ -52,6 +54,19 @@ const TriageType = "triage"
 
 // StateLabels are the triage state labels, one of which an issue past triage carries.
 var StateLabels = []string{Label, LabelHuman, LabelTriage, LabelNeedsInfo, LabelWontfix}
+
+// CheckLabel reports why l cannot name a configured label: a label is non-empty, trimmed,
+// without a comma or control character, and not one of StateLabels.
+func CheckLabel(l string) error {
+	if l == "" {
+		return errors.New("label is empty")
+	}
+	if strings.TrimSpace(l) != l || strings.ContainsFunc(l, unicode.IsControl) || strings.Contains(l, ",") ||
+		slices.ContainsFunc(StateLabels, func(s string) bool { return strings.EqualFold(s, l) }) {
+		return fmt.Errorf("%q is a triage state label, holds a comma or is not trimmed", l)
+	}
+	return nil
+}
 
 // ErrNotFound is the error of a read of a ref the tracker has no issue for.
 var ErrNotFound = errors.New("not found")

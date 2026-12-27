@@ -89,3 +89,11 @@ caps already define, so the batch adds no new state machine.
 - A batch's stack goes through the merge pass's policy
   ([ADR 0016](0016-auto-merge-is-a-per-project-policy.md)) like any dispatched stack, since its
   branches name the batch's checkout.
+
+## Amendment: opting out (2026-12-27)
+
+The group is the default, and an issue or a project can refuse it: an issue carrying
+`[dispatch] solo_label` (`no-batch` by default; `""` is none) or a project (or owner) with
+`dispatch.batch = false` joins no group. A solo issue is picked alone once its blockers close, the
+rest of its group forms without it, and its dependents wait until it closes
+([#701](https://github.com/firefly-engineering/quartermaster/issues/701)).

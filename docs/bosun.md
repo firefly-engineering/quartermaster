@@ -386,17 +386,23 @@ when no project has one.
 max = 4                          # the most agents running at once in all, 1 or more
 max_in_review = 3                # optional, no limit when unset: hold the picks at this many IN_REVIEW items waiting on you, 1 or more
 batch_max = 4                    # optional, no cap when unset: the most issues in one batch, 2 or more (ADR 0023)
+solo_label = "no-batch"          # optional, "no-batch" when unset: an issue carrying this label joins no batch (compared without case); "" is none
 stale_after = "30m"              # optional, no check when unset: raise an event for a ready issue skipped this long for an unexpected reason (below)
 
 [projects."acme/web".dispatch]
 tier = "basic-implementation"    # optional: a fallback tier for the project's items, from the worklog skill's tier table
 max = 2                          # required: the most agents running at once for this project, 1 or more
 weight = 10                      # optional, 0 when unset: higher first, at a tie (below)
+batch = true                     # optional, true when unset: false turns batches off for this project (ADR 0023)
 ```
 
 There is no default cap, so a missing or non-positive `max` fails the load, as does a project
 table with no `[dispatch] max`. `batch_max` has no default either: unset means no cap, and a
-value below 2 fails the load ([ADR 0023](adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md)). A tier is a property of a task, not of a project: it comes from the
+value below 2 fails the load ([ADR 0023](adr/0023-bosun-dispatches-a-group-of-related-issues-as-one-batch.md)).
+`solo_label` defaults to `no-batch` (compared without case; `""` turns it off, and a triage state
+label, comma or untrimmed value fails the load). `batch` defaults to `true`; setting `batch =
+false` turns batches off for a project or an `<owner>/*` wildcard, with an explicit repo table
+replacing the owner's. A tier is a property of a task, not of a project: it comes from the
 issue's `tier:<name>` label (below), so `tier` is optional and only a fallback stamp for an issue
 with no usable label: without it bosun upserts its items with no tier and the worklog's default tier
 applies. When set it is checked against the table the worklog skill owns
@@ -479,6 +485,13 @@ sub-epic's issues group under the sub-epic.
 - A group of one is [picked](#a-pick) alone. Two or more are [one batch](#a-batch).
 - `[dispatch] batch_max` caps a batch: a larger group sends its first `batch_max` in dependency
   order, ties in [rank order](#order), and the rest are left for a later batch.
+- **Opting out.** An issue carrying `[dispatch] solo_label` (`no-batch` by default, compared
+  without case; `""` is none), or any issue of a project (or owner) with `dispatch.batch = false`,
+  joins no group and is never a batch's member. With no open blocker it is [picked](#a-pick) alone
+  in rank order under the same caps; with an open blocker it waits until that blocker closes,
+  whether or not the blocker is ready in the same project. The rest of its group forms its groups
+  without it, and an issue that depends on a solo issue waits until it closes (announced once, as
+  [above](#blocked-issues)), since a batch's stack stands on the default branch.
 - An issue that an agent works alone (its record is `IN_PROGRESS`, in no started batch) keeps its
   group from forming a batch. The issues of the group with no open blocker are picked alone, and
   the dependents wait. Once it is in review the others group again, but an issue it

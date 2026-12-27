@@ -1,12 +1,17 @@
 package dispatch
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/readystate"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
@@ -270,5 +275,246 @@ func TestBatchInReviewCountsOnce(t *testing.T) {
 		if got := r.humanGated([]string{"o/r", "o/s"}); got != 2 {
 			t.Errorf("batch %s: counted %d, want 2", batchState, got)
 		}
+	}
+}
+
+// TestSoloChainMovesOneByOne: three chained ready issues all labelled solo (matched without case)
+// are picked alone one by one as each blocker closes; each wait is announced once.
+func TestSoloChainMovesOneByOne(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), readystate.File)
+	t0 := time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC)
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 1, "no-batch"))
+	f.Add(blockedBy(ready("o/r", 2, "No-Batch"), blocker("o/r", 1, tracker.Open)))
+	f.Add(blockedBy(ready("o/r", 3, "NO-BATCH"), blocker("o/r", 2, tracker.Open)))
+	for _, id := range []int{1, 2, 3} {
+		f.Touch(tracker.Ref{Repo: "o/r", N: id}, t0.Add(-time.Hour))
+	}
+	tick := func(now time.Time, items ...worklog.Item) (*notes, string) {
+		n := &notes{day: worklog.Day{Items: items}}
+		st := readystate.Open(path, now)
+		var out bytes.Buffer
+		if err := (Pass{Notes: n, GitHub: f, Out: &out, Ready: st}).Run(t.Context(), ghCfg(9, "o/r")); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Save(); err != nil {
+			t.Fatal(err)
+		}
+		return n, out.String()
+	}
+
+	// Tick 1: #1 is picked alone; #2 and #3 wait, each announced once.
+	n, out := tick(t0)
+	if got, want := writes(n), []string{"dispatch r-1 fresh"}; !slices.Equal(got, want) {
+		t.Fatalf("tick 1: log %q, want %q", got, want)
+	}
+	for _, want := range []string{"o/r#2 waits on o/r#1", "o/r#3 waits on o/r#2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("tick 1: out lacks %q:\n%s", want, out)
+		}
+	}
+
+	// Tick 2: #1 is running alone; nothing dispatched, waits are not repeated.
+	running1 := todo(1, "")
+	running1.State, running1.Dispatch = "IN_PROGRESS", &vocab.Marker{Ws: "/w/issue-1"}
+	n, out = tick(t0.Add(10*time.Minute), running1)
+	if len(n.log) != 0 || strings.Contains(out, "waits on") {
+		t.Fatalf("tick 2: log %q, out %q", n.log, out)
+	}
+
+	// Tick 3: #1 closes (bumping #1's updated_at, not #2's or #3's); #2 is picked alone, #3 still waits (not repeated).
+	if err := f.SetState(t.Context(), tracker.Ref{Repo: "o/r", N: 1}, tracker.Closed, tracker.Completed); err != nil {
+		t.Fatal(err)
+	}
+	f.Touch(tracker.Ref{Repo: "o/r", N: 1}, t0.Add(15*time.Minute))
+	n, out = tick(t0.Add(20 * time.Minute))
+	if got, want := writes(n), []string{"dispatch r-2 fresh"}; !slices.Equal(got, want) {
+		t.Fatalf("tick 3: log %q, want %q\nout:\n%s", got, want, out)
+	}
+	if strings.Contains(out, "waits on") {
+		t.Errorf("tick 3: wait repeated:\n%s", out)
+	}
+
+	// Tick 4: #2 closes; #3 is picked alone.
+	if err := f.SetState(t.Context(), tracker.Ref{Repo: "o/r", N: 2}, tracker.Closed, tracker.Completed); err != nil {
+		t.Fatal(err)
+	}
+	f.Touch(tracker.Ref{Repo: "o/r", N: 2}, t0.Add(25*time.Minute))
+	n, out = tick(t0.Add(30 * time.Minute))
+	if got, want := writes(n), []string{"dispatch r-3 fresh"}; !slices.Equal(got, want) {
+		t.Fatalf("tick 4: log %q, want %q\nout:\n%s", got, want, out)
+	}
+}
+
+// TestSoloSiblingLeavesNoBatch: two siblings of one parent, one labelled solo, are each picked
+// alone and no batch record is made.
+func TestSoloSiblingLeavesNoBatch(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(under(ready("o/r", 1, "no-batch"), "o/r", 90))
+	f.Add(under(ready("o/r", 2), "o/r", 90))
+	n := &notes{}
+	if _, err := exec(t, n, f, nil, ghCfg(9, "o/r")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"dispatch r-1 fresh", "dispatch r-2 fresh"}
+	if got := writes(n); !slices.Equal(got, want) {
+		t.Errorf("log %q, want %q", got, want)
+	}
+}
+
+// TestSoloInMiddleOfGroup: four issues of one group with one solo in the middle — the non-solo
+// issues group without it, and its dependents wait for it to close and name it.
+func TestSoloInMiddleOfGroup(t *testing.T) {
+	t.Parallel()
+	t.Run("chain", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 1))
+		f.Add(blockedBy(ready("o/r", 2), blocker("o/r", 1, tracker.Open)))
+		f.Add(blockedBy(ready("o/r", 3, "no-batch"), blocker("o/r", 2, tracker.Open)))
+		f.Add(blockedBy(ready("o/r", 4), blocker("o/r", 3, tracker.Open)))
+		n := &notes{}
+		out, err := exec(t, n, f, nil, ghCfg(9, "o/r"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"batch bosun-batch-r-1 repo=o/r tier=design members=r-1,r-2", "dispatch bosun-batch-r-1 fresh"}
+		if got := writes(n); !slices.Equal(got, want) {
+			t.Errorf("log %q, want %q", got, want)
+		}
+		for _, line := range []string{"o/r#3 waits on o/r#2", "o/r#4 waits on o/r#3"} {
+			if !strings.Contains(out, line) {
+				t.Errorf("out lacks %q:\n%s", line, out)
+			}
+		}
+	})
+	t.Run("diamond names solo blocker", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 1))
+		f.Add(blockedBy(ready("o/r", 2), blocker("o/r", 1, tracker.Open)))
+		f.Add(ready("o/r", 3, "no-batch"))
+		f.Add(blockedBy(ready("o/r", 4), blocker("o/r", 2, tracker.Open), blocker("o/r", 3, tracker.Open)))
+		n := &notes{}
+		out, err := exec(t, n, f, nil, ghCfg(9, "o/r"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"batch bosun-batch-r-1 repo=o/r tier=design members=r-1,r-2", "dispatch bosun-batch-r-1 fresh", "dispatch r-3 fresh"}
+		if got := writes(n); !slices.Equal(got, want) {
+			t.Errorf("log %q, want %q", got, want)
+		}
+		if !strings.Contains(out, "o/r#4 waits on o/r#3") {
+			t.Errorf("out should name solo blocker o/r#3:\n%s", out)
+		}
+	})
+}
+
+// TestProjectBatchFalse: a project with batch = false makes no batch for a group of three.
+func TestProjectBatchFalse(t *testing.T) {
+	t.Parallel()
+	no := false
+	t.Run("siblings", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		for i := 1; i <= 3; i++ {
+			f.Add(under(ready("o/r", i), "o/r", 90))
+		}
+		cfg := ghCfg(9, "o/r")
+		cfg.Projects["o/r"].Dispatch.Batch = &no
+		n := &notes{}
+		if _, err := exec(t, n, f, nil, cfg); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"dispatch r-1 fresh", "dispatch r-2 fresh", "dispatch r-3 fresh"}
+		if got := writes(n); !slices.Equal(got, want) {
+			t.Errorf("log %q, want %q", got, want)
+		}
+	})
+	t.Run("chain", func(t *testing.T) {
+		t.Parallel()
+		f := trackertest.New(t)
+		f.Add(ready("o/r", 1))
+		f.Add(blockedBy(ready("o/r", 2), blocker("o/r", 1, tracker.Open)))
+		f.Add(blockedBy(ready("o/r", 3), blocker("o/r", 2, tracker.Open)))
+		cfg := ghCfg(9, "o/r")
+		cfg.Projects["o/r"].Dispatch.Batch = &no
+		n := &notes{}
+		out, err := exec(t, n, f, nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := writes(n), []string{"dispatch r-1 fresh"}; !slices.Equal(got, want) {
+			t.Errorf("log %q, want %q", got, want)
+		}
+		for _, line := range []string{"o/r#2 waits on o/r#1", "o/r#3 waits on o/r#2"} {
+			if !strings.Contains(out, line) {
+				t.Errorf("out lacks %q:\n%s", line, out)
+			}
+		}
+	})
+}
+
+// TestSoloLabelConfig: [dispatch] solo_label selects which label opts out, and "" turns it off.
+func TestSoloLabelConfig(t *testing.T) {
+	t.Parallel()
+	custom, off := "single", ""
+	tests := []struct {
+		name   string
+		label  *string
+		labels []string
+		want   []string
+	}{
+		{"custom label opts out", &custom, []string{"single"}, []string{"dispatch r-1 fresh", "dispatch r-2 fresh"}},
+		{"custom label ignores default no-batch", &custom, []string{"no-batch"}, []string{"batch bosun-batch-r-1 repo=o/r tier=design members=r-1,r-2", "dispatch bosun-batch-r-1 fresh"}},
+		{"empty label turns opt-out off", &off, []string{"no-batch"}, []string{"batch bosun-batch-r-1 repo=o/r tier=design members=r-1,r-2", "dispatch bosun-batch-r-1 fresh"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(under(ready("o/r", 1, tt.labels...), "o/r", 90))
+			f.Add(under(ready("o/r", 2), "o/r", 90))
+			cfg := ghCfg(9, "o/r")
+			cfg.Dispatch.SoloLabel = tt.label
+			n := &notes{}
+			if _, err := exec(t, n, f, nil, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if got := writes(n); !slices.Equal(got, tt.want) {
+				t.Errorf("log %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestLinearSoloLabel: a Linear issue's solo label opts it out of grouping the same way.
+func TestLinearSoloLabel(t *testing.T) {
+	t.Parallel()
+	lin := trackertest.New(t)
+	parent := tracker.Ref{Workspace: "acme", Team: "ENG", N: 1}
+	r1 := tracker.Ref{Workspace: "acme", Team: "ENG", N: 10}
+	r2 := tracker.Ref{Workspace: "acme", Team: "ENG", N: 11}
+	lin.Add(tracker.Issue{Ref: r1, Title: "one", URL: r1.URL(), Parent: parent, Labels: []string{tracker.Label, "no-batch"}})
+	lin.Add(tracker.Issue{Ref: r2, Title: "two", URL: r2.URL(), Parent: parent, Labels: []string{tracker.Label},
+		BlockedBy: []tracker.Blocker{{Ref: r1, State: tracker.Open}}})
+	cfg := config.Config{
+		Dispatch: &config.Limits{Max: 9},
+		Projects: map[string]config.Project{
+			"o/r": {Linear: &config.LinearSource{Team: "acme/ENG"}, Dispatch: &config.Dispatch{Tier: tier, Max: 3}},
+		},
+	}
+	n := &notes{}
+	out, err := exec(t, n, nil, lin, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := writes(n), []string{"dispatch acme-eng-10 fresh"}; !slices.Equal(got, want) {
+		t.Errorf("log %q, want %q", got, want)
+	}
+	if !strings.Contains(out, "acme/ENG-11 waits on acme/ENG-10") {
+		t.Errorf("out lacks wait line:\n%s", out)
 	}
 }

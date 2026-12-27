@@ -10,6 +10,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
+// DefaultSoloLabel is the built-in `[dispatch] solo_label`: an issue carrying it is never a
+// batch's member (ADR 0023).
+const DefaultSoloLabel = "no-batch"
+
 // Dispatch is a project's dispatch policy (ADR 0015 step 3): the one table that opts a project
 // into having new work picked for it. A project with no [projects."o/r".dispatch] table is
 // never picked from. Max has no default; Tier is optional: a tier belongs to a task, so a project's is
@@ -18,6 +22,14 @@ type Dispatch struct {
 	Tier   string `toml:"tier"`   // a fallback tier for the project's items, from the worklog skill's table; optional
 	Weight int    `toml:"weight"` // orders projects at a tie, higher first; 0 when unset
 	Max    int    `toml:"max"`    // the most agents this project runs at once; required
+	// Batch reports whether related ready issues of this project form a batch (ADR 0023);
+	// nil (the default) is true, false turns batches off for every issue of the project.
+	Batch *bool `toml:"batch"`
+}
+
+// Batches reports whether related ready issues of this project may form a batch (ADR 0023).
+func (d *Dispatch) Batches() bool {
+	return d == nil || d.Batch == nil || *d.Batch
 }
 
 // validate reports why d is not a dispatch policy.
@@ -43,9 +55,20 @@ type Limits struct {
 	MaxInReview *int `toml:"max_in_review"`
 	// BatchMax caps a batch's members (ADR 0023); nil is no cap, otherwise 2 or more.
 	BatchMax *int `toml:"batch_max"`
+	// SoloLabel is the label that takes an issue out of every group so it is never a batch's
+	// member (ADR 0023): nil is DefaultSoloLabel, "" is none.
+	SoloLabel *string `toml:"solo_label"`
 	// StaleAfter is how long a ready issue is skipped for the same unexpected reason before bosun
 	// raises an event, a Go duration; empty turns the check off.
 	StaleAfter string `toml:"stale_after"`
+}
+
+// Solo is SoloLabel of a validated table: DefaultSoloLabel when unset (or nil), "" when turned off.
+func (l *Limits) Solo() string {
+	if l == nil || l.SoloLabel == nil {
+		return DefaultSoloLabel
+	}
+	return *l.SoloLabel
 }
 
 // Stale is StaleAfter of a validated table, 0 for a nil one or with the check off.
