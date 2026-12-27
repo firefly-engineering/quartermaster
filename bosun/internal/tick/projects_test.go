@@ -79,7 +79,6 @@ func TestProjects(t *testing.T) {
 
 		want       map[string]int // each effective project's dispatch max, 0 without a table
 		off        []string
-		anyOff     bool
 		out        []string // lines said
 		raised     int
 		unlisted   string
@@ -115,15 +114,14 @@ func TestProjects(t *testing.T) {
 			repos:    fakeRepos{"o": {"o/web"}},
 			worklog:  fakeWorklog{inactive: []string{"o/web", "p/web", "x/undeclared"}},
 			want:     map[string]int{"p/api": 1},
-			off:      []string{"o/web"},
-			anyOff:   true,
+			off:      []string{"o/web", "p/web"},
 			out:      []string{"bosun: o/web is inactive in Projects.md: skipped", "bosun: p/web is inactive in Projects.md: skipped"},
 		},
 		{
-			name:     "an inactive project with no dispatch table is said apart",
+			name:     "the only project, inactive and with no dispatch table",
 			explicit: map[string]config.Project{"p/web": merge},
 			worklog:  fakeWorklog{inactive: []string{"p/web"}},
-			anyOff:   true,
+			off:      []string{"p/web"},
 			out:      []string{"bosun: p/web is inactive in Projects.md: skipped"},
 		},
 		{
@@ -193,11 +191,8 @@ func TestProjects(t *testing.T) {
 			if !maps.Equal(got, tt.want) {
 				t.Errorf("projects = %v, want %v", got, tt.want)
 			}
-			if !slices.Equal(set.Off, tt.off) {
-				t.Errorf("off = %v, want %v", set.Off, tt.off)
-			}
-			if set.AnyOff != tt.anyOff {
-				t.Errorf("any off = %v, want %v", set.AnyOff, tt.anyOff)
+			if off := slices.Sorted(maps.Keys(set.Off)); !slices.Equal(off, tt.off) {
+				t.Errorf("off = %v, want %v", off, tt.off)
 			}
 			if len(tt.privateOff) > 0 && beadwork(set.Config, nil) != nil {
 				t.Error("a beadwork tracker for a project whose private tracker is off")

@@ -517,6 +517,14 @@ type Wait struct {
 	Environment string `json:"environment"` // the one the run was claimed in
 }
 
+// Started is one sandboxed run whose agent for a rework, a response or a rebase `refresh` started, which
+// proves that its environment is prepared for the project.
+type Started struct {
+	Item        string `json:"item"`
+	Repo        string `json:"repo"`
+	Environment string `json:"environment"` // the one the run was claimed in
+}
+
 // KeptTab is one DONE or DROPPED record whose tab `refresh` could not close because its agent is
 // working or blocked, once that has lasted longer than the configured time.
 type KeptTab struct {
@@ -530,6 +538,7 @@ type Refreshed struct {
 	Applied  int       // the changes the evidence proved and refresh wrote: a merged PR's DONE, a closed tab
 	Held     []Held    // the sandboxed runs whose publish refresh held, and why
 	Waits    []Wait    // the runs whose next agent waits for its environment to be prepared
+	Started  []Started // the runs whose next agent refresh started, and where
 	KeptTabs []KeptTab // finished records whose tabs stayed open past the configured time
 	Warnings []string  // one line each, as the worklog says them
 }
@@ -547,13 +556,14 @@ func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
 		Applied  []json.RawMessage `json:"applied"`
 		Held     []Held            `json:"held"`
 		Waits    []Wait            `json:"waits"`
+		Started  []Started         `json:"started"`
 		KeptTabs []KeptTab         `json:"kept_tabs"`
 		Warnings []string          `json:"warnings"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Refreshed{}, fmt.Errorf("worklog note refresh: %w", err)
 	}
-	return Refreshed{Applied: len(v.Applied), Held: v.Held, Waits: v.Waits, KeptTabs: v.KeptTabs, Warnings: v.Warnings}, nil
+	return Refreshed{Applied: len(v.Applied), Held: v.Held, Waits: v.Waits, Started: v.Started, KeptTabs: v.KeptTabs, Warnings: v.Warnings}, nil
 }
 
 func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, error) {

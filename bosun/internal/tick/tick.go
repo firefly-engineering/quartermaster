@@ -159,7 +159,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
-	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, set.AnyOff) })
+	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, len(set.Off) > 0) })
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),
 		skippable(held, "dispatch", func() error { return r.dispatchPass(ctx, failing, set.Off, qm) }))
@@ -170,10 +170,10 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	return errors.Join(err, qm.write(out))
 }
 
-// projectsWith is the repos of the projects of cfg for which keep holds, sorted.
-func projectsWith(cfg config.Config, keep func(config.Project) bool) []string {
+// projectsWith is the repos of projects for which keep holds, sorted.
+func projectsWith(projects map[string]config.Project, keep func(config.Project) bool) []string {
 	var repos []string
-	for repo, p := range cfg.Projects {
+	for repo, p := range projects {
 		if keep(p) {
 			repos = append(repos, repo)
 		}

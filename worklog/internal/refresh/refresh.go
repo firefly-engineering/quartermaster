@@ -182,6 +182,15 @@ type Wait struct {
 	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, to prepare with worklog environment prepare <environment> <repo>"`
 }
 
+// Started is a sandboxed run whose agent for a rework, a response or a rebase this refresh started, in a
+// named environment, which is so prepared for the project (spec §3).
+type Started struct {
+	Item        string `json:"item" jsonschema:"the record's id"`
+	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
+	Repo        string `json:"repo" jsonschema:"the project, owner/repo"`
+	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, where its agent now works"`
+}
+
 // Plan is the evidence gathered from one read of the records: the changes it proves, and the
 // records it proves nothing about.
 type Plan struct {
@@ -189,6 +198,7 @@ type Plan struct {
 	skipped      []Skipped
 	held         []Held
 	waits        []Wait
+	started      []Started
 	keptTabs     []KeptTab
 	warnings     []string
 	panes        []paneOp             // what records say of their panes (panes.go), changed after the moves
@@ -235,6 +245,12 @@ func (p Plan) Held() []Held {
 // prepared for the project, in record-id order.
 func (p Plan) Waits() []Wait {
 	return slices.Clone(p.waits)
+}
+
+// Started returns the sandboxed runs whose next agent Gather started in a named environment, in
+// record-id order.
+func (p Plan) Started() []Started {
+	return slices.Clone(p.started)
 }
 
 // KeptTabs returns the DONE or DROPPED records whose tabs Gather could not close because their

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,8 +95,12 @@ func TestConflictSendsBack(t *testing.T) {
 	for round, body := range []string{"trunk's\n", "trunk's again\n"} {
 		e.trunkMoves(map[string]string{"1.txt": body})
 		s1 := e.commitOf("s1")
-		a, s := e.v.run(e.rec)
-		applied1(t, a, s, PublishSentBack)
+		res := e.v.settle(e.rec)
+		a := res.applied
+		applied1(t, a, res.skipped, PublishSentBack)
+		if !slices.Equal(res.started, []string{"r-7"}) {
+			t.Errorf("started %q", res.started)
+		}
 		e.nothingPublished()
 		if len(*sent) != round+1 {
 			t.Fatalf("sent back %d times, want %d", len(*sent), round+1)

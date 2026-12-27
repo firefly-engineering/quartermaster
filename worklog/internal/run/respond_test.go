@@ -544,8 +544,8 @@ func TestStageWaitsForItsEnvironment(t *testing.T) {
 			len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "r-7: waits: ") || !strings.Contains(s.warnings[0], command) {
 			t.Errorf("skipped %+v, warnings %q", s.skipped, s.warnings)
 		}
-		if len(s.waits) != 1 || s.waits[0] != want {
-			t.Errorf("waits %+v, want %+v", s.waits, want)
+		if len(s.waits) != 1 || s.waits[0] != want || len(s.started) != 0 {
+			t.Errorf("waits %+v, want %+v; started %q", s.waits, want, s.started)
 		}
 		if r := v.get("r-7"); r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.Gate != "" || r.AgentRunning() {
 			t.Errorf("record %+v", r)
@@ -565,8 +565,8 @@ func TestStageWaitsForItsEnvironment(t *testing.T) {
 		e.rec.Respond = respond
 		s := e.v.settle(e.rec)
 		applied1(t, s.applied, s.skipped, PublishRespond)
-		if len(s.waits) != 0 {
-			t.Errorf("once prepared, waits %+v", s.waits)
+		if len(s.waits) != 0 || !slices.Equal(s.started, []string{"r-7"}) {
+			t.Errorf("once prepared, waits %+v, started %q", s.waits, s.started)
 		}
 	})
 	t.Run("rework", func(t *testing.T) {
@@ -577,6 +577,10 @@ func TestStageWaitsForItsEnvironment(t *testing.T) {
 		waits(t, e.v, e.rec)
 		waits(t, e.v, e.rec)
 		e.fail = nil
-		e.refreshed(PublishRework)
+		s := e.v.settle(e.rec)
+		applied1(t, s.applied, s.skipped, PublishRework)
+		if !slices.Equal(s.started, []string{"r-7"}) {
+			t.Errorf("started %q", s.started)
+		}
 	})
 }

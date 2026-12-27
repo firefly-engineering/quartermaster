@@ -85,8 +85,8 @@ type Pass struct {
 	// nil stops none.
 	Breaker *breaker.Store
 	// Off is the projects with a dispatch table that the developer switched off, which cfg no
-	// longer holds: their issues are skipped as expected, so what is kept of them and their events
-	// go.
+	// longer holds: their issues are skipped as expected, so what is kept of them and their stale
+	// events go. Their template events are the tick's to close, through events.Recorder.Settle.
 	Off     []string
 	Reviews Reviews   // the PRs' checks and comments, for the unblock step; nil leaves a project's items alone, with an error
 	Agents  Agents    // rex's agents, to leave a running worker alone before calling GitHub; nil asks the worklog's guard alone

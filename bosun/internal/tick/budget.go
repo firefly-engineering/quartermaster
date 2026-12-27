@@ -40,7 +40,7 @@ func (r *run) holdForBudget(ctx context.Context) map[string]bool {
 	floor := cfg.GitHub.Floor()
 	var active []string // the passes that call GitHub
 	for _, name := range []string{"refresh", "auto-merge", "dispatch"} {
-		repos := projectsWith(cfg, func(p config.Project) bool {
+		repos := projectsWith(cfg.Projects, func(p config.Project) bool {
 			switch name {
 			case "refresh":
 				return p.AutoMerge != nil || p.Dispatch != nil

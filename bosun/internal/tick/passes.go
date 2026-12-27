@@ -27,7 +27,7 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 	cfg, stdout, ev, changed := r.cfg, r.out, r.ev, r.changed
 	if !hasPass(cfg) {
 		if anyOff {
-			r.settleTemplates()
+			r.settleTemplates(nil)
 		}
 		return nil
 	}
@@ -58,21 +58,32 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 	for _, w := range done.Waits {
 		ev.Raise(events.TemplateMissing(w.Environment, w.Repo))
 	}
-	r.settleTemplates()
+	r.settleTemplates(done.Started)
 	return nil
 }
 
-// settleTemplates closes the open template events of the projects that the dispatch pass does not
-// visit, a switched-off one included, once no run of theirs may wait. It is called when the refresh
-// succeeded, which raised the event of each run that does, or when there was none to make. The other
-// projects' are the dispatch pass's to close. An owner whose repos could not be listed may hide a project that the pass visits,
-// so none is closed then.
-func (r *run) settleTemplates() {
-	if r.unlisted {
-		return
-	}
+// settleTemplates closes open template events, once no run of the project may wait:
+//
+//   - of a project that the dispatch pass does not visit, a switched-off one included, unless an
+//     owner's repos could not be listed, as that may hide a project that the pass visits;
+//   - of one that it visits, when a run among started, those whose agent the refresh started, is in the
+//     project's present environment: the template is there, though a run that fills the cap keeps the
+//     pass from finding out. That pass closes the others, and its raise wins.
+//
+// It is called when the refresh succeeded, which raised the event of each run that waits, or when
+// there was none to make.
+func (r *run) settleTemplates(started []worklog.Started) {
 	r.ev.Settle(events.Template, func(open []worklog.Item, repo string) bool {
-		return r.cfg.Projects[repo].Dispatch == nil && !events.AwaitsRefresh(open, repo)
+		if events.AwaitsRefresh(open, repo) {
+			return false
+		}
+		p := r.cfg.Projects[repo]
+		if p.Dispatch == nil {
+			return !r.unlisted
+		}
+		return slices.ContainsFunc(started, func(s worklog.Started) bool {
+			return s.Repo == repo && s.Environment == p.Environment
+		})
 	})
 }
 
@@ -85,7 +96,7 @@ func (r *run) mergePass(ctx context.Context) error {
 	if !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.AutoMerge != nil }) {
 		return nil
 	}
-	repos := projectsWith(cfg, func(p config.Project) bool { return p.AutoMerge != nil })
+	repos := projectsWith(cfg.Projects, func(p config.Project) bool { return p.AutoMerge != nil })
 	if err := c.GitHubErr; err != nil {
 		failAll(ev, "auto-merge", repos, err)
 		return fmt.Errorf("auto-merge: %w", err)
@@ -110,17 +121,18 @@ func (r *run) mergePass(ctx context.Context) error {
 	return p.Run(ctx, cfg.Projects)
 }
 
-// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; off is
-// those that have one and are switched off. With neither, it calls neither gh, the worklog nor
+// dispatchPass runs the dispatch pass for the projects whose config has a dispatch table; switchedOff is
+// the switched-off projects, of which it takes those that have one too. With neither, it calls neither gh, the worklog nor
 // Linear. A GitHub project's issues need gh; with it missing the pass reports each such project and still serves the Linear ones.
-func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, off []string, q dispatch.Quota) error {
+func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, switchedOff map[string]config.Project, q dispatch.Quota) error {
 	cfg, c, ev := r.cfg, r.clients, r.ev
+	off := projectsWith(switchedOff, func(p config.Project) bool { return p.Dispatch != nil })
 	if len(off) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(cfg.Projects)), func(p config.Project) bool { return p.Dispatch != nil }) {
 		return nil
 	}
 	wl, err := r.worklog()
 	if err != nil {
-		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
+		failAll(ev, "dispatch", projectsWith(cfg.Projects, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
 	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Changed: r.changed}

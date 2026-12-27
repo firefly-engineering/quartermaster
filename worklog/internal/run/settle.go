@@ -49,7 +49,10 @@ type Result struct {
 	Held string // why the publish was held for the signing agent; "" when not held
 	// Waits is the environment that the run's next agent, for a rework, a response or a rebase, waits
 	// for, not prepared for the project; nil for none.
-	Waits    *environment.NotReadyError
+	Waits *environment.NotReadyError
+	// Started says that the run's next agent, for a rework, a response or a rebase, was started, in the
+	// environment that Record names: it is prepared for the project.
+	Started  bool
 	Report   string // for Ask.Probe: the hash of the report not applied yet; "" for none
 	Warnings []string
 	Files    engine.FilesResult // the mutation that wrote Applied
@@ -201,13 +204,14 @@ func (d Deps) lockRun(ctx context.Context) (func(), error) {
 // judged on is left as it is, for the next look.
 func (d Deps) write(ctx context.Context, o *outcome, ask Ask, res Result) (Result, error) {
 	a := o.applied()
+	started := o.agent != nil || o.sent != nil
 	if o.sent != nil { // its dispatch wrote it
 		res.Applied, res.Files = &a, o.sent.Note
 		now, err := d.Store.Get(o.was.ID)
 		if err != nil {
 			return res, fmt.Errorf("%s: %w", a.Headline(), err)
 		}
-		res.Record = now
+		res.Record, res.Started = now, started
 		return res, nil
 	}
 	now, files, err := d.update(ctx, o.was, ask, a.Headline(), func(r *record.Record) error { return o.apply(r, d.Date) })
@@ -219,7 +223,7 @@ func (d Deps) write(ctx context.Context, o *outcome, ask Ask, res Result) (Resul
 	if err != nil {
 		return res, a.unwritten(o.did(), err)
 	}
-	res.Record, res.Files = now, files
+	res.Record, res.Files, res.Started = now, files, started
 	res.Applied = &a
 	return res, nil
 }

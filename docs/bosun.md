@@ -661,12 +661,16 @@ it never waits for this. No tick ends this wait, though, only you: it raises one
 A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
 `refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
 dispatch pass. The event names the environment the run was claimed in, which may not be the one the
-project names now, and it is the one shown when a dispatch waits too.
+project names now, and it is the one shown when a dispatch waits too. Two runs of one project may wait
+for different environments: the event names only one of them, and the other shows once that one is
+prepared. `refresh`'s warnings name both meanwhile.
 
-The event of a project that the dispatch pass visits closes when `refresh` names no run of it, none of
-its runs is between two stages (`phase: awaiting`), and either:
+The event of a project that the dispatch pass visits closes when `refresh` names no run of it as waiting,
+none of its runs is between two stages (`phase: awaiting`), and one of these holds:
 
-- a dispatch of the project gets past the check; or
+- a dispatch of the project gets past the check;
+- `refresh` started a rework, response or rebase, listed in the `started` of its result, in the
+  environment the project names now. The template is there, though the run may fill the cap; or
 - the pass looked at all of the project's work and found none waiting for a new agent.
 
 That of any other project, a switched-off one included, has only its runs to wait for. It closes when
@@ -678,7 +682,8 @@ The event stays open, so it may outlast the preparation, while:
 - a run is between two stages, though `refresh` did not name it: it may have failed before it came to
   the check, and it may be claimed in another environment, of which a dispatch into the project's
   present one proves nothing;
-- the dispatch pass cannot tell: a full cap, no machine free, a hold, a due ritual, a failure;
+- the dispatch pass cannot tell (a full cap, no machine free, a hold, a due ritual, a failure), and
+  `refresh` started no run in the project's present environment;
 - for a project that pass does not visit, `refresh` failed or was held, or an owner's repos could not
   be listed, whoever the project's owner is.
 
