@@ -34,7 +34,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -404,7 +403,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	// What a dispatch would refuse is refused here; only what an environment allows is asked of it,
 	// so its programs are not looked for.
 	envs := sandbox.Environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} })
-	if errs := dispatch.CheckEnvironments(cfg, envs); len(errs) > 0 {
+	if errs := tools.CheckEnvironments(cfg, envs); len(errs) > 0 {
 		for _, err := range errs {
 			_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
 		}
