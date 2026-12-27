@@ -18,9 +18,10 @@ import (
 const ProjectsFile = "Projects.md"
 
 // projectsHint is the body of a Projects.md the worklog creates.
-const projectsHint = "# Projects\n\nUntick a project above to switch it off: bosun skips it (no dispatch, no unblock, no merge)\n" +
-	"and the dashboard hides its records. `bosun.toml` stays the allow-list: ticking a project bosun\n" +
-	"does not declare changes nothing. A project new to the worklog is added ticked.\n"
+const projectsHint = "# Projects\n\nSet a project's property above to `false` (in Obsidian, untick it) to switch it off:\n" +
+	"bosun skips it (no dispatch, no unblock, no merge) and the dashboard hides its records.\n" +
+	"`bosun.toml` stays the allow-list: switching on a project bosun does not declare changes nothing.\n" +
+	"A project new to the worklog is added as `true`.\n"
 
 // inactiveFilter is the filter of the base: a record whose `repo` is an unticked project of
 // ProjectsFile is out of every view. A repo the file does not name, and a record with no repo,
