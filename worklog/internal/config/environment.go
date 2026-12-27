@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -104,51 +103,17 @@ func validateVM(at string, e Environment) error {
 	return nil
 }
 
-// splitFlake is the parts of the flake reference ref: its scheme, "" for a bare path or a name of nix's
-// registry, what the scheme is followed by, and its parameters.
-func splitFlake(ref string) (scheme, rest string, params url.Values) {
-	ref, query, _ := strings.Cut(ref, "?")
-	params, _ = url.ParseQuery(query) // what is malformed is nix's to refuse
-	if scheme, rest, ok := strings.Cut(ref, ":"); ok {
-		return scheme, strings.TrimPrefix(rest, "//"), params
-	}
-	return "", ref, params
-}
-
-// anywhere reports whether ref means the same flake whatever directory nix runs in.
+// anywhere reports whether the flake reference ref means the same flake whatever directory nix runs in.
+// The rest of what it says is nix's to read.
 func anywhere(ref string) bool {
-	scheme, rest, _ := splitFlake(ref)
-	if scheme == "path" || scheme == "file" || strings.HasSuffix(scheme, "+file") {
-		return filepath.IsAbs(rest)
+	if ref == "" || strings.ContainsRune(".~?", rune(ref[0])) {
+		return false
 	}
-	return rest != "" && !strings.ContainsRune(".~", rune(rest[0]))
-}
-
-// pinned reports whether ref names one content for good: by a revision or a hash, or in nix's store.
-func pinned(ref string) bool {
-	scheme, rest, params := splitFlake(ref)
-	if params.Has("rev") || params.Has("narHash") {
-		return true
+	scheme, rest, ok := strings.Cut(ref, ":")
+	if ok && (scheme == "path" || scheme == "file" || strings.HasSuffix(scheme, "+file")) {
+		return filepath.IsAbs(strings.TrimPrefix(rest, "//"))
 	}
-	if filepath.IsAbs(rest) {
-		return strings.HasPrefix(rest, "/nix/store/")
-	}
-	parts := strings.Split(rest, "/")
-	last := parts[len(parts)-1]
-	return !strings.Contains(scheme, "+") && len(parts) > 1 && len(last) == 40 && strings.Trim(last, "0123456789abcdef") == ""
-}
-
-// unpinnedBases is a warning for each environment whose base may change while its reference does not:
-// a new base is made only for a new reference (ADR 0032).
-func unpinnedBases(cfg Config) []string {
-	var out []string
-	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		base := cfg.Environment[name].Base
-		if flake, _, _ := strings.Cut(base, "#"); base != "" && !pinned(flake) {
-			out = append(out, fmt.Sprintf("environment.%s.base %q is not pinned: when what it names changes, no new base is made; name a revision in it, as ?rev=<commit>", name, base))
-		}
-	}
-	return out
+	return true
 }
 
 // EnvironmentOf is the environment repo's project or its owner names, with its name; "" when

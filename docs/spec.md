@@ -334,8 +334,8 @@ Its `kind` is one of three:
   builder, nix's own setting when absent. The first four have no default, and `worklog config check`
   names each one missing. A flake on this machine is named in `base` by its absolute path, with no `~`.
   A changed `base`, key or `disk_gb` makes a new base; `base` is compared as
-  it is written, so pin a revision in it and change that to take a new one: `worklog config check` and `refresh`
-  warn of one with none.
+  it is written, so pin a revision in it and change that to take a new one: `worklog environment prepare`
+  warns of one with none as it makes the base ([§9.2]).
 
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
@@ -2501,9 +2501,10 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   image with the public key in it, and an empty machine booted with it attached installs itself and
   powers off. It is then booted once, and one that does not answer over ssh is not kept.
   Before the build, the builder is asked to build one line, and one that does not within a minute fails the preparation: nix would wait on a stopped one for ten.
+  Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.
 - A **template**, `qm-vm-template-…`, one for each project, base and hash of the `flake.lock` at the trunk of
   its main checkout (the hash playpen's devshell cache uses): a clone of the base, sent that trunk by a `git
-  push` over ssh, in which `nix develop` ran once, then stopped. The devshell is entered as a nix profile, `~/devshell`, outside
+  push` over ssh, in which `nix develop` ran once, then stopped, its machine id emptied last so that each guest makes its own as it boots. The devshell is entered as a nix profile, `~/devshell`, outside
   the clone, so a garbage collection in the template or a guest keeps it. It holds no agent and no credential, and
   shares no directory with the host. Once trunk has another `flake.lock`, a preparation, or the end
   of a guest, deletes the old template, unless a guest is cloned from it. Trunk is read again for that, as
@@ -2515,7 +2516,8 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   Guests share their base's keys, so the one that answers must also have the MAC address Tart gave the
   clone (`tart get`): another at the same address is not taken for it. A guest given up on is deleted
   only once its `tart run` has ended; one that does not end within a minute is kept, and the error names it.
-  With no template ready it is refused, naming the command to run: nothing is built inline.
+  A run has one guest at most: one left by a worklog that was killed as it started it must be stopped before the run
+  gets another. With no template ready it is refused, naming the command to run: nothing is built inline.
 
 A base or a template is made as `qm-vm-new-…` and cloned to its name once whole. No machine whose name
 does not start with `qm-vm-` is ever changed, stopped or deleted, and Tart is told not to free

@@ -41,6 +41,24 @@ func (v VM) call(ctx context.Context, what, path string, env []string, args ...s
 	return string(out), nil
 }
 
+// pinned reports whether flake names one content for good: by a revision or a hash, or in nix's store.
+// Nix reads the reference, and fetches it, as the build that follows does.
+func (v VM) pinned(ctx context.Context, flake string) (bool, error) {
+	out, err := v.call(ctx, "nix flake metadata", v.at.Nix, nil, "flake", "metadata", "--quiet", "--json", flake)
+	if err != nil {
+		return false, err
+	}
+	// The reference as given; "locked" beside it is what it names now, which has a revision always.
+	var m struct {
+		Original struct{ Rev, NarHash, Path string }
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		return false, fmt.Errorf("nix flake metadata: %w", err)
+	}
+	o := m.Original
+	return o.Rev != "" || o.NarHash != "" || strings.HasPrefix(o.Path, "/nix/store/"), nil
+}
+
 // tail is the last lines of s: a build says why it failed at its end.
 func tail(s string) string {
 	lines := strings.Split(s, "\n")

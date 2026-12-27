@@ -49,24 +49,16 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err == nil {
 		say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }
-		repos := []string{repo}
-		if repo == "" {
+		err = v.Build(ctx, repo, say)
+		if repo == "" && err == nil {
+			var errs []error // one project's failure stops no other's template
 			for _, r := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
-				if in, _ := cfg.EnvironmentOf(r); in == name {
-					repos = append(repos, r)
+				if in, _ := cfg.EnvironmentOf(r); in == name && ctx.Err() == nil {
+					errs = append(errs, v.Template(ctx, r, say))
 				}
 			}
+			err = errors.Join(append(errs, ctx.Err())...)
 		}
-		var errs []error // one project's failure stops no other's template
-		for _, r := range repos {
-			if err := v.Build(ctx, r, say); err != nil {
-				errs = append(errs, err)
-				if r == "" || ctx.Err() != nil {
-					break // no base, or interrupted
-				}
-			}
-		}
-		err = errors.Join(errs...)
 		for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
 			if repo == "" && cfg.Projects.Wildcards[owner].Environment == name {
 				say(fmt.Sprintf("projects.%q names it too: a project of %s with no table of its own is not prepared: run `worklog environment prepare %s %s/<repo>` for each", owner+"/*", owner, name, owner))

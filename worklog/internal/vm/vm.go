@@ -145,11 +145,7 @@ func (v VM) lacks(ctx context.Context) (failures []string) {
 	if err := v.ready(); err != nil {
 		return []string{err.Error()}
 	}
-	for _, p := range []struct{ name, path string }{{"tart", v.at.Tart}, {"ssh", v.at.SSH}} {
-		if p.path == "" {
-			failures = append(failures, p.name+" not found on PATH")
-		}
-	}
+	failures = v.absent("tart", "ssh")
 	base, err := v.base()
 	if err != nil {
 		return append(failures, err.Error())
@@ -205,6 +201,29 @@ func (v VM) ready() error {
 	return nil
 }
 
+// absent is a line for each of programs that was not found.
+func (v VM) absent(programs ...string) (lines []string) {
+	at := map[string]string{"tart": v.at.Tart, "ssh": v.at.SSH, "nix": v.at.Nix, "git": v.at.Git}
+	for _, p := range programs {
+		if at[p] == "" {
+			lines = append(lines, p+" not found on PATH")
+		}
+	}
+	return lines
+}
+
+// able is ready, and with every one of programs found: asked before anything is made, as one that is
+// missing would else be met minutes later.
+func (v VM) able(programs ...string) error {
+	if err := v.ready(); err != nil {
+		return err
+	}
+	if lines := v.absent(programs...); len(lines) > 0 {
+		return errors.New(strings.Join(lines, ", "))
+	}
+	return nil
+}
+
 // base is the name of the environment's base: another for each reference, key or disk size, all of
 // which are fixed when it is installed.
 func (v VM) base() (string, error) {
@@ -255,21 +274,22 @@ func (v VM) templateReady(ctx context.Context, repo string) (template, []machine
 	return t, all, err
 }
 
-// Build makes what is not there yet of the base and, when repo is not "", of repo's template, and
-// removes the templates of repo that a changed flake.lock left with no guest. It says each thing it
-// did, or found done. What is wrong with repo is said before the base is made, which takes minutes.
+// builds are the programs that Build and Template run.
+var builds = []string{"tart", "ssh", "nix", "git"}
+
+// Build makes the base, if it is not there yet, and then repo's Template when repo is not "". It says
+// each thing it did, or found done. What is wrong with repo is said before the base is made, which
+// takes minutes.
 func (v VM) Build(ctx context.Context, repo string, say func(line string)) error {
-	if err := v.ready(); err != nil {
+	if err := v.able(builds...); err != nil {
 		return err
 	}
 	base, err := v.base()
 	if err != nil {
 		return err
 	}
-	var dir, rev string
-	var t template
 	if repo != "" {
-		if dir, rev, t, err = v.trunk(ctx, repo); err != nil {
+		if _, _, _, err := v.trunk(ctx, repo); err != nil {
 			return err
 		}
 	}
@@ -282,7 +302,20 @@ func (v VM) Build(ctx context.Context, repo string, say func(line string)) error
 	if repo == "" {
 		return nil
 	}
-	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, base, as, dir, rev, say) }); err != nil {
+	return v.Template(ctx, repo, say)
+}
+
+// Template makes repo's template, if it is not there yet, from the base that Build made, and removes
+// the templates of repo that a changed flake.lock left with no guest. It says what Build does.
+func (v VM) Template(ctx context.Context, repo string, say func(line string)) error {
+	if err := v.able(builds...); err != nil {
+		return err
+	}
+	dir, rev, t, err := v.trunk(ctx, repo)
+	if err != nil {
+		return err
+	}
+	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, basePrefix+t.base, as, dir, rev, say) }); err != nil {
 		return fmt.Errorf("the template of %s: %w", repo, err)
 	}
 	// Trunk may have moved in the minutes that took, and another preparation made its template.
@@ -389,8 +422,15 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := v.probe(ctx); err != nil {
 		return err
 	}
-	say("building the installer of " + v.env.Base)
 	flake, host, _ := strings.Cut(v.env.Base, "#")
+	fixed, err := v.pinned(ctx, flake)
+	if err != nil {
+		return err
+	}
+	if !fixed {
+		say(fmt.Sprintf("environment.%s.base %q is not pinned: when what it names changes, no new base is made; name a revision in it, as ?rev=<commit>", v.name, v.env.Base))
+	}
+	say("building the installer of " + v.env.Base)
 	link := v.installer(name)
 	defer func() { _ = os.Remove(link) }()
 	// devbox bakes a private key named by DEVBOX_SSH_KEY into the image: a guest is given none.
@@ -453,7 +493,8 @@ func (v VM) powerOff(ctx context.Context, name string, exited <-chan error) erro
 }
 
 // warm makes the template called name: a clone of base given the project in dir at its trunk rev,
-// whose devshell is entered once, then stopped.
+// whose devshell is entered once, then stopped. Last, it forgets its machine id, so that each guest
+// makes its own as it boots: a DHCP client named after a shared one may be given another guest's address.
 func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(string)) error {
 	if err := v.clone(ctx, base, name); err != nil {
 		return err
@@ -471,6 +512,11 @@ func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(stri
 	say(fmt.Sprintf("entering the devshell at trunk %.12s, which takes minutes", rev))
 	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop --profile \"$HOME/"+devshell+"\" -c true && sync"); err != nil {
 		return fmt.Errorf("entering the devshell: %w", err)
+	}
+	// Emptied, not removed: systemd takes a missing one for a machine's first boot. devbox's installer
+	// gives the user sudo with no password.
+	if err := v.ssh(ctx, address, "sudo -n truncate -s 0 /etc/machine-id && sync"); err != nil {
+		return fmt.Errorf("resetting the machine id: %w", err)
 	}
 	return v.powerOff(ctx, name, exited)
 }
@@ -533,8 +579,12 @@ type Guest struct {
 // StartGuest makes the guest of the run called run of repo, a clone of repo's template, and starts it.
 // It returns once the guest answers over ssh; one that does not in time is deleted. The guest runs
 // until StopGuest, whatever becomes of this process.
+//
+// A run that has a guest already is refused. When the caller knows of none, a worklog killed in here
+// left it, running perhaps and given to nobody. No sweep deletes it, as only the caller can tell it from
+// one in use, and its template is kept for it: the caller must call StopGuest, then start again.
 func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
-	if err := v.ready(); err != nil {
+	if err := v.able("tart", "ssh"); err != nil {
 		return Guest{}, err
 	}
 	release, err := v.lock(ctx, guestRun(repo, run))
@@ -548,7 +598,7 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 	}
 	for _, m := range all {
 		if strings.HasPrefix(m.Name, guestRun(repo, run)) {
-			return Guest{}, fmt.Errorf("the run already has a guest, %s", m.Name)
+			return Guest{}, fmt.Errorf("the run already has a guest, %s, which must be stopped first", m.Name)
 		}
 	}
 	name := t.guest(repo, run)

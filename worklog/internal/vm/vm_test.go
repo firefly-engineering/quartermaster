@@ -99,7 +99,7 @@ func TestBuild(t *testing.T) {
 	if b := f.Machine(bases[0]); !b.Installed || b.Project || b.State != "stopped" || b.DiskGB != "80" || b.MemoryMB != "8192" {
 		t.Errorf("base %+v", b)
 	}
-	if m := f.Machine(templates[0]); !m.Warm || m.State != "stopped" {
+	if m := f.Machine(templates[0]); !m.Warm || m.State != "stopped" || m.MachineID != "" {
 		t.Errorf("template %+v", m)
 	}
 	calls := strings.Join(f.Calls(), "\n")
@@ -212,6 +212,8 @@ func TestBuildFails(t *testing.T) {
 		"the image":                     {func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, "boom", 0},
 		"the install":                   {func(s *vmtest.State) { s.Silent = true }, "still running after", 0},
 		"an install that stopped early": {func(s *vmtest.State) { s.BadInstall = true }, "was installed, but does not work: ", 0},
+		"the machine id":                {func(s *vmtest.State) { s.Fail["/etc/machine-id"] = "boom" }, "resetting the machine id: ssh: boom", 1},
+		"the reference":                 {func(s *vmtest.State) { s.Fail["nix flake metadata"] = "boom" }, "nix flake metadata: boom", 0},
 		"the push":                      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
 		"the devshell":                  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
 		"no flake.lock":                 {func(s *vmtest.State) { s.Lock = "" }, "o/r has no flake.lock at trunk", 0},
@@ -271,6 +273,41 @@ func TestBuildFails(t *testing.T) {
 	}
 }
 
+// A base that may change under its reference is warned of as it is made, one that cannot is not.
+func TestUnpinnedBase(t *testing.T) {
+	t.Parallel()
+	for _, pinned := range []bool{false, true} {
+		f := newFixture(t, nil)
+		f.Edit(func(s *vmtest.State) { s.Pinned = pinned })
+		f.build(t, "")
+		if got := strings.Contains(strings.Join(f.said, "\n"), "environment.far.base \"path:/guests#agent\" is not pinned"); got == pinned {
+			t.Errorf("pinned %v: said %q", pinned, f.said)
+		}
+	}
+}
+
+// A program that is missing is said before anything is made, not when its turn comes.
+func TestMissingProgram(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(*Paths){
+		"tart": func(p *Paths) { p.Tart = "" }, "ssh": func(p *Paths) { p.SSH = "" },
+		"nix": func(p *Paths) { p.Nix = "" }, "git": func(p *Paths) { p.Git = "" },
+	} {
+		f := newFixture(t, nil)
+		lose(&f.vm.at)
+		for what, err := range map[string]error{"build": f.vm.Build(t.Context(), "o/r", func(string) {}), "template": f.vm.Template(t.Context(), "o/r", func(string) {})} {
+			if err == nil || err.Error() != name+" not found on PATH" || len(f.Calls()) != 0 {
+				t.Errorf("%s without %s: %v, calls %q", what, name, err, f.Calls())
+			}
+		}
+	}
+	f := newFixture(t, nil)
+	f.vm.at.SSH = ""
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || err.Error() != "ssh not found on PATH" || len(f.Calls()) != 0 {
+		t.Errorf("a guest without ssh: %v, calls %q", err, f.Calls())
+	}
+}
+
 // A jj project's trunk is pushed from its git store, wherever that is.
 func TestBuildFromJJ(t *testing.T) {
 	t.Parallel()
@@ -307,7 +344,10 @@ func TestGuest(t *testing.T) {
 		one.SSH[0] != vmtest.SSH || one.SSH[len(one.SSH)-1] != "devbox@"+one.Name {
 		t.Errorf("guest %+v, machine %+v", one, m)
 	}
-	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), one.Name) {
+	if a, b := f.Machine(one.Name).MachineID, f.Machine(ten.Name).MachineID; a == "" || a == b {
+		t.Errorf("machine ids %q and %q", a, b)
+	}
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), one.Name+", which must be stopped first") {
 		t.Errorf("a second guest for the run: %v", err)
 	}
 	for range 2 { // stopping again finds nothing to do

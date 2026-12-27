@@ -46,6 +46,7 @@ esac
 
 // fakeNix makes the installer's image in $0's directory's store, and a link where --out-link says; it logs its calls.
 const fakeNix = `store="${0%/*}/store"; echo "$*" >> "${0%/*}/nix.log"
+[ "$1" = flake ] && echo '{"original":{"rev":"0123"}}'
 while [ $# -gt 0 ]; do
 [ "$1" = --out-link ] && mkdir -p "$store/iso" && : > "$store/iso/a.iso" && ln -s "$store" "$2"
 shift
@@ -155,6 +156,9 @@ environment = "open"
 		t.Errorf("stdout %q, stderr %q", stdout, stderr)
 	}
 	templates("good", "last")
+	if stdout, _ := runHost(t, h, 1, "environment", "prepare", "--config", cfg, "guest"); strings.Count(stdout, "qm-vm-base-") != 1 || strings.Count(stdout, "already there") != 3 {
+		t.Errorf("the base is not told of once: stdout %q", stdout)
+	}
 	if stdout, _ := runHost(t, h, 0, "environment", "prepare", "--config", cfg, "guest", "o/unlisted"); strings.Contains(stdout, owner) {
 		t.Errorf("stdout %q", stdout)
 	}

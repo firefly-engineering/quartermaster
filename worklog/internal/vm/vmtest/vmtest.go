@@ -46,6 +46,8 @@ type State struct {
 	TartHung bool
 	// BadInstall makes an installer power off with nothing installed.
 	BadInstall bool
+	// Pinned makes nix say that every flake reference it is asked of names a revision.
+	Pinned bool
 	// Late is how many times a machine started is refused a stop, as one that Tart does not list as
 	// running yet.
 	Late int
@@ -66,6 +68,7 @@ type Machine struct {
 	Project     bool // it was sent a project
 	Warm        bool // a devshell was entered in it
 	MACAddress  string
+	MachineID   string     // a clone has its source's, and one without makes its own as it boots
 	exited      chan error // not nil while its `tart run` goes on
 }
 
@@ -76,7 +79,8 @@ type Fake struct {
 	calls []string
 	store string              // nix's
 	env   map[string][]string // each program's last one, by its path
-	macs  int                 // given out
+	macs  int                 // given out, as ids are
+	ids   int
 }
 
 // New is a fake whose projects have a flake.lock, and with these machines, stopped.
@@ -241,6 +245,13 @@ func (f *Fake) Run(ctx context.Context, c command.Call) ([]byte, error) {
 		if f.s.Hung {
 			return nil, f.hang(ctx)
 		}
+		if c.Args[0] == "flake" { // metadata --quiet --json <ref>
+			original := map[string]string{"type": "path", "path": "/guests"}
+			if f.s.Pinned {
+				original["rev"] = Rev
+			}
+			return json.Marshal(map[string]any{"original": original, "locked": map[string]string{"rev": Rev}})
+		}
 		return nil, f.nix(c)
 	}
 	return nil, errors.New("no such program: " + c.Path)
@@ -263,6 +274,8 @@ func (f *Fake) ssh(args []string) error {
 		return refuse("connection refused")
 	case strings.HasPrefix(line, "grep ") && !strings.Contains(line, m.MACAddress):
 		return refuse("another machine answers at its address")
+	case strings.Contains(line, "/etc/machine-id"):
+		m.MachineID = ""
 	case !strings.Contains(line, "nix develop"):
 	case !m.Project:
 		return refuse("no project")
@@ -374,6 +387,10 @@ func (f *Fake) Start(c command.Call, log string) (<-chan error, error) {
 		m.Installed = !f.s.BadInstall
 		close(exited)
 		return exited, nil
+	}
+	if m.MachineID == "" {
+		f.ids++
+		m.MachineID = fmt.Sprint("id ", f.ids)
 	}
 	if m.exited = exited; f.s.Late == 0 {
 		m.State = "running"
