@@ -1393,7 +1393,10 @@ func (b *box) now() environment.Environments {
 	})
 }
 
-func (b *box) For(repo string) (environment.Environment, error)     { return b.now().For(repo) }
+func (b *box) For(repo string) (environment.Environment, error) { return b.now().For(repo) }
+func (b *box) Reviewer(repo string) (environment.Environment, error) {
+	return b.now().Reviewer(repo)
+}
 func (b *box) Named(name string) (environment.Environment, error)   { return b.now().Named(name) }
 func (b *box) Collect(c environment.Checkout) environment.Collected { return b.now().Collect(c) }
 func (b *box) Remove(c environment.Checkout) []string               { return b.now().Remove(c) }
@@ -1495,21 +1498,24 @@ func TestFreshSandboxPreflight(t *testing.T) {
 // It is the same line whether the harness's sandbox key says so or the project's environment does.
 func TestFreshSandboxed(t *testing.T) {
 	t.Parallel()
-	for name, by := range map[string]func(*fixture){
-		"by the sandbox key": func(*fixture) {},
-		"by the project's environment": func(f *fixture) {
-			f.names(config.Environment{Kind: config.KindPlaypen})
-		},
-		"by an environment with a playpen of its own": func(f *fixture) {
-			f.names(config.Environment{Kind: config.KindPlaypen, Command: f.d.Config.Playpen.Command})
-			f.d.Config.Playpen.Command = "/no/playpen"
-		},
-	} {
+	for name, by := range playpenBy {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			testFreshSandboxed(t, by)
 		})
 	}
+}
+
+// playpenBy is the ways o/r's runs come to be in playpen.
+var playpenBy = map[string]func(*fixture){
+	"by the sandbox key": func(*fixture) {},
+	"by the project's environment": func(f *fixture) {
+		f.names(config.Environment{Kind: config.KindPlaypen})
+	},
+	"by an environment with a playpen of its own": func(f *fixture) {
+		f.names(config.Environment{Kind: config.KindPlaypen, Command: f.d.Config.Playpen.Command})
+		f.d.Config.Playpen.Command = "/no/playpen"
+	},
 }
 
 // names has o/r's owner name an environment, box, as env, and drops the harness's sandbox key.
@@ -1709,10 +1715,21 @@ func (f *fixture) withOrigin(t *testing.T, project, repo string) string {
 // A reviewer (the review stage) starts through playpen under the review profile, in its own
 // directory holding the diff and design documents, with the run's checkout read-only and no
 // GitHub route; what an earlier review left is gone, and no record changes.
+// It is the same line and directory however the project's runs come to be in playpen.
 func TestReviewSandboxed(t *testing.T) {
 	t.Parallel()
+	for name, by := range playpenBy {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testReviewSandboxed(t, by)
+		})
+	}
+}
+
+func testReviewSandboxed(t *testing.T, by func(*fixture)) {
 	f := newFixture(t)
 	playpen, claude, dir := f.sandboxed(t)
+	by(f)
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)

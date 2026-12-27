@@ -129,6 +129,9 @@ func (f *Fake) Starting() int {
 // For implements environment.Environments.
 func (f *Fake) For(string) (environment.Environment, error) { return f, nil }
 
+// Reviewer implements environment.Environments.
+func (f *Fake) Reviewer(string) (environment.Environment, error) { return f, nil }
+
 // Named implements environment.Environments.
 func (f *Fake) Named(string) (environment.Environment, error) { return f, nil }
 

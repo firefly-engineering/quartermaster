@@ -17,7 +17,7 @@ type Environment interface {
 	// Allows is what an agent inside can do, known before anything is made.
 	Allows() Allows
 	// Preflight is what a launch of the configured harness called harness would lack, one line
-	// each, none when it lacks nothing or the harness runs in no environment; warnings may get the
+	// each, none when it lacks nothing or the environment can run no such harness; warnings may get the
 	// launch refused, and hold nothing back. It only reads files.
 	Preflight(harness string) (failures, warnings []string)
 	// Prepare readies r's agent: the tools, the minted credentials, the read-only grants and the

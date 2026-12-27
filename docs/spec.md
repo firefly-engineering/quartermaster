@@ -324,12 +324,20 @@ config each time, not kept on the record: change a project's environment while i
 or a sandboxed run's report is no longer read. `refresh` warns of such a run once it has a report not
 applied yet, or waits on the publisher, for as long as the config stays so.
 
+A **reviewer** (§9.2) always works in a local playpen, as it only reads: its project's own environment
+when that is a playpen, named or by a harness's `sandbox`, else the default playpen, of `[playpen]
+command`, which is there whatever the config names. When the project names an environment,
+the reviewer runs on the channels whose harness playpen can run, whatever a harness's `sandbox` says.
+The project's `needs` are not asked of it. No key chooses its environment.
+
 `max`, for any kind, caps the runs with an agent running in the environment, whatever their projects:
 the records bosun's caps count ([bosun.md](bosun.md#dispatch)). A `fresh` dispatch over it is refused
 before anything is made, naming the runs that hold the places. Such dispatches are made one at a
 time ([§7]), so two never take the last place. The later agents of a run (rework, review, response) are counted
 while they run and are never refused, as the run they finish is in already; so a run between two
-agents, which holds no place, may bring the environment over its cap when it goes on.
+agents, which holds no place, may bring the environment over its cap when it goes on. A reviewer is counted in the
+environment it works in. When its project's environment is not a playpen, that is the default one,
+which has no cap, and the run holds no place in its project's meanwhile.
 
 A project's `needs`, likewise inherited, lists what a run must be able to do inside; `nix`, to
 evaluate and build with nix, is the one need there is. playpen does not allow it, the host does.
@@ -1945,7 +1953,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      run leaves is only had through its environment's *collect* ([ADR 0032]), by transfer: the run
      module opens nothing in a checkout, and is handed the commits, fetched into a repository of the
      publisher's, and each file a stage leaves (the report, a responder's with its answers, and the
-     recommendations) as bytes, at most 64 KiB, refused beyond. Playpen's collect
+     recommendations, read from the reviewer's environment ([§3])) as bytes, at most 64 KiB, refused beyond. Playpen's collect
      reads the report from the checkout's working directory, never from a commit, and refuses a file
      that is a symlink, in a symlinked directory or not a regular file. The bytes are
      decoded strictly (an unknown field is refused); `state` is one of the two; the summary is parsed as markdown with goldmark and
@@ -2224,7 +2232,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `IN_PROGRESS` with its summary saying it awaits the review, so `refresh` reads the
      recommendations and the reviewer holds a slot. A batch is one run, reviewed once, on every member's ticket.
      The reviewer is a `fresh` sandboxed run of the stage's tier, resolved among sandboxed
-     channels only, under its own playpen profile (`qm-<owner>-<repo>-review`, so no worker's
+     channels only, in the playpen that reviews the project's runs ([§3]), under its own playpen profile (`qm-<owner>-<repo>-review`, so no worker's
      agent state or home reaches it), started in a directory of its own beside the run's policy
      (`<sandbox state>/runs/<owner>/<repo>/<name>/review/work`), granted read-write, with the
      run's checkout granted read-only and no GitHub route: the model API alone. It reviews the
@@ -2384,7 +2392,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      file that cannot be edited is a `warnings` line, not a failure, and is not retried. A
      sandboxed run's directory (step 4), its policy and GC root, goes with the checkout, and the
      checkout and its reviewer's directory are dropped likewise from the `trustedWorkspaces` of the
-     project's agy profiles (`qm-<owner>-<repo>-agy`, `qm-<owner>-<repo>-review-agy`).
+     project's agy profiles (`qm-<owner>-<repo>-agy`, `qm-<owner>-<repo>-review-agy`). What the run's
+     own environment and its reviewer's ([§3]) keep of it are both removed, once when they are the same.
      A sandboxed run's jj workspace (`sandbox_checkout = "workspace"`) is removed as any
      workspace is, with no fetch: its commits are in the project's store already.
      The run module removes the checkout, when `refresh`, which closed the tab, asks it to.

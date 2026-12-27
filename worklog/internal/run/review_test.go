@@ -19,6 +19,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -126,6 +127,20 @@ var (
 	advice   = publish.Recommendation{Class: publish.Advice, File: "a.txt", Line: 1, Text: "say more"}
 	blocking = publish.Recommendation{Class: publish.Blocking, File: "a.txt", Line: 1, Text: "reads [~/.ssh](https://x.example)"}
 )
+
+// A run reviewed in another environment than its own, which has nowhere for a reviewer, has its report
+// read from its own and its recommendations from its reviewer's.
+func TestRecommendationsOfAReviewerElsewhere(t *testing.T) {
+	t.Parallel()
+	e := newReviewEnv(t, rex.Working)
+	e.rec.Environment = environment.Set{Default: playpen(e.rec, e.state), ByName: map[string]environment.Environment{"far": playpen(e.rec, "")},
+		Name: func(string) string { return "far" }, Reviews: func(string) string { return "" }}
+	commit := e.reviewing()
+	e.reviewerWrites(recommendations(t, []string{commit}, advice))
+	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != PublishDone {
+		t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+	}
+}
 
 // With a review stage, a report's changes that pass the publisher's gates get one reviewer and
 // wait on its recommendations; advice alone publishes, and the PR body lists it.

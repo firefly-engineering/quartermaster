@@ -131,7 +131,8 @@ isolated checkout and a new agent (`fresh`). Its mode is independent of the **ti
 The boundary a `fresh` **dispatch** runs inside when its project's **environment** is one, or, with
 none named, when its **harness** opts in: the worker sees
 only its own checkout and the project's tools, and holds no credential that can write. It
-commits, writes its **report** and stops. Publishing happens outside.
+commits, writes its **report** and stops. Publishing happens outside. A run's reviewer is always in one,
+whatever the project's environment.
 
 ## Environment
 
