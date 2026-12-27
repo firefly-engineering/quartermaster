@@ -41,6 +41,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -55,16 +56,16 @@ type Playpen struct {
 	// Host is jj and git, and the environment playpen and nix run with too, whose PATH the
 	// harness's program is looked up on.
 	Host hosttools.Tools
-	// Machine is where Prepare runs its programs and writes the run's directory and the closure
+	// prepareOn is where Prepare runs its programs and writes the run's directory and the closure
 	// cache; nil is this one, with Host's programs.
 	//
-	// shortcut: only the local machine works. The agent's state and the skills copied into it, the
-	// checks of a checkout and a shared store, and the lookup of the harness's program are this
-	// machine's whatever Machine is, so another would get half a run; an old login, for one, is
-	// removed there while the new state is seeded here. Move them,
+	// shortcut: only the local machine works, so only tests set it. The agent's state and the skills
+	// copied into it, the checks of a checkout and a shared store, and the lookup of the harness's
+	// program are this machine's whatever prepareOn is, so another would get half a run; an old login,
+	// for one, is removed there while the new state is seeded here. Move them,
 	// https://github.com/firefly-engineering/quartermaster/issues/722, before a playpen runs on
-	// another.
-	Machine machine.Machine
+	// another, and export it then.
+	prepareOn machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
 	Dir string
@@ -197,7 +198,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
 	}
-	if err := m.MkdirAll(ctx, run); err != nil {
+	if err := machine.MkdirAll(ctx, m, run); err != nil {
 		return nil, err
 	}
 	// A reviewer gets no devshell, since it only reads (ADR 0029), and no identity, since it commits
@@ -476,7 +477,7 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 	if err != nil {
 		return closureOf{}, err
 	}
-	if err := p.machine().MkdirAll(ctx, filepath.Dir(cache)); err != nil {
+	if err := machine.MkdirAll(ctx, p.machine(), filepath.Dir(cache)); err != nil {
 		return closureOf{}, err
 	}
 	return c, p.machine().WriteFile(ctx, cache, b, 0o644)
@@ -858,36 +859,17 @@ func Refusal(screen []byte) string {
 // lookPath is name's absolute path: name itself when it holds a slash, else the first
 // executable of that name on env's PATH.
 func lookPath(name string, env []string) (string, error) {
-	if strings.ContainsRune(name, '/') {
-		return name, nil
+	path, err := command.LookPath(name, env)
+	if err != nil {
+		return "", fmt.Errorf("%w: a sandboxed run names its program by its absolute path", err)
 	}
-	for _, dir := range filepath.SplitList(pathOf(env)) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("%s not found on PATH: a sandboxed run names its program by its absolute path", name)
-}
-
-// pathOf is env's PATH, the last one set.
-func pathOf(env []string) string {
-	var path string
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			path = v
-		}
-	}
-	return path
+	return path, nil
 }
 
 // machine is where a run is prepared.
 func (p Playpen) machine() machine.Machine {
-	if p.Machine != nil {
-		return p.Machine
+	if p.prepareOn != nil {
+		return p.prepareOn
 	}
 	return machine.Local(p.Host)
 }
@@ -896,10 +878,10 @@ func (p Playpen) machine() machine.Machine {
 // on the machine, and returns its stdout.
 func (p Playpen) run(ctx context.Context, what, program, dir string, args ...string) (string, error) {
 	if program == "" {
-		return "", machine.NotFound(what)
+		return "", command.NotFound(what)
 	}
 	out, err := p.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
-	return string(out), machine.Failure(what, args[:min(len(args), 3)], err)
+	return string(out), command.Failure(what, args[:min(len(args), 3)], err)
 }
 
 // tools are jj and git run on the machine, for what takes the host's.

@@ -33,8 +33,8 @@ import (
 //
 // The status is read from its file, so a rex that failed is never taken for the command. The files
 // that hold the command, its environment and its input are only the user's to read, and are gone
-// once it starts. That rests on `rex cp` keeping their modes. A command that is given up on has its
-// window closed.
+// once it starts. That rests on `rex cp` keeping their modes, as its reference says it does. A
+// command that is given up on has its window closed.
 //
 // The machine needs sh, env, head, cat, mv, mkdir and rm, and a rex server that offers copies (no
 // --no-fs).
@@ -167,8 +167,8 @@ func (r remote) failed(ctx context.Context, err error) error {
 // outcome is what c came to, by the files of dir.
 func outcome(c Command, dir string) ([]byte, error) {
 	if why, err := os.ReadFile(filepath.Join(dir, unstarted)); err == nil {
-		if strings.TrimSpace(string(why)) == NotFound(c.Program).Error() {
-			return nil, NotFound(c.Program)
+		if strings.TrimSpace(string(why)) == command.NotFound(c.Program).Error() {
+			return nil, command.NotFound(c.Program)
 		}
 		return nil, errors.New(strings.TrimSpace(string(why)))
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -209,7 +209,7 @@ func commandText(c Command) (string, error) {
 	}
 	path := `"$PATH"`
 	if c.Env != nil {
-		path = Quote(pathOf(c.Env))
+		path = Quote(command.PathOf(c.Env))
 	}
 	b.WriteString("rm -f \"$0\" \"$1/stdin\"\n")
 	b.WriteString("fail() { printf '%s\\n' \"$2\" >\"$1/result/unstarted\"; exit 127; }\n")
@@ -225,7 +225,7 @@ func commandText(c Command) (string, error) {
 		fmt.Fprintf(&b, "{ [ -f %[1]s ] && [ -x %[1]s ]; } || fail \"$1\" %[2]s\nset -- \"$1\" %[1]s\n", Quote(c.Program), Quote("no program "+c.Program))
 	} else {
 		fmt.Fprintf(&b, "set -- \"$1\" \"$(%s\n)\"\n[ -n \"$2\" ] || fail \"$1\" %s\n",
-			fmt.Sprintf(lookUpScript, path, Quote(c.Program)), Quote(NotFound(c.Program).Error()))
+			fmt.Sprintf(lookUpScript, path, Quote(c.Program)), Quote(command.NotFound(c.Program).Error()))
 	}
 	if c.Env != nil {
 		b.WriteString("unset PATH PWD OLDPWD SHLVL\n")
@@ -245,7 +245,8 @@ func commandText(c Command) (string, error) {
 	return b.String(), nil
 }
 
-// lookUpScript writes the path of the program %[2]s on the PATH %[1]s, looked up as lookUp does.
+// lookUpScript writes the path of the program %[2]s on the PATH %[1]s, looked up as
+// command.LookPath does with systemPath.
 const lookUpScript = `
 	set -f; path=%[1]s; IFS=:
 	for dir in $path /usr/bin /bin; do
@@ -301,19 +302,18 @@ func (r remote) CopyIn(ctx context.Context, src, dst string) error {
 	if err != nil {
 		return err
 	}
+	// rex cp would put src in a directory that is there, or merge the two, and call it done.
+	_, err = r.Run(ctx, Command{Program: "test", Args: []string{"-d", dst}})
+	if err == nil {
+		return occupied(dst)
+	}
+	if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || exit.Code != 1 {
+		return command.Failure("looking for "+dst, nil, err)
+	}
 	if err := r.client.Copy(ctx, fi.IsDir(), src, ":"+dst); err != nil {
 		return r.failed(ctx, err)
 	}
 	return nil
-}
-
-// MkdirAll implements Machine.
-func (r remote) MkdirAll(ctx context.Context, path string) error {
-	if err := absolute(path); err != nil {
-		return err
-	}
-	_, err := r.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", `umask g-w,o-w; exec mkdir -p -- "$1"`, "sh", path}})
-	return Failure("making "+path, nil, err)
 }
 
 // WriteFile implements Machine.
@@ -361,7 +361,7 @@ func (r remote) CopyOut(ctx context.Context, path string, limit int) ([]byte, er
 		}
 		return nil, refused(errors.New(exit.Message()))
 	}
-	if err := Failure("reading "+path, nil, err); err != nil {
+	if err := command.Failure("reading "+path, nil, err); err != nil {
 		return nil, err
 	}
 	if len(b) > limit {

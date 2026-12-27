@@ -57,7 +57,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 	} else if there {
 		return false, taken(ws)
 	}
-	if err := m.MkdirAll(ctx, filepath.Dir(ws)); err != nil {
+	if err := machine.MkdirAll(ctx, m, filepath.Dir(ws)); err != nil {
 		return false, err
 	}
 	isJJ := IsJJ(project)
@@ -304,7 +304,7 @@ const maxExclude = 1 << 20
 // excludeOn is exclude for a clone just made on m, colocated or not.
 func excludeOn(ctx context.Context, m machine.Machine, gitDir string) error {
 	path := filepath.Join(gitDir, "info", "exclude")
-	if err := m.MkdirAll(ctx, filepath.Dir(path)); err != nil {
+	if err := machine.MkdirAll(ctx, m, filepath.Dir(path)); err != nil {
 		return err
 	}
 	old, err := m.CopyOut(ctx, path, maxExclude)
@@ -331,7 +331,7 @@ func readLinked(ctx context.Context, m machine.Machine, path string) ([]byte, er
 	if err == nil {
 		b, err = m.Run(ctx, machine.Command{Program: "cat", Args: []string{path}, MaxOutput: maxExclude})
 	}
-	return b, machine.Failure("reading "+path, nil, err)
+	return b, command.Failure("reading "+path, nil, err)
 }
 
 // withExcluded is old, an exclude file, with excluded as a line; added is false when it had it.

@@ -40,7 +40,7 @@ func TestCloneOnMachine(t *testing.T) {
 		}
 		return nil, nil, 0
 	}})
-	f.d.Machine = m
+	f.d.cloneOn = m
 
 	if _, err := f.d.cloneWorkspace(ctx, f.gitRepo, ws, "issue-5"); err != nil {
 		t.Fatal(err)

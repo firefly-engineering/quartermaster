@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
 
@@ -56,7 +57,7 @@ func resolve(name string, env []string) (string, error) {
 		if path, err := lookPath(name, env); err == nil {
 			return path, nil
 		}
-		return "", fmt.Errorf("%s not found on PATH (%d entries)", name, len(filepath.SplitList(pathOf(env))))
+		return "", fmt.Errorf("%s not found on PATH (%d entries)", name, len(filepath.SplitList(command.PathOf(env))))
 	}
 	if !filepath.IsAbs(name) {
 		return "", fmt.Errorf("%s is not an absolute path", name)

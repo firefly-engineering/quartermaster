@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
@@ -100,7 +101,7 @@ func TestLocalHostTools(t *testing.T) {
 	if out, err := m.Run(t.Context(), machine.Command{Program: "git", Dir: "/r", Args: []string{"status"}}); err != nil || string(out) != "out" || !slices.Equal(got, []string{"/r", "status"}) {
 		t.Errorf("git: %q, %v, given %q", out, err, got)
 	}
-	if _, err := m.Run(t.Context(), machine.Command{Program: "jj"}); !errors.Is(err, machine.NotFound("jj")) {
+	if _, err := m.Run(t.Context(), machine.Command{Program: "jj"}); !errors.Is(err, command.NotFound("jj")) {
 		t.Errorf("jj: %v", err)
 	}
 	// What the client cannot be given is refused, never run by another program of that name.
@@ -110,6 +111,43 @@ func TestLocalHostTools(t *testing.T) {
 		if _, err := m.Run(t.Context(), c); err == nil || !strings.Contains(err.Error(), "the host's own client") || got != nil {
 			t.Errorf("git with %s: %v, given %q", name, err, got)
 		}
+	}
+}
+
+// The host's own git and jj are given up on whole too: nothing they started is left writing.
+func TestLocalHostToolGivenUp(t *testing.T) {
+	t.Parallel()
+	beat := filepath.Join(t.TempDir(), "beat")
+	m := machine.Local(hosttools.Tools{Git: hosttools.Program(program(t), nil)})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Run(ctx, machine.Command{Program: "git", Args: []string{"beat", "", beat}})
+		done <- err
+	}()
+	size := func() int64 {
+		fi, err := os.Stat(beat)
+		if err != nil {
+			return 0
+		}
+		return fi.Size()
+	}
+	for size() == 0 {
+		select {
+		case err := <-done:
+			t.Fatalf("ended before it was given up on: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	before := size()
+	time.Sleep(300 * time.Millisecond)
+	if after := size(); after != before {
+		t.Errorf("still writing: %d bytes, then %d", before, after)
 	}
 }
 
@@ -185,7 +223,7 @@ func TestRemoteLeftBehind(t *testing.T) {
 	}
 
 	dir := filepath.Join(home, "made")
-	if err := m.MkdirAll(t.Context(), dir); err != nil {
+	if err := machine.MkdirAll(t.Context(), m, dir); err != nil {
 		t.Error(err)
 	}
 	if there, err := machine.Exists(t.Context(), m, dir); err != nil || !there {

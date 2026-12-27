@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -205,16 +206,16 @@ func resolvePath(p string) string {
 // run runs bin, named what in errors, with args in dir, and returns its stdout.
 func (d Dispatcher) run(ctx context.Context, what string, bin hosttools.Exec, dir string, args ...string) (string, error) {
 	if bin == nil {
-		return "", machine.NotFound(what)
+		return "", command.NotFound(what)
 	}
 	out, err := bin(ctx, dir, args...)
-	return string(out), machine.Failure(what, args[:min(len(args), 4)], err)
+	return string(out), command.Failure(what, args[:min(len(args), 4)], err)
 }
 
 // machine is where a clone is made.
 func (d Dispatcher) machine() machine.Machine {
-	if d.Machine != nil {
-		return d.Machine
+	if d.cloneOn != nil {
+		return d.cloneOn
 	}
 	return machine.Local(d.Host)
 }
@@ -222,5 +223,5 @@ func (d Dispatcher) machine() machine.Machine {
 // there runs program with args in dir on the machine a clone is made on, and returns its stdout.
 func (d Dispatcher) there(ctx context.Context, program, dir string, args ...string) (string, error) {
 	out, err := d.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
-	return string(out), machine.Failure(program, args[:min(len(args), 4)], err)
+	return string(out), command.Failure(program, args[:min(len(args), 4)], err)
 }

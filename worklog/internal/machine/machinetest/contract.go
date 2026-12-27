@@ -25,6 +25,9 @@ where) pwd -P; printf '%s,%s' "${QM-unset}" "${HOME-unset}" ;;
 sleep) : >"$3"; PATH=/usr/bin:/bin:$PATH; exec sleep 20 ;;
 hold) : >"$3"; PATH=/usr/bin:/bin:$PATH; sleep 20 & wait ;;
 mode) PATH=/usr/bin:/bin:$PATH; ls -ld "$3" | cut -c1-10 ;;
+beat) PATH=/usr/bin:/bin:$PATH
+	i=0; while [ $i -lt 200 ]; do i=$((i+1)); echo >>"$3"; sleep 0.05; done >/dev/null 2>&1 &
+	wait ;;
 unlock) PATH=/usr/bin:/bin:$PATH; exec chmod -R u+w "$3" ;;
 esac
 `
@@ -45,7 +48,7 @@ func (f *Fake) Act(ctx context.Context, c machine.Command) (stdout, stderr []byt
 			env[k] = v
 		}
 		stdout = append(stdout, c.Dir+"\n"+env["QM"]+","+env["HOME"]...)
-	case "sleep", "hold":
+	case "sleep", "hold", "beat":
 		if err := f.WriteFile(ctx, args[2], nil, 0o644); err != nil {
 			return nil, []byte(err.Error()), 1
 		}
@@ -123,7 +126,7 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 	})
 	part("no such program", func(t *testing.T) {
 		for _, env := range [][]string{nil, {"PATH=relative:/none"}} {
-			if _, err := m.Run(t.Context(), machine.Command{Program: "qm-no-such-program", Env: env}); !errors.Is(err, machine.NotFound("qm-no-such-program")) {
+			if _, err := m.Run(t.Context(), machine.Command{Program: "qm-no-such-program", Env: env}); !errors.Is(err, command.NotFound("qm-no-such-program")) {
 				t.Error(err)
 			}
 		}
@@ -139,8 +142,9 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 			t.Errorf("%v, want one that never ran", err)
 		}
 	})
-	// Given up on as soon as it has started: "hold" leaves a child that keeps its output open.
-	for _, verb := range []string{"sleep", "hold"} {
+	// Given up on as soon as it has started: "hold" leaves a child that keeps its output open, and
+	// "beat" one that does not, and writes to the file for 10 seconds.
+	for _, verb := range []string{"sleep", "hold", "beat"} {
 		part("given up on, "+verb, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -172,6 +176,19 @@ func contract(t *testing.T, m machine.Machine, program, dir string) {
 			if d := time.Since(start); d > 10*time.Second { // both run for 20
 				t.Errorf("returned after %v", d)
 			}
+			// Nothing it started is left writing.
+			var size [2]int
+			for i := range size {
+				b, err := m.CopyOut(t.Context(), started, 1<<10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size[i] = len(b)
+				time.Sleep(300 * time.Millisecond)
+			}
+			if size[0] != size[1] {
+				t.Errorf("still writing: %d bytes, then %d", size[0], size[1])
+			}
 		})
 	}
 	part("files", func(t *testing.T) { files(t, m, program, dir, binary) })
@@ -199,7 +216,7 @@ func files(t *testing.T, m machine.Machine, program, dir string, binary []byte) 
 			t.Fatal(err)
 		}
 	}
-	if err := errors.Join(os.Symlink("a", filepath.Join(src, "tree", "link")), os.Symlink("one", filepath.Join(src, "to-one")), os.Symlink("tree", filepath.Join(src, "to-tree"))); err != nil {
+	if err := errors.Join(os.Symlink("a", filepath.Join(src, "tree", "link")), os.Symlink("sub", filepath.Join(src, "tree", "to-sub")), os.Symlink("one", filepath.Join(src, "to-one")), os.Symlink("tree", filepath.Join(src, "to-tree"))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -222,7 +239,7 @@ func files(t *testing.T, m machine.Machine, program, dir string, binary []byte) 
 	in := dir + "/made/it's here"
 	exists(in, false)
 	for range 2 { // one that is there already is no error
-		if err := m.MkdirAll(ctx, in); err != nil {
+		if err := machine.MkdirAll(ctx, m, in); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -268,6 +285,25 @@ func files(t *testing.T, m machine.Machine, program, dir string, binary []byte) 
 			if b, err := m.CopyOut(ctx, c.path, c.limit); !errors.Is(err, c.want) || b != nil {
 				t.Errorf("%s: %d bytes, %v; want %v", name, len(b), err, c.want)
 			}
+		})
+	}
+	together.Wait()
+	// Nothing goes in a directory that is there, empty or not, nor in one a link names.
+	if err := machine.MkdirAll(ctx, m, in+"/empty"); err != nil {
+		t.Fatal(err)
+	}
+	for _, dst := range []string{in + "/empty", in + "/tree", in + "/tree/to-sub"} {
+		together.Go(func() {
+			for _, name := range []string{"one", "tree"} {
+				if err := m.CopyIn(ctx, filepath.Join(src, name), dst); !errors.Is(err, machine.ErrDirectory) {
+					t.Errorf("%s in over %s: %v", name, dst, err)
+				}
+				exists(dst+"/"+name, false)
+			}
+			if err := m.WriteFile(ctx, dst, nil, 0o644); !errors.Is(err, machine.ErrDirectory) {
+				t.Errorf("written over %s: %v", dst, err)
+			}
+			exists(dst+"/file", false)
 		})
 	}
 	together.Wait()

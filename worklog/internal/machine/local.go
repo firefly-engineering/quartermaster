@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -42,9 +41,9 @@ func (l local) Run(ctx context.Context, c Command) ([]byte, error) {
 	select {
 	case r = <-done:
 	case <-ctx.Done():
-		// The command is killed, but what it started may hold its output for as long as it likes. A
-		// command.Call's WaitDelay would not do: it also fails a command that ended well and left
-		// such a process, and the host's own clients have none.
+		// The command is killed with its process group, but what left the group may hold its output for
+		// as long as it likes. A command.Call's WaitDelay would not do: it also fails a command that
+		// ended well and left such a process, and the host's own clients have none.
 		select {
 		case r = <-done:
 		case <-time.After(killWait):
@@ -63,48 +62,22 @@ const killWait = 500 * time.Millisecond
 func (l local) run(ctx context.Context, c Command) ([]byte, error) {
 	if own, ok := map[string]hosttools.Exec{"jj": l.host.JJ, "git": l.host.Git, "gh": l.host.GH}[c.Program]; ok {
 		if own == nil {
-			return nil, NotFound(c.Program)
+			return nil, command.NotFound(c.Program)
 		}
 		if c.Env != nil || c.Stdin != nil || c.MaxOutput != 0 {
 			return nil, fmt.Errorf("%s runs as the host's own client, which takes no environment, input or bound", c.Program)
 		}
-		return own(ctx, c.Dir, c.Args...)
+		return own(hosttools.InGroup(ctx), c.Dir, c.Args...)
 	}
 	env := c.Env
 	if env == nil {
 		env = l.host.Env
 	}
-	path, err := lookUp(c.Program, env)
+	path, err := command.LookPath(c.Program, env, systemPath...)
 	if err != nil {
 		return nil, err
 	}
-	return command.Call{Path: path, Dir: c.Dir, Env: env, Args: c.Args, Stdin: c.Stdin, MaxOutput: c.MaxOutput}.Run(ctx)
-}
-
-// lookUp is program when it is a path, else the first executable of that name on env's PATH, whose
-// relative directories are skipped, then on systemPath.
-func lookUp(program string, env []string) (string, error) {
-	if strings.ContainsRune(program, filepath.Separator) {
-		return program, nil
-	}
-	for _, dir := range append(filepath.SplitList(pathOf(env)), systemPath...) {
-		p := filepath.Join(dir, program)
-		if fi, err := os.Stat(p); filepath.IsAbs(dir) && err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return "", NotFound(program)
-}
-
-// pathOf is env's PATH, the last one set.
-func pathOf(env []string) string {
-	path := ""
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			path = v
-		}
-	}
-	return path
+	return command.Call{Path: path, Dir: c.Dir, Env: env, Args: c.Args, Stdin: c.Stdin, MaxOutput: c.MaxOutput, Group: true}.Run(ctx)
 }
 
 // CopyIn implements Machine.
@@ -115,6 +88,9 @@ func (l local) CopyIn(_ context.Context, src, dst string) (err error) {
 	fi, err := os.Stat(src)
 	if err != nil {
 		return err
+	}
+	if there, err := os.Stat(dst); err == nil && there.IsDir() {
+		return occupied(dst)
 	}
 	if fi.Mode().IsRegular() {
 		b, err := os.ReadFile(src)
@@ -190,13 +166,13 @@ func copyDir(src, dst string, perm fs.FileMode) error {
 	return os.Chmod(dst, perm)
 }
 
-// MkdirAll implements Machine.
-func (l local) MkdirAll(_ context.Context, path string) error { return os.MkdirAll(path, 0o755) }
-
 // WriteFile implements Machine.
 func (l local) WriteFile(_ context.Context, path string, data []byte, perm fs.FileMode) error {
 	if err := absolute(path); err != nil {
 		return err
+	}
+	if there, err := os.Stat(path); err == nil && there.IsDir() {
+		return occupied(path)
 	}
 	return ReplaceFile(path, data, perm)
 }

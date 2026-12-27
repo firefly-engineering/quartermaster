@@ -40,7 +40,7 @@ func TestPrepareOnMachine(t *testing.T) {
 		"/opt/playpen": answer(map[string]string{"check --policy": ""}),
 	})
 	dir := filepath.Join(t.TempDir(), "state")
-	p := Playpen{Exe: "/opt/playpen", Nix: "/opt/nix", Host: hosttools.Tools{}, Machine: m, Dir: dir, Agents: t.TempDir(), System: "aarch64-darwin"}
+	p := Playpen{Exe: "/opt/playpen", Nix: "/opt/nix", Host: hosttools.Tools{}, prepareOn: m, Dir: dir, Agents: t.TempDir(), System: "aarch64-darwin"}
 	m.Mkdir(dir) // where nix runs
 	project := t.TempDir()
 	m.Mkdir(project)

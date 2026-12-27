@@ -81,8 +81,10 @@ type Dispatcher struct {
 	Meter  quota.Meter     // reads the quotas a tier's channels draw on (ADR 0024); the zero Meter reads none
 	Engine *engine.Engine  // the records' only writer
 	Host   hosttools.Tools // rex, jj and git
-	// Machine is where a clone is made (cloneWorkspace); nil is this one, with Host's programs.
-	Machine machine.Machine
+	// cloneOn is where a clone is made (cloneWorkspace); nil is this one, with Host's programs. Only
+	// tests set it: the project's store is cloned by its path, so no other machine works until
+	// https://github.com/firefly-engineering/quartermaster/issues/722.
+	cloneOn machine.Machine
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.
 	Beadwork tracker.Tracker

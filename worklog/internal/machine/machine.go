@@ -8,7 +8,6 @@ package machine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"path/filepath"
 	"strings"
@@ -18,23 +17,22 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
 
-// Machine is a place a run happens. Every path is absolute, and on it but for CopyIn's src.
+// Machine is a place a run happens. Every path is absolute, and on it but for CopyIn's src. It holds
+// what Run cannot express; the rest, as MkdirAll and Remove, are functions over it.
 type Machine interface {
 	// Run runs c to its end, directly with no shell, and returns its standard output, byte for byte.
 	// One that exits non-zero returns a *command.ExitError, with its status and both its outputs; one
 	// that writes more than its MaxOutput, command.ErrOutput; one that ctx ended, ctx's error, soon
-	// after, even when something it started still holds its output. Any other error is a command that
-	// never ran, or whose outcome is not known.
+	// after, with what it started killed too, but for what left its process group. Any other error is a
+	// command that never ran, or whose outcome is not known; no program of its name is a
+	// command.NotFound.
 	Run(ctx context.Context, c Command) ([]byte, error)
 	// CopyIn copies src, a file or a directory of the main machine, to dst, with its permissions. A
 	// src that is a link is followed; one inside a directory stays a link, to a path of m's: a caller
 	// whose links name files of the main machine, as a developer's skills do, copies in a staged copy
-	// with none. dst's parent is there already; a file at dst is replaced, and dst must be no
-	// directory: some machines would put src in it. Nothing is at dst until all of src is.
+	// with none. dst's parent is there already; a file at dst is replaced, and a directory, or a
+	// link to one, is ErrDirectory. Nothing is at dst until all of src is.
 	CopyIn(ctx context.Context, src, dst string) error
-	// MkdirAll makes the directory path, and its parents, unless it is there, none of which others than
-	// its user can write.
-	MkdirAll(ctx context.Context, path string) error
 	// WriteFile is CopyIn of a file that holds data, with mode perm.
 	WriteFile(ctx context.Context, path string, data []byte, perm fs.FileMode) error
 	// CopyOut is the file at path, which has at most limit bytes: ErrTooLarge for one with more,
@@ -64,21 +62,31 @@ type Command struct {
 	MaxOutput int
 }
 
-// The errors of a CopyOut that is refused.
+// The errors of a copy that is refused: ErrDirectory of one in, the others of one out.
 var (
+	ErrDirectory  = errors.New("a directory is there")
 	ErrTooLarge   = errors.New("larger than allowed")
 	ErrNotRegular = errors.New("not a regular file")
 )
 
-// NotFound is a program, by name, that the machine does not have.
-type NotFound string
+// MkdirScript is the script of the sh that MkdirAll runs, given the path. The mode of mkdir's -m would
+// not be the parents'.
+const MkdirScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin; umask g-w,o-w; exec mkdir -p -- "$1"`
 
-func (n NotFound) Error() string { return string(n) + " not found on PATH" }
+// MkdirAll makes the directory path on m, and its parents, unless it is there, none of which others
+// than its user can write.
+func MkdirAll(ctx context.Context, m Machine, path string) error {
+	if err := absolute(path); err != nil {
+		return err
+	}
+	_, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", MkdirScript, "sh", path}})
+	return command.Failure("making "+path, nil, err)
+}
 
 // Remove removes path from m, with everything in it. A path that is not there is no error.
 func Remove(ctx context.Context, m Machine, path string) error {
 	_, err := m.Run(ctx, Command{Program: "rm", Args: []string{"-rf", "--", path}})
-	return Failure("removing "+path, nil, err)
+	return command.Failure("removing "+path, nil, err)
 }
 
 // undoWait bounds an Undo.
@@ -98,20 +106,8 @@ func Exists(ctx context.Context, m Machine, path string) (bool, error) {
 	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && exit.Code == 1 {
 		return false, nil
 	}
-	err = Failure("looking for "+path, nil, err)
+	err = command.Failure("looking for "+path, nil, err)
 	return err == nil, err
-}
-
-// Failure is err, of a Run of the program called what, said with the first of its arguments and what
-// it wrote; nil when err is nil.
-func Failure(what string, args []string, err error) error {
-	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-		return fmt.Errorf("%s: %s", strings.Join(append([]string{what}, args...), " "), exit.Message())
-	}
-	if missing := NotFound(""); err == nil || errors.As(err, &missing) {
-		return err
-	}
-	return fmt.Errorf("%s: %w", what, err)
 }
 
 // Outcome is what Run returns for c, which wrote stdout and stderr, whole or cut anywhere past c's
@@ -136,7 +132,12 @@ func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 // absolute refuses a path that is not absolute, which each machine would read from a place of its own.
 func absolute(path string) error {
 	if !filepath.IsAbs(path) {
-		return &fs.PathError{Op: "copy", Path: path, Err: errors.New("not an absolute path")}
+		return &fs.PathError{Op: "use", Path: path, Err: errors.New("not an absolute path")}
 	}
 	return nil
+}
+
+// occupied refuses a copy to dst, where a directory is.
+func occupied(dst string) error {
+	return &fs.PathError{Op: "copy", Path: dst, Err: ErrDirectory}
 }

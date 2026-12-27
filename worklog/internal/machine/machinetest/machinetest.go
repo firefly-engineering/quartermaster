@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
@@ -21,7 +22,7 @@ import (
 type Program func(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int)
 
 // Fake is a machine.Machine in memory, safe for parallel use. It has the programs a test gives it,
-// and rm and test as package machine runs them.
+// and rm, test and the sh of machine.MkdirAll as package machine runs them.
 type Fake struct {
 	Client rex.Client // its rex server's
 
@@ -58,12 +59,6 @@ func (f *Fake) Mkdir(at string) {
 	f.mkdir(path.Clean(at))
 }
 
-// MkdirAll implements machine.Machine.
-func (f *Fake) MkdirAll(_ context.Context, at string) error {
-	f.Mkdir(at)
-	return nil
-}
-
 func (f *Fake) mkdir(at string) {
 	for ; f.files[at].mode == 0; at = path.Dir(at) {
 		f.files[at] = file{mode: fs.ModeDir | 0o755}
@@ -87,12 +82,12 @@ func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 	f.ran = append(f.ran, c)
 	program := f.programs[c.Program]
 	if program == nil {
-		program = map[string]Program{"rm": f.runRm, "test": f.runTest}[c.Program]
+		program = map[string]Program{"rm": f.runRm, "test": f.runTest, "/bin/sh": f.runMkdir}[c.Program]
 	}
 	noDir := c.Dir != "" && !f.files[path.Clean(c.Dir)].mode.IsDir()
 	f.mu.Unlock()
 	if program == nil {
-		return nil, machine.NotFound(c.Program)
+		return nil, command.NotFound(c.Program)
 	}
 	if noDir {
 		return nil, errors.New("no directory " + c.Dir + " to run in")
@@ -102,6 +97,15 @@ func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	return machine.Outcome(c, stdout, stderr, code)
+}
+
+// runMkdir is the sh of machine.MkdirAll, which runs no other script.
+func (f *Fake) runMkdir(_ context.Context, c machine.Command) (_, stderr []byte, code int) {
+	if len(c.Args) != 4 || c.Args[1] != machine.MkdirScript {
+		return nil, []byte("machinetest: no program /bin/sh for this script"), 127
+	}
+	f.Mkdir(c.Args[3])
+	return nil, nil, 0
 }
 
 func (f *Fake) runRm(_ context.Context, c machine.Command) (_, stderr []byte, code int) {
@@ -133,11 +137,24 @@ func (f *Fake) put(at string, x file) error {
 		return refused(errors.New("not an absolute path"))
 	case !f.files[path.Dir(at)].mode.IsDir():
 		return refused(fs.ErrNotExist)
-	case f.files[at].mode.IsDir():
-		return refused(errors.New("a directory is there"))
+	case f.isDir(at):
+		return refused(machine.ErrDirectory)
 	}
 	f.files[at] = x
 	return nil
+}
+
+// isDir reports whether a directory, or a link to one, is at. f.mu is held.
+func (f *Fake) isDir(at string) bool {
+	x := f.files[at]
+	if x.mode&fs.ModeSymlink != 0 {
+		to := string(x.data)
+		if !path.IsAbs(to) {
+			to = path.Join(path.Dir(at), to)
+		}
+		x = f.files[path.Clean(to)]
+	}
+	return x.mode.IsDir()
 }
 
 // CopyIn implements machine.Machine.

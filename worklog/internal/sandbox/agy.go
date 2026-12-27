@@ -68,7 +68,7 @@ exec ` + machine.Quote(exe) + ` "$@"
 // directory, read-only, and returns its path.
 func writeWrapper(ctx context.Context, m machine.Machine, run, exe string) (string, error) {
 	dir := wrapperDir(run)
-	if err := m.MkdirAll(ctx, dir); err != nil {
+	if err := machine.MkdirAll(ctx, m, dir); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, wrapperName)
