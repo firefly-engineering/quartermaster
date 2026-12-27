@@ -6,9 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
-	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 )
 
@@ -71,13 +69,6 @@ func (l *Limits) Solo() string {
 		return DefaultSoloLabel
 	}
 	return *l.SoloLabel
-}
-
-// plainLabel reports whether l can name a label: trimmed, without a comma or control
-// character, and no triage state label.
-func plainLabel(l string) bool {
-	return strings.TrimSpace(l) == l && !strings.ContainsFunc(l, unicode.IsControl) && !strings.Contains(l, ",") &&
-		!slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) })
 }
 
 // Stale is StaleAfter of a validated table, 0 for a nil one or with the check off.

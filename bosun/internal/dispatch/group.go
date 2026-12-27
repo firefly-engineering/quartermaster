@@ -31,8 +31,16 @@ type group struct {
 	best    int   // the best ranked of the whole group, before the cap
 }
 
+// wait is a node that cannot start yet, as an index into the grouped nodes, and the key of the
+// blocker that held it.
+type wait struct {
+	node    int
+	blocker string
+}
+
 // groupNodes splits nodes, the ready issues of one repo in rank order, into the groups to start
-// now (one member: alone; more: a batch) and the nodes that wait.
+// now (one member: alone; more: a batch) and the nodes that wait, each with the blocker key that
+// held it.
 //
 // A group is a set joined by a blocker link or a shared direct parent. A solo node joins no
 // group: with no open blocker it starts alone, with one it waits, and anything depending on it
@@ -41,14 +49,14 @@ type group struct {
 // its members that nothing blocks start alone, the others wait. limit caps a group's members, 0
 // for no cap: the first in dependency order go, ties by rank, and the rest are in neither result,
 // for a later batch.
-func groupNodes(nodes []node, limit int) (groups []group, waiting []int) {
-	// Kahn's order over the non-solo set, the best ranked first. Solo nodes never enter placed or
-	// comps: with no open blocker they go alone, with one they wait, and their dependents wait.
+func groupNodes(nodes []node, limit int) (groups []group, waiting []wait) {
+	// alone starts node i by itself, or makes it wait on an open blocker; used for solo nodes and
+	// for the group of a running one.
 	alone := func(i int) {
 		switch {
 		case nodes[i].running:
 		case len(nodes[i].blockers) > 0:
-			waiting = append(waiting, i)
+			waiting = append(waiting, wait{node: i, blocker: nodes[i].blockers[0]})
 		default:
 			groups = append(groups, group{members: []int{i}, best: i})
 		}
@@ -62,6 +70,8 @@ func groupNodes(nodes []node, limit int) (groups []group, waiting []int) {
 		done[i] = true
 		alone(i)
 	}
+	// Kahn's order over the non-solo set, the best ranked first. Solo nodes never enter placed or
+	// comps, so their dependents stay undone and wait below.
 	var order []int
 	for {
 		i := -1
@@ -77,10 +87,12 @@ func groupNodes(nodes []node, limit int) (groups []group, waiting []int) {
 		done[i], placed[nodes[i].key] = true, true
 		order = append(order, i)
 	}
-	for i := range nodes {
-		if !done[i] {
-			waiting = append(waiting, i)
+	for i, n := range nodes {
+		if done[i] {
+			continue
 		}
+		j := slices.IndexFunc(n.blockers, func(b string) bool { return !placed[b] })
+		waiting = append(waiting, wait{node: i, blocker: n.blockers[j]})
 	}
 
 	// The connected components, each in that order.
@@ -111,7 +123,7 @@ func groupNodes(nodes []node, limit int) (groups []group, waiting []int) {
 		}
 		groups = append(groups, g)
 	}
-	slices.Sort(waiting)
+	slices.SortFunc(waiting, func(a, b wait) int { return a.node - b.node })
 	slices.SortFunc(groups, func(a, b group) int { return a.best - b.best })
 	return groups, waiting
 }

@@ -119,8 +119,10 @@ func (c Config) validate() error {
 		errs = append(errs, errors.New("dispatch.batch_max: want 2 or more"))
 	}
 	if c.Dispatch != nil && c.Dispatch.SoloLabel != nil {
-		if l := *c.Dispatch.SoloLabel; l != "" && !plainLabel(l) {
-			errs = append(errs, fmt.Errorf("dispatch.solo_label: %q is a triage state label, holds a comma or is not trimmed", l))
+		if l := *c.Dispatch.SoloLabel; l != "" {
+			if err := tracker.CheckLabel(l); err != nil {
+				errs = append(errs, fmt.Errorf("dispatch.solo_label: %w", err))
+			}
 		}
 	}
 	if c.Dispatch == nil && slices.ContainsFunc(slices.Concat(slices.Collect(maps.Values(c.Projects)), slices.Collect(maps.Values(c.Wildcards))),

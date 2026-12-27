@@ -59,24 +59,14 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 		limit = *d.BatchMax
 	}
 	groups, waiting := groupNodes(nodes, limit)
-	// A waiting node may have both a placed blocker and one that actually held it (solo, running,
-	// waiting or absent): prefer the latter when announcing the wait.
-	placed := map[string]bool{}
-	for i, n := range nodes {
-		if !n.solo && !n.running && !slices.Contains(waiting, i) {
-			placed[n.key] = true
-		}
+	waits := make(map[int]string, len(waiting))
+	for _, w := range waiting {
+		waits[w.node] = w.blocker
 	}
 	for i, m := range kept {
-		if slices.Contains(waiting, i) {
-			b := on[i][0]
-			for _, cand := range on[i] {
-				if !placed[refKey(cand)] {
-					b = cand
-					break
-				}
-			}
-			r.sayWaits(m.issue, b)
+		if blocker, ok := waits[i]; ok {
+			j := slices.IndexFunc(on[i], func(b tracker.Ref) bool { return refKey(b) == blocker })
+			r.sayWaits(m.issue, on[i][j])
 		} else {
 			r.release(m.issue)
 		}

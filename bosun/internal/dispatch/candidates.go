@@ -339,8 +339,7 @@ func (r *run) sayOnce(key, line string) {
 // its record is TODO, or WAITING or DONE with something new said since the last triage.
 func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, is tracker.Issue, trusted func(string) bool) (triageCandidate, bool, error) {
 	// A follow-up is filed under the developer's login, with a sandboxed agent's text.
-	label := cmp.Or(r.cfg.Triage.FollowupLabel, tracker.LabelFromAgent)
-	marked := slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, label) })
+	marked := hasLabel(is.Labels, cmp.Or(r.cfg.Triage.FollowupLabel, tracker.LabelFromAgent))
 	u := triageCandidate{repo: repo, issue: is, developers: trusted(is.Author) && !marked, marked: marked}
 	ref := is.Ref.String()
 	switch items := r.byRef[ref]; len(items) {
@@ -380,7 +379,7 @@ func (r *run) assess(ctx context.Context, reader tracker.Triager, repo string, i
 	if is.SubIssues > 0 {
 		return skip("an epic parent")
 	}
-	needsInfo := slices.ContainsFunc(is.Labels, func(l string) bool { return strings.EqualFold(l, tracker.LabelNeedsInfo) })
+	needsInfo := hasLabel(is.Labels, tracker.LabelNeedsInfo)
 	if needsInfo && !u.follows() {
 		return skip("needs-info, it waits on its reporter")
 	}

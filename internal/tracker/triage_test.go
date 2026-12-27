@@ -12,6 +12,20 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/ghcache/ghcachetest"
 )
 
+func TestCheckLabel(t *testing.T) {
+	t.Parallel()
+	for _, ok := range []string{"no-batch", "no-stages", "from-agent", "single", "tier:design"} {
+		if err := CheckLabel(ok); err != nil {
+			t.Errorf("CheckLabel(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"", " no-batch", "no-batch ", "a,b", "a\nb", "ready-for-agent", "Needs-Triage", "WONTFIX"} {
+		if err := CheckLabel(bad); err == nil {
+			t.Errorf("CheckLabel(%q) = nil, want error", bad)
+		}
+	}
+}
+
 func TestNeedsTriage(t *testing.T) {
 	t.Parallel()
 	at := func(m int) time.Time { return time.Date(2026, 12, 1, 0, m, 0, 0, time.UTC) }

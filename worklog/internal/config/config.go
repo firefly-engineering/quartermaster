@@ -1575,8 +1575,10 @@ func validatePublish(cfg Config) error {
 	if cfg.Publish.Review {
 		return errors.New("publish.review: a review is a project's, in projects.\"owner/repo\".stages.review or projects.\"owner/*\".stages.review")
 	}
-	if l := cfg.Publish.FollowupLabel; l != "" && !plainLabel(l) {
-		return fmt.Errorf("publish.followup_label: %q is a triage state label, holds a comma or is not trimmed", l)
+	if l := cfg.Publish.FollowupLabel; l != "" {
+		if err := tracker.CheckLabel(l); err != nil {
+			return fmt.Errorf("publish.followup_label: %w", err)
+		}
 	}
 	if err := check("publish", cfg.Publish); err != nil {
 		return err
@@ -1605,19 +1607,14 @@ func reviewOf(p Project) (stage *ReviewStage, key string) {
 	return nil, ""
 }
 
-// plainLabel reports whether l can name a label: trimmed, without a comma or control
-// character, and no triage state label.
-func plainLabel(l string) bool {
-	return strings.TrimSpace(l) == l && !strings.ContainsFunc(l, unicode.IsControl) && !strings.Contains(l, ",") &&
-		!slices.ContainsFunc(tracker.StateLabels, func(s string) bool { return strings.EqualFold(s, l) })
-}
-
 // validateStages checks `[stages]` and every project's `stages`: a plain opt-out label, a known
 // review tier that a sandboxed channel can run, and documents that are paths inside the
 // repository.
 func validateStages(cfg Config) error {
-	if l := cfg.Stages.OptOutLabel; l != "" && !plainLabel(l) {
-		return fmt.Errorf("stages.opt_out_label: %q is a triage state label, holds a comma or is not trimmed", l)
+	if l := cfg.Stages.OptOutLabel; l != "" {
+		if err := tracker.CheckLabel(l); err != nil {
+			return fmt.Errorf("stages.opt_out_label: %w", err)
+		}
 	}
 	tiers, err := skills.Tiers()
 	if err != nil {

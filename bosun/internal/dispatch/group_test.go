@@ -50,7 +50,11 @@ func TestGroupNodes(t *testing.T) {
 			for _, g := range groups {
 				got = append(got, fmt.Sprintf("[%s]", keys(g.members)))
 			}
-			got = append(got, strings.TrimSpace("wait: "+keys(waiting)))
+			var waitNodes []int
+			for _, w := range waiting {
+				waitNodes = append(waitNodes, w.node)
+			}
+			got = append(got, strings.TrimSpace("wait: "+keys(waitNodes)))
 			if s := strings.Join(got, " "); s != tt.want {
 				t.Errorf("got  %s\nwant %s", s, tt.want)
 			}
@@ -81,19 +85,20 @@ func TestGroupNodesSolo(t *testing.T) {
 		limit int
 		want  string
 	}{
-		{"all solo chain", []node{solo(n("1", "")), solo(n("2", "", "1")), solo(n("3", "", "2"))}, 0, "[1] wait: 2 3"},
+		{"all solo chain", []node{solo(n("1", "")), solo(n("2", "", "1")), solo(n("3", "", "2"))}, 0, "[1] wait: 2(1) 3(2)"},
 		{"all solo siblings", []node{solo(n("1", "e")), solo(n("2", "e")), solo(n("3", "e"))}, 0, "[1] [2] [3] wait:"},
 		{"two siblings, one solo", []node{solo(n("1", "e")), n("2", "e")}, 0, "[1] [2] wait:"},
 		{"solo ranked before batch", []node{solo(n("1", "e")), n("2", "e"), n("3", "e")}, 0, "[1] [2 3] wait:"},
 		{"solo ranked after batch", []node{n("1", "e"), solo(n("2", "e")), n("3", "e")}, 0, "[1 3] [2] wait:"},
-		{"solo in middle of chain", []node{n("1", ""), n("2", "", "1"), solo(n("3", "", "2")), n("4", "", "3")}, 0, "[1 2] wait: 3 4"},
-		{"solo in middle of epic chain", []node{n("1", "e"), solo(n("2", "e", "1")), n("3", "e", "2"), n("4", "e")}, 0, "[1 4] wait: 2 3"},
-		{"solo at head of chain", []node{solo(n("1", "")), n("2", "", "1"), n("3", "", "2")}, 0, "[1] wait: 2 3"},
-		{"solo does not bridge epics", []node{n("1", "e"), n("2", "f"), solo(n("3", "e", "2")), n("4", "f")}, 0, "[1] [2 4] wait: 3"},
-		{"solo blocked outside", []node{solo(n("1", "", "out"))}, 0, "wait: 1"},
-		{"running solo sibling leaves rest to batch", []node{running(solo(n("1", "e"))), n("2", "e"), n("3", "e"), n("4", "", "1")}, 0, "[2 3] wait: 4"},
-		{"diamond with solo branch", []node{n("1", ""), solo(n("2", "", "1")), n("3", "", "1"), n("4", "", "2", "3")}, 0, "[1 3] wait: 2 4"},
-		{"solo cycle", []node{solo(n("1", "", "2")), solo(n("2", "", "1"))}, 0, "wait: 1 2"},
+		{"solo in middle of chain", []node{n("1", ""), n("2", "", "1"), solo(n("3", "", "2")), n("4", "", "3")}, 0, "[1 2] wait: 3(2) 4(3)"},
+		{"solo in middle of epic chain", []node{n("1", "e"), solo(n("2", "e", "1")), n("3", "e", "2"), n("4", "e")}, 0, "[1 4] wait: 2(1) 3(2)"},
+		{"solo at head of chain", []node{solo(n("1", "")), n("2", "", "1"), n("3", "", "2")}, 0, "[1] wait: 2(1) 3(2)"},
+		{"solo does not bridge epics", []node{n("1", "e"), n("2", "f"), solo(n("3", "e", "2")), n("4", "f")}, 0, "[1] [2 4] wait: 3(2)"},
+		{"solo blocked outside", []node{solo(n("1", "", "out"))}, 0, "wait: 1(out)"},
+		{"running solo sibling leaves rest to batch", []node{running(solo(n("1", "e"))), n("2", "e"), n("3", "e"), n("4", "", "1")}, 0, "[2 3] wait: 4(1)"},
+		{"diamond with solo branch", []node{n("1", ""), solo(n("2", "", "1")), n("3", "", "1"), n("4", "", "3", "2")}, 0, "[1 3] wait: 2(1) 4(2)"},
+		{"diamond with independent solo blocker", []node{n("1", ""), n("2", "", "1"), solo(n("3", "")), n("4", "", "2", "3")}, 0, "[1 2] [3] wait: 4(3)"},
+		{"solo cycle", []node{solo(n("1", "", "2")), solo(n("2", "", "1"))}, 0, "wait: 1(2) 2(1)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -110,7 +115,11 @@ func TestGroupNodesSolo(t *testing.T) {
 			for _, g := range groups {
 				got = append(got, fmt.Sprintf("[%s]", keys(g.members)))
 			}
-			got = append(got, strings.TrimSpace("wait: "+keys(waiting)))
+			var ws []string
+			for _, w := range waiting {
+				ws = append(ws, fmt.Sprintf("%s(%s)", tt.nodes[w.node].key, w.blocker))
+			}
+			got = append(got, strings.TrimSpace("wait: "+strings.Join(ws, " ")))
 			if s := strings.Join(got, " "); s != tt.want {
 				t.Errorf("got  %s\nwant %s", s, tt.want)
 			}
