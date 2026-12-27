@@ -569,8 +569,8 @@ it goes to the user; escalation never loops.
 ## Sandboxed workers
 
 A worker is **sandboxed** when its prompt's closing line asks it to write
-`.quartermaster/report.json` instead of updating the worklog: a `fresh` dispatch on a harness
-that sets `sandbox` ([ADR 0025](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
+`.quartermaster/report.json` instead of updating the worklog: a `fresh` dispatch whose project's
+environment has a boundary or, with none named, whose harness sets `sandbox` ([ADR 0025](https://github.com/firefly-engineering/quartermaster/blob/main/docs/adr/0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)).
 The closing line is the one signal: key off it, never off the environment. Inside the
 boundary:
 

@@ -54,6 +54,10 @@ func (k Kind) Valid() bool { return slices.Contains(Kinds(), k) }
 // from a failure (ADR 0021).
 const Refused = "it is claimed or finished already"
 
+// EnvironmentFull is what a fresh dispatch into an environment at its cap says (ADR 0032). bosun
+// finds it in the CLI's error text, to tell work that waits for a place from a failure.
+const EnvironmentFull = "its environment has no room for another run"
+
 // The starts of the WAITING summaries that say why a record waits.
 const (
 	QuestionPrefix = "question:" // it asks the developer something

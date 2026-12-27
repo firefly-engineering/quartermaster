@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -53,12 +54,18 @@ func bookmarks(t *testing.T, have ...string) Runner {
 	}
 }
 
+// boxedBy says a record's run is sandboxed by its harness's sandbox key alone (dispatch.Boxed).
+func boxedBy(harnesses map[string]config.Harness) func(*record.Record) bool {
+	cfg := config.Config{Harness: harnesses}
+	return func(r *record.Record) bool { return dispatch.Boxed(cfg, r) }
+}
+
 func sandboxedDeps(t *testing.T, git Runner) Deps {
 	d := Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
-		Settings: Settings{Harnesses: map[string]config.Harness{
+		Settings: Settings{Boxed: boxedBy(map[string]config.Harness{
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
-		}}}
+		})}}
 	d.Environment = playpen(d, t.TempDir())
 	return d
 }
@@ -734,20 +741,21 @@ func TestReadReportSaysWhatItsFileIs(t *testing.T) {
 	for _, c := range []struct {
 		name, reason string
 		refused      bool
+		unchecked    bool // for no fault of the report's
 		make         func(t *testing.T, file string) error
 	}{
-		{"none", "no report yet", false, func(*testing.T, string) error { return nil }},
-		{"a symlink", "report skipped: the report path is a symlink or not a regular file", true, func(t *testing.T, file string) error {
+		{"none", "no report yet", false, false, func(*testing.T, string) error { return nil }},
+		{"a symlink", "report skipped: the report path is a symlink or not a regular file", true, false, func(t *testing.T, file string) error {
 			secret := filepath.Join(t.TempDir(), "secret")
 			return errors.Join(os.WriteFile(secret, []byte(waitingReport), 0o644), os.Symlink(secret, file))
 		}},
-		{"a directory", "report skipped: the report path is a symlink or not a regular file", true, func(_ *testing.T, file string) error {
+		{"a directory", "report skipped: the report path is a symlink or not a regular file", true, false, func(_ *testing.T, file string) error {
 			return os.Mkdir(file, 0o755)
 		}},
-		{"oversized", fmt.Sprintf("report skipped: the report is over %d bytes", publish.MaxReportSize), true, func(_ *testing.T, file string) error {
+		{"oversized", fmt.Sprintf("report skipped: the report is over %d bytes", publish.MaxReportSize), true, false, func(_ *testing.T, file string) error {
 			return os.WriteFile(file, []byte(strings.Repeat(" ", publish.MaxReportSize+1)), 0o644)
 		}},
-		{"unreadable", "report skipped: open ", true, func(_ *testing.T, file string) error {
+		{"unreadable", "report skipped: open ", true, true, func(_ *testing.T, file string) error {
 			return os.WriteFile(file, []byte(waitingReport), 0)
 		}},
 	} {
@@ -759,8 +767,78 @@ func TestReadReportSaysWhatItsFileIs(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := sandboxedDeps(t, bookmarks(t)).readReport(t.Context(), &record.Record{AgentRun: record.AgentRun{WS: ws}}, "")
-			if !strings.HasPrefix(r.reason, c.reason) || r.refused != c.refused || r.unchecked {
+			if !strings.HasPrefix(r.reason, c.reason) || r.refused != c.refused || r.unchecked != c.unchecked {
 				t.Errorf("read %+v, want %q", r, c.reason)
+			}
+		})
+	}
+}
+
+// listed counts the listings of a run's branches.
+type listed struct {
+	environment.Collected
+	n *int
+}
+
+func (l listed) Branches(ctx context.Context) ([]string, error) {
+	*l.n++
+	return l.Collected.Branches(ctx)
+}
+
+type listing struct {
+	environment.Runs
+	n *int
+}
+
+func (l listing) Collect(c environment.Checkout) environment.Collected {
+	return listed{l.Runs.Collect(c), l.n}
+}
+
+// The run's branches are listed once for all of a report's bookmarks, and not for a report with none.
+func TestReadReportListsBranchesOnce(t *testing.T) {
+	t.Parallel()
+	for report, want := range map[string]int{
+		`{"state":"IN_REVIEW","summary":"s","changes":[{"bookmark":"a","title":"T","body":"B"},{"bookmark":"b","title":"T","body":"B"}]}`: 1,
+		waitingReport: 0,
+	} {
+		n := 0
+		d := sandboxedDeps(t, bookmarks(t, "a", "b"))
+		d.Environment = listing{d.Environment, &n}
+		r := d.readReport(t.Context(), &record.Record{AgentRun: record.AgentRun{WS: sandboxedWS(t, report)}}, "")
+		if r.reason != "" || n != want {
+			t.Errorf("%s: %q, listed %d times, want %d", report, r.reason, n, want)
+		}
+	}
+}
+
+// A run the configuration no longer sandboxes is warned of when it has a report nobody will read,
+// or waits on the publisher, and is left as it is. Any other unsandboxed run is not.
+func TestUnboxedRunIsWarnedOf(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		harness, report, keys string
+		want                  bool
+	}{
+		"a report not read":       {"plain", waitingReport, "", true},
+		"awaiting publication":    {"plain", "", "phase: awaiting\nreport: h\n", true},
+		"no report":               {"plain", "", "", false},
+		"sandboxed, a bad report": {"box", "{", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVault(t)
+			v.add("w", "state: IN_PROGRESS\nkind: issue\ntitle: t\nharness: "+c.harness+"\nws: "+sandboxedWS(t, c.report)+"\n"+c.keys)
+			d, before := sandboxedDeps(t, bookmarks(t)), v.all()
+			d.Store, d.Date = v.store, date
+			res, err := d.Settle(t.Context(), v.get("w"), nil, Ask{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(res.Warnings) == 1 && strings.Contains(res.Warnings[0], "no longer is"); got != c.want || !c.want && len(res.Warnings) != 0 {
+				t.Errorf("warnings %q, want one: %v", res.Warnings, c.want)
+			}
+			if v.all() != before {
+				t.Errorf("the vault changed:\n%s", v.all())
 			}
 		})
 	}

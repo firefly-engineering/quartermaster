@@ -85,9 +85,9 @@ type Dispatcher struct {
 	Beadwork tracker.Tracker
 	// Tracker reads the labels of a run's issue, one of which opts it out of the rework (OptedOut).
 	Tracker tracker.Tracker
-	// Environment is where the agent of a harness that sets sandbox works (ADR 0032); nil refuses
-	// its fresh dispatch.
-	Environment environment.Environment
+	// Environment is where the agent of a sandboxed run works (ADR 0032), each in the environment
+	// its project names; nil refuses its fresh dispatch.
+	Environment environment.Environments
 	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
 	// (send.Sender.Unattended), and any tab a fresh or session dispatch spawns gets
 	// Config.Dispatch's prefix for its role before its label. A later stage (Review, Stage,
@@ -258,6 +258,14 @@ func projectOf(ref note.Ref, rec *record.Record) (string, error) {
 	return rec.Repo, nil
 }
 
+// ProjectOf is the project a dispatch of rec works in: its ref's, or a batch's own.
+func ProjectOf(rec *record.Record) (string, error) {
+	if rec.Ref == (note.Ref{}) {
+		return rec.Repo, nil
+	}
+	return projectOf(rec.Ref, rec)
+}
+
 // prompt starts a fresh dispatch's work: `/implement <url>`, a private task's text (see
 // privatePrompt), or a batch's own prompt, with instruction after it. A sandboxed worker is told
 // to publish nothing (send.ClosingSandboxed ends its prompt), only which bookmark to make.
@@ -353,14 +361,26 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		l.sandboxed, l.files = true, j.back.files
 	}
+	release := func() {}
+	defer func() { release() }() // when nothing was claimed
 	sandboxCheckout, bundled := "", false
 	stages, optedOut := d.Config.StagesFor(j.repo), false
 	l.check = func(on channel.Resolved) (err error) {
-		if on.Harness.Sandbox != "" {
+		held, err := d.admit(ctx, j.repo, rec)
+		if err != nil {
+			return err
+		}
+		release = held
+		boxed := d.Config.Boxed(j.repo, on.HarnessName)
+		if boxed {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
 		}
 		if sandboxCheckout == config.CheckoutWorkspace {
-			if a := d.Environment.Allows(); !a.SharedStore {
+			env, err := d.Environment.For(j.repo)
+			if err != nil {
+				return fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+			}
+			if a := env.Allows(); !a.SharedStore {
 				return fmt.Errorf("%s: not dispatched: %s", rec.ID, cmp.Or(a.NoSharedStore, "its environment cannot share the project's store: use \"clone\""))
 			}
 		}
@@ -372,13 +392,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, mainCheckout, j.repo)
 		}
 		// The prompt is read here: a private task that cannot be read leaves nothing behind.
-		if l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != ""); err != nil {
+		if l.prompt, err = d.prompt(ctx, j, instruction, boxed); err != nil {
 			return err
 		}
 		// So is the opt-out, for the closing: a read after the claim would leave the record at work
 		// with an idle agent meanwhile, which refresh takes for a stalled one. An issue that cannot be
 		// read did not opt out: lessons nobody uses cost little.
-		if on.Harness.Sandbox != "" && stages.Rework != nil {
+		if boxed && stages.Rework != nil {
 			optedOut, _ = OptedOut(ctx, d.Tracker, d.Config.Stages.OptOutLabel, rec, nil)
 		}
 		return nil
@@ -386,15 +406,15 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	// left is what a failure leaves, once there is something and until the record is claimed.
 	left := ""
 	l.prepare = func(on channel.Resolved) (reused bool, err error) {
-		boxed := on.Harness.Sandbox != ""
+		boxed := d.Config.Boxed(j.repo, on.HarnessName)
 		if reused, err = d.workspace(ctx, j.repo, mainCheckout, ws, wsName, sandboxCheckout); err != nil {
 			return false, err
 		}
 		res.Reused = reused
 		left = "workspace " + ws + " is left in place"
-		// A sandboxed run starts with no report from the run before, so refresh never confuses an
-		// earlier report with this run's.
-		if reused && boxed {
+		// A run starts with no report from the one before, so refresh never takes an earlier report
+		// for this run's: an unsandboxed one writes none, and one left would look like its own.
+		if reused {
 			if err := removeReport(ws); err != nil {
 				return false, fmt.Errorf("removing the previous run's report: %w", err)
 			}
@@ -434,8 +454,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("the agent started in pane %s, workspace %s, but %s is not claimed: %w; it was not prompted",
 				a.Pane, ws, rec.ID, err)
 		}
+		release() // the run is counted from here
+		release = func() {}
 		l.closing = send.Closing(send.Item(rec.ID), res.Path)
-		if d.Config.Harness[a.Harness].Sandbox != "" {
+		if d.Config.Boxed(j.repo, a.Harness) {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 			// The run's first report is judged from the record as claimed.
 			if (publish.Run{Progress: claimed.Progress(), Stages: stages, OptedOut: optedOut}).WillRework() {

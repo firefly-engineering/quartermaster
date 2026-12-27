@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
@@ -66,7 +67,7 @@ func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps
 // test whose checkouts are on disk.
 func (d *Deps) onHost(t *testing.T) {
 	t.Helper()
-	d.Environment = sandbox.New(d.Config, d.Host, sandbox.Paths{Dir: t.TempDir()})
+	d.Environment = environment.Set{Default: sandbox.New(d.Config, d.Host, sandbox.Paths{Dir: t.TempDir()})}
 }
 
 func (d Deps) note(t *testing.T, date string) string {

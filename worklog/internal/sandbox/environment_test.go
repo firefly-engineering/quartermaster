@@ -57,6 +57,42 @@ func TestEnvironmentRemove(t *testing.T) {
 	}
 }
 
+// The configured environments are those that are built: playpen's, each with its own command, and the
+// host, which bounds and prepares nothing. A run in one that is not is an environment.ErrNone, never
+// playpen's.
+func TestEnvironments(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Playpen:     config.Playpen{Command: "playpen"},
+		Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen, Command: "other"}, "open": {Kind: config.KindHost}, "far": {Kind: config.KindVM}},
+		Projects:    config.Projects{Root: "/src", Repos: map[string]config.Project{"o/box": {Environment: "box"}, "o/open": {Environment: "open"}, "o/far": {Environment: "far"}}},
+	}
+	envs := Environments(cfg, hosttools.Tools{}, func(command string) Paths { return Paths{Exe: command, System: "aarch64-darwin"} })
+	for repo, exe := range map[string]string{"o/none": "playpen", "o/box": "other"} {
+		e, err := envs.For(repo)
+		if b, ok := e.(boundary); err != nil || !ok || b.p.Exe != exe {
+			t.Errorf("%s: %+v, %v, want playpen's on %s", repo, e, err, exe)
+		}
+	}
+	open, err := envs.For("o/open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := open.Allows(); a != environment.Host {
+		t.Errorf("the host allows %+v", a)
+	}
+	c := environment.Checkout{Repo: "o/open", Name: "issue-1", Path: t.TempDir()}
+	if _, err := open.Prepare(t.Context(), environment.Run{Checkout: c}); err == nil {
+		t.Error("the host prepared a run")
+	}
+	if s, err := envs.Collect(c).Store(t.Context()); err != nil || s != environment.Shared {
+		t.Errorf("a checkout on the host: store %v, %v", s, err)
+	}
+	if _, err := envs.For("o/far"); !errors.Is(err, environment.ErrNone) {
+		t.Errorf("a kind not built: %v", err)
+	}
+}
+
 // Playpen allows no nix and every host. With no state directory, there is nowhere for a reviewer
 // and nothing to remove, and no reviewer is prepared.
 func TestEnvironmentWithoutState(t *testing.T) {

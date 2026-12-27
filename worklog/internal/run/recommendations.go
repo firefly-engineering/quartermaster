@@ -11,8 +11,8 @@ import (
 )
 
 // readRecommendations collects and checks the recommendations of run's reviewer: nil and "" when
-// there are none yet, else them or why their file failed a check. An error is a run with nowhere for
-// a reviewer.
+// there are none yet, else them or why their file failed a check. An error is a
+// file that could not be had, for no fault of its own, or a run with nowhere for a reviewer.
 func readRecommendations(ctx context.Context, run environment.Collected) (*publish.Recommendations, string, error) {
 	data, err := run.File(ctx, environment.Recommendations, publish.MaxRecommendationsSize)
 	switch {
@@ -27,7 +27,7 @@ func readRecommendations(ctx context.Context, run environment.Collected) (*publi
 	case errors.Is(err, environment.TooLarge):
 		return nil, fmt.Sprintf("are over %d bytes", publish.MaxRecommendationsSize), nil
 	case err != nil:
-		return nil, "could not be read: " + err.Error(), nil
+		return nil, "", fmt.Errorf("the recommendations could not be read: %w", err)
 	}
 	r, err := publish.ParseRecommendations(data)
 	if err != nil {

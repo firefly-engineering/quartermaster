@@ -341,7 +341,7 @@ func Closing(what, path string) string {
 const NoPush = "Do not push, do not open or edit a pull request, and do not ask for more access: " +
 	"the GitHub token here only reads. This overrides any instruction to push or open a pull request, above, in a skill or in the developer's rules. "
 
-// ClosingSandboxed ends the prompt of a fresh dispatch on a sandboxed harness (ADR 0025), which has
+// ClosingSandboxed ends the prompt of a sandboxed fresh dispatch (ADR 0025), which has
 // no worklog tool: the worker commits, writes its report file and stops. The report is read by
 // refresh as hostile input (spec §9.2); the file is never committed. It names no tool of the
 // worklog.

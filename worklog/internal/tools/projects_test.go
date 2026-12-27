@@ -13,16 +13,18 @@ func TestProjectsRead(t *testing.T) {
 	d.Config.Harness = map[string]config.Harness{
 		"claude":      {Kind: "claude"},
 		"claude-work": {Kind: "claude", Account: "work"},
+		"pi":          {Kind: "omp"},
 	}
-	d.Config.Account = map[string]config.Account{"work": {Reserved: true}}
+	d.Config.Account = map[string]config.Account{"work": {Reserved: true}, "claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
+	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}, "open": {Kind: config.KindHost}}
 	checkout := "Checkout"
 	d.Config.Projects.Wildcards = map[string]config.Project{
 		"work": {Accounts: []string{"work"}},
 	}
 	d.Config.Projects.Repos = map[string]config.Project{
 		"acme/web": {Linear: &config.LinearTeam{Team: "acme/ENG", Project: &checkout}},
-		"acme/api": {Linear: &config.LinearTeam{Team: "acme/ENG"}},
-		"acme/cli": {Workspace: "cli"},
+		"acme/api": {Linear: &config.LinearTeam{Team: "acme/ENG"}, Environment: "open"},
+		"acme/cli": {Workspace: "cli", Environment: "box"},
 		"work/app": {Workspace: "app"},
 		"work/oss": {Accounts: []string{"claude"}},
 	}
@@ -32,10 +34,12 @@ func TestProjectsRead(t *testing.T) {
 	}
 	want := `{
   "default_accounts": [
-    "claude"
+    "claude",
+    "omp"
   ],
   "account_kinds": {
     "claude": "claude",
+    "omp": "omp",
     "work": "claude"
   },
   "projects": [
@@ -45,14 +49,17 @@ func TestProjectsRead(t *testing.T) {
         "team": "acme/ENG"
       },
       "accounts": [
-        "claude"
-      ]
+        "claude",
+        "omp"
+      ],
+      "environment": "open"
     },
     {
       "repo": "acme/cli",
       "accounts": [
         "claude"
-      ]
+      ],
+      "environment": "box"
     },
     {
       "repo": "acme/web",
@@ -61,7 +68,8 @@ func TestProjectsRead(t *testing.T) {
         "project": "Checkout"
       },
       "accounts": [
-        "claude"
+        "claude",
+        "omp"
       ]
     },
     {

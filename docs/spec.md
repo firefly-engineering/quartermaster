@@ -103,6 +103,8 @@ workspace_root = "~/.local/share/quartermaster/worklog/workspaces"  # <root>/<ow
 
 [harness.claude]                # a named harness: the program an agent runs and the arguments every model shares
 kind = "claude"
+sandbox_args = ["--dangerously-skip-permissions"]  # optional: arguments added only to a sandboxed launch, after args and before the channel's
+# sandbox_command = "/opt/homebrew/bin/claude"      # optional: the program of a sandboxed launch alone; command when absent
 
 [harness.agy]
 kind = "antigravity"            # the process name rex reports for it
@@ -110,35 +112,36 @@ command = "agy"                 # optional: the word typed to start it, when not
 trust_file = "~/.gemini/antigravity-cli/settings.json"  # optional, antigravity: where agy keeps its trusted folders (§9.2)
 # account = "work"              # optional: the login it draws on, which bosun paces (ADR 0020); its kind when absent
 
+[account.claude]                # for a sandboxed run, the account a harness draws on names its two minters (ADR 0025)
+model_minter = ["playpen-minter-anthropic"]   # argv: the model-API token, as playpen's minter contract has it
+github_minter = ["mint-gh-read-only"]         # argv: a read-only GitHub token
+# usage_command = ["claude-usage"]  # optional, claude only: prints status-line JSON (rate_limits) on stdout
+# token_command = ["claude-usage-token"]  # or this, not both: prints the OAuth token for the usage endpoint
+
+# Optional: the environments a project's runs may work in (ADR 0032); none by default, and nothing is sandboxed then.
+[environment.box]               # a name of your own, which a project or an owner gives as its `environment`
+kind = "playpen"                # "playpen", "vm" (not built yet) or "host", no boundary at all
+max = 2                         # optional: the most runs with an agent running in it at once; 0 or absent is no cap
+# command = "~/bin/playpen"     # optional, playpen only: its executable; [playpen] command when absent
+
+[environment.open]
+kind = "host"
+
 # Optional: a work harness drawing on a reserved account (ADR 0024).
 # [harness.claude-work]
 # kind = "claude"
 # command = "claude-work"
 # account = "work"
 #
-# [account.claude]
-# usage_command = ["claude-usage"]  # optional, claude only: prints status-line JSON (rate_limits) on stdout
-# token_command = ["claude-usage-token"]  # or this, not both: prints the OAuth token for the usage endpoint
-#
 # [account.work]
 # reserved = true               # used only by projects whose `accounts` lists it
 # usage_command = ["claude-usage", "--account", "work"]
 
-# Optional: a harness whose fresh dispatches run inside playpen (ADR 0025, §9.2).
-# [harness.claude-boxed]
-# kind = "claude"
-# sandbox = "playpen"           # the one value; kinds claude and antigravity; nothing is sandboxed by default
-# sandbox_args = ["--dangerously-skip-permissions"]  # arguments added only to a sandboxed launch, after args and before the channel's
-# sandbox_command = "/opt/homebrew/bin/claude"  # the program of a sandboxed launch alone; command when absent
-#
-# [account.claude]              # the account it draws on names its two minters
-# model_minter = ["playpen-minter-anthropic"]   # argv: the model-API token, as playpen's minter contract has it
-# github_minter = ["mint-gh-read-only"]         # argv: a read-only GitHub token
-#
-# [harness.agy-boxed]           # antigravity in playpen, on the session phantom
+# Optional: antigravity in playpen, on the session phantom (ADR 0025, §9.2).
+# [harness.agy-boxed]
 # kind = "antigravity"
 # command = "agy"
-# sandbox = "playpen"
+# sandbox = "playpen"           # deprecated: every fresh dispatch on the harness runs in playpen, unless its project names an environment
 # sandbox_toolchain = ["/opt/agy/libexec"]  # read-only roots beside the program, for a launcher that execs another binary
 # account = "agy"
 #
@@ -195,6 +198,13 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # sandbox_checkout = "clone"    # a sandboxed run's checkout: "clone" (the default) or "workspace", jj and macOS only (ADR 0025)
 # stages = { review = {} }      # a reviewer agent reads a sandboxed run before it is published (§9.2); off by default
 # sandbox_devshell = ["go"]     # a sandboxed run's devshells: [sandbox_devshell] names or flake references, over its own flake
+
+[projects."firefly-engineering/*"]
+environment = "box"             # where its runs work; without one, each harness's `sandbox` says
+
+[projects."firefly-engineering/toolbox"]
+environment = "open"            # the repo's replaces its owner's
+needs = ["nix"]                 # optional: what a run needs of its environment, refused when it lacks it; "nix" is the one need
 
 # Optional: a second implementer reworks a run before it is reviewed or published (§9.2); off by default.
 # [projects."arbora-partners/IaC".stages.rework]
@@ -258,28 +268,67 @@ it draws on, `kind` when absent, so the quota of every harness of an account is 
 ([ADR 0020]); and, for kind `antigravity`, an optional `trust_file`, the settings file agy keeps
 its trusted folders in, to which a `fresh` dispatch adds its checkout ([§9.2]); it has no default,
 and unset, agy asks about each new checkout and its agent waits on the answer. `sandbox =
-"playpen"` runs every `fresh` dispatch on the harness inside playpen ([ADR 0025], [§9.2]); only
+"playpen"`, deprecated, runs inside playpen ([ADR 0025], [§9.2]) every `fresh` dispatch on the harness
+whose project names no environment (below); only
 kinds `claude` and `antigravity` may set it, nothing is sandboxed by default, and a session's agents
-are never wrapped. A sandboxed antigravity harness runs on playpen's session phantom ([§9.2]);
+are never wrapped. `worklog config check` and `refresh` warn of it, in one line that names every harness that sets it. A sandboxed antigravity harness runs on playpen's session phantom ([§9.2]);
 its account needs a `model_minter` and a `github_minter`, as a claude one does, and
 quartermaster names no minter itself. Its `trust_file`, if set, is not edited by a sandboxed dispatch:
 the checkout is trusted in the profile's own settings file ([§9.2]).
-`sandbox_command`, optional with `sandbox` only, is one word, as `command` is: the program of a
+`sandbox_command`, optional with `sandbox` or a playpen environment only, is one word, as `command` is: the program of a
 launch inside the sandbox (a worker's or a reviewer's). Absent or empty, `command` serves both.
 With it set, `command` is what every unsandboxed launch runs (a session dispatch, a send that
-spawns an agent, a `fresh` dispatch on a harness with no `sandbox`, the review tab), so it can be
+spawns an agent, a `fresh` dispatch that is not sandboxed, the review tab), so it can be
 the developer's wrapper that loads their plugins while the sandbox runs the bare binary, whose
 grant does not cover what a wrapper execs. The preflight, the policy's grant of the program and
 `sandbox_toolchain` apply to the sandboxed program. rex waits for an agent by the foreground
 process's status, not by the word typed, so a wrapper must `exec` the agent, as `agy` does.
-`sandbox_args`, optional with `sandbox` only, is a list of arguments added only to a sandboxed
+`sandbox_args`, optional likewise, is a list of arguments added only to a sandboxed
 launch of the harness (a worker's or a reviewer's), after the harness's `args` and before the
-channel's `args`; nothing unsandboxed (a session agent, a `fresh` dispatch on a harness with no
-`sandbox`, the review tab) ever gets them. It has no default, and quartermaster adds no permission
-flag of its own. `sandbox_toolchain`, optional with `sandbox` only, is a list of absolute paths (`~` expanded)
+channel's `args`; nothing unsandboxed (a session agent, a `fresh` dispatch that is not
+sandboxed, the review tab) ever gets them. It has no default, and quartermaster adds no permission
+flag of its own. `sandbox_toolchain`, optional likewise, is a list of absolute paths (`~` expanded)
 every policy generated for the harness grants read-only as toolchain roots, beside its program:
 for a launcher, as Homebrew's `agy`, whose real binary lives elsewhere. It has no default. `[playpen] command` is the playpen executable, a path or a name looked up on `PATH`,
 `playpen` when absent.
+
+An **environment** ([ADR 0032](adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)) is
+`[environment.<name>]`, a place a run's agent works, which a project or an owner names with
+`environment = "<name>"`, the repo's replacing its owner's. None is configured or named by default.
+Its `kind` is one of three:
+
+- `playpen`: the sandbox above. Its one key, `command`, is its playpen executable, `[playpen] command`
+  when absent. What else it takes stays where it is: a harness's `sandbox_args`, `sandbox_command` and
+  `sandbox_toolchain`, its account's minters, a project's `sandbox_checkout` and `sandbox_devshell`.
+- `host`: no boundary. The agent runs as the developer, publishes its own work, and goes through no
+  optional stage. It has no key of its own.
+- `vm`: a virtual machine for each run, not built yet
+  ([#676](https://github.com/firefly-engineering/quartermaster/issues/676)). It has no key of its own so far.
+
+The environment a project names decides for all its `fresh` dispatches, whatever a harness's
+`sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
+(kind `claude` or `antigravity`, its account with both minters) and no other; under `host` none is, not
+even on a harness that sets `sandbox`. A project that names none has each run follow its harness's
+`sandbox`. A session's agent is in no environment. Whether a run is sandboxed is read from the
+config each time, not kept on the record: change a project's environment while it has no run open,
+or a sandboxed run's report is no longer read. `refresh` warns of such a run once it has a report not
+applied yet, or waits on the publisher, for as long as the config stays so.
+
+`max`, for any kind, caps the runs with an agent running in the environment, whatever their projects:
+the records bosun's caps count ([bosun.md](bosun.md#dispatch)). A `fresh` dispatch over it is refused
+before anything is made, naming the runs that hold the places. Such dispatches are made one at a
+time ([§7]), so two never take the last place. The later agents of a run (rework, review, response) are counted
+while they run and are never refused, as the run they finish is in already; so a run between two
+agents, which holds no place, may bring the environment over its cap when it goes on.
+
+A project's `needs`, likewise inherited, lists what a run must be able to do inside; `nix`, to
+evaluate and build with nix, is the one need there is. playpen does not allow it, the host does.
+Without an environment, a run that its harness sandboxes is held to playpen's allowances. A
+dispatch whose environment lacks a need, or is of kind `vm`, is refused before anything is made, and
+`worklog config check` reports each, for every configured project and owner. A run left from before its
+project named an environment of a kind not built is not taken for playpen's: `refresh` keeps its checkout,
+and says why. Every other command still
+loads such a config, so one project's mistake does not stop the others' work.
 
 `[dispatch.unattended_label_prefixes]`, optional, maps each unattended agent role — the stage names
 of the shared vocabulary that run an agent, plus triage (`implement`, `rework`, `review`, `respond`,
@@ -328,8 +377,8 @@ implementing and publishing always, and those a project's or an owner's `stages`
 running when its table is there (a repo's `stages` replaces its owner's; an inherited
 `publish.review`, below, still counts). The optional stages are `rework` and `review` (§9.2). The
 rework's `tier` is its second implementer's, the record's own by default; one that is set needs a
-channel on a harness that sets `sandbox`. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
-may run it needs a channel on a harness that sets `sandbox`. Its `rounds`, 2 by default and at
+channel that is sandboxed for the project, by its environment or by a harness that sets `sandbox`. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
+may run it needs such a channel too. Its `rounds`, 2 by default and at
 least 1, caps the reviews of a run: a response (§9.2) may follow every review but the last, which
 only blocks when an earlier one was answered (the final review, §9.2). Its `docs` are the design documents
 the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
@@ -376,9 +425,16 @@ After merging, each of these is a load error:
 - a harness has a `trust_file` and is not of kind `antigravity`;
 - a harness's `sandbox` is any value but `playpen`, or is set on a kind other than `claude` or `antigravity`;
 - a harness has `sandbox` and its account has no `model_minter` or no `github_minter`;
-- a harness has `sandbox_args` and no `sandbox`;
-- a harness has `sandbox_command` and no `sandbox`, or it has whitespace;
-- a harness has `sandbox_toolchain` and no `sandbox`, or a path in it is not absolute;
+- a harness has `sandbox_args`, `sandbox_command` or `sandbox_toolchain`, no `sandbox`, and no playpen
+  environment is configured; a `sandbox_command` has whitespace; a path in `sandbox_toolchain` is
+  not absolute;
+- an `[environment.<name>]` has a name that does not match `[a-z][a-z0-9_-]*`, a `kind` that is none
+  of the three, a negative `max`, or a `command` and another kind than `playpen`;
+- a project's or owner's `environment` names no `[environment.<name>]`, or its `needs` has one the
+  worklog does not know;
+- a project's or owner's environment is of kind `playpen` and leaves a tier with no channel in its
+  perimeter that playpen can run, or is of kind `host` and its runs have a `rework` or a `review`
+  stage (`stages = {}` turns off an owner's, but not its deprecated `publish.review`);
 - `dispatch.unattended_label_prefix` or any value in `dispatch.unattended_label_prefixes` holds a control character or a newline, or `dispatch.unattended_label_prefixes` has an unknown role key;
 - `playpen.command` is empty;
 - a `[sandbox_devshell]` entry has no `flake` or an empty marker, or a project's `sandbox_devshell`
@@ -390,8 +446,7 @@ After merging, each of these is a load error:
   `max_lines` is negative, a project's `format` is empty or has an empty first word, or
   `[publish]` has a `format` (a formatter is a project's);
 - `[publish]` has `review` (a review is a project's or an owner's), or a project's `publish` sets
-  `review` and no model that may run tier `quality-review` has a channel on a harness that sets
-  `sandbox`;
+  `review` and no model that may run tier `quality-review` has a channel that is sandboxed there;
 - one `account` is named by harnesses of two kinds;
 - a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
   carries its harness's, so the two could not be told apart);
@@ -456,14 +511,14 @@ workspace is found in rex's live state when it is needed (§9.2), and its **peri
 configured account that is not `reserved` ([ADR 0024]). In the `projects` table, `root` is a string
 and every other key is either an `<owner>/*` table applying to every repo of that owner or an
 `owner/repo` table overriding it key by key (`path`, `workspace`, `linear`, `private`, `accounts`,
-`sandbox_checkout`, `sandbox_devshell`);
+`sandbox_checkout`, `sandbox_devshell`, `environment`, `needs`);
 `root` is never an `owner/repo`, so the two do not collide. `accounts` lists the account names the
 project's work may use; unset, it inherits `<owner>/*`'s `accounts`, else every non-reserved
 account. `sandbox_checkout` is how a sandboxed harness's run gets its checkout ([ADR 0025],
 [§9.2]): `clone`, the default, a local clone of the main checkout with its objects hardlinked; or
 `workspace`, a jj workspace of the main checkout, whose store the run then shares, on macOS
 only: elsewhere its dispatch is refused, and config check still accepts it. It has no
-effect on an unsandboxed harness. `root`, like every path here, expands a leading `~`.
+effect on an unsandboxed run. `root`, like every path here, expands a leading `~`.
 
 A sandboxed run's devshells ([§9.2]), first match:
 
@@ -1171,12 +1226,12 @@ tool's fields.
 | `status_set` | Rewrite the journal's status line: `{date?, text, label?, at?}`, `**HH:MM UTC, <label>:** <text>` at the clock's time, or `at`. Opens today's journal lazily when missing (`opened: true`); refuses an explicit date other than today with no journal. Returns `{path, opened?, changed, committed, skipped?, status}`. | — |
 | `carryover_verdict` | Removed ([ADR 0021]): the journal has no carry-over. It takes any input and answers with an error naming the ADR, which says a record stays open until `item_transition` closes it. | — |
 | `migrate` | One-off: turn the open work items of the latest note of the old layout (or of `date`), and its carry-over rows not closed, into records, in one commit (§4.7): `{date?}`. Returns `{source, created, existing, merged, ids, warnings?, changed, committed, skipped?}`. Idempotent: a record that exists is left alone and listed. The old note is never rewritten. The CLI form is `worklog migrate [--date <date>]`. | — |
-| `refresh` | Reconcile: each record's `blocked` key with its pane's status in rex (the fact `attention` lists as `in_session`), for every record with a `pane`, writing only a change (a sandboxed, unattended record's pane waits past `[refresh] blocked_after`, default 2 minutes, tracked in `blocked-panes.json` under the worklog's state directory; an attended or unsandboxed record is marked at once), and dropping the `pane` of a refused publish whose tab is closed; once its changes are written, closing the tab of each reviewer and responder whose file was read, and dropping that `pane` ([§9.2]); bringing the dashboard's files up to date ([§4.6]), with a `warnings` line per file for the developer's edits it kept and the parts it lacks; the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each project the config names, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, except GitHub repos, which it lists by owner: one search for all of an owner's configured projects (their open issues carrying none of `ready-for-agent`, `ready-for-human` and `wontfix`, so a `needs-info` issue that also carries one of those is not listed; nor is anything of an archived repo, and a repo that does not exist or cannot be read is absent from the search with no warning, as one with issues disabled is), reading through the ETag cache the comments of each `needs-info` one to tell whether its reporter replied, and falling back to `Triage` per project for an owner whose search is truncated or incomplete; any other failure of the search, or of a comments read, is that tracker's failure for the projects it hides. It adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself (`left_triage: true`) when its issue needs triage again ([§4.3](#43-transitions)), and moves a record of kind `triage` with a tracker ref to `DONE` with `left_triage: true`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. An open record of kind `triage` of any other project, one reached by convention or an `<owner>/*` table (made by [bosun's triage](bosun.md#triage) or `item_upsert`), has its issue read and is closed by the same rules, though no candidate of that project is listed, added or reopened; a `labels` key of a record of kind `triage` is replaced with its issue's labels whenever the issue is listed or read, listed as applied when that is all that changed. A `needs-info` issue's record that is `IN_PROGRESS`, or `WAITING` in a phase that asks or with a summary that starts `answer:`, is left open ([bosun's triage](bosun.md#triage)). It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `TODO` record with a `pane` and no `ws` (from a send, [§9.1], a `triage` record included), once rex no longer lists the pane it drops `pane` while keeping the record `TODO`; a pane rex still lists is kept whatever its agent's status, and a rex read failure leaves it as skipped with why. On a record of kind `triage` with a `pane` and no `ws` that is `DONE` or `DROPPED`, or that this `refresh` moves there as its issue left triage, it closes the pane's tab and drops `pane` in one pass: only the tab of a triage's own agent (§9.1), or of a pane no agent runs in; a `working` or `blocked` agent, or a tab that holds another pane too, is left, with `pane`, to a later `refresh`, listed as skipped with why; another agent in the pane (renamed, or a session's that a send reused) keeps its tab for good, and the record only drops `pane`. A `WAITING` triage record keeps both. Each pane in any record's `old_panes` ([§4.5]), whatever its kind and state, has its tab closed under those same guards, so a replaced agent's tab closes once it is `idle` or `done`, though the record is open: the pane leaves the list when its tab is closed or gone already, or another agent is in it; a `working` or `blocked` agent, a tab that holds another pane, or a rex failure keeps it, listed as skipped with why; the record's `pane` is never closed through the list. A record's spare checkout (`spare_ws`) is removed once its run is published, or the record is finished or `TODO`, and its pane, when it has a `ws`, is gone ([§9.2]). On a `DONE` or `DROPPED` record with a `fresh` dispatch, the same `refresh` that moves it there also closes the dispatch's tab, under the same guards, and, once the tab is closed or gone, removes the dispatch's checkout, in one write that leaves neither `pane` nor `ws` ([§9.2]); a guard that refuses, or a removal that fails, leaves the rest to a later `refresh`; a removed checkout is dropped from every harness's `trust_file` ([§3]), and a file it cannot edit is a `warnings` line; and a record already `DONE` or `DROPPED` that still holds `pane` or `ws` finishes the same way in one pass. A `DONE` or `DROPPED` record whose tab stays open because its agent is `working` or `blocked` is named in `kept_tabs`, with its reason and `since`, once that has lasted longer than `[refresh] kept_tab_after` (default 15 minutes; [§9.2]). For an `IN_PROGRESS` record with a `ws` whose `harness` is sandboxed ([ADR 0025]), it reads the worker's report file in the checkout as hostile input and applies it: `WAITING` moves the record with the sanitised summary, `IN_REVIEW` sets `phase: awaiting`, and a report that fails a check, or was applied already (the record's `report` hash), is skipped with why, a record left `WAITING` with that reason by its idle worker, or `WAITING` on its worker's own `question:` or `stuck:` report, being read again ([§9.2]); the publisher then publishes a record awaiting publication ([§9.2]): `IN_REVIEW` with the bottom PR as its `pr` and summary, `WAITING` with `publish refused: <gate>: <reason>` when a gate refuses, `phase: review` with the reviewer's pane when a run's review stage waits on recommendations, `phase: working` and `stage: rework` with the new agent's pane and checkout when a run is reworked, `phase: working` and `stage: respond` with the new agent's pane when a review is answered, a signing-agent hold keeping its phase (but `review` once the review has passed) with `publish held: …` written once as its summary and reported in `held`, or, on a failure that is no refusal (a fetch, a push, GitHub), still awaiting, skipped with why and retried by the next `refresh`. A record of kind `batch` with members ([ADR 0023]) moves to `DONE` once every member is `DONE` or `DROPPED` (including moves this same `refresh` plans), or to `DROPPED` when every member is `DROPPED`, and closes its tab and removes its checkout as for any `fresh` dispatch; a batch with any open member, or with none, stays open. It reads every record in the vault, in id order, so `applied` is in id order (with batch records checked after their members); it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
+| `refresh` | Reconcile: each record's `blocked` key with its pane's status in rex (the fact `attention` lists as `in_session`), for every record with a `pane`, writing only a change (a sandboxed, unattended record's pane waits past `[refresh] blocked_after`, default 2 minutes, tracked in `blocked-panes.json` under the worklog's state directory; an attended or unsandboxed record is marked at once), and dropping the `pane` of a refused publish whose tab is closed; once its changes are written, closing the tab of each reviewer and responder whose file was read, and dropping that `pane` ([§9.2]); bringing the dashboard's files up to date ([§4.6]), with a `warnings` line per file for the developer's edits it kept and the parts it lacks; the state of every ref, GitHub's or Linear's ([ADR 0013]): a Linear issue in a `completed` workflow state is evidence for `DONE`, `canceled` (or `duplicate`) for `DROPPED`, each summary naming the Linear state, and any other state leaves the item; a Linear API failure, or a ref whose workspace has no `[linear.<workspace>]`, skips that item with why and fails no other step; a private task's ([ADR 0017]) beadwork state: a task closed in beadwork is evidence for `DONE` on its open item, the summary naming beadwork's state (`beadwork state closed`, with the reason bw recorded), and a task still open leaves it; for a `DONE` item whose ref is a private task still open in beadwork, it closes the task through bw, once, with a reason naming the record (`worklog record <id> is DONE`), listing it as applied with `task` set, and a later `refresh` finds it closed; a `DROPPED` item leaves its task open; a task bw would not read or close is a `warnings` line naming it, and fails no other step; GitHub's rate-limit budget, read with `gh api rate_limit` (which costs none): a resource below 10% of its limit is a `warnings` line with what is left and when it resets, and `refresh` runs anyway (bosun's tick skips its passes instead, [`bosun.md`](bosun.md#the-rate-limit-budget)); triage ([ADR 0018]): for each project the config names, it lists the candidates of the project's shared tracker (its Linear team when `projects."o/r".linear.team` names one, else its GitHub repo) and of its private tracker, through the tracker's `Triage` call, except GitHub repos, which it lists by owner: one search for all of an owner's configured projects (their open issues carrying none of `ready-for-agent`, `ready-for-human` and `wontfix`, so a `needs-info` issue that also carries one of those is not listed; nor is anything of an archived repo, and a repo that does not exist or cannot be read is absent from the search with no warning, as one with issues disabled is), reading through the ETag cache the comments of each `needs-info` one to tell whether its reporter replied, and falling back to `Triage` per project for an owner whose search is truncated or incomplete; any other failure of the search, or of a comments read, is that tracker's failure for the projects it hides. It adds one `TODO` record of kind `triage` per candidate that no record tracks yet, with the issue's ref and title and the id the ref gives (`web-12`, `acme-eng-412`, `beadwork-bw-a1b2`); a candidate whose ref a record of another kind holds is left to that record; it retitles an item whose issue was renamed, reopens one it moved to `DONE` itself (`left_triage: true`) when its issue needs triage again ([§4.3](#43-transitions)), and moves a record of kind `triage` with a tracker ref to `DONE` with `left_triage: true`, the summary starting `left triage:` and saying why (closed, labelled into a state past triage, or `needs-info` and waiting on the reporter), once its issue is no longer listed. An open record of kind `triage` of any other project, one reached by convention or an `<owner>/*` table (made by [bosun's triage](bosun.md#triage) or `item_upsert`), has its issue read and is closed by the same rules, though no candidate of that project is listed, added or reopened; a `labels` key of a record of kind `triage` is replaced with its issue's labels whenever the issue is listed or read, listed as applied when that is all that changed. A `needs-info` issue's record that is `IN_PROGRESS`, or `WAITING` in a phase that asks or with a summary that starts `answer:`, is left open ([bosun's triage](bosun.md#triage)). It touches no other record: not one of another kind, with no tracker ref, or whose ref the project's trackers do not list, and it never reopens one the user moved. A tracker that cannot be listed is a `warnings` line naming the project and the tracker, fails no other project's or tracker's step, and closes none of its items; rex's state of every dispatched record. Applies only transitions the evidence proves ([§11]). On an `IN_REVIEW` record with a `fresh` dispatch (`ws`) whose worker is `idle` or `done`, it closes the dispatch's tab under the same guards and drops `pane=`, keeping `ws` and the checkout for unblock to reuse; a `working` or `blocked` worker is left alone. On a `TODO` record with a `pane` and no `ws` (from a send, [§9.1], a `triage` record included), once rex no longer lists the pane it drops `pane` while keeping the record `TODO`; a pane rex still lists is kept whatever its agent's status, and a rex read failure leaves it as skipped with why. On a record of kind `triage` with a `pane` and no `ws` that is `DONE` or `DROPPED`, or that this `refresh` moves there as its issue left triage, it closes the pane's tab and drops `pane` in one pass: only the tab of a triage's own agent (§9.1), or of a pane no agent runs in; a `working` or `blocked` agent, or a tab that holds another pane too, is left, with `pane`, to a later `refresh`, listed as skipped with why; another agent in the pane (renamed, or a session's that a send reused) keeps its tab for good, and the record only drops `pane`. A `WAITING` triage record keeps both. Each pane in any record's `old_panes` ([§4.5]), whatever its kind and state, has its tab closed under those same guards, so a replaced agent's tab closes once it is `idle` or `done`, though the record is open: the pane leaves the list when its tab is closed or gone already, or another agent is in it; a `working` or `blocked` agent, a tab that holds another pane, or a rex failure keeps it, listed as skipped with why; the record's `pane` is never closed through the list. A record's spare checkout (`spare_ws`) is removed once its run is published, or the record is finished or `TODO`, and its pane, when it has a `ws`, is gone ([§9.2]). On a `DONE` or `DROPPED` record with a `fresh` dispatch, the same `refresh` that moves it there also closes the dispatch's tab, under the same guards, and, once the tab is closed or gone, removes the dispatch's checkout, in one write that leaves neither `pane` nor `ws` ([§9.2]); a guard that refuses, or a removal that fails, leaves the rest to a later `refresh`; a removed checkout is dropped from every harness's `trust_file` ([§3]), and a file it cannot edit is a `warnings` line; and a record already `DONE` or `DROPPED` that still holds `pane` or `ws` finishes the same way in one pass. A `DONE` or `DROPPED` record whose tab stays open because its agent is `working` or `blocked` is named in `kept_tabs`, with its reason and `since`, once that has lasted longer than `[refresh] kept_tab_after` (default 15 minutes; [§9.2]). For an `IN_PROGRESS` record with a `ws` whose run is sandboxed ([§3], [ADR 0025]), it reads the worker's report file in the checkout as hostile input and applies it: `WAITING` moves the record with the sanitised summary, `IN_REVIEW` sets `phase: awaiting`, and a report that fails a check, or was applied already (the record's `report` hash), is skipped with why, a record left `WAITING` with that reason by its idle worker, or `WAITING` on its worker's own `question:` or `stuck:` report, being read again ([§9.2]); the publisher then publishes a record awaiting publication ([§9.2]): `IN_REVIEW` with the bottom PR as its `pr` and summary, `WAITING` with `publish refused: <gate>: <reason>` when a gate refuses, `phase: review` with the reviewer's pane when a run's review stage waits on recommendations, `phase: working` and `stage: rework` with the new agent's pane and checkout when a run is reworked, `phase: working` and `stage: respond` with the new agent's pane when a review is answered, a signing-agent hold keeping its phase (but `review` once the review has passed) with `publish held: …` written once as its summary and reported in `held`, or, on a failure that is no refusal (a fetch, a push, GitHub), still awaiting, skipped with why and retried by the next `refresh`. A record of kind `batch` with members ([ADR 0023]) moves to `DONE` once every member is `DONE` or `DROPPED` (including moves this same `refresh` plans), or to `DROPPED` when every member is `DROPPED`, and closes its tab and removes its checkout as for any `fresh` dispatch; a batch with any open member, or with none, stays open. It reads every record in the vault, in id order, so `applied` is in id order (with batch records checked after their members); it leaves records of kind `action`, `ritual`, `event` and `decision` alone. It reports what it closed, removed or dropped as applied, and a close or removal it skipped or that failed as skipped, with why; neither failure fails another step. | — |
 | `rituals` | Run every configured ritual's check ([§3], [ADR 0019]) and keep a record of kind `ritual` (id `ritual-<name>`, `run` the ▶ URL of an argv action) for each, in one write. `{date?}` returns `{rituals: [{name, scope, due, why?}], models, tier_minimum, harnesses}`, the rituals in config order, `why` the reason when due, with `models` the models weakest first, each `{name, channels: [{harness, quota: {account, pool?}}]}`, and `tier_minimum` the `[tier_minimum]` table (tier, or `default`, to the weakest model that may run it), so a caller can tell which quotas a tier draws on ([ADR 0024]); `harnesses` each harness's `{kind, account}` by name ([ADR 0020]); the models and the minimum let a caller tell which tiers a `harness:<name>` scope covers; the checks run before the lock is taken. With no ritual configured it writes nothing. `refresh` runs the same code, and returns the states as `rituals`. | — |
-| `preflight` | What each sandboxed harness's launch lacks on the process's `PATH` ([§9.2]): `{}` returns `{harnesses: [{harness, failures?, warnings?}]}`, every configured harness by name, `failures` one line each naming the harness, what is missing and the `PATH`'s entry count or the path tried. For a harness with `sandbox`, its sandboxed program (`sandbox_command`, else `command`) must resolve (symlinks followed) to an executable file, and `nix`, `playpen.command` and the program of each of its account's minters must resolve; the worklog's state directory must be known (`HOME` or `XDG_STATE_HOME`). A program that starts with `#!` is one line of `warnings`, not a failure: what it runs must lie under the harness's `sandbox_toolchain` or the launch is refused. Read-only: it starts nothing, mints nothing and calls no network; it needs no journal. `worklog preflight [--config <file>]` is the same check for a terminal: one line per failure, exit 1, else exit 0; each warning is a line starting `warning:`. | — |
+| `preflight` | What each sandboxed harness's launch lacks on the process's `PATH` ([§9.2]): `{}` returns `{harnesses: [{harness, environment?, failures?, warnings?}]}`, every configured harness by name, as its own `sandbox` has it run, then each `playpen` environment (§3) with every harness playpen can run, whatever its `sandbox`, named in `environment`; `failures` one line each naming the harness, what is missing and the `PATH`'s entry count or the path tried. For a sandboxed harness, its sandboxed program (`sandbox_command`, else `command`) must resolve (symlinks followed) to an executable file, and `nix`, `playpen.command` (or the environment's `command`) and the program of each of its account's minters must resolve; the worklog's state directory must be known (`HOME` or `XDG_STATE_HOME`). A program that starts with `#!` is one line of `warnings`, not a failure: what it runs must lie under the harness's `sandbox_toolchain` or the launch is refused. Read-only: it starts nothing, mints nothing and calls no network; it needs no journal. `worklog preflight [--config <file>]` is the same check for a terminal: one line per failure, exit 1, else exit 0; each warning is a line starting `warning:`; a line of a named environment names it first. | — |
 | `record_read` | One record by `id` or by `ref` (one of them): `{id?, ref?}`, in whatever state: `{record: <record view> \| null}`, `null` when none exists. `day_read` lists the open records only, so this is how a caller sees a `DONE` or `DROPPED` one: bosun's claim check (an issue whose record is closed is not picked) and its events (the next free id of a cleared event) read it. Read-only; it reads no journal and needs none. | — |
 | `dashboard` | Write `Work items.base`, `Dashboard.md`, `Projects.md` and the CSS snippet ([§4.6]): `{force?}`; the CLI form is `worklog dashboard [--force]`. Returns `{files: [{path, result}], warnings?, committed, skipped?}`, `warnings` one line per file that holds edits or lacks a part, each `result` `written` (new, overwritten by `force`, or brought up to date, [§4.6]), `unchanged` (already as generated) or `kept` (the developer's edit, kept). One commit for every file. | — |
-| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts` and `linear`, plus `default_accounts` (every non-reserved account) and `account_kinds` (each configured account name to its harness kind): `{default_accounts, account_kinds?, projects: [{repo, linear?: {team, project?}, accounts}]}`, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team and perimeter from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
+| `projects_read` | The projects and `<owner>/*` tables the config declares, sorted by repo, with each one's effective `accounts`, `linear` and `environment`, plus `default_accounts` (every non-reserved account) and `account_kinds` (each configured account name to its harness kind): `{default_accounts, account_kinds?, projects: [{repo, linear?: {team, project?}, accounts, environment?}]}`, `accounts` without those playpen cannot run on when its environment is of that kind, `linear` when `projects."o/r".linear` (or its `<owner>/*` table) names a team (§3). Read-only; it reads no note and needs none. bosun takes each project's Linear team, perimeter and environment from it, and checks its `[account.<name>] usage_command` entries against `account_kinds` ([bosun](bosun.md)). | — |
 | `projects_active` | Which projects `Projects.md` switches off, and the ones it lacks added ticked: `{known?}`, `known` the `owner/repo`s the caller knows of (bosun's expanded projects), added to the config's and every record's `repo`. Returns `{inactive, added, committed, skipped?}`, `inactive` the projects whose property is the boolean `false`, sorted. Never flips an existing value; writes nothing when none is missing. bosun reads the file only through this tool (CLI verb `active`). | — |
 | `prompt_send` | Send a record's prompt block to its session; the tool form of `worklog send` ([§9.1]): `{date?, item}`, `item` the record's id. It records the prompted pane in the record's `pane`, and the channel it ran on in `model` and `harness`, and leaves its state. Returns `{path, changed, committed, skipped?, item, to, pane, model?, harness?, warnings?}`, `to` the workspace label prompted, `warnings` as `task_dispatch`'s. | — |
 | `task_dispatch` | Start work on a ref, or on a record by id, such as a batch, which has no ref ([§9.2]): `{date?, ref?, item?, mode?, instruction?, unattended?}`, `mode` `session` (the default) or `fresh`, `instruction` added to the prompt, `unattended` true when no person chose the dispatch ([§9.2]). Exactly one of `ref` and `item` is given. Returns `{path, changed, committed, skipped?, ref?, mode, item?, to, pane, workspace?, reused?, closed?, model?, harness?, warnings?}`: `item` the record dispatched, `workspace` the fresh checkout, `reused` when it existed, `closed` the tab of the previous worker closed first, `model` and `harness` the channel the agent runs on (§9.1), `warnings` a line naming the quota that is ahead of pace and why, when no channel that may run the work had headroom and it went ahead anyway. The record is claimed (`IN_PROGRESS`, with `pane`, `model`, `harness` and, fresh, `ws`) in one write before the prompt reaches the agent; a record that is already `IN_PROGRESS`, `DONE` or `DROPPED` is refused, naming its state, while a `WAITING` or `IN_REVIEW` one is dispatched again (escalation, unblock) ([§9.2]). A batch's members are claimed in the same write, and one that someone else claimed refuses the dispatch, named. A record of kind `triage` is dispatched in `session` mode only; one of kind `decision`, `action`, `ritual` or `event` is refused. | `task_dispatch` |
@@ -1270,6 +1325,13 @@ and leaves a checkout whose record changed, by the check above, or no longer nam
 at work there again. Closing the tab of a reviewer or responder whose file was read ([§9.2]) takes it
 as well, with the write that drops the `pane`, reading the records again under it: a run settled
 meanwhile would otherwise find its marker changed.
+
+A `fresh` dispatch into an environment with a `max` ([§3]) holds a lock of that environment's own,
+`environment-<name>.lock` beside `run.lock`, from the count of the runs in it until its record is
+claimed, or it fails, so the count stands. Only such dispatches take it, as only they are refused at the
+cap: it holds back no `refresh` or `publish`, nor they it. As the wait may have been long, the dispatch
+reads its record again first, and refuses one that is claimed, or whose `pane` or `ws` changed. It comes
+before `vault.lock`, and is never held with `run.lock`. Any other dispatch takes neither.
 
 A `refresh` settles the runs while it gathers its evidence, before the mutation that writes the
 rest, so it may make several commits; it reports them all together. One that fails part way
@@ -1492,7 +1554,7 @@ config, and a missing one is an error. Once tuicr exits, it reads the review's c
 
 - **Comments** go back to the worker, with the PR's link: into its pane when an unsandboxed agent
   is alive, else by a `fresh` re-dispatch on the record's `ws` checkout (§9.2) with them as the
-  instruction. A sandboxed `fresh` worker (`ws` set and `harness` sets a `sandbox`) always gets
+  instruction. A sandboxed `fresh` worker ([§3]) always gets
   them through a `fresh` re-dispatch, even when its pane is still alive and idle, so the dispatch
   clears the previous run's report and uses the sandboxed closing line; a `working` or `blocked`
   worker is still refused, leaving the comments in tuicr's session.
@@ -1562,8 +1624,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      integration links the PR ([ADR 0013]); `<owner>/<repo>` is its item's project. A beadwork ref's is
      named after its task id, lowercased, with any character but a letter, digit or `-` made a
      `-` (`bw-a1b2`, a child's `bw-a1b2-1`). An existing checkout for the ref is reused, never clobbered.
-     A harness with `sandbox` set ([ADR 0025]) gets the checkout its project's `sandbox_checkout`
-     names ([§3]); the key has no effect on an unsandboxed harness.
+     A sandboxed run, by its project's environment or its harness's `sandbox` ([§3], [ADR 0025]), gets the checkout its project's `sandbox_checkout`
+     names ([§3]); the key has no effect on an unsandboxed run.
      `clone`, the default, is a **clone** at that path, made unconfined from the main checkout's
      own store, with no network: `git clone --local --no-checkout` of its git directory (`jj git
      root`, or git's), so the objects are hardlinked; then `git fetch --prune` of the main
@@ -1595,7 +1657,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      its `.git` is), not by config, so a harness whose `sandbox` changed still cleans up right; one
      found at the path is reused as it is, and so is a workspace or worktree there, whatever the
      harness's `sandbox` is by then.
-     A checkout reused by a sandboxed harness has any `.quartermaster/report.json` left by the run
+     A checkout that is reused has any `.quartermaster/report.json` left by the run
      before removed before the agent starts, without following a symlink or running git or jj in
      the checkout (a `.quartermaster` that is not a directory is refused), and claiming the record
      clears its `report` hash (put back on a failed prompt paste), so the new run's report is
@@ -1681,7 +1743,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      when the directory has none, so the resumed prompt stands on its own. A publisher's
      reviewer runs from its own directory, never the checkout, so its conversation is not the
      one continued.
-     A harness with `sandbox = "playpen"` ([ADR 0025]) starts its agent through playpen instead.
+     A sandboxed run ([§3], [ADR 0025]) starts its agent through playpen instead.
      Its `preflight` (§6) runs first, as soon as the channel is known: a failing one refuses the
      dispatch with its lines, before any tab is closed or checkout made. A rework, a review and a
      response start through the same code (`dispatch.launch`): a failing preflight holds each
@@ -1819,7 +1881,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      has no changes) (the reasons a record waits, and
      what each means, are [§4.5]'s table of phases); `IN_REVIEW` has at least one
      change, and the worker creates each bookmark it names before writing the report. `refresh` reads it, for an
-     `IN_PROGRESS` record with a `ws` whose `harness` sets a `sandbox`, and trusts none of it. What a
+     `IN_PROGRESS` record with a `ws` whose run is sandboxed ([§3]), and trusts none of it. What a
      run leaves is only had through its environment's *collect* ([ADR 0032]), by transfer: the run
      module opens nothing in a checkout, and is handed the commits, fetched into a repository of the
      publisher's, and each file a stage leaves (the report, a responder's with its answers, and the
@@ -1832,7 +1894,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `[[` `]]` removed, so nothing the dashboard renders from it is clickable; each bookmark is
      checked against the branches collect lists, playpen's with `git ls-remote --heads <ws>` run in the project's main checkout, never in the
      clone (jj and git load a clone's own config, which the worker writes), and must be a branch
-     head of the clone (a jj clone is colocated, so its bookmarks are), listed once; a title is one line. A
+     head of the clone (a jj clone is colocated, so its bookmarks are), listed once; a title is one line. What collect could not hand over for the environment's own
+     failure (a file that cannot be read, a kind not built) is no fault of the report's: a rework is
+     not given up for it, and recommendations it keeps back leave the publish to be retried. A
      report that fails a check is skipped with why, and the record is left as it is while its worker
      works. Once that worker is `idle` or `done`, the record goes to `WAITING` with `stalled: report
      skipped: <why>; worker idle in pane <pane>` (the reason cut to plain text as a summary is), or,

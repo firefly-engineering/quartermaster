@@ -22,16 +22,58 @@ type Paths struct {
 	System            string
 }
 
-// New is playpen's environment (ADR 0032) for cfg's harnesses and projects, on host's programs.
+// New is playpen's environment (ADR 0032) for cfg's projects that name none, on host's programs: it
+// runs the harnesses that set sandbox.
 func New(cfg config.Config, host hosttools.Tools, at Paths) environment.Environment {
-	return boundary{cfg: cfg, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
+	return newBoundary(cfg, host, at, cfg.Playpen.Command, func(harness string) bool { return cfg.Harness[harness].Sandbox != "" })
+}
+
+func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command string, runs func(harness string) bool) boundary {
+	return boundary{cfg: cfg, command: command, runs: runs, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
+}
+
+// Environments are cfg's environments: playpen's for the projects that name none, and one for each
+// [environment.<name>] of kind playpen or host. A kind that is not built has none, and a run in it is
+// an environment.ErrNone. at is where playpen's finds its programs, given its command.
+func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Environments {
+	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
+		Name: func(repo string) string { return cfg.Projects.Project(repo).Environment }}
+	for name, e := range cfg.Environment {
+		switch e.Kind {
+		case config.KindPlaypen:
+			command := cfg.PlaypenCommand(name)
+			out.ByName[name] = newBoundary(cfg, host, at(command), command, cfg.Boxable)
+		case config.KindHost:
+			out.ByName[name] = unbounded{out.Default}
+		}
+	}
+	return out
+}
+
+// unbounded is the host as an environment.Environment: an agent in it starts with nothing prepared.
+// Its checkouts are directories on this disk, as playpen's are, so they are collected and removed
+// as playpen's: one may be left from before its project named the host.
+type unbounded struct{ environment.Environment }
+
+// Allows implements environment.Environment.
+func (unbounded) Allows() environment.Allows { return environment.Host }
+
+// Preflight implements environment.Environment.
+func (unbounded) Preflight(string) (failures, warnings []string) { return nil, nil }
+
+// Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
+// it is.
+func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, error) {
+	return environment.Launch{}, errors.New("the host has no boundary to prepare a run in")
 }
 
 // boundary is Playpen as an environment.Environment: it finds in cfg what a Run needs of the
 // configuration.
 type boundary struct {
-	cfg config.Config
-	p   Playpen
+	cfg     config.Config
+	command string                    // its playpen executable, as configured
+	runs    func(harness string) bool // whether it runs the harness of that name
+	p       Playpen
 }
 
 // Allows implements environment.Environment. Playpen confines what an agent can read, write and
@@ -47,8 +89,11 @@ func (b boundary) Allows() environment.Allows {
 // Preflight implements environment.Environment: Preflight's lines, and the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer.
 func (b boundary) Preflight(harness string) (failures, warnings []string) {
-	failures, warnings = Preflight(b.cfg, b.p.Host.Env, harness)
-	if b.cfg.Harness[harness].Sandbox != "" && (b.p.Dir == "" || b.p.Agents == "") {
+	if !b.runs(harness) {
+		return nil, nil
+	}
+	failures, warnings = Preflight(b.cfg, b.command, b.p.Host.Env, harness)
+	if b.p.Dir == "" || b.p.Agents == "" {
 		failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
 	}
 	return failures, warnings

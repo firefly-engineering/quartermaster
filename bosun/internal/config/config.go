@@ -72,6 +72,10 @@ type Project struct {
 	// Private is the project's private tracker (ADR 0017): its beadwork branch's remote. Nil
 	// when it has none. Load checks the name; the tick checks the URL (private.Verify).
 	Private *private.Config `toml:"private"`
+	// Environment is the environment the project's runs work in, by its name in the worklog's config
+	// (ADR 0032), "" for none. It is not a bosun.toml key: the tick sets it from `worklog note
+	// projects` through [Config.ResolveEnvironments].
+	Environment string `toml:"-"`
 	// Accounts is the project's perimeter (ADR 0024): the accounts its work may use. It is not
 	// a bosun.toml key: the worklog's config declares it, and the tick sets it from `worklog note
 	// projects` through [Config.ResolveAccounts]. Nil before that (unrestricted).
@@ -191,6 +195,15 @@ func (c *Config) ResolveLinear(byRepo map[string]LinearSource) error {
 func (c *Config) ResolveAccounts(accountsFor func(repo string) []string) {
 	for repo, pr := range c.Projects {
 		pr.Accounts = slices.Clone(accountsFor(repo))
+		c.Projects[repo] = pr
+	}
+}
+
+// ResolveEnvironments sets each project's environment from environmentOf, which returns the name of
+// the one repo's runs work in (from `worklog note projects`), "" for none.
+func (c *Config) ResolveEnvironments(environmentOf func(repo string) string) {
+	for repo, pr := range c.Projects {
+		pr.Environment = environmentOf(repo)
 		c.Projects[repo] = pr
 	}
 }

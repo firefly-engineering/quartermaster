@@ -412,35 +412,6 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 	return 0
 }
 
-// configVerb is `worklog config check [--config <file>]`: it loads the configuration as every
-// other verb does, prints nothing but a line per deprecated key and exits 0 when it loads, and
-// prints the loader's error and exits 1 otherwise. It touches no vault, state directory, checkout or program on PATH.
-func configVerb(args []string, stderr io.Writer, h host) int {
-	if len(args) == 0 || args[0] != "check" {
-		return usage(stderr)
-	}
-	fs := flag.NewFlagSet("config check", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	cfgFile := fs.String("config", "", "the config file, instead of the default one")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
-		return usage(stderr)
-	}
-	cfg, err := config.Load(config.Options{
-		Home:        h.home,
-		DefaultPath: defaultConfigPath(h.getenv, h.home),
-		Config:      absolute(*cfgFile, h.cwd),
-		NoCheckouts: true,
-	})
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "worklog config check:", err)
-		return 1
-	}
-	for _, w := range cfg.Warnings {
-		_, _ = fmt.Fprintln(stderr, "worklog config check: warning:", w)
-	}
-	return 0
-}
-
 // preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
 // that each sandboxed harness can be launched (environment.Environment.Preflight), prints one line per thing
 // missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault,
@@ -463,15 +434,17 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	code := 0
-	box := runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})
-	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
-		failures, warnings := box.Preflight(name)
-		for _, line := range failures {
-			_, _ = fmt.Fprintln(stdout, line)
+	for _, p := range tools.Preflights(cfg, runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})) {
+		in := ""
+		if p.Environment != "" {
+			in = "environment " + p.Environment + ": "
+		}
+		for _, line := range p.Failures {
+			_, _ = fmt.Fprintln(stdout, in+line)
 			code = 1
 		}
-		for _, line := range warnings {
-			_, _ = fmt.Fprintln(stdout, "warning:", line)
+		for _, line := range p.Warnings {
+			_, _ = fmt.Fprintln(stdout, "warning:", in+line)
 		}
 	}
 	return code
@@ -827,12 +800,14 @@ func stateDir(h host, elem ...string) string {
 	return filepath.Join(append([]string{base}, elem...)...)
 }
 
-// runEnvironment is where sandboxed runs work (ADR 0032), playpen's: playpen.command found on
-// PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
+// runEnvironment is where sandboxed runs work (ADR 0032), each in the environment its project names:
+// playpen's, its command found on PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
 // own agent state directories under the same base, as playpen derives them.
-func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environment {
-	return sandbox.New(cfg, ht, sandbox.Paths{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), Home: h.home,
-		Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")})
+func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environments {
+	return sandbox.Environments(cfg, ht, func(command string) sandbox.Paths {
+		return sandbox.Paths{Exe: h.path(command), Nix: h.path("nix"), Home: h.home,
+			Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")}
+	})
 }
 
 // ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its

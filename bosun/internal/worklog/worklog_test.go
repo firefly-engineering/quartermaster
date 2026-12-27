@@ -252,6 +252,44 @@ func TestDispatchRefused(t *testing.T) {
 	}
 }
 
+// TestDispatchIntoAFullEnvironment: the worklog's refusal at an environment's cap is ErrFull, and
+// not ErrClaimed.
+func TestDispatchIntoAFullEnvironment(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: web-9: not dispatched: " + vocab.EnvironmentFull + `: environment "box" is at its cap (2/2): ^a, ^b`)
+	}, "")
+	err := c.Dispatch(t.Context(), "web-9", Fresh)
+	if !errors.Is(err, ErrFull) || errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "(2/2)") {
+		t.Errorf("full: %v", err)
+	}
+}
+
+// TestEnvironments: a project's environment is its entry's, else its owner's, and names its
+// harnesses' preflight.
+func TestEnvironments(t *testing.T) {
+	t.Parallel()
+	c := New(func(_ context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "projects") {
+			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open"},{"repo":"p/none","accounts":[]}]}`), nil
+		}
+		return []byte(`{"harnesses":[{"harness":"claude"},{"harness":"claude","environment":"box","failures":["harness claude: x"]}]}`), nil
+	}, "")
+	p, err := c.Projects(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]string{"o/r": "box", "o/open": "open", "p/none": "", "z/z": ""} {
+		if got := p.EnvironmentFor(repo); got != want {
+			t.Errorf("%s: environment %q, want %q", repo, got, want)
+		}
+	}
+	pre, err := c.Preflight(t.Context())
+	if err != nil || len(pre) != 2 || len(pre["claude"].Failures) != 0 || len(pre[PreflightKey("box", "claude")].Failures) != 1 {
+		t.Errorf("preflight %+v, %v", pre, err)
+	}
+}
+
 // TestUpsertBatch sends the batch whole and returns its record; a refusal for a claimed member
 // is ErrClaimed.
 func TestUpsertBatch(t *testing.T) {

@@ -5,27 +5,33 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 )
 
 // preflightHolds reports whether work of tier in project repo would resolve to a harness that
-// fails its preflight, saying so once per harness and tick. prevModel and prevHarness are the
-// channel the work's last agent ran on, "" for none. It resolves as the worklog's dispatch does
+// fails its preflight in the project's environment, saying so once per harness, environment and
+// tick. prevModel and prevHarness are the channel the work's last agent ran on, "" for none. It resolves as the worklog's dispatch does
 // (ADR 0024) and looks no further: the failing harness's siblings are not tried in its place.
 func (r *run) preflightHolds(repo, tier, prevModel, prevHarness string) bool {
 	if len(r.Preflight) == 0 {
 		return false
 	}
 	harness := r.resolvedHarness(repo, tier, prevModel, prevHarness)
-	lacks := r.Preflight[harness]
+	environment := r.cfg.Projects[repo].Environment
+	key := worklog.PreflightKey(environment, harness)
+	lacks := r.Preflight[key]
 	if len(lacks) == 0 {
 		return false
 	}
-	if !r.saidPreflight[harness] {
+	if !r.saidPreflight[key] {
 		if r.saidPreflight == nil {
 			r.saidPreflight = map[string]bool{}
 		}
-		r.saidPreflight[harness] = true
+		r.saidPreflight[key] = true
+		if environment != "" {
+			harness += " in environment " + environment
+		}
 		if err := r.say(fmt.Sprintf("dispatch: held back work for harness %s, its preflight fails: %s", harness, strings.Join(lacks, "; "))); err != nil {
 			r.report(err)
 		}

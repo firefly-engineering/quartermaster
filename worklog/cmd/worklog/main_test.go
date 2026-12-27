@@ -17,6 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
+
+	"github.com/firefly-engineering/quartermaster/docs"
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
@@ -1067,6 +1072,84 @@ func TestConfigCheck(t *testing.T) {
 	if code := run([]string{"config", "check"}, &out, &errb, h); code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), "unknown key bogus") {
 		t.Fatalf("bad default: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
 	}
+}
+
+// The spec's example config (§3, its first toml block) is one that `config check` passes, with
+// nothing to warn of.
+func TestConfigCheckSpecExample(t *testing.T) {
+	t.Parallel()
+	var example string
+	_ = ast.Walk(goldmark.New().Parser().Parse(text.NewReader(docs.Spec)), func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		b, ok := n.(*ast.FencedCodeBlock)
+		if !ok || !entering || string(b.Language(docs.Spec)) != "toml" {
+			return ast.WalkContinue, nil
+		}
+		example = string(b.Lines().Value(docs.Spec))
+		return ast.WalkStop, nil
+	})
+	if !strings.Contains(example, "\n[environment.box]") {
+		t.Fatalf("not the example config of §3:\n%s", example)
+	}
+	if code, stderr := checkConfig(t, example); code != 0 || stderr != "" {
+		t.Errorf("code %d, stderr %q", code, stderr)
+	}
+}
+
+// `config check` refuses what a dispatch would: each project whose environment lacks what it
+// needs, by the environment it names or by its harness's sandbox, and each kind not built.
+func TestConfigCheckEnvironments(t *testing.T) {
+	t.Parallel()
+	code, stderr := checkConfig(t, `[harness.claude]
+kind = "claude"
+sandbox = "playpen"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[environment.box]
+kind = "playpen"
+[environment.far]
+kind = "vm"
+[environment.open]
+kind = "host"
+[projects."o/*"]
+environment = "box"
+[projects."o/nixy"]
+needs = ["nix"]
+[projects."o/open"]
+environment = "open"
+needs = ["nix"]
+[projects."p/unnamed"]
+needs = ["nix"]
+[projects."p/far"]
+environment = "far"
+`)
+	want := `worklog config check: environment "far" is of kind "vm", which is not built yet (https://github.com/firefly-engineering/quartermaster/issues/676)
+worklog config check: projects."o/nixy" needs nix, which its environment "box", of kind playpen, does not allow: name an environment that does
+worklog config check: projects."p/unnamed" needs nix, which the sandbox of harness claude does not allow: name an environment that does
+`
+	if code != 1 || stderr != want {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+}
+
+// checkConfig is `worklog config check` of body, which prints nothing on stdout and looks for no program.
+func checkConfig(t *testing.T, body string) (code int, stderr string) {
+	t.Helper()
+	h := testHost(t)
+	h.lookPath = func(name string) (string, error) {
+		t.Errorf("config check looked up %q on PATH", name)
+		return "", errors.New("unexpected")
+	}
+	f := filepath.Join(t.TempDir(), "worklog.toml")
+	if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code = run([]string{"config", "check", "--config", f}, &out, &errb, h)
+	if out.Len() != 0 {
+		t.Errorf("stdout %q", out.String())
+	}
+	return code, errb.String()
 }
 
 func TestConfigCheckUsage(t *testing.T) {

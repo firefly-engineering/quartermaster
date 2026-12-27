@@ -1,0 +1,80 @@
+package dispatch
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/bosun/internal/automerge"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
+	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
+	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+)
+
+// boxed is ghCfg with each of repos in environment box.
+func boxed(cfg config.Config, repos ...string) config.Config {
+	for _, repo := range repos {
+		p := cfg.Projects[repo]
+		p.Environment = "box"
+		cfg.Projects[repo] = p
+	}
+	return cfg
+}
+
+func fullEnv(id string) error {
+	return errors.Join(worklog.ErrFull, errors.New(id+" at its cap (2/2)"))
+}
+
+// TestFullEnvironmentSaysOneLine: a full environment is one line a tick, whatever the issues and
+// projects that wait on it, and no failure; its slot goes to a project with another environment.
+func TestFullEnvironmentSaysOneLine(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	for _, n := range []int{1, 2, 3} {
+		f.Add(ready("o/a", n))
+	}
+	f.Add(ready("o/b", 4))
+	f.Add(ready("x/y", 5))
+	n := &notes{failDisp: map[string]error{}}
+	for _, id := range []string{"a-1", "a-2", "a-3", "b-4"} {
+		n.failDisp[id] = fullEnv(id)
+	}
+	out, err := exec(t, n, f, nil, boxed(ghCfg(1, "o/a", "o/b", "x/y"), "o/a", "o/b"))
+	if err != nil {
+		t.Fatalf("a full environment is a failure: %v", err)
+	}
+	if strings.Count(out, "waits on its environment box") != 1 || !strings.Contains(out, "dispatched ^y-5 in x/y") {
+		t.Errorf("out:\n%s", out)
+	}
+}
+
+// TestFullEnvironmentHoldsUnblock: an unblock waits likewise, with no record of it written, and
+// the picks of the environment with it.
+func TestFullEnvironmentHoldsUnblock(t *testing.T) {
+	t.Parallel()
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}, failDisp: map[string]error{"r-5": fullEnv("r-5")}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 7))
+	out, err := unblockPass(t, n, rv, nil, f, 4)
+	if err != nil || strings.Count(out, "waits on its environment") != 1 || len(n.parts) != 0 ||
+		slices.ContainsFunc(n.log, func(l string) bool { return strings.Contains(l, "r-7") }) {
+		t.Errorf("err %v, parts %v, log %q, out:\n%s", err, n.parts, n.log, out)
+	}
+}
+
+// TestPreflightByEnvironment: a harness that fails its preflight in one environment holds that
+// environment's projects alone.
+func TestPreflightByEnvironment(t *testing.T) {
+	t.Parallel()
+	var out strings.Builder
+	r := &run{Pass: Pass{Rituals: quotaRituals, Out: &out, Preflight: map[string][]string{worklog.PreflightKey("box", "agy"): {"harness agy: x"}}}}
+	r.cfg = boxed(ghCfg(4, "o/a", "o/b"), "o/a")
+	if !r.preflightHolds("o/a", tier, "", "") || r.preflightHolds("o/b", tier, "", "") {
+		t.Error("the failing environment's project is not held, or another is")
+	}
+	if !strings.Contains(out.String(), "harness agy in environment box") {
+		t.Errorf("out %q", out.String())
+	}
+}

@@ -22,18 +22,21 @@ import (
 
 // TestPublishWithCommitsRefusal exercises Deps.Publish end-to-end against the engine (commit
 // tool name, Store/Date wiring) when a gate refuses the run (project is not a jj checkout): on a
-// report a refresh applied, and on one none has, which publish takes in as a refresh would.
+// report a refresh applied, and on one none has, which publish takes in as a refresh would. The run
+// is sandboxed by its harness's key or by its project's environment.
 func TestPublishWithCommitsRefusal(t *testing.T) {
 	t.Parallel()
-	for name, applied := range map[string]bool{"applied": true, "not applied yet": false} {
+	for name, c := range map[string]struct{ applied, named bool }{
+		"applied": {applied: true}, "not applied yet": {}, "not applied yet, by the environment": {named: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			testPublishRefusal(t, applied)
+			testPublishRefusal(t, c.applied, c.named)
 		})
 	}
 }
 
-func testPublishRefusal(t *testing.T, applied bool) {
+func testPublishRefusal(t *testing.T, applied, named bool) {
 	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
 	reportBytes := []byte(`{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`)
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
@@ -53,6 +56,10 @@ func testPublishRefusal(t *testing.T, applied bool) {
 	project := t.TempDir() // not a jj checkout: gateProject refuses without touching git/jj/gh
 	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}
 	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	if named {
+		d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude"}}
+		inBox(&d, "o")
+	}
 	d.Host.GH = ghExec(noRun(t))
 	d.Host.JJ = recordingJJ(t, d.Config.Vault.Repo, ghExec(noRun(t)))
 	d.Host.Git = ghExec(func(_ context.Context, args ...string) ([]byte, error) {

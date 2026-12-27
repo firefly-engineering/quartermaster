@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -23,12 +24,15 @@ func (d Deps) runs(date string) run.Deps {
 		Tracker: d.router(), Rex: d.Host.Rex,
 		JJ: run.Command("jj", d.Host.JJ), Git: run.Command("git", d.Host.Git), GH: ghRunner(d),
 		Projects: d.Config.Projects, Environment: d.Environment,
-		Settings: run.Settings{Harnesses: d.Config.Harness, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
+		Settings: run.Settings{Boxed: d.boxed, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
 			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
 			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework,
 			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
 	}
 }
+
+// boxed reports whether r's run is sandboxed (dispatch.Boxed).
+func (d Deps) boxed(r *record.Record) bool { return dispatch.Boxed(d.Config, r) }
 
 // ghRunner runs gh to publish, and reads refresh's rate-limit budget; nil when gh was not found,
 // so a refresh without gh warns of nothing here.

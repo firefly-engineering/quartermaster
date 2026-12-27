@@ -46,11 +46,11 @@ func (r *run) preflight(ctx context.Context) (map[string][]string, error) {
 			warnings[name] = w
 		}
 		if len(all[name].Failures) == 0 {
-			ev.Clear(events.PreflightKind(name), "")
+			ev.Clear(events.PreflightKind(all[name].Environment, all[name].Harness), "")
 			continue
 		}
 		failing[name] = all[name].Failures
-		ev.Raise(events.PreflightFailed(name, all[name].Failures))
+		ev.Raise(events.PreflightFailed(all[name].Environment, all[name].Harness, all[name].Failures))
 	}
 	if err := warn(out, filepath.Join(r.state.dir, warnedFile), r.clients.Now().Format(time.DateOnly), warnings); err != nil {
 		return failing, fmt.Errorf("preflight: %w", err)

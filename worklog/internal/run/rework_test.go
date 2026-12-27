@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -467,5 +468,26 @@ func TestReworkSurvivesAnUnblock(t *testing.T) {
 				t.Errorf("%d reworks, body:\n%s", len(e.calls), body)
 			}
 		})
+	}
+}
+
+// A rework whose report cannot be had, its project's environment not being built, is not given up for
+// the first implementation, even once its agent has stopped.
+func TestReworkKeptWhenItsEnvironmentFails(t *testing.T) {
+	t.Parallel()
+	e := newReworkEnv(t)
+	e.reworking()
+	e.reportIn(e.second, "second\n", publish.Report{})
+	e.stop()
+	built := e.rec.Environment
+	e.rec.Environment = environment.Set{}
+	e.v.run(e.rec)
+	if r := e.v.get("r-7"); r.WS != e.second || r.Rework == nil || r.Rework.Outcome != "" {
+		t.Fatalf("the rework was given up: %+v", r.AgentRun)
+	}
+	e.rec.Environment = built
+	e.refreshed(PublishDone)
+	if got := e.originFile("a.txt"); got != "second\n" {
+		t.Errorf("published %q", got)
 	}
 }

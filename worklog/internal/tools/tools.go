@@ -77,7 +77,7 @@ type Deps struct {
 	// around its reads and writes; nil when no project has one.
 	Beadwork *tracker.SyncedBeadwork
 	// Environment is where a sandboxed run's agent works (ADR 0032); required.
-	Environment environment.Environment
+	Environment environment.Environments
 	// Format runs a project's formatter, argv looked up on PATH, in dir, for the publisher (spec
 	// §9.2); nil runs none.
 	Format func(ctx context.Context, dir string, argv []string) error

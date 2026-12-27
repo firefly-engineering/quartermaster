@@ -65,6 +65,9 @@ type Config struct {
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
 	// run of a project with no flake of its own picks from (spec §3). None by default.
 	SandboxDevshell map[string]Devshell `toml:"sandbox_devshell"`
+	// Environment is the places a project's runs may work in (ADR 0032), keyed by name. None by
+	// default.
+	Environment map[string]Environment `toml:"environment"`
 }
 
 // Decisions is the [decisions] table (ADR 0030, spec §9.4): which backend answers a decision.
@@ -183,7 +186,7 @@ type ReworkStage struct {
 // ReviewStage is a project's `stages.review` table.
 type ReviewStage struct {
 	// Tier is the reviewer's, ReviewTier when "". A model that may run it needs a channel on a
-	// harness that sets sandbox.
+	// harness that can be sandboxed (Config.CanBox).
 	Tier string `toml:"tier"`
 	// Docs are the project's design documents the reviewer is given, as trunk has them: files or
 	// directories, relative to the repository's root. DefaultReviewDocs when nil; those that do
@@ -521,7 +524,7 @@ type Harness struct {
 	Command string   `toml:"command"` // the one word typed to start it; empty means Kind
 	Args    []string `toml:"args"`    // the arguments every model of the harness shares; a channel's follow
 	// SandboxCommand is the program of a sandboxed launch (a worker's or a reviewer's), one word
-	// as Command is; empty means Program. Only with Sandbox.
+	// as Command is; empty means Program. Only with Sandbox or a playpen environment.
 	SandboxCommand string `toml:"sandbox_command"`
 	// Account is the login the harness draws on, which bosun paces the quota of (ADR 0020);
 	// empty means Kind, so every harness of a kind shares one quota. Harnesses of one account
@@ -531,16 +534,17 @@ type Harness struct {
 	// dispatch adds its checkout there, so agy does not ask about it (package trust). Empty leaves
 	// agy to ask.
 	TrustFile string `toml:"trust_file"`
-	// Sandbox is "playpen" to run every fresh dispatch on the harness inside playpen (ADR 0025);
-	// empty runs it unconfined. Only kinds claude and antigravity may set it. Session agents are
-	// never wrapped.
+	// Sandbox is the deprecated form of a playpen environment: "playpen" runs inside playpen every
+	// fresh dispatch on the harness whose project names no environment (ADR 0025, ADR 0032); empty
+	// runs it unconfined. Whether a run is sandboxed is Config.Boxed's to say, never this key's. Only kinds
+	// claude and antigravity may set it. Session agents are never wrapped.
 	Sandbox string `toml:"sandbox"`
 	// SandboxToolchain is absolute paths every policy generated for the harness grants read-only
 	// as toolchain roots, beside its program: for a launcher, as Homebrew's agy, whose real binary
-	// lives elsewhere. Only with Sandbox.
+	// lives elsewhere. Only with Sandbox or a playpen environment.
 	SandboxToolchain []string `toml:"sandbox_toolchain"`
 	// SandboxArgs is arguments added only to a sandboxed launch of the harness (a worker's or a
-	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox.
+	// reviewer's), after Args and before the channel's Args (spec §3, §9.2). Only with Sandbox or a playpen environment.
 	SandboxArgs []string `toml:"sandbox_args"`
 }
 
@@ -716,12 +720,18 @@ type Project struct {
 	// `<owner>/*` table's, else has none but implementing and publishing.
 	Stages *Stages `toml:"stages"`
 	// SandboxCheckout is how a sandboxed run's checkout is made (ADR 0025): CheckoutClone, the
-	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed harness.
+	// default when "", or CheckoutWorkspace. It has no effect on an unsandboxed run.
 	SandboxCheckout string `toml:"sandbox_checkout"`
 	// SandboxDevshell is the devshells a sandboxed run gets, in order, ahead of the project's own
 	// flake (spec §3): each the name of a [sandbox_devshell] entry, or a flake reference. Nil has
 	// none.
 	SandboxDevshell []string `toml:"sandbox_devshell"`
+	// Environment names the [environment.<name>] the project's runs work in (ADR 0032). "" inherits
+	// the owner's `<owner>/*` table's, else leaves it to each harness's sandbox.
+	Environment string `toml:"environment"`
+	// Needs is what a run of the project must be able to do inside its environment, each one of
+	// environment.Needs. Nil inherits the owner's; an explicit empty list needs nothing.
+	Needs []string `toml:"needs"`
 }
 
 // The values of a project's sandbox_checkout (ADR 0025).
@@ -827,6 +837,12 @@ func (p Projects) Project(repo string) Project {
 		if r.SandboxDevshell != nil {
 			pr.SandboxDevshell = r.SandboxDevshell
 		}
+		if r.Environment != "" {
+			pr.Environment = r.Environment
+		}
+		if r.Needs != nil {
+			pr.Needs = r.Needs
+		}
 	}
 	if _, off := lookupFold(p.PrivateOff, repo); off {
 		pr.Private = nil
@@ -881,12 +897,6 @@ func (c Config) DefaultAccounts() []string {
 // else its owner wildcard's (`projects."<owner>/*"`), else every non-reserved account.
 func (c Config) AccountsFor(repo string) []string {
 	return c.effectiveAccounts(c.Projects.Project(repo).Accounts)
-}
-
-// WildcardAccounts is the effective perimeter of the `<owner>/*` table for owner: its own
-// `accounts` when set, else every non-reserved account.
-func (c Config) WildcardAccounts(owner string) []string {
-	return c.effectiveAccounts(c.Projects.Wildcards[owner].Accounts)
 }
 
 func (c Config) effectiveAccounts(explicit []string) []string {
@@ -975,6 +985,9 @@ func Load(opts Options) (Config, error) {
 	if err := validateModels(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateEnvironments(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateAccounts(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1048,6 +1061,8 @@ func decodeFile(path string, required bool, cfg *Config) error {
 		Bosun     *Bosun                    `toml:"bosun"`
 		Stages    *StageSettings            `toml:"stages"`
 		Decisions *Decisions                `toml:"decisions"`
+
+		Environment map[string]Environment `toml:"environment"`
 	}{Decisions: &cfg.Decisions, Stages: &cfg.Stages, Bosun: &cfg.Bosun, Refresh: &cfg.Refresh, Publish: &cfg.Publish, Playpen: &cfg.Playpen, Review: &cfg.Review, Vault: &cfg.Vault, Dispatch: &cfg.Dispatch, Quota: &cfg.Quota}
 	md, err := toml.Decode(string(b), &file)
 	if err != nil {
@@ -1075,6 +1090,7 @@ func decodeFile(path string, required bool, cfg *Config) error {
 	cfg.Linear = file.Linear
 	cfg.Rituals = file.Rituals
 	cfg.SandboxDevshell = file.Devshell
+	cfg.Environment = file.Environment
 	for _, key := range slices.Sorted(maps.Keys(file.Projects)) {
 		v := file.Projects[key]
 		if key == "root" {
@@ -1156,12 +1172,14 @@ func validateHarnesses(cfg Config) error {
 		if cmd := cfg.Harness[name].Command; strings.ContainsFunc(cmd, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.command %q has whitespace: it is one word, and its arguments go in args", name, cmd)
 		}
+		// A playpen environment may run the harness for one project or another.
+		boxed := cfg.Harness[name].Sandbox != "" || cfg.playpenConfigured()
 		sc := cfg.Harness[name].SandboxCommand
 		if strings.ContainsFunc(sc, unicode.IsSpace) {
 			return fmt.Errorf("harness.%s.sandbox_command %q has whitespace: it is one word, and its arguments go in sandbox_args", name, sc)
 		}
-		if sc != "" && cfg.Harness[name].Sandbox == "" {
-			return fmt.Errorf("harness.%s.sandbox_command is for a sandboxed harness: set sandbox", name)
+		if sc != "" && !boxed {
+			return fmt.Errorf("harness.%s.sandbox_command %w", name, errNotBoxed)
 		}
 		if f := cfg.Harness[name].TrustFile; f != "" && kind != quota.KindAntigravity {
 			return fmt.Errorf("harness.%s.trust_file is for an antigravity harness: kind %q has none", name, kind)
@@ -1170,14 +1188,14 @@ func validateHarnesses(cfg Config) error {
 		case sb == "":
 		case sb != SandboxPlaypen:
 			return fmt.Errorf("harness.%s.sandbox %q: the one sandbox is %q", name, sb, SandboxPlaypen)
-		case kind != quota.KindClaude && kind != quota.KindAntigravity:
+		case !boxedKind(kind):
 			return fmt.Errorf("harness.%s.sandbox is for a claude or antigravity harness: playpen cannot run kind %q (ADR 0025)", name, kind)
 		}
-		if tc := cfg.Harness[name].SandboxToolchain; len(tc) != 0 && cfg.Harness[name].Sandbox == "" {
-			return fmt.Errorf("harness.%s.sandbox_toolchain is for a sandboxed harness: set sandbox", name)
+		if tc := cfg.Harness[name].SandboxToolchain; len(tc) != 0 && !boxed {
+			return fmt.Errorf("harness.%s.sandbox_toolchain %w", name, errNotBoxed)
 		}
-		if sa := cfg.Harness[name].SandboxArgs; len(sa) != 0 && cfg.Harness[name].Sandbox == "" {
-			return fmt.Errorf("harness.%s.sandbox_args is for a sandboxed harness: set sandbox", name)
+		if sa := cfg.Harness[name].SandboxArgs; len(sa) != 0 && !boxed {
+			return fmt.Errorf("harness.%s.sandbox_args %w", name, errNotBoxed)
 		}
 		if base, k, ok := counterOf(name); ok && k > 1 {
 			if _, other := cfg.Harness[base]; other {
@@ -1329,7 +1347,6 @@ func validateDecisions(d Decisions) error {
 			return fmt.Errorf("decisions.%s is %v: want the least probability an answer needs, above 0 and at most 1", t.key, *t.is)
 		}
 	}
-	noProgram := func(argv []string) bool { return len(argv) == 0 || argv[0] == "" }
 	notAmount := func(f float64) bool { return !(f > 0) || math.IsInf(f, 0) } // a NaN too
 	if g := d.Gemini; g != nil {
 		switch {
@@ -1390,7 +1407,7 @@ func validateAccounts(cfg Config) error {
 			key  string
 			argv []string
 		}{{"model_minter", a.ModelMinter}, {"github_minter", a.GitHubMinter}} {
-			if key, argv := m.key, m.argv; len(argv) == 0 || argv[0] == "" {
+			if key, argv := m.key, m.argv; noProgram(argv) {
 				return fmt.Errorf("harness.%s.sandbox: account.%s.%s is not set: a sandboxed run mints its tokens through it (ADR 0025)",
 					name, strconv.Quote(h.AccountName()), key)
 			}
@@ -1438,32 +1455,34 @@ func validateAccounts(cfg Config) error {
 		return err
 	}
 	allTiers := append([]string{DefaultTier}, tiers...)
-	if err := checkPerimeter(cfg, "default perimeter (non-reserved accounts)", accountSet(cfg.DefaultAccounts()), allTiers); err != nil {
+	if err := checkPerimeter(cfg, "default perimeter (non-reserved accounts)", accountSet(cfg.DefaultAccounts()), allTiers, nil); err != nil {
 		return err
 	}
-	for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
-		if err := checkPerimeter(cfg, "projects."+strconv.Quote(owner+"/*"), accountSet(cfg.WildcardAccounts(owner)), allTiers); err != nil {
+	for _, key := range cfg.Projects.Keys() {
+		at := "projects." + strconv.Quote(key)
+		if err := checkPerimeter(cfg, at, cfg.AllowedAccounts(key), allTiers, nil); err != nil {
 			return err
 		}
-	}
-	for _, repo := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
-		if err := checkPerimeter(cfg, "projects."+strconv.Quote(repo), cfg.AllowedAccounts(repo), allTiers); err != nil {
-			return err
+		if name, env := cfg.EnvironmentOf(key); env.Kind == KindPlaypen {
+			if err := checkPerimeter(cfg, at, cfg.AllowedAccounts(key), allTiers, cfg.Boxable); err != nil {
+				return fmt.Errorf("%w that its environment %q can run: that takes a claude or antigravity harness whose account sets model_minter and github_minter", err, name)
+			}
 		}
 	}
 	return nil
 }
 
 // checkPerimeter reports an error naming where and tier if any tier in tiers has no model at or
-// above its minimum with a channel whose account is in allowed.
-func checkPerimeter(cfg Config, where string, allowed map[string]bool, tiers []string) error {
+// above its minimum with a channel whose account is in allowed and whose harness, by name, may run;
+// a nil may is any.
+func checkPerimeter(cfg Config, where string, allowed map[string]bool, tiers []string, may func(harness string) bool) error {
 	for _, tier := range tiers {
 		min := cfg.MinimumFor(tier)
 		from := slices.IndexFunc(cfg.Models, func(m Model) bool { return m.Name == min })
 		covered := false
 		for i := from; i >= 0 && i < len(cfg.Models) && !covered; i++ {
 			for _, ch := range cfg.Models[i].Channels {
-				if allowed[cfg.Harness[ch.Harness].AccountName()] {
+				if allowed[cfg.Harness[ch.Harness].AccountName()] && (may == nil || may(ch.Harness)) {
 					covered = true
 					break
 				}
@@ -1611,8 +1630,8 @@ func validateStages(cfg Config) error {
 				if !slices.Contains(tiers, tier) {
 					return fmt.Errorf("%s.stages.rework.tier %q: not a tier; want one of %s", where, tier, strings.Join(tiers, ", "))
 				}
-				if !cfg.sandboxedTier(tier) {
-					return fmt.Errorf("%s.stages.rework: no model that may run tier %s has a channel on a harness that sets sandbox: the rework runs sandboxed", where, tier)
+				if !cfg.sandboxedTier(key, tier) {
+					return fmt.Errorf("%s.stages.rework: no model that may run tier %s has a channel on a harness that is sandboxed there (its environment's, or one that sets sandbox): the rework runs sandboxed", where, tier)
 				}
 			}
 		}
@@ -1628,8 +1647,8 @@ func validateStages(cfg Config) error {
 		if !slices.Contains(tiers, tier) {
 			return fmt.Errorf("%s%s.tier %q: not a tier; want one of %s", where, from, tier, strings.Join(tiers, ", "))
 		}
-		if !cfg.sandboxedTier(tier) {
-			return fmt.Errorf("%s%s: no model that may run tier %s has a channel on a harness that sets sandbox: the reviewer runs sandboxed", where, from, tier)
+		if !cfg.sandboxedTier(key, tier) {
+			return fmt.Errorf("%s%s: no model that may run tier %s has a channel on a harness that is sandboxed there (its environment's, or one that sets sandbox): the reviewer runs sandboxed", where, from, tier)
 		}
 		for _, d := range r.Docs {
 			// A leading `:` is git's pathspec magic.
@@ -1641,7 +1660,8 @@ func validateStages(cfg Config) error {
 	})
 }
 
-// deprecations is a warning for each project table that sets a deprecated key.
+// deprecations is a warning for each project table that sets a deprecated key, and one for the
+// harnesses that set sandbox.
 func deprecations(cfg Config) []string {
 	var out []string
 	_ = eachProject(cfg.Projects, func(key string, pr Project) error {
@@ -1650,6 +1670,9 @@ func deprecations(cfg Config) []string {
 		}
 		return nil
 	})
+	if w := deprecatedSandbox(cfg); w != "" {
+		out = append(out, w)
+	}
 	return out
 }
 
@@ -1668,22 +1691,19 @@ func githubLogin(s string) bool {
 }
 
 // sandboxedTier reports whether a model that may run tier, its minimum or one ranked above it,
-// has a channel on a harness that sets sandbox.
-func (c Config) sandboxedTier(tier string) bool {
+// has a channel a run of the project or owner table key is sandboxed on.
+func (c Config) sandboxedTier(key, tier string) bool {
 	from := slices.IndexFunc(c.Models, func(m Model) bool { return m.Name == c.MinimumFor(tier) })
 	if from < 0 {
 		return false
 	}
 	for _, m := range c.Models[from:] {
-		if slices.ContainsFunc(m.Channels, c.Sandboxed) {
+		if slices.ContainsFunc(m.Channels, func(ch Channel) bool { return c.CanBox(key, ch.Harness) }) {
 			return true
 		}
 	}
 	return false
 }
-
-// Sandboxed reports whether ch runs on a harness that sets sandbox.
-func (c Config) Sandboxed(ch Channel) bool { return c.Harness[ch.Harness].Sandbox != "" }
 
 // validateRituals checks every ritual (ADR 0019): a unique name that makes an item id, a scope
 // that names a configured harness or a project, a check to run, an action to show, and a
@@ -1784,6 +1804,16 @@ func expandPaths(cfg *Config, home string) error {
 	}
 	if w := cfg.Bosun.Wake; w != "" && !filepath.IsAbs(w) {
 		return fmt.Errorf("bosun.wake %q is not an absolute path", w)
+	}
+	for name, e := range cfg.Environment {
+		if c := e.Command; strings.ContainsRune(c, '/') || c == "~" { // a bare name, as playpen.command
+			v, err := expand(c, home)
+			if err != nil {
+				return fmt.Errorf("environment.%s.command: %w", name, err)
+			}
+			e.Command = v
+			cfg.Environment[name] = e
+		}
 	}
 	for name, h := range cfg.Harness {
 		v, err := expand(h.TrustFile, home)

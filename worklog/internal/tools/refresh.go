@@ -148,7 +148,7 @@ func (d Deps) reconciler(date string) refresh.Reconciler {
 		KeptTabs:     &refresh.KeptTabs{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.KeptTabAfter), Now: d.Now},
 		BlockedPanes: &refresh.BlockedPanes{Dir: d.StateDir, After: time.Duration(d.Config.Refresh.BlockedAfter), Now: d.Now},
 		Tracker:      trk, Rex: runs.Rex, JJ: runs.JJ, Git: runs.Git, GH: runs.GH,
-		Projects: runs.Projects, TrustFiles: d.Config.TrustFiles(), Environment: runs.Environment, Models: d.Config.Models,
+		Projects: runs.Projects, TrustFiles: d.Config.TrustFiles(), Environment: runs.Environment, Models: d.Config.Models, Harnesses: d.Config.Harness,
 		Sources: trk,
 		Run:     runs.Settings,
 	}

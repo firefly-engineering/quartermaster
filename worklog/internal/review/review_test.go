@@ -237,15 +237,23 @@ func TestCommentsToSandboxedWorker(t *testing.T) {
 		name  string
 		alive bool
 		ws    string
+		named bool // sandboxed by its project's environment, not its harness's key
 	}{
-		{"alive idle pane", true, "/ws/o/r/issue-3"},
-		{"gone pane", false, "/ws/o/r/issue-3"},
-		{"gone session pane on sandboxed harness", false, ""},
+		{"alive idle pane", true, "/ws/o/r/issue-3", false},
+		{"alive idle pane, by the environment", true, "/ws/o/r/issue-3", true},
+		{"gone pane", false, "/ws/o/r/issue-3", false},
+		{"gone session pane on sandboxed harness", false, "", false},
+		{"gone session pane, by the environment", false, "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := setupSandboxed(t, tc.ws)
+			if tc.named {
+				f.v.Config.Harness["box"] = config.Harness{Kind: "claude"}
+				f.v.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
+				f.v.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: "box"}}
+			}
 			if !tc.alive {
 				f.rex.Edit(func(s *rextest.State) { s.Sessions = nil; s.Workspace("wZ", "r") })
 			}

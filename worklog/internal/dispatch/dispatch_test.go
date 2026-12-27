@@ -1384,17 +1384,18 @@ type box struct {
 	at   sandbox.Paths
 }
 
-func (b *box) now() environment.Environment { return sandbox.New(b.d.Config, b.host, b.at) }
-
-func (b *box) Allows() environment.Allows { return b.now().Allows() }
-func (b *box) Preflight(harness string) (failures, warnings []string) {
-	return b.now().Preflight(harness)
+func (b *box) now() environment.Environments {
+	return sandbox.Environments(b.d.Config, b.host, func(command string) sandbox.Paths {
+		at := b.at
+		at.Exe = command
+		return at
+	})
 }
+
+func (b *box) For(repo string) (environment.Environment, error)     { return b.now().For(repo) }
+func (b *box) Named(name string) (environment.Environment, error)   { return b.now().Named(name) }
 func (b *box) Collect(c environment.Checkout) environment.Collected { return b.now().Collect(c) }
 func (b *box) Remove(c environment.Checkout) []string               { return b.now().Remove(c) }
-func (b *box) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
-	return b.now().Prepare(ctx, r)
-}
 
 // inEnvironment makes the fixture's harness a claude one that runs in a fake environment, with
 // nothing of playpen: o/r has a trunk and an origin to clone.
@@ -1490,10 +1491,39 @@ func TestFreshSandboxPreflight(t *testing.T) {
 
 // A sandboxed harness's fresh agent is typed as playpen's run of the harness's program, by its
 // absolute path, with the generated policy and the project's profile.
+// It is the same line whether the harness's sandbox key says so or the project's environment does.
 func TestFreshSandboxed(t *testing.T) {
 	t.Parallel()
+	for name, by := range map[string]func(*fixture){
+		"by the sandbox key": func(*fixture) {},
+		"by the project's environment": func(f *fixture) {
+			f.names(config.Environment{Kind: config.KindPlaypen})
+		},
+		"by an environment with a playpen of its own": func(f *fixture) {
+			f.names(config.Environment{Kind: config.KindPlaypen, Command: f.d.Config.Playpen.Command})
+			f.d.Config.Playpen.Command = "/no/playpen"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testFreshSandboxed(t, by)
+		})
+	}
+}
+
+// names has o/r's owner name an environment, box, as env, and drops the harness's sandbox key.
+func (f *fixture) names(env config.Environment) {
+	h := f.d.Config.Harness["glm"]
+	h.Sandbox = ""
+	f.d.Config.Harness["glm"] = h
+	f.d.Config.Environment = map[string]config.Environment{"box": env}
+	f.d.Config.Projects.Wildcards = map[string]config.Project{"o": {Environment: "box"}}
+}
+
+func testFreshSandboxed(t *testing.T, by func(*fixture)) {
 	f := newFixture(t)
 	playpen, claude, dir := f.sandboxed(t)
+	by(f)
 	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -2295,7 +2325,11 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	ctx := context.Background()
 	// Another run of the project, whose agent has not reported yet.
 	other := environment.Run{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-12", Path: t.TempDir()}, Harness: "glm"}
-	before, err := f.box.Prepare(ctx, other)
+	env, err := f.box.For("o/r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := env.Prepare(ctx, other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2319,7 +2353,7 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	// Bounds a wait for a lock that was kept; long, as it covers all of Prepare on a busy machine.
 	short, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	again, err := f.box.Prepare(short, other)
+	again, err := env.Prepare(short, other)
 	if err != nil {
 		t.Fatalf("the failed dispatch kept the profile's lock: %v", err)
 	}

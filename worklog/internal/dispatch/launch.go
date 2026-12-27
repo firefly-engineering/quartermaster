@@ -24,7 +24,8 @@ type launch struct {
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
 	// either is none.
 	pane, prevWS string
-	// tier and previous pick the channel; sandboxed leaves only the sandboxed ones to pick from.
+	// tier and previous pick the channel; sandboxed leaves only the sandboxed ones to pick from, as
+	// an environment with a boundary that the project names does.
 	tier      string
 	previous  channel.Previous
 	sandboxed bool
@@ -73,11 +74,11 @@ func (u *unprompted) Error() string {
 
 func (u *unprompted) Unwrap() error { return u.err }
 
-// launch starts l's agent. In order: the channel, its preflight and l.check, which refuse before
-// anything is closed or made; the tabs of the agents before, under CloseTab's guards; the
-// project's workspace and the agent's name, which the close may have freed; l.prepare; the agent,
-// in its environment, given its files, when its harness is sandboxed; l.claim; the prompt. An *unprompted error is a
-// prompt that was not taken.
+// launch starts l's agent. In order: the channel, whether its environment is fit for the project
+// (Unfit), its preflight and l.check, which refuse before anything is closed or made; the tabs of
+// the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
+// the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
+// is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken.
 func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	var none launched
 	project := d.Config.Projects.Project(l.repo)
@@ -87,24 +88,42 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	case d.Host.Rex.Run == nil:
 		return none, errors.New("rex not found on PATH")
 	}
+	// A reviewer only reads, in a local playpen, so what its project needs of an environment is not
+	// asked of it (ADR 0032). A project whose environment is the host has none (config).
+	name, _ := d.Config.EnvironmentOf(l.repo)
+	if name != "" && !l.review {
+		if err := Unfit(d.Config, d.Environment, l.repo, ""); err != nil {
+			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+		}
+	}
 	cfg, needs := d.Config, "a channel"
-	if l.sandboxed {
-		cfg.Models, needs = sandboxedModels(cfg), "a sandboxed channel"
+	// The environment a project names decides for every harness, so none need be known yet.
+	if l.sandboxed || name != "" && d.Config.Boxed(l.repo, "") {
+		cfg.Models, needs = sandboxedModels(cfg, l.repo), "a sandboxed channel"
 	}
 	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, l.repo, l.tier, l.previous)
 	if err != nil {
 		return none, fmt.Errorf("%s: the agent needs %s to start on: %w", l.id, needs, err)
 	}
 	harness := on.Harness
-	boxed := harness.Sandbox != ""
+	boxed := d.Config.Boxed(l.repo, on.HarnessName)
 	if l.sandboxed && !boxed {
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
 	}
+	if name == "" && !l.review {
+		if err := Unfit(d.Config, d.Environment, l.repo, on.HarnessName); err != nil {
+			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+		}
+	}
+	var env environment.Environment // a sandboxed run's
 	if boxed {
 		if d.Environment == nil {
 			return none, fmt.Errorf("%s: not dispatched: no environment to sandbox its agent in", l.id)
 		}
-		if lacks, _ := d.Environment.Preflight(on.HarnessName); len(lacks) > 0 {
+		if env, err = d.Environment.For(l.repo); err != nil {
+			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+		}
+		if lacks, _ := env.Preflight(on.HarnessName); len(lacks) > 0 {
 			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
 		}
 	}
@@ -167,7 +186,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		s = newSession(rec, on, l.ws, reused)
 	}
 
-	// A sandboxed harness starts through its environment, its program and arguments last on the
+	// A sandboxed run's agent starts through its environment, its program and arguments last on the
 	// launch line. The environment is told once the agent has reported its first status.
 	args := on.Argv()
 	started := func() {}
@@ -176,7 +195,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	// the wait.
 	var over []func([]byte) error
 	if boxed {
-		line, err := d.Environment.Prepare(ctx, environment.Run{
+		line, err := env.Prepare(ctx, environment.Run{
 			Checkout: CheckoutAt(l.ws),
 			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.
@@ -231,14 +250,14 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	return out, nil
 }
 
-// sandboxedModels is cfg's models with only their channels on a sandboxed harness. Every model
-// stays, so the ranks hold; one left with none has nothing to resolve to.
-func sandboxedModels(cfg config.Config) []config.Model {
+// sandboxedModels is cfg's models with only their channels a run of repo is sandboxed on. Every
+// model stays, so the ranks hold; one left with none has nothing to resolve to.
+func sandboxedModels(cfg config.Config, repo string) []config.Model {
 	out := make([]config.Model, len(cfg.Models))
 	for i, m := range cfg.Models {
 		out[i] = config.Model{Name: m.Name}
 		for _, ch := range m.Channels {
-			if cfg.Sandboxed(ch) {
+			if cfg.CanBox(repo, ch.Harness) {
 				out[i].Channels = append(out[i].Channels, ch)
 			}
 		}

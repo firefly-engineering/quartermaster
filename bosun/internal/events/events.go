@@ -56,8 +56,15 @@ func QuotaKind(account, pool string) Kind {
 }
 
 // PreflightKind is the kind of the event of a sandboxed harness failing its preflight:
-// `preflight-<harness>`, sanitised as [Project] does, with no repo.
-func PreflightKind(harness string) Kind { return Kind("preflight-" + Project(harness)) }
+// `preflight-<harness>`, or `preflight-<harness>-in-<environment>` when it fails in a configured
+// environment, sanitised as [Project] does, with no repo.
+func PreflightKind(environment, harness string) Kind {
+	k := "preflight-" + Project(harness)
+	if environment != "" {
+		k += "-in-" + Project(environment)
+	}
+	return Kind(k)
+}
 
 // stalePrefix starts the kind of the event of a ready issue that stays skipped.
 const stalePrefix = "stale-"
@@ -413,15 +420,19 @@ func RefreshFailed(err error) Event {
 		line(first, 160))}
 }
 
-// PreflightFailed is the event of harness failing its preflight with the lines failures. It
-// belongs to no project: its record has no repo, `bosun-preflight-<harness>`.
-func PreflightFailed(harness string, failures []string) Event {
+// PreflightFailed is the event of harness failing its preflight in environment, "" for its own
+// sandbox key's, with the lines failures. It belongs to no project: its record has no repo.
+func PreflightFailed(environment, harness string, failures []string) Event {
 	why := make([]string, len(failures))
 	for i, f := range failures {
 		why[i] = strings.TrimPrefix(f, "harness "+harness+": ")
 	}
-	return Event{Kind: PreflightKind(harness), Title: fmt.Sprintf("bosun holds dispatches to harness %s, its preflight fails: %s; fix it, the next tick checks again",
-		line(harness, 60), line(strings.Join(why, "; "), 200))}
+	name := harness
+	if environment != "" {
+		name += " in environment " + environment
+	}
+	return Event{Kind: PreflightKind(environment, harness), Title: fmt.Sprintf("bosun holds dispatches to harness %s, its preflight fails: %s; fix it, the next tick checks again",
+		line(name, 60), line(strings.Join(why, "; "), 200))}
 }
 
 // Stale is the event of the ready issue ref of project repo, whose records have the id id, being

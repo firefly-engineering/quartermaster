@@ -118,7 +118,7 @@ func TestChoose(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := refs(choose(tt.cs, tt.s)); !slices.Equal(got, tt.want) {
+			if got := refs(slices.DeleteFunc(tt.cs, func(c candidate) bool { return !tt.s.take(c) })); !slices.Equal(got, tt.want) {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})

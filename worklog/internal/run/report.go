@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"sync"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
@@ -53,10 +54,12 @@ func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string
 		return reportRead{reason: fmt.Sprintf("report skipped: the report is over %d bytes", publish.MaxReportSize), refused: true}
 	case errors.As(err, new(environment.FileRefusal)):
 		return reportRead{reason: "report skipped: the report path is a symlink or not a regular file", refused: true}
-	case err != nil:
-		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
+	case err != nil: // the environment's failure, not the worker's
+		return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: true}
 	}
-	rep, err := publish.ParseReport(data, func(name string) error { return bookmarkOf(ctx, run, name) })
+	// Listed once, for the first bookmark: a listing may be a round trip to the run's environment.
+	branches := sync.OnceValues(func() ([]string, error) { return run.Branches(ctx) })
+	rep, err := publish.ParseReport(data, func(name string) error { return bookmarkOf(branches, name) })
 	if err != nil {
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: errors.Is(err, errUnchecked)}
 	}
@@ -79,9 +82,9 @@ func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string
 // errUnchecked is a bookmark that could not be checked.
 var errUnchecked = errors.New("it could not be checked")
 
-// bookmarkOf asks whether name is one of the bookmarks of run.
-func bookmarkOf(ctx context.Context, run environment.Collected, name string) error {
-	have, err := run.Branches(ctx)
+// bookmarkOf asks whether name is one of a run's branches.
+func bookmarkOf(branches func() ([]string, error), name string) error {
+	have, err := branches()
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUnchecked, err)
 	}

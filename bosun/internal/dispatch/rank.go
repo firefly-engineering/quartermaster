@@ -93,26 +93,25 @@ type slots struct {
 	project map[string]int // by repo: what is left of its own cap
 }
 
-// choose walks cs, ranked, and returns those the caps admit. An implement candidate takes a
-// slot of the global cap and one of its project's; a triage candidate, which holds no fresh
-// workspace, only one of the global cap. A candidate that finds a cap full is passed over, not
-// the end of the walk: a later one may belong to a project with room.
-func choose(cs []candidate, s slots) []candidate {
-	var picked []candidate
-	for _, c := range cs {
-		if s.global <= 0 {
-			break
-		}
-		if c.kind == implement {
-			if s.project[c.repo] <= 0 {
-				continue
-			}
-			s.project[c.repo]--
-		}
-		s.global--
-		picked = append(picked, c)
+// take takes the slots of c, reporting false, with none taken, when a cap is full. An implement
+// candidate takes a slot of the global cap and one of its project's; a triage candidate, which
+// holds no fresh workspace, only one of the global cap.
+func (s *slots) take(c candidate) bool {
+	if s.global <= 0 || c.kind == implement && s.project[c.repo] <= 0 {
+		return false
 	}
-	return picked
+	s.add(c, -1)
+	return true
+}
+
+// giveBack returns the slots take took for c.
+func (s *slots) giveBack(c candidate) { s.add(c, 1) }
+
+func (s *slots) add(c candidate, n int) {
+	s.global += n
+	if c.kind == implement {
+		s.project[c.repo] += n
+	}
 }
 
 // mentions reports whether text names issue is: by its ref (`o/r#7`, `acme/ENG-12`), by its URL,

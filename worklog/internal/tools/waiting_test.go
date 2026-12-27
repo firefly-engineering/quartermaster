@@ -69,16 +69,39 @@ func TestStageIsShown(t *testing.T) {
 // A sandboxed, unattended record whose pane reports blocked stays out of attention's in_session,
 // the dashboard's Waiting on you (WaitsOnDeveloper / blocked: true) and the pulse's OnYou until
 // it has been blocked longer than refresh.blocked_after; past it, it appears in all of them.
-// Attended and unsandboxed records appear on the first reconcile.
+// Attended and unsandboxed records appear on the first reconcile. A run is sandboxed by its
+// harness's key or by its project's environment, all the same.
 func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 	t.Parallel()
+	t.Run("by the sandbox key", func(t *testing.T) {
+		t.Parallel()
+		testBlockedGrace(t, func(d *Deps) {
+			d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}}
+		})
+	})
+	t.Run("by the project's environment", func(t *testing.T) {
+		t.Parallel()
+		testBlockedGrace(t, func(d *Deps) {
+			d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude"}, "plain": {Kind: "claude"}}
+			inBox(d, "acme")
+		})
+	})
+}
+
+// inBox has owner name an environment of kind playpen, which alone sandboxes its runs.
+func inBox(d *Deps, owner string) {
+	d.Config.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
+	d.Config.Projects.Wildcards = map[string]config.Project{owner: {Environment: "box"}}
+}
+
+func testBlockedGrace(t *testing.T, sandboxed func(*Deps)) {
 	t0 := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	now := t0
 
 	const (
 		wsUnattended = "/ws/acme/web/issue-1"
 		wsAttended   = "/ws/acme/web/issue-2"
-		wsPlain      = "/ws/acme/web/issue-3"
+		wsPlain      = "/ws/other/web/issue-3"
 	)
 	h := newFakeRex(t,
 		rexAgent("claude", "web-1", "blocked", wsUnattended, 1),
@@ -94,10 +117,7 @@ func TestSandboxedUnattendedBlockedGrace(t *testing.T) {
 			"state: IN_PROGRESS\nkind: issue\ntitle: unsandboxed worker\nrepo: acme/web\npane: w1/p3\nws: "+wsPlain+"\nharness: plain\nphase: working\nunattended: true\n", "", ""),
 	}
 	d := sendDeps(t, recs, h)
-	d.Config.Harness = map[string]config.Harness{
-		"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
-		"plain": {Kind: "claude"},
-	}
+	sandboxed(&d)
 	d.Config.Refresh.BlockedAfter = config.Duration(2 * time.Minute)
 	d.StateDir = t.TempDir()
 	d.Now = func() time.Time { return now }

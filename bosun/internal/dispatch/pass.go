@@ -97,8 +97,9 @@ type Pass struct {
 	// Quota paces each quota (ADR 0020, ADR 0024): a pick, batch or unblock is held back when no
 	// channel that may run its tier has headroom. Nil paces none.
 	Quota Quota
-	// Preflight is the harnesses whose sandboxed launch lacks something this tick, each with what
-	// it lacks: work that would resolve to one is held back (preflight.go).
+	// Preflight is the harnesses whose sandboxed launch lacks something this tick, by
+	// worklog.PreflightKey, each with what it lacks: work that would resolve to one is held back
+	// (preflight.go).
 	Preflight map[string][]string
 	// Ready keeps the ready issues of each GitHub project between passes, so a pass asks GitHub
 	// for the changes since the last one (package readystate). Nil lists in full every pass. The
@@ -242,7 +243,9 @@ func (r *run) holdPicks(repos []string) bool {
 }
 
 // pick is step 3: it lists the issues of the opted-in projects and starts the first of them that
-// the slots left admit.
+// the slots left admit. One that finds a cap full is passed over, not the end of the walk: a later
+// one may belong to a project with room. So is one whose environment is full, whose slot goes to
+// the next.
 func (r *run) pick(ctx context.Context, repos []string, left slots) {
 	var cs []candidate
 	for _, repo := range repos {
@@ -259,9 +262,15 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 			r.triaged[c.repo] = triagePending // until it runs: a cap may leave it to the next pass
 		}
 	}
-	for _, c := range choose(cs, left) {
+	for _, c := range cs {
+		if c.kind == implement && r.full[r.environmentKey(c.repo)] || !left.take(c) {
+			continue
+		}
 		err := c.run(ctx)
 		switch {
+		case errors.Is(err, worklog.ErrFull):
+			left.giveBack(c)
+			r.waitsOnEnvironment(c.repo, err)
 		case err == nil && c.kind == triage:
 			r.triaged[c.repo] = triageStarted
 		case err != nil && c.kind == triage:
@@ -278,9 +287,29 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 	}
 }
 
+// environmentKey tells the environment of project repo's runs from every other: its name, or the
+// project alone when the worklog named none.
+func (r *run) environmentKey(repo string) string {
+	return cmp.Or(r.cfg.Projects[repo].Environment, repo)
+}
+
+// waitsOnEnvironment keeps that the environment of project repo's runs is full, as the worklog's
+// refusal err says, and says so: once, as nothing more is dispatched into it this pass.
+func (r *run) waitsOnEnvironment(repo string, err error) {
+	if r.full == nil {
+		r.full = map[string]bool{}
+	}
+	r.full[r.environmentKey(repo)] = true
+	first, _, _ := strings.Cut(err.Error(), "\n")
+	if err := r.say(fmt.Sprintf("dispatch: %s waits on its environment %s: %s", repo, r.cfg.Projects[repo].Environment, first)); err != nil {
+		r.report(err)
+	}
+}
+
 // skipped keeps that the ready issue ref of project repo was skipped for reason, which is
-// unexpected. Every skip that is not said here is an expected one: a cap, a quota, a preflight,
-// an open blocker, a claimed record, a ritual, or its project switched off.
+// unexpected. Every skip that is not said here is an expected one: a cap, an environment's
+// included, a quota, a preflight, an open blocker, a claimed record, a ritual, or its project
+// switched off.
 func (r *run) skipped(ref tracker.Ref, repo, reason string) {
 	r.skips = append(r.skips, stale.Skip{Ref: ref.String(), ID: vocab.RecordID(ref), Repo: repo, Reason: reason})
 }
@@ -337,6 +366,14 @@ func (r *run) settle(repos []string, picked bool) {
 func (r *run) addLive(repo, id string) {
 	r.live[repo] = append(r.live[repo], id)
 	r.liveAll = append(r.liveAll, id)
+}
+
+// giveSlot undoes the last takeSlot, of project repo.
+func (r *run) giveSlot(left *slots, repo string) {
+	left.global++
+	left.project[repo]++
+	r.live[repo] = r.live[repo][:len(r.live[repo])-1]
+	r.liveAll = r.liveAll[:len(r.liveAll)-1]
 }
 
 // takeSlot consumes one slot of left (global and project) and records id as holding it.
@@ -398,7 +435,9 @@ type run struct {
 	// candidateOwners is each wildcard owner's one listing of triage candidates of the pass.
 	candidateOwners map[string]*ownerList
 	errs            []error
-	// saidPreflight holds the failing harnesses whose hold the report has said.
+	// full holds the environments the worklog refused a dispatch into for want of room (environmentKey).
+	full map[string]bool
+	// saidPreflight holds the failing harnesses whose hold the report has said, by worklog.PreflightKey.
 	saidPreflight map[string]bool
 	failed        map[string]error       // the first failure of each project, which the error event names
 	triaged       map[string]triageState // what the pass found of each project's triage dispatch

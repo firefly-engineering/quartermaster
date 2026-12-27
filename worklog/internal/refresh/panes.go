@@ -62,17 +62,18 @@ func LoadBlockedPanes(dir string) BlockedState {
 }
 
 // SandboxedUnattended reports whether r's current agent runs inside a sandbox and was started
-// unattended: a fresh dispatch (WS set) on a harness that sets Sandbox, with Unattended true.
-func SandboxedUnattended(harnesses map[string]config.Harness, r *record.Record) bool {
-	return r != nil && r.WS != "" && r.Unattended && harnesses[r.Harness].Sandbox != ""
+// unattended: a fresh dispatch's, with Unattended true, whose run boxed says is sandboxed
+// (run.Settings.Boxed; nil is none).
+func SandboxedUnattended(boxed func(*record.Record) bool, r *record.Record) bool {
+	return r != nil && r.Unattended && boxed != nil && boxed(r)
 }
 
 // WaitsOnDeveloper reports whether r's currently blocked pane counts as waiting on the
 // developer at now: immediately for an attended or unsandboxed agent (or nil record), or when s
 // keeps no time, and for a sandboxed, unattended agent once r.Blocked is already set or refresh
 // has seen the pane blocked longer than after (config.DefaultBlockedAfter when <= 0).
-func (s BlockedState) WaitsOnDeveloper(r *record.Record, harnesses map[string]config.Harness, now time.Time, after time.Duration) bool {
-	if !SandboxedUnattended(harnesses, r) || !s.kept {
+func (s BlockedState) WaitsOnDeveloper(r *record.Record, boxed func(*record.Record) bool, now time.Time, after time.Duration) bool {
+	if !SandboxedUnattended(boxed, r) || !s.kept {
 		return true
 	}
 	if r.Blocked {
@@ -92,8 +93,8 @@ func (s BlockedState) WaitsOnDeveloper(r *record.Record, harnesses map[string]co
 // recorded for it: sandboxed and unattended, not yet blocked: true, and no refresh has seen it
 // blocked. That is so until the next refresh, and for good while refresh is not running or
 // cannot write blocked-panes.json.
-func (s BlockedState) Untimed(r *record.Record, harnesses map[string]config.Harness) bool {
-	if !s.kept || r == nil || r.Blocked || !SandboxedUnattended(harnesses, r) {
+func (s BlockedState) Untimed(r *record.Record, boxed func(*record.Record) bool) bool {
+	if !s.kept || r == nil || r.Blocked || !SandboxedUnattended(boxed, r) {
 		return false
 	}
 	_, ok := s.entries[r.ID][r.Pane]
@@ -167,14 +168,14 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 		isBlocked := open && found && a.IsBlocked()
 		blocked := false
 		if isBlocked {
-			if SandboxedUnattended(g.Run.Harnesses, rec) {
+			if SandboxedUnattended(g.Run.Boxed, rec) {
 				since, ok := old.Entries[rec.ID][rec.Pane]
 				if !ok || since.After(now) {
 					since = now
 				}
 				next.set(rec.ID, rec.Pane, since)
 			}
-			blocked = (BlockedState{entries: next.Entries, kept: path != ""}).WaitsOnDeveloper(rec, g.Run.Harnesses, now, after)
+			blocked = (BlockedState{entries: next.Entries, kept: path != ""}).WaitsOnDeveloper(rec, g.Run.Boxed, now, after)
 		}
 		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: blocked}
 		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Phase == record.PhaseRefused {
