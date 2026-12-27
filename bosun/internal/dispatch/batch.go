@@ -28,11 +28,18 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 	for _, m := range ms {
 		in[refKey(m.issue.Ref)] = true
 	}
+	soloLabel := r.cfg.Dispatch.Solo()
+	noBatch := !r.cfg.Projects[repo].Dispatch.Batches()
 	var nodes []node
 	var kept []member
 	var on [][]tracker.Ref // each kept one's open blockers
 	for _, m := range ms {
-		n := node{key: refKey(m.issue.Ref), parent: refKey(m.issue.Parent), running: m.running}
+		n := node{
+			key:     refKey(m.issue.Ref),
+			parent:  refKey(m.issue.Parent),
+			running: m.running,
+			solo:    noBatch || hasLabel(m.issue.Labels, soloLabel),
+		}
 		var open []tracker.Ref
 		if !m.running {
 			var err error
@@ -52,9 +59,24 @@ func (r *run) grouped(ctx context.Context, repo string, ms []member) []candidate
 		limit = *d.BatchMax
 	}
 	groups, waiting := groupNodes(nodes, limit)
+	// A waiting node may have both a placed blocker and one that actually held it (solo, running,
+	// waiting or absent): prefer the latter when announcing the wait.
+	placed := map[string]bool{}
+	for i, n := range nodes {
+		if !n.solo && !n.running && !slices.Contains(waiting, i) {
+			placed[n.key] = true
+		}
+	}
 	for i, m := range kept {
 		if slices.Contains(waiting, i) {
-			r.sayWaits(m.issue, on[i][0])
+			b := on[i][0]
+			for _, cand := range on[i] {
+				if !placed[refKey(cand)] {
+					b = cand
+					break
+				}
+			}
+			r.sayWaits(m.issue, b)
 		} else {
 			r.release(m.issue)
 		}
@@ -165,6 +187,11 @@ func (r *run) batchID(ctx context.Context, first string) (string, error) {
 		}
 		id = base + "-again-" + strconv.Itoa(n)
 	}
+}
+
+// hasLabel reports whether labels contains want, compared without case. Empty want matches nothing.
+func hasLabel(labels []string, want string) bool {
+	return want != "" && slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, want) })
 }
 
 // dropBatch drops the batch id, "" for none, which an earlier pass wrote and could not start, as

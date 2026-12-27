@@ -13,6 +13,7 @@ type node struct {
 	parent   string   // its direct parent epic, "" for none
 	blockers []string // its open blockers, in the set or not
 	running  bool     // an agent works it alone
+	solo     bool     // opted out of batches (by label or project config)
 }
 
 // refKey names ref for the grouping: GitHub's owner and repo are case-insensitive. A zero ref has
@@ -33,15 +34,34 @@ type group struct {
 // groupNodes splits nodes, the ready issues of one repo in rank order, into the groups to start
 // now (one member: alone; more: a batch) and the nodes that wait.
 //
-// A group is a set joined by a blocker link or a shared direct parent. A node with an open
-// blocker outside the set waits, and so does all that depends on it, and any cycle. A running
-// node keeps the rest of its group from forming a batch: its members that nothing blocks start
-// alone, the others wait. limit caps a group's members, 0 for no cap: the first in dependency
-// order go, ties by rank, and the rest are in neither result, for a later batch.
+// A group is a set joined by a blocker link or a shared direct parent. A solo node joins no
+// group: with no open blocker it starts alone, with one it waits, and anything depending on it
+// waits until it closes. A node with an open blocker outside the set waits, and so does all that
+// depends on it, and any cycle. A running node keeps the rest of its group from forming a batch:
+// its members that nothing blocks start alone, the others wait. limit caps a group's members, 0
+// for no cap: the first in dependency order go, ties by rank, and the rest are in neither result,
+// for a later batch.
 func groupNodes(nodes []node, limit int) (groups []group, waiting []int) {
-	// Kahn's order over the whole set, the best ranked first. What is never placed waits.
+	// Kahn's order over the non-solo set, the best ranked first. Solo nodes never enter placed or
+	// comps: with no open blocker they go alone, with one they wait, and their dependents wait.
+	alone := func(i int) {
+		switch {
+		case nodes[i].running:
+		case len(nodes[i].blockers) > 0:
+			waiting = append(waiting, i)
+		default:
+			groups = append(groups, group{members: []int{i}, best: i})
+		}
+	}
 	placed := map[string]bool{}
 	done := make([]bool, len(nodes))
+	for i, n := range nodes {
+		if !n.solo {
+			continue
+		}
+		done[i] = true
+		alone(i)
+	}
 	var order []int
 	for {
 		i := -1
@@ -80,13 +100,7 @@ func groupNodes(nodes []node, limit int) (groups []group, waiting []int) {
 	for _, c := range comps {
 		if slices.ContainsFunc(c, func(i int) bool { return nodes[i].running }) {
 			for _, i := range c {
-				switch {
-				case nodes[i].running:
-				case len(nodes[i].blockers) > 0:
-					waiting = append(waiting, i)
-				default:
-					groups = append(groups, group{members: []int{i}, best: i})
-				}
+				alone(i)
 			}
 			continue
 		}

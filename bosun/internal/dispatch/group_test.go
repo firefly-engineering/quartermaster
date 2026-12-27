@@ -67,3 +67,53 @@ func TestGroupBestBeforeCut(t *testing.T) {
 		t.Errorf("groups %+v", groups)
 	}
 }
+
+func TestGroupNodesSolo(t *testing.T) {
+	t.Parallel()
+	n := func(key, parent string, blockers ...string) node {
+		return node{key: key, parent: parent, blockers: blockers}
+	}
+	solo := func(x node) node { x.solo = true; return x }
+	running := func(x node) node { x.running = true; return x }
+	tests := []struct {
+		name  string
+		nodes []node
+		limit int
+		want  string
+	}{
+		{"all solo chain", []node{solo(n("1", "")), solo(n("2", "", "1")), solo(n("3", "", "2"))}, 0, "[1] wait: 2 3"},
+		{"all solo siblings", []node{solo(n("1", "e")), solo(n("2", "e")), solo(n("3", "e"))}, 0, "[1] [2] [3] wait:"},
+		{"two siblings, one solo", []node{solo(n("1", "e")), n("2", "e")}, 0, "[1] [2] wait:"},
+		{"solo ranked before batch", []node{solo(n("1", "e")), n("2", "e"), n("3", "e")}, 0, "[1] [2 3] wait:"},
+		{"solo ranked after batch", []node{n("1", "e"), solo(n("2", "e")), n("3", "e")}, 0, "[1 3] [2] wait:"},
+		{"solo in middle of chain", []node{n("1", ""), n("2", "", "1"), solo(n("3", "", "2")), n("4", "", "3")}, 0, "[1 2] wait: 3 4"},
+		{"solo in middle of epic chain", []node{n("1", "e"), solo(n("2", "e", "1")), n("3", "e", "2"), n("4", "e")}, 0, "[1 4] wait: 2 3"},
+		{"solo at head of chain", []node{solo(n("1", "")), n("2", "", "1"), n("3", "", "2")}, 0, "[1] wait: 2 3"},
+		{"solo does not bridge epics", []node{n("1", "e"), n("2", "f"), solo(n("3", "e", "2")), n("4", "f")}, 0, "[1] [2 4] wait: 3"},
+		{"solo blocked outside", []node{solo(n("1", "", "out"))}, 0, "wait: 1"},
+		{"running solo sibling leaves rest to batch", []node{running(solo(n("1", "e"))), n("2", "e"), n("3", "e"), n("4", "", "1")}, 0, "[2 3] wait: 4"},
+		{"diamond with solo branch", []node{n("1", ""), solo(n("2", "", "1")), n("3", "", "1"), n("4", "", "2", "3")}, 0, "[1 3] wait: 2 4"},
+		{"solo cycle", []node{solo(n("1", "", "2")), solo(n("2", "", "1"))}, 0, "wait: 1 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			keys := func(is []int) string {
+				var out []string
+				for _, i := range is {
+					out = append(out, tt.nodes[i].key)
+				}
+				return strings.Join(out, " ")
+			}
+			groups, waiting := groupNodes(tt.nodes, tt.limit)
+			var got []string
+			for _, g := range groups {
+				got = append(got, fmt.Sprintf("[%s]", keys(g.members)))
+			}
+			got = append(got, strings.TrimSpace("wait: "+keys(waiting)))
+			if s := strings.Join(got, " "); s != tt.want {
+				t.Errorf("got  %s\nwant %s", s, tt.want)
+			}
+		})
+	}
+}

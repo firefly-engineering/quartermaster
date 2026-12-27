@@ -386,6 +386,67 @@ func TestLoadDispatchBatchMax(t *testing.T) {
 	}
 }
 
+func TestLoadDispatchSoloLabel(t *testing.T) {
+	t.Parallel()
+	proj := "[projects.\"a/b\".dispatch]\nmax = 2\n"
+	for _, tt := range []struct {
+		name, toml string
+		want       string
+		wantErr    string
+	}{
+		{"default when unset", "[dispatch]\nmax = 3\n" + proj, DefaultSoloLabel, ""},
+		{"default without dispatch table", "", DefaultSoloLabel, ""},
+		{"custom", "[dispatch]\nmax = 3\nsolo_label = \"solo\"\n" + proj, "solo", ""},
+		{"empty turns it off", "[dispatch]\nmax = 3\nsolo_label = \"\"\n" + proj, "", ""},
+		{"comma rejected", "[dispatch]\nmax = 3\nsolo_label = \"a,b\"\n" + proj, "", "dispatch.solo_label"},
+		{"untrimmed rejected", "[dispatch]\nmax = 3\nsolo_label = \" no-batch\"\n" + proj, "", "dispatch.solo_label"},
+		{"triage state label rejected", "[dispatch]\nmax = 3\nsolo_label = \"ready-for-agent\"\n" + proj, "", "dispatch.solo_label"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Load error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Dispatch.Solo(); got != tt.want {
+				t.Fatalf("Solo() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if DefaultSoloLabel != "no-batch" {
+		t.Errorf("DefaultSoloLabel = %q, want no-batch", DefaultSoloLabel)
+	}
+}
+
+func TestLoadProjectDispatchBatch(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, toml string
+		want       bool
+	}{
+		{"unset defaults to true", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\n", true},
+		{"explicit true", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\nbatch = true\n", true},
+		{"explicit false", "[dispatch]\nmax = 3\n[projects.\"a/b\".dispatch]\nmax = 2\nbatch = false\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := Load(Options{Home: "/home/u", Config: write(t, tt.toml)})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := cfg.Projects["a/b"].Dispatch.Batches(); got != tt.want {
+				t.Fatalf("Batches() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadPrivate(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ name, toml, wantErr string }{

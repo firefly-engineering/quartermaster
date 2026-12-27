@@ -151,3 +151,37 @@ func TestExpandRecordsTheWildcardOfEachRepo(t *testing.T) {
 		t.Error("Expand changed its receiver")
 	}
 }
+
+func TestExpandBatchRepoReplacesOwner(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: "/h", Config: write(t, `
+[dispatch]
+max = 4
+
+[projects."acme/*".dispatch]
+max = 2
+batch = false
+
+[projects."acme/web".dispatch]
+max = 2
+batch = true
+
+[projects."acme/default".dispatch]
+max = 2
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := trackertest.NewRepos()
+	l.Add("acme/api", "acme/web", "acme/default")
+	got, _ := cfg.Expand(t.Context(), l, func(string) bool { return true })
+	if got.Projects["acme/api"].Dispatch.Batches() {
+		t.Error("acme/api should inherit batch = false from acme/*")
+	}
+	if !got.Projects["acme/web"].Dispatch.Batches() {
+		t.Error("acme/web explicit batch = true should replace acme/*")
+	}
+	if !got.Projects["acme/default"].Dispatch.Batches() {
+		t.Error("acme/default explicit table without batch should default to true, replacing acme/*")
+	}
+}
