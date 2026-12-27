@@ -369,6 +369,14 @@ environment always fails for now, its base installed or not, as no agent runs in
 ([#676](https://github.com/firefly-engineering/quartermaster/issues/676)): configuring one raises its events, and
 naming it for a project holds that project's work, instead of a refused dispatch every tick.
 
+The runs of a `vm` are reviewed in the default playpen, so with a `vm` environment configured, each
+harness playpen can run that sets no `sandbox` is checked there too, for a reviewer alone (the
+`review_only` entries of [spec §6](spec.md)). One that fails raises a `review-preflight-<harness>` event,
+closed by the first tick whose check passes or, for a harness still configured, no longer has the entry
+(no `vm` environment is left, say, or the harness sets `sandbox`). A harness's `sandbox_command`,
+`sandbox_toolchain` and `sandbox_args`, which such a reviewer runs with, need no `sandbox` key then. It holds no work: a project that names no environment runs on that harness on the host, and the harness of a
+`vm` project's reviewer is only known once the review starts.
+
 A program that is a `#!` script is a warning, not a failure: it raises no event and holds
 nothing, and the tick prints it at most once a day per harness (`preflight-warned.json` in the
 state directory keeps the day). playpen launches a wrapper script, such as Homebrew's for `agy`,
@@ -1449,6 +1457,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `quota-<account>`, `quota-<account>-<pool>` | `bosun-quota-<account>`, `bosun-quota-<account>-<pool>` | a [quota](#quota) is ahead of pace, so the channels that draw on it are passed over; a tier is held only while none of its channels has headroom. One per quota, which belongs to no project: its record is of kind `event` with no repo. `<account>` and `<pool>` are sanitised as `<project>` is | `bosun passes over the antigravity (Gemini Models) quota, it is ahead of pace (5h window 80% used, 50% elapsed, resets 2026-12-19T14:30:00Z); a tier is held only while none of its channels has headroom, running agents go on` |
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `preflight-<harness>`, `preflight-<harness>-in-<environment>` | `bosun-preflight-<harness>`, `bosun-preflight-<harness>-in-<environment>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, and per named environment it fails in, which belongs to no project: its record has no repo. `<harness>` and `<environment>` are sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
+| `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |

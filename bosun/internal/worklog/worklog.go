@@ -539,6 +539,7 @@ func (c *Client) Reports(ctx context.Context) (map[string]string, error) {
 type Preflight struct {
 	Harness     string   `json:"harness"`
 	Environment string   `json:"environment"` // the configured environment the launch is in; "" for the harness's own sandbox key's
+	ReviewOnly  bool     `json:"review_only"` // about a reviewer in the default playpen alone: it holds no work
 	Failures    []string `json:"failures"`
 	Warnings    []string `json:"warnings"`
 }
@@ -552,8 +553,18 @@ func PreflightKey(environment, harness string) string {
 	return environment + "/" + harness
 }
 
+// key is what Client.Preflight answers p by: PreflightKey's, which is what holds work, but for a
+// review-only entry one that no environment's name can give, beside the harness's own.
+func (p Preflight) key() string {
+	if p.ReviewOnly {
+		return "+review/" + p.Harness
+	}
+	return PreflightKey(p.Environment, p.Harness)
+}
+
 // Preflight is what each harness's sandboxed launch lacks on the worklog's PATH, which is
-// bosun's (`preflight`): every configured harness by PreflightKey.
+// bosun's (`preflight`): every configured harness by PreflightKey, and the review-only entries
+// by keys of their own.
 func (c *Client) Preflight(ctx context.Context) (map[string]Preflight, error) {
 	out, err := c.call(ctx, "preflight", map[string]any{})
 	if err != nil {
@@ -567,7 +578,7 @@ func (c *Client) Preflight(ctx context.Context) (map[string]Preflight, error) {
 	}
 	hm := make(map[string]Preflight, len(v.Harnesses))
 	for _, h := range v.Harnesses {
-		hm[PreflightKey(h.Environment, h.Harness)] = h
+		hm[h.key()] = h
 	}
 	return hm, nil
 }

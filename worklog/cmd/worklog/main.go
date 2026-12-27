@@ -498,7 +498,10 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 	code := 0
 	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, ht, vms)) {
 		in := ""
-		if p.Environment != "" {
+		switch {
+		case p.ReviewOnly:
+			in = "a review in the default playpen: "
+		case p.Environment != "":
 			in = "environment " + p.Environment + ": "
 		}
 		for _, line := range p.Failures {

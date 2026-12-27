@@ -212,7 +212,7 @@ named, a harness with the deprecated `sandbox = "playpen"`, has its `fresh` disp
 - the program of the account's `model_minter` and `github_minter`.
 
 A command given as an absolute path needs no `PATH` entry. `worklog preflight` checks all of it
-with your `PATH`: it prints one line per thing missing and exits 1, else exits 0. A program that is
+with your `PATH`: it prints one line per thing missing and exits 1, else exits 0. With a `vm` environment configured, it checks the same for a reviewer in the default playpen. A program that is
 a script gets a `warning:` line, which fails nothing: the check does not read what it runs. It only reads files, so it checks no login, no minter's output and no network. A `fresh` dispatch
 runs the same check before it makes a checkout, and bosun runs it at the start of every tick
 ([preflight](docs/bosun.md#preflight)).

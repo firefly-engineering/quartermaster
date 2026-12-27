@@ -245,10 +245,10 @@ func (p Projects) Keys() []string {
 	return append(out, slices.Sorted(maps.Keys(p.Repos))...)
 }
 
-// playpenConfigured reports whether some [environment.<name>] is a playpen.
-func (c Config) playpenConfigured() bool {
+// boundaryConfigured reports whether some [environment.<name>] is of another kind than the host.
+func (c Config) boundaryConfigured() bool {
 	for _, e := range c.Environment {
-		if e.Kind == KindPlaypen {
+		if e.Kind != KindHost {
 			return true
 		}
 	}
@@ -314,4 +314,4 @@ func deprecatedSandbox(cfg Config) string {
 }
 
 // errNotBoxed is why a harness's sandbox_* key has no use.
-var errNotBoxed = fmt.Errorf("is for a sandboxed harness: configure an [environment.<name>] of kind %q, or set sandbox", KindPlaypen)
+var errNotBoxed = fmt.Errorf("is for a sandboxed harness: configure an [environment.<name>] of kind %q or %q, or set sandbox", KindPlaypen, KindVM)

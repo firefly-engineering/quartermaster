@@ -74,3 +74,33 @@ kind = "host"
 		}
 	}
 }
+
+// With only a vm configured, a harness without sandbox is checked in the default playpen, which reviews
+// the vm's runs, and its lines say that is what they are about.
+func TestPreflightForReview(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.environ = []string{"PATH=" + t.TempDir()}
+	cfg := filepath.Join(h.cwd, "worklog.toml")
+	if err := os.WriteFile(cfg, []byte(`[harness.claude]
+kind = "claude"
+sandbox_command = "/no/claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[environment.guest]
+kind = "vm"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"preflight", "--config", cfg}, &out, &errb, h)
+	if code != 1 || !strings.Contains(out.String(), "a review in the default playpen: harness claude: program /no/claude does not exist\n") {
+		t.Errorf("code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+	for line := range strings.Lines(out.String()) {
+		if !strings.HasPrefix(line, "a review in the default playpen: ") && !strings.HasPrefix(line, "environment guest: ") {
+			t.Errorf("line %q", line)
+		}
+	}
+}

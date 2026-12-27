@@ -22,7 +22,8 @@ const warnedFile = "preflight-warned.json"
 
 // preflight asks the worklog, which runs with this tick's environment, what each sandboxed
 // harness lacks, raising one event per failing harness and clearing the others'. It returns the
-// failing ones with their lines. A warning raises and holds nothing: it is printed on out, once
+// failing ones with their lines, but for a review-only entry's: its event is raised and cleared like
+// the others', and it holds no work. A warning raises and holds nothing: it is printed on out, once
 // a day per harness, which the state directory remembers. A config with no dispatch table
 // dispatches nothing and checks nothing. A check that cannot run changes no event and holds
 // nothing: a fresh dispatch runs it again itself.
@@ -44,6 +45,15 @@ func (r *run) preflight(ctx context.Context) (map[string][]string, error) {
 	for _, name := range slices.Sorted(maps.Keys(all)) {
 		if w := all[name].Warnings; len(w) > 0 {
 			warnings[name] = w
+		}
+		// Cleared whatever the entry, as the review-only one goes with the last vm, or once the harness
+		// sets sandbox: a raise in the same tick wins.
+		ev.Clear(events.ReviewPreflightKind(all[name].Harness), "")
+		if all[name].ReviewOnly {
+			if len(all[name].Failures) > 0 {
+				ev.Raise(events.ReviewPreflightFailed(all[name].Harness, all[name].Failures))
+			}
+			continue
 		}
 		if len(all[name].Failures) == 0 {
 			ev.Clear(events.PreflightKind(all[name].Environment, all[name].Harness), "")

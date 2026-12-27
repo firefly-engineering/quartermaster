@@ -264,6 +264,48 @@ func TestTickPreflight(t *testing.T) {
 	wantOutput(t, f.mustRun(), warning)
 }
 
+// TestTickReviewPreflight: a harness that fails the preflight of a reviewer alone raises an event and
+// its work is dispatched all the same, on the host; the event closes when the check passes, and when
+// the entry is gone.
+func TestTickReviewPreflight(t *testing.T) {
+	t.Parallel()
+	const (
+		event   = `worklog item {"id":"bosun-review-preflight-plain"`
+		cleared = `transition {"item":"bosun-review-preflight-plain"`
+		failing = `{"harnesses":[{"harness":"plain"},{"harness":"plain","review_only":true,"failures":["harness plain: tool nix not found"],"warnings":["harness plain: a script"]}]}`
+	)
+	f := setup(t, "[dispatch]\nmax = 4\n"+dispatchTOML("o/web", tiers(t)[0], 2))
+	f.issues("o/web", `[{"number":5,"title":"Web","url":"https://github.com/o/web/issues/5","labels":[{"name":"ready-for-agent"}]}]`)
+	f.wl.on("preflight ", failing)
+	f.wl.on("rituals ", `{"models":[{"name":"weak","channels":[{"harness":"plain","quota":{"account":"a"}}]}],"tier_minimum":{"default":"weak"},"harnesses":{"plain":{"kind":"claude","account":"a"}}}`)
+	f.wl.on("record ", `{"record":null}`)
+	f.wl.on(`item {"repo":"o/web","ref":"o/web#5"`, `{"record":{"id":"web-5","state":"TODO","kind":"issue"}}`)
+
+	out := f.mustRun()
+	if n := len(f.calls.starting(event)); n != 1 {
+		t.Errorf("%d events, want one:\n%s", n, f.calls)
+	}
+	f.calls.want(t, dispatched("web-5"))
+	f.calls.lack(t, "bosun-preflight-plain")
+	if strings.Contains(out, "held back work") {
+		t.Errorf("want nothing held:\n%s", out)
+	}
+	wantOutput(t, out, "bosun: preflight warning: harness plain: a script\n")
+
+	f.wl.on("read ", `{"records":[{"id":"bosun-review-preflight-plain","kind":"event","state":"TODO","title":"x"}]}`)
+	for _, passing := range []string{
+		`{"harnesses":[{"harness":"plain"},{"harness":"plain","review_only":true}]}`,
+		`{"harnesses":[{"harness":"plain"}]}`,
+	} {
+		f.wl.on("preflight ", passing)
+		f.calls.reset()
+		f.mustRun()
+		if n := len(f.calls.starting("worklog " + cleared)); n != 1 {
+			t.Errorf("%s: closed %d times, want once:\n%s", passing, n, f.calls)
+		}
+	}
+}
+
 // TestTickPace fires the timer against a [pace] table with an injected clock: each step says
 // which firing runs a full tick, and why.
 func TestTickPace(t *testing.T) {

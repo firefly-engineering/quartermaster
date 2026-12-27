@@ -14,13 +14,14 @@ type PreflightInput struct{}
 
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
-	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, for each playpen environment or vm environment by name, each harness it can run"`
+	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, for each playpen environment or vm environment by name, each harness it can run"`
 }
 
 // HarnessPreflight is what one harness's sandboxed launch lacks, and what may stop it.
 type HarnessPreflight struct {
 	Harness     string   `json:"harness"`
-	Environment string   `json:"environment,omitempty" jsonschema:"the configured environment the launch is in; absent for that of the harness's own sandbox key"`
+	Environment string   `json:"environment,omitempty" jsonschema:"the configured environment the launch is in; absent for that of the harness's own sandbox key, and in a review_only entry"`
+	ReviewOnly  bool     `json:"review_only,omitempty" jsonschema:"the entry is about a reviewer in the default playpen alone, for the runs of a vm environment: no dispatch on the harness depends on it"`
 	Failures    []string `json:"failures,omitempty" jsonschema:"one line each, naming the harness and what is missing; absent when nothing is, or the harness is not sandboxed"`
 	Warnings    []string `json:"warnings,omitempty" jsonschema:"one line each, naming what may get the launch refused; nothing is held back for it"`
 }
@@ -30,10 +31,12 @@ func (d Deps) preflight(ctx context.Context, _ PreflightInput) (PreflightOutput,
 	return PreflightOutput{Harnesses: Preflights(ctx, d.Config, d.Environment)}, nil
 }
 
-// Preflights is the preflight of every harness of cfg in each of envs that a run may start it in.
+// Preflights is the preflight of every harness of cfg in each of envs that a run may start it in,
+// and, when a vm is configured, in the default playpen, which reviews its runs, for those whose own
+// sandbox key does not already ask for it.
 func Preflights(ctx context.Context, cfg config.Config, envs environment.Environments) []HarnessPreflight {
 	out := []HarnessPreflight{}
-	in := func(name string, runs func(harness string) bool) {
+	in := func(name string, review bool, runs func(harness string) bool) {
 		harnesses := slices.DeleteFunc(slices.Sorted(maps.Keys(cfg.Harness)), func(h string) bool { return !runs(h) })
 		var ready []environment.Readiness
 		env, err := envs.Named(name)
@@ -41,19 +44,25 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 			ready = env.Preflight(ctx, harnesses...)
 		}
 		for i, h := range harnesses {
-			p := HarnessPreflight{Harness: h, Environment: name}
+			p := HarnessPreflight{Harness: h, Environment: name, ReviewOnly: review}
 			if err != nil {
 				p.Failures = []string{err.Error()}
-			} else if name != "" || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
+			} else if name != "" || review || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
 				p.Failures, p.Warnings = ready[i].Failures, ready[i].Warnings
 			}
 			out = append(out, p)
 		}
 	}
-	in("", func(string) bool { return true })
+	in("", false, func(string) bool { return true })
+	for _, e := range cfg.Environment {
+		if e.Kind == config.KindVM {
+			in("", true, func(h string) bool { return cfg.Harness[h].Sandbox == "" && cfg.Boxable(h) })
+			break
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
 		if cfg.Environment[name].Kind != config.KindHost {
-			in(name, cfg.Boxable)
+			in(name, false, cfg.Boxable)
 		}
 	}
 	return out

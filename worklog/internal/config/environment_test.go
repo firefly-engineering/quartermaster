@@ -135,6 +135,30 @@ func TestEnvironmentErrors(t *testing.T) {
 	}
 }
 
+// A harness's sandbox_* keys have a use as soon as one environment is no host: a vm's runs are
+// reviewed in the default playpen.
+func TestSandboxKeysNeedABoundary(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{`sandbox_command = "/opt/claude"`, `sandbox_toolchain = ["/opt/agy"]`, `sandbox_args = ["-y"]`} {
+		harness := "[harness.claude]\nkind = \"claude\"\n" + key + "\n"
+		for env, ok := range map[string]bool{
+			"":                                      false,
+			"[environment.open]\nkind = \"host\"\n": false,
+			"[environment.box]\nkind = \"playpen\"\n": true,
+			"[environment.guest]\nkind = \"vm\"\n":    true,
+		} {
+			_, err := Load(Options{Home: home, Config: write(t, harness+env)})
+			name, _, _ := strings.Cut(key, " ")
+			if ok && err != nil {
+				t.Errorf("%s with %q: %v", name, env, err)
+			}
+			if !ok && (err == nil || !strings.Contains(err.Error(), "harness.claude."+name) || !strings.Contains(err.Error(), `"playpen" or "vm", or set sandbox`)) {
+				t.Errorf("%s with %q: err %v, want it refused", name, env, err)
+			}
+		}
+	}
+}
+
 // A vm's keys are read, its key's path expanded and its disk given a size; Missing names those left out.
 func TestVMEnvironment(t *testing.T) {
 	t.Parallel()
