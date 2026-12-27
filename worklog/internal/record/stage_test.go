@@ -106,3 +106,26 @@ func TestReviewedByAdviceNotKept(t *testing.T) {
 		t.Error("the final review is not one")
 	}
 }
+
+// The next run owes a review when it has the stage; one sent back also when the run before owed one, or
+// was at one. A plain dispatch takes nothing over.
+func TestNextOwesReview(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		was              AgentRun
+		staged, sentBack bool
+		want             bool
+	}{
+		{was: AgentRun{}, staged: true, want: true},
+		{was: AgentRun{ReviewOwed: true, Stage: StageReview}},
+		{was: AgentRun{ReviewOwed: true}, sentBack: true, want: true},
+		{was: AgentRun{Stage: StageReview}, sentBack: true, want: true},
+		{was: AgentRun{Stage: StageRespond}, sentBack: true, want: true},
+		{was: AgentRun{Stage: StagePublish}, sentBack: true},
+		{was: AgentRun{Stage: StageImplement}, sentBack: true},
+	} {
+		if got := c.was.NextOwesReview(c.staged, c.sentBack); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}

@@ -23,7 +23,7 @@ import (
 // follow-ups wait to be filed until the publishing knows.
 func (d Deps) mayRework(ctx context.Context, rec *record.Record) bool {
 	owner, name, _ := dispatch.SplitCheckout(rec.WS)
-	return dispatch.MayRework(ctx, d.Tracker, d.stages(owner+"/"+name), d.OptOutLabel, rec)
+	return dispatch.MayRework(ctx, d.Tracker, d.stages(rec, owner+"/"+name), d.OptOutLabel, rec)
 }
 
 // rework starts the second implementer of rec's run, whose first implementation is fork..top in

@@ -449,11 +449,18 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	l.claim = func(a launched) (err error) {
 		left = "" // the errors from here say it themselves
 		res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
+			was, err := tx.Get(rec.ID)
+			if err != nil {
+				return "", err
+			}
+			// The publisher, who has a run reviewed, takes only a sandboxed one; one sent back always is.
+			owed := was.NextOwesReview(stages.Review != nil && place.Boxed(a.Harness), j.back != nil)
 			prev, err = tx.Claim(rec.ID, a.session.summary(), date, func(r *record.Record) {
 				r.StartRun()
 				r.SetPane(a.Pane) // before ws is set
 				r.WorkIn(ws)
 				r.Environment = place.Claim(a.Harness)
+				r.ReviewOwed = owed
 				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended

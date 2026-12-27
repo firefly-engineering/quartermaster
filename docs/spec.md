@@ -352,8 +352,15 @@ back) are prepared, where its work is collected and its checkout removed (a spar
 by that value; its project's `needs` are not asked of it again. A new `fresh` dispatch of the record, any
 but a send back, writes the project's environment as it is then. Only the name is recorded, so an edit of the
 `[environment.<name>]` table reaches the open runs. The stages a run goes through are its project's in the
-config as it is: a project moved to the host has none, so its open runs are published with no rework or review.
-One that was at its review, or answering one, is refused at gate `review` instead ([§9.2]). A `+sandbox` run
+config as it is, but for a review: **a sandboxed run claimed with a review stage keeps it**, whatever the config
+says later. The claim records that alone, as `review_owed` ([§4.5]); the review's `tier`, `rounds` and `docs` are the
+config's, or the built-in defaults when the stage is gone. So the open runs of a project moved to the host, which has
+no stages, are reviewed but not reworked. A new `fresh` dispatch decides it anew; a send back keeps it, and
+owes one too when the refused run was at its review, or answering one, with no `review_owed`. When the
+reviewer cannot be started the run is not published, and `refresh` says why at each look; `worklog publish --force`
+publishes it, and the opt-out label spares it the review as any other. A record with no `review_owed` follows the
+config; one that was at its review, or answering one, when the stage went is refused at gate `review`
+([§9.2]). A `+sandbox` run
 does not depend on the `sandbox` key: like every run whose record says it is sandboxed, its later agents and
 its reviewers run on any harness playpen can run.
 
@@ -434,7 +441,7 @@ built and configured from merged code, never from the change (for a flake's form
 
 A run goes through **stages** ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)):
 implementing and publishing always, and those a project's or an owner's `stages` table names, each
-running when its table is there (a repo's `stages` replaces its owner's; an inherited
+running when its table is there, and a review also for a run claimed with one, below (a repo's `stages` replaces its owner's; an inherited
 `publish.review`, below, still counts). The optional stages are `rework` and `review` (§9.2). The
 rework's `tier` is its second implementer's, the record's own by default; one that is set needs a
 channel that is sandboxed for the project, by its environment or by a harness that sets `sandbox`. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
@@ -819,7 +826,7 @@ record with no kind counts as an `issue`:
 The developer may also reopen a `triage` record that is `WAITING` because its agent stalled or
 exited (phase `stalled`, `exited` or `refused-report`). A manual action is never reopened, as nothing unticks one ([§4.4]). A reopened record
 has nothing of its last run: no summary or links, no `closed` date, no `pane` (a triage agent's moves to `old_panes`, [§4.5]), `ws`, `model`,
-`harness`, `session` or `account`, no `environment`, no `report`, `phase`, `stage`, `review_round`, `recommendations`, `advice_not_kept`, `decisions`, `gate`, `reviewer_stopped`, `refusal`, `forced`, `blocked`, `unattended`, `left_triage` or `acked`. Its `pr` and `branches`
+`harness`, `session` or `account`, no `environment`, no `report`, `phase`, `stage`, `review_owed`, `review_round`, `recommendations`, `advice_not_kept`, `decisions`, `gate`, `reviewer_stopped`, `refusal`, `forced`, `blocked`, `unattended`, `left_triage` or `acked`. Its `pr` and `branches`
 are kept only when the pr is still open, and with `branches` its history, as a claim keeps it ([§4.5]); otherwise `rework` and
 `earlier_recommendations` go too. A `triage` record also loses its `tier`, `route` and
 prompt, which were its triage's. bosun starts the issue on its own, so its reopen also takes the record out of its `batch`. A finished record's `kind` cannot change but by reopening it:
@@ -862,6 +869,7 @@ no view shows. Code: `worklog/internal/record`.
 | `report` | string | the content hash (hex SHA-256) of the last report `refresh` applied from a sandboxed worker ([§9.2]) |
 | `phase` | one of the run phases below | how far the worker's **run** has got ([ADR 0028]); absent with no run |
 | `stage` | `implement`, `rework`, `review`, `respond` or `publish` | which agent's turn the run is at ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)); absent with no run |
+| `review_owed` | boolean | `true` when the sandboxed run was claimed with a review stage, which it keeps whatever the config says later ([§3]). Written by a `fresh` dispatch's claim, a send back's also for a run refused at its review or answering one; absent on a run claimed with none, a session's, and a record from before the key, whose review is the config's to say |
 | `rework` | mapping | the run's rework ([§9.2]): `outcome` (`reworked`, `kept-first` or `refused`; absent while it works), `reason` (why the first was kept, or the report refused) and `report` (the first implementation's applied report hash). Absent with none. One with an `outcome` outlives a claim, so it may be an earlier run's |
 | `spare_ws` | string | the run's other checkout beside `ws`, the one a rework left unused; `refresh` removes it once the run is published or the record finished, and a claim keeps it |
 | `spare_environment` | string | `environment` for `spare_ws`: where the run that made that checkout was claimed, which a claim in another environment leaves as it is; dropped with `spare_ws` |
@@ -910,9 +918,9 @@ dispatches the second implementer (back to `implement` when the run returns to t
 implementation); `review` once the publisher dispatches or
 waits on a reviewer, or refuses the run at gate `review`; `respond`, with phase `working`, once it
 dispatches the agent that answers a review; `publish` once the changes pass the gates,
-or another gate refuses those of a run with no review stage (a refusal before the review, or of a run that
-owes one its project no longer has, leaves the stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
-and closing drops it, `rework`, `review_round`, `recommendations`, `advice_not_kept`, `earlier_recommendations` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
+or another gate refuses those of a run with no review stage (a refusal before the review, or of a run
+with no `review_owed` that was at one its project no longer has, leaves the stage where it is). A claim or a reopen drops it, a change of state or a wait keeps it,
+and closing drops it, `review_owed`, `rework`, `review_round`, `recommendations`, `advice_not_kept`, `earlier_recommendations` and `decisions` unless the run was published. The record view, the dashboard's `stage` column
 and `attention` show it.
 
 **The run's history** outlives a claim, so that a PR published again still shows it
@@ -2129,10 +2137,10 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      from where it left trunk; a bottom that shares no history with trunk has none and is refused)
      and adds a commit, and no merge commit lies between the fork point and the top; *branch*, no reported name is a branch on `origin` already, unless the record's
      `branches` holds it; *deny*, no changed path matches a deny glob (§3); *size*, the changes are
-     within `max_files` and `max_lines`; *review*, only for a run with a review stage (§3), the
+     within `max_files` and `max_lines`; *review*, only for a run with a review stage, its project's or the one it was claimed with (§3), the
      reviewer read exactly the reported commits (the commits of the reported bookmarks) and none of
-     its recommendations is `blocking`. It also refuses a run that was at its review, or answering one, when
-     its project lost the stage. The
+     its recommendations is `blocking`. It also refuses a run whose record has no `review_owed` and that was at its review, or
+     answering one, when its project lost the stage. The
      paths and line counts come from `git diff --numstat
      -z --no-renames --no-ext-diff --no-textconv` on the project's store, from the fork point to
      the top, so they see the worker's change and never trunk's, and a path moved out of a denied
@@ -2224,7 +2232,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
      so a plain `fresh` dispatch starts it over.
      **What a run does next** is one pure function's answer (`publish.Next`), from the record's run, the
-     project's stages, the opt-out label and the facts the publisher read; the publisher carries it out.
+     project's stages with the review the run owes (§3), the opt-out label and the facts the publisher read; the publisher carries it out.
      Every loop of [ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)
      is counted there. The first row that holds is the answer:
 

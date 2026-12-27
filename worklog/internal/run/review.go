@@ -18,19 +18,23 @@ import (
 // review gate). This is the publisher's side of it: the recommendations read for the gate, and the one
 // reviewer a report gets when publish.Next finds none for its commits.
 
-// stages is the stages of repo's runs.
-func (d Deps) stages(repo string) config.Stages {
-	if d.Stages == nil {
-		return config.Stages{}
+// stages is the stages of rec's run in repo: the project's, and the review the run was claimed with.
+func (d Deps) stages(rec *record.Record, repo string) config.Stages {
+	var s config.Stages
+	if d.Stages != nil {
+		s = d.Stages(repo)
 	}
-	return d.Stages(repo)
+	if rec.ReviewOwed {
+		s = s.OwingReview()
+	}
+	return s
 }
 
 // standing is where rec's run in p stands for publish.Next, and sets in f what its review
 // came to. atWork is publish.Run's. Changes that are not whole are refused whatever the stages, so
 // nothing is read of those.
 func (d Deps) standing(ctx context.Context, rec *record.Record, members []*record.Record, p *project, atWork, force bool, f *publish.Facts) (publish.Run, error) {
-	r := publish.Run{Progress: rec.Progress(), Stages: d.stages(p.repo), AtWork: atWork, Force: force}
+	r := publish.Run{Progress: rec.Progress(), Stages: d.stages(rec, p.repo), AtWork: atWork, Force: force}
 	if !f.Whole() {
 		return r, nil
 	}

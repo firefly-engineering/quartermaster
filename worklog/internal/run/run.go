@@ -61,7 +61,7 @@ type Settings struct {
 	// neither: a git project's run, and a clone of a jj one, waits, awaiting.
 	PublisherDir string
 	// Stages is the stages of a project's runs (config.StagesFor); nil is none but implementing
-	// and publishing.
+	// and publishing. A run that owes a review has one whatever this says (Deps.stages).
 	Stages func(repo string) config.Stages
 	// OptOutLabel is the label that keeps an issue's run from every optional stage; "" is none.
 	OptOutLabel string

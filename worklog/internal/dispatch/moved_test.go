@@ -70,6 +70,63 @@ func TestClaimRecordsItsEnvironment(t *testing.T) {
 	}
 }
 
+// A fresh claim of a sandboxed run records whether its project has a review stage. A new dispatch decides
+// it anew, and a refused run sent back still owes the review it was claimed with.
+func TestClaimRecordsAReviewOwed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		kind        string
+		stage, owed bool // the project's review stage, and what the record held before
+		mode        string
+		sendBack    bool
+		at          record.Stage // where the refused run was
+		want        bool
+	}{
+		"a review stage":                   {kind: config.KindPlaypen, stage: true, mode: Fresh, want: true},
+		"none":                             {kind: config.KindPlaypen, mode: Fresh},
+		"a session":                        {kind: config.KindPlaypen, stage: true, mode: Session},
+		"not sandboxed":                    {kind: config.KindHost, stage: true, mode: Fresh},
+		"a new dispatch, the stage gone":   {kind: config.KindPlaypen, owed: true, mode: Fresh},
+		"sent back, the stage gone":        {kind: config.KindPlaypen, owed: true, sendBack: true, want: true},
+		"sent back from the host":          {kind: config.KindHost, owed: true, sendBack: true, want: true},
+		"sent back, the stage added since": {kind: config.KindPlaypen, stage: true, sendBack: true, want: true},
+		"sent back, with no stage before":  {kind: config.KindPlaypen, sendBack: true, at: record.StagePublish},
+		"sent back from its review":        {kind: config.KindHost, sendBack: true, at: record.StageReview, want: true},
+		"sent back from its response":      {kind: config.KindHost, sendBack: true, at: record.StageRespond, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := movedFixture(t, tc.kind)
+			project := config.Project{Environment: "to"}
+			if tc.stage {
+				project.Stages = &config.Stages{Review: &config.ReviewStage{}}
+			}
+			f.d.Config.Projects.Wildcards["o"] = project
+			if tc.owed || tc.sendBack {
+				ws := filepath.Join(f.root, "o", "r", "issue-11")
+				f.run(t, f.jjBin, "-R", f.jjRepo, "workspace", "add", "--name", "issue-11", mkParent(t, ws))
+				f.set(t, "r-11", func(r *record.Record) {
+					r.State, r.Phase, r.Gate = note.Waiting, record.PhaseRefused, publish.GateDeny
+					r.Summary = record.RefusedPrefix + " deny: x"
+					r.WS, r.Harness, r.Environment, r.ReviewOwed, r.Stage = ws, "glm", "box", tc.owed, tc.at
+				})
+			}
+			var err error
+			if tc.sendBack {
+				_, err = f.d.SendBack(t.Context(), date, "r-11")
+			} else {
+				_, err = f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), tc.mode, "")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := f.rec(t, "r-11"); r.State != note.InProgress || r.ReviewOwed != tc.want {
+				t.Errorf("record %s, review owed %v, want %v", r.State, r.ReviewOwed, tc.want)
+			}
+		})
+	}
+}
+
 // Every later agent of an open run is prepared where the run was claimed, whatever its project names
 // by then, and needs of it: a response, a rework, and a refused run sent back, whose claim keeps the
 // value. A review is prepared where that environment's are, and a new dispatch where the project's is.
@@ -133,6 +190,19 @@ func TestMovedRunStaysWhereItWasClaimed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The reviewer of a run claimed in a playpen starts there once the run's project is on the host.
+func TestReviewOfARunMovedToTheHost(t *testing.T) {
+	t.Parallel()
+	f, fakes := movedFixture(t, config.KindHost)
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	write(t, filepath.Join(ws, "a.txt"), "a\n")
+	pane, err := f.d.Review(t.Context(), ReviewRun{ID: "r-11", Repo: "o/r", WS: ws, Environment: "box", Prompt: "Judge it."})
+	if err != nil || pane == "" {
+		t.Fatalf("pane %q, %v", pane, err)
+	}
+	preparedIn(t, fakes, "box")
 }
 
 // A run claimed on the host is not sandboxed once its project names a playpen, nor is one claimed in

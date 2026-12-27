@@ -241,14 +241,27 @@ func (c Config) StagesFor(repo string) Stages {
 		out = *p.Stages
 	}
 	if out.Review, _ = reviewOf(p); out.Review != nil {
-		r := *out.Review
-		r.Tier = cmp.Or(r.Tier, ReviewTier)
-		if r.Docs == nil {
-			r.Docs = DefaultReviewDocs
-		}
-		out.Review = &r
+		out.Review = out.Review.filled()
 	}
 	return out
+}
+
+// OwingReview is s with a review stage: its own, else the built-in one, for a run claimed with a stage
+// its project has no more.
+func (s Stages) OwingReview() Stages {
+	if s.Review == nil {
+		s.Review = ReviewStage{}.filled()
+	}
+	return s
+}
+
+// filled is r with its tier and documents filled in.
+func (r ReviewStage) filled() *ReviewStage {
+	r.Tier = cmp.Or(r.Tier, ReviewTier)
+	if r.Docs == nil {
+		r.Docs = DefaultReviewDocs
+	}
+	return &r
 }
 
 // PublishFor is the gates of repo's publisher: the floor, `[publish] deny` and the project's

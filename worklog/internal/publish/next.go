@@ -28,7 +28,7 @@ const (
 // stages, and what is asked of it now.
 type Run struct {
 	runlog.Progress
-	Stages config.Stages // the project's
+	Stages config.Stages // the project's, with the review its record says it owes (config.Stages.OwingReview)
 	// OptedOut is whether its issue opts out of every optional stage. It need only be known when
 	// OptOutMatters.
 	OptedOut bool
@@ -56,10 +56,12 @@ func (r Run) OptOutMatters(f Facts) bool {
 	return r.Reviews() || r.startsImplementer() && len(f.Taken) == 0 && r.WillRework()
 }
 
-// owesReview is why the run may not be published though its project has no review stage any more, ""
-// for any run that may: it was at its review, or answering one, when the stage went, as a project
-// moved to the host loses it. What that review found, or would have, still stops it (ADR 0029).
-func (r Run) owesReview() string {
+// lostReview is why the run may not be published though it has no review stage any more, "" for any run
+// that may: its record does not say it was claimed with one (`review_owed`), and it was at its review, or
+// answering one, when its project lost the stage. So it is for a record from before the key, and for any
+// run claimed with no review stage that got one from the configuration and lost it again. What that review
+// found, or would have, still stops it (ADR 0029).
+func (r Run) lostReview() string {
 	if r.Stages.Review != nil {
 		return ""
 	}
@@ -89,12 +91,12 @@ func (r Run) openBlocking() (n int) {
 }
 
 // blocked counts the open blocking recommendations that stop the run: those of the review f holds, or
-// the record's when it owes one it can no longer be given.
+// the record's when it lost its review stage.
 func (r Run) blocked(f Facts) int {
 	switch {
 	case f.Reviewed():
 		return len(f.Recommendations.Blocking())
-	case r.Stage == vocab.StageReview && r.owesReview() != "":
+	case r.Stage == vocab.StageReview && r.lostReview() != "":
 		return r.openBlocking()
 	}
 	return 0
@@ -107,7 +109,7 @@ func (r Run) also(gate string, f Facts, pub config.Publish) (out runlog.Also) {
 		return out
 	}
 	_, passed := Check(f, Policy{Publish: pub, Published: r.Branches, Review: r.Reviews(), Force: true})
-	if owed := r.owesReview(); owed != "" {
+	if owed := r.lostReview(); owed != "" {
 		passed = append(passed, Refusal{Gate: GateReview, Reason: owed})
 	}
 	for _, o := range passed {
@@ -183,7 +185,7 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 	awaits := reviews && !run.Force && f.awaitsReview()
 	policy.Review, policy.Force = reviews && !awaits, run.Force
 	refusal, forced := Check(f, policy)
-	owed := run.owesReview()
+	owed := run.lostReview()
 	if owed != "" && refusal == nil {
 		if r := (Refusal{Gate: GateReview, Reason: owed}); run.Force {
 			forced = append(forced, r)

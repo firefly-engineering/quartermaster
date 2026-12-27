@@ -93,12 +93,18 @@ func (e *reviewEnv) dispatched() int {
 	return len(e.reviews)
 }
 
+// changed commits and reports one change.
+func (e *reviewEnv) changed() {
+	e.t.Helper()
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+}
+
 // reviewing commits and reports one change, and runs the refresh that dispatches its reviewer.
 // It returns the change's commit.
 func (e *reviewEnv) reviewing() string {
 	e.t.Helper()
-	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
-	e.report(publish.Change{Bookmark: "feat", Title: "feat: a", Body: "Adds a."})
+	e.changed()
 	commit := e.head("feat")
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].Publish != PublishReview {
 		e.t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
