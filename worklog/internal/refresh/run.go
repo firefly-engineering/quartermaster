@@ -36,6 +36,9 @@ func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now
 	if res.Held != "" {
 		p.held = append(p.held, Held{Item: rec.ID, Ref: ref, Reason: res.Held})
 	}
+	if w := res.Waits; w != nil {
+		p.waits = append(p.waits, Wait{Item: rec.ID, Ref: ref, Repo: w.Repo, Environment: w.Environment})
+	}
 	if res.Settled && res.Why != "" {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: res.Why})
 	}

@@ -105,6 +105,7 @@ func TestTemplateWaitIsNoStaleSkip(t *testing.T) {
 func TestTemplateEventCloses(t *testing.T) {
 	t.Parallel()
 	running := worklog.Item{Repo: "o/z", ID: "z", State: "IN_PROGRESS", Dispatch: &vocab.Marker{Ws: "/w/z"}}
+	awaiting := worklog.Item{Repo: "o/r", ID: "r-9", State: "IN_PROGRESS", Phase: vocab.PhaseAwaiting, Dispatch: &vocab.Marker{Ws: "/w/r-9"}}
 	unready := func(p *Pass) { p.Reviews = nil }
 	for _, tt := range []struct {
 		name  string
@@ -134,8 +135,17 @@ func TestTemplateEventCloses(t *testing.T) {
 		}, false},
 		{"a run between two stages", func(s *staleTicks) {
 			s.gh = trackertest.New(s.t)
-			s.n.day.Items = append(s.n.day.Items, worklog.Item{Repo: "o/r", ID: "r-9", State: "IN_PROGRESS", Phase: vocab.PhaseAwaiting,
-				Dispatch: &vocab.Marker{Ws: "/w/r-9"}})
+			s.n.day.Items = append(s.n.day.Items, awaiting)
+		}, nil, false},
+		{"dispatched, with a run between two stages and no refresh", func(s *staleTicks) {
+			s.n.day.Items = append(s.n.day.Items, awaiting)
+		}, nil, false},
+		{"dispatched, with a run the refresh did not say waits", func(s *staleTicks) {
+			s.n.day.Items = append(s.n.day.Items, awaiting)
+		}, func(p *Pass) { p.Refreshed = true }, true},
+		{"switched off, with a run between two stages", func(s *staleTicks) {
+			s.cfg, s.off = ghCfg(3), []string{"o/r"}
+			s.n.day.Items = append(s.n.day.Items, awaiting)
 		}, nil, false},
 		{"an unblock not looked at", func(s *staleTicks) {
 			s.gh = trackertest.New(s.t)

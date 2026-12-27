@@ -89,11 +89,12 @@ func (f *Fake) Fail(err error) {
 	f.fail = err
 }
 
-// NotReady makes ReadyFor refuse project repo with why, an environment.ErrNotReady; "" lifts it.
-func (f *Fake) NotReady(repo, why string) {
+// NotReady makes ReadyFor refuse project repo as the environment called name, which is not prepared
+// for it; "" lifts it.
+func (f *Fake) NotReady(repo, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.notReady[repo] = why
+	f.notReady[repo] = name
 }
 
 // Leave makes every Remove return these lines.
@@ -153,8 +154,8 @@ func (f *Fake) Preflight(_ context.Context, harnesses ...string) []environment.R
 func (f *Fake) ReadyFor(_ context.Context, repo string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if why := f.notReady[repo]; why != "" {
-		return fmt.Errorf("%w: %s", environment.ErrNotReady, why)
+	if name := f.notReady[repo]; name != "" {
+		return &environment.NotReadyError{Environment: name, Repo: repo, Lacks: "no template ready"}
 	}
 	return nil
 }

@@ -19,7 +19,8 @@ import (
 
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
 // reads the records, which needs no journal. What the worklog's guards leave for
-// later is no failure. Its failure is raised as an event and returned; success clears the event.
+// later is no failure. Its failure is raised as an event and returned; success clears the event. A
+// run that waits for its environment to be prepared raises its project's template event.
 func (r *run) refreshNote(ctx context.Context) error {
 	cfg, stdout, ev, changed := r.cfg, r.out, r.ev, r.changed
 	if !hasPass(cfg) {
@@ -35,6 +36,7 @@ func (r *run) refreshNote(ctx context.Context) error {
 		return fmt.Errorf("refresh: %w", err)
 	}
 	ev.Clear(events.Refresh, "")
+	r.refreshed = true
 	if done.Applied > 0 {
 		changed()
 		_, _ = fmt.Fprintf(stdout, "bosun: refreshed the note: %d change(s)\n", done.Applied)
@@ -47,6 +49,30 @@ func (r *run) refreshNote(ctx context.Context) error {
 	}
 	for _, w := range done.Warnings {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s\n", w)
+	}
+	// Raised before the dispatch pass, whose clear of the same project's then loses.
+	for _, w := range done.Waits {
+		ev.Raise(events.TemplateMissing(w.Environment, w.Repo))
+	}
+	return r.clearTemplates(ctx, wl)
+}
+
+// clearTemplates clears the open template events of the projects that the dispatch pass does not
+// visit, where only a run can wait: the refresh that just succeeded raised that of one that does. The
+// others are the dispatch pass's to clear. An owner whose repos could not be listed may hide a project
+// that it visits, so none is cleared then.
+func (r *run) clearTemplates(ctx context.Context, wl *worklog.Client) error {
+	if r.unlisted {
+		return nil
+	}
+	day, err := wl.Day(ctx)
+	if err != nil {
+		return fmt.Errorf("template events: %w", err)
+	}
+	for _, repo := range events.OpenTemplates(day) {
+		if r.cfg.Projects[repo].Dispatch == nil && !events.AwaitsRefresh(day.Items, repo) {
+			r.ev.Clear(events.Template, repo)
+		}
 	}
 	return nil
 }
@@ -98,7 +124,7 @@ func (r *run) dispatchPass(ctx context.Context, failing map[string][]string, off
 		failAll(ev, "dispatch", projectsWith(cfg, func(p config.Project) bool { return p.Dispatch != nil }), err)
 		return fmt.Errorf("dispatch: %w", err)
 	}
-	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Changed: r.changed}
+	p := dispatch.Pass{Notes: wl, Linear: c.Linear, Out: r.out, Events: ev, Backoff: r.state.backoff, Quota: q, Preflight: failing, Off: off, Refreshed: r.refreshed, Changed: r.changed}
 	if err := r.state.openDispatch(cfg); err != nil {
 		return fmt.Errorf("dispatch: %w", err)
 	}

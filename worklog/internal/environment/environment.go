@@ -1,6 +1,6 @@
 // Package environment is where a run's agent works (ADR 0032): the [Environment] interface
-// (Allows; Preflight of several harnesses at once; ReadyFor a project, else [ErrNotReady], which
-// makes its runs wait; Prepare, whose Launch is the line a rex tab types; Collect, whose Collected
+// (Allows; Preflight of several harnesses at once; ReadyFor a project, else an [ErrNotReady], a
+// [NotReadyError] naming both, which makes its runs wait; Prepare, whose Launch is the line a rex tab types; Collect, whose Collected
 // hands over a run's commits, fetched into a repository of the caller's, and its files, as capped
 // bytes, never a path; and Remove) and the types both sides name, including capability.go (the
 // names of the capabilities, and [Lacks], the one answer to what a run does not get of its needs,
@@ -21,6 +21,7 @@ package environment
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
@@ -124,6 +125,23 @@ var ErrRefused = errors.New("the environment refused the run")
 // ErrNotReady is an environment that lacks what the runs of a project start from. The work waits until
 // the developer makes it, with the command the error names; trying again before that changes nothing.
 var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
+
+// NotReadyError is the ErrNotReady of an environment for a project, both as values for who reports the
+// wait. Every ErrNotReady is one.
+type NotReadyError struct {
+	Environment string // its name
+	Repo        string // the project, owner/repo
+	Lacks       string // what is not there: "no template ready for …"
+}
+
+// Error names the command that makes what is not there.
+func (e *NotReadyError) Error() string {
+	return fmt.Sprintf("%v: environment %q has %s: run `worklog environment prepare %s %s`, which takes minutes",
+		ErrNotReady, e.Environment, e.Lacks, e.Environment, e.Repo)
+}
+
+// Unwrap makes it an ErrNotReady.
+func (e *NotReadyError) Unwrap() error { return ErrNotReady }
 
 // Collected is a run's work as it leaves the environment, its commits and the files its stages
 // leave, each by transfer: the caller is given no path to them, so an environment that shares no

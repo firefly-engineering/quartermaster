@@ -109,6 +109,26 @@ func OpenStale(items []worklog.Item, repo string) []Kind {
 	return kinds
 }
 
+// OpenTemplates is the projects with an open event of kind [Template], among day's open records.
+func OpenTemplates(day worklog.Day) []string {
+	var repos []string
+	for _, i := range day.Items {
+		if n, _ := open(day, Template, i.Repo); n > 0 && !slices.Contains(repos, i.Repo) {
+			repos = append(repos, i.Repo)
+		}
+	}
+	return repos
+}
+
+// AwaitsRefresh reports whether a run of project repo, among the open records items, awaits the
+// worklog's refresh, which publishes it or starts its next agent. Unless that refresh said so, nobody can tell
+// that the run does not wait for its environment to be prepared: its [Template] event is not cleared.
+func AwaitsRefresh(items []worklog.Item, repo string) bool {
+	return slices.ContainsFunc(items, func(i worklog.Item) bool {
+		return i.Repo == repo && i.State == vocab.InProgress && i.Phase == vocab.PhaseAwaiting
+	})
+}
+
 // Event is a condition that holds: for the project named by Repo, or for no project at all when
 // Repo is empty, one event for the whole tick whose record has no repo.
 type Event struct {

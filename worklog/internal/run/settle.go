@@ -45,8 +45,11 @@ type Result struct {
 	Applied *Applied // what was written; nil for nothing
 	// Why is why the run left the record as it was, or did not publish it; "" when it did what was
 	// asked.
-	Why      string
-	Held     string // why the publish was held for the signing agent; "" when not held
+	Why  string
+	Held string // why the publish was held for the signing agent; "" when not held
+	// Waits is the environment that the agent of the run's next stage, a rework or a response, waits
+	// for, not prepared for the project; nil for none.
+	Waits    *environment.NotReadyError
 	Report   string // for Ask.Probe: the hash of the report not applied yet; "" for none
 	Warnings []string
 	Files    engine.FilesResult // the mutation that wrote Applied
@@ -429,7 +432,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		}
 		if r.rep.State == publish.ReportInReview && d.Publish != nil {
 			reason := d.publish(ctx, o, rec, members, r.rep, ask)
-			res.Held, res.Warnings = o.held, append(res.Warnings, o.warnings...)
+			res.Held, res.Waits, res.Warnings = o.held, o.waits, append(res.Warnings, o.warnings...)
 			why(reason, reason)
 			if o.stale {
 				return nil
@@ -465,7 +468,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		return nil
 	}
 	reason := d.publish(ctx, o, rec, members, r.rep, ask)
-	res.Held, res.Warnings, res.Settled = o.held, append(res.Warnings, o.warnings...), reason == ""
+	res.Held, res.Waits, res.Warnings, res.Settled = o.held, o.waits, append(res.Warnings, o.warnings...), reason == ""
 	if reason == "" {
 		res.Why = "" // that its report was applied already no longer matters: it is published
 	}

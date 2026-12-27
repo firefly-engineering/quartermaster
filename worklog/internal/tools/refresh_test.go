@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -741,11 +742,10 @@ func TestRefreshUntrustsCheckout(t *testing.T) {
 	}
 }
 
-// TestRefreshHeldPublishCommitsOnce: a held publish is returned in RefreshOutput.Held on every
-// refresh, writes its summary to the record on the first, and makes no vault commit on a second
-// refresh held for the same reason.
-func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
-	t.Parallel()
+// reportedRun is a vault whose one record, r-7, has a sandboxed run with an IN_REVIEW report, of which
+// every jj command of the publisher fails with fails.
+func reportedRun(t *testing.T, fails error) Deps {
+	t.Helper()
 	ws := filepath.Join(t.TempDir(), "o", "r", "issue-7")
 	reportBytes := []byte(`{"state":"IN_REVIEW","summary":"done","changes":[{"bookmark":"feat","title":"t","body":"b"}]}`)
 	if err := os.MkdirAll(filepath.Join(ws, ".quartermaster"), 0o755); err != nil {
@@ -763,7 +763,6 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 			"state: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\nref: o/r#7\nharness: box\n"+
 				"ws: "+ws+"\nrun: "+runOf("r-7")+"\n", "", ""),
 	})
-	const agentLine = "Couldn't sign message (signer): agent refused operation"
 	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
 	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}
 	issue := ghFake(t, map[string]string{"o/r#7": `{"state":"open","html_url":"https://github.com/o/r/issues/7"}`})
@@ -790,10 +789,20 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 		return noRun(t)(context.Background(), args...)
 	})
 	d.Host.JJ = recordingJJ(t, d.Config.Vault.Repo, ghExec(func(_ context.Context, _ ...string) ([]byte, error) {
-		return nil, errors.New("Signing error\n" + agentLine)
+		return nil, fails
 	}))
 	d.Host.Rex = rex.Client{Run: noRun(t)}
 	d.onHost(t)
+	return d
+}
+
+// TestRefreshHeldPublishCommitsOnce: a held publish is returned in RefreshOutput.Held on every
+// refresh, writes its summary to the record on the first, and makes no vault commit on a second
+// refresh held for the same reason.
+func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
+	t.Parallel()
+	const agentLine = "Couldn't sign message (signer): agent refused operation"
+	d := reportedRun(t, errors.New("Signing error\n"+agentLine))
 	wantHeld := []refresh.Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentLine}}
 	out1, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
@@ -816,6 +825,23 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 	}
 	if head2 := len(d.commits(t)); head2 != head1 {
 		t.Errorf("second refresh made a vault commit: %d -> %d commits", head1, head2)
+	}
+}
+
+// TestRefreshReportsWaits: a run whose next step finds its environment not prepared for the project is in
+// RefreshOutput.Waits with both, beside its warning, on every refresh that finds it so.
+func TestRefreshReportsWaits(t *testing.T) {
+	t.Parallel()
+	d := reportedRun(t, &environment.NotReadyError{Environment: "far", Repo: "o/r", Lacks: "no template ready"})
+	want := []refresh.Wait{{Item: "r-7", Ref: "o/r#7", Repo: "o/r", Environment: "far"}}
+	for range 2 {
+		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(out.Waits, want) || !strings.Contains(strings.Join(out.Warnings, "\n"), "r-7: waits: ") {
+			t.Errorf("waits %+v, warnings %q", out.Waits, out.Warnings)
+		}
 	}
 }
 
