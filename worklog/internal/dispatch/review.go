@@ -3,7 +3,6 @@ package dispatch
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -64,9 +63,6 @@ type Doc struct {
 // it, so its tab is labelled as an unattended dispatch's. It returns the reviewer's pane; it writes
 // no record.
 func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
-	if d.Environment == nil || d.Environment.Collect(CheckoutAt(r.WS)).Recommendations == "" {
-		return "", errors.New("no sandbox state directory for the reviewer")
-	}
 	l := &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
 		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,

@@ -4,20 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
-	"strings"
+	"slices"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// A sandboxed worker has no worklog tool: it reports through a file (environment.Collected.Report),
-// which run reads from the disk and parses through publish.ParseReport as hostile
+// A sandboxed worker has no worklog tool: it reports through a file (environment.Report),
+// which run collects and parses through publish.ParseReport as hostile
 // input (ADR 0025, spec §9.2).
 
 func reportWasRefused(rec *record.Record) bool {
@@ -45,19 +42,21 @@ type reportRead struct {
 	unchecked bool
 }
 
-// readReport reads and checks the report in rec's checkout, from its working directory: never from a
-// commit. A symlink anywhere on its path is refused, so the worker cannot make run read
-// another file.
+// readReport collects and checks the report of rec's run.
 func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string) reportRead {
-	at := d.collect(rec.WS)
-	data, err := readReportFile(at.Report)
+	run := d.collect(rec.WS)
+	data, err := run.File(ctx, environment.Report, publish.MaxReportSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return reportRead{reason: "no report yet"}
+	case errors.Is(err, environment.TooLarge):
+		return reportRead{reason: fmt.Sprintf("report skipped: the report is over %d bytes", publish.MaxReportSize), refused: true}
+	case errors.As(err, new(environment.FileRefusal)):
+		return reportRead{reason: "report skipped: the report path is a symlink or not a regular file", refused: true}
 	case err != nil:
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
 	}
-	rep, err := publish.ParseReport(data, func(name string) error { return d.bookmarkOf(ctx, rec.WS, at.Commits, name) })
+	rep, err := publish.ParseReport(data, func(name string) error { return bookmarkOf(ctx, run, name) })
 	if err != nil {
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: errors.Is(err, errUnchecked)}
 	}
@@ -77,55 +76,17 @@ func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string
 	return reportRead{rep: rep}
 }
 
-// readReportFile reads the report at path, at most publish.MaxReportSize+1 bytes, a regular file
-// whose directory, the worker's too, is no symlink either.
-func readReportFile(path string) ([]byte, error) {
-	for _, p := range []string{filepath.Dir(path), path} {
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return nil, err
-		}
-		if fi.Mode()&fs.ModeSymlink != 0 || p == path && !fi.Mode().IsRegular() {
-			return nil, errors.New("the report path is a symlink or not a regular file")
-		}
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, publish.MaxReportSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("reading the report: %w", err)
-	}
-	return data, nil
-}
-
 // errUnchecked is a bookmark that could not be checked.
 var errUnchecked = errors.New("it could not be checked")
 
-// bookmarkOf asks whether name is one of the bookmarks of commits, the clone of the run in ws, as a
-// branch head, with `git ls-remote --heads <commits>` run in the project's main checkout: git's upload-pack is
-// meant for untrusted repositories, and run never runs jj or git with the worker's clone as
-// its repo or cwd, since both load the clone's own config (core.fsmonitor, aliases). A jj clone is
-// colocated, so its bookmarks are the branches under refs/heads.
-func (d Deps) bookmarkOf(ctx context.Context, ws, commits, name string) error {
-	if d.Git == nil {
-		return fmt.Errorf("%w: git is not available", errUnchecked)
-	}
-	owner, repo, _ := dispatch.SplitCheckout(ws)
-	project := d.Projects.Project(owner + "/" + repo).Path
-	if project == "" {
-		return fmt.Errorf("%w: the project's checkout is not known", errUnchecked)
-	}
-	out, err := d.Git(ctx, "-C", project, "ls-remote", "--heads", commits)
+// bookmarkOf asks whether name is one of the bookmarks of run.
+func bookmarkOf(ctx context.Context, run environment.Collected, name string) error {
+	have, err := run.Branches(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: its clone's bookmarks could not be listed", errUnchecked)
+		return fmt.Errorf("%w: %v", errUnchecked, err)
 	}
-	for _, l := range strings.Split(string(out), "\n") {
-		if _, ref, ok := strings.Cut(l, "\t"); ok && ref == "refs/heads/"+name {
-			return nil
-		}
+	if !slices.Contains(have, name) {
+		return errors.New("the clone has no such bookmark")
 	}
-	return errors.New("the clone has no such bookmark")
+	return nil
 }

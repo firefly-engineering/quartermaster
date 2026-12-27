@@ -2,19 +2,18 @@ package run
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // RemoveCheckout removes ws, `<workspace_root>/<owner>/<repo>/<name>`, a finished fresh
 // dispatch's checkout, rec's ws or its spare_ws, from the project of owner/repo, as dispatch made it
 // there (ADR 0004): with jj when the project has .jj, else with git. A sandboxed run's clone, told by
-// the checkout itself (dispatch.IsClone), has its commits fetched into the project first, and those
+// its store (environment.Own), has its commits fetched into the project first, and those
 // only the run keeps abandoned (ADR 0025). It returns "" once ws is removed, or found gone, else why
 // it stays, to be retried by the next refresh. The caller has closed the tab of the agent that worked
 // there. It holds the run lock meanwhile (spec §7), which the caller must not: another caller may be
@@ -43,13 +42,16 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	if why != "" {
 		return fmt.Sprintf("removing checkout %s: %s since it was read; retried next refresh", ws, why)
 	}
+	store, err := d.collect(ws).Store(ctx)
+	there := store != environment.Gone
 	switch {
-	case dispatch.IsClone(ws):
+	case err != nil:
+	case store == environment.Own:
 		err = d.cloneRemove(ctx, project, ws)
 	case dispatch.IsJJ(project):
-		err = d.jjRemove(ctx, project, ws)
+		err = d.jjRemove(ctx, project, ws, there)
 	default:
-		err = d.gitRemove(ctx, project, ws)
+		err = d.gitRemove(ctx, project, ws, there)
 	}
 	if err != nil {
 		return fmt.Sprintf("removing checkout %s: %v; retried next refresh", ws, err)
@@ -57,14 +59,10 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	return ""
 }
 
-// jjRemove snapshots ws, stale or not, so its last edits are in a commit, forgets it in
-// project, and deletes it. The workspace's name is ws's, as dispatch names it. Forgetting
+// jjRemove snapshots ws when it is there, stale or not, so its last edits are in a commit, forgets
+// it in project, and deletes it. The workspace's name is ws's, as dispatch names it. Forgetting
 // a workspace already forgotten is not an error, so a deletion that failed is retried whole.
-func (d Deps) jjRemove(ctx context.Context, project, ws string) error {
-	there, err := exists(ws)
-	if err != nil {
-		return err
-	}
+func (d Deps) jjRemove(ctx context.Context, project, ws string, there bool) error {
 	if there {
 		// A workspace whose commit was rewritten elsewhere, as linearising a stack does, is
 		// stale: update-stale first snapshots its edits into a commit of their own. On one not
@@ -86,24 +84,11 @@ func (d Deps) jjRemove(ctx context.Context, project, ws string) error {
 
 // gitRemove removes the worktree ws of project, never forced: git refuses a dirty one. A
 // worktree whose directory is gone is pruned.
-func (d Deps) gitRemove(ctx context.Context, project, ws string) error {
-	there, err := exists(ws)
-	if err != nil {
-		return err
-	}
+func (d Deps) gitRemove(ctx context.Context, project, ws string, there bool) error {
 	if !there {
-		_, err = d.Git(ctx, "-C", project, "worktree", "prune")
+		_, err := d.Git(ctx, "-C", project, "worktree", "prune")
 		return err
 	}
-	_, err = d.Git(ctx, "-C", project, "worktree", "remove", ws)
+	_, err := d.Git(ctx, "-C", project, "worktree", "remove", ws)
 	return err
-}
-
-// exists reports whether anything is at path.
-func exists(path string) (bool, error) {
-	_, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return err == nil, err
 }

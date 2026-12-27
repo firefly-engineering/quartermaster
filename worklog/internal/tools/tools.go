@@ -81,8 +81,8 @@ type Deps struct {
 	// Format runs a project's formatter, argv looked up on PATH, in dir, for the publisher (spec
 	// §9.2); nil runs none.
 	Format func(ctx context.Context, dir string, argv []string) error
-	// PublisherDir holds the publisher's own jj repositories of git projects (spec §9.2), under
-	// the worklog's state directory; "" has none.
+	// PublisherDir holds the publisher's own repositories (spec §9.2, run.Settings.PublisherDir),
+	// under the worklog's state directory; "" has none.
 	PublisherDir string
 	// Decisions is the model a run's decisions are put to (spec §9.4), at the config's thresholds;
 	// the zero Module is off.

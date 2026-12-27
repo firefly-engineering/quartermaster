@@ -33,21 +33,6 @@ func removeReport(ws string) error {
 	return os.RemoveAll(filepath.Join(ws, publish.ReportFile))
 }
 
-// IsClone reports whether the checkout at ws is a clone of its project (a sandboxed run's), as
-// opposed to a workspace or worktree of it (ADR 0004). It is told by the checkout itself: a clone
-// owns its store, a `.jj/repo` directory (a workspace's is a file pointing into the project's),
-// or, with no .jj, a `.git` directory (a worktree's is a file). A path with neither is no clone.
-func IsClone(ws string) bool {
-	if fi, err := os.Stat(filepath.Join(ws, ".jj", "repo")); err == nil {
-		return fi.IsDir()
-	}
-	if _, err := os.Stat(filepath.Join(ws, ".jj")); err == nil {
-		return false
-	}
-	fi, err := os.Lstat(filepath.Join(ws, ".git"))
-	return err == nil && fi.IsDir()
-}
-
 // IsJJ reports whether dir is a jj repository (it has a .jj directory).
 func IsJJ(dir string) bool {
 	fi, err := os.Stat(filepath.Join(dir, ".jj"))

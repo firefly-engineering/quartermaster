@@ -27,6 +27,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -225,7 +226,11 @@ func (v *vault) gather(rec Reconciler) Plan {
 		rec.Run.Store, rec.Run.Date = v.store, date // where the runs are written, as the tool sets it
 	}
 	if rec.Environment == nil {
-		rec.Environment = environmenttest.New(v.t)
+		// Playpen's: these tests' checkouts and reports are on disk.
+		git := rec.Git
+		rec.Environment = sandbox.New(config.Config{Projects: rec.Projects}, hosttools.Tools{
+			Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return git(ctx, args...) },
+		}, sandbox.Paths{Dir: v.t.TempDir()})
 	}
 	return rec.Gather(v.t.Context(), rs)
 }

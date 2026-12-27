@@ -22,6 +22,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // reviewEnv is pubEnv with a review stage: a sandbox state directory, the ticket in a fake
@@ -65,7 +66,7 @@ func newReviewEnv(t *testing.T, status string) *reviewEnv {
 // reviewerWrites writes body as the reviewer's recommendations file.
 func (e *reviewEnv) reviewerWrites(body string) {
 	e.t.Helper()
-	file := e.rec.Environment.Collect(dispatch.CheckoutAt(e.ws)).Recommendations
+	file := filepath.Join(sandbox.ReviewDir(e.state, "o/r", filepath.Base(e.ws)), publish.RecommendationsFile)
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		e.t.Fatal(err)
 	}

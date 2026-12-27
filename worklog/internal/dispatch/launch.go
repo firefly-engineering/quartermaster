@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -179,7 +180,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 			Checkout: CheckoutAt(l.ws),
 			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.
-			Shared: project.Checkout() == config.CheckoutWorkspace && !IsClone(l.ws),
+			Shared: project.Checkout() == config.CheckoutWorkspace && !checkout.IsClone(l.ws),
 		})
 		if err != nil {
 			return none, err

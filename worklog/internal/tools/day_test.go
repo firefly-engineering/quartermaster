@@ -18,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // monday is 2026-10-19, the Monday after the fixture's Friday.
@@ -59,6 +60,13 @@ func newDeps(t *testing.T, now time.Time, files map[string]string, jj bool) Deps
 	}
 	d.Host.JJ = recordingJJ(t, repo, nil)
 	return d
+}
+
+// onHost has d's runs work in playpen, with d's configuration and programs as they are now, for a
+// test whose checkouts are on disk.
+func (d *Deps) onHost(t *testing.T) {
+	t.Helper()
+	d.Environment = sandbox.New(d.Config, d.Host, sandbox.Paths{Dir: t.TempDir()})
 }
 
 func (d Deps) note(t *testing.T, date string) string {

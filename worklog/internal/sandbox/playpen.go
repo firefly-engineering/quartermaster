@@ -159,7 +159,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, errors.New("playpen not found: install it, or set playpen.command")
 	}
 	if p.Dir == "" || p.Agents == "" {
-		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+		return nil, errNoState
 	}
 	if r.shared() {
 		if err := p.CheckShared(); err != nil {

@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/ghstack"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -229,8 +230,16 @@ func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
 		b, err := d.signingJJ(ctx, append([]string{"-R", p.dir, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
-	if dispatch.IsClone(rec.WS) {
-		if err := d.fetchRun(ctx, checkout, p.dir, d.collect(rec.WS).Commits, run); err != nil {
+	store, err := d.collect(rec.WS).Store(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the run's checkout: %w", err)
+	}
+	switch store {
+	case environment.Gone:
+		// Its bookmarks would be looked for among the project's own, where another's may have the name.
+		return nil, errors.New("the run's checkout is gone, and its commits with it")
+	case environment.Own:
+		if err := d.fetchRun(ctx, checkout, p.dir, rec.WS, run); err != nil {
 			return nil, fmt.Errorf("fetching the run's commits: %w", err)
 		}
 		p.prefix = "qm/" + run + "/"
@@ -775,6 +784,10 @@ func (d Deps) format(ctx context.Context, project, ws string, argv []string, bas
 		return &publish.Refusal{Gate: gateFormat, Reason: "no formatter runner"}
 	}
 	_, _, run := dispatch.SplitCheckout(ws)
+	// The run may have no checkout on the host, nor a directory for one.
+	if err := os.MkdirAll(filepath.Dir(ws), 0o755); err != nil {
+		return err
+	}
 	scratch, err := os.MkdirTemp(filepath.Dir(ws), "."+run+"-publish-")
 	if err != nil {
 		return err

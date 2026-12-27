@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestEnvironmentRemove(t *testing.T) {
 	run := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}
 	other := environment.Checkout{Repo: "o/r", Name: "issue-10", Path: "/ws/o/r/issue-10"}
 	for _, c := range []environment.Checkout{run, other} {
-		file := env.Collect(c).Recommendations
+		file := filepath.Join(ReviewDir(dir, c.Repo, c.Name), publish.RecommendationsFile)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +46,7 @@ func TestEnvironmentRemove(t *testing.T) {
 	if _, err := os.Stat(RunDir(dir, run.Repo, run.Name)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the run's directory: %v", err)
 	}
-	if _, err := os.Stat(env.Collect(other).Recommendations); err != nil {
+	if _, err := env.Collect(other).File(t.Context(), environment.Recommendations, 2); err != nil {
 		t.Errorf("the other run's review: %v", err)
 	}
 
@@ -68,14 +69,21 @@ func TestEnvironmentWithoutState(t *testing.T) {
 		t.Errorf("on macOS allows %+v", a)
 	}
 	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}
-	want := environment.Collected{Commits: c.Path, Report: filepath.Join(c.Path, publish.ReportFile)}
-	if got := env.Collect(c); got != want {
-		t.Errorf("collected %+v, want %+v", got, want)
+	if _, err := env.Collect(c).File(t.Context(), environment.Recommendations, 1); !errors.Is(err, environment.ErrNoReviewer) {
+		t.Errorf("recommendations: %v, want nowhere for them", err)
+	}
+	boxed := config.Config{Harness: map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "bare": {Kind: "claude"}}}
+	lacks := func(harness string, at Paths) bool {
+		failures, _ := New(boxed, hosttools.Tools{}, at).Preflight(harness)
+		return slices.Contains(failures, "harness glm: no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+	}
+	if !lacks("glm", Paths{}) || !lacks("glm", Paths{Dir: "/s"}) || lacks("glm", Paths{Dir: "/s", Agents: "/a"}) || lacks("bare", Paths{}) {
+		t.Error("the preflight does not say that there is no state directory, or says it when it should not")
 	}
 	if left := env.Remove(c); left != nil {
 		t.Errorf("left %q", left)
 	}
-	if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Review: true}); err == nil || !strings.Contains(err.Error(), "no sandbox state directory for the reviewer") {
+	if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Review: true}); err == nil || !strings.Contains(err.Error(), "no state directory for the sandbox's policy") {
 		t.Errorf("err %v", err)
 	}
 }

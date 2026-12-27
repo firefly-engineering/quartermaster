@@ -209,7 +209,14 @@ func TestRefreshSkipsFailedCloneFetch(t *testing.T) {
 	project := checkout(t, filepath.Join(t.TempDir(), "r"), ".jj")
 	v := newVault(t)
 	v.add("i1", "state: DONE\nkind: issue\nref: o/r#1\nws: "+ws+"\nclosed: 2026-10-01\n")
-	_, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(), Git: noGit,
+	_, skipped := v.run(Reconciler{Tracker: tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t)}).run), Rex: rextest.New(t).Client(),
+		Git: func(_ context.Context, args ...string) ([]byte, error) {
+			if args[0] == "init" { // the repository the run's commits are handed over in
+				return nil, os.MkdirAll(filepath.Join(args[len(args)-1], "objects", "info"), 0o755)
+			}
+			return nil, nil
+		},
+		Run:      run.Settings{PublisherDir: t.TempDir()},
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
 		JJ: func(_ context.Context, args ...string) ([]byte, error) {
 			if slices.Contains(args, "fetch") {

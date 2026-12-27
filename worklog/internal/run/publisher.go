@@ -68,16 +68,16 @@ func (d Deps) signingJJ(ctx context.Context, args ...string) (out []byte, err er
 	return out, err
 }
 
-// fetchRun fetches the bookmarks of ws, a sandboxed run's clone, into pub, the publisher's
-// repository of project, as qm/<name>/<bookmark>. A jj project's are fetched as on removal
-// (jjFetch). A git project's are fetched with git into the store under refs/heads/qm/<name>/, as
+// fetchRun fetches the bookmarks of the sandboxed run in ws, which has a store of its own, into pub,
+// the publisher's repository of project, as qm/<name>/<bookmark>. A jj project's are fetched as on removal
+// (jjFetchRun). A git project's are fetched with git into the store under refs/heads/qm/<name>/, as
 // on removal, imported, and each local bookmark set to its branch's commit: the publisher's
 // repository never exports, so a branch the publisher signed and the worker then moved would be
 // a conflict on import. Either way, what an earlier fetch of the run left is abandoned first
 // (abandonRun).
 func (d Deps) fetchRun(ctx context.Context, project, pub, ws, name string) error {
 	if pub == project {
-		return d.jjFetch(ctx, project, ws, name)
+		return d.jjFetchRun(ctx, project, ws, name)
 	}
 	jj := func(args ...string) (string, error) {
 		out, err := d.signingJJ(ctx, append([]string{"-R", pub, "--ignore-working-copy"}, args...)...)
@@ -92,7 +92,7 @@ func (d Deps) fetchRun(ctx context.Context, project, pub, ws, name string) error
 	}
 	gitDir = strings.TrimSpace(gitDir)
 	prefix := "refs/heads/" + qmPrefix + name + "/"
-	if _, err := d.Git(ctx, append([]string{"--git-dir", gitDir, "fetch", "--no-tags", ws}, gitCloneFetchRefspecs(name)...)...); err != nil {
+	if err := d.collect(ws).Fetch(ctx, gitDir, gitCloneFetchRefspecs(name)...); err != nil {
 		return err
 	}
 	if _, err := jj("git", "import"); err != nil {
