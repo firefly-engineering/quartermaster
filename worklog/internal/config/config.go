@@ -64,6 +64,8 @@ type Config struct {
 	Decisions Decisions `toml:"decisions"`
 	// File is the file it was loaded from, which need not exist when it is the default one.
 	File string `toml:"-"`
+	// Flags are the --config and --vault overrides Load was given, resolved to absolute paths.
+	Flags Flags `toml:"-"`
 	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
 	Warnings []string `toml:"-"`
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
@@ -990,6 +992,9 @@ func Load(opts Options) (Config, error) {
 		return Config{}, fmt.Errorf("config file %q is not an absolute path", path)
 	}
 	cfg.File = path
+	if opts.Config != "" {
+		cfg.Flags.Config = path
+	}
 	if path != "" {
 		if err := decodeFile(path, required, &cfg); err != nil {
 			return Config{}, err
@@ -1002,6 +1007,7 @@ func Load(opts Options) (Config, error) {
 			return Config{}, fmt.Errorf("--vault: %w", err)
 		}
 		cfg.Vault.Repo = repo
+		cfg.Flags.Vault = repo
 	}
 
 	if err := validateSurfaces(cfg.Dashboard); err != nil {

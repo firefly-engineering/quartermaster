@@ -79,11 +79,11 @@ func writeConfig(t *testing.T, h host, repo string, more ...string) {
 // dashOf is the options of `worklog dash` with args.
 func dashOf(t *testing.T, h host, args ...string) dash.Options {
 	t.Helper()
-	cfg, flags, _, err := configFlags("dash", args, io.Discard, h)
+	cfg, _, err := configFlags("dash", args, io.Discard, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dashOptions(cfg, flags, h)
+	return dashOptions(cfg, h)
 }
 
 // An action runs this worklog with its arguments and nothing on its standard input; a failure is

@@ -121,11 +121,11 @@ func TestDepsHaveTheDecisionModule(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)
 	cfg := config.Config{}
-	if d := deps(cfg, config.Flags{}, h).Decisions; d.Backend != nil {
+	if d := deps(cfg, h).Decisions; d.Backend != nil {
 		t.Errorf("by default: %+v", d)
 	}
 	cfg.Decisions = config.Decisions{Backend: decision.ClaudeName, Claude: &config.ClaudeDecisions{Command: []string{"claude"}, Model: "small", MaxCallsPerDay: 1}}
-	if d := deps(cfg, config.Flags{}, h).Decisions; d.Backend == nil || d.Backend.Name() != decision.ClaudeName || d.StateFile == "" {
+	if d := deps(cfg, h).Decisions; d.Backend == nil || d.Backend.Name() != decision.ClaudeName || d.StateFile == "" {
 		t.Errorf("configured: %+v", d)
 	}
 }

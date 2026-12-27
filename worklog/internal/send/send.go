@@ -51,7 +51,6 @@ type Sender struct {
 	Engine *engine.Engine  // the note's only writer, which records each send's pane
 	Host   hosttools.Tools // rex, which the send drives
 	Exe    string          // this worklog executable's path, which a review's tab runs; "" when unknown
-	Flags  config.Flags    // --config and --vault flags handed on to any worklog tab opened
 	// Unattended says nobody chose this send, as for bosun's dispatch: it goes only to an agent
 	// still bearing the name a send gave it, never to one started or renamed by hand, whose
 	// prompt box may hold what the developer is typing, and labels its tab with

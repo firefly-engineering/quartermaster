@@ -46,7 +46,7 @@ func (s Sender) openReview(ctx context.Context, date string, r *record.Record) (
 		}
 		cwd = s.Config.Projects.Project(repo).Path
 	}
-	argv := append([]string{s.Exe}, s.Flags.Command("review", "--date", date, r.ID)...)
+	argv := append([]string{s.Exe}, s.Config.Flags.Command("review", "--date", date, r.ID)...)
 	pane, err := c.TabRunIn(ctx, ws.ID, cwd, "review "+r.ID, argv)
 	if err != nil {
 		return Sent{}, fmt.Errorf("review %s: %w", r.ID, err)

@@ -605,7 +605,7 @@ func TestSendReview(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			vault, s, f := setup(t, "idle")
-			s.Exe, s.Flags = "/bin/worklog", tt.flags
+			s.Exe, s.Config.Flags = "/bin/worklog", tt.flags
 			frontmatter := fm
 			if tt.pane != "" {
 				frontmatter += "pane: " + tt.pane + "\n"

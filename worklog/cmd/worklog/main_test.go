@@ -49,7 +49,7 @@ func TestDeps(t *testing.T) {
 		}
 	}
 	h.lookPath = func(name string) (string, error) { return filepath.Join(bin, name), nil }
-	d := deps(config.Config{}, config.Flags{}, h)
+	d := deps(config.Config{}, h)
 	for name, x := range map[string]hosttools.Exec{
 		"jj": d.Host.JJ, "git": d.Host.Git, "gh": d.Host.GH,
 		"rex": func(ctx context.Context, _ string, args ...string) ([]byte, error) {
@@ -85,7 +85,7 @@ func TestDeps(t *testing.T) {
 	}
 	h.home = ""
 	h.tmp = ""
-	if d := deps(config.Config{}, config.Flags{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" || d.TempDir != "" {
+	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" || d.TempDir != "" {
 		t.Errorf("with no home: state %q, reviewer's file %q, publisher %q, tmp %q", d.StateDir, reviewed(d), d.PublisherDir, d.TempDir)
 	}
 }
@@ -176,20 +176,22 @@ func TestSendFlagsAndTabs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	call := func(args ...string) (string, int, string) {
+	call := func(args ...string) (writes, stdout string, code int, stderr string) {
 		t.Helper()
 		rx.ClearCalls()
 		var out, errb bytes.Buffer
-		code := run(args, &out, &errb, h)
-		return rx.Writes(), code, errb.String()
+		code = run(args, &out, &errb, h)
+		return rx.Writes(), out.String(), code, errb.String()
 	}
 
 	// send --config <other> acts by that config (whose vault.dir is "notes") and passes --config to tabs.
-	if w, code, errb := call("send", "--config", "other.toml", otherVault, "2026-10-16", "rv"); code != 0 ||
-		w != "window run w1 review rv /src/r /bin/worklog review --config "+otherCfg+" --date 2026-10-16 rv\n" {
-		t.Errorf("send --config review: code %d, stderr %q, writes:\n%s", code, errb, w)
+	if w, out, code, errb := call("send", "--config", "other.toml", otherVault, "2026-10-16", "rv"); code != 0 ||
+		w != "window run w1 review rv /src/r /bin/worklog review --config "+otherCfg+" --date 2026-10-16 rv\n" ||
+		strings.Contains(out, "warning:") {
+		t.Errorf("send --config review: code %d, stdout %q, stderr %q, writes:\n%s", code, out, errb, w)
 	}
-	// send with --config and --vault passes both (resolved to absolute paths) to review, ritual and publish tabs.
+	// send with --config and --vault passes both (resolved to absolute paths) to review, ritual and publish tabs,
+	// without the prompted-session MCP warning.
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -212,8 +214,8 @@ func TestSendFlagsAndTabs(t *testing.T) {
 		{"ritual verb without flags", []string{"ritual", "gcloud"},
 			"window run w1 ritual gcloud " + h.home + " /bin/worklog ritual --run gcloud\n"},
 	} {
-		if w, code, errb := call(tc.args...); code != 0 || w != tc.want {
-			t.Errorf("%s: code %d, stderr %q\nwrites:\n%s\nwant:\n%s", tc.name, code, errb, w, tc.want)
+		if w, out, code, errb := call(tc.args...); code != 0 || w != tc.want || strings.Contains(out, "warning:") {
+			t.Errorf("%s: code %d, stdout %q, stderr %q\nwrites:\n%s\nwant:\n%s", tc.name, code, out, errb, w, tc.want)
 		}
 	}
 
@@ -232,9 +234,97 @@ func TestSendFlagsAndTabs(t *testing.T) {
 		{"extra --config after vault", []string{"send", otherVault, "--config", otherCfg, "2026-10-16", "rv"}, 2, "usage:"},
 		{"-vault after --config and positional", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "-vault"}, 1, `not a record id: "-vault"`},
 	} {
-		if w, code, errb := call(tc.args...); code != tc.wantCode || !strings.Contains(errb, tc.wantErr) || w != "" {
+		if w, _, code, errb := call(tc.args...); code != tc.wantCode || !strings.Contains(errb, tc.wantErr) || w != "" {
 			t.Errorf("%s: code %d (want %d), stderr %q (want %q), writes %q", tc.name, code, tc.wantCode, errb, tc.wantErr, w)
 		}
+	}
+}
+
+// TestSendOtherVaultWarns: prompting an unsandboxed session prints a warning when --config or
+// --vault targets a vault other than the default config's, and prints none when the vault matches
+// the default (as `worklog dash` without flags passes --vault) or when no session is prompted.
+func TestSendOtherVaultWarns(t *testing.T) {
+	t.Parallel()
+	h := testHost(t)
+	h.exe = "/bin/worklog"
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Workspace("w1", "r")
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-claude-default", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/r", Status: rex.Idle})
+		s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2"})
+	})
+	h.lookPath = func(name string) (string, error) {
+		if name == "rex" {
+			return rx.Bin, nil
+		}
+		return "", errors.New("not found")
+	}
+
+	defRepo := t.TempDir()
+	otherRepo := t.TempDir()
+	defVault := filepath.Join(defRepo, "worklog")
+	otherVault := filepath.Join(otherRepo, "worklog")
+	for _, v := range []string{defVault, otherVault} {
+		dir := filepath.Join(v, "items")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{
+			"r-1.md": "---\nstate: TODO\nkind: issue\ntitle: t\nrepo: o/r\n---\n",
+			"r-2.md": "---\nstate: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\npane: w1/p2\nblocked: true\n---\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	proj := "\n[projects.\"o/r\"]\npath = \"/src/r\"\n"
+	defCfg := defaultConfigPath(h.getenv, h.home)
+	if err := os.MkdirAll(filepath.Dir(defCfg), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defCfg, []byte("[vault]\nrepo = "+strconv.Quote(defRepo)+proj), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherCfg := filepath.Join(h.cwd, "other.toml")
+	if err := os.WriteFile(otherCfg, []byte("[vault]\nrepo = "+strconv.Quote(otherRepo)+proj), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sameVaultCfg := filepath.Join(h.cwd, "same.toml")
+	if err := os.WriteFile(sameVaultCfg, []byte("[vault]\nrepo = "+strconv.Quote(defRepo)+proj), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		warn bool
+	}{
+		{"no flags on default vault", []string{"send", defVault, "2026-10-16", "r-1"}, false},
+		{"--vault matching default", []string{"send", "--vault", defRepo, defVault, "2026-10-16", "r-1"}, false},
+		{"--config matching default vault", []string{"send", "--config", "same.toml", defVault, "2026-10-16", "r-1"}, false},
+		{"--vault on another vault", []string{"send", "--vault", otherRepo, otherVault, "2026-10-16", "r-1"}, true},
+		{"--config on another vault", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"}, true},
+		{"jump on another vault", []string{"send", "--vault", otherRepo, otherVault, "2026-10-16", "r-2"}, false},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(tc.args, &out, &errb, h); code != 0 {
+			t.Fatalf("%s: code %d, stderr %q", tc.name, code, errb.String())
+		}
+		if got := strings.Contains(out.String(), "warning: the session's MCP server"); got != tc.warn {
+			t.Errorf("%s: warn=%v, want %v, stdout:\n%s", tc.name, got, tc.warn, out.String())
+		}
+	}
+
+	// Without a default config, --vault still warns when prompting a session.
+	if err := os.Remove(defCfg); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"}, &out, &errb, h); code != 0 ||
+		!strings.Contains(out.String(), "warning: the session's MCP server") {
+		t.Errorf("no default config: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
 	}
 }
 
@@ -625,11 +715,11 @@ func TestPrivateRemoteURL(t *testing.T) {
 func TestBeadworkWiring(t *testing.T) {
 	t.Parallel()
 	h, checkout := privateHost(t, "a", "b")
-	cfg, flags, _, err := configFlags("note", nil, io.Discard, h)
+	cfg, _, err := configFlags("note", nil, io.Discard, h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := deps(cfg, flags, h)
+	d := deps(cfg, h)
 	if d.Beadwork == nil {
 		t.Fatal("no beadwork tracker for a project with a private remote")
 	}
@@ -651,7 +741,7 @@ func TestBeadworkWiring(t *testing.T) {
 	if got, want := strings.Fields(string(calls)), []string{wd, "sync", wd, "ready", "--json"}; !slices.Equal(got, want) {
 		t.Errorf("bw calls %q, want %q", got, want)
 	}
-	if deps(config.Config{}, config.Flags{}, h).Beadwork != nil {
+	if deps(config.Config{}, h).Beadwork != nil {
 		t.Error("a beadwork tracker with no private project")
 	}
 }
@@ -669,14 +759,14 @@ func TestPrivateRemoteMissing(t *testing.T) {
 	if !strings.Contains(errb.String(), want) {
 		t.Errorf("stderr %q, want %q", errb.String(), want)
 	}
-	cfg, flags, _, err := configFlags("note", nil, &errb, h)
+	cfg, _, err := configFlags("note", nil, &errb, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Projects.Repos["o/r"].Private != nil || cfg.Projects.PrivateOff["o/r"] != want[len("o/r: "):] {
 		t.Errorf("projects = %+v", cfg.Projects)
 	}
-	if d := deps(cfg, flags, h); d.Beadwork != nil {
+	if d := deps(cfg, h); d.Beadwork != nil {
 		t.Error("a beadwork tracker for a project whose private tracker is off")
 	}
 }

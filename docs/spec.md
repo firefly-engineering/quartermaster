@@ -1552,12 +1552,14 @@ names the journal and the commit only: a record is found by its id. A record of 
 id is `ritual-<name>` is a ritual item's ▶, which `send` hands to `worklog ritual <name>` ([§6])
 after the same date, id and vault checks, so a vault needs no second Shell command; an issue of a
 repo named `ritual-*` has another `kind`, and a record of kind `ritual` without the `ritual-` prefix
-has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When
-`--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
+has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When `--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
 tab `send` opens: review, ritual and publish anyway. A prompted session cannot carry them: the agent
-is told to update the record through the worklog skill, whose MCP server runs on its own config, so
-sending from a vault other than the MCP server's may cause the agent to look for the record in the
-default vault and leave it `IN_PROGRESS`.
+is told to update the record through the worklog skill, whose MCP server runs on its own config.
+Because record ids are derived from repository and issue number, two vaults can hold the same id;
+sending from a vault other than the MCP server's may therefore cause the agent to fail to find the
+record (leaving it `IN_PROGRESS`) or to update a record with the same id in the default vault
+instead. When `--config` or `--vault` is given, an unsandboxed session is prompted, and the vault
+differs from the default config's, `worklog send` prints a `warning:` line saying so.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is

@@ -471,7 +471,7 @@ func TestPromptSendReview(t *testing.T) {
 		h := newFakeRex(t)
 		d := sendDeps(t, map[string]string{id: src}, h)
 		d.Exe = "/bin/worklog"
-		d.Flags = config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"}
+		d.Config.Flags = config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"}
 
 		var out bytes.Buffer
 		if err := RunVerb(t.Context(), All(d), "send", []byte(`{"item":"`+id+`"}`), &out); err != nil {

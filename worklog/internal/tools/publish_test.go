@@ -289,7 +289,7 @@ func TestChoosePublishFlags(t *testing.T) {
 			d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: "/src/r"}}}
 			h := newFakeRex(t)
 			h.workspaces(rex.Workspace{ID: "w1", Label: "r"})
-			d.Host.Rex, d.Exe, d.Flags = h.Client(), "/bin/worklog", tc.flags
+			d.Host.Rex, d.Exe, d.Config.Flags = h.Client(), "/bin/worklog", tc.flags
 			vault, err := d.vault()
 			if err != nil {
 				t.Fatal(err)

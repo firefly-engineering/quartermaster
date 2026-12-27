@@ -56,7 +56,7 @@ func TestRitualOpen(t *testing.T) {
 		t.Errorf("writes:\n%s\nwant:\n%s", h.Writes(), want)
 	}
 	h.ClearCalls()
-	d.Flags = config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"}
+	d.Config.Flags = config.Flags{Config: "/etc/worklog.toml", Vault: "/repo"}
 	if _, err := d.RitualOpen(t.Context(), "2026-10-16", "gcloud"); err != nil {
 		t.Fatalf("RitualOpen with flags: %v", err)
 	}

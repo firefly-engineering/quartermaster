@@ -211,7 +211,7 @@ func (d Deps) Choose(ctx context.Context, vault, date, id string, c record.Choic
 		if err != nil {
 			return "", err
 		}
-		argv := append([]string{d.Exe}, d.Flags.Command("publish", "--force", "--confirm", "--date", date, id)...)
+		argv := append([]string{d.Exe}, d.Config.Flags.Command("publish", "--force", "--confirm", "--date", date, id)...)
 		pane, err := d.Host.Rex.TabRunIn(ctx, ws.ID, d.Config.Projects.Project(repo).Path, "publish "+id, argv)
 		if err != nil {
 			return "", fmt.Errorf("publish %s: %w", id, err)
