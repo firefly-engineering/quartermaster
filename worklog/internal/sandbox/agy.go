@@ -7,9 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
-	"time"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
@@ -99,30 +98,11 @@ func (p Playpen) Lock(ctx context.Context, r Run) (release func(), err error) {
 	if p.Dir == "" {
 		return nil, errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 	}
-	path := filepath.Join(p.Dir, "locks", r.profile()+".lock")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	release, err = filelock.Lock(ctx, filepath.Join(p.Dir, "locks", r.profile()+".lock"))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("waiting for another launch of profile %s: %w", r.profile(), err)
 	}
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { _ = f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			_ = f.Close()
-			return nil, fmt.Errorf("locking the launch of profile %s: %w", r.profile(), err)
-		}
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, fmt.Errorf("waiting for another launch of profile %s: %w", r.profile(), ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	return release, nil
 }
 
 // geminiDir is agy's .gemini under profile's moved HOME, under agents.

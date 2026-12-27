@@ -363,7 +363,7 @@ something (its sandboxed program, `sandbox_command` or else `command`, an execut
   and work that resolves to another harness goes on.
 
 A harness is checked once for the projects that name no environment, by its `sandbox` key, and once in each
-playpen environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
+`playpen` or `vm` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
 `preflight-<harness>-in-<environment>` and holds that environment's projects alone.
 
 A program that is a `#!` script is a warning, not a failure: it raises no event and holds

@@ -1,6 +1,7 @@
 // Package environment is where a run's agent works (ADR 0032): the one interface the worklog
 // prepares, launches, collects from, preflights and removes a run through. Package sandbox is its
-// one kind, playpen; environmenttest is a fake for the tests of the packages that take one.
+// kind playpen, and package vm the guests of its kind vm; environmenttest is a fake for the tests of
+// the packages that take one.
 //
 // It holds what both sides of the interface name and nothing of any kind: no policy, no profile,
 // no directory of an environment's own.
@@ -18,8 +19,9 @@ type Environment interface {
 	Allows() Allows
 	// Preflight is what a launch of the configured harness called harness would lack, one line
 	// each, none when it lacks nothing or the environment can run no such harness; warnings may get the
-	// launch refused, and hold nothing back. It only reads files.
-	Preflight(harness string) (failures, warnings []string)
+	// launch refused, and hold nothing back. It makes nothing a run uses, and what it
+	// waits on is bounded.
+	Preflight(ctx context.Context, harness string) (failures, warnings []string)
 	// Prepare readies r's agent: the tools, the minted credentials, the read-only grants and the
 	// files. What it returns is the launch line, and all a rex tab needs to run it. An error leaves
 	// nothing to undo, and nothing for Launch.Started to be called on.

@@ -131,7 +131,7 @@ func (f *Fake) Allows() environment.Allows {
 }
 
 // Preflight implements environment.Environment.
-func (f *Fake) Preflight(harness string) (failures, warnings []string) {
+func (f *Fake) Preflight(_ context.Context, harness string) (failures, warnings []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.lacks[harness]), slices.Clone(f.warns[harness])

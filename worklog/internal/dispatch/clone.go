@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
@@ -34,10 +35,7 @@ func removeReport(ws string) error {
 }
 
 // IsJJ reports whether dir is a jj repository (it has a .jj directory).
-func IsJJ(dir string) bool {
-	fi, err := os.Stat(filepath.Join(dir, ".jj"))
-	return err == nil && fi.IsDir()
-}
+func IsJJ(dir string) bool { return checkout.IsJJ(dir) }
 
 // cloneWorkspace makes ws a clone of project for a sandboxed run (ADR 0025), from project's own
 // store with its objects hardlinked and no network: its remote-tracking refs are project's, its

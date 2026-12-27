@@ -1,0 +1,441 @@
+package vm
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm/vmtest"
+)
+
+// foreign are machines that are not the worklog's, though some look like it.
+var foreign = []string{"ash-devbox", "qm-agent-base", "my-qm-vm-run-1", "qm-vm-"}
+
+// fixture is the environment "far" on a fake holding the foreign machines, and what Build said.
+type fixture struct {
+	*vmtest.Fake
+	vm   VM
+	said []string
+}
+
+func newFixture(t *testing.T, change func(*config.Environment)) *fixture {
+	t.Helper()
+	dir := t.TempDir()
+	key := filepath.Join(dir, "it's a key")
+	if err := os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAA\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	none := ""
+	env := config.Environment{Kind: config.KindVM, Base: "path:/guests#agent", SSHKey: key, SSHUser: "devbox", MemoryGB: 8, Builders: &none}
+	if change != nil {
+		change(&env)
+	}
+	f := &fixture{Fake: vmtest.New(t, foreign...)}
+	v, err := New(config.Config{Environment: map[string]config.Environment{"far": env},
+		Projects: config.Projects{Root: filepath.Join(dir, "src")}}, "far",
+		Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
+			Bounds: Bounds{Builder: 100 * time.Millisecond, Install: 100 * time.Millisecond, Boot: 100 * time.Millisecond, Poll: time.Millisecond}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.vm = v
+	return f
+}
+
+func (f *fixture) build(t *testing.T, repo string) {
+	t.Helper()
+	f.said = nil
+	if err := f.vm.Build(t.Context(), repo, func(l string) { f.said = append(f.said, l) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ours are the machines of the worklog's whose name starts with start.
+func (f *fixture) ours(start string) []string {
+	var out []string
+	for _, m := range f.Machines() {
+		if strings.HasPrefix(m, start) && !slices.Contains(foreign, m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// untouched checks that the foreign machines are as they were, and were named by no call.
+func (f *fixture) untouched(t *testing.T) {
+	t.Helper()
+	for _, name := range foreign {
+		if m := f.Machine(name); m.Name != name || m.State != "stopped" || m.MemoryMB != "" {
+			t.Errorf("the developer's %s is now %+v", name, m)
+		}
+		for _, c := range f.Calls() {
+			if slices.Contains(strings.Fields(c), name) {
+				t.Errorf("call on the developer's machine: %s", c)
+			}
+		}
+	}
+}
+
+// Preparing a project makes one base and one template, whole, stopped and warm; a second time makes
+// nothing; a changed lock makes a new template, and deletes the old one once no guest is its clone.
+func TestBuild(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	bases, templates := f.ours(basePrefix), f.ours(templatePrefix)
+	if len(bases) != 1 || len(templates) != 1 || len(f.ours(prefix)) != 2 {
+		t.Fatalf("machines %q", f.Machines())
+	}
+	if b := f.Machine(bases[0]); !b.Installed || b.Project || b.State != "stopped" || b.DiskGB != "80" || b.MemoryMB != "8192" {
+		t.Errorf("base %+v", b)
+	}
+	if m := f.Machine(templates[0]); !m.Warm || m.State != "stopped" {
+		t.Errorf("template %+v", m)
+	}
+	calls := strings.Join(f.Calls(), "\n")
+	for _, want := range []string{
+		"--option builders  path:/guests#nixosConfigurations.agent.config.system.build.devboxInstaller",
+		"tart run --no-graphics --no-audio --disk ", ":ro qm-vm-new-base-",
+		" push --quiet --no-verify ", vmtest.Rev + ":" + trunkRef,
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("no %q in the calls:\n%s", want, calls)
+		}
+	}
+	if env := f.Env(vmtest.Nix); !slices.Contains(env, "DEVBOX_PARENT_PUBKEY="+f.vm.publicKey()) || !slices.Contains(env, "DEVBOX_SSH_KEY=") {
+		t.Errorf("the installer's build ran with %q", env)
+	}
+	if env := f.Env(vmtest.Git); !strings.Contains(env[len(env)-1], "GIT_SSH_COMMAND='/fake/ssh' ") || !strings.Contains(env[len(env)-1], "it'\\''s a key' ") {
+		t.Errorf("the push ran with %q", env)
+	}
+	if env := f.Env(vmtest.Tart); !slices.Contains(env, noPrune) {
+		t.Errorf("tart ran with %q", env)
+	}
+
+	f.Forget()
+	f.build(t, "o/r")
+	for _, c := range f.Calls() {
+		if !strings.HasPrefix(c, "tart list") && !strings.HasPrefix(c, "git ") || strings.Contains(c, " push ") {
+			t.Errorf("a second prepare ran %s", c)
+		}
+	}
+	if len(f.said) != 2 || !strings.HasSuffix(f.said[1], "already there") {
+		t.Errorf("said %q", f.said)
+	}
+
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+	f.build(t, "o/r")
+	if got := f.ours(templatePrefix); len(got) != 2 || !slices.Contains(got, templates[0]) {
+		t.Errorf("templates %q, want the old one kept for its guest", got)
+	}
+	if err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.ours(templatePrefix); len(got) != 1 || got[0] == templates[0] || len(f.ours(basePrefix)) != 1 {
+		t.Errorf("templates %q, want the new one alone", got)
+	}
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 3" })
+	f.build(t, "o/r")
+	if got := f.ours(templatePrefix); len(got) != 1 || !strings.Contains(strings.Join(f.said, "\n"), "deleted, of another flake.lock") {
+		t.Errorf("templates %q, said %q", got, f.said)
+	}
+	f.untouched(t)
+}
+
+// Another base reference, key or disk is another base; the templates of the old one are kept, since
+// another environment may use them, and told of.
+func TestBuildAnotherBase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	f.vm.env.Base = "path:/guests#other"
+	f.build(t, "o/r")
+	if len(f.ours(basePrefix)) != 2 || len(f.ours(templatePrefix)) != 2 || !strings.Contains(strings.Join(f.said, "\n"), "kept, of another base") {
+		t.Errorf("machines %q, said %q", f.Machines(), f.said)
+	}
+	first, _ := f.vm.base()
+	f.vm.env.DiskGB = 120
+	if second, _ := f.vm.base(); first == second {
+		t.Error("another disk size has the same base")
+	}
+}
+
+// A preparation that fails leaves no machine that reads as ready, nor a half-made one, and one left
+// by a process that died is made again.
+func TestBuildFails(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		fail func(*vmtest.State)
+		want string
+		left int // of the worklog's
+	}{
+		"the image":     {func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, "boom", 0},
+		"the install":   {func(s *vmtest.State) { s.Silent = true }, "still running after", 0},
+		"the push":      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
+		"the devshell":  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
+		"no flake.lock": {func(s *vmtest.State) { s.Lock = "" }, "o/r has no flake.lock at trunk", 1},
+		"the clone":     {func(s *vmtest.State) { s.Fail["tart clone qm-vm-base"] = "boom" }, "boom", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, nil)
+			f.Edit(tc.fail)
+			err := f.vm.Build(t.Context(), "o/r", func(string) {})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err %v, want %q", err, tc.want)
+			}
+			if got := f.ours(prefix); len(got) != tc.left {
+				t.Errorf("left %q", got)
+			}
+			f.untouched(t)
+		})
+	}
+
+	f := newFixture(t, nil)
+	base, err := f.vm.base()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Edit(func(s *vmtest.State) {
+		s.Machines = append(s.Machines, vmtest.Machine{Name: unfinished(base), State: "stopped"},
+			vmtest.Machine{Name: newPrefix + "template-old", State: "stopped"}, vmtest.Machine{Name: newPrefix + "template-busy", State: "stopped"})
+	})
+	release, err := f.vm.lock(t.Context(), prefix+"template-busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.build(t, "")
+	if !slices.Contains(f.Machines(), newPrefix+"template-busy") {
+		t.Error("another preparation's machine was deleted")
+	}
+	release()
+	f.build(t, "")
+	if got := f.ours(prefix); !slices.Equal(got, []string{base}) || !f.Machine(base).Installed {
+		t.Errorf("machines %q", got)
+	}
+}
+
+// A jj project's trunk is pushed from its git store, wherever that is.
+func TestBuildFromJJ(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	if err := os.MkdirAll(filepath.Join(f.vm.cfg.Projects.Project("o/r").Path, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.build(t, "o/r")
+	if !slices.ContainsFunc(f.Calls(), func(c string) bool {
+		return strings.HasPrefix(c, "git --git-dir /store/git ") && strings.Contains(c, " push ")
+	}) {
+		t.Errorf("calls %q", f.Calls())
+	}
+}
+
+// A guest is a running clone of its project's template, one per run, reached by the line it gives, and
+// gone once stopped, with no other run's.
+func TestGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), "run `worklog environment prepare far o/r`") {
+		t.Errorf("with no template: %v", err)
+	}
+	f.build(t, "o/r")
+	one, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := f.vm.StartGuest(t.Context(), "o/r", "issue-10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := f.Machine(one.Name); m.State != "running" || !m.Warm || !strings.HasSuffix(one.Name, "-r-issue-1") ||
+		one.SSH[0] != vmtest.SSH || one.SSH[len(one.SSH)-1] != "devbox@"+one.Name {
+		t.Errorf("guest %+v, machine %+v", one, m)
+	}
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), one.Name) {
+		t.Errorf("a second guest for the run: %v", err)
+	}
+	for range 2 { // stopping again finds nothing to do
+		if err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.ours(guestPrefix); !slices.Equal(got, []string{ten.Name}) || len(f.ours(templatePrefix)) != 1 {
+		t.Errorf("machines %q", got)
+	}
+	f.untouched(t)
+}
+
+// Two starts of one run make one guest, which the one refused leaves alone.
+func TestGuestStartedTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	f.vm.at.Bounds.Boot = time.Minute
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = f.vm.StartGuest(t.Context(), "o/r", "issue-1") })
+	}
+	wg.Wait()
+	got := f.ours(guestPrefix)
+	if (errs[0] == nil) == (errs[1] == nil) || len(got) != 1 || f.Machine(got[0]).State != "running" {
+		t.Errorf("errors %v, guests %q", errs, got)
+	}
+	f.Edit(func(s *vmtest.State) { s.StopRaces = true })
+	if err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil || len(f.ours(guestPrefix)) != 0 {
+		t.Errorf("a guest that powered off as it was stopped: %v, left %q", err, f.ours(guestPrefix))
+	}
+}
+
+// A guest that does not answer in time, or whose caller gives up, is an error naming it, and deleted.
+func TestGuestNeverAnswers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	f.Edit(func(s *vmtest.State) { s.Silent = true })
+	_, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1")
+	if err == nil || !strings.Contains(err.Error(), guestRun("o/r", "issue-1")) || !strings.Contains(err.Error(), "did not answer over ssh within 100ms: ssh: connection refused") {
+		t.Errorf("err %v", err)
+	}
+	if got := f.ours(guestPrefix); len(got) != 0 {
+		t.Errorf("left %q", got)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	f.vm.at.Bounds.Boot = time.Minute
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if _, err := f.vm.StartGuest(ctx, "o/r", "issue-1"); !errors.Is(err, context.Canceled) {
+		t.Errorf("given up: %v", err)
+	}
+	if got := f.ours(guestPrefix); len(got) != 0 {
+		t.Errorf("given up, left %q", got)
+	}
+
+	f.Edit(func(s *vmtest.State) { s.Fail["tart run"] = "no space left" })
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), "stopped before it answered over ssh: exited non-zero: no space left") {
+		t.Errorf("a boot that failed: %v", err)
+	}
+}
+
+// No call that changes a machine is made on one that is not the worklog's, whoever asks.
+func TestForeignMachinesAreRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	for _, name := range foreign {
+		f.Edit(func(s *vmtest.State) {
+			for i := range s.Machines {
+				s.Machines[i].State = "running"
+			}
+		})
+		_, started := f.vm.start(name)
+		for what, err := range map[string]error{
+			"stop": f.vm.stop(t.Context(), name), "delete": f.vm.delete(t.Context(), name), "discard": f.vm.discard(t.Context(), name),
+			"clone": f.vm.clone(t.Context(), "qm-vm-base-1", name), "set": f.vm.setMemory(t.Context(), name),
+			"create": f.vm.create(t.Context(), name), "run": started,
+		} {
+			if err == nil || !strings.Contains(err.Error(), "is not a machine of the worklog's") {
+				t.Errorf("%s %s: %v", what, name, err)
+			}
+		}
+	}
+	for _, c := range f.Calls() {
+		if !strings.HasPrefix(c, "tart list") {
+			t.Errorf("ran %s", c)
+		}
+	}
+}
+
+// Two projects, or two runs, never share a name, whatever their characters.
+func TestNamesAreApart(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
+	for _, c := range [][2]string{{"a-b/c", "x"}, {"a/b-c", "x"}, {"a/b.c", "x"}, {"a/b-c", "x-y"}, {"a/b-c", "x.y"}, {"a/b-c", strings.Repeat("x", 40)}, {"a/b-c", strings.Repeat("x", 41)}} {
+		tpl := template{project: digest(c[0]), lock: "l", base: "b", repo: label(c[0])}
+		name := tpl.guest(c[0], c[1])
+		if seen[name] || !tpl.cloneOf(name) || len(name) > 110 {
+			t.Errorf("%q: %s", c, name)
+		}
+		seen[name] = true
+		if got, ok := parseTemplate(tpl.name()); !ok || got != tpl {
+			t.Errorf("%s reads as %+v", tpl.name(), got)
+		}
+	}
+}
+
+// Preflight says what is missing, and asks the builder only when a base has yet to be built.
+func TestPreflight(t *testing.T) {
+	t.Parallel()
+	check := func(f *fixture, want ...string) {
+		t.Helper()
+		got, warnings := f.vm.Preflight(t.Context(), "claude")
+		if len(got) != len(want) || len(warnings) != 0 {
+			t.Errorf("failures %q, warnings %q, want %q", got, warnings, want)
+			return
+		}
+		for i := range want {
+			if !strings.Contains(got[i], want[i]) {
+				t.Errorf("failure %q, want %q", got[i], want[i])
+			}
+		}
+	}
+	f := newFixture(t, nil)
+	check(f, "is not installed: run `worklog environment prepare far`")
+	f.Edit(func(s *vmtest.State) { s.Hung = true })
+	check(f, "is not installed", "did not answer within 100ms: start it, or name another with environment.far.builders")
+	if err := f.vm.Build(t.Context(), "", func(string) {}); err == nil || !strings.Contains(err.Error(), "did not answer within") || len(f.ours(prefix)) != 0 {
+		t.Errorf("a build with that builder: %v", err)
+	}
+	f.Edit(func(s *vmtest.State) { s.Hung = false })
+	f.build(t, "")
+	f.Forget()
+	check(f)
+	if calls := f.Calls(); len(calls) != 1 {
+		t.Errorf("calls %q", calls)
+	}
+	f.vm.at.Tart = ""
+	check(f, "tart not found on PATH")
+
+	check(newFixture(t, func(e *config.Environment) { e.Base, e.SSHUser = "", "" }), `environment "far" lacks base, ssh_user`)
+	check(newFixture(t, func(e *config.Environment) { e.SSHKey = "/nowhere/key" }), "the public half of ssh_key")
+}
+
+// The kind allows nix and every host, shares no store, and runs no agent yet: a run whose template is
+// not ready is told that first.
+func TestEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	if a := f.vm.Allows(); !a.Nix || a.Network != environment.NetworkOpen || a.SharedStore {
+		t.Errorf("allows %+v", a)
+	}
+	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}
+	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); err == nil || !strings.Contains(err.Error(), "has no template ready") {
+		t.Errorf("with no template: %v", err)
+	}
+	if got := f.ours(prefix); len(got) != 0 {
+		t.Errorf("it built %q", got)
+	}
+	f.build(t, "o/r")
+	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); !errors.Is(err, ErrRuns) {
+		t.Errorf("err %v", err)
+	}
+	if _, err := f.vm.Collect(c).Store(t.Context()); !errors.Is(err, ErrRuns) {
+		t.Errorf("collect: %v", err)
+	}
+	if left := f.vm.Remove(c); len(left) != 1 {
+		t.Errorf("left %q", left)
+	}
+	if _, err := New(config.Config{Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen}}}, "box", Paths{}); err == nil {
+		t.Error("a playpen is a vm")
+	}
+}

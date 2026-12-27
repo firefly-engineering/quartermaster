@@ -1215,7 +1215,7 @@ func TestConfigCheckSpecExample(t *testing.T) {
 }
 
 // `config check` refuses what a dispatch would: each project whose environment lacks what it
-// needs, by the environment it names or by its harness's sandbox, and each kind not built.
+// needs, by the environment it names or by its harness's sandbox, and each vm that misses a key.
 func TestConfigCheckEnvironments(t *testing.T) {
 	t.Parallel()
 	code, stderr := checkConfig(t, `[harness.claude]
@@ -1228,6 +1228,13 @@ github_minter = ["mint"]
 kind = "playpen"
 [environment.far]
 kind = "vm"
+ssh_user = "devbox"
+[environment.guest]
+kind = "vm"
+base = "github:me/guests#agent"
+ssh_key = "/keys/guest"
+ssh_user = "devbox"
+memory_gb = 8
 [environment.open]
 kind = "host"
 [projects."o/*"]
@@ -1239,10 +1246,11 @@ environment = "open"
 needs = ["nix"]
 [projects."p/unnamed"]
 needs = ["nix"]
-[projects."p/far"]
-environment = "far"
+[projects."p/guest"]
+environment = "guest"
+needs = ["nix"]
 `)
-	want := `worklog config check: environment "far" is of kind "vm", which is not built yet (https://github.com/firefly-engineering/quartermaster/issues/676)
+	want := `worklog config check: environment "far", of kind vm, lacks base, ssh_key, memory_gb
 worklog config check: projects."o/nixy" needs nix, which its environment "box", of kind playpen, does not allow: name an environment that does
 worklog config check: projects."p/unnamed" needs nix, which the sandbox of harness claude does not allow: name an environment that does
 `

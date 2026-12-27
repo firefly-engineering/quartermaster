@@ -13,13 +13,11 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
 // ErrFull is the error of a fresh dispatch into an environment at its cap.
 var ErrFull = errors.New(vocab.EnvironmentFull)
-
-// notBuilt is where the kinds of environment that are not built yet are tracked.
-const notBuilt = "https://github.com/firefly-engineering/quartermaster/issues/676"
 
 // Boxed reports whether the agent of r works inside a boundary: a fresh dispatch's, whose
 // checkout says the project, by config.Config.Place. A session's never does. cfg is the whole
@@ -33,28 +31,38 @@ func placeOf(cfg config.Config, r *record.Record) config.Place {
 	return cfg.Place(CheckoutAt(r.WS).Repo, r.Environment)
 }
 
-// buildable refuses the environment called name when cfg has none, or its kind is not built.
+// buildable refuses the environment called name when cfg has none, or it is a vm, in which no agent
+// runs yet.
 func buildable(cfg config.Config, name string) error {
 	e, ok := cfg.Environment[name]
 	switch {
 	case !ok:
 		return fmt.Errorf("the configuration has no [environment.%s]: %w", name, environment.ErrNone)
-	case e.Kind == config.KindPlaypen || e.Kind == config.KindHost:
-		return nil
+	case e.Kind == config.KindVM:
+		return fmt.Errorf("environment %q: %w", name, vm.ErrRuns)
 	}
-	return fmt.Errorf("environment %q is of kind %q, which is not built yet (%s)", name, e.Kind, notBuilt)
+	return nil
 }
 
 // Unfit is why a new run of repo on harness cannot work where it would, nil when it can: its
-// environment, one of envs, is of a kind not built, or does not allow what the project needs. The
-// harness matters only for a project that names no environment.
+// environment, one of envs, is a vm, in which no agent runs yet, or does not allow what the project
+// needs. The harness matters only for a project that names no environment.
 func Unfit(cfg config.Config, envs environment.Environments, repo, harness string) error {
+	if name, _ := cfg.EnvironmentOf(repo); name != "" {
+		if err := buildable(cfg, name); err != nil {
+			return err
+		}
+	}
+	return lacking(cfg, envs, repo, harness)
+}
+
+// lacking is what of a project's needs the place a run of repo on harness works in does not allow,
+// nil for none.
+func lacking(cfg config.Config, envs environment.Environments, repo, harness string) error {
 	name, env := cfg.EnvironmentOf(repo)
 	where := fmt.Sprintf("its environment %q, of kind %s,", name, env.Kind)
 	if name == "" {
 		where = "the sandbox of harness " + harness
-	} else if err := buildable(cfg, name); err != nil {
-		return err
 	}
 	allows := environment.Host
 	if cfg.Boxed(repo, harness) {
@@ -74,25 +82,22 @@ func Unfit(cfg config.Config, envs environment.Environments, repo, harness strin
 	return nil
 }
 
-// CheckEnvironments is what a dispatch would refuse of cfg's environments: each of a kind that is
-// not built, and each configured project or owner whose runs lack a need, on any harness its work
+// CheckEnvironments is what cfg's environments lack: each one a key its kind needs, and each configured project or owner whose runs would lack a need, on any harness its work
 // may use when it names no environment.
 func CheckEnvironments(cfg config.Config, envs environment.Environments) []error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		if err := buildable(cfg, name); err != nil {
-			errs = append(errs, err)
+		if e := cfg.Environment[name]; len(e.Missing()) > 0 {
+			errs = append(errs, fmt.Errorf("environment %q, of kind %s, lacks %s", name, e.Kind, strings.Join(e.Missing(), ", ")))
 		}
 	}
 	for _, key := range cfg.Projects.Keys() {
 		harnesses := []string{""}
 		if name, _ := cfg.EnvironmentOf(key); name == "" {
 			harnesses = harnessesOf(cfg, key)
-		} else if buildable(cfg, name) != nil {
-			continue // said above
 		}
 		for _, h := range harnesses {
-			if err := Unfit(cfg, envs, key, h); err != nil {
+			if err := lacking(cfg, envs, key, h); err != nil {
 				errs = append(errs, err)
 			}
 		}
