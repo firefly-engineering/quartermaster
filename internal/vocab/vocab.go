@@ -62,6 +62,35 @@ const EnvironmentFull = "its environment has no room for another run"
 // first, which only the developer does (ADR 0032). bosun finds it as it finds EnvironmentFull.
 const EnvironmentNotReady = "its environment is not prepared for the project"
 
+// DefaultPlaypen stands for the default playpen where an environment's name would be: on the record of a
+// run no named environment was claimed for, and in what the worklog tells bosun of a project and of a
+// preflight. No environment can be named so.
+const DefaultPlaypen = "+sandbox"
+
+// MachinesBusy is what a fresh dispatch says when machines of its project's pool could take the run,
+// and each of them is at its cap or does not answer (ADR 0033). bosun finds it as EnvironmentFull.
+const MachinesBusy = "no machine of its pool is free"
+
+// CheckoutMachineBusy is MachinesBusy for a record with a checkout left, which waits for the machine that
+// has it and says nothing of the pool's others.
+const CheckoutMachineBusy = "the machine with its checkout is not free"
+
+// Needs is the capabilities the labels of an issue add to its project's needs, sorted, each once: what
+// follows prefix, in lower case, in each label that starts with it, in any case. An empty prefix reads none.
+func Needs(labels []string, prefix string) []string {
+	if prefix == "" {
+		return nil
+	}
+	var out []string
+	for _, l := range labels {
+		if need, ok := strings.CutPrefix(strings.ToLower(l), strings.ToLower(prefix)); ok {
+			out = append(out, strings.TrimSpace(need))
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // The starts of the WAITING summaries that say why a record waits.
 const (
 	QuestionPrefix = "question:" // it asks the developer something

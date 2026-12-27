@@ -70,20 +70,18 @@ type freshFake struct {
 	engine      *engine.Engine
 	mu          sync.Mutex
 	instruction string
+	sandboxed   bool // the agent it starts
 	calls       int
 	err         error
 }
 
-func (f *freshFake) DispatchItem(ctx context.Context, date, id, mode, instruction string) (dispatch.Result, error) {
+func (f *freshFake) DispatchTold(ctx context.Context, date, id string, instruction func(sandboxed bool) string) (dispatch.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
-	f.instruction = instruction
+	f.instruction = instruction(f.sandboxed)
 	if f.err != nil {
 		return dispatch.Result{}, f.err
-	}
-	if mode != dispatch.Fresh {
-		return dispatch.Result{}, errors.New("not fresh: " + mode)
 	}
 	_, err := (&record.Store{Engine: f.engine}).Update(ctx, date, "test", id, func(r *record.Record) error {
 		r.Pane = "wZ/p50"
@@ -216,6 +214,7 @@ func TestCommentsToLivePane(t *testing.T) {
 func setupSandboxed(t *testing.T, ws string) *fixture {
 	t.Helper()
 	f := setup(t, twoComments, loneStack, lonePulls, "")
+	f.fresh.sandboxed = true
 	f.v.Config.Harness["box"] = config.Harness{Kind: "claude", Sandbox: config.SandboxPlaypen}
 	if _, err := (&record.Store{Engine: f.v.Engine}).Update(context.Background(), date, "test", "rv", func(r *record.Record) error {
 		r.WS = ws

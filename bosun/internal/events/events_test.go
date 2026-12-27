@@ -350,6 +350,9 @@ func TestPreflightFailedInAnEnvironment(t *testing.T) {
 	if e.Kind != "preflight-claude-in-box" || !strings.Contains(e.Title, "harness claude in environment box, its preflight fails: tool nix") {
 		t.Errorf("event %+v", e)
 	}
+	if k := events.PreflightKind(vocab.DefaultPlaypen, "claude"); k != "preflight-claude-in-default-playpen" {
+		t.Errorf("in the default playpen, kind %q", k)
+	}
 	if k := events.PreflightKind("", "claude"); k != "preflight-claude" {
 		t.Errorf("kind %q", k)
 	}

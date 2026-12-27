@@ -15,9 +15,9 @@ import (
 
 // The kinds of an environment (ADR 0032).
 const (
-	KindPlaypen = SandboxPlaypen // playpen's sandbox, on this machine
-	KindVM      = "vm"           // a virtual machine for each run, in which no agent runs yet
-	KindHost    = "host"         // no boundary: the agent runs as the developer
+	KindPlaypen = environment.KindPlaypen
+	KindVM      = environment.KindVM
+	KindHost    = environment.KindHost
 )
 
 // Environment is an [environment.<name>] table (ADR 0032): a place a project's runs work in, which
@@ -25,7 +25,8 @@ const (
 type Environment struct {
 	Kind string `toml:"kind"` // KindPlaypen, KindVM or KindHost
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring
-	// the environment to; 0 is no cap.
+	// the environment to; 0 is no cap. It is deprecated: a machine's Max takes its place, and nothing
+	// reads it once a [machine] is this one.
 	Max int `toml:"max"`
 	// Command is the playpen executable, as Playpen.Command, which it is when "". KindPlaypen only.
 	Command string `toml:"command"`
@@ -117,10 +118,15 @@ func anywhere(ref string) bool {
 }
 
 // EnvironmentOf is the environment repo's project or its owner names, with its name; "" when
-// neither does, and each run's harness then says where it works (Boxed).
+// neither does, and each run's harness then says where it works (Boxed), or when it is of a kind the
+// project's `isolation` does not accept.
 func (c Config) EnvironmentOf(repo string) (string, Environment) {
-	name := c.Projects.Project(repo).Environment
-	return name, c.Environment[name]
+	p := c.Projects.Project(repo)
+	env := c.Environment[p.Environment]
+	if p.Isolation != nil && !slices.Contains(p.Isolation, env.Kind) {
+		return "", Environment{}
+	}
+	return p.Environment, env
 }
 
 // Boxed reports whether a fresh dispatch of repo on harness works inside a boundary: the
@@ -138,10 +144,15 @@ type Place struct {
 
 // Place is where a run of repo works. claimed, what its record keeps (record.AgentRun.Environment),
 // decides, whatever the configuration says since. With "", for a run not claimed yet or a record from
-// before the key, the project's environment does. Nothing else chooses between the two.
+// before the key, the project's environment does, or the first isolation it accepts. Nothing else
+// chooses between the two; which isolation a new run gets, package placement does.
 func (c Config) Place(repo, claimed string) Place {
 	if claimed == "" {
-		claimed, _ = c.EnvironmentOf(repo)
+		if isolation := c.Projects.Project(repo).Isolation; len(isolation) > 0 {
+			claimed = c.ClaimOf(repo, isolation[0])
+		} else {
+			claimed, _ = c.EnvironmentOf(repo)
+		}
 	}
 	return Place{Name: claimed, cfg: c}
 }
@@ -219,11 +230,11 @@ func (c Config) PlaypenCommand(name string) string {
 	return cmp.Or(c.Environment[name].Command, c.Playpen.Command)
 }
 
-// RunAccounts is the accounts a fresh dispatch of repo may draw on: its perimeter, less, when its
-// project names a playpen environment, those playpen cannot run on.
-func (c Config) RunAccounts(repo string) []string {
+// RunAccounts is the accounts a fresh dispatch of repo may draw on, isolated as one of isolations: its
+// perimeter, less, when playpen is one, those playpen cannot run on.
+func (c Config) RunAccounts(repo string, isolations []string) []string {
 	accounts := c.AccountsFor(repo)
-	if _, env := c.EnvironmentOf(repo); env.Kind != KindPlaypen {
+	if !slices.Contains(isolations, KindPlaypen) {
 		return accounts
 	}
 	able := map[string]bool{}
@@ -245,8 +256,14 @@ func (p Projects) Keys() []string {
 	return append(out, slices.Sorted(maps.Keys(p.Repos))...)
 }
 
-// boundaryConfigured reports whether some [environment.<name>] is of another kind than the host.
+// boundaryConfigured reports whether some [environment.<name>] is of another kind than the host, or some
+// project's `isolation` accepts a playpen.
 func (c Config) boundaryConfigured() bool {
+	for _, key := range c.Projects.Keys() {
+		if slices.Contains(c.Projects.Project(key).Isolation, KindPlaypen) {
+			return true
+		}
+	}
 	for _, e := range c.Environment {
 		if e.Kind != KindHost {
 			return true
@@ -278,10 +295,8 @@ func validateEnvironments(cfg Config) error {
 	for _, key := range cfg.Projects.Keys() {
 		p := cfg.Projects.Project(key)
 		at := "projects." + strconv.Quote(key)
-		for _, need := range p.Needs {
-			if !slices.Contains(environment.Needs, need) {
-				return fmt.Errorf("%s.needs: %q is not a need the worklog knows; want one of %s", at, need, strings.Join(environment.Needs, ", "))
-			}
+		if err := oneOf(at+".needs", "a capability", p.Needs, cfg.Capabilities()); err != nil {
+			return err
 		}
 		if p.Environment == "" {
 			continue
@@ -290,7 +305,7 @@ func validateEnvironments(cfg Config) error {
 		if !ok {
 			return fmt.Errorf("%s.environment: %q names no [environment.%s] table", at, p.Environment, p.Environment)
 		}
-		if st := cfg.StagesFor(key); e.Kind == KindHost && (st.Rework != nil || st.Review != nil) {
+		if st := cfg.StagesFor(key); p.Isolation == nil && e.Kind == KindHost && (st.Rework != nil || st.Review != nil) {
 			return fmt.Errorf("%s: its runs have stages, which only a run inside a boundary goes through, and its environment %q is the host: set stages = {} (and no publish.review, its deprecated form) or another environment", at, p.Environment)
 		}
 	}

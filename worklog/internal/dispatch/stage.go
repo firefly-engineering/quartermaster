@@ -23,6 +23,7 @@ type StageRun struct {
 	Repo        string // the project, owner/repo
 	WS          string // the run's checkout, where the agent works
 	Environment string // the one the run was claimed in, as its record keeps it
+	Machine     string // the one it was claimed on, likewise; "" for this one
 	Pane        string // the pane of the agent before, whose tab closes first; "" for none
 	// Tier and Previous pick the channel, among the sandboxed ones, as a fresh dispatch of the
 	// record would.
@@ -52,7 +53,7 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 		return Started{}, err
 	}
 	out, err := d.launch(ctx, &launch{
-		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, pane: r.Pane, prevWS: r.WS,
+		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, machine: machineOf(d.Config, r.Machine), pane: r.Pane, prevWS: r.WS,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true,
 		role:  config.RoleRespond,
 		files: r.Files, prompt: r.Prompt,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
@@ -21,9 +22,16 @@ type launch struct {
 	id   string // the record's id, for errors
 	repo string // the project, owner/repo
 	ws   string // the run's checkout, whose name the agent bears
-	// claimed is the environment the agent's run was claimed in, as its record keeps it. "" is a new
-	// run, or one whose record does not say: it goes where its project's do (config.Config.Place).
+	// claimed is the environment the agent's run was claimed in, as its record keeps it, or the one
+	// chosen for a new run. "" is a new run nothing was chosen for, or one whose record does not say: it
+	// goes where its project's do (config.Config.Place).
 	claimed string
+	// chosen says package placement chose where the run works (Dispatcher.place), so what its project
+	// needs is not asked again.
+	chosen bool
+	// machine is the configured machine the agent works on, whose harnesses alone it may start on: ""
+	// is this one with no name, or a reviewer's, and leaves them all.
+	machine string
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
 	// either is none.
 	pane, prevWS string
@@ -99,7 +107,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		switch {
 		case l.review:
 			return nil
-		case l.claimed == "":
+		case l.claimed == "" && !l.chosen:
 			err = Unfit(d.Config, d.Environment, l.repo, harness)
 		case place.Named():
 			err = buildable(d.Config, place.Name)
@@ -121,7 +129,12 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	}
 	// An environment that is known decides for every harness, so none need be known yet.
 	if l.sandboxed || place.Name != "" && place.Boxed("") {
-		cfg.Models, needs = sandboxedModels(cfg, can), "a sandboxed channel"
+		cfg.Models, needs = modelsOn(cfg, can), "a sandboxed channel"
+	}
+	if l.machine != "" {
+		has := cfg.Candidate(l.machine).Harnesses
+		cfg.Models = modelsOn(cfg, func(harness string) bool { return slices.Contains(has, harness) })
+		needs += " on a harness of machine " + l.machine
 	}
 	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, l.repo, l.tier, l.previous)
 	if err != nil {
@@ -282,9 +295,8 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	return out, nil
 }
 
-// sandboxedModels is cfg's models with only their channels whose harness can sandbox the agent, as
-// can says. Every model stays, so the ranks hold; one left with none has nothing to resolve to.
-func sandboxedModels(cfg config.Config, can func(harness string) bool) []config.Model {
+// modelsOn is cfg's models with only their channels whose harness can take the agent, as can says. Every model stays, so the ranks hold; one left with none has nothing to resolve to.
+func modelsOn(cfg config.Config, can func(harness string) bool) []config.Model {
 	out := make([]config.Model, len(cfg.Models))
 	for i, m := range cfg.Models {
 		out[i] = config.Model{Name: m.Name}

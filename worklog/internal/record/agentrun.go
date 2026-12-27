@@ -24,8 +24,12 @@ type AgentRun struct {
 	// whose environment is the configuration's to say (config.Config.Place). It is known while WS is
 	// left, to be collected from and removed.
 	Environment string
-	Model       string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
-	Harness     string // the harness it runs through, by its config name
+	// Machine is the configured machine the run was claimed on (ADR 0033), by its name; "" is the main
+	// machine with no name of its own, a session's, or a record from before the key. A rework is made on
+	// its run's machine, so it is SpareWS's too, and known while either checkout is left.
+	Machine string
+	Model   string // the model the record's worker runs on, by its config name (ADR 0024); "" before a send
+	Harness string // the harness it runs through, by its config name
 	// Session is the id of the claude session of a fresh dispatch's worker, which a later dispatch
 	// on the same channel and checkout resumes (spec §9.2); "" for a harness of another kind,
 	// antigravity too.
@@ -190,11 +194,11 @@ func (a *AgentRun) endKeeping() {
 	}
 }
 
-// reopen leaves nothing of the run but its spare checkout, with that one's environment, its follow-ups, and, when the PR it
+// reopen leaves nothing of the run but its spare checkout, with that one's environment and machine, its follow-ups, and, when the PR it
 // published is still open, its branches and history.
 func (a *AgentRun) reopen(prOpen bool) {
 	was := *a
-	*a = AgentRun{SpareWS: was.SpareWS, SpareEnvironment: was.SpareEnvironment, Followups: was.Followups}
+	*a = AgentRun{SpareWS: was.SpareWS, SpareEnvironment: was.SpareEnvironment, Machine: was.Machine, Followups: was.Followups}
 	if prOpen && len(was.Branches) > 0 {
 		was.endKeeping()
 		a.Branches, a.Earlier, a.Rework = was.Branches, was.Earlier, was.Rework
@@ -246,19 +250,22 @@ func (a *AgentRun) settle(open bool) {
 			a.Gate = ""
 		}
 	}
-	a.settleEnvironments()
+	a.settlePlaces()
 	if !open || a.Pane == "" {
 		a.Blocked, a.Unattended = false, false
 	}
 }
 
-// settleEnvironments drops the environment of each checkout that is not left.
-func (a *AgentRun) settleEnvironments() {
+// settlePlaces drops the environment of each checkout that is not left, and the machine with the last.
+func (a *AgentRun) settlePlaces() {
 	if a.WS == "" {
 		a.Environment = ""
 	}
 	if a.SpareWS == "" {
 		a.SpareEnvironment = ""
+	}
+	if a.WS == "" && a.SpareWS == "" {
+		a.Machine = ""
 	}
 }
 
@@ -329,6 +336,7 @@ func (a *AgentRun) clone() AgentRun {
 func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary string) (err error) {
 	a.Pane, a.WS, a.SpareWS = str(KeyPane), str(KeyWS), str(KeySpareWS)
 	a.Environment, a.SpareEnvironment = str(KeyEnvironment), str(KeySpareEnv)
+	a.Machine = str(KeyMachine)
 	a.Model, a.Harness = str(KeyModel), str(KeyHarness)
 	a.Session, a.Account = str(KeySession), str(KeyAccount)
 	a.Report = str(KeyReport)

@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 )
 
@@ -14,13 +15,13 @@ type PreflightInput struct{}
 
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
-	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, for each playpen environment or vm environment by name, each harness it can run"`
+	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
 }
 
 // HarnessPreflight is what one harness's sandboxed launch lacks, and what may stop it.
 type HarnessPreflight struct {
 	Harness     string   `json:"harness"`
-	Environment string   `json:"environment,omitempty" jsonschema:"the configured environment the launch is in; absent for that of the harness's own sandbox key, and in a review_only entry"`
+	Environment string   `json:"environment,omitempty" jsonschema:"the configured environment the launch is in, or +sandbox for the default playpen by a project's isolation; absent for that of the harness's own sandbox key, and in a review_only entry"`
 	ReviewOnly  bool     `json:"review_only,omitempty" jsonschema:"the entry is about a reviewer in the default playpen alone, for the runs of a vm environment: no dispatch on the harness depends on it"`
 	Failures    []string `json:"failures,omitempty" jsonschema:"one line each, naming the harness and what is missing; absent when nothing is, or the harness is not sandboxed"`
 	Warnings    []string `json:"warnings,omitempty" jsonschema:"one line each, naming what may get the launch refused; nothing is held back for it"`
@@ -39,7 +40,11 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 	in := func(name string, review bool, runs func(harness string) bool) {
 		harnesses := slices.DeleteFunc(slices.Sorted(maps.Keys(cfg.Harness)), func(h string) bool { return !runs(h) })
 		var ready []environment.Readiness
-		env, err := envs.Named(name)
+		at := name
+		if name == environment.BySandbox {
+			at = "" // the default playpen, whatever the harness's sandbox key says
+		}
+		env, err := envs.Named(at)
 		if err == nil {
 			ready = env.Preflight(ctx, harnesses...)
 		}
@@ -59,6 +64,11 @@ func Preflights(ctx context.Context, cfg config.Config, envs environment.Environ
 			in("", true, func(h string) bool { return cfg.Harness[h].Sandbox == "" && cfg.Boxable(h) })
 			break
 		}
+	}
+	if slices.ContainsFunc(cfg.Projects.Keys(), func(key string) bool {
+		return dispatch.RunEnvironment(cfg, envs, key) == environment.BySandbox
+	}) {
+		in(environment.BySandbox, false, cfg.Boxable)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
 		if cfg.Environment[name].Kind != config.KindHost {

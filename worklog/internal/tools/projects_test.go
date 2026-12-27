@@ -25,9 +25,11 @@ func TestProjectsRead(t *testing.T) {
 		"acme/web": {Linear: &config.LinearTeam{Team: "acme/ENG", Project: &checkout}},
 		"acme/api": {Linear: &config.LinearTeam{Team: "acme/ENG"}, Environment: "open"},
 		"acme/cli": {Workspace: "cli", Environment: "box"},
+		"acme/tui": {Environment: "box", Isolation: []string{config.KindHost}},
 		"work/app": {Workspace: "app"},
 		"work/oss": {Accounts: []string{"claude"}},
 	}
+	d.Config.Dispatch.NeedsLabelPrefix = "wants:"
 	var out bytes.Buffer
 	if err := RunVerb(t.Context(), All(d), "projects", nil, &out); err != nil {
 		t.Fatal(err)
@@ -62,6 +64,14 @@ func TestProjectsRead(t *testing.T) {
       "environment": "box"
     },
     {
+      "repo": "acme/tui",
+      "accounts": [
+        "claude",
+        "omp"
+      ],
+      "environment": "+none"
+    },
+    {
       "repo": "acme/web",
       "linear": {
         "team": "acme/ENG",
@@ -90,7 +100,8 @@ func TestProjectsRead(t *testing.T) {
         "claude"
       ]
     }
-  ]
+  ],
+  "needs_label_prefix": "wants:"
 }
 `
 	if out.String() != want {

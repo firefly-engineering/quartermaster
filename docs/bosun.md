@@ -364,7 +364,10 @@ something (its sandboxed program, `sandbox_command` or else `command`, an execut
 
 A harness is checked once for the projects that name no environment, by its `sandbox` key, and once in each
 `playpen` or `vm` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
-`preflight-<harness>-in-<environment>` and holds that environment's projects alone. A `vm`
+`preflight-<harness>-in-<environment>` and holds that environment's projects alone. The default playpen is
+checked the same way when a project's `isolation` alone puts its runs there: its event is
+`preflight-<harness>-in-default-playpen`, and the report calls it `+sandbox`. A project whose machines would not
+all give its runs the same isolation is held by the environment it names, if any. A `vm`
 environment always fails for now, its base installed or not, as no agent runs in one yet
 ([#676](https://github.com/firefly-engineering/quartermaster/issues/676)): configuring one raises its events, and
 naming it for a project holds that project's work, instead of a refused dispatch every tick.
@@ -653,11 +656,21 @@ of that project into its environment this tick, gives the slot back, and goes on
 environment included. It is an expected skip, for a pick and an unblock alike: no failed tick, no stale-skip
 clock, no backoff. A triage works in the project's session, so it never waits for this. No tick ends this wait, though, only you: it raises one `template` [event](#events) per
 project. The event closes once a dispatch of the project gets past that check, or a tick finds none of the
-project's work waiting for one. A tick that cannot tell (a full cap, a hold, a due ritual, a failure, a run
+project's work waiting for one. A tick that cannot tell (a full cap, no machine free, a hold, a due ritual, a failure, a run
 between two stages) leaves the event open, so it may outlast the preparation until the next try. A
 rework or response that waits is `refresh`'s to start: it raises no event, and the tick prints `refresh`'s
 warning, one for each run. No dispatch meets this wait yet, as every one into a `vm` is held or refused
 for want of runs in a guest ([Preflight](#preflight)).
+
+A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuration)). bosun knows none of
+them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is
+at its cap or does not answer. bosun tells that refusal by its text too, and prints
+`dispatch: o/web waits on its machines: ` and the refusal, once a tick for the project. The slot goes to the next
+candidate, and the project's other issues of the same tier with the same needs, as their `needs:` labels say, wait
+with no dispatch tried: one that needs a full Mac does not hold back one that a free Linux machine can take. A
+record with a checkout left, an unblock's or a reopened issue's, goes back to the machine that has it, so it
+waits for that one alone, which the refusal says, and holds back no other work. This is an expected
+skip as well. A run that **no** machine of the pool could ever take is a failure, and raises the project's event.
 
 ### Backpressure
 

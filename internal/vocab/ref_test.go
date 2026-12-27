@@ -1,6 +1,7 @@
 package vocab
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -46,5 +47,16 @@ func TestPRNumber(t *testing.T) {
 		if got, ok := PRNumber(in, "o/r"); got != want || ok != (want != 0) {
 			t.Errorf("PRNumber(%q) = %d, %v, want %d", in, got, ok, want)
 		}
+	}
+}
+
+func TestNeeds(t *testing.T) {
+	t.Parallel()
+	labels := []string{"needs-info", "needs:nix", "Needs: macOS", "needs:nix", "bug"}
+	if got := Needs(labels, "needs:"); !slices.Equal(got, []string{"macos", "nix"}) {
+		t.Errorf("needs %q", got)
+	}
+	if got := Needs(labels, ""); got != nil {
+		t.Errorf("needs %q with no prefix", got)
 	}
 }

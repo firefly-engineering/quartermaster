@@ -34,7 +34,7 @@ kind = "vm"
 `
 
 // A project's environment is its own, else its owner's, and decides for every harness; its needs
-// are inherited likewise. Neither needs a sandbox key, so nothing warns.
+// are inherited likewise. Neither needs a sandbox key, so nothing warns of one.
 func TestEnvironments(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load(Options{Home: home, Config: write(t, boxes+`
@@ -51,7 +51,7 @@ environment = "far"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Warnings) != 0 {
+	if len(cfg.Warnings) != 1 || !strings.HasPrefix(cfg.Warnings[0], "environment.box.max is deprecated") {
 		t.Errorf("warnings %q", cfg.Warnings)
 	}
 	for _, c := range []struct {
@@ -85,10 +85,10 @@ environment = "far"
 			t.Errorf("%s: pi, which playpen cannot run, can be boxed", c.repo)
 		}
 	}
-	if got := cfg.RunAccounts("o/r"); !slices.Equal(got, []string{"claude"}) {
+	if got := cfg.RunAccounts("o/r", cfg.Isolations("o/r")); !slices.Equal(got, []string{"claude"}) {
 		t.Errorf("o/r may run on %q", got)
 	}
-	if got := cfg.RunAccounts("o/open"); !slices.Equal(got, []string{"claude", "omp"}) {
+	if got := cfg.RunAccounts("o/open", cfg.Isolations("o/open")); !slices.Equal(got, []string{"claude", "omp"}) {
 		t.Errorf("o/open may run on %q", got)
 	}
 	if box, none := cfg.PlaypenCommand("box"), cfg.PlaypenCommand(""); box != home+"/bin/playpen" || none != "playpen" {
@@ -196,7 +196,7 @@ func TestSandboxDeprecated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "harness.agy.sandbox, harness.claude.sandbox") ||
+	if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], "harness.agy.sandbox, harness.claude.sandbox") ||
 		!strings.Contains(cfg.Warnings[0], "[environment.<name>]") {
 		t.Errorf("warnings %q", cfg.Warnings)
 	}

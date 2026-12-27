@@ -511,6 +511,12 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 				r.waitsOnTemplate(repo, err)
 				continue
 			}
+			if errors.Is(err, worklog.ErrBusy) {
+				// Its checkout ties it to one machine, so it says nothing of where the picks may go.
+				r.giveSlot(left, repo)
+				r.waitsOnMachines(repo, err)
+				continue
+			}
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock ^%s stays IN_REVIEW: %w", repo, it.ID, err))
 			continue
 		}

@@ -185,6 +185,7 @@ func resolve(ctx context.Context, cfg *config.Config, src Sources) error {
 	cfg.ResolveAccounts(pcs.AccountsFor)
 	cfg.ResolveEnvironments(pcs.EnvironmentFor)
 	cfg.Triage.FollowupLabel = pcs.FollowupLabel
+	cfg.NeedsLabelPrefix = pcs.NeedsLabelPrefix
 	byRepo := map[string]config.LinearSource{}
 	for repo := range cfg.Projects {
 		if l, ok := pcs.LinearFor(repo); ok {

@@ -1525,6 +1525,114 @@ worklog config check: projects."p/unnamed" needs nix, which the sandbox of harne
 	}
 }
 
+// `config check` names each project whose needs or isolations no machine of its pool has.
+func TestConfigCheckMachines(t *testing.T) {
+	t.Parallel()
+	code, stderr := checkConfig(t, `[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.ash]
+capabilities = ["macos", "nix", "playpen", "host"]
+[machine.shirka]
+rex = "shirka"
+capabilities = ["linux", "nix", "host"]
+[projects."o/*"]
+pool = ["shirka", "ash"]
+isolation = ["playpen", "host"]
+needs = ["linux", "nix"]
+[projects."o/claude"]
+needs = ["claude"]
+[projects."o/boxed"]
+isolation = ["playpen"]
+[projects."p/unsaid"]
+needs = ["linux"]
+`)
+	want := `worklog config check: projects."o/boxed": no machine of its pool can take it: shirka does not offer playpen; ash lacks linux, nix in playpen
+worklog config check: projects."o/claude": no machine of its pool can take it: shirka lacks claude in host; ash lacks claude in playpen, and lacks claude in host
+worklog config check: projects."p/unsaid": on harness claude, no machine of its pool can take it: ash lacks linux in host
+`
+	if code != 1 || stderr != want {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
+	// An isolation in which no agent runs yet, and a tier whose harness no machine declares.
+	code, stderr = checkConfig(t, `[harness.claude]
+kind = "claude"
+[harness.second]
+kind = "claude"
+account = "second"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[account.second]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[[model]]
+name = "small"
+channels = [{ harness = "claude" }]
+[[model]]
+name = "big"
+channels = [{ harness = "second" }]
+[tier_minimum]
+default = "small"
+architecture = "big"
+[environment.guest]
+kind = "vm"
+base = "github:me/guests#agent"
+ssh_key = "/keys/guest"
+ssh_user = "devbox"
+memory_gb = 8
+[machine.ash]
+capabilities = ["vm", "playpen", "host", "claude"]
+[projects."o/guest"]
+environment = "guest"
+isolation = ["vm", "playpen"]
+[projects."o/deep"]
+isolation = ["host"]
+`)
+	want = `worklog config check: projects."o/deep": at tier architecture, no machine of its pool can take it: ash has no harness the run may start on in host
+worklog config check: projects."o/guest": ash would isolate its runs by vm: runs in a vm are not built yet: running an agent in a guest comes next (https://github.com/firefly-engineering/quartermaster/issues/676)
+`
+	if code != 1 || stderr != want {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
+	// A preferred boundary that the project's needs rule out where it is offered is a warning.
+	code, stderr = checkConfig(t, `[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.ash]
+capabilities = ["nix", "playpen", "host"]
+[machine.shirka]
+rex = "shirka"
+capabilities = ["nix", "host"]
+[projects."o/*"]
+pool = ["ash", "shirka"]
+[projects."o/bare"]
+isolation = ["playpen", "host"]
+needs = ["nix"]
+[projects."o/boxed"]
+isolation = ["playpen", "host"]
+[projects."o/chosen"]
+isolation = ["host", "playpen"]
+needs = ["nix"]
+`)
+	want = `worklog config check: warning: projects."o/bare": its runs on ash have no boundary: its isolation prefers playpen to host, but playpen there lacks nix, which it needs
+`
+	if code != 0 || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "warning: ") != 1 {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
+	code, stderr = checkConfig(t, "[projects.\"o/r\"]\nneeds = [\"linux\"]\n")
+	if want := `projects."o/r" needs linux, which this machine is not known to have: declare it`; code != 1 || !strings.Contains(stderr, want) {
+		t.Errorf("with no machine: code %d, stderr:\n%s", code, stderr)
+	}
+}
+
 // checkConfig is `worklog config check` of body, which prints nothing on stdout and looks for no program.
 func checkConfig(t *testing.T, body string) (code int, stderr string) {
 	t.Helper()

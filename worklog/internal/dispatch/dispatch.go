@@ -150,6 +150,16 @@ func (d Dispatcher) DispatchItem(ctx context.Context, date, id, mode, instructio
 	return d.dispatch(ctx, date, mode, instruction, func(s *record.Store) (job, error) { return d.itemJob(s, id, mode) })
 }
 
+// DispatchTold is a fresh DispatchItem whose instruction depends on whether the agent is sandboxed,
+// which is known only once the dispatch has chosen where it works.
+func (d Dispatcher) DispatchTold(ctx context.Context, date, id string, instruction func(sandboxed bool) string) (Result, error) {
+	return d.dispatch(ctx, date, Fresh, "", func(s *record.Store) (job, error) {
+		j, err := d.itemJob(s, id, Fresh)
+		j.told = instruction
+		return j, err
+	})
+}
+
 // itemJob is the job of record id, for a dispatch in mode.
 func (d Dispatcher) itemJob(s *record.Store, id, mode string) (job, error) {
 	rec, err := s.Get(id)
@@ -234,6 +244,8 @@ type job struct {
 	repo string         // the project, owner/repo
 	rec  *record.Record // nil for a ref with none
 	back *back          // what a refused run is sent back with; nil for any other dispatch
+	// told is the instruction by whether the agent is sandboxed, in place of a fixed one; nil for none.
+	told func(sandboxed bool) string
 }
 
 // name names a fresh dispatch's workspace directory, jj workspace and git branch: its ref's
@@ -266,14 +278,6 @@ func projectOf(ref note.Ref, rec *record.Record) (string, error) {
 		return "", fmt.Errorf("%s, the record of %s, has no repo: item_upsert its project", rec.ID, ref)
 	}
 	return rec.Repo, nil
-}
-
-// ProjectOf is the project a dispatch of rec works in: its ref's, or a batch's own.
-func ProjectOf(rec *record.Record) (string, error) {
-	if rec.Ref == (note.Ref{}) {
-		return rec.Repo, nil
-	}
-	return projectOf(rec.Ref, rec)
 }
 
 // prompt starts a fresh dispatch's work: `/implement <url>`, a private task's text (see
@@ -372,17 +376,27 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		// It goes on with the refused run, where that was claimed; any other dispatch starts one anew.
 		l.sandboxed, l.files, l.claimed = true, j.back.files, rec.Environment
 	}
-	place := d.Config.Place(j.repo, l.claimed)
-	release := func() {}
+	at, err := d.place(ctx, j, l.claimed)
+	if err != nil {
+		return Result{}, err
+	}
+	release := at.release
 	defer func() { release() }() // when nothing was claimed
+	l.claimed, l.chosen, l.machine = at.claimed, at.chosen, at.machine
+	place := d.Config.Place(j.repo, l.claimed)
 	sandboxCheckout, bundled := "", false
 	stages, optedOut := d.Config.StagesFor(j.repo), false
 	l.check = func(on channel.Resolved) (err error) {
-		held, err := d.admit(ctx, place.Name, rec)
-		if err != nil {
+		if err := at.fits(on.HarnessName); err != nil {
 			return err
 		}
-		release = held
+		if at.machine == "" { // else its cap takes the place of its environments', and place holds it
+			held, err := d.admit(ctx, place.Name, rec)
+			if err != nil {
+				return err
+			}
+			release = held
+		}
 		boxed := place.Boxed(on.HarnessName)
 		if boxed {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
@@ -404,6 +418,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, mainCheckout, j.repo)
 		}
 		// The prompt is read here: a private task that cannot be read leaves nothing behind.
+		if j.told != nil {
+			instruction = j.told(boxed)
+		}
 		if l.prompt, err = d.prompt(ctx, j, instruction, boxed); err != nil {
 			return err
 		}
@@ -461,7 +478,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				r.StartRun()
 				r.SetPane(a.Pane) // before ws is set
 				r.WorkIn(ws)
-				r.Environment = place.Claim(a.Harness)
+				r.Environment, r.Machine = place.Claim(a.Harness), at.machine
 				r.ReviewOwed = owed
 				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account

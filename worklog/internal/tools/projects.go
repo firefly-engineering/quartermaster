@@ -5,6 +5,8 @@ import (
 	"context"
 	"maps"
 	"slices"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 )
 
 // ProjectsReadInput is projects_read's input: none.
@@ -20,17 +22,18 @@ type ProjectLinear struct {
 type ProjectConfig struct {
 	Repo     string         `json:"repo" jsonschema:"owner/repo, or <owner>/* for an owner table"`
 	Linear   *ProjectLinear `json:"linear,omitempty" jsonschema:"the project's Linear mapping, absent when its issues are its repo's"`
-	Accounts []string       `json:"accounts" jsonschema:"the accounts a fresh dispatch of the project may use (ADR 0024), sorted: its perimeter, less those the playpen environment it names cannot run on"`
-	// Environment is the environment the project or its owner names.
-	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032); absent when it names none, and each harness's sandbox key decides"`
+	Accounts []string       `json:"accounts" jsonschema:"the accounts a fresh dispatch of the project may use (ADR 0024), sorted: its perimeter, less, when its runs may be isolated by playpen, those playpen cannot run on"`
+	// Environment is where the project's runs work (dispatch.RunEnvironment).
+	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032), or +sandbox, the default playpen, or +none, the host, when its isolation gives one of those; when its machines would not all give the same, the one the project names. Absent for none: each harness's sandbox key then decides"`
 }
 
 // ProjectsReadOutput is projects_read's result.
 type ProjectsReadOutput struct {
-	DefaultAccounts []string          `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
-	AccountKinds    map[string]string `json:"account_kinds,omitempty" jsonschema:"each configured account name to the harness kind that draws on it"`
-	Projects        []ProjectConfig   `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
-	FollowupLabel   string            `json:"followup_label,omitempty" jsonschema:"[publish] followup_label, the label of the issues filed from a sandboxed worker's follow-ups; absent: from-agent"`
+	DefaultAccounts  []string          `json:"default_accounts" jsonschema:"every configured account that is not reserved, sorted: the perimeter of any project without its own accounts"`
+	AccountKinds     map[string]string `json:"account_kinds,omitempty" jsonschema:"each configured account name to the harness kind that draws on it"`
+	Projects         []ProjectConfig   `json:"projects" jsonschema:"every project and <owner>/* table with an entry in the config, sorted by repo; empty when none"`
+	NeedsLabelPrefix string            `json:"needs_label_prefix,omitempty" jsonschema:"[dispatch] needs_label_prefix: an issue's label that starts with it adds the capability after it to its project's needs (ADR 0033); absent: no label does"`
+	FollowupLabel    string            `json:"followup_label,omitempty" jsonschema:"[publish] followup_label, the label of the issues filed from a sandboxed worker's follow-ups; absent: from-agent"`
 }
 
 // projectsRead returns the projects and `<owner>/*` tables the config declares, with their
@@ -39,14 +42,16 @@ type ProjectsReadOutput struct {
 // declaring its own. It reads no note and writes nothing.
 func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsReadOutput, error) {
 	out := ProjectsReadOutput{
-		DefaultAccounts: nonNil(d.Config.DefaultAccounts()),
-		AccountKinds:    d.Config.AccountKinds(),
-		Projects:        []ProjectConfig{},
-		FollowupLabel:   d.Config.Publish.FollowupLabel,
+		DefaultAccounts:  nonNil(d.Config.DefaultAccounts()),
+		AccountKinds:     d.Config.AccountKinds(),
+		Projects:         []ProjectConfig{},
+		FollowupLabel:    d.Config.Publish.FollowupLabel,
+		NeedsLabelPrefix: d.Config.Dispatch.NeedsLabelPrefix,
 	}
+	environment := func(repo string) string { return dispatch.RunEnvironment(d.Config, d.Environment, repo) }
 	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
 		w := d.Config.Projects.Wildcards[owner]
-		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(d.Config.RunAccounts(owner + "/*")), Environment: w.Environment}
+		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, owner+"/*")), Environment: environment(owner + "/*")}
 		if l := w.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}
@@ -54,7 +59,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 	}
 	for _, repo := range slices.Sorted(maps.Keys(d.Config.Projects.Repos)) {
 		pr := d.Config.Projects.Project(repo)
-		v := ProjectConfig{Repo: repo, Accounts: nonNil(d.Config.RunAccounts(repo)), Environment: pr.Environment}
+		v := ProjectConfig{Repo: repo, Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, repo)), Environment: environment(repo)}
 		if l := pr.Linear; l != nil {
 			v.Linear = &ProjectLinear{Team: l.Team, Project: l.Project}
 		}

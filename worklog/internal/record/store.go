@@ -411,7 +411,7 @@ func housekeepingOnly(r *Record, disk, src []byte) bool {
 		old.waits(old.Summary) // as settle has r's: a phase stored at last is no change of the work
 	}
 	old.Next, old.Run, old.OldPanes, old.SpareWS = r.Next, r.Run, r.OldPanes, r.SpareWS
-	old.settleEnvironments()
+	old.settlePlaces()
 	b, err := old.Bytes()
 	return err == nil && bytes.Equal(b, src)
 }

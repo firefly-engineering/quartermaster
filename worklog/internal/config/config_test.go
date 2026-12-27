@@ -36,6 +36,7 @@ func wantDefaults() Config {
 			WorkspaceRoot:           "/home/u/.local/share/quartermaster/worklog/workspaces",
 			UnattendedLabelPrefix:   DefaultUnattendedLabelPrefix,
 			UnattendedLabelPrefixes: map[Role]string{RoleRework: "♻️", RoleReview: "🔍", RoleRespond: "💬", RoleTriage: "🏷️"},
+			NeedsLabelPrefix:        "needs:",
 		},
 		Harness: map[string]Harness{
 			"claude": {Kind: "claude"},

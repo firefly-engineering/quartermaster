@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // boxed is ghCfg with each of repos in environment box.
@@ -76,5 +77,84 @@ func TestPreflightByEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "harness agy in environment box") {
 		t.Errorf("out %q", out.String())
+	}
+
+	// So is the default playpen, for a project whose isolation alone puts its runs there.
+	r.Preflight = map[string][]string{worklog.PreflightKey(vocab.DefaultPlaypen, "agy"): {"harness agy: x"}}
+	p := r.cfg.Projects["o/b"]
+	p.Environment = vocab.DefaultPlaypen
+	r.cfg.Projects["o/b"] = p
+	if r.preflightHolds("o/a", tier, "", "") || !r.preflightHolds("o/b", tier, "", "") {
+		t.Error("the default playpen's project is not held, or another is")
+	}
+}
+
+func busyMachines(id string) error {
+	return errors.Join(worklog.ErrBusy, errors.New(id+": mac is at its cap (1/1)"))
+}
+
+// TestBusyMachinesSayOneLine: a project whose machines are busy says so once a tick, and it is no
+// failure. The issues that need what a busy one has wait together, none of them tried again, and one
+// that needs less of a machine still starts.
+func TestBusyMachinesSayOneLine(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1, "needs:macos"))
+	f.Add(ready("o/a", 2, "Needs:macos"))
+	f.Add(ready("o/a", 3, "needs:linux"))
+	f.Add(ready("o/a", 4))
+	n := &notes{failDisp: map[string]error{"a-1": busyMachines("a-1"), "a-2": busyMachines("a-2"), "a-3": busyMachines("a-3")}}
+	cfg := ghCfg(1, "o/a")
+	cfg.NeedsLabelPrefix = "needs:"
+	out, err := exec(t, n, f, nil, cfg)
+	if err != nil {
+		t.Fatalf("busy machines are a failure: %v", err)
+	}
+	if strings.Count(out, "o/a waits on its machines: ") != 1 || !strings.Contains(out, "dispatched ^a-4 in o/a") ||
+		slices.ContainsFunc(n.log, func(l string) bool { return strings.Contains(l, "a-2") }) {
+		t.Errorf("log %q, out:\n%s", n.log, out)
+	}
+}
+
+// TestBusyMachinesHoldTheirOwnKind: busy machines hold back the work they were refused to alone: not that
+// of another tier, whose harnesses may be on another machine, nor any other when what is busy is the one
+// machine that has a record's checkout.
+func TestBusyMachinesHoldTheirOwnKind(t *testing.T) {
+	t.Parallel()
+	home := errors.Join(worklog.ErrHomeBusy, worklog.ErrBusy)
+	for name, c := range map[string]struct {
+		second string // a label of the second issue
+		err    error
+		starts bool
+	}{
+		"the same tier":          {"bug", busyMachines("a-1"), false},
+		"another tier":           {"tier:architecture", busyMachines("a-1"), true},
+		"the checkout's machine": {"bug", home, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/a", 1))
+			f.Add(ready("o/a", 2, c.second))
+			n := &notes{failDisp: map[string]error{"a-1": c.err}}
+			out, err := exec(t, n, f, nil, ghCfg(1, "o/a"))
+			if err != nil || strings.Contains(out, "dispatched ^a-2 in o/a") != c.starts || strings.Count(out, "o/a waits on its machines: ") != 1 {
+				t.Errorf("err %v, log %q, out:\n%s", err, n.log, out)
+			}
+		})
+	}
+}
+
+// TestBusyMachinesHoldUnblock: an unblock waits for its one machine, with no record of it written, and
+// gives its slot to the picks, which may go to another.
+func TestBusyMachinesHoldUnblock(t *testing.T) {
+	t.Parallel()
+	n := &notes{day: worklog.Day{Items: []worklog.Item{inReview("o/r", "r-5", 5)}}, failDisp: map[string]error{"r-5": busyMachines("r-5")}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	f := trackertest.New(t)
+	f.Add(ready("o/r", 7))
+	out, err := unblockPass(t, n, rv, nil, f, 1)
+	if err != nil || strings.Count(out, "waits on its machines") != 1 || !strings.Contains(out, "dispatched ^r-7 in o/r") {
+		t.Errorf("err %v, log %q, out:\n%s", err, n.log, out)
 	}
 }

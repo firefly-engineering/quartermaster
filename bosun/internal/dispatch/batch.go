@@ -112,6 +112,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 		return candidate{}, false
 	}
 	c := best
+	c.tier = tier
 	for _, m := range ms {
 		c.members = append(c.members, m.issue)
 	}

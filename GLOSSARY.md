@@ -157,12 +157,17 @@ environment).
 
 Something a **machine** declares it has: a system, an architecture, nix, an isolation it offers,
 a harness. A project's **needs** are capabilities, and a run goes only to a machine that has them
-all.
+all. An issue adds one with a label. A run starts only on a harness its machine declares.
 
 ## Pool
 
 The **machines** a project's runs may go to. Dispatch picks one by capabilities first, capacity
-next.
+next. With none listed it is the **main machine** alone.
+
+## Isolation
+
+How a **run** is kept apart from its **machine**: the kind of its **environment**. A machine offers
+some, and a project lists those it accepts, in order.
 
 ## Base
 

@@ -39,7 +39,7 @@ const tool = "review"
 
 // Redispatcher starts a fresh agent on a record: dispatch.Dispatcher.
 type Redispatcher interface {
-	DispatchItem(ctx context.Context, date, id, mode, instruction string) (dispatch.Result, error)
+	DispatchTold(ctx context.Context, date, id string, instruction func(sandboxed bool) string) (dispatch.Result, error)
 }
 
 // Reviewer runs one review. The caller resolves every field.
@@ -261,11 +261,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 		}
 		return res, nil
 	}
-	repo, err := dispatch.ProjectOf(r)
-	if err != nil {
-		return Result{}, err
-	}
-	d, err := v.Fresh.DispatchItem(ctx, date, r.ID, dispatch.Fresh, Instruction(pr, comments, v.Config.Boxed(repo, r.Harness)))
+	d, err := v.Fresh.DispatchTold(ctx, date, r.ID, func(sandboxed bool) string { return Instruction(pr, comments, sandboxed) })
 	if err != nil {
 		if alive {
 			return Result{}, fmt.Errorf("a fresh agent did not start: %w", err)

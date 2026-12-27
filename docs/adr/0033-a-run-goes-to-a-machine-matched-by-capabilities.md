@@ -17,7 +17,8 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
   what it declares and reports the difference before a run is sent there.
 - **A project has a pool of machines and states its needs**, and an issue may add a need with a
   label. A project also lists the isolations it accepts, in order of preference: a run gets the
-  first one its machine offers, and a project that lists only `playpen` never runs bare.
+  first one its machine offers that gives it the project's needs (as amended below), and a project
+  that lists only `playpen` never runs bare.
 - **Dispatch matches capabilities first, capacity next.** Of the pool, the machines that have
   every need and an accepted isolation; of those, the one with the most free slots, ties by the
   pool's order. A machine that is full or cannot be reached is passed over. With none free the
@@ -60,3 +61,37 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
   the machine interface later.
 - playpen on Linux is playpen's own work, and until it exists a Linux machine offers `host` only.
 - Machines are not chosen by cost, and a run does not move between machines.
+
+## Amendment: what the choice does where two rules meet (2026-12-27)
+
+The decision left these open. They were settled with its implementation
+([#726](https://github.com/firefly-engineering/quartermaster/issues/726)), whose pull request put each to
+the developer, and stand from its merge:
+
+- **A run gets the first accepted isolation that gives it its needs**, not the first its machine
+  offers whatever it lacks. A project that needs nix and accepts playpen, then the host, works on the
+  host of a machine that offers both, as playpen does not allow nix. `config check` warns of it.
+- **Only the project's own needs do that, never a label.** On a machine whose playpen gives what the
+  project needs, a label that playpen does not satisfy makes that machine unfit; it does not drop the
+  boundary. A label may still send the run to another machine of the pool, and one that offers only
+  `host` runs it bare, as the project accepts.
+- **Accepting `host` costs a project its rework and review stages**, for all its runs, those that get
+  playpen included: the config does not load with both. The stages need a boundary, and are configured
+  per project, while the isolation is now chosen per run. Applying them to the runs that got a boundary
+  is the alternative, not taken here.
+- **A run starts only on a harness its machine declares**, and a machine with none for the run's tier
+  cannot take it. A machine that declares no harness has not said, and any may start there. A reviewer
+  is not held to it.
+- **A `vm` that is accepted and offered is chosen, and refused, until an agent can run in one**, rather
+  than passed over for the next isolation, which may be the host. `config check` names it.
+- **A record with a checkout left goes back to its machine**, in the pool still or not, whatever its
+  project says since, and is refused
+  when that one can no longer take it: an unblock needs the checkout, and no run moves.
+- **A project's own `environment` beats its owner's `isolation`**, so a project that asked for a
+  boundary never loses it to its owner's table.
+- **An issue's labels are read once a machine is configured.** Before, `needs:` labels a repo already
+  uses for something else change nothing.
+- **A machine with no cap is the freest there is**, so of two the first in the pool takes every run.
+- **A label that names no capability refuses the dispatch.** Ignoring it would send the run to a
+  machine that may lack what the issue asked for.
+- **An environment's own cap holds until this machine is configured**, and is not read after.
