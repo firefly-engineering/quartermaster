@@ -1,0 +1,5 @@
+{
+  "installer": "system.build.devboxInstaller",
+  "parentPublicKeyVar": "DEVBOX_PARENT_PUBKEY",
+  "privateKeyVar": "DEVBOX_SSH_KEY"
+}

@@ -59,6 +59,9 @@ func (v VM) pinned(ctx context.Context, flake string) (bool, error) {
 	return o.Rev != "" || o.NarHash != "" || strings.HasPrefix(o.Path, "/nix/store/"), nil
 }
 
+// noAttribute is what nix says of a flake that lacks the attribute it is asked to build.
+const noAttribute = "does not provide attribute"
+
 // tail is the last lines of s: a build says why it failed at its end.
 func tail(s string) string {
 	lines := strings.Split(s, "\n")

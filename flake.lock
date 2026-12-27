@@ -52,6 +52,31 @@
         "type": "github"
       }
     },
+    "devbox": {
+      "inputs": {
+        "nix-pins": [
+          "nix-pins"
+        ],
+        "nixpkgs": [
+          "devbox",
+          "nix-pins",
+          "nixpkgs-stable"
+        ]
+      },
+      "locked": {
+        "lastModified": 1778350714,
+        "narHash": "sha256-eiy5/D3TRlENiUTnNi34xfq88OytiH231m2rmvjpbcY=",
+        "owner": "firefly-engineering",
+        "repo": "devbox",
+        "rev": "15ad014683022ac7ac3fde109fad7cbd1197a847",
+        "type": "github"
+      },
+      "original": {
+        "owner": "firefly-engineering",
+        "repo": "devbox",
+        "type": "github"
+      }
+    },
     "devenv-root": {
       "flake": false,
       "locked": {
@@ -440,6 +465,7 @@
     },
     "root": {
       "inputs": {
+        "devbox": "devbox",
         "nix-pins": "nix-pins",
         "nixpkgs": [
           "nix-pins",

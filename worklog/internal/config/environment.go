@@ -32,8 +32,8 @@ type Environment struct {
 
 	// The rest is KindVM's own (spec §3). Missing says which of them it lacks.
 
-	// Base is the NixOS configuration the guests are installed from, `<flake>#<name>`, built with
-	// firefly-engineering/devbox.
+	// Base is the NixOS configuration the guests are installed from, `<flake>#<name>`, made with
+	// this repo's lib.mkGuest.
 	Base string `toml:"base"`
 	// SSHKey is the private key the worklog reaches a guest with; its public half, SSHKey + ".pub",
 	// is installed in the base. SSHUser is the guest's user.
