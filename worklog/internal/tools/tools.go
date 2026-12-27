@@ -70,9 +70,13 @@ type Deps struct {
 	// Capture runs argv, looked up on PATH, and returns its standard output: what a review reads
 	// of tuicr; nil runs none (Review).
 	Capture func(ctx context.Context, argv []string) ([]byte, error)
-	Exe     string          // the path of this worklog executable, which a ritual's, review's or publish's tab runs; "" when unknown
-	Home    string          // the directory a ritual's tab starts in; "" for rex's default
-	Linear  *tracker.Linear // every configured Linear workspace's tracker; nil when not built
+	Exe     string // the path of this worklog executable, which a ritual's, review's or publish's tab and a closing line's note command run; "" when unknown
+	// ClosingFlags is the --config and --vault flags a prompted unsandboxed agent is told to pass
+	// to `worklog note` instead of the MCP tools (spec §9.1); zero when the configured vault
+	// matches the default config's.
+	ClosingFlags config.Flags
+	Home         string          // the directory a ritual's tab starts in; "" for rex's default
+	Linear       *tracker.Linear // every configured Linear workspace's tracker; nil when not built
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
 	// around its reads and writes; nil when no project has one.
 	Beadwork *tracker.SyncedBeadwork
@@ -459,7 +463,7 @@ func (d Deps) engine() *engine.Engine {
 
 // dispatcher starts work on records (spec §9.2). Every dispatcher of the tools is this one.
 func (d Deps) dispatcher() dispatch.Dispatcher {
-	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Environment: d.Environment, Tracker: d.router(), TempDir: d.TempDir}
+	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags, Environment: d.Environment, Tracker: d.router(), TempDir: d.TempDir}
 	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
 		dd.Beadwork = d.Beadwork
 	}
@@ -469,7 +473,7 @@ func (d Deps) dispatcher() dispatch.Dispatcher {
 // Sender sends prompts to sessions (spec §9.1). `worklog send` sends through the same one as
 // the tools.
 func (d Deps) Sender() send.Sender {
-	return send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Exe: d.Exe}
+	return send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags}
 }
 
 // today is the clock's date, in UTC.

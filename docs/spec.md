@@ -1583,14 +1583,16 @@ names the journal and the commit only: a record is found by its id. A record of 
 id is `ritual-<name>` is a ritual item's ▶, which `send` hands to `worklog ritual <name>` ([§6])
 after the same date, id and vault checks, so a vault needs no second Shell command; an issue of a
 repo named `ritual-*` has another `kind`, and a record of kind `ritual` without the `ritual-` prefix
-has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When `--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
-tab `send` opens: review, ritual and publish anyway. A prompted session cannot carry them: the agent
-is told to update the record through the worklog skill, whose MCP server runs on its own config.
-Because record ids are derived from repository and issue number, two vaults can hold the same id;
-sending from a vault other than the MCP server's may therefore cause the agent to fail to find the
-record (leaving it `IN_PROGRESS`) or to update a record with the same id in the default vault
-instead. When `--config` or `--vault` is given, an unsandboxed session is prompted, and the vault
-differs from the default config's, `worklog send` prints a `warning:` line saying so.
+has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When
+`--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
+tab `send` opens: review, ritual and publish anyway. When an unsandboxed session or `fresh`
+dispatch is prompted with `--config` or `--vault` targeting a vault other than the default config's
+(including when no default config names a vault), the closing line (`send.Closing`) also tells the
+agent to run every worklog operation for that item, reads included, through `<exe> note` carrying
+those flags (the running `worklog` executable, falling back to `worklog` when unknown, shell-quoted
+when needed) rather than through the worklog MCP tools, whose server runs on its own config. With
+no flags, or when the target vault matches the default config's (as plain `worklog dash` passes
+`--vault` for the repo it loaded), the closing line is unchanged.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is
@@ -1704,7 +1706,9 @@ alone, not `prompt_send`'s. Then, in one switch:
 5. Paste the text into the agent's pane (`block.event`) and press Enter (`rex send-key`),
    with no shell in between, the text ending with the closing line the skill relies on
    (`send.Closing`): update work item `<id>`, or `owner/repo#N` for a prompt no block
-   holds, in the record at its path. A send fails, and records nothing,
+   holds, in the record at its path; when `--config` or `--vault` targets a vault other than the
+   default config's, it also tells the agent to run every worklog operation for that item, reads
+   included, through `<exe> note` carrying those flags instead of the worklog MCP tools. A send fails, and records nothing,
    when the agent does not take its prompt: no `working` or `blocked`, nor a status newer
    than the send, within 15 s ([ADR 0012]). Once the prompt is taken, when the send is for a
    record, the agent bears a spawn name (`send.ChannelOf` named: its pane keeps

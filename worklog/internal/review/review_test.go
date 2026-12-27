@@ -322,10 +322,12 @@ func TestCommentsToLiveUnsandboxedPane(t *testing.T) {
 		name    string
 		ws      string
 		harness string
+		flags   config.Flags
 	}{
-		{"unsandboxed fresh worker", "/ws/o/r/issue-3", "claude"},
-		{"session agent on sandboxed harness", "", "box"},
-		{"legacy record with no harness", "/ws/o/r/issue-3", ""},
+		{"unsandboxed fresh worker", "/ws/o/r/issue-3", "claude", config.Flags{}},
+		{"session agent on sandboxed harness", "", "box", config.Flags{}},
+		{"legacy record with no harness", "/ws/o/r/issue-3", "", config.Flags{}},
+		{"with config and vault flags", "/ws/o/r/issue-3", "claude", config.Flags{Config: "/etc/worklog.toml", Vault: "/my vault/repo"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,11 +345,12 @@ func TestCommentsToLiveUnsandboxedPane(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			f.v.Exe, f.v.ClosingFlags = "/bin/worklog", tc.flags
 			if _, err := f.v.Run(context.Background(), date, "rv"); err != nil {
 				t.Fatal(err)
 			}
 			w := f.rex.Writes()
-			closing := send.Closing(send.Item("rv"), filepath.Join(f.vault, record.Dir, "rv.md"))
+			closing := send.Closing(send.Item("rv"), filepath.Join(f.vault, record.Dir, "rv.md"), "/bin/worklog", tc.flags)
 			for _, want := range []string{"Address them, push, and move the work item back to IN_REVIEW.", closing} {
 				if !strings.Contains(w, want) {
 					t.Errorf("rex writes lack %q:\n%s", want, w)

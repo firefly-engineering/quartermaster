@@ -986,6 +986,75 @@ func TestSendUnattendedPrefixesTabLabel(t *testing.T) {
 	})
 }
 
+func TestClosing(t *testing.T) {
+	t.Parallel()
+	const base = "When this is done, update the worklog with the worklog skill: work item r-1 in /v/items/r-1.md. Record the outcome and refresh Next."
+	for _, tc := range []struct {
+		name  string
+		exe   string
+		flags config.Flags
+		want  string
+	}{
+		{"no flags", "/bin/worklog", config.Flags{}, base},
+		{"config only, default exe", "", config.Flags{Config: "/etc/worklog.toml"},
+			base + " Run every worklog operation for this item, reads included, through `worklog note --config /etc/worklog.toml`, not the worklog MCP tools."},
+		{"vault only, explicit exe", "/bin/worklog", config.Flags{Vault: "/v/repo"},
+			base + " Run every worklog operation for this item, reads included, through `/bin/worklog note --vault /v/repo`, not the worklog MCP tools."},
+		{"both flags", "/bin/worklog", config.Flags{Config: "/etc/worklog.toml", Vault: "/v/repo"},
+			base + " Run every worklog operation for this item, reads included, through `/bin/worklog note --config /etc/worklog.toml --vault /v/repo`, not the worklog MCP tools."},
+		{"spaces in exe and paths", "/my bin/worklog", config.Flags{Config: "/my cfg/worklog.toml", Vault: "/my vault/repo"},
+			base + " Run every worklog operation for this item, reads included, through `'/my bin/worklog' note --config '/my cfg/worklog.toml' --vault '/my vault/repo'`, not the worklog MCP tools."},
+		{"single quote in path", "", config.Flags{Vault: "/tmp/yann's vault"},
+			base + " Run every worklog operation for this item, reads included, through `worklog note --vault '/tmp/yann'\\''s vault'`, not the worklog MCP tools."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := Closing(Item("r-1"), "/v/items/r-1.md", tc.exe, tc.flags)
+			if got != tc.want {
+				t.Errorf("Closing = %q\n   want = %q", got, tc.want)
+			}
+			if !strings.HasPrefix(got, PromptTag("r-1")) {
+				t.Errorf("Closing %q does not start with PromptTag %q", got, PromptTag("r-1"))
+			}
+			if strings.Contains(got, "\n") {
+				t.Errorf("Closing contains a newline: %q", got)
+			}
+		})
+	}
+}
+
+func TestSendWithFlags(t *testing.T) {
+	t.Parallel()
+	t.Run("closing flags set", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := setup(t, "idle")
+		s.Exe = "/bin/worklog"
+		s.ClosingFlags = config.Flags{Config: "/etc/my config.toml", Vault: "/v/my vault"}
+		if _, err := s.Send(context.Background(), vault, date, "batch-c"); err != nil {
+			t.Fatal(err)
+		}
+		want := "wZ/p6\n/mass-implement arbora-partners/trunk #871 #819\n\n" +
+			Closing(Item("batch-c"), recordPath(vault, "batch-c"), s.Exe, s.ClosingFlags)
+		if out := sent(t, f); out != want {
+			t.Fatalf("sent:\n%s\nwant:\n%s", out, want)
+		}
+	})
+	t.Run("config flags alone do not steer", func(t *testing.T) {
+		t.Parallel()
+		vault, s, f := setup(t, "idle")
+		s.Exe = "/bin/worklog"
+		s.Config.Flags = config.Flags{Vault: "/v/default"}
+		if _, err := s.Send(context.Background(), vault, date, "batch-c"); err != nil {
+			t.Fatal(err)
+		}
+		want := "wZ/p6\n/mass-implement arbora-partners/trunk #871 #819\n\n" +
+			Closing(Item("batch-c"), recordPath(vault, "batch-c"), s.Exe, config.Flags{})
+		if out := sent(t, f); out != want {
+			t.Fatalf("sent:\n%s\nwant:\n%s", out, want)
+		}
+	})
+}
+
 func TestClosingSandboxed(t *testing.T) {
 	t.Parallel()
 	got := ClosingSandboxed()

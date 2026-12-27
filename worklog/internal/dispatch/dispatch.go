@@ -77,10 +77,12 @@ const (
 
 // Dispatcher dispatches refs and work items. The caller resolves every field.
 type Dispatcher struct {
-	Config config.Config
-	Meter  quota.Meter     // reads the quotas a tier's channels draw on (ADR 0024); the zero Meter reads none
-	Engine *engine.Engine  // the records' only writer
-	Host   hosttools.Tools // rex, jj and git
+	Config       config.Config   // the harnesses, models and projects a dispatch routes through
+	Meter        quota.Meter     // reads the quotas a tier's channels draw on (ADR 0024); the zero Meter reads none
+	Engine       *engine.Engine  // the records' only writer
+	Host         hosttools.Tools // rex, jj and git
+	Exe          string          // this worklog executable's path, for a closing line's note command; "" falls back to "worklog"
+	ClosingFlags config.Flags    // when non-zero, the --config and --vault flags a closing line tells an unsandboxed worker to pass to `worklog note` instead of the MCP tools
 	// cloneOn is where a clone is made (cloneWorkspace); nil is this one, with Host's programs. Only
 	// tests set it: the project's store is cloned by its path, so no other machine works until
 	// https://github.com/firefly-engineering/quartermaster/issues/722.
@@ -305,7 +307,7 @@ func (d Dispatcher) prompt(ctx context.Context, j job, instruction string, sandb
 // the second.
 func (d Dispatcher) session(ctx context.Context, date string, j job, instruction string, res Result) (Result, error) {
 	ref, rec := j.ref, j.rec
-	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Host: d.Host, Unattended: d.Unattended}
+	s := send.Sender{Config: d.Config, Meter: d.Meter, Engine: d.Engine, Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags, Unattended: d.Unattended}
 	var sent send.Sent
 	var err error
 	p := (*note.Prompt)(nil)
@@ -474,7 +476,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		release() // the run is counted from here
 		release = func() {}
-		l.closing = send.Closing(send.Item(rec.ID), res.Path)
+		l.closing = send.Closing(send.Item(rec.ID), res.Path, d.Exe, d.ClosingFlags)
 		if place.Boxed(a.Harness) {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 			// The run's first report is judged from the record as claimed.

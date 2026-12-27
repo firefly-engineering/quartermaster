@@ -28,36 +28,39 @@ document**: each update rewrites it into the current state, and the vault's jj h
 the timeline.
 
 This skill holds the judgement: the phases, the routes, the triage, and when each phase is
-done. The worklog's MCP tools do every write. They need `worklog serve` registered as an
-MCP server ([README](https://github.com/firefly-engineering/quartermaster#register-the-mcp-server)).
-Without it, stop and say so: never edit a record or the journal by hand instead.
+done. The worklog's MCP tools do every write — except when a prompt's closing line names a
+`worklog note` command (for a vault other than the MCP server's; see [Buttons](#buttons)),
+which replaces the MCP tools for every read and write on that item. Otherwise they need
+`worklog serve` registered as an MCP server
+([README](https://github.com/firefly-engineering/quartermaster#register-the-mcp-server));
+without it, stop and say so: never edit a record or the journal by hand instead.
 
 ## The tools
 
-| Tool | Use it to |
-|---|---|
-| `day_open` | create today's journal: the status line, the previous note's unmet objectives, and the views of the day's records |
-| `day_sections` | add those day sections to the note of an earlier day, only when the developer asks |
-| `day_read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first; optional `repo` (`owner/repo`) filters both to one project (keeping status and objectives) |
-| `record_read` | read one record by `id` or `ref`, in any state, closed ones included |
-| `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
-| `objective_set` | add, refine, progress or settle an objective |
-| `item_upsert` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and the prompt that starting it sends; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` because its agent stalled or exited, back to `TODO`; a `kind` changes on a `TODO` record only |
-| `batch_upsert` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
-| `item_transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
-| `part_write` | create or rewrite one Part whole: project, number, kind, title, icon and body |
-| `action_upsert` | create, reword or move a manual action: a record with a checkbox the user ticks |
-| `next_set` | rank *Next*: the records to take now, in order |
-| `status_set` | rewrite the status line |
-| `refresh` | reconcile the records with GitHub, Linear and the agents' panes, and keep the triage candidates |
-| `rituals` | run every configured ritual's check and keep one `ritual-<name>` record per ritual, `DONE` once its check passes |
-| `prompt_send` | send a record's prompt to an available agent of its tier's harness in its project's workspace; records the pane on it and leaves its state |
-| `task_dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
-| `dashboard` | write Obsidian's `Work items.base` and `Dashboard.md`, once per vault: `refresh` then keeps the parts the user has not edited up to date, and its `warnings` name the others; refused when the `obsidian` surface is off |
-| `migrate` | a one-off: turn the open work of a note of the old layout into records |
-| `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing, and a warning for a program that is a script |
-| `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
-| `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
+| Tool | `note` verb | Use it to |
+|---|---|---|
+| `day_open` | `open` | create today's journal: the status line, the previous note's unmet objectives, and the views of the day's records |
+| `day_sections` | `sections` | add those day sections to the note of an earlier day, only when the developer asks |
+| `day_read` | `read` | read a journal (status, objectives, Parts, parse errors; `note` is null until today's journal is opened) and the open records, those in *Next* first; optional `repo` (`owner/repo`) filters both to one project (keeping status and objectives) |
+| `record_read` | `record` | read one record by `id` or `ref`, in any state, closed ones included |
+| `attention` | `attention` | list what waits on the user, read-only: blocked agent panes (`in_session`, with the record whose `pane` records it; a sandboxed, unattended record's pane appears only once blocked longer than `[refresh] blocked_after`, default 2m, so self-expiring prompts read as working) and open records (`async`): `WAITING` ones asking a `question:`, `stuck:` (with its tier) or `stalled:`, or whose worker exited, and those of kind `decision`, `triage`, `ritual` or `event` (a ritual's `why` is `ritual`, with its `scope` and the check's reason; an `event` is one of bosun's, such as a project's failure) |
+| `objective_set` | `objective` | add, refine, progress or settle an objective |
+| `item_upsert` | `item` | create or rewrite a record: title (dropping a leading link to the record's own ref), repo, ref, kind, labels, tier, route, notes, and the prompt that starting it sends; a rewrite keeps what it leaves out, and `null` clears a ref, tier, route or prompt; `reopen` brings a finished record (not a manual action), or a `triage` one `WAITING` because its agent stalled or exited, back to `TODO`; a `kind` changes on a `TODO` record only |
+| `batch_upsert` | `batch` | create or rewrite a batch whole: its title, repo, tier and prompt, and its members, the `issue` records it runs; dispatching it claims them all |
+| `item_transition` | `transition` | move a record to a new state with a summary, or to its own state to rewrite only the summary, or tick a manual action; with `part`, link it into that Part of the journal |
+| `part_write` | `part` | create or rewrite one Part whole: project, number, kind, title, icon and body |
+| `action_upsert` | `action` | create, reword or move a manual action: a record with a checkbox the user ticks |
+| `next_set` | `next` | rank *Next*: the records to take now, in order |
+| `status_set` | `status` | rewrite the status line |
+| `refresh` | `refresh` | reconcile the records with GitHub, Linear and the agents' panes, and keep the triage candidates |
+| `rituals` | `rituals` | run every configured ritual's check and keep one `ritual-<name>` record per ritual, `DONE` once its check passes |
+| `prompt_send` | `send` | send a record's prompt to an available agent of its tier's harness in its project's workspace; records the pane on it and leaves its state |
+| `task_dispatch` | `dispatch` | start work on a ref or a record, in its project's session or in a fresh agent |
+| `dashboard` | `dashboard` | write Obsidian's `Work items.base` and `Dashboard.md`, once per vault: `refresh` then keeps the parts the user has not edited up to date, and its `warnings` name the others; refused when the `obsidian` surface is off |
+| `migrate` | `migrate` | a one-off: turn the open work of a note of the old layout into records |
+| `preflight` | `preflight` | check, read-only, that each sandboxed harness can be launched on this process's `PATH`; one line per thing missing, and a warning for a program that is a script |
+| `claim` | `claim` | take a ref or a record for work started by hand, before starting it ([AFK](#afk)) |
+| `private_task` | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 
 `attention`, `day_read`, `record_read` and `preflight` write nothing, so they commit nothing. The user
 reaches a pane `attention` lists with `worklog jump <record-id | pane-id>` (`--back`
@@ -717,7 +720,13 @@ The judgement stays here:
   context.
 - `worklog send` adds a closing line to every prompt: when the work is done, update the
   worklog's record `<id>`. Leave that line out of the prompt. A session that receives it
-  runs the matching phase here, against that record.
+  runs the matching phase here, against that record. When the record lives in a vault other
+  than the MCP server's, the closing line names a `worklog note` command (carrying `--config`
+  and/or `--vault`), which replaces the MCP tools for every worklog operation on that item,
+  reads included: run `<cmd> <verb> '<json>'` using the `note` verb from
+  [The tools](#the-tools) (for example, `item_transition` is `note transition`, `record_read`
+  is `note record`, `day_read` is `note read`). Run `<cmd> --help` to list every verb and
+  `<cmd> <verb> --help` to list a verb's JSON input fields.
 
 When Obsidian's dashboard shows no ▶, first check that the config's `[dashboard] surfaces`, when it is
 set, lists `obsidian`: with that surface off no record gets a link, and a `Dashboard.md` left in the
