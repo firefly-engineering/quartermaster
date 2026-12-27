@@ -92,6 +92,9 @@ func TestBuild(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
 	f.build(t, "o/r")
+	if devbox.Installer == "" || devbox.ParentPublicKeyVar == "" || devbox.PrivateKeyVar == "" {
+		t.Errorf("devbox.json lacks a name: %+v", devbox)
+	}
 	bases, templates := f.ours(basePrefix), f.ours(templatePrefix)
 	if len(bases) != 1 || len(templates) != 1 || len(f.ours(prefix)) != 2 {
 		t.Fatalf("machines %q", f.Machines())
@@ -104,7 +107,7 @@ func TestBuild(t *testing.T) {
 	}
 	calls := strings.Join(f.Calls(), "\n")
 	for _, want := range []string{
-		"--option builders  path:/guests#nixosConfigurations.agent.config.system.build.devboxInstaller",
+		"--option builders  path:/guests#nixosConfigurations.agent.config." + devbox.Installer,
 		"tart run --no-graphics --no-audio --disk ", ":ro qm-vm-new-base-",
 		" push --quiet --no-verify ", vmtest.Rev + ":" + trunkRef,
 		` && nix develop --profile "$HOME/devshell" -c true && sync`,
@@ -113,7 +116,7 @@ func TestBuild(t *testing.T) {
 			t.Errorf("no %q in the calls:\n%s", want, calls)
 		}
 	}
-	if env := f.Env(vmtest.Nix); !slices.Contains(env, "DEVBOX_PARENT_PUBKEY="+f.vm.publicKey()) || !slices.Contains(env, "DEVBOX_SSH_KEY=") {
+	if env := f.Env(vmtest.Nix); !slices.Contains(env, devbox.ParentPublicKeyVar+"="+f.vm.publicKey()) || !slices.Contains(env, devbox.PrivateKeyVar+"=") {
 		t.Errorf("the installer's build ran with %q", env)
 	}
 	if env := f.Env(vmtest.Git); !strings.Contains(env[len(env)-1], "GIT_SSH_COMMAND='/fake/ssh' ") || !strings.Contains(env[len(env)-1], "it'\\''s a key' ") {
@@ -218,6 +221,9 @@ func TestBuildFails(t *testing.T) {
 		"the devshell":                  {func(s *vmtest.State) { s.Fail["nix develop"] = "boom" }, "entering the devshell: ssh: boom", 1},
 		"no flake.lock":                 {func(s *vmtest.State) { s.Lock = "" }, "o/r has no flake.lock at trunk", 0},
 		"the clone":                     {func(s *vmtest.State) { s.Fail["tart clone qm-vm-base"] = "boom" }, "boom", 1},
+		"a base of another make": {func(s *vmtest.State) {
+			s.Fail["nix build --quiet --impure"] = "error: flake 'path:/guests' does not provide attribute 'nixosConfigurations.agent'"
+		}, "must name a guest made with this quartermaster's lib.mkGuest", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

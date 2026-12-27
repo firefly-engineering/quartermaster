@@ -14,6 +14,9 @@
     toolbox.url = "github:firefly-engineering/toolbox";
     toolbox.inputs.nix-pins.follows = "nix-pins";
     toolbox.inputs.devenv.follows = "";
+    # What worklog/internal/vm builds a guest's installer with. Its nixpkgs is nix-pins' stable one.
+    devbox.url = "github:firefly-engineering/devbox";
+    devbox.inputs.nix-pins.follows = "nix-pins";
   };
 
   outputs =
@@ -22,6 +25,7 @@
       nixpkgs,
       nix-pins,
       toolbox,
+      devbox,
       ...
     }:
     let
@@ -67,6 +71,9 @@
         inherit (self.packages.${final.stdenv.hostPlatform.system}) worklog bosun;
       };
 
+      # The builder of a `vm` environment's guest, for the developer's own flake.
+      lib.mkGuest = import ./nix/guest.nix { inherit devbox; };
+
       homeManagerModules.default = {
         imports = [
           (import ./nix/module.nix { inherit (self) packages; })
@@ -77,7 +84,12 @@
       checks = forAllSystems (
         system:
         import ./nix/checks.nix {
-          inherit self nixpkgs system;
+          inherit
+            self
+            nixpkgs
+            devbox
+            system
+            ;
           inherit (nix-pins.inputs) home-manager;
         }
       );

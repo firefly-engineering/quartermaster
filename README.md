@@ -228,6 +228,7 @@ The flake exports, for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`
 | `packages.<system>.skills` | the skill bundle, a Claude plugin directory |
 | `homeManagerModules.default` | `programs.quartermaster.worklog` |
 | `overlays.default` | `worklog` |
+| `lib.mkGuest` | makes the guest a `vm` environment's `base` names ([example](docs/examples/guest/flake.nix), [spec §3](docs/spec.md#3-configuration)) |
 
 Add it to your flake's inputs:
 

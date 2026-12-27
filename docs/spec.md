@@ -134,9 +134,9 @@ kind = "host"
 # Optional: a Linux guest of Tart's for each run, with nix inside (ADR 0032, §9.2).
 # [environment.guest]
 # kind = "vm"
-# base = "github:you/guests?rev=…#agent" # <flake>#<name>: a NixOS configuration built with firefly-engineering/devbox
+# base = "github:you/guests?rev=…#agent" # <flake>#<name>: a NixOS configuration made with quartermaster's lib.mkGuest
 # ssh_key = "~/.ssh/guest"      # the private key that reaches a guest; its .pub half is installed in the base
-# ssh_user = "devbox"           # the guest's user, devbox's `devbox.user.login`
+# ssh_user = "devbox"           # the guest's user, lib.mkGuest's `sshUser`
 # memory_gb = 8                 # a guest's memory
 # disk_gb = 80                  # optional: the size of its sparse disk (the default)
 # builders = ""                 # optional: nix's `builders` for the base's build; "" is this machine alone, absent is nix's own setting
@@ -326,8 +326,7 @@ Its `kind` is one of three:
 - `vm`: a virtual machine for each run, a Linux guest of [Tart](https://tart.run)'s, with nix inside and
   an open network ([§9.2]). Its guests can be prepared, and no agent runs in one yet
   ([#676](https://github.com/firefly-engineering/quartermaster/issues/676)). Its keys are `base`,
-  `<flake>#<name>`, the `nixosConfigurations` entry, built with
-  [devbox](https://github.com/firefly-engineering/devbox), that its guests are installed from;
+  `<flake>#<name>`, the `nixosConfigurations` entry, made with `lib.mkGuest` (below), that its guests are installed from;
   `ssh_key`, the absolute path (`~` expanded) of the private key that reaches a guest, with its
   public half beside it as `<ssh_key>.pub`; `ssh_user`; `memory_gb`; and, optional, `disk_gb`, 80 when
   absent, and `builders`, nix's option of that name for the base's build, `""` for this machine's own
@@ -336,6 +335,20 @@ Its `kind` is one of three:
   A changed `base`, key or `disk_gb` makes a new base; `base` is compared as
   it is written, so pin a revision in it and change that to take a new one: `worklog environment prepare`
   warns of one with none as it makes the base ([§9.2]).
+
+  This flake's `lib.mkGuest { sshUser, modules ? [ ] }` makes that configuration, in a flake of yours:
+  [`examples/guest/flake.nix`](examples/guest/flake.nix) is one, whole. `sshUser` is the
+  environment's `ssh_user`, and `modules` are NixOS modules. It calls the
+  [devbox](https://github.com/firefly-engineering/devbox) that this repo's `flake.lock` pins, the one the
+  worklog is written against, with that devbox's nixpkgs, for `aarch64-linux` under Tart, and
+  adds the user, git, jj and nix's flakes. **The installed guest is not that whole configuration**: devbox's installer
+  installs a system of its own, with nix, git, vim and sshd, and takes from yours only the
+  login, `devbox.nix.substituters` and `devbox.nix.trustedPublicKeys`, `networking.hostName` and
+  `system.stateVersion`. The rest, jj and your other modules, reaches a guest only when it is rebuilt to the
+  configuration, which the worklog does not do
+  ([#733](https://github.com/firefly-engineering/quartermaster/issues/733)); put `ssh_key`'s public half in your modules if you do, as only the
+  installer's system has it. `devbox.vm` is not read either: `memory_gb` and
+  `disk_gb` are.
 
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
@@ -2567,6 +2580,7 @@ the base is built. It has three kinds of machine, all in Tart's local list:
 - The **base**, `qm-vm-base-…`, one for each `base`, key and `disk_gb`: nix builds devbox's installer
   image with the public key in it, and an empty machine booted with it attached installs itself and
   powers off. It is then booted once, and one that does not answer over ssh is not kept.
+  When the flake does not provide the installer, the error says that `base` must name a guest made with this quartermaster's `lib.mkGuest` ([§3]).
   Before the build, the builder is asked to build one line, and one that does not within a minute fails the preparation: nix would wait on a stopped one for ten.
   Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.
 - A **template**, `qm-vm-template-…`, one for each project, base and hash of the `flake.lock` at the trunk of
@@ -2685,7 +2699,8 @@ The flake exports:
 | `packages.<system>.skills` | a Claude plugin directory holding `skills/worklog`, `skills/worktree-build-cache` and `skills/mass-implement` ([ADR 0010]), for `programs.agentSkills.plugins` or `programs.claude-code.plugins` |
 | `homeManagerModules.default` | `programs.quartermaster.worklog` ([§10.1]) and `programs.quartermaster.bosun` ([`bosun.md`](bosun.md)) |
 | `overlays.default` | `worklog` and `bosun` |
-| `checks` | the package build with its tests, the skill bundle against its manifest, and the module evaluated on home-manager |
+| `lib.mkGuest` | makes the NixOS configuration of a `vm` environment's guest ([§3]) |
+| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds and the variables it sets |
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, as in toolbox. The dev shell
 and the package's Go come from toolbox.

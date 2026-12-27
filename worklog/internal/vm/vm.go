@@ -34,7 +34,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
-// guestSystem is the nix system of the guests: Tart runs no other Linux.
+// guestSystem is the nix system of the guests, as nix/guest.nix has it: Tart runs no other Linux.
 const guestSystem = "aarch64-linux"
 
 // project is the directory of the project's clone in a template, under its user's home, and
@@ -440,10 +440,13 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	say("building the installer of " + v.env.Base)
 	link := v.installer(name)
 	defer func() { _ = os.Remove(link) }()
-	// devbox bakes a private key named by DEVBOX_SSH_KEY into the image: a guest is given none.
-	if _, err := v.call(ctx, "nix build", v.at.Nix, []string{"DEVBOX_PARENT_PUBKEY=" + v.publicKey(), "DEVBOX_SSH_KEY="},
+	// devbox bakes the private key it is told of into the image: a guest is given none.
+	if _, err := v.call(ctx, "nix build", v.at.Nix, []string{devbox.ParentPublicKeyVar + "=" + v.publicKey(), devbox.PrivateKeyVar + "="},
 		append(append([]string{"build", "--quiet", "--impure", "--out-link", link}, v.builders()...),
-			flake+"#nixosConfigurations."+host+".config.system.build.devboxInstaller")...); err != nil {
+			flake+"#nixosConfigurations."+host+".config."+devbox.Installer)...); err != nil {
+		if strings.Contains(err.Error(), noAttribute) {
+			return fmt.Errorf("%s must name a guest made with this quartermaster's lib.mkGuest: %w", v.env.Base, err)
+		}
 		return err
 	}
 	images, err := filepath.Glob(filepath.Join(link, "iso", "*.iso"))

@@ -2,10 +2,12 @@
 # manifest lists every skill under skills/, and the home-manager modules install the binaries,
 # check and emit quartermaster/worklog.toml and bosun.toml, and refuse invalid configs at build
 # time. bosun's module also installs the timer for the platform being checked (launchd on darwin,
-# systemd on Linux) and refuses to be enabled without an interval.
+# systemd on Linux) and refuses to be enabled without an interval. The example guest of a `vm`
+# environment evaluates, and has the installer the worklog builds, which reads the variables it sets.
 {
   self,
   nixpkgs,
+  devbox,
   home-manager,
   system,
 }:
@@ -233,6 +235,35 @@ let
     else
       config.systemd.user.timers.bosun.Timer.OnUnitActiveSec == "300s"
       && config.systemd.user.services.bosun.Service.ExecStart == [ "${pkgs.lib.getExe qm.bosun} tick" ];
+  # The example of docs/spec.md §3, against this flake.
+  guest =
+    ((import ../docs/examples/guest/flake.nix).outputs { quartermaster = self; })
+    .nixosConfigurations.agent.config;
+  # The names of devbox's that worklog/internal/vm uses, from the file it embeds.
+  names = builtins.fromJSON (builtins.readFile ../worklog/internal/vm/devbox.json);
+  installer = pkgs.lib.attrByPath (pkgs.lib.splitString "." names.installer) (throw ''
+    a guest made with lib.mkGuest has no config.${names.installer}, which the worklog builds:
+    worklog/internal/vm/devbox.json and the devbox pinned in flake.lock disagree'') guest;
+  # devbox ignores a variable it does not know, so no evaluation shows a renamed one: its source is
+  # searched for the call that reads each. The names alone would match its comments.
+  installerSource = builtins.readFile "${devbox}/modules/tart/installer.nix";
+  readVariables =
+    map
+      (
+        name:
+        if pkgs.lib.hasInfix ''getEnv "${name}"'' installerSource then
+          name
+        else
+          throw ''
+            devbox's modules/tart/installer.nix has no getEnv "${name}", a variable the worklog sets:
+            worklog/internal/vm/devbox.json and the devbox pinned in flake.lock disagree''
+      )
+      [
+        names.parentPublicKeyVar
+        names.privateKeyVar
+      ];
+  # Evaluated and not built: without its context, a path is text and no dependency.
+  evaluated = drv: builtins.unsafeDiscardStringContext drv.drvPath;
 in
 assert builtins.elem qm.worklog config.home.packages;
 assert builtins.elem qm.bosun config.home.packages;
@@ -259,6 +290,9 @@ assert paceTimer;
     done
     test -x ${qm.skills}/skills/worktree-build-cache/scripts/bench-cache.sh
     touch "$out"
+  '';
+  guest = pkgs.runCommand "quartermaster-guest-check" { } ''
+    echo ${evaluated installer} ${evaluated guest.system.build.toplevel} ${toString readVariables} > "$out"
   '';
   module = pkgs.runCommand "worklog-module-check" { } ''
     grep -qFx 'repo = "/vault"' ${config.xdg.configFile."quartermaster/worklog.toml".source}
