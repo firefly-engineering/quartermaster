@@ -1545,6 +1545,34 @@ worklog config check: projects."o/guest": ash would isolate its runs by vm: runs
 		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
 	}
 
+	// A preferred boundary that the project's needs rule out where it is offered is a warning.
+	code, stderr = checkConfig(t, `[harness.claude]
+kind = "claude"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[machine.ash]
+capabilities = ["nix", "playpen", "host"]
+[machine.shirka]
+rex = "shirka"
+capabilities = ["nix", "host"]
+[projects."o/*"]
+pool = ["ash", "shirka"]
+[projects."o/bare"]
+isolation = ["playpen", "host"]
+needs = ["nix"]
+[projects."o/boxed"]
+isolation = ["playpen", "host"]
+[projects."o/chosen"]
+isolation = ["host", "playpen"]
+needs = ["nix"]
+`)
+	want = `worklog config check: warning: projects."o/bare": its runs on ash have no boundary: its isolation prefers playpen to host, but playpen there lacks nix, which it needs
+`
+	if code != 0 || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "warning: ") != 1 {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
 	code, stderr = checkConfig(t, "[projects.\"o/r\"]\nneeds = [\"linux\"]\n")
 	if want := `projects."o/r" needs linux, which this machine is not known to have: declare it`; code != 1 || !strings.Contains(stderr, want) {
 		t.Errorf("with no machine: code %d, stderr:\n%s", code, stderr)

@@ -1,7 +1,6 @@
 package dispatch
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -54,7 +53,7 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 		return Started{}, err
 	}
 	out, err := d.launch(ctx, &launch{
-		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, machine: cmp.Or(r.Machine, d.Config.MainMachine()), pane: r.Pane, prevWS: r.WS,
+		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, machine: machineOf(d.Config, r.Machine), pane: r.Pane, prevWS: r.WS,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true,
 		role:  config.RoleRespond,
 		files: r.Files, prompt: r.Prompt,

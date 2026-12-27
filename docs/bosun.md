@@ -666,9 +666,10 @@ A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuratio
 them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is
 at its cap or does not answer. bosun tells that refusal by its text too, and prints
 `dispatch: o/web waits on its machines: ` and the refusal, once a tick for the project. The slot goes to the next
-candidate, and the project's other issues with the same needs, as their `needs:` labels say, wait with no
-dispatch tried: one that needs a full Mac does not hold back one that a free Linux machine can take. An unblock
-goes back to the machine that has its checkout, so it waits for that one alone, and holds back no pick. This is an expected
+candidate, and the project's other issues of the same tier with the same needs, as their `needs:` labels say, wait
+with no dispatch tried: one that needs a full Mac does not hold back one that a free Linux machine can take. A
+record with a checkout left, an unblock's or a reopened issue's, goes back to the machine that has it, so it
+waits for that one alone, which the refusal says, and holds back no other work. This is an expected
 skip as well. A run that **no** machine of the pool could ever take is a failure, and raises the project's event.
 
 ### Backpressure

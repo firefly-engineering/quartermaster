@@ -116,6 +116,35 @@ func TestBusyMachinesSayOneLine(t *testing.T) {
 	}
 }
 
+// TestBusyMachinesHoldTheirOwnKind: busy machines hold back the work they were refused to alone: not that
+// of another tier, whose harnesses may be on another machine, nor any other when what is busy is the one
+// machine that has a record's checkout.
+func TestBusyMachinesHoldTheirOwnKind(t *testing.T) {
+	t.Parallel()
+	home := errors.Join(worklog.ErrHomeBusy, worklog.ErrBusy)
+	for name, c := range map[string]struct {
+		second string // a label of the second issue
+		err    error
+		starts bool
+	}{
+		"the same tier":          {"bug", busyMachines("a-1"), false},
+		"another tier":           {"tier:architecture", busyMachines("a-1"), true},
+		"the checkout's machine": {"bug", home, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := trackertest.New(t)
+			f.Add(ready("o/a", 1))
+			f.Add(ready("o/a", 2, c.second))
+			n := &notes{failDisp: map[string]error{"a-1": c.err}}
+			out, err := exec(t, n, f, nil, ghCfg(1, "o/a"))
+			if err != nil || strings.Contains(out, "dispatched ^a-2 in o/a") != c.starts || strings.Count(out, "o/a waits on its machines: ") != 1 {
+				t.Errorf("err %v, log %q, out:\n%s", err, n.log, out)
+			}
+		})
+	}
+}
+
 // TestBusyMachinesHoldUnblock: an unblock waits for its one machine, with no record of it written, and
 // gives its slot to the picks, which may go to another.
 func TestBusyMachinesHoldUnblock(t *testing.T) {

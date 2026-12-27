@@ -71,6 +71,10 @@ const DefaultPlaypen = "+sandbox"
 // and each of them is at its cap or does not answer (ADR 0033). bosun finds it as EnvironmentFull.
 const MachinesBusy = "no machine of its pool is free"
 
+// CheckoutMachineBusy is MachinesBusy for a record with a checkout left, which waits for the machine that
+// has it and says nothing of the pool's others.
+const CheckoutMachineBusy = "the machine with its checkout is not free"
+
 // Needs is the capabilities the labels of an issue add to its project's needs, sorted, each once: what
 // follows prefix, in lower case, in each label that starts with it, in any case. An empty prefix reads none.
 func Needs(labels []string, prefix string) []string {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
@@ -290,24 +291,51 @@ func TestFreshOnADeclaredHarness(t *testing.T) {
 	}
 }
 
-// A machine that fills up between the choice and the hold is a wait, and the lock is let go.
-func TestHoldCountsAgain(t *testing.T) {
+// The choice is made on the runs as they are under the locks: a machine that filled up while the others
+// were asked is passed over for another, and one that is chosen is held alone.
+func TestPlaceChoosesUnderTheLocks(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.pooled(t)
 	f.members(t)
-	f.machine("ash", func(m *config.Machine) { m.Max = 1 })
-	rec := f.rec(t, "r-11")
-	release, err := f.d.hold(t.Context(), "ash", rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-	f.running(t, "r-1")
-	for range 2 {
-		if _, err := f.d.hold(t.Context(), "ash", rec); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "ash is at its cap (1/1): ^r-1") {
-			t.Errorf("err %v", err)
+	f.machine("ash", func(m *config.Machine) { m.Max = 2 })
+	f.machine("shirka", func(m *config.Machine) { m.Max = 1 })
+	j := job{repo: "o/r", rec: f.rec(t, "r-11")}
+	free := func(name string) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		unlock, err := f.d.Engine.LockMachine(ctx, name)
+		if err == nil {
+			unlock()
 		}
+		return err == nil
+	}
+
+	at, err := f.d.place(t.Context(), j, "")
+	if err != nil || at.machine != "ash" {
+		t.Fatalf("placed on %q: %v", at.machine, err)
+	}
+	if free("ash") || !free("shirka") {
+		t.Error("the chosen machine is not held, or the other is")
+	}
+	at.release()
+	if !free("ash") {
+		t.Error("the chosen machine is held once released")
+	}
+
+	run := f.d.Host.Rex.Run
+	var once sync.Once
+	f.d.Host.Rex.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if slices.Contains(args, "shirka") {
+			once.Do(func() { f.running(t, "r-1"); f.running(t, "r-2") })
+		}
+		return run(ctx, args...)
+	}
+	if _, err := f.d.place(t.Context(), j, ""); !errors.Is(err, ErrElsewhere) {
+		t.Errorf("err %v, want shirka chosen, as ash filled up meanwhile", err)
+	}
+	if !free("ash") || !free("shirka") {
+		t.Error("a refusal leaves a machine held")
 	}
 }
 
@@ -392,7 +420,7 @@ func TestSendBackStaysOnItsMachine(t *testing.T) {
 	f.members(t)
 	f.running(t, "r-1")
 	f.machine("ash", func(m *config.Machine) { m.Max = 1 })
-	if _, err := f.d.SendBack(t.Context(), date, "r-11"); !errors.Is(err, ErrBusy) {
+	if _, err := f.d.SendBack(t.Context(), date, "r-11"); !errors.Is(err, ErrHomeBusy) || errors.Is(err, ErrBusy) {
 		t.Errorf("err %v, want its machine full", err)
 	}
 	f.set(t, "r-11", func(r *record.Record) { r.Machine = "gone" })

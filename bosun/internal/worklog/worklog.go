@@ -390,6 +390,10 @@ var ErrNotReady = errors.New(vocab.EnvironmentNotReady)
 // no failure. A run that no machine of the pool could ever take is one.
 var ErrBusy = errors.New(vocab.MachinesBusy)
 
+// ErrHomeBusy is the ErrBusy of a record with a checkout left, which waits for the machine that has it
+// alone: other work may still find one free. It is ErrBusy too.
+var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
+
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
 // into an agent the developer started. A batch's members are claimed with it, and one that someone else
@@ -415,7 +419,10 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 		return notReady{err}
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.MachinesBusy) {
-		return busy{err}
+		return busy{error: err}
+	}
+	if err != nil && strings.Contains(err.Error(), vocab.CheckoutMachineBusy) {
+		return busy{error: err, home: true}
 	}
 	return asClaimed(err)
 }
@@ -447,10 +454,14 @@ type notReady struct{ error }
 func (e notReady) Is(target error) bool { return target == ErrNotReady }
 func (e notReady) Unwrap() error        { return e.error }
 
-// busy is the refusal of a pool with no machine free, as the worklog says it, which is ErrBusy.
-type busy struct{ error }
+// busy is the refusal of a pool with no machine free, as the worklog says it, which is ErrBusy, and
+// ErrHomeBusy when the machine with the record's checkout is the only one it may go to.
+type busy struct {
+	error
+	home bool
+}
 
-func (e busy) Is(target error) bool { return target == ErrBusy }
+func (e busy) Is(target error) bool { return target == ErrBusy || e.home && target == ErrHomeBusy }
 func (e busy) Unwrap() error        { return e.error }
 
 // OpenWorkspace opens the rex workspace of project repo when it has none (`workspace`,

@@ -280,7 +280,9 @@ func (r *run) pick(ctx context.Context, repos []string, left slots) {
 			if r.busy == nil {
 				r.busy = map[string]bool{}
 			}
-			r.busy[r.machinesKey(c)] = true
+			if !errors.Is(err, worklog.ErrHomeBusy) { // which says nothing of where other work may go
+				r.busy[r.machinesKey(c)] = true
+			}
 			r.waitsOnMachines(c.repo, err)
 		case err == nil && c.kind == triage:
 			r.triaged[c.repo] = triageStarted
@@ -381,15 +383,15 @@ func (r *run) settleTemplates(repos []string) {
 	}
 }
 
-// machinesKey tells the machines c may go to from those of other work: its project's pool, less what the
-// needs its issues' labels add rule out. Work of one key waits together, and an issue that needs one busy
-// machine holds back none that another could take.
+// machinesKey tells the machines c may go to from those of other work: its project's pool, less what its
+// tier, which needs a harness there, and the needs its issues' labels add rule out. Work of one key waits
+// together, and an issue that needs one busy machine holds back none that another could take.
 func (r *run) machinesKey(c candidate) string {
 	var labels []string
 	for _, is := range c.starts() {
 		labels = append(labels, is.Labels...)
 	}
-	return strings.Join(append([]string{c.repo}, vocab.Needs(labels, r.cfg.NeedsLabelPrefix)...), "\n")
+	return strings.Join(append([]string{c.repo, c.tier}, vocab.Needs(labels, r.cfg.NeedsLabelPrefix)...), "\n")
 }
 
 // waitsOnMachines says that work of project repo waits on its machines, as the worklog's refusal err
@@ -1022,6 +1024,7 @@ func (r *run) implement(m member) (candidate, bool) {
 		return candidate{}, false
 	}
 	c := m.candidate
+	c.tier = own
 	c.run = func(ctx context.Context) error {
 		id, err := r.ensureRecord(ctx, m)
 		if err != nil || id == "" {

@@ -17,7 +17,8 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
   what it declares and reports the difference before a run is sent there.
 - **A project has a pool of machines and states its needs**, and an issue may add a need with a
   label. A project also lists the isolations it accepts, in order of preference: a run gets the
-  first one its machine offers, and a project that lists only `playpen` never runs bare.
+  first one its machine offers that gives it the project's needs (as amended below), and a project
+  that lists only `playpen` never runs bare.
 - **Dispatch matches capabilities first, capacity next.** Of the pool, the machines that have
   every need and an accepted isolation; of those, the one with the most free slots, ties by the
   pool's order. A machine that is full or cannot be reached is passed over. With none free the
@@ -63,13 +64,13 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
 
 ## Amendment: what the choice does where two rules meet (2026-12-27)
 
-The decision left these open. The answers were made with its implementation
-([#726](https://github.com/firefly-engineering/quartermaster/issues/726)), and are the developer's to
-confirm on its pull request:
+The decision left these open. They were settled with its implementation
+([#726](https://github.com/firefly-engineering/quartermaster/issues/726)), whose pull request put each to
+the developer, and stand from its merge:
 
 - **A run gets the first accepted isolation that gives it its needs**, not the first its machine
   offers whatever it lacks. A project that needs nix and accepts playpen, then the host, works on the
-  host of a machine that offers both, as playpen does not allow nix.
+  host of a machine that offers both, as playpen does not allow nix. `config check` warns of it.
 - **Only the project's own needs do that, never a label.** On a machine whose playpen gives what the
   project needs, a label that playpen does not satisfy makes that machine unfit; it does not drop the
   boundary. A label may still send the run to another machine of the pool, and one that offers only

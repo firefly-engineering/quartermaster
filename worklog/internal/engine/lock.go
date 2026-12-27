@@ -50,11 +50,12 @@ func (e *Engine) LockEnvironment(ctx context.Context, name string) (func(), erro
 	return e.lockBeside(ctx, "environment-"+name+".lock")
 }
 
-// LockMachines is LockEnvironment on `machines.lock`, the one lock of the configured machines, which a
-// fresh dispatch that may go to one with a cap holds while its count of the runs on each must stand.
-// A caller never holds it with another but vault.lock, which it comes before.
-func (e *Engine) LockMachines(ctx context.Context) (func(), error) {
-	return e.lockBeside(ctx, "machines.lock")
+// LockMachine is LockEnvironment on `machine-<name>.lock`, the lock of the configured machine called
+// name. A fresh dispatch takes those of every machine with a cap that it may go to, in the order of
+// their names, and keeps the chosen one's. A caller never holds one with any other but vault.lock, which
+// they come before.
+func (e *Engine) LockMachine(ctx context.Context, name string) (func(), error) {
+	return e.lockBeside(ctx, "machine-"+name+".lock")
 }
 
 // lockBeside takes the lock file beside vault.lock, as LockRun says.

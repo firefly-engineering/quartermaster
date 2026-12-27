@@ -378,7 +378,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if err != nil {
 		return Result{}, err
 	}
-	release := func() {}
+	release := at.release
 	defer func() { release() }() // when nothing was claimed
 	l.claimed, l.chosen, l.machine = at.claimed, at.chosen, at.machine
 	place := d.Config.Place(j.repo, l.claimed)
@@ -388,16 +388,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		if err := at.fits(on.HarnessName); err != nil {
 			return err
 		}
-		held, err := func() (func(), error) {
-			if at.machine != "" { // a machine's cap takes the place of its environments'
-				return d.hold(ctx, at.machine, rec)
+		if at.machine == "" { // else its cap takes the place of its environments', and place holds it
+			held, err := d.admit(ctx, place.Name, rec)
+			if err != nil {
+				return err
 			}
-			return d.admit(ctx, place.Name, rec)
-		}()
-		if err != nil {
-			return err
+			release = held
 		}
-		release = held
 		boxed := place.Boxed(on.HarnessName)
 		if boxed {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()

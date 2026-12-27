@@ -28,6 +28,7 @@ type candidate struct {
 	issue     tracker.Issue // a batch's: the best ranked of its group
 	objective bool          // an unsettled objective of today's note names it
 	weight    int           // its project's weight
+	tier      string        // its record's, or its batch's, "" for none; a triage's is not set
 	run       func(ctx context.Context) error
 	members   []tracker.Issue // a batch's issues; none for one issue's candidate
 }

@@ -232,7 +232,7 @@ needs = ["nix"]                 # optional: the capabilities a run needs of its 
 
 [projects."firefly-engineering/turnkey"]
 pool = ["ash", "shirka"]        # optional: the machines its runs may go to; this one alone when absent
-needs = ["nix"]
+needs = ["claude"]              # `nix` here would cost its runs on ash their playpen (below)
 isolation = ["playpen", "host"] # optional: the kinds of environment it accepts, preferred first; its environment's kind when absent
 
 # Optional: a second implementer reworks a run before it is reviewed or published (§9.2); off by default.
@@ -474,7 +474,8 @@ A `fresh` dispatch chooses the machine and the isolation, before the channel and
 3. **Which of them is free:** a machine at its cap is passed over, and so is one whose rex server does not
    answer within ten seconds. The one with the most free slots takes the run, the first in the pool's order
    when several have as many, and one with no `max` counts as the freest. When none is free the dispatch
-   is refused with `no machine of its pool is free`, naming the runs in the way: that is a wait, and bosun
+   is refused with `no machine of its pool is free`, or, for a record with a checkout left, `the machine with
+   its checkout is not free`, naming the runs in the way: that is a wait, and bosun
    tells it from a failure ([bosun.md](bosun.md#caps)).
 
 The machine's name goes on the record as `machine` ([§4.5]), and the run stays there: a run sent back goes to its own
@@ -487,7 +488,8 @@ yet**: a dispatch that chooses one is refused, naming
 
 `worklog config check` names each project whose needs no machine of its pool could give, each with a tier no
 machine of its pool has a harness for, and each whose runs a machine would isolate by `vm`, as no agent runs in
-one yet: a dispatch there is refused rather than given the next isolation.
+one yet: a dispatch there is refused rather than given the next isolation. It warns of each machine on which a
+project's own `needs` cost its runs a boundary that its `isolation` prefers to `host` and the machine offers.
 
 `[dispatch.unattended_label_prefixes]`, optional, maps each unattended agent role — the stage names
 of the shared vocabulary that run an agent, plus triage (`implement`, `rework`, `review`, `respond`,
@@ -1583,11 +1585,13 @@ cap: it holds back no `refresh` or `publish`, nor they it. As the wait may have 
 reads its record again first, and refuses one that is claimed, or whose `pane` or `ws` changed. It comes
 before `vault.lock`, and is never held with `run.lock`. Any other dispatch takes neither.
 
-A `fresh` dispatch to a configured machine with a `max` holds one lock instead, `machines.lock`. It chooses
-its machine and its channel, and runs the preflight, without it. Then it takes the lock, counts the runs on that
-one machine again, with the same second look at its record, and holds it until its record is claimed, or it
-fails. A machine that filled up meanwhile is a wait, though another may be free: the next dispatch chooses anew.
-It is one lock for every machine, so such launches are made one at a time.
+A `fresh` dispatch to configured machines holds locks of theirs instead, `machine-<name>.lock`. It asks which
+machines answer with none held. Then it takes the lock of each that could take the run and has a `max`, in
+the order of their names, with the same second look at its record, counts the runs there, and chooses. It
+keeps the chosen machine's lock alone, from before its channel and its preflight until its record is claimed,
+or it fails. So a machine that filled up meanwhile is passed over for another that is free. A dispatch waits
+while another starts a run on a capped machine it could go to as well; pools with none in common never wait
+for each other.
 
 A `refresh` settles the runs while it gathers its evidence, before the mutation that writes the
 rest, so it may make several commits; it reports them all together. One that fails part way

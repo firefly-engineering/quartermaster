@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,6 +22,9 @@ import (
 // ErrBusy is the error of a fresh dispatch that waits for a machine: some of its project's pool could
 // take the run, and each of those is at its cap or does not answer.
 var ErrBusy = errors.New(vocab.MachinesBusy)
+
+// ErrHomeBusy is ErrBusy of a run that goes on where its checkout is, and so waits for that machine alone.
+var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 
 // ErrElsewhere is every run that would go to another machine than this one, until one can.
 var ErrElsewhere = errors.New("runs on another machine are not built yet: a fresh dispatch there " +
@@ -38,22 +42,27 @@ type destination struct {
 	// fits refuses the harness the run is to start on, when it says how the run is isolated and that
 	// does not give the project what it needs.
 	fits func(harness string) error
+	// release gives up the run's place on the machine, which place holds: at its claim, which counts
+	// from then, or when the dispatch fails.
+	release func()
 }
 
-// place picks the machine and the isolation of the run j starts anew (ADR 0033). It holds no place
-// there: the destination's hold does. claimed is the environment of a run sent back, which goes on where
+// place picks the machine and the isolation of the run j starts anew (ADR 0033), and
+// holds its place there: the runs are counted, and the choice made, under the locks of the machines that
+// could take it, of which the chosen one's alone is kept, until the destination's release. Which machines
+// answer is asked before, as that may take long. claimed is the environment of a run sent back, which goes on where
 // it is: its machine's cap alone is asked. The machine of a project with no pool, when none is configured
 // to be this one, is this one, and the project's environment alone says the rest.
 //
 // A record with a checkout left goes back to the machine that has it, in the pool still or not, or
 // nowhere: its agent needs that checkout, and no run moves between machines.
-func (d Dispatcher) place(ctx context.Context, j job, claimed string) (destination, error) {
+func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destination, err error) {
 	cfg, rec := d.Config, j.rec
-	out := destination{claimed: claimed, fits: func(string) error { return nil }}
+	out := destination{claimed: claimed, fits: func(string) error { return nil }, release: func() {}}
 	refuse := func(err error) (destination, error) {
 		return destination{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
 	}
-	home, left := machineOf(cfg, rec), rec.WS != "" || rec.SpareWS != ""
+	home, left := machineOf(cfg, rec.Machine), rec.WS != "" || rec.SpareWS != ""
 	pool, want := cfg.Pool(j.repo), placement.Want{}
 	if left {
 		if _, ok := cfg.Machine[home]; !ok && home != "" {
@@ -66,7 +75,6 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (destinati
 		return out, nil
 	}
 	if j.back == nil {
-		var err error
 		if want, err = wants(cfg, d.Environment, j.repo, cfg.Isolations(j.repo)); err != nil {
 			return refuse(err)
 		}
@@ -78,19 +86,29 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (destinati
 		}
 	}
 
-	machines := make([]placement.Machine, len(pool))
-	for i, name := range pool {
-		machines[i] = cfg.Candidate(name)
-	}
+	machines := candidates(cfg, pool)
 	if err := d.ask(ctx, machines, want); err != nil {
 		return refuse(err)
 	}
+	held, err := d.lock(ctx, machines, want, rec)
+	if err != nil {
+		return destination{}, err
+	}
+	defer func() {
+		if err != nil {
+			held.release("")
+		}
+	}()
 	if err := d.count(machines, rec); err != nil {
 		return refuse(err)
 	}
 	choice, err := placement.Choose(machines, want)
 	if none := (*placement.None)(nil); errors.As(err, &none) && none.Waits() {
-		err = fmt.Errorf("%w: %w", ErrBusy, err)
+		busy := ErrBusy
+		if left {
+			busy = ErrHomeBusy
+		}
+		err = fmt.Errorf("%w: %w", busy, err)
 	} else if err != nil && left {
 		err = fmt.Errorf("it goes on where its checkout is: %w", err)
 	}
@@ -100,7 +118,8 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (destinati
 	if err != nil {
 		return refuse(err)
 	}
-	out.machine = choice.Machine
+	held.release(choice.Machine)
+	out.machine, out.release = choice.Machine, func() { held.release("") }
 	if j.back != nil {
 		return out, nil
 	}
@@ -123,39 +142,80 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (destinati
 	return out, nil
 }
 
-// hold takes a place on the configured machine called name, which place chose for rec, until release is
-// called. The runs there are counted again, under the machines' lock, as others may have come since:
-// when they fill it rec waits (ErrBusy), whatever another machine has free, and chooses anew when it is
-// dispatched again.
-func (d Dispatcher) hold(ctx context.Context, name string, rec *record.Record) (release func(), err error) {
-	at := []placement.Machine{d.Config.Candidate(name)}
-	if at[0].Max <= 0 {
-		return func() {}, nil
-	}
-	unlock, err := d.Engine.LockMachines(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
-	}
-	defer func() {
-		if err != nil {
+// machineLocks are the locks held of the configured machines, by their names.
+type machineLocks map[string]func()
+
+// release lets go of every lock but the one of the machine called but.
+func (l machineLocks) release(but string) {
+	for name, unlock := range l {
+		if name != but {
 			unlock()
+			delete(l, name)
 		}
-	}()
-	if err := d.count(at, rec); err != nil {
-		return nil, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
 	}
-	if _, err := placement.Choose(at, placement.Want{}); err != nil {
-		return nil, fmt.Errorf("%s: not dispatched: %w: %w", rec.ID, ErrBusy, err)
-	}
-	if err := d.unchanged(rec); err != nil {
-		return nil, err
-	}
-	return unlock, nil
 }
 
-// machineOf is the machine of rec's run: the one it was claimed on, or this one.
-func machineOf(cfg config.Config, rec *record.Record) string {
-	return cmp.Or(rec.Machine, cfg.MainMachine())
+// lock takes the lock of each of machines that has a cap and could take a run that wants want, for the
+// count of its runs to stand. They are taken in the order of their names, so two dispatches never wait
+// for each other. The wait may be long, so rec is read again after it (unchanged).
+func (d Dispatcher) lock(ctx context.Context, machines []placement.Machine, want placement.Want, rec *record.Record) (_ machineLocks, err error) {
+	var names []string
+	for _, m := range machines {
+		if _, unfit := want.Fit(m); m.Max > 0 && unfit == "" {
+			names = append(names, m.Name)
+		}
+	}
+	slices.Sort(names)
+	held := machineLocks{}
+	defer func() {
+		if err != nil {
+			held.release("")
+		}
+	}()
+	for _, name := range names {
+		if held[name], err = d.Engine.LockMachine(ctx, name); err != nil {
+			delete(held, name)
+			return nil, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+		}
+	}
+	if len(names) > 0 {
+		if err := d.unchanged(rec); err != nil {
+			return nil, err
+		}
+	}
+	return held, nil
+}
+
+// machineOf is the machine of a run whose record keeps recorded: that one, or this one for none.
+func machineOf(cfg config.Config, recorded string) string {
+	return cmp.Or(recorded, cfg.MainMachine())
+}
+
+// candidates is the machines called names, as they are with nothing running (config.Config.Candidate).
+func candidates(cfg config.Config, names []string) []placement.Machine {
+	out := make([]placement.Machine, len(names))
+	for i, name := range names {
+		out[i] = cfg.Candidate(name)
+	}
+	return out
+}
+
+// taker is a machine that could take a run, and the isolation the run would get there.
+type taker struct {
+	placement.Machine
+	isolation string
+}
+
+// takers is the machines of the pool of the project or owner table repo that could take a run that
+// wants want, whatever runs there, in the pool's order.
+func takers(cfg config.Config, repo string, want placement.Want) []taker {
+	var out []taker
+	for _, m := range candidates(cfg, cfg.Pool(repo)) {
+		if isolation, unfit := want.Fit(m); unfit == "" {
+			out = append(out, taker{m, isolation})
+		}
+	}
+	return out
 }
 
 // wants is what a run of repo that accepts isolations asks of a machine by its project.
@@ -207,13 +267,10 @@ func RunAccounts(cfg config.Config, envs environment.Environments, repo string) 
 	}
 	var given []string
 	on := map[string]bool{} // the accounts of the harnesses there
-	for _, name := range cfg.Pool(repo) {
-		m := cfg.Candidate(name)
-		if isolation, unfit := want.Fit(m); unfit == "" {
-			given = append(given, isolation)
-			for _, h := range m.Harnesses {
-				on[cfg.Harness[h].AccountName()] = true
-			}
+	for _, m := range takers(cfg, repo, want) {
+		given = append(given, m.isolation)
+		for _, h := range m.Harnesses {
+			on[cfg.Harness[h].AccountName()] = true
 		}
 	}
 	if given == nil {
@@ -232,10 +289,8 @@ func RunEnvironment(cfg config.Config, envs environment.Environments, repo strin
 		return named
 	}
 	claims := map[string]bool{}
-	for _, name := range cfg.Pool(repo) {
-		if isolation, unfit := want.Fit(cfg.Candidate(name)); unfit == "" {
-			claims[cfg.ClaimOf(repo, isolation)] = true
-		}
+	for _, m := range takers(cfg, repo, want) {
+		claims[cfg.ClaimOf(repo, m.isolation)] = true
 	}
 	if len(claims) == 1 {
 		for claim := range claims {
@@ -257,19 +312,40 @@ func unplaceable(cfg config.Config, envs environment.Environments, repo, harness
 	if err != nil {
 		return err
 	}
-	var machines []placement.Machine
-	for _, name := range cfg.Pool(repo) {
-		machines = append(machines, cfg.Candidate(name))
-	}
-	if _, err := placement.Choose(machines, want); err != nil {
+	if _, err := placement.Choose(candidates(cfg, cfg.Pool(repo)), want); err != nil {
 		return fmt.Errorf("projects.%s: %s%w", strconv.Quote(repo), on, err)
 	}
-	for _, m := range machines {
-		if isolation, _ := want.Fit(m); isolation == config.KindVM {
-			return fmt.Errorf("projects.%s: %s would isolate its runs by %s: %w", strconv.Quote(repo), m, isolation, environment.ErrNoRuns)
+	for _, m := range takers(cfg, repo, want) {
+		if m.isolation == config.KindVM {
+			return fmt.Errorf("projects.%s: %s would isolate its runs by %s: %w", strconv.Quote(repo), m, m.isolation, environment.ErrNoRuns)
 		}
 	}
 	return nil
+}
+
+// Bare is a warning for each machine that a configured project's or owner's own needs leave to run its
+// work on the bare host, though the project prefers a boundary the machine offers.
+func Bare(cfg config.Config, envs environment.Environments) []string {
+	var out []string
+	for _, key := range cfg.Projects.Keys() {
+		accepted := cfg.Isolations(key)
+		want, err := wants(cfg, envs, key, accepted)
+		if err != nil {
+			continue // CheckEnvironments says it
+		}
+		for _, m := range takers(cfg, key, want) {
+			if m.isolation != config.KindHost {
+				continue
+			}
+			for _, kind := range accepted[:slices.Index(accepted, config.KindHost)] {
+				if slices.Contains(m.Capabilities, kind) {
+					out = append(out, fmt.Sprintf("projects.%s: its runs on %s have no boundary: its isolation prefers %s to host, but %s there lacks %s, which it needs",
+						strconv.Quote(key), m, kind, kind, strings.Join(environment.Lacks(want.Needs, m.Capabilities, kind, want.Allows[kind]), ", ")))
+				}
+			}
+		}
+	}
+	return out
 }
 
 // unstartable is why no machine of the pool of the project or owner table repo could ever take its runs
@@ -279,10 +355,7 @@ func unstartable(cfg config.Config, envs environment.Environments, repo string) 
 	if err != nil {
 		return err
 	}
-	var machines []placement.Machine
-	for _, name := range cfg.Pool(repo) {
-		machines = append(machines, cfg.Candidate(name))
-	}
+	machines := candidates(cfg, cfg.Pool(repo))
 	for _, tier := range slices.Sorted(maps.Keys(cfg.TierMinimum)) {
 		want.Harnesses = startable(cfg, repo, tier, want.Isolations)
 		if _, err := placement.Choose(machines, want); err != nil {
@@ -367,7 +440,7 @@ func (d Dispatcher) count(machines []placement.Machine, rec *record.Record) erro
 // one for a reviewer, which never leaves it, and for a run whose machine is configured no longer, as by
 // that name: it holds a place somewhere, and is not to be forgotten.
 func worksOn(cfg config.Config, r *record.Record) string {
-	name := machineOf(cfg, r)
+	name := machineOf(cfg, r.Machine)
 	if _, ok := cfg.Machine[name]; !ok || r.Phase == record.PhaseReview {
 		return cfg.MainMachine()
 	}
