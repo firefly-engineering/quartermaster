@@ -11,6 +11,10 @@ import (
 // nix/checks.nix the check `guest` fails when the pinned devbox gives
 // a guest no such installer, or its installer reads no such variable.
 //
+// The switch to the whole configuration also needs three things of the small system that the installer
+// writes, which have no name to put there: root let in over ssh, and with the environment's key, which
+// VM.copy uses, and sudo with no password, which VM.bootNext does. The same check searches for them.
+//
 //go:embed devbox.json
 var devboxFile []byte
 

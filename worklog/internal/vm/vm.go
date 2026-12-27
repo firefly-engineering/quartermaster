@@ -511,15 +511,33 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 		return err
 	}
 	if address, exited, err = v.boot(ctx, name); err != nil {
-		return fmt.Errorf("%s does not work once switched to its whole configuration, which must be made with this quartermaster's lib.mkGuest to let ssh_key in: %w", v.env.Base, err)
+		if ctx.Err() != nil {
+			return err // given up on, which says nothing of the configuration
+		}
+		return fmt.Errorf("%s does not work once switched to its whole configuration: %w\n"+
+			"one of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older than this quartermaster's and not let ssh_key in", v.env.Base, err)
 	}
-	if err := v.ssh(ctx, address, `test "$(readlink -f /run/current-system)" = `+system+` || { echo 'it booted another system' >&2; exit 1; }; sync`); err != nil {
+	if err := v.ssh(ctx, address, `test "$(readlink -f /run/current-system)" = `+system+` || { echo 'it booted another system' >&2; exit 1; }`); err != nil {
 		return fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
 	}
 	if err := v.fit(ctx, address); err != nil {
 		return fmt.Errorf("the whole configuration of %s: %w", v.env.Base, err)
 	}
+	if err := v.forgetInstaller(ctx, address, system); err != nil {
+		return fmt.Errorf("removing the installer's system from %s: %w", v.env.Base, err)
+	}
 	return v.powerOff(ctx, name, exited)
+}
+
+// forgetInstaller leaves the guest at address, which runs system, no way back to the installer's, which
+// lets root in and takes passwords: neither its generation, with its entry in the boot menu, nor the
+// configuration that a nixos-rebuild with no flake would build. A link there is the caller's own file.
+func (v VM) forgetInstaller(ctx context.Context, address, system string) error {
+	const file = "/etc/nixos/configuration.nix"
+	// The boot menu is written anew from the generations left. Synced, as Tart may stop it with no shutdown.
+	return v.ssh(ctx, address, "sudo -n nix-env --profile /nix/var/nix/profiles/system --delete-generations old"+
+		" && sudo -n "+system+"/bin/switch-to-configuration boot"+
+		" && { test -L "+file+" || sudo -n rm -f "+file+"; } && sync")
 }
 
 // fit is what the guest at address, which runs its whole configuration, has wrong for a base. lib.mkGuest

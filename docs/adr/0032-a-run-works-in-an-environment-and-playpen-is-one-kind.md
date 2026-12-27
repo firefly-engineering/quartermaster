@@ -173,6 +173,8 @@ triage recommended, and is the developer's to confirm on its pull request:
   installer's system had it, so the switch would have locked the worklog out.
 - **Passwords are locked.** The installer gives the user and root a known one. The whole configuration has no
   password login and no mutable users, and a base whose sshd still takes passwords is not kept.
+- **The installer's system is removed** once the base runs the whole configuration: its generation and its
+  `/etc/nixos/configuration.nix` would lead a guest back to root logins and passwords.
 - **Not devbox.** Its installer writes a bootstrap system as text into the image, and means a rebuild over ssh
   to replace it. To install the whole configuration, the image would have to carry the caller's flake or its
   built system: a change to devbox, for a step the worklog can do with what devbox already gives.

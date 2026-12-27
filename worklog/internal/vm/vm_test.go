@@ -99,7 +99,7 @@ func TestBuild(t *testing.T) {
 	if len(bases) != 1 || len(templates) != 1 || len(f.ours(prefix)) != 2 {
 		t.Fatalf("machines %q", f.Machines())
 	}
-	if b := f.Machine(bases[0]); !b.Installed || b.System != f.System() || b.Project || b.State != "stopped" || b.DiskGB != "80" || b.MemoryMB != "8192" {
+	if b := f.Machine(bases[0]); !b.Installed || b.Bootstrap || b.System != f.System() || b.Project || b.State != "stopped" || b.DiskGB != "80" || b.MemoryMB != "8192" {
 		t.Errorf("base %+v", b)
 	}
 	if m := f.Machine(templates[0]); !m.Warm || m.State != "stopped" || m.MachineID != "" {
@@ -240,7 +240,8 @@ func TestBuildFails(t *testing.T) {
 		"the copy":                      {func(s *vmtest.State) { s.Fail["nix copy"] = "boom" }, "to its whole configuration: nix copy: boom", 0},
 		"the switch":                    {func(s *vmtest.State) { s.Fail["switch-to-configuration"] = "boom" }, "to its whole configuration: ssh: boom", 0},
 		"a switch that did not take":    {func(s *vmtest.State) { s.OldBoot = true }, "it booted another system", 0},
-		"a system without the key":      {func(s *vmtest.State) { s.LockedOut = true }, "to let ssh_key in: ", 0},
+		"a system without the key":      {func(s *vmtest.State) { s.LockedOut = true }, "ssh: permission denied\none of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older", 0},
+		"the installer's system":        {func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, "removing the installer's system from path:/guests#agent: ssh: boom", 0},
 		"a sudo that asks":              {func(s *vmtest.State) { s.SudoAsks = true }, "devbox must have sudo with no password", 0},
 		"a password for the user":       {func(s *vmtest.State) { s.Passwords = "devbox" }, "sshd must refuse passwords for devbox", 0},
 		"a password for root":           {func(s *vmtest.State) { s.Passwords = "root" }, "sshd must refuse passwords for root", 0},

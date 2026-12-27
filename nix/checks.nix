@@ -287,6 +287,27 @@ let
         names.parentPublicKeyVar
         names.privateKeyVar
       ];
+  # What the worklog's switch to the whole configuration needs of the system the installer writes:
+  # `nix copy` goes in as root with the environment's key, and the user sets the system with sudo. That
+  # system is text in the installer, so no evaluation shows it either.
+  bootstrapAllows =
+    map
+      (
+        line:
+        if pkgs.lib.hasInfix line installerSource then
+          true
+        else
+          throw ''
+            devbox's modules/tart/installer.nix no longer has the line
+              ${line}
+            in the system it installs, which worklog/internal/vm needs to switch a base to its whole
+            configuration (VM.copy, VM.bootNext): see that the new devbox still allows it''
+      )
+      [
+        "users.users.root.openssh.authorizedKeys.keys = [ \"\${parentPubKey}\" ];"
+        "settings.PermitRootLogin = \"yes\";"
+        "security.sudo.wheelNeedsPassword = false;"
+      ];
   # Evaluated and not built: without its context, a path is text and no dependency.
   evaluated = drv: builtins.unsafeDiscardStringContext drv.drvPath;
 in
@@ -305,6 +326,7 @@ assert guestLetsKeyIn;
 assert guestRefusesPasswords;
 assert guestHasSudo;
 assert guestHasJJ;
+assert builtins.all (allowed: allowed) bootstrapAllows;
 {
   package = qm.worklog;
   bosun = qm.bosun;

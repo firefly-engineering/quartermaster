@@ -2682,6 +2682,8 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   ssh, booted another system, has a sudo that asks its user for a password, or has an sshd that takes passwords, is not kept, and the error says which.
   That sshd is asked (`sshd -T -C`) what holds for `ssh_user`, for root and for an account of no name in particular (`nobody`), connecting as the worklog does, so
   its `Match` blocks count. One that takes passwords only for another account, or from or to another address, is not caught.
+  From one that is fit, the installer's system is removed, as it lets root in and takes passwords: its generation, its entry in the boot menu, and
+  `/etc/nixos/configuration.nix`, which a `nixos-rebuild` with no flake would build.
   When the flake does not provide the installer or the system, the error says that `base` must name a guest made with this quartermaster's `lib.mkGuest` ([§3]).
   Before the build, the builder is asked to build one line, and one that does not within a minute fails the preparation: nix would wait on a stopped one for ten.
   Nix is then asked what `base` names (`nix flake metadata`), and one with no revision or hash is warned of.
@@ -2802,7 +2804,7 @@ The flake exports:
 | `homeManagerModules.default` | `programs.quartermaster.worklog` ([§10.1]) and `programs.quartermaster.bosun` ([`bosun.md`](bosun.md)) |
 | `overlays.default` | `worklog` and `bosun` |
 | `lib.mkGuest` | makes the NixOS configuration of a `vm` environment's guest ([§3]) |
-| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds and the variables it sets; with that of the public key set, that the guest lets the key in, refuses passwords and has jj |
+| `checks` | the package build with its tests, the skill bundle against its manifest, the module evaluated on home-manager, and the example guest evaluated, not built, with the installer the worklog builds, the variables it sets, and the root login and sudo it needs of the system that installs; with that of the public key set, that the guest lets the key in, refuses passwords and has jj |
 
 Systems: `x86_64-linux`, `aarch64-linux`, `aarch64-darwin`, as in toolbox. The dev shell
 and the package's Go come from toolbox.

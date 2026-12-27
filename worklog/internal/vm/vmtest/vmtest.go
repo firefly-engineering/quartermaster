@@ -75,6 +75,7 @@ type Machine struct {
 	Copied      string // the system that nix copied to it
 	Boots       string // the one it was switched to, for its next boot; "" is the installer's
 	System      string // the one it booted last
+	Bootstrap   bool   // the installer's system is in it, to go back to
 	Project     bool   // it was sent a project
 	Warm        bool   // a devshell was entered in it
 	MACAddress  string
@@ -306,6 +307,9 @@ func (f *Fake) ssh(args []string) error {
 			return refuse("no such system")
 		}
 		m.Boots = m.Copied
+		if strings.Contains(line, "--delete-generations old") && strings.Contains(line, "rm -f /etc/nixos/configuration.nix") {
+			m.Bootstrap = false
+		}
 	case strings.Contains(line, "/run/current-system"):
 		if m.System == "" || !strings.Contains(line, " = "+m.System+" ") {
 			return refuse("it booted another system")
@@ -440,6 +444,7 @@ func (f *Fake) Start(c command.Call, log string) (<-chan error, error) {
 	}
 	if slices.Contains(c.Args, "--disk") && !f.s.Silent {
 		m.Installed = !f.s.BadInstall
+		m.Bootstrap = m.Installed
 		close(exited)
 		return exited, nil
 	}
