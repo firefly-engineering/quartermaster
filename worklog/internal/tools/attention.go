@@ -60,6 +60,8 @@ type AsyncView struct {
 // leaves the records' half.
 func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput, error) {
 	out := AttentionOutput{InSession: []InSessionView{}, Async: []AsyncView{}}
+	// A pane is told by the record of open work that names it. What waits is the view model's to
+	// say, less the manual actions, which are the developer's own and no agent's (spec §6).
 	rs, err := d.records().List(func(r *record.Record) bool { return !closed(r) && r.Kind != record.KindAction })
 	if err != nil {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("some records could not be read, so some items may be missing: %v", err))
@@ -103,7 +105,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		out.InSession = append(out.InSession, v)
 	}
 
-	for _, r := range viewmodel.Of(viewmodel.In{Records: rs, Config: d.Config}).OnYou {
+	for _, r := range viewmodel.Of(viewmodel.In{Records: rs, Config: d.Config}).Waits {
 		v := AsyncView{Project: r.Repo, Item: r.ID, Title: r.Title, State: r.State.String(), Pane: r.Pane, Stage: string(r.Stage), Why: string(r.Why)}
 		switch r.Why {
 		case viewmodel.WhyBlocked:

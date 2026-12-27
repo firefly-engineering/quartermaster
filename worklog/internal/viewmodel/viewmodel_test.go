@@ -72,6 +72,24 @@ func TestCases(t *testing.T) {
 	}
 }
 
+// Where the table says Obsidian's formulas differ, they do, in a section they have the record in,
+// and it says why.
+func TestFormulasDiffer(t *testing.T) {
+	t.Parallel()
+	for _, c := range viewtest.Cases {
+		if c.Formulas == nil {
+			continue
+		}
+		differs := !slices.Equal(c.FormulaSections(), c.Sections)
+		for _, s := range c.FormulaSections() {
+			differs = differs || !slices.Equal(c.FormulaActions(s), c.Actions)
+		}
+		if !differs || c.Formulas.Why == "" {
+			t.Errorf("%s: differs %v, because %q", c.ID, differs, c.Formulas.Why)
+		}
+	}
+}
+
 // The table has every state, phase, kind, section and verb.
 func TestCasesCoverEverything(t *testing.T) {
 	t.Parallel()
@@ -181,8 +199,8 @@ func TestPulse(t *testing.T) {
 	if m.Pulse.Cap != 3 || m.Pulse.Counts != (vm.Counts{Deep: 1, OnYou: 1}) || m.Pulse.Verdict() != vm.VerdictDesign {
 		t.Errorf("pulse %+v", m.Pulse)
 	}
-	if len(m.OnYou) != 0 {
-		t.Errorf("a switched-off project's record waits: %q", ids(m.OnYou))
+	if len(m.Waits) != 0 {
+		t.Errorf("a switched-off project's record waits: %q", ids(m.Waits))
 	}
 }
 
@@ -206,6 +224,7 @@ func TestRowSaysWhatItWaitsFor(t *testing.T) {
 		"triage-blocked": {"state: TODO\nkind: triage\npane: s/p\nblocked: true\n", vm.Why(record.KindTriage), "", vm.AskBlocked, vm.AskBlocked},
 		"action":         {"state: TODO\nkind: action\n", vm.Why(record.KindAction), "", "", "action"},
 		"plain":          {"state: TODO\nsummary: queued\n", "", "queued", "", ""},
+		"action-ticked":  {"state: TODO\nkind: action\ndone: true\n", "", "", "", ""},
 		"done":           {"state: DONE\nkind: decision\nsummary: settled\n", "", "settled", "", ""},
 	} {
 		// Opened has every record created that day, finished ones too.
@@ -217,8 +236,8 @@ func TestRowSaysWhatItWaitsFor(t *testing.T) {
 		if r := rows[0]; r.Why != tc.why || r.Reason != tc.reason || r.Ask != tc.ask || r.WaitsFor != tc.waitFor {
 			t.Errorf("%s: why %q, reason %q, ask %q, waits for %q", id, r.Why, r.Reason, r.Ask, r.WaitsFor)
 		}
-		if (len(m.OnYou) == 1) != (tc.why != "") {
-			t.Errorf("%s: OnYou has %q", id, ids(m.OnYou))
+		if (len(m.Waits) == 1) != (tc.why != "") {
+			t.Errorf("%s: Waits has %q", id, ids(m.Waits))
 		}
 	}
 }

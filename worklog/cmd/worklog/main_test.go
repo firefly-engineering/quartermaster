@@ -1148,6 +1148,15 @@ func TestSendPublishAnyway(t *testing.T) {
 		}
 	}
 
+	// The issue of a repo named ritual-tools is no ritual, by its kind.
+	add("ritual-tools-7", "size")
+	if code, said := send(vault, "ritual-tools-7--publish-anyway"); code != 0 || !strings.Contains(fake.Writes(), "publish ritual-tools-7 ") {
+		t.Errorf("code %d, %q, rex got %q", code, said, fake.Writes())
+	}
+	if _, said := send(vault, "ritual-tools-7"); strings.Contains(said, "no ritual") {
+		t.Errorf("its button is taken for a ritual's: %q", said)
+	}
+
 	before, err := os.ReadFile(at("web-1"))
 	if err != nil {
 		t.Fatal(err)

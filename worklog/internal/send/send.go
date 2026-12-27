@@ -32,6 +32,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // available are the agent statuses a prompt may be typed into. A working agent would queue
@@ -177,8 +178,7 @@ type action struct {
 
 // action picks what a send does for record r, by its state: the one place a record's action is
 // decided at click time (ADR 0022). A state with a flow of its own takes a case before the
-// default, which is the prompt the record carries, or, with none, a discussion. The dashboard's
-// rows say the same beforehand (viewmodel.Action).
+// default, which is the prompt the record carries, or, with none, a discussion.
 func (s Sender) action(r *record.Record) (action, error) {
 	switch r.State {
 	case note.InReview:
@@ -193,6 +193,20 @@ func (s Sender) action(r *record.Record) (action, error) {
 	default:
 		return s.defaultAction(r)
 	}
+}
+
+// Verb is what a send of r does, as the dashboard's rows name it: review, discuss or send.
+func Verb(r *record.Record) (viewmodel.Verb, error) {
+	a, err := Sender{}.action(r)
+	switch {
+	case err != nil:
+		return "", err
+	case a.review:
+		return viewmodel.VerbReview, nil
+	case a.discuss:
+		return viewmodel.VerbDiscuss, nil
+	}
+	return viewmodel.VerbSend, nil
 }
 
 // defaultAction is the prompt r carries, or, with none, a discussion.

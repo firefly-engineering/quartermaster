@@ -52,9 +52,12 @@ type In struct {
 type Model struct {
 	Pulse    Pulse
 	Sections []Section // every one, an empty one too: PageSections, then the day's
-	// OnYou is every row with a Why, whatever its section, once each: what a surface with no
-	// sections lists.
-	OnYou []Row
+	// Waits is every row with a Why, whatever its section, once each: what a surface with no
+	// sections lists. It is more than *Waiting on you*, whose rows Pulse.OnYou counts: that section
+	// has only what an agent or a publish waits for, and Waits the decisions, triages, manual
+	// actions, rituals and events too. The count also has the projects switched off, and a ticked
+	// manual action that asks, which Waits leaves out.
+	Waits []Row
 }
 
 // Section is a named list of rows.
@@ -141,7 +144,7 @@ func Of(in In) Model {
 		s := shown{r, row(r, in.Config)}
 		all = append(all, s)
 		if s.row.Why != "" {
-			m.OnYou = append(m.OnYou, s.row)
+			m.Waits = append(m.Waits, s.row)
 		}
 	}
 	section := func(name string, byRepo bool, has func(*record.Record) bool) {
@@ -221,10 +224,12 @@ func row(r *record.Record, cfg config.Config) Row {
 	return out
 }
 
-// why is the first reason r waits on the developer for: its run's phase, its kind, its pane.
+// why is the first reason r waits on the developer for: its run's phase, its kind, its pane. One
+// whose box is ticked is finished, whatever its state says (spec §4.4), and waits for nothing,
+// though the sections have it until its record closes, as Obsidian's formulas do.
 func why(r *record.Record) Why {
 	switch {
-	case !r.Open():
+	case !r.Open() || r.Done:
 		return ""
 	case r.Phase == record.PhaseRefused:
 		return WhyRefused

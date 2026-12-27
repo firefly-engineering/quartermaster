@@ -898,7 +898,8 @@ is one pure function's answer (`viewmodel.Of`), from the records, the day, the p
 and what bosun knows of the pulse. `attention` ([§6]) lists its rows that wait on the developer, and
 the files below are Obsidian's rendering of it, whose formulas are a second copy of the rules. The
 sections are the views below, by the same names and in the same order: the page's, then the day's.
-A row has the actions of its record, whichever section it is in, the first being what its ▶ does:
+A manual action whose box is ticked waits for nothing, though the sections have it until its record
+closes. A row has the actions of its record, whichever section it is in, the first being what its ▶ does:
 
 | Action | Offered on | Command |
 |---|---|---|
@@ -907,7 +908,7 @@ A row has the actions of its record, whichever section it is in, the first being
 | `jump` | `blocked`, with a `pane`, unless `phase: refused` | the same |
 | `ritual` | a ritual whose action is a command; one whose action is a sentence offers nothing | the same |
 | `send back`, `publish anyway` | a refused run, instead of any other ([§9.1]); publishing asks for confirmation | `worklog send … <id>--send-back`, `<id>--publish-anyway` |
-| `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note transition`, to `WAITING` with the summary `answer: <text>` ([bosun](bosun.md#once-per-state)) |
+| `answer` | a `WAITING` `triage` record with a `ref`, in phase `question`; it needs a text | `worklog note transition`, to `WAITING` with the summary `answer: <text>`, one line, always in the configured vault ([bosun](bosun.md#once-per-state)) |
 
 Obsidian's formulas differ where they cannot see what the code does: a `WAITING` record with a
 summary that asks and no `phase` is listed as asking until a write stores the phase ([§4.5]); a
@@ -1311,7 +1312,8 @@ a button is clicked. Any web page can open an `obsidian://` URI, so the command 
 a date and an id and validates both: the date parses as ISO, the id is a record id (§4.5), the
 record exists in the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
 §3), where the send is recorded. The date names the journal and the commit only: a record is found by
-its id. An id `ritual-<name>` is a ritual item's ▶, which `send` hands to
+its id. An id `ritual-<name>` is a ritual item's ▶, unless its record has another `kind` (an issue of a
+repo named `ritual-*`), which `send` hands to
 `worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs no second Shell
 command.
 

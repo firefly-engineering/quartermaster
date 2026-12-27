@@ -22,6 +22,7 @@ func TestCommand(t *testing.T) {
 		{vm.VerbPublishAnyway, "", []string{"send", "/vault", "2026-12-20", "web-7--publish-anyway"}},
 		{vm.VerbAnswer, " use \"b\" ", []string{"note", "transition", `{"date":"2026-12-20","item":"web-7","summary":"answer: use \"b\"","to":"WAITING"}`}},
 		{vm.VerbAnswer, " ", nil},
+		{vm.VerbAnswer, "one\ntwo", nil},
 		{vm.VerbSend, "hello", nil},
 	} {
 		a := vm.Action{Verb: tc.verb, ID: "web-7"}

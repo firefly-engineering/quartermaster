@@ -56,9 +56,11 @@ func (a Action) NeedsText() bool { return a.Verb == VerbAnswer }
 // opens does.
 func (a Action) Confirms() bool { return a.Verb == VerbPublishAnyway }
 
-// Command is the arguments of the `worklog` command line that does a, in the vault at the path
-// vault, its write dated date (YYYY-MM-DD). text is what an action that NeedsText is told, one
-// line, and "" for any other.
+// Command is the arguments of the `worklog` command line that does a, its write dated date
+// (YYYY-MM-DD). vault is the path of the vault a was read from: `worklog send` refuses one that is
+// not the configured one. An answer's command takes no vault, and always writes to the configured
+// one, so a surface must show no other. text is what an action that NeedsText is told, one line,
+// and "" for any other.
 func (a Action) Command(vault, date, text string) ([]string, error) {
 	text = strings.TrimSpace(text)
 	switch {
@@ -68,6 +70,8 @@ func (a Action) Command(vault, date, text string) ([]string, error) {
 		return []string{"send", vault, date, a.Verb.Item(a.ID)}, nil
 	case text == "":
 		return nil, errors.New("an answer needs a text")
+	case strings.ContainsAny(text, "\r\n"):
+		return nil, errors.New("an answer is one line")
 	}
 	in, err := json.Marshal(map[string]string{
 		"date": date, "item": a.ID, "to": note.Waiting.String(), "summary": tracker.TriageAnswerPrefix + " " + text,
@@ -78,8 +82,8 @@ func (a Action) Command(vault, date, text string) ([]string, error) {
 	return []string{"note", "transition", string(in)}, nil
 }
 
-// actions are what the developer can do with r, the first being what its ▶ does: review, prompt and
-// discussion are told apart as send does at click time, which a test there checks.
+// actions are what the developer can do with r, the first being what its ▶ does. They are told
+// apart as `worklog send` does at click time (tools.Deps.Click), which a test there checks.
 func actions(r *record.Record, rituals []config.Ritual) []Action {
 	if !r.Open() {
 		return nil

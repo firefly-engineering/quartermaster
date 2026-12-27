@@ -42,7 +42,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmrun "github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
-	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 )
@@ -251,65 +250,10 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil && h.wake != nil {
 		h.wake.path = cfg.Bosun.Wake
 	}
-	if err == nil && strings.HasPrefix(args[2], qmnote.RitualPrefix) {
-		// A ritual record's ▶ button shares the prompt buttons' one Shell command, which hands its
-		// vault, date and record id to send (spec §9.1): its id opens the ritual's tab.
-		return sendRitual(cfg, args, stdout, stderr, h)
-	}
-	if id, choice := record.CutChoice(args[2]); err == nil && choice != "" {
-		// A choice of a refused run shares that command too: it follows the record id.
-		var done string
-		if done, err = deps(cfg, h).Choose(context.Background(), args[0], args[1], id, choice); err == nil {
-			_, err = fmt.Fprintln(stdout, done)
-		}
-		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "worklog send:", err)
-			return 1
-		}
-		return 0
-	}
-	var jumped bool
-	var d tools.Deps
 	if err == nil {
-		d = deps(cfg, h)
-		// A record that waits in its pane is jumped to, not sent (spec §9.1).
-		var out tools.JumpOutput
-		out, jumped, err = d.ClickJump(context.Background(), args[0], args[1], args[2])
-		if jumped {
-			_, err = fmt.Fprintf(stdout, "jumped to %s (%s)\n", out.Item, out.Pane)
-		}
-	}
-	if err == nil && !jumped {
-		var sent qmsend.Sent
-		sent, err = d.Sender().Send(context.Background(), args[0], args[1], args[2])
-		if err == nil {
-			_, err = fmt.Fprintln(stdout, sent)
-		}
-	}
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "worklog send:", err)
-		return 1
-	}
-	return 0
-}
-
-// sendRitual is send for a ritual item's id, `ritual-<name>`: it validates the vault, date and
-// id as Send does, since any web page can open the button's URI, then opens the ritual's tab.
-func sendRitual(cfg config.Config, args []string, stdout, stderr io.Writer, h host) int {
-	vault, date, id := args[0], args[1], args[2]
-	var err error
-	switch {
-	case !qmnote.IsDate(date):
-		err = fmt.Errorf("not a date: %q", date)
-	case record.CheckID(id) != nil:
-		err = fmt.Errorf("not a record id: %q", id)
-	case !qmsend.SameDir(vault, filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)):
-		err = fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
-	default:
-		var opened tools.RitualOpened
-		opened, err = deps(cfg, h).RitualOpen(context.Background(), date, strings.TrimPrefix(id, qmnote.RitualPrefix))
-		if err == nil {
-			_, err = fmt.Fprintln(stdout, opened)
+		var done string
+		if done, err = deps(cfg, h).Click(context.Background(), args[0], args[1], args[2]); err == nil {
+			_, err = fmt.Fprintln(stdout, done)
 		}
 	}
 	if err != nil {
