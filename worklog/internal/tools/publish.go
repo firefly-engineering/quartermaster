@@ -28,7 +28,7 @@ func (d Deps) runs(date string) run.Deps {
 		Projects: d.Config.Projects, Environment: d.Environment,
 		Settings: run.Settings{Boxed: d.boxed, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
 			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
-			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework,
+			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework, SendBack: agents.SendBackConflict,
 			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
 	}
 }

@@ -8,8 +8,8 @@ import (
 
 // What a run does next (spec §9.2, ADR 0029): Next holds the whole rule, over a run and the facts
 // the publisher read, and the publisher only carries its answer out. Every loop is counted here: a
-// run is reworked once, is reviewed at most as often as its stage's rounds, and is answered after
-// no review but one under that cap.
+// run is reworked once, is reviewed at most as often as its stage's rounds, is answered after
+// no review but one under that cap, and goes back to be rebased at most as often as `conflict_rounds`.
 
 // Do is what the publisher does next with a run whose changes are reported ready.
 type Do string
@@ -22,6 +22,8 @@ const (
 	DoRespond Do = "respond" // have an implementer answer the review of Step.Round
 	DoRefuse  Do = "refuse"  // a gate's no, Step.Refusal
 	DoPublish Do = "publish" // every gate passes, or was forced
+	// DoSendBack has its worker rebase it onto trunk's head, where Facts.Conflicts are.
+	DoSendBack Do = "send-back"
 )
 
 // Run is a run as Next judges it: what its record keeps, what its project and its issue say of the
@@ -41,9 +43,11 @@ type Run struct {
 
 // WillRework reports whether the run is one to be reworked once its first report passes the gates,
 // so that its implementer is asked for lessons and its follow-ups wait: its project has the stage,
-// it is no batch and did not opt out, and it was not reworked, reviewed or published before.
+// it is no batch and did not opt out, and it was not reworked, reviewed or published before, nor sent
+// back for a conflict, which is looked for once the rework is behind it.
 func (r Run) WillRework() bool {
-	return r.Stages.Rework != nil && !r.OptedOut && !r.Batch && r.Rework == nil && !r.Spare && len(r.Branches) == 0 && r.implementing()
+	return r.Stages.Rework != nil && !r.OptedOut && !r.Batch && r.Rework == nil && !r.Spare && len(r.Branches) == 0 &&
+		r.ConflictRound == 0 && r.implementing()
 }
 
 // Reviews reports whether the run has a review stage.
@@ -125,6 +129,19 @@ func (r Run) also(gate string, f Facts, pub config.Publish) (out runlog.Also) {
 		}
 	}
 	return out
+}
+
+// goesBack reports whether a conflict of the run, of the facts f, with trunk's head sends it back: only
+// before its first publish, as an open PR's branch is never rewritten by one, and under the cap. A
+// refused run that is tried again does too: only a force opens its PR conflicted.
+func (r Run) goesBack(f Facts, pub config.Publish) bool {
+	return !r.Force && len(f.Taken) == 0 && r.ConflictRound < pub.MaxConflictRounds()
+}
+
+// ConflictsMatter reports whether f.Conflicts, not read yet, could change step, what Next says the run
+// does by f and pub: it is about to be reviewed or published, and a conflict would send it back.
+func (r Run) ConflictsMatter(step Step, f Facts, pub config.Publish) bool {
+	return step.Ask == "" && (step.Do == DoReview || step.Do == DoPublish) && r.goesBack(f, pub)
 }
 
 func (r Run) startsImplementer() bool { return r.AtWork && !r.Force }
@@ -213,12 +230,14 @@ func Next(run Run, f Facts, pub config.Publish) Step {
 		}
 	}
 	switch {
+	case refusal == nil && awaits && run.Phase == vocab.PhaseReview:
+		step.Do, step.Stage = DoWait, vocab.StageReview
+	case refusal == nil && len(f.Conflicts) > 0 && run.goesBack(f, pub):
+		// Before a review, which would be of commits about to be rewritten. Its new run's claim says
+		// the stage.
+		step.Do = DoSendBack
 	case refusal == nil && awaits:
 		step.Stage = vocab.StageReview
-		if run.Phase == vocab.PhaseReview {
-			step.Do = DoWait
-			break
-		}
 		step.Do, step.Round = DoReview, run.Round+1
 		step.Final = FinalReview(run.Recommendations, step.Round, run.Stages.Review.MaxRounds())
 	case refusal == nil:

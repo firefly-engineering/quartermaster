@@ -95,3 +95,20 @@ CI's. So (decided with the developer,
   what it judges against.
 - **Its default tier is `quality-review`**, in place of the `security-review` of
   [ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md).
+
+## Amendment: a conflict with trunk goes back before the review (2026-12-27)
+
+A run whose line conflicted with trunk's head was published on its old base, and its PR opened red,
+for bosun's unblock pass to hand to a worker later
+([#746](https://github.com/firefly-engineering/quartermaster/issues/746)). So:
+
+- **The check sits after the rework and before the review**, and again before the publish, as trunk
+  may move while a reviewer reads. A rework is written from trunk, so an earlier check would be of
+  commits it replaces; a later one would spend a review on commits about to be rewritten.
+- **It is no stage.** The publisher sends the run back to its worker, as the developer may a refused
+  one, and it starts again at implement, without a rework. A review already answered begins a new loop.
+  The run's outcome is written by the claim that sends it back, with the check and the apply of
+  [ADR 0028](0028-a-runs-phase-is-stored-on-its-record-and-one-module-owns-it.md): a write before it
+  would leave a run refused, and waiting on the developer, whenever the dispatch fails.
+- **The loop is counted in code**: `conflict_round` on the record, capped by `publish.conflict_rounds`, two by
+  default. At the cap the run is published as before, and the unblock pass remains the net.

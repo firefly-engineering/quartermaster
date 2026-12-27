@@ -24,6 +24,7 @@ type Progress struct {
 	Branches        []string // published before
 	Round           int      // the reviewers it was given
 	Recommendations []ReviewItem
+	ConflictRound   int // the times it was sent back to be rebased, as its changes conflicted with trunk
 }
 
 // Class is how much a recommendation weighs.

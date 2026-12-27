@@ -28,7 +28,8 @@
 // launch.go starts every new agent, for a fresh dispatch and the three later stages, which each
 // prepare only what is theirs: Review, the publisher's sandboxed reviewer (review.go), Stage, a
 // later stage's new agent in a run's checkout (stage.go), SendBack, a refused run dispatched again
-// with what was refused as files (sendback.go), and Rework, a record's second checkout, always a
+// with what was refused as files, by the developer or, for a conflict with trunk, by the
+// publisher (sendback.go), and Rework, a record's second checkout, always a
 // clone, and its agent, which may only read the first (rework.go). environment.go decides whether
 // a run's agent is in a boundary (Boxed), what its environment refuses (Unfit, and
 // CheckEnvironments for `config check`), and its cap—a reviewer counted in the environment it
@@ -261,7 +262,7 @@ type job struct {
 	ref  *note.Ref      // nil for a batch
 	repo string         // the project, owner/repo
 	rec  *record.Record // nil for a ref with none
-	back *back          // what a refused run is sent back with; nil for any other dispatch
+	back *back          // what a run is sent back with; nil for any other dispatch
 	// told is the instruction by whether the agent is sandboxed, in place of a fixed one; nil for none.
 	told func(sandboxed bool) string
 }
@@ -408,12 +409,14 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		if err := at.fits(on.HarnessName); err != nil {
 			return err
 		}
-		if at.machine == "" { // else its cap takes the place of its environments', and place holds it
-			held, err := d.admit(ctx, place.Name, rec)
-			if err != nil {
+		// The publisher's send-back goes on with a run, under the run lock, as a later stage does:
+		// neither is refused at the cap, whose lock is never taken under that one (spec §7). On a
+		// machine, its cap takes the place of its environments', and place holds it.
+		if at.machine == "" && !j.back.byPublisher() {
+			if release, err = d.admit(ctx, place.Name, rec); err != nil {
+				release = func() {}
 				return err
 			}
-			release = held
 		}
 		boxed := place.Boxed(on.HarnessName)
 		if boxed {
@@ -461,7 +464,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		left = "workspace " + ws + " is left in place"
 		// A run starts with no report from the one before, so refresh never takes an earlier report
 		// for this run's: an unsandboxed one writes none, and one left would look like its own.
-		if reused {
+		// One sent back by the publisher may have to be tried again from it: it goes once the agent
+		// is told.
+		if reused && !j.back.byPublisher() {
 			if err := removeReport(ws); err != nil {
 				return false, fmt.Errorf("removing the previous run's report: %w", err)
 			}
@@ -490,19 +495,33 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			if err != nil {
 				return "", err
 			}
+			before, summary, conflicts := was, a.session.summary(), 0
+			if j.back.byPublisher() {
+				before, summary, conflicts = was.Clone(), j.back.summary, was.ConflictRound+1
+				if err := j.back.refresh(was); err != nil {
+					return "", err
+				}
+				if err := tx.Update(was); err != nil {
+					return "", err
+				}
+			}
 			// The publisher, who has a run reviewed, takes only a sandboxed one; one sent back always is.
 			owed := was.NextOwesReview(stages.Review != nil && place.Boxed(a.Harness), j.back != nil)
-			prev, err = tx.Claim(rec.ID, a.session.summary(), date, func(r *record.Record) {
+			prev, err = tx.Claim(rec.ID, summary, date, func(r *record.Record) {
 				r.StartRun()
 				r.SetPane(a.Pane) // before ws is set
 				r.WorkIn(ws)
 				r.Environment, r.Machine = place.Claim(a.Harness), at.machine
 				r.ReviewOwed = owed
+				r.ConflictRound = conflicts
 				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended
 				claimed = r
 			})
+			if err == nil {
+				prev[0] = before // what an unclaim puts back
+			}
 			return "claim " + rec.ID + " for pane " + a.Pane, err
 		})
 		if err != nil {
@@ -548,6 +567,11 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
 	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
+	if j.back.byPublisher() {
+		if err := removeReport(ws); err != nil { // its worker replaces it anyway
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: the report it was sent back for is still there: %v", rec.ID, err))
+		}
+	}
 	return res, nil
 }
 

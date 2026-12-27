@@ -48,7 +48,8 @@ func TestNext(t *testing.T) {
 	missing := facts(func(f *Facts) { f.Heads[0].Commit = "" })
 	taken := facts(func(f *Facts) { f.Taken = []string{"a"} })
 	large := facts(func(f *Facts) { f.Lines = 41 })
-	gates := config.Publish{Deny: config.PublishDenyFloor, MaxLines: 40}
+	gates := config.Publish{Deny: config.PublishDenyFloor, MaxLines: 40, ConflictRounds: new(2)}
+	conflicted := func(f Facts) Facts { f.Conflicts = []Conflict{{Commit: "1", Files: []string{"x.go"}}}; return f }
 	first := Run{Stages: staged(true, 2), AtWork: true}
 	with := func(r Run, edit func(*Run)) Run { edit(&r); return r }
 	decided := func(name, answer string) func(*Run) {
@@ -182,6 +183,29 @@ func TestNext(t *testing.T) {
 		{name: "a cap of 1 refuses a blocking item", run: reviewed(1, 1), facts: readBy(block), read: 1, gate: GateReview,
 			want: Step{Do: DoRefuse, Stage: vocab.StageReview}},
 
+		// send back
+		{name: "a conflict goes back before a review", run: Run{Stages: staged(false, 2), AtWork: true}, facts: conflicted(changed()),
+			want: Step{Do: DoSendBack, Followups: true}},
+		{name: "a conflict goes back before the publish", run: Run{AtWork: true, Progress: runlog.Progress{ConflictRound: 1}}, facts: conflicted(changed()),
+			want: Step{Do: DoSendBack, Followups: true}},
+		{name: "a conflict found after the review goes back", run: reviewed(2, 1), facts: conflicted(readBy()), want: Step{Do: DoSendBack}},
+		{name: "a conflict waits for the reviewer at work", run: reviewed(2, 1), facts: conflicted(changed()), want: Step{Do: DoWait, Stage: vocab.StageReview}},
+		{name: "a review is answered before a conflict", run: reviewed(2, 1), facts: conflicted(readBy(block)), read: 1,
+			want: Step{Do: DoRespond, Stage: vocab.StageRespond, Round: 1}},
+		{name: "a rework comes before a conflict", run: with(first, decided(WorthReworking, "")), facts: conflicted(changed()),
+			want: Step{Do: DoRework, Stage: vocab.StageRework}},
+		{name: "one sent back is not reworked", run: with(first, func(r *Run) { r.ConflictRound = 1 }), facts: changed(),
+			want: Step{Do: DoReview, Stage: vocab.StageReview, Round: 1, Followups: true}},
+		{name: "a conflict at the cap is published", run: Run{AtWork: true, Progress: runlog.Progress{ConflictRound: 2}}, facts: conflicted(changed()),
+			want: Step{Do: DoPublish, Stage: vocab.StagePublish, Followups: true}},
+		{name: "forced, a conflict is published", run: Run{AtWork: true, Force: true}, facts: conflicted(changed()),
+			want: Step{Do: DoPublish, Stage: vocab.StagePublish, Followups: true}},
+		{name: "a refused run tried again goes back", run: Run{}, facts: conflicted(changed()), want: Step{Do: DoSendBack, Followups: true}},
+		{name: "another gate refuses before a conflict", run: Run{AtWork: true}, facts: conflicted(large), gate: GateSize,
+			want: Step{Do: DoRefuse, Stage: vocab.StagePublish, Followups: true}},
+		{name: "a published run is never sent back", run: Run{AtWork: true, Progress: runlog.Progress{Branches: []string{"a"}}}, facts: conflicted(taken),
+			want: Step{Do: DoPublish, Stage: vocab.StagePublish, Followups: true}},
+
 		// force
 		{name: "forced, a first report is not reworked nor reviewed", run: with(first, func(r *Run) { r.Force = true }), facts: denied,
 			want: Step{Do: DoPublish, Stage: vocab.StagePublish, Followups: true}, force: []string{GateDeny, GateReview}},
@@ -285,6 +309,35 @@ func TestNextWalksTheStages(t *testing.T) {
 	} {
 		if got := strings.Join(walk(t, Run{Stages: c.stages, AtWork: true, Force: c.force}, c.rec), " "); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// Conflicts are only looked for when they would change the answer.
+func TestConflictsMatter(t *testing.T) {
+	t.Parallel()
+	taken := facts(func(f *Facts) { f.Taken = []string{"a"} })
+	reviewing := Run{Stages: staged(false, 1), AtWork: true, Progress: runlog.Progress{Stage: vocab.StageReview, Phase: vocab.PhaseReview, Round: 1}}
+	for _, c := range []struct {
+		name   string
+		run    Run
+		facts  Facts
+		rounds int
+		want   bool
+	}{
+		{"about to be published", Run{AtWork: true}, changed(), 1, true},
+		{"about to be reviewed", Run{AtWork: true, Stages: staged(false, 1)}, changed(), 1, true},
+		{"reviewed", reviewing, readBy(), 1, true},
+		{"its reviewer at work", reviewing, changed(), 1, false},
+		{"to be reworked", Run{AtWork: true, Stages: staged(true, 0)}, changed(), 1, false},
+		{"at the cap", Run{AtWork: true, Progress: runlog.Progress{ConflictRound: 1}}, changed(), 1, false},
+		{"none is sent back", Run{AtWork: true}, changed(), 0, false},
+		{"forced", Run{AtWork: true, Force: true}, changed(), 1, false},
+		{"published before", Run{AtWork: true, Progress: runlog.Progress{Branches: []string{"a"}}}, taken, 1, false},
+	} {
+		pub := config.Publish{ConflictRounds: &c.rounds}
+		if got := c.run.ConflictsMatter(Next(c.run, c.facts, pub), c.facts, pub); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
 		}
 	}
 }

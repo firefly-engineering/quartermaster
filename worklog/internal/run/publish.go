@@ -77,7 +77,7 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 		return ""
 	case errors.As(err, &gone):
 		o.stale = true
-		return "publish: " + alreadyDone(gone.Error(), o.did()) + "; retried next refresh"
+		return "publish: " + alreadyDone(err.Error(), o.did()) + "; retried next refresh"
 	case err != nil && signing.Unavailable(err.Error()):
 		// Held: the record stays as it was, or awaiting when its report is applied now, with its
 		// summary naming the hold, written once for each reason.
@@ -110,6 +110,9 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 			o.publish = PublishRework
 		}
 		o.warnings = append(o.warnings, o.agent.Warnings...)
+		return ""
+	case publish.DoSendBack:
+		o.publish = PublishSentBack
 		return ""
 	case publish.DoReview, publish.DoWait:
 		// On the reviewer dispatched now, or on the one the report has.
@@ -164,7 +167,9 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 		return step, false, err
 	}
 	asks := &asker{Deps: d, was: o.was, rec: rec, members: members, repo: p.repo, ask: ask, outcomes: rec.Decisions, warnings: &o.warnings}
-	step, err = asks.next(ctx, run, facts, d.Publish(p.repo), rep.Lessons)
+	step, err = asks.next(ctx, run, &facts, d.Publish(p.repo), rep.Lessons, func() ([]publish.Conflict, error) {
+		return d.conflicts(p, facts.Fork, facts.Top())
+	})
 	if step.Read != nil {
 		o.round, o.items, o.notKept = step.Read.Round, step.Read.Items, step.Read.NotKept
 	}
@@ -200,6 +205,13 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 			return step, false, err
 		}
 		o.round = step.Round
+	case publish.DoSendBack:
+		if err := d.sendBack(ctx, o, p, judged.ID, facts.Conflicts); err != nil {
+			// As with a response, the run then holds no slot, unless the agent before still runs.
+			var kept *dispatch.Kept
+			return step, !errors.As(err, &kept) || !kept.Running(), fmt.Errorf("sending it back to be rebased: %w", err)
+		}
+		return step, true, nil
 	case publish.DoRefuse:
 		o.stage, o.reviewerStopped = step.Stage, step.ReviewerStopped
 		o.refusal = run.Refused(*step.Refusal, facts, d.Publish(p.repo))
@@ -741,7 +753,8 @@ func holds(jj func(...string) (string, error), revset string) (bool, error) {
 
 // rebase moves the run's line, fork..top, onto base, origin's trunk head. The line moves whole, or, when any commit of
 // it would be conflicted, is moved back onto fork, where jj's conflicts cancel out: the worker's
-// trees on their old base, for bosun's unblock pass to hand the PR's conflict to a worker. bookmark
+// trees on their old base, for bosun's unblock pass to hand the PR's conflict to a worker: a run is only
+// published so when it is not to be sent back for it (conflict.go). bookmark
 // is the top change's local bookmark, read again once the line moved.
 func rebase(jj func(...string) (string, error), fork, base, top, bookmark string) error {
 	if _, err := jj("rebase", "-s", "roots("+fork+".."+top+")", "-o", base); err != nil {

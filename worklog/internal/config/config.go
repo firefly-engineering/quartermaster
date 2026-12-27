@@ -182,6 +182,10 @@ type Publish struct {
 	Deny     []string `toml:"deny"`      // path globs (package glob) no published change may touch
 	MaxFiles int      `toml:"max_files"` // the most files a run's changes may touch; 0 is no limit
 	MaxLines int      `toml:"max_lines"` // the most lines they may add and remove; 0 is no limit
+	// ConflictRounds is how many times a run whose first publish would conflict with trunk goes back
+	// to its worker to be rebased; past them it is published on its fork point, conflicted. 0 sends
+	// none back. `[publish]`'s is DefaultConflictRounds unless set, and a project's nil is `[publish]`'s.
+	ConflictRounds *int `toml:"conflict_rounds"`
 	// Format is a project's formatter, an argv run in a scratch checkout of each change before
 	// it is signed; `{trunk}` in a word is a scratch checkout of the project's trunk, so what
 	// runs is configured from there, never from the change. Project only; nil runs none.
@@ -198,6 +202,17 @@ type Publish struct {
 	// FollowupLabel marks the issues filed from a worker's follow-ups (spec §9.2),
 	// tracker.LabelFromAgent when "". `[publish]` only.
 	FollowupLabel string `toml:"followup_label"`
+}
+
+// DefaultConflictRounds is the built-in `[publish] conflict_rounds`.
+const DefaultConflictRounds = 2
+
+// MaxConflictRounds is the cap of p, a project's gates as PublishFor gives them.
+func (p Publish) MaxConflictRounds() int {
+	if p.ConflictRounds == nil {
+		return 0
+	}
+	return *p.ConflictRounds
 }
 
 // Stages is a project's `stages` table: which stages of a run happen beside implementing and
@@ -297,7 +312,7 @@ func (r ReviewStage) filled() *ReviewStage {
 // `[publish]`'s co-authors and mentions with the project's.
 func (c Config) PublishFor(repo string) Publish {
 	out := Publish{MaxFiles: c.Publish.MaxFiles, MaxLines: c.Publish.MaxLines, Coauthors: slices.Clone(c.Publish.Coauthors),
-		Mentions: slices.Clone(c.Publish.Mentions), FollowupLabel: c.Publish.FollowupLabel}
+		Mentions: slices.Clone(c.Publish.Mentions), FollowupLabel: c.Publish.FollowupLabel, ConflictRounds: c.Publish.ConflictRounds}
 	out.Deny = append(slices.Clone(PublishDenyFloor), c.Publish.Deny...)
 	if p := c.Projects.Project(repo).Publish; p != nil {
 		out.Deny = append(out.Deny, p.Deny...)
@@ -308,6 +323,9 @@ func (c Config) PublishFor(repo string) Publish {
 		}
 		if p.MaxLines > 0 {
 			out.MaxLines = p.MaxLines
+		}
+		if p.ConflictRounds != nil {
+			out.ConflictRounds = p.ConflictRounds
 		}
 		out.Format = p.Format
 	}
@@ -1032,7 +1050,7 @@ func Defaults() Config {
 		TierMinimum: map[string]string{DefaultTier: DefaultModel},
 		Projects:    Projects{Root: projects.DefaultRoot, Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
-		Publish:     Publish{Mentions: []string{tracker.Me}},
+		Publish:     Publish{Mentions: []string{tracker.Me}, ConflictRounds: new(DefaultConflictRounds)},
 		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter)},
 		Stages:      StageSettings{OptOutLabel: DefaultOptOutLabel},
 	}
@@ -1659,6 +1677,9 @@ func validatePublish(cfg Config) error {
 		}
 		if p.MaxFiles < 0 || p.MaxLines < 0 {
 			return fmt.Errorf("%s: max_files and max_lines are 0 (no limit) or more", where)
+		}
+		if p.MaxConflictRounds() < 0 {
+			return fmt.Errorf("%s.conflict_rounds: %d, want 0 (none is sent back) or more", where, p.MaxConflictRounds())
 		}
 		for _, a := range p.Coauthors {
 			if m, err := mail.ParseAddress(a); err != nil || m.Name != "" || m.Address != a {

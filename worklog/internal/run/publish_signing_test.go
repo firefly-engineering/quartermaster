@@ -268,7 +268,8 @@ func TestPublishHeldUpdatesSummaryOncePerReason(t *testing.T) {
 	}
 }
 
-// None of the publisher's jj commands carry signing.behavior=drop: it keeps the developer's
+// None of the jj commands that make a published commit carry signing.behavior=drop, as those on the
+// copies that look for conflicts do (conflict.go): the publisher keeps the developer's
 // signing config for every step, including publisher repo creation, formatting, rewriting, and
 // signing.
 func TestPublishNeverDropsSigning(t *testing.T) {

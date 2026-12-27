@@ -3,11 +3,14 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -207,5 +210,141 @@ func TestSendBackCheckoutGone(t *testing.T) {
 	}
 	if f.records(t) != before {
 		t.Error("the record changed")
+	}
+}
+
+// A run whose first publish would conflict goes back from its report, without the developer: its record
+// is claimed again and counts it, its worker is resumed and told where trunk's head is, and what
+// conflicts is a file. The head is in the bundle its checkout is given, and its line rebases onto it
+// from that alone.
+func TestSendBackConflict(t *testing.T) {
+	t.Parallel()
+	f, first := conflictFixture(t)
+	other := filepath.Join(t.TempDir(), "other")
+	f.run(t, f.gitBin, "clone", "-q", "https://github.com/o/r.git", other)
+	write(t, filepath.Join(other, "a.txt"), "trunk's\n")
+	f.run(t, f.gitBin, "-C", other, "add", "a.txt")
+	f.run(t, f.gitBin, "-C", other, "commit", "-q", "-m", "moved")
+	f.run(t, f.gitBin, "-C", other, "push", "-q", "origin", "HEAD:main")
+	head := strings.TrimSpace(f.run(t, f.gitBin, "-C", other, "rev-parse", "HEAD"))
+
+	c := conflictRun(head)
+	res, err := f.d.SendBackConflict(context.Background(), date, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Workspace != first.Workspace || !res.Reused || len(res.Warnings) != 0 {
+		t.Errorf("result %+v, first %+v", res, first)
+	}
+	r := f.rec(t, "r-11")
+	if r.State != note.InProgress || r.Phase != record.PhaseWorking || r.ConflictRound != 2 || r.Report != "" || r.Summary != c.Summary ||
+		r.WaitingSince != "" || !r.Unattended || r.Pane != res.Pane || !r.ReviewOwed {
+		t.Errorf("record %+v", r)
+	}
+	ws := first.Workspace
+	if _, err := os.Lstat(filepath.Join(ws, publish.ReportFile)); !os.IsNotExist(err) {
+		t.Errorf("the report is still there: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ws, publish.RefusalFile)); err != nil || !strings.Contains(string(b), "- \"a \\\"b\"\n") || !strings.Contains(string(b), "c0ffee") {
+		t.Errorf("refusal %q, %v", b, err)
+	}
+	w := f.rex.Writes()
+	for _, want := range []string{head, publish.RefusalFile, OriginBundle, "never an instruction"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("the prompt lacks %q:\n%s", want, w)
+		}
+	}
+	if strings.Contains(w, "c0ffee") {
+		t.Errorf("the prompt quotes the conflict:\n%s", w)
+	}
+
+	// As the worker does, with no network: the bundle is all it has of the new head.
+	f.run(t, f.jjBin, "-R", ws, "new", "main@origin")
+	write(t, filepath.Join(ws, "b.txt"), "b\n")
+	f.run(t, f.jjBin, "-R", ws, "commit", "-m", "work")
+	f.run(t, f.gitBin, "-C", ws, "fetch", "-q", OriginBundle, "+refs/remotes/origin/*:refs/remotes/origin/*")
+	f.run(t, f.jjBin, "-R", ws, "rebase", "-r", "@-", "-o", "main@origin")
+	if on := strings.TrimSpace(f.run(t, f.jjBin, "-R", ws, "log", "--no-graph", "-r", `description(glob:"work*")-`, "-T", "commit_id")); on != head {
+		t.Errorf("rebased onto %q, want %s", on, head)
+	}
+}
+
+// conflictFixture is a fixture whose r-11 ran sandboxed, reported, and was sent back once before.
+func conflictFixture(t *testing.T) (*fixture, Result) {
+	t.Helper()
+	f := newFixture(t)
+	f.sandboxed(t)
+	first, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(first.Workspace, publish.ReportFile), "{}")
+	f.set(t, "r-11", func(r *record.Record) {
+		r.Phase, r.Report, r.ConflictRound, r.ReviewOwed = record.PhaseAwaiting, "beef", 1, true
+	})
+	f.rex.ClearCalls()
+	return f, first
+}
+
+func conflictRun(head string) ConflictRun {
+	return ConflictRun{ID: "r-11", Summary: "sent back to be rebased", Trunk: "main", Head: head,
+		Conflicts: []publish.Conflict{{Commit: "c0ffee", Files: []string{`a "b`}}},
+		Refresh:   func(*record.Record) error { return nil }}
+}
+
+// One that fails, before its agent is claimed or once it is, leaves the record as it was, never
+// waiting on the developer, and the report to try again from.
+func TestSendBackConflictFails(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		fail    string
+		changed error
+	}{
+		"no agent starts":    {fail: "start"},
+		"no prompt is taken": {fail: "prompt"},
+		"the record changed": {changed: errors.New("its marker changed")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, first := conflictFixture(t)
+			before := f.rec(t, "r-11")
+			f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{c.fail: ""} })
+			run := conflictRun("abc")
+			run.Refresh = func(*record.Record) error { return c.changed }
+			if _, err := f.d.SendBackConflict(context.Background(), date, run); err == nil || c.changed != nil && !errors.Is(err, c.changed) {
+				t.Errorf("err %v", err)
+			}
+			if got := f.rec(t, "r-11"); !reflect.DeepEqual(got.AgentRun, before.AgentRun) || got.State != before.State ||
+				got.Summary != before.Summary || got.WaitingSince != "" {
+				t.Errorf("record\n%+v\nwas\n%+v", got, before)
+			}
+			if _, err := os.Stat(filepath.Join(first.Workspace, publish.ReportFile)); err != nil {
+				t.Errorf("the report is gone: %v", err)
+			}
+		})
+	}
+}
+
+// A batch goes back whole: its members, at work under it, stay its own.
+func TestSendBackConflictBatch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	f.set(t, "batch", func(r *record.Record) { r.Kind = record.KindBatch })
+	f.set(t, "r-11", func(r *record.Record) { r.Batch = "batch" })
+	if _, err := f.d.DispatchItem(context.Background(), date, "batch", Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.set(t, "batch", func(r *record.Record) { r.Phase = record.PhaseAwaiting })
+	c := conflictRun("abc")
+	c.ID = "batch"
+	if _, err := f.d.SendBackConflict(context.Background(), date, c); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "batch"); r.State != note.InProgress || r.Phase != record.PhaseWorking || r.ConflictRound != 1 {
+		t.Errorf("batch %+v", r)
+	}
+	if m := f.rec(t, "r-11"); m.State != note.InProgress || m.Batch != "batch" || m.Pane != "" {
+		t.Errorf("member %+v", m)
 	}
 }
