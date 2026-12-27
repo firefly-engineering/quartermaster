@@ -54,6 +54,8 @@ func (d Deps) Jump(ctx context.Context, date, target string, back bool) (JumpOut
 			return JumpOutput{}, fmt.Errorf("jump: %w", err)
 		case r.Pane == "":
 			return JumpOutput{}, fmt.Errorf("jump: record %q records no pane: dispatch or send it first", target)
+		case d.paneAway(r):
+			return JumpOutput{}, fmt.Errorf("jump: pane %s of %q is on machine %s, where jump does not go yet: open its tab in rex there", r.Pane, target, r.PaneMachine)
 		}
 		out.Item, out.Pane = target, r.Pane
 	default:

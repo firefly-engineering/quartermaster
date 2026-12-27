@@ -44,8 +44,13 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 	var none Started
 	rec := r.Record
 	first := rec.WS
-	if fi, err := os.Stat(first); err != nil || !fi.IsDir() {
-		return none, fmt.Errorf("the first implementation's checkout %s is gone", first)
+	on := machineOf(d.Config, rec.Machine)
+	at, err := d.spot(on)
+	if err != nil {
+		return none, err
+	}
+	if err := at.checkRunCheckout(ctx, first); err != nil {
+		return none, fmt.Errorf("the first implementation: %w", err)
 	}
 	j := job{repo: r.Repo, rec: rec}
 	if rec.Ref != (note.Ref{}) {
@@ -56,19 +61,29 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 		return none, err
 	}
 	name := j.name() + reworkSuffix
-	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, r.Repo, name)
+	ws := checkoutPath(at.root, r.Repo, name)
 	if ws == first {
 		return none, fmt.Errorf("%s is the first implementation's checkout", ws)
 	}
+	remove := func() error {
+		if at.away {
+			return d.removeAway(at, ws)
+		}
+		return os.RemoveAll(ws)
+	}
 	made := false
 	l := &launch{
-		id: rec.ID, repo: r.Repo, ws: ws, claimed: rec.Environment, machine: machineOf(d.Config, rec.Machine), pane: rec.Pane, prevWS: first,
+		id: rec.ID, repo: r.Repo, ws: ws, claimed: rec.Environment, machine: on, pane: rec.Pane, paneOn: rec.PaneMachine, prevWS: first,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true, role: config.RoleRework,
 		readOnly: []string{first}, files: r.Files,
 		prepare: func(channel.Resolved) (bool, error) {
 			made = true
-			if err := os.RemoveAll(ws); err != nil {
+			if err := remove(); err != nil {
 				return false, err
+			}
+			project := d.Config.Projects.Project(r.Repo).Path
+			if at.away {
+				return false, d.awayClone(ctx, at, project, ws, j.name())
 			}
 			if d.offHost(PlacedOf(rec, first)) {
 				if err := d.takeCommit(ctx, first, r.GitDir, r.Top); err != nil {
@@ -77,7 +92,7 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 			}
 			// A git clone starts on a branch: the one the prompt names, as the first's, not the
 			// checkout's name.
-			_, err := d.cloneWorkspace(ctx, d.Config.Projects.Project(r.Repo).Path, ws, j.name())
+			_, err := d.cloneWorkspace(ctx, at.m, project, ws, j.name())
 			return false, err
 		},
 	}
@@ -96,10 +111,10 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 		}
 		// An agent that started and was not prompted is idle: its tab goes with the checkout.
 		_, repo, wsName := SplitCheckout(ws)
-		if _, cerr := d.closeNamed(ctx, rec.ID, repo, agentSuffix(wsName), ws); cerr != nil {
+		if _, cerr := d.closeNamed(ctx, at, rec.ID, repo, agentSuffix(wsName), ws); cerr != nil {
 			return none, errors.Join(err, cerr)
 		}
-		return none, errors.Join(err, os.RemoveAll(ws))
+		return none, errors.Join(err, remove())
 	}
 	out.Workspace = ws
 	return out.Started, nil

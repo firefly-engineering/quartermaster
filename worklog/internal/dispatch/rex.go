@@ -6,9 +6,9 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 )
 
-// agentNames are the names of rex's live agents. An agent whose block has no label has none.
-func (d Dispatcher) agentNames(ctx context.Context) ([]string, error) {
-	agents, err := d.client().AgentList(ctx)
+// agentNames are the names of the live agents of c's rex. An agent whose block has no label has none.
+func agentNames(ctx context.Context, c rex.Client) ([]string, error) {
+	agents, err := c.AgentList(ctx)
 	if err != nil {
 		return nil, err
 	}

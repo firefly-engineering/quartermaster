@@ -229,10 +229,17 @@ met or the developer overrules it, or `advice`, which the implementer may declin
 **final review** of a run, the last its cap allows once an earlier one was answered, gives
 `blocking` ones only.
 
+## Published run
+
+A **run** whose agent reports its work and publishes none of it: the worklog collects its commits and its
+**report**, has them reviewed, and hands them to the **publisher**. Every sandboxed run is one, and so is
+every run on another **machine** than the main one, though its agent may work there in no boundary. The agent of any other
+run, bare on the main machine, pushes and opens its own PRs. _Avoid_: sandboxed run, when what matters is who publishes.
+
 ## Publisher
 
-The deterministic step outside the **sandbox** that decides whether a sandboxed run's reported
-changes go out: it checks them against fixed gates, may format them with the project's trunk
+The deterministic step on the main **machine**, outside any **sandbox**, that decides whether a **published
+run**'s reported changes go out: it checks them against fixed gates, may format them with the project's trunk
 formatter, signs them with the developer's key, pushes them and opens the PRs. No model runs in
 it, and it never builds, tests or runs the worker's code. _Avoid_: publishing gate, release step.
 

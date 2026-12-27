@@ -26,6 +26,26 @@ func Boxed(cfg config.Config, r *record.Record) bool {
 	return r.WS != "" && placeOf(cfg, r).Boxed(r.Harness)
 }
 
+// Published reports whether the run of r is one that reports, and is collected, reviewed and published
+// from outside: a sandboxed one (Boxed), and one on another machine than this, however it is isolated
+// there, as only this one publishes. The agent of any other publishes its own work.
+func Published(cfg config.Config, r *record.Record) bool {
+	return Boxed(cfg, r) || Away(cfg, r, r.WS)
+}
+
+// Away reports whether ws, the checkout of r's run or its spare one, is on another machine than this one:
+// its path is then no path here. It is asked of the checkout, as either may be left without the other; ""
+// is on none.
+func Away(cfg config.Config, r *record.Record, ws string) bool {
+	return ws != "" && cfg.Elsewhere(r.Machine)
+}
+
+// PaneAway reports whether r's pane is on another machine than this one, whose rex server alone knows it,
+// as the launch that started its agent recorded.
+func PaneAway(cfg config.Config, r *record.Record) bool {
+	return r.Pane != "" && cfg.Elsewhere(r.PaneMachine)
+}
+
 // placeOf is where the run of r, a fresh dispatch's, works.
 func placeOf(cfg config.Config, r *record.Record) config.Place {
 	return cfg.Place(CheckoutAt(r.WS).Repo, r.Environment)
@@ -111,6 +131,11 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
 		if e := cfg.Environment[name]; len(e.Missing()) > 0 {
 			errs = append(errs, fmt.Errorf("environment %q, of kind %s, lacks %s", name, e.Kind, strings.Join(e.Missing(), ", ")))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Machine)) {
+		if m := cfg.Machine[name]; m.Rex != "" && m.WorkspaceRoot == "" {
+			errs = append(errs, noRoot(name))
 		}
 	}
 	for _, key := range cfg.Projects.Keys() {
@@ -213,7 +238,7 @@ func (d Dispatcher) unchanged(rec *record.Record) error {
 	if err := d.store().CheckClaim(now); err != nil {
 		return fmt.Errorf("not dispatched: %w", err)
 	}
-	if now.Pane != rec.Pane || now.WS != rec.WS {
+	if now.Pane != rec.Pane || now.PaneMachine != rec.PaneMachine || now.WS != rec.WS {
 		return fmt.Errorf("%s: not dispatched: its agent or checkout changed meanwhile: dispatch it again", rec.ID)
 	}
 	return nil

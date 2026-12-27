@@ -514,7 +514,7 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		c := m
 		c.To, c.state, c.Pane = from.String(), from, rec.Pane
 		var reason string
-		if c.Tab, _, reason = g.closeTab(ctx, c.Pane, rec.WS); reason == "" {
+		if c.Tab, _, reason = g.closeTab(ctx, rec); reason == "" {
 			g.rest(ctx, p, rec)
 			p.moves = append(p.moves, c)
 			return
@@ -635,7 +635,10 @@ func (g *gatherer) finished(ctx context.Context, p *Plan, rec *record.Record) {
 // same. rec has a ws.
 func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Record) (move, string) {
 	if rec.Pane != "" {
-		tab, kept, reason := g.closeTab(ctx, rec.Pane, rec.WS)
+		tab, kept, reason := g.closeTab(ctx, rec)
+		if g.paneAway(rec) {
+			return m, reason
+		}
 		if reason != "" {
 			g.noteKeptTab(rec, rec.Pane, kept, kept == nil, reason)
 			return m, reason
@@ -657,6 +660,9 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 // keeps of its run and its place in the trust files.
 func (g *gatherer) forget(p *Plan, rec *record.Record, ws string) {
 	id := rec.ID
+	if g.Run.Away != nil && g.Run.Away(rec, ws) {
+		return // RemoveCheckout had its environment remove it all, and nothing here trusts a path there
+	}
 	for _, left := range g.Environment.Remove(dispatch.PlacedOf(rec, ws)) {
 		p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but %s", id, ws, left))
 	}
@@ -767,7 +773,7 @@ func (m move) apply(tx *record.Tx, date string) error {
 	if m.Workspace != "" && r.WS != m.Workspace {
 		return fmt.Errorf("it no longer records ws %s", m.Workspace)
 	}
-	if m.Pane != "" && r.Pane != m.Pane {
+	if m.Pane != "" && (r.Pane != m.Pane || r.PaneMachine != "") {
 		return fmt.Errorf("it no longer records pane %s", m.Pane)
 	}
 	if m.Workspace == "" && r.WS != m.ws || m.Pane == "" && r.Pane != m.pane {

@@ -74,7 +74,7 @@ func reworkPrompt(first string, private bool) string {
 // publishes: became says why, reason with it. The rework's checkout is the spare from then.
 func (o *outcome) switchBack(became, reason string) {
 	o.publish, o.phase, o.stage = PublishAwaiting, record.PhaseAwaiting, record.StageImplement
-	o.back = &publish.Rework{Outcome: became, Reason: reason, Report: o.was.Rework.Report}
+	o.back = &publish.Rework{Outcome: became, Reason: reason, Report: o.was.Rework.Report, Heads: o.was.Rework.Heads}
 }
 
 // fallBack has o return the run, a rework whose report was refused for reason and whose agent
@@ -87,6 +87,26 @@ func (o *outcome) fallBack(reason string) {
 	}
 	o.moves(note.InProgress, why)
 	o.switchBack(publish.ReworkRefused, reason)
+}
+
+// headsOfChanges is the commits of the changes in f, as a record's Rework.Heads has them.
+func headsOfChanges(f publish.Facts) string {
+	ids := make([]string, len(f.Heads))
+	for i, h := range f.Heads {
+		ids[i] = h.Commit
+	}
+	return strings.Join(ids, " ")
+}
+
+// tampered refuses a run back at its first implementation whose changes, f, are not the commits its rework
+// began from: the second agent could write in that checkout, and what it left there would be published as the
+// first's. nil is one that is as it was, or that nothing was kept of.
+func tampered(rec *record.Record, f publish.Facts) error {
+	if rec.Rework == nil || rec.Rework.Heads == "" || rec.Rework.Outcome == "" || rec.Rework.Heads == headsOfChanges(f) {
+		return nil
+	}
+	return &publish.Refusal{Gate: publish.GateBookmarks,
+		Reason: "the first implementation's changes are not the commits its rework began from: they changed in its checkout while the rework ran"}
 }
 
 // reworking reports whether rec's rework is at work, or waiting: nothing has become of it.

@@ -62,9 +62,14 @@ type Deps struct {
 
 // Settings is what only a run needs: what the reconciler has no other use for.
 type Settings struct {
-	// Boxed reports whether a record's run is sandboxed (dispatch.Boxed, over the whole
-	// configuration): one whose is has its worker's report file read (report.go). Nil is none.
-	Boxed func(*record.Record) bool
+	// Published reports whether a record's run is published from outside (dispatch.Published, over the
+	// whole configuration): one that is has its worker's report file read (report.go). Nil is none.
+	Published func(*record.Record) bool
+	// Away reports whether ws, a checkout of a record, its run's or its spare one, is on another machine
+	// (dispatch.Away), so that its path is none here, and PaneAway whether a record's pane is
+	// (dispatch.PaneAway). Nil is none.
+	Away     func(rec *record.Record, ws string) bool
+	PaneAway func(*record.Record) bool
 	// Publish is a project's publisher gates (config.PublishFor): a sandboxed run's reported
 	// changes are published (publish.go). Nil publishes nothing: they wait, awaiting.
 	Publish func(repo string) config.Publish

@@ -37,6 +37,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dash"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -476,7 +477,7 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 	vms := vmPaths(h, ht)
 	vms.AskBuilder = true // the developer asks, and can wait
 	code := 0
-	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, ht, vms)) {
+	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, ht, vms, machines(cfg, h, ht))) {
 		in := ""
 		switch {
 		case p.ReviewOnly:
@@ -819,6 +820,7 @@ func hostTools(h host) hosttools.Tools {
 // deps are the tools' dependencies, from the configuration and the host.
 func deps(cfg config.Config, h host) tools.Deps {
 	ht := hostTools(h)
+	away := machines(cfg, h, ht)
 	var wrote func(string)
 	if h.wake != nil {
 		wrote = h.wake.wrote
@@ -829,7 +831,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		StateDir: stateDir(h, "quartermaster", "worklog"),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, ClosingFlags: closingFlags(cfg, h), Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht, vmPaths(h, ht)), Format: formatter(h),
+		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht, vmPaths(h, ht), away), Machines: away, Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), TempDir: h.tmp, Decisions: decisionModule(cfg, h)}
 }
 
@@ -877,18 +879,34 @@ func stateDir(h host, elem ...string) string {
 // runEnvironment is where sandboxed runs work (ADR 0032), each in the environment its project names:
 // playpen's, its command found on PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
 // own agent state directories under the same base, as playpen derives them.
-func runEnvironment(cfg config.Config, h host, ht hosttools.Tools, vms vm.Paths) environment.Environments {
+func runEnvironment(cfg config.Config, h host, ht hosttools.Tools, vms vm.Paths, away map[string]machine.Machine) environment.Environments {
 	return environments(cfg, ht, func(command string) sandbox.Paths {
 		return sandbox.Paths{Exe: h.path(command), Nix: h.path("nix"), Home: h.home,
 			Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")}
-	}, vms)
+	}, vms, away, h.tmp)
 }
 
-// environments are cfg's environments of every kind, their programs where at and vms say.
-func environments(cfg config.Config, ht hosttools.Tools, at func(command string) sandbox.Paths, vms vm.Paths) environment.Environments {
-	set := sandbox.Environments(cfg, ht, at)
+// environments are cfg's environments of every kind, their programs where at and vms say, and that of the
+// runs on each machine of away, whose work comes in through temp.
+func environments(cfg config.Config, ht hosttools.Tools, at func(command string) sandbox.Paths, vms vm.Paths, away map[string]machine.Machine, temp string) environment.Environments {
+	set := sandbox.Environments(cfg, ht, at, away, temp)
 	maps.Copy(set.ByName, vm.Environments(cfg, vms))
 	return set
+}
+
+// machines are cfg's machines that are not this one, each reached through rex by its label. A copy one
+// could not clean up after itself is said on standard error: it holds what a command was given, and a
+// token may be in it.
+func machines(cfg config.Config, h host, ht hosttools.Tools) map[string]machine.Machine {
+	out := map[string]machine.Machine{}
+	for name, m := range cfg.Machine {
+		if m.Rex != "" {
+			out[name] = machine.Remote(ht.Rex, m.Rex, h.tmp, func(err error) {
+				_, _ = fmt.Fprintln(os.Stderr, "worklog:", err)
+			})
+		}
+	}
+	return out
 }
 
 // vmPaths is where the vm environments find their programs, on PATH, and keep their state.

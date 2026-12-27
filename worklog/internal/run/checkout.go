@@ -2,8 +2,10 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
@@ -47,15 +49,17 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	there := store != environment.Gone
 	switch {
 	case err != nil:
+	case !there && d.away(rec, ws): // the project here never knew it: only its environment may keep something of it
+		err = d.removeAway(run)
 	case store == environment.Own:
-		err = d.cloneRemove(ctx, project, run)
+		err = d.cloneRemove(ctx, project, run, d.away(rec, ws))
 	case !there && checkout.IsClone(ws):
 		// Its guest is gone, and its work with it: what is left is the clone that the guest's was made from.
 		repoDir := project
 		if !dispatch.IsJJ(project) {
 			repoDir = d.publisherJJ(repo)
 		}
-		err = d.dropRun(ctx, project, repoDir, run)
+		err = d.dropRun(ctx, project, repoDir, run, false)
 	case dispatch.IsJJ(project):
 		err = d.jjRemove(ctx, project, ws, there)
 	default:
@@ -85,6 +89,22 @@ func (d Deps) Rest(ctx context.Context, rec *record.Record) (reason string) {
 		return fmt.Sprintf("%s: environment %q still holds memory for its run, which waits for its review or merge: %v; retried next refresh", rec.ID, run.Claimed, err)
 	}
 	return ""
+}
+
+// away reports whether ws, a checkout of rec, is on another machine.
+func (d Deps) away(rec *record.Record, ws string) bool { return d.Away != nil && d.Away(rec, ws) }
+
+// removeAway removes the checkout of run, on another machine, with all its environment keeps of it, and
+// the copy of its commits a reviewer read here (reviewTree). What could not be is an error, for the next
+// refresh to try again.
+func (d Deps) removeAway(run environment.Placed) error {
+	if left := d.Environment.Remove(run); len(left) > 0 {
+		return errors.New(strings.Join(left, "; "))
+	}
+	if d.PublisherDir == "" {
+		return nil
+	}
+	return os.RemoveAll(d.reviewTree(run))
 }
 
 // jjRemove snapshots ws when it is there, stale or not, so its last edits are in a commit, forgets

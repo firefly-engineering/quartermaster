@@ -62,8 +62,8 @@ func LoadBlockedPanes(dir string) BlockedState {
 }
 
 // SandboxedUnattended reports whether r's current agent runs inside a sandbox and was started
-// unattended: a fresh dispatch's, with Unattended true, whose run boxed says is sandboxed
-// (run.Settings.Boxed; nil is none).
+// unattended: a fresh dispatch's, with Unattended true, whose run boxed says is published from outside
+// (run.Settings.Published; nil is none).
 func SandboxedUnattended(boxed func(*record.Record) bool, r *record.Record) bool {
 	return r != nil && r.Unattended && boxed != nil && boxed(r)
 }
@@ -145,7 +145,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 
 	var marked []*record.Record
 	for _, rec := range recs {
-		if rec.Pane != "" || rec.Blocked {
+		if (rec.Pane != "" || rec.Blocked) && !g.paneAway(rec) { // rex here may have another pane of that id
 			marked = append(marked, rec)
 		}
 	}
@@ -168,14 +168,14 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 		isBlocked := open && found && a.IsBlocked()
 		blocked := false
 		if isBlocked {
-			if SandboxedUnattended(g.Run.Boxed, rec) {
+			if SandboxedUnattended(g.Run.Published, rec) {
 				since, ok := old.Entries[rec.ID][rec.Pane]
 				if !ok || since.After(now) {
 					since = now
 				}
 				next.set(rec.ID, rec.Pane, since)
 			}
-			blocked = (BlockedState{entries: next.Entries, kept: path != ""}).WaitsOnDeveloper(rec, g.Run.Boxed, now, after)
+			blocked = (BlockedState{entries: next.Entries, kept: path != ""}).WaitsOnDeveloper(rec, g.Run.Published, now, after)
 		}
 		op := paneOp{id: rec.ID, pane: rec.Pane, blocked: blocked}
 		if !found && rec.Pane != "" && rec.State == note.Waiting && rec.Phase == record.PhaseRefused {
@@ -206,7 +206,7 @@ func (p Plan) applyPanes(tx *record.Tx) (applied []Applied, skipped []Skipped, e
 			skipped = append(skipped, Skipped{Item: op.id, Reason: err.Error()})
 			continue
 		}
-		if r.Pane != op.pane || op.blocked && !r.Open() {
+		if r.Pane != op.pane || r.PaneMachine != "" || op.blocked && !r.Open() {
 			continue
 		}
 		a := Applied{Applied: run.Applied{Item: r.ID, From: r.State.String(), To: r.State.String()}}

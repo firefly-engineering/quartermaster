@@ -1,15 +1,16 @@
 // Package machine is the place a run happens (ADR 0033), as the [Machine] interface: Run a
 // command to its end, CopyIn a file or directory, WriteFile, CopyOut as capped bytes, and Rex for
 // its tabs; plus functions over it, each a command or a small sh script: [MkdirAll], [MkdirIn]
-// (under a root an agent can write, no link followed), [Remove], [Undo] (of something half made,
+// (under a root an agent can write, no link followed), [Remove], [Rename], [Undo] (of something half made,
 // once given up on too), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
-// [RealPath] and [LookPath].
+// [RealPath] and [LookPath]. [Within] bounds what is asked of one that may stop answering.
 //
 // [Local] is the worklog's own machine over hosttools and internal/command; [Remote] is one
 // reached through `rex -S <host>` and nothing else, whose commands go through files (`rex cp`,
 // `rex run --wait`), as a terminal gives back no bytes. dispatch makes a clone and sandbox
 // prepares a run on one, all of it but its locks and the staged copy of the developer's files,
-// which stay on the main machine; no config names one yet.
+// which stay on the main machine; sandbox's environment of the runs on another machine is written over
+// one too. main makes one for each configured machine that is not this one.
 //
 // Like every package but main, this one reads neither the environment nor the cwd.
 package machine
@@ -75,6 +76,10 @@ type Command struct {
 	MaxOutput int
 }
 
+// ErrNotReachable is a machine whose rex server does not answer: nothing was run there. What was asked
+// can be tried again.
+var ErrNotReachable = errors.New("not reachable")
+
 // The errors of a copy that is refused: ErrDirectory of one in, the others of one out.
 var (
 	ErrDirectory  = errors.New("a directory is there")
@@ -100,6 +105,43 @@ func MkdirAll(ctx context.Context, m Machine, path string) error {
 func Remove(ctx context.Context, m Machine, path string) error {
 	_, err := m.Run(ctx, Command{Program: "rm", Args: []string{"-rf", "--", path}})
 	return command.Failure("removing "+path, nil, err)
+}
+
+// What is asked of a machine by a caller that holds a lock meanwhile is bounded (Within), so one that
+// stops answering midway is found not to: StepWait bounds a look, a file, a removal or a call of its rex,
+// and TransferWait what moves or makes a whole repository.
+const (
+	StepWait     = 2 * time.Minute
+	TransferWait = 10 * time.Minute
+)
+
+// Within has do done on the machine called name in no more than wait, but for what it cleans up after, and
+// says that a machine it is still waiting for then is not reachable (ErrNotReachable). What ends ctx is
+// ctx's own error.
+func Within(ctx context.Context, name string, wait time.Duration, do func(context.Context) error) error {
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	err := do(bounded)
+	if err != nil && bounded.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("machine %s: %w: it did not finish within %s: %w", name, ErrNotReachable, wait, err)
+	}
+	return err
+}
+
+// RenameScript is the script of the sh that Rename runs, given the paths. A mv to a directory that is
+// there would move into it.
+const RenameScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+if [ -e "$2" ] || [ -L "$2" ]; then printf '%s is there already\n' "$2" >&2; exit 1; fi
+exec mv -- "$1" "$2"`
+
+// Rename moves from, a file or a directory with everything in it, to to on m, in the same file system. It
+// is refused when anything is at to.
+func Rename(ctx context.Context, m Machine, from, to string) error {
+	if err := errors.Join(absolute(from), absolute(to)); err != nil {
+		return err
+	}
+	_, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", RenameScript, "sh", from, to}})
+	return command.Failure("moving "+from+" to "+to, nil, err)
 }
 
 // undoWait bounds an Undo.

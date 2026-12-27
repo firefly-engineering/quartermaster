@@ -18,7 +18,8 @@
 // File roles: environment.go exposes [Environments], all that main calls of it (one per playpen
 // or host environment of the config, over [New]; main adds vm's to them), and writes the files a
 // stage is given; collect.go reads the commits and files a run leaves as hostile input, with
-// nothing of its clone's run; store.go builds a workspace run's write exclusions on the shared
+// nothing of its clone's run; away.go is the bare host of another machine, its launch with minted tokens
+// (mint.go) in a file there, its collection by bundle and its removal; store.go builds a workspace run's write exclusions on the shared
 // store, macOS only; agy.go runs antigravity on playpen's session phantom (its five routes, the
 // generated launch wrapper that writes the phantom into agy's login file, the removal of a login
 // an earlier version kept, and Lock, one launch of a profile at a time until its first status);

@@ -1537,6 +1537,7 @@ github_minter = ["mint"]
 capabilities = ["macos", "nix", "playpen", "host"]
 [machine.shirka]
 rex = "shirka"
+workspace_root = "/work"
 capabilities = ["linux", "nix", "host"]
 [projects."o/*"]
 pool = ["shirka", "ash"]
@@ -1609,9 +1610,11 @@ github_minter = ["mint"]
 capabilities = ["nix", "playpen", "host"]
 [machine.shirka]
 rex = "shirka"
+workspace_root = "/work"
 capabilities = ["nix", "host"]
 [projects."o/*"]
 pool = ["ash", "shirka"]
+isolation = ["host"]
 [projects."o/bare"]
 isolation = ["playpen", "host"]
 needs = ["nix"]
@@ -1625,6 +1628,34 @@ needs = ["nix"]
 `
 	if code != 0 || !strings.HasPrefix(stderr, want) || strings.Count(stderr, "warning: ") != 1 {
 		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
+	// What only a run on another machine wants: a directory there, a project that accepts its bare host, and
+	// a harness that can be handed its tokens.
+	code, stderr = checkConfig(t, `[harness.agy]
+kind = "antigravity"
+[[model]]
+name = "m"
+channels = [{ harness = "agy" }]
+[tier_minimum]
+default = "m"
+[machine.ash]
+[machine.shirka]
+rex = "shirka"
+capabilities = ["host"]
+[projects."o/r"]
+pool = ["shirka"]
+isolation = ["host"]
+`)
+	for _, want := range []string{"set machine.shirka.workspace_root", "harness agy cannot run on another machine"} {
+		if code != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("code %d, stderr:\n%s\nwant %q", code, stderr, want)
+		}
+	}
+	code, stderr = checkConfig(t, "[harness.claude]\nkind = \"claude\"\n[account.claude]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n"+
+		"[machine.shirka]\nrex = \"shirka\"\nworkspace_root = \"/work\"\ncapabilities = [\"host\"]\n[projects.\"o/r\"]\npool = [\"shirka\"]\n")
+	if want := `say so with isolation = ["host"] on the project`; code != 1 || !strings.Contains(stderr, want) {
+		t.Errorf("code %d, stderr:\n%s\nwant %q", code, stderr, want)
 	}
 
 	code, stderr = checkConfig(t, "[projects.\"o/r\"]\nneeds = [\"linux\"]\n")

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 )
 
 // jumpRecords are two records: session-store, whose pane is recorded, and login-stack, whose is not.
@@ -61,5 +62,26 @@ func TestJumpRefuses(t *testing.T) {
 	}
 	if w := h.Writes(); strings.Contains(w, "focus w1/p1") {
 		t.Errorf("a refused jump focused:\n%s", w)
+	}
+}
+
+// A record whose pane is on another machine names no pane of this rex: jump refuses it, and an agent
+// blocked in a pane of the same id here is listed as nobody's.
+func TestPaneOnAnotherMachine(t *testing.T) {
+	t.Parallel()
+	h := newFakeRex(t, rexAgent("claude", "web-1", "blocked", "/src/web", 1))
+	d := sendDeps(t, map[string]string{
+		"session-store": sessionStore(t, "pane: w1/p1\nws: /work/o/r/session-store\nmachine: shirka\npane_machine: shirka\n", "web"),
+	}, h)
+	d.Config.Machine = map[string]config.Machine{"shirka": {Rex: "shirka", WorkspaceRoot: "/work"}}
+	if _, err := d.Jump(t.Context(), "", "session-store", false); err == nil || !strings.Contains(err.Error(), "is on machine shirka") {
+		t.Errorf("jump: %v", err)
+	}
+	if w := h.Writes(); w != "" {
+		t.Errorf("rex got %q", w)
+	}
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil || len(out.InSession) != 1 || out.InSession[0].Item != "" {
+		t.Errorf("attention %+v, %v", out, err)
 	}
 }

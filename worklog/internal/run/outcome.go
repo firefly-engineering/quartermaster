@@ -53,6 +53,7 @@ type outcome struct {
 	// the review or to rework the run: the record's worker from then.
 	reviewer string
 	agent    *dispatch.Started
+	heads    string // of a rework started, record's Rework.Heads
 	// rework is what became of the rework that reported. back returns the run to its first
 	// implementation instead: the spare checkout becomes the run's again, with the report applied
 	// there, and the rework as given.
@@ -184,15 +185,17 @@ func (o *outcome) apply(r *record.Record, date string) error {
 		r.Rework = o.rework
 	}
 	if o.reviewer != "" {
-		r.SetPane(o.reviewer)
+		r.SetPane(o.reviewer, "") // a reviewer works on this machine
 		r.Unattended = true
 	}
 	if a := o.agent; a != nil {
-		r.SetPane(a.Pane)
+		r.SetPane(a.Pane, a.PaneMachine)
 		r.Model, r.Harness, r.Session, r.Account = a.Model, a.Harness, a.Session, a.Account
 		r.Unattended = true
 		if a.Workspace != "" {
-			r.StartRework(a.Workspace)
+			r.StartRework(a.Workspace, o.heads)
+		} else {
+			r.Respond()
 		}
 	}
 	if o.back != nil {

@@ -1,6 +1,7 @@
 package send
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -79,6 +80,28 @@ func ProjectWorkspace(ctx context.Context, c rex.Client, projects config.Project
 		return ws, "", nil
 	default:
 		return Workspace{}, "", fmt.Errorf("%d workspaces labelled %q: set projects.%q.workspace to the project's", n, name, repo)
+	}
+}
+
+// WorkspaceElsewhere is ProjectWorkspace on another machine, whose rex server c calls: the workspace
+// labelled as the project's override says, else with the repo's name, created when there is none. The
+// project may have no checkout there, so none is looked for, and a workspace created opens in no
+// directory of it.
+func WorkspaceElsewhere(ctx context.Context, c rex.Client, projects config.Projects, repo string) (Workspace, error) {
+	_, name, _ := strings.Cut(repo, "/")
+	label := cmp.Or(projects.Project(repo).Workspace, name)
+	spaces, err := c.WorkspaceList(ctx)
+	if err != nil {
+		return Workspace{}, err
+	}
+	switch ws, n := labelled(spaces, label); n {
+	case 0:
+		root, err := c.WorkspaceCreate(ctx, "", label)
+		return Workspace{ID: root.Workspace, Label: label}, err
+	case 1:
+		return ws, nil
+	default:
+		return Workspace{}, fmt.Errorf("%d workspaces there are labelled %q: rename all but one", n, label)
 	}
 }
 

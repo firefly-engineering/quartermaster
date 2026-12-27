@@ -32,12 +32,13 @@
 // publisher (sendback.go), and Rework, a record's second checkout, always a
 // clone, and its agent, which may only read the first (rework.go). offhost.go is what an
 // environment that keeps the run's checkout itself, a vm, makes of the one on the host. environment.go decides whether
-// a run's agent is in a boundary (Boxed), what its environment refuses (Unfit, and
+// a run's agent is in a boundary (Boxed) and its work published from outside (Published), what its environment refuses (Unfit, and
 // CheckEnvironments for `config check`), and its cap—a reviewer counted in the environment it
 // works in, held under the environment's own lock until the claim (ErrFull). machine.go picks the
 // machine and isolation a fresh dispatch goes to, by placement, chosen and held under the machines'
-// own locks ([ErrBusy] when none is free, [ErrElsewhere] for another machine than this one, not
-// built yet). optout.go decides whether a run's issue opts out of the stages (OptedOut), and
+// own locks ([ErrBusy] when none is free, [ErrElsewhere] for a run that would be isolated on another
+// machine than this one). away.go is a run there: its machine as a launch reaches it (spot), and its checkout, a
+// clone made from a bundle. optout.go decides whether a run's issue opts out of the stages (OptedOut), and
 // whether its first report may yet be reworked (MayRework).
 //
 // A fresh dispatch on a harness of kind claude names its agent's session, and a later one of the
@@ -65,6 +66,7 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
@@ -104,10 +106,9 @@ type Dispatcher struct {
 	Host         hosttools.Tools // rex, jj and git
 	Exe          string          // this worklog executable's path, for a closing line's note command; "" falls back to "worklog"
 	ClosingFlags config.Flags    // when non-zero, the --config and --vault flags a closing line tells an unsandboxed worker to pass to `worklog note` instead of the MCP tools
-	// cloneOn is where a clone is made (cloneWorkspace); nil is this one, with Host's programs. Only
-	// tests set it: the project's store is cloned by its path, so no other machine works until
-	// https://github.com/firefly-engineering/quartermaster/issues/727.
-	cloneOn machine.Machine
+	// Machines are the configured machines that are not this one, by name: where a run that goes to one
+	// gets its checkout and its tab (away.go).
+	Machines map[string]machine.Machine
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.
 	Beadwork tracker.Tracker
@@ -126,6 +127,8 @@ type Dispatcher struct {
 	Unattended bool
 	// patience is how long a fresh dispatch waits for its agent to start; zero is rex's own.
 	patience time.Duration
+	// wait bounds each wait for another machine, for a test; zero is each one's own.
+	wait time.Duration
 }
 
 // Result is a dispatch's outcome.
@@ -375,23 +378,31 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	case d.Config.Dispatch.WorkspaceRoot == "":
 		return Result{}, errors.New("dispatch.workspace_root is not set")
 	}
-	wsName := j.name()
-	ws := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName)
-	// A record whose run was reworked works in the rework's checkout: a dispatch again goes on
-	// there.
-	if at := checkoutPath(d.Config.Dispatch.WorkspaceRoot, j.repo, wsName+reworkSuffix); rec.WS == at {
-		wsName, ws = wsName+reworkSuffix, at
+	// The checkout's name, and its path on a machine whose checkouts are in root.
+	checkoutIn := func(root string) (name, ws string) {
+		name = j.name()
+		// A record whose run was reworked works in the rework's checkout: a dispatch again goes on
+		// there.
+		if at := checkoutPath(root, j.repo, name+reworkSuffix); rec.WS == at {
+			return name + reworkSuffix, at
+		}
+		return name, checkoutPath(root, j.repo, name)
 	}
 	// A record that ran before keeps its channel while it has headroom: an unblock goes back to
 	// the model that began the work.
 	l := &launch{
-		id: rec.ID, repo: j.repo, ws: ws, pane: rec.Pane, prevWS: rec.WS, rec: rec,
+		id: rec.ID, repo: j.repo, pane: rec.Pane, paneOn: rec.PaneMachine, prevWS: rec.WS, rec: rec,
 		tier: rec.Tier, previous: channel.Previous{Model: rec.Model, Harness: rec.Harness},
 		unattended: d.Unattended, role: config.RoleImplement,
 	}
 	if j.back != nil {
-		// ws, not rec.WS: it is where the agent goes, and what would be made anew.
-		if err := checkRunCheckout(ws); err != nil {
+		home, err := d.spot(machineOf(d.Config, rec.Machine))
+		if err != nil {
+			return Result{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+		}
+		// Its path, not rec.WS: it is where the agent goes, and what would be made anew.
+		_, ws := checkoutIn(home.root)
+		if err := home.checkRunCheckout(ctx, ws); err != nil {
 			return Result{}, fmt.Errorf("%s: not sent back: %w: dispatch it `fresh` to start over", rec.ID, err)
 		}
 		// It goes on with the refused run, where that was claimed; any other dispatch starts one anew.
@@ -404,11 +415,20 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	release := at.release
 	defer func() { release() }() // when nothing was claimed
 	l.claimed, l.chosen, l.machine = at.claimed, at.chosen, at.machine
+	there, err := d.spot(at.machine)
+	if err != nil {
+		return Result{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+	}
+	wsName, ws := checkoutIn(there.root)
+	l.ws = ws
 	place := d.Config.Place(j.repo, l.claimed)
+	// published is Published of the run on a harness: its agent reports, and publishes nothing itself.
+	published := func(harness string) bool { return there.away || place.Boxed(harness) }
 	// Where the run was, when that is an environment that keeps its checkout itself and the run moves to
 	// another: its work there is brought along, and what is left there goes once the run is claimed anew.
+	// No run moves between machines, so one on another machine was in none.
 	var from *environment.Placed
-	if was := PlacedOf(rec, ws); rec.WS == ws && environment.Named(was.Claimed) && d.offHost(was) {
+	if was := PlacedOf(rec, ws); !there.away && rec.WS == ws && environment.Named(was.Claimed) && d.offHost(was) {
 		from = &was
 	}
 	sandboxCheckout, bundled, offHost := "", false, false
@@ -419,14 +439,14 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		// The publisher's send-back goes on with a run, under the run lock, as a later stage does:
 		// neither is refused at the cap, whose lock is never taken under that one (spec §7). On a
-		// machine, its cap takes the place of its environments', and place holds it.
+		// machine, its cap takes the place of its environments', and place sees to it.
 		if at.machine == "" && !j.back.byPublisher() {
 			if release, err = d.admit(ctx, place.Name, rec); err != nil {
 				release = func() {}
 				return err
 			}
 		}
-		boxed := place.Boxed(on.HarnessName)
+		boxed := published(on.HarnessName)
 		if offHost = boxed && d.offHost(d.placed(l)); offHost {
 			if err := d.untouched(rec, ws, place.Claim(on.HarnessName)); err != nil {
 				return fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
@@ -436,7 +456,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		if from != nil && from.Claimed == place.Claim(on.HarnessName) {
 			from = nil // it stays there
 		}
-		if boxed {
+		if boxed && !there.away {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
 		}
 		if sandboxCheckout == config.CheckoutWorkspace {
@@ -476,6 +496,17 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	defer func() { madeOver(false) }()
 	brought := false
 	l.prepare = func(on channel.Resolved) (reused bool, err error) {
+		if there.away {
+			if reused, err = d.awayWorkspace(ctx, there, mainCheckout, ws, wsName); err != nil {
+				return false, err
+			}
+			res.Reused, bundled = reused, reused
+			made, unclaimed = !reused, true
+			if reused {
+				err = d.awayAgain(ctx, there, mainCheckout, ws, j.back.byPublisher())
+			}
+			return reused, err
+		}
 		boxed := place.Boxed(on.HarnessName)
 		if offHost && !l.kept {
 			if madeOver, err = making(ctx, ws); err != nil {
@@ -541,11 +572,11 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 					return "", err
 				}
 			}
-			// The publisher, who has a run reviewed, takes only a sandboxed one; one sent back always is.
-			owed := was.NextOwesReview(stages.Review != nil && place.Boxed(a.Harness), j.back != nil)
+			// The publisher, who has a run reviewed, takes only a published one; one sent back always is.
+			owed := was.NextOwesReview(stages.Review != nil && published(a.Harness), j.back != nil)
 			prev, err = tx.Claim(rec.ID, summary, date, func(r *record.Record) {
 				r.StartRun()
-				r.SetPane(a.Pane) // before ws is set
+				r.SetPane(a.Pane, a.PaneMachine) // before ws is set
 				r.WorkIn(ws)
 				r.Environment, r.Machine = place.Claim(a.Harness), at.machine
 				r.ReviewOwed = owed
@@ -569,7 +600,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		release() // the run is counted from here
 		release = func() {}
 		l.closing = send.Closing(send.Item(rec.ID), res.Path, d.Exe, d.ClosingFlags)
-		if place.Boxed(a.Harness) {
+		if published(a.Harness) {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 			// The run's first report is judged from the record as claimed.
 			if (publish.Run{Progress: claimed.Progress(), Stages: stages, OptedOut: optedOut}).WillRework() {
@@ -593,7 +624,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				aside = &asideReport{}
 				aside.back, err = a.line.SetAside(ctx)
 			} else {
-				aside, err = setReportAside(ws)
+				aside, err = there.setAside(ctx, ws)
 			}
 			if err != nil {
 				// One set aside by a command whose answer was lost goes back too.
@@ -610,6 +641,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 
 	a, err := d.launch(ctx, l)
 	checkoutLeft := "workspace " + ws + " is left in place"
+	if there.away {
+		checkoutLeft += " on machine " + there.name
+	}
 	if err != nil && offHost && made {
 		// No agent wrote in it, and one left with no claim could not be told from another's (untouched).
 		if rerr := os.RemoveAll(ws); rerr != nil {
@@ -668,11 +702,10 @@ func (e *stillRunning) Unwrap() error { return e.kept }
 // under CloseTab's guards, and returns the tab it closed. A marker with no ws= records a session
 // send's pane, never closed. It refuses while that agent is working or blocked (*stillRunning),
 // and while its tab stays for any other reason.
-func (d Dispatcher) closePrevious(ctx context.Context, id, pane, ws string) (string, error) {
+func closePrevious(ctx context.Context, c rex.Client, id, pane, ws string) (string, error) {
 	if pane == "" || ws == "" {
 		return "", nil
 	}
-	c := d.client()
 	tab, err := CloseTab(ctx, c, c.AgentList, pane, ws)
 	var kept *Kept
 	switch {
@@ -688,8 +721,8 @@ func (d Dispatcher) closePrevious(ctx context.Context, id, pane, ws string) (str
 // suffix gives (send.IsAgentName), whatever their counter and whatever the item records, under
 // CloseTab's guards in ws. It returns the tabs it closed, joined by ", ". It refuses while one
 // is working or blocked, naming its pane, and while a tab stays for any other reason.
-func (d Dispatcher) closeNamed(ctx context.Context, id, repo, suffix, ws string) (string, error) {
-	c := d.client()
+func (d Dispatcher) closeNamed(ctx context.Context, at spot, id, repo, suffix, ws string) (string, error) {
+	c := at.rex
 	all, err := c.AgentList(ctx)
 	if err != nil {
 		return "", err
@@ -699,8 +732,18 @@ func (d Dispatcher) closeNamed(ctx context.Context, id, repo, suffix, ws string)
 		// The name alone is not enough: another owner's repo of the same name has agents named
 		// alike. The agent must also sit in ws or under it. One reporting no cwd cannot be placed,
 		// so it does not match; the counter keeps its name apart.
-		if a.Name == "" || a.Cwd == "" || !send.IsAgentName(a.Name, repo, suffix) ||
-			!send.Within(resolvePath(ws), resolvePath(a.Cwd)) {
+		if a.Name == "" || a.Cwd == "" || !send.IsAgentName(a.Name, repo, suffix) {
+			continue
+		}
+		cwd := a.Cwd
+		if !at.away {
+			cwd = resolvePath(cwd)
+		}
+		real, err := at.real(ctx, ws)
+		if err != nil {
+			return "", err
+		}
+		if !send.Within(real, cwd) {
 			continue
 		}
 		tab, err := CloseTab(ctx, c, c.AgentList, a.Pane, ws)

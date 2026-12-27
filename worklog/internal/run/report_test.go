@@ -62,7 +62,7 @@ func boxedBy(harnesses map[string]config.Harness) func(*record.Record) bool {
 
 func sandboxedDeps(t *testing.T, git Runner) Deps {
 	d := Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
-		Settings: Settings{Boxed: boxedBy(map[string]config.Harness{
+		Settings: Settings{Published: boxedBy(map[string]config.Harness{
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
 		})}}

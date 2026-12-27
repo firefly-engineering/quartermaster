@@ -51,7 +51,7 @@ func (r *Record) Reopen(by Requester, prOpen bool) error {
 		}
 	}
 	r.State, r.Summary, r.Links, r.Closed, r.Next = note.Todo, "", nil, "", 0
-	r.SetPane("") // before the run, whose ws it reads, is cleared
+	r.SetPane("", "") // before the run, whose ws it reads, is cleared
 	r.reopen(prOpen)
 	r.WaitingSince, r.LeftTriage, r.Acked = "", false, false
 	if by == ByBosun {

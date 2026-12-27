@@ -150,6 +150,8 @@ func (f *Fake) runScript(_ context.Context, c machine.Command) (stdout, stderr [
 		}
 	case machine.MkdirInScript:
 		return f.runMkdirIn(args)
+	case machine.RenameScript:
+		return f.runRename(args[0], args[1])
 	case machine.LookScript:
 		for _, at := range args {
 			stdout = append(stdout, f.look(at)...)
@@ -201,6 +203,29 @@ func (f *Fake) runMkdirIn(args []string) (_, stderr []byte, code int) {
 			return nil, []byte(at + " is not a directory"), 1
 		}
 	}
+	return nil, nil, 0
+}
+
+// runRename is machine.RenameScript. f.mu is held.
+func (f *Fake) runRename(from, to string) (_, stderr []byte, code int) {
+	from, to = f.real(from, false), f.real(to, false)
+	if _, there := f.files[to]; there {
+		return nil, []byte(to + " is there already"), 1
+	}
+	x, there := f.files[from]
+	if !there {
+		return nil, []byte(from + ": no such file or directory"), 1
+	}
+	if err := f.put(to, x); err != nil {
+		return nil, []byte(err.Error()), 1
+	}
+	for at, x := range f.files {
+		if rest, under := strings.CutPrefix(at, from+"/"); under {
+			f.files[to+"/"+rest] = x
+			delete(f.files, at)
+		}
+	}
+	delete(f.files, from)
 	return nil, nil, 0
 }
 

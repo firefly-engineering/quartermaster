@@ -31,10 +31,10 @@ func inConfig(t *testing.T, d *Deps, now string) {
 		cfg.Projects.Repos[repo] = p
 	}
 	git, state := d.Git, t.TempDir()
-	d.Boxed = func(r *record.Record) bool { return dispatch.Boxed(cfg, r) }
+	d.Published = func(r *record.Record) bool { return dispatch.Boxed(cfg, r) }
 	d.Environment = sandbox.Environments(cfg, hosttools.Tools{
 		Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return git(ctx, args...) },
-	}, func(string) sandbox.Paths { return sandbox.Paths{Dir: state} })
+	}, func(string) sandbox.Paths { return sandbox.Paths{Dir: state} }, nil, "")
 }
 
 // claimedIn has record id say it was claimed in environment.

@@ -32,7 +32,7 @@ func (d Dispatcher) workspace(ctx context.Context, key, project, ws, name, sandb
 	_, statErr := os.Lstat(ws)
 	switch {
 	case sandbox == config.CheckoutClone && statErr != nil:
-		return d.cloneWorkspace(ctx, project, ws, name)
+		return d.cloneWorkspace(ctx, machine.Local(d.Host), project, ws, name)
 	case sandbox == config.CheckoutWorkspace:
 		if err := config.CheckCheckout(key, sandbox, project); err != nil {
 			return false, err
@@ -212,16 +212,8 @@ func (d Dispatcher) run(ctx context.Context, what string, bin hosttools.Exec, di
 	return string(out), command.Failure(what, args[:min(len(args), 4)], err)
 }
 
-// machine is where a clone is made.
-func (d Dispatcher) machine() machine.Machine {
-	if d.cloneOn != nil {
-		return d.cloneOn
-	}
-	return machine.Local(d.Host)
-}
-
-// there runs program with args in dir on the machine a clone is made on, and returns its stdout.
-func (d Dispatcher) there(ctx context.Context, program, dir string, args ...string) (string, error) {
-	out, err := d.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
+// there runs program with args in dir on m, and returns its stdout.
+func there(ctx context.Context, m machine.Machine, program, dir string, args ...string) (string, error) {
+	out, err := m.Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
 	return string(out), command.Failure(program, args[:min(len(args), 4)], err)
 }

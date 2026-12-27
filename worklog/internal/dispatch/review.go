@@ -38,7 +38,13 @@ type ReviewRun struct {
 	Repo        string // the project, owner/repo
 	WS          string // the run's checkout, which the reviewer reads and never writes
 	Environment string // the one the run was claimed in, as its record keeps it
-	Pane        string // the run's worker's pane, whose tab closes first; "" for none
+	Machine     string // the one its checkout is on, likewise; the reviewer works on this one
+	// Tree is, for a run on another machine, the copy here of its commits, which the reviewer reads in
+	// WS's place; "" for any other. Its path ends as WS does, in the run's project and name.
+	Tree string
+	Pane string // the pane of the run's agent before, whose tab closes first; "" for none
+	// PaneMachine is the machine that pane is on, as its record keeps it.
+	PaneMachine string
 	Prompt      string // what to judge; ClosingReviewer follows it
 	// GitDir is a repository that has the run's commits, and Top the one under review: what WS is brought
 	// to first when the run's environment keeps its checkout itself.
@@ -68,7 +74,7 @@ type Doc struct {
 // no record.
 func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 	l := &launch{
-		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, pane: r.Pane, prevWS: r.WS,
+		id: r.ID, repo: r.Repo, ws: cmp.Or(r.Tree, r.WS), claimed: r.Environment, pane: r.Pane, paneOn: r.PaneMachine, prevWS: r.WS, workers: r.Machine,
 		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,
 		review: true, prompt: r.Prompt, closing: ClosingReviewer(r.Answered != nil),
 	}

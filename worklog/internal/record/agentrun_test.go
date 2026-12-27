@@ -13,7 +13,7 @@ import (
 // fullRun is a run with every field set, in phase p.
 func fullRun(p Phase) AgentRun {
 	return AgentRun{
-		Pane: "p", WS: "/ws/1", Environment: "box", Machine: "ash", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
+		Pane: "p", PaneMachine: "shirka", WS: "/ws/1", Environment: "box", Machine: "ash", Model: "m", Harness: "h", Session: "s", Account: "a", Report: "beef",
 		Phase: p, Stage: StageReview, ReviewOwed: true, Rework: &runlog.Rework{Outcome: runlog.ReworkKept, Report: "abc"}, SpareWS: "/ws/2", SpareEnvironment: "old",
 		ReviewRound: 2, Recommendations: []runlog.ReviewItem{item(2, 2)}, AdviceNotKept: 3, Earlier: []runlog.ReviewItem{item(1, 1)}, ConflictRound: 1,
 		Decisions: []runlog.Decision{{Name: runlog.NothingNew}}, Gate: runlog.GateReview, ReviewerStopped: "gone",
@@ -49,7 +49,7 @@ func TestWhatOutlivesARun(t *testing.T) {
 		}
 	}
 	const (
-		marker  = "Pane WS Environment Machine Model Harness Session Account"
+		marker  = "Pane PaneMachine WS Environment Machine Model Harness Session Account"
 		pushed  = "Branches Forced Followups"
 		agent   = " Blocked Unattended"
 		loop    = "ReviewOwed Rework SpareWS SpareEnvironment ReviewRound Recommendations AdviceNotKept Earlier ConflictRound Decisions "
@@ -211,7 +211,7 @@ func TestEnvironmentOutlivesItsCheckoutNoLonger(t *testing.T) {
 			t.Errorf("%s: the first in %q, the rework in %q, want %q and %q", when, of("/ws/1"), of("/ws/1-rework"), first, rework)
 		}
 	}
-	r.StartRework("/ws/1-rework")
+	r.StartRework("/ws/1-rework", "")
 	kept("in a rework", "box", "box")
 	r.BackToFirst(&runlog.Rework{Outcome: runlog.ReworkKept})
 	kept("back to the first", "box", "box")

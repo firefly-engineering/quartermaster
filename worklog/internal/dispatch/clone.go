@@ -50,9 +50,13 @@ func reportDir(ws string) (there bool, err error) {
 // Nil is none.
 type asideReport struct {
 	report, aside string
+	m             machine.Machine // the other machine it is on; nil is this one
 	// back puts back one that the run's environment set aside, in a checkout it keeps itself.
 	back func(context.Context) error
 }
+
+// asideSuffix ends the name of a report set aside.
+const asideSuffix = ".sent-back"
 
 // setReportAside renames ws's report, following no link, as removeReport. It returns nil when there is
 // none.
@@ -61,7 +65,7 @@ func setReportAside(ws string) (*asideReport, error) {
 		return nil, err
 	}
 	report := filepath.Join(ws, publish.ReportFile)
-	a := &asideReport{report: report, aside: report + ".sent-back"}
+	a := &asideReport{report: report, aside: report + asideSuffix}
 	if err := os.RemoveAll(a.aside); err != nil { // the worker may have made anything there
 		return nil, err
 	}
@@ -80,13 +84,19 @@ func (a *asideReport) restore(ctx context.Context) error {
 		return nil
 	case a.back != nil:
 		return a.back(context.WithoutCancel(ctx))
+	case a.m != nil:
+		return a.restoreAway()
 	}
 	return os.Rename(a.aside, a.report)
 }
 
 // discard deletes it. One that stays is harmless: nothing reads it, and the next set aside replaces it.
 func (a *asideReport) discard() {
-	if a != nil && a.back == nil {
+	switch {
+	case a == nil || a.back != nil:
+	case a.m != nil:
+		_ = machine.Undo(context.Background(), a.m, a.aside)
+	default:
 		_ = os.RemoveAll(a.aside)
 	}
 }
@@ -100,13 +110,12 @@ func IsJJ(dir string) bool { return checkout.IsJJ(dir) }
 // jj when the project has .jj, else on a new git branch name (a jj clone makes no bookmark: the
 // worker does). ws must be free: a checkout already there is workspace's to reuse.
 //
-// Everything done at ws goes through d's machine (ADR 0033). What project is, is read on this one, the
-// main machine; its store is cloned by its path, so for now the machine must be the main one too.
+// Everything done at ws goes through m, this machine (ADR 0033), whose store is cloned by its path: a run
+// on another one gets awayClone's.
 //
 // A fresh dispatch needs the main checkout (its origin and its trunk are read from it), so there
 // is no network clone to fall back on.
-func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string) (reused bool, err error) {
-	m := d.machine()
+func (d Dispatcher) cloneWorkspace(ctx context.Context, m machine.Machine, project, ws, name string) (reused bool, err error) {
 	if there, err := machine.Exists(ctx, m, ws); err != nil {
 		return false, err
 	} else if there {
@@ -129,7 +138,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		return false, err
 	}
 	git := func(args ...string) error {
-		_, err := d.there(ctx, "git", filepath.Dir(ws), args...)
+		_, err := there(ctx, m, "git", filepath.Dir(ws), args...)
 		return err
 	}
 	steps := []func() error{
@@ -144,16 +153,21 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		// Detach at trunk and clear any local branch git clone copied from store's HEAD, any
 		// origin/qm/* ref, and the stale origin/HEAD before setting origin/HEAD and running jj init.
 		func() error { return git("-C", ws, "checkout", "--quiet", "--detach", trunk) },
-		func() error { return d.clearCloneRefs(ctx, ws) },
+		func() error { return clearCloneRefs(ctx, m, ws) },
 		// Point origin/HEAD at project's default branch on origin so jj git init sets trunk() to
 		// <default>@origin with no warning.
-		func() error { return d.setOriginHead(ctx, cloneTarget{project, store, ws, trunk, isJJ}) },
+		func() error {
+			return d.setOriginHead(ctx, m, ws, cloneTarget{project: project, store: store, trunk: trunk, isJJ: isJJ,
+				refs: func(args ...string) (string, error) {
+					return there(ctx, m, "git", ws, append([]string{"-C", ws}, args...)...)
+				}})
+		},
 	}
 	if isJJ {
 		steps = append(steps, func() error {
 			// Making the clone writes an empty working-copy commit; dropping signing keeps it
 			// from asking a locked signing agent. The publisher signs what it publishes.
-			_, err := d.there(ctx, "jj", ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
+			_, err := there(ctx, m, "jj", ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
 			return err
 		})
 	} else {
@@ -168,25 +182,27 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 	return false, nil
 }
 
-// cloneTarget bundles the project and clone paths used while configuring a fresh clone's refs.
+// cloneTarget is the project a clone is made of, and refs, git run where its origin's branches are read:
+// in the clone, or in the project's store.
 type cloneTarget struct {
-	project, store, ws, trunk string
-	isJJ                      bool
+	project, store, trunk string
+	isJJ                  bool
+	refs                  func(args ...string) (string, error)
 }
 
 // setOriginHead points the clone's refs/remotes/origin/HEAD at project's default branch on origin
 // when one can be identified; clearCloneRefs has already removed any stale one.
-func (d Dispatcher) setOriginHead(ctx context.Context, c cloneTarget) error {
+func (d Dispatcher) setOriginHead(ctx context.Context, m machine.Machine, ws string, c cloneTarget) error {
 	branch := d.defaultBranch(ctx, c)
 	if branch == "" {
 		return nil
 	}
-	_, err := d.there(ctx, "git", c.ws, "-C", c.ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
+	_, err := there(ctx, m, "git", ws, "-C", ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
 	return err
 }
 
 // defaultBranch identifies project's default branch on origin, verified to exist under
-// refs/remotes/origin/ in c.ws. For a jj project, its trunk() alias takes precedence over git's
+// refs/remotes/origin/ by c.refs. For a jj project, its trunk() alias takes precedence over git's
 // origin/HEAD (which may be stale); candidates matching c.trunk are preferred, then any origin
 // branch at c.trunk (preferring main, master, trunk).
 func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
@@ -194,7 +210,7 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 		if b == "" || strings.HasPrefix(b, "qm/") {
 			return "", false
 		}
-		out, err := d.there(ctx, "git", c.ws, "-C", c.ws, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
+		out, err := c.refs("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
 		if err != nil {
 			return "", false
 		}
@@ -226,7 +242,7 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 			fallback = b
 		}
 	}
-	out, err := d.there(ctx, "git", c.ws, "-C", c.ws, "for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
+	out, err := c.refs("for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
 	if err == nil {
 		var branches []string
 		for _, line := range strings.Split(out, "\n") {
@@ -267,17 +283,17 @@ func trunkAliasBranch(s string) string {
 
 // clearCloneRefs deletes every local branch (refs/heads/*), any origin qm/* ref, and the stale
 // refs/remotes/origin/HEAD in ws. HEAD must be detached.
-func (d Dispatcher) clearCloneRefs(ctx context.Context, ws string) error {
-	if _, err := d.there(ctx, "git", ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
+func clearCloneRefs(ctx context.Context, m machine.Machine, ws string) error {
+	if _, err := there(ctx, m, "git", ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
 		return err
 	}
-	out, err := d.there(ctx, "git", ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
+	out, err := there(ctx, m, "git", ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if ref := strings.TrimSpace(line); ref != "" {
-			if _, err := d.there(ctx, "git", ws, "-C", ws, "update-ref", "-d", ref); err != nil {
+			if _, err := there(ctx, m, "git", ws, "-C", ws, "update-ref", "-d", ref); err != nil {
 				return err
 			}
 		}

@@ -34,10 +34,15 @@ func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command stri
 
 // Environments are cfg's environments: playpen's for the projects that name none, and one for each
 // [environment.<name>] of kind playpen or host. One of kind vm is not among them: package vm's are for
-// the caller to add. at is where playpen's finds its programs, given its command.
-func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Set {
+// the caller to add. at is where playpen's finds its programs, given its command. machines are the
+// configured machines that are not this one, by name, and temp a directory for what is collected from them.
+func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths, machines map[string]machine.Machine, temp string) environment.Set {
 	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
-		Name: func(repo, claimed string) string { return cfg.Place(repo, claimed).Name }, Reviews: cfg.ReviewEnvironment}
+		Name: func(repo, claimed string) string { return cfg.Place(repo, claimed).Name }, Reviews: cfg.ReviewEnvironment,
+		Away: cfg.Elsewhere, Elsewhere: map[string]environment.Environment{}}
+	for name, m := range machines {
+		out.Elsewhere[name] = away{cfg: cfg, name: name, m: m, host: host, temp: temp}
+	}
 	for name, e := range cfg.Environment {
 		switch e.Kind {
 		case config.KindPlaypen:

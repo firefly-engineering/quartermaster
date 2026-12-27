@@ -78,7 +78,7 @@ the developer, and stand from its merge:
 - **Accepting `host` costs a project its rework and review stages**, for all its runs, those that get
   playpen included: the config does not load with both. The stages need a boundary, and are configured
   per project, while the isolation is now chosen per run. Applying them to the runs that got a boundary
-  is the alternative, not taken here.
+  is the alternative, not taken here. (Narrowed below: it holds for this machine's host alone.)
 - **A run starts only on a harness its machine declares**, and a machine with none for the run's tier
   cannot take it. A machine that declares no harness has not said, and any may start there. A reviewer
   is not held to it.
@@ -101,3 +101,26 @@ the developer, and stand from its merge:
 "A `vm` that is accepted and offered is chosen, and refused" ends with
 [#748](https://github.com/firefly-engineering/quartermaster/issues/748): it is chosen like any other
 isolation, for a harness that can run in one, and `config check` no longer names it.
+
+## Amendment: the stages go with another machine's host (2026-12-27)
+
+The first run on another machine
+([#727](https://github.com/firefly-engineering/quartermaster/issues/727)) works on its bare host, and is
+collected, reviewed and published from the main machine as a sandboxed run is. The rule above, that
+accepting `host` costs a project its stages, would have left every such run unreviewed. So:
+
+- **A project may have a rework and a review stage and accept `host`, when only other machines can give it
+  one.** The config refuses the two together only if this machine is in the project's pool and declares
+  `host`: a bare run here publishes its own work, and goes through no stage.
+- **The check does not look at what the project needs.** It refuses a project whose runs a playpen here would
+  take first, as whether one does depends on more than the config says. Such a project leaves `host` out of
+  this machine's capabilities, or this machine out of its pool.
+- **Its reviewer still needs a playpen here**, so a review's tier must have a channel playpen can run, and a
+  rework's one that can work on another machine.
+- **A rework there can write in the first implementation**, which [ADR
+  0029](0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md) gives it read-only: nothing on a
+  bare host enforces that, and only its prompt asks for it. So the record keeps the commits of the first's changes as the rework
+  begins, beside the hash of its report, and a run that goes back to the first is refused when either is another by then. What the second agent
+  changes there cannot be published as the first's, but it can spoil it.
+- **A checkout left on this machine's host is not covered.** A record goes back to it whatever its project
+  says since, and that run goes through no stage, as when it was first claimed.

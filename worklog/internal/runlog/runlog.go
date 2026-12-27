@@ -86,6 +86,10 @@ type Rework struct {
 	Reason  string `yaml:"reason,omitempty"` // why the first was kept, or the report refused
 	// Report is the hash of the first implementation's report, as applied.
 	Report string `yaml:"report,omitempty"`
+	// Heads are the commits of the first implementation's changes when the rework began, bottom first,
+	// separated by a space, for a run whose first checkout nothing keeps the second agent from writing in:
+	// one on another machine. "" is any other's, and that of a run an agent went on with since.
+	Heads string `yaml:"heads,omitempty"`
 }
 
 // The decisions of a run (ADR 0030, spec §9.2), by the name its record and the config know each by.

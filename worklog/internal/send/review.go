@@ -21,7 +21,7 @@ func (s Sender) openReview(ctx context.Context, date string, r *record.Record) (
 	c := s.client()
 	var ws Workspace
 	var cwd string
-	if r.Pane != "" {
+	if r.Pane != "" && !s.Config.Elsewhere(r.PaneMachine) {
 		p, err := c.PaneGet(ctx, r.Pane)
 		switch {
 		case err == nil:

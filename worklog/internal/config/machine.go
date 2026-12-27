@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/placement"
 )
@@ -23,6 +25,10 @@ type Machine struct {
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring it
 	// to, whatever their environments; 0 is no cap.
 	Max int `toml:"max"`
+	// WorkspaceRoot is the directory there that holds its runs' checkouts, as Dispatch.WorkspaceRoot is on
+	// this machine, whose own table has none: an absolute path, as nothing here knows that machine's home.
+	// A dispatch there is refused without it.
+	WorkspaceRoot string `toml:"workspace_root"`
 }
 
 // DefaultNeedsLabelPrefix is the built-in `[dispatch] needs_label_prefix`.
@@ -42,6 +48,31 @@ func (c Config) MainMachine() string {
 		}
 	}
 	return ""
+}
+
+// Elsewhere reports whether a run whose record keeps machine is on another machine than this one. A name
+// that is not configured is: which machine it was is not known, and this one's disk and panes are then
+// not to be taken for that run's.
+func (c Config) Elsewhere(machine string) bool {
+	m, ok := c.Machine[machine]
+	return machine != "" && (!ok || m.Rex != "")
+}
+
+// CanGoElsewhere is why a run on harness cannot work on another machine, nil when it can. An agent there
+// has no playpen to authenticate it: it is handed its account's minted tokens in its environment, which
+// claude alone reads them from.
+func (c Config) CanGoElsewhere(harness string) error {
+	h := c.Harness[harness]
+	a := c.Account[h.AccountName()]
+	switch {
+	case h.Kind == quota.KindAntigravity:
+		return fmt.Errorf("harness %s cannot run on another machine: one of kind %s gets its token from playpen's proxy, never from its environment", harness, h.Kind)
+	case h.Kind != quota.KindClaude:
+		return fmt.Errorf("harness %s cannot run on another machine: one of kind %s cannot be handed a minted token", harness, h.Kind)
+	case noProgram(a.ModelMinter) || noProgram(a.GitHubMinter):
+		return fmt.Errorf("harness %s cannot run on another machine: account.%s needs both model_minter and github_minter, for the tokens it is handed there", harness, h.AccountName())
+	}
+	return nil
 }
 
 // Pool is the machines repo's runs may go to, in the project's order: this one alone, by its name or
@@ -79,7 +110,8 @@ func (c Config) Placed(repo string) bool {
 // Candidate is the machine called name as package placement takes it, with nothing running and
 // answering. This machine with no name has all a machine can have but what nobody said of it: its
 // system and its architecture. Runs start only on the harnesses a machine declares; one that declares
-// none has not said, and may start them on any.
+// none has not said, and may start them on any. Another machine than this one has only those that can go
+// there (CanGoElsewhere).
 func (c Config) Candidate(name string) placement.Machine {
 	all := slices.Sorted(maps.Keys(c.Harness))
 	if name == "" {
@@ -91,7 +123,24 @@ func (c Config) Candidate(name string) placement.Machine {
 	if len(declared) == 0 {
 		declared = all
 	}
+	if m.Rex != "" {
+		declared = slices.DeleteFunc(slices.Clone(declared), func(h string) bool { return c.CanGoElsewhere(h) != nil })
+	}
 	return placement.Machine{Name: name, Capabilities: m.Capabilities, Harnesses: declared, Max: m.Max, Answers: true}
+}
+
+// bareHere reports whether a new run of repo may be given this machine's bare host: the project accepts it
+// and this machine is in its pool and offers it. Its needs are not looked at, so it holds for a project
+// whose runs a playpen here takes first.
+func (c Config) bareHere(repo string) bool {
+	return slices.Contains(c.Isolations(repo), KindHost) && slices.ContainsFunc(c.Pool(repo), func(name string) bool {
+		return !c.Elsewhere(name) && slices.Contains(c.Candidate(name).Capabilities, KindHost)
+	})
+}
+
+// bareElsewhere reports whether a new run of repo may be given a bare host, and only another machine's.
+func (c Config) bareElsewhere(repo string) bool {
+	return slices.Contains(c.Isolations(repo), KindHost) && !c.bareHere(repo)
 }
 
 // ClaimOf is what a run of repo isolated as kind is claimed in: the environment its project names
@@ -125,6 +174,10 @@ func validateMachines(cfg Config) error {
 			return fmt.Errorf("%s.rex %q: machine.%q is that host already", at, m.Rex, other)
 		case m.Max < 0:
 			return fmt.Errorf("%s.max is %d: want 0 (no cap) or more", at, m.Max)
+		case m.WorkspaceRoot != "" && m.Rex == "":
+			return fmt.Errorf("%s.workspace_root is for a machine with a rex host: this one's is dispatch.workspace_root", at)
+		case m.WorkspaceRoot != "" && (!path.IsAbs(m.WorkspaceRoot) || path.Clean(m.WorkspaceRoot) != m.WorkspaceRoot || m.WorkspaceRoot == "/"):
+			return fmt.Errorf("%s.workspace_root %q: want the absolute path of a directory on that machine, with no ~, .. or trailing slash", at, m.WorkspaceRoot)
 		}
 		hosts[m.Rex] = name
 		if err := oneOf(at+".capabilities", "a capability", m.Capabilities, known); err != nil {
@@ -160,8 +213,9 @@ func validateMachines(cfg Config) error {
 		if slices.Contains(p.Isolation, KindVM) && cfg.Environment[p.Environment].Kind != KindVM {
 			return fmt.Errorf("%s.isolation: %q needs the project's environment to name one of that kind, whose guests it is", at, KindVM)
 		}
-		if st := cfg.StagesFor(key); slices.Contains(p.Isolation, KindHost) && (st.Rework != nil || st.Review != nil) {
-			return fmt.Errorf("%s: its runs have stages, which only a run inside a boundary goes through, and its isolation lists %q: set stages = {} (and no publish.review, its deprecated form) or leave it out", at, KindHost)
+		if st := cfg.StagesFor(key); (st.Rework != nil || st.Review != nil) && cfg.bareHere(key) {
+			return fmt.Errorf("%s: its runs have stages, and its isolation lists %q, which this machine, in its pool, offers: a run on this machine's host publishes its own work and goes through none. "+
+				"Set stages = {} (and no publish.review, its deprecated form), leave %[2]q out of the isolation or of this machine's capabilities, or have a pool of other machines alone", at, KindHost)
 		}
 	}
 	return nil

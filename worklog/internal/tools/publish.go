@@ -26,15 +26,17 @@ func (d Deps) runs(date string) run.Deps {
 		Tracker: d.router(), Rex: d.Host.Rex,
 		JJ: run.Command("jj", d.Host.JJ), Git: run.Command("git", d.Host.Git), GH: ghRunner(d),
 		Projects: d.Config.Projects, Environment: d.Environment,
-		Settings: run.Settings{Boxed: d.boxed, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
+		Settings: run.Settings{Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,
 			OptOutLabel: d.Config.Stages.OptOutLabel, Format: d.Format, Store: d.records(), Date: date,
 			PublisherDir: d.PublisherDir, Review: agents.Review, Respond: agents.Stage, Rework: agents.Rework, SendBack: agents.SendBackConflict,
 			Decisions: run.Decisions{Module: d.Decisions, WorthReworking: d.Config.Decisions.WorthReworking, NothingNew: d.Config.Decisions.NothingNew}},
 	}
 }
 
-// boxed reports whether r's run is sandboxed (dispatch.Boxed).
-func (d Deps) boxed(r *record.Record) bool { return dispatch.Boxed(d.Config, r) }
+// published, away and paneAway are dispatch's, by the configuration.
+func (d Deps) published(r *record.Record) bool       { return dispatch.Published(d.Config, r) }
+func (d Deps) away(r *record.Record, ws string) bool { return dispatch.Away(d.Config, r, ws) }
+func (d Deps) paneAway(r *record.Record) bool        { return dispatch.PaneAway(d.Config, r) }
 
 // ghRunner runs gh to publish, and reads refresh's rate-limit budget; nil when gh was not found,
 // so a refresh without gh warns of nothing here.

@@ -18,7 +18,7 @@ import (
 // a later call.
 func (r Reconciler) CloseRead(ctx context.Context, s *record.Store, date, tool string, of func(*record.Record) bool) (applied []Applied, skipped []Skipped, err error) {
 	// A record that does not read is the caller's warning.
-	read := func(rec *record.Record) bool { return rec.ReadAgentsPane() && of(rec) }
+	read := func(rec *record.Record) bool { return rec.ReadAgentsPane() && !r.paneAway(rec) && of(rec) }
 	recs, _ := s.List(read)
 	if len(recs) == 0 {
 		return nil, nil, nil
@@ -34,7 +34,7 @@ func (r Reconciler) CloseRead(ctx context.Context, s *record.Store, date, tool s
 	for _, rec := range recs {
 		a := Applied{Applied: run.Applied{Item: rec.ID, Ref: refOf(rec)}, Pane: rec.Pane}
 		var reason string
-		if a.Tab, _, reason = g.closeTab(ctx, rec.Pane, rec.WS); reason != "" {
+		if a.Tab, _, reason = g.closeTab(ctx, rec); reason != "" {
 			skipped = append(skipped, Skipped{Item: a.Item, Ref: a.Ref, Reason: reason})
 			continue
 		}
@@ -53,7 +53,7 @@ func (r Reconciler) CloseRead(ctx context.Context, s *record.Store, date, tool s
 			if err != nil {
 				return "", err
 			}
-			if rec.Pane != a.Pane {
+			if rec.Pane != a.Pane || rec.PaneMachine != "" {
 				continue
 			}
 			rec.Pane = ""
