@@ -395,6 +395,7 @@ func TestExitErrorVerb(t *testing.T) {
 	}{
 		{[]string{"api", "call", "session.list", "{}"}, "rex api call session.list: gone"},
 		{[]string{"capture", "-s", sess, "-b", agent, "--trim", "--unwrap"}, "rex capture: gone"},
+		{[]string{"-S", "studio", "window", "new", "-s", sess}, "rex window new: gone"},
 		{[]string{"send-key", "-s", sess, "-b", agent, "enter"}, "rex send-key: gone"},
 		{[]string{"new", "web", "-c", "/src/web", "--json"}, "rex new: gone"},
 		{[]string{"window", "new", "-s", sess, "web", "-c", "/src/web"}, "rex window new: gone"},

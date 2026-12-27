@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // workspace makes ws, named name, the ref's workspace of project: with `jj workspace add`
@@ -177,9 +177,14 @@ func worktrees(out string) []worktree {
 // free makes ws's parent and checks nothing is at ws itself.
 func free(ws string) error {
 	if _, err := os.Lstat(ws); err == nil {
-		return fmt.Errorf("%s exists and is not the ref's workspace: move it away first", ws)
+		return taken(ws)
 	}
 	return os.MkdirAll(filepath.Dir(ws), 0o755)
+}
+
+// taken is a checkout refused because something else is at ws.
+func taken(ws string) error {
+	return fmt.Errorf("%s exists and is not the ref's workspace: move it away first", ws)
 }
 
 // samePath reports whether a and b name one directory, through symlinks.
@@ -200,14 +205,22 @@ func resolvePath(p string) string {
 // run runs bin, named what in errors, with args in dir, and returns its stdout.
 func (d Dispatcher) run(ctx context.Context, what string, bin hosttools.Exec, dir string, args ...string) (string, error) {
 	if bin == nil {
-		return "", fmt.Errorf("%s not found on PATH", what)
+		return "", machine.NotFound(what)
 	}
 	out, err := bin(ctx, dir, args...)
-	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-		return "", fmt.Errorf("%s %s: %s", what, strings.Join(args[:min(len(args), 4)], " "), exit.Message())
+	return string(out), machine.Failure(what, args[:min(len(args), 4)], err)
+}
+
+// machine is where a clone is made.
+func (d Dispatcher) machine() machine.Machine {
+	if d.Machine != nil {
+		return d.Machine
 	}
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", what, err)
-	}
-	return string(out), nil
+	return machine.Local(d.Host)
+}
+
+// there runs program with args in dir on the machine a clone is made on, and returns its stdout.
+func (d Dispatcher) there(ctx context.Context, program, dir string, args ...string) (string, error) {
+	out, err := d.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
+	return string(out), machine.Failure(program, args[:min(len(args), 4)], err)
 }

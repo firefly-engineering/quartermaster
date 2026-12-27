@@ -1,0 +1,184 @@
+package machine_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
+	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
+)
+
+// realDir is a new directory by its real path, as a command there sees it.
+func realDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func program(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "program")
+	if err := exectest.WriteScript(p, machinetest.Script); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// studio is a fake rex whose server stands in for another machine, and that machine.
+func studio(t *testing.T) (*rextest.Fake, machine.Machine, string) {
+	t.Helper()
+	home, temp := realDir(t), t.TempDir()
+	f := rextest.New(t)
+	f.Edit(func(s *rextest.State) { s.Home, s.Path = home, os.Getenv("PATH") })
+	return f, machine.Remote(f.Client(), "studio", temp), home
+}
+
+// The same table holds for the machine the worklog runs on, the fake, and one reached through rex.
+func TestContract(t *testing.T) {
+	t.Parallel()
+	t.Run("local", func(t *testing.T) {
+		t.Parallel()
+		machinetest.Contract(t, machine.Local(hosttools.Tools{}), program(t), realDir(t))
+	})
+	t.Run("fake", func(t *testing.T) {
+		t.Parallel()
+		f := machinetest.New(map[string]machinetest.Program{"/bin/program": machinetest.Act})
+		f.Mkdir("/work")
+		machinetest.Contract(t, f, "/bin/program", "/work")
+	})
+	t.Run("rex", func(t *testing.T) {
+		t.Parallel()
+		f, m, home := studio(t)
+		machinetest.Contract(t, m, program(t), realDir(t))
+
+		// Every call went to the machine, nothing is left on it, and no window stays open.
+		for _, c := range f.Calls() {
+			if !strings.HasPrefix(c, "-S studio ") {
+				t.Errorf("a call not on studio: %s", c)
+			}
+		}
+		if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
+			t.Errorf("left in its home: %v, %v", left, err)
+		}
+		f.Edit(func(s *rextest.State) {
+			if len(s.Sessions) != 1 || s.Sessions[0].Label != machine.Session || len(s.Sessions[0].Blocks) != 1 {
+				t.Errorf("sessions %+v, want one with its own shell alone", s.Sessions)
+			}
+		})
+	})
+}
+
+// jj, git and gh are the host's own clients; one it has none of is not looked up on PATH.
+func TestLocalHostTools(t *testing.T) {
+	t.Parallel()
+	var got []string
+	m := machine.Local(hosttools.Tools{Git: func(_ context.Context, dir string, args ...string) ([]byte, error) {
+		got = append([]string{dir}, args...)
+		return []byte("out"), nil
+	}})
+	if out, err := m.Run(t.Context(), machine.Command{Program: "git", Dir: "/r", Args: []string{"status"}}); err != nil || string(out) != "out" || !slices.Equal(got, []string{"/r", "status"}) {
+		t.Errorf("git: %q, %v, given %q", out, err, got)
+	}
+	if _, err := m.Run(t.Context(), machine.Command{Program: "jj"}); !errors.Is(err, machine.NotFound("jj")) {
+		t.Errorf("jj: %v", err)
+	}
+}
+
+// A rex that fails is an error of the machine, never the command's own failure, whatever rex exits
+// with, and what a failure leaves there is said.
+func TestRemoteRexFails(t *testing.T) {
+	t.Parallel()
+	for _, call := range []string{"session.list", "new", "cp", "run"} {
+		f, m, _ := studio(t)
+		f.Edit(func(s *rextest.State) { s.Fail = map[string]string{call: "no server"} })
+		_, err := m.Run(t.Context(), machine.Command{Program: "/bin/sh", Args: []string{"-c", "exit 0"}})
+		if exit := (*command.ExitError)(nil); err == nil || errors.As(err, &exit) || !strings.Contains(err.Error(), "machine studio: ") || !strings.Contains(err.Error(), "no server") {
+			t.Errorf("%s: %v", call, err)
+		}
+		if said := err != nil && strings.Contains(err.Error(), "is left on studio"); said != (call == "run") {
+			t.Errorf("%s: %v", call, err)
+		}
+	}
+	if _, err := machine.Remote(rex.Client{}, "studio", t.TempDir()).Run(t.Context(), machine.Command{Program: "/bin/sh"}); err == nil || !strings.Contains(err.Error(), "rex not found") {
+		t.Errorf("no rex: %v", err)
+	}
+}
+
+// While a command runs, neither it nor its input is on the machine's disk, and no call to rex shows
+// its environment.
+func TestRemoteKeepsNoSecret(t *testing.T) {
+	t.Parallel()
+	f, m, home := studio(t)
+	out, err := m.Run(t.Context(), machine.Command{
+		Program: "/bin/sh", Args: []string{"-c", `PATH=/usr/bin:/bin; cat; ls "$1"/.quartermaster-*; grep -rl s3cret "$1"; :`, "sh", home},
+		Env: []string{"TOKEN=s3cret"}, Stdin: []byte("input\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "input\nresult\nrun\n"; string(out) != want {
+		t.Errorf("on disk as it runs: %q, want %q", out, want)
+	}
+	if calls := strings.Join(f.Calls(), "\n"); strings.Contains(calls, "s3cret") {
+		t.Errorf("a call holds the token:\n%s", calls)
+	}
+}
+
+// A command given up on while it is sent may have arrived, so what holds it is removed.
+func TestRemoteGivenUpWhileCopied(t *testing.T) {
+	t.Parallel()
+	f, _, home := studio(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	c := f.Client()
+	c.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		out, err := f.Run(ctx, args...)
+		if slices.Contains(args, "cp") {
+			cancel()
+			return nil, &rex.ExitError{Args: args}
+		}
+		return out, err
+	}
+	if _, err := machine.Remote(c, "studio", t.TempDir()).Run(ctx, machine.Command{Program: "test"}); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	if left, err := os.ReadDir(home); err != nil || len(left) != 0 {
+		t.Errorf("left: %v, %v", left, err)
+	}
+}
+
+// A command no script can hold is refused before anything is sent.
+func TestRemoteRefuses(t *testing.T) {
+	t.Parallel()
+	f, m, _ := studio(t)
+	for name, c := range map[string]machine.Command{
+		"no program": {}, "an option": {Program: "-x"}, "a NUL": {Program: "p", Args: []string{"a\x00b"}},
+		"a name no shell exports": {Program: "p", Env: []string{"A;B=1"}}, "no name": {Program: "p", Env: []string{"=1"}},
+		"a name bash keeps": {Program: "p", Env: []string{"UID=1"}},
+	} {
+		if _, err := m.Run(t.Context(), c); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if err := m.WriteFile(t.Context(), "relative", nil, 0o644); err == nil {
+		t.Error("written to a relative path")
+	}
+	if _, err := machine.Remote(f.Client(), "studio", "").Run(t.Context(), machine.Command{Program: "p"}); err == nil {
+		t.Error("ran with no temporary directory")
+	}
+	if calls := f.Calls(); len(calls) != 0 {
+		t.Errorf("calls %q", calls)
+	}
+}

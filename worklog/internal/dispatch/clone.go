@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
@@ -43,10 +44,19 @@ func IsJJ(dir string) bool { return checkout.IsJJ(dir) }
 // jj when the project has .jj, else on a new git branch name (a jj clone makes no bookmark: the
 // worker does). ws must be free: a checkout already there is workspace's to reuse.
 //
+// Everything done at ws goes through d's machine (ADR 0033). What project is, is read on this one, the
+// main machine; its store is cloned by its path, so for now the machine must be the main one too.
+//
 // A fresh dispatch needs the main checkout (its origin and its trunk are read from it), so there
 // is no network clone to fall back on.
 func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string) (reused bool, err error) {
-	if err := free(ws); err != nil {
+	m := d.machine()
+	if there, err := machine.Exists(ctx, m, ws); err != nil {
+		return false, err
+	} else if there {
+		return false, taken(ws)
+	}
+	if err := m.MkdirAll(ctx, filepath.Dir(ws)); err != nil {
 		return false, err
 	}
 	isJJ := IsJJ(project)
@@ -63,7 +73,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		return false, err
 	}
 	git := func(args ...string) error {
-		_, err := d.run(ctx, "git", d.Host.Git, filepath.Dir(ws), args...)
+		_, err := d.there(ctx, "git", filepath.Dir(ws), args...)
 		return err
 	}
 	steps := []func() error{
@@ -74,7 +84,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 			return git("-C", ws, "fetch", "--prune", "--no-tags", store, "+refs/remotes/origin/*:refs/remotes/origin/*")
 		},
 		func() error { return git("-C", ws, "remote", "set-url", "origin", HTTPSURL(remote)) },
-		func() error { return exclude(filepath.Join(ws, ".git")) },
+		func() error { return excludeOn(ctx, m, filepath.Join(ws, ".git")) },
 		// Detach at trunk and clear any local branch git clone copied from store's HEAD, any
 		// origin/qm/* ref, and the stale origin/HEAD before setting origin/HEAD and running jj init.
 		func() error { return git("-C", ws, "checkout", "--quiet", "--detach", trunk) },
@@ -87,7 +97,7 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 		steps = append(steps, func() error {
 			// Making the clone writes an empty working-copy commit; dropping signing keeps it
 			// from asking a locked signing agent. The publisher signs what it publishes.
-			_, err := d.run(ctx, "jj", d.Host.JJ, ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
+			_, err := d.there(ctx, "jj", ws, "git", "init", "--colocate", "--config", "signing.behavior=drop", ws)
 			return err
 		})
 	} else {
@@ -95,7 +105,8 @@ func (d Dispatcher) cloneWorkspace(ctx context.Context, project, ws, name string
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
-			return false, errors.Join(err, os.RemoveAll(ws))
+			// Even once ctx has ended: a half-made clone would be taken for the run's.
+			return false, errors.Join(err, machine.Remove(context.WithoutCancel(ctx), m, ws))
 		}
 	}
 	return false, nil
@@ -114,7 +125,7 @@ func (d Dispatcher) setOriginHead(ctx context.Context, c cloneTarget) error {
 	if branch == "" {
 		return nil
 	}
-	_, err := d.run(ctx, "git", d.Host.Git, c.ws, "-C", c.ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
+	_, err := d.there(ctx, "git", c.ws, "-C", c.ws, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+branch)
 	return err
 }
 
@@ -127,7 +138,7 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 		if b == "" || strings.HasPrefix(b, "qm/") {
 			return "", false
 		}
-		out, err := d.run(ctx, "git", d.Host.Git, c.ws, "-C", c.ws, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
+		out, err := d.there(ctx, "git", c.ws, "-C", c.ws, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+b+"^{commit}")
 		if err != nil {
 			return "", false
 		}
@@ -159,7 +170,7 @@ func (d Dispatcher) defaultBranch(ctx context.Context, c cloneTarget) string {
 			fallback = b
 		}
 	}
-	out, err := d.run(ctx, "git", d.Host.Git, c.ws, "-C", c.ws, "for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
+	out, err := d.there(ctx, "git", c.ws, "-C", c.ws, "for-each-ref", "--points-at", c.trunk, "--format=%(refname:lstrip=3)", "refs/remotes/origin/")
 	if err == nil {
 		var branches []string
 		for _, line := range strings.Split(out, "\n") {
@@ -201,16 +212,16 @@ func trunkAliasBranch(s string) string {
 // clearCloneRefs deletes every local branch (refs/heads/*), any origin qm/* ref, and the stale
 // refs/remotes/origin/HEAD in ws. HEAD must be detached.
 func (d Dispatcher) clearCloneRefs(ctx context.Context, ws string) error {
-	if _, err := d.run(ctx, "git", d.Host.Git, ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
+	if _, err := d.there(ctx, "git", ws, "-C", ws, "update-ref", "--no-deref", "-d", "refs/remotes/origin/HEAD"); err != nil {
 		return err
 	}
-	out, err := d.run(ctx, "git", d.Host.Git, ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
+	out, err := d.there(ctx, "git", ws, "-C", ws, "for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/qm/")
 	if err != nil {
 		return err
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if ref := strings.TrimSpace(line); ref != "" {
-			if _, err := d.run(ctx, "git", d.Host.Git, ws, "-C", ws, "update-ref", "-d", ref); err != nil {
+			if _, err := d.there(ctx, "git", ws, "-C", ws, "update-ref", "-d", ref); err != nil {
 				return err
 			}
 		}
@@ -269,8 +280,8 @@ func RemoteURL(list, name string) (string, bool) {
 	return "", false
 }
 
-// exclude adds excluded to gitDir's info/exclude, once: jj honours it in a colocated clone and
-// in every workspace of the store.
+// exclude adds excluded to gitDir's info/exclude, once: jj honours it in every workspace of the
+// store.
 func exclude(gitDir string) error {
 	path := filepath.Join(gitDir, "info", "exclude")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -280,13 +291,44 @@ func exclude(gitDir string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	if b, added := withExcluded(old); added {
+		return os.WriteFile(path, b, 0o644)
+	}
+	return nil
+}
+
+// maxExclude bounds the exclude file of a clone just made, which holds git's template.
+const maxExclude = 1 << 20
+
+// excludeOn is exclude for a clone just made on m, colocated or not.
+func excludeOn(ctx context.Context, m machine.Machine, gitDir string) error {
+	path := filepath.Join(gitDir, "info", "exclude")
+	if err := m.MkdirAll(ctx, filepath.Dir(path)); err != nil {
+		return err
+	}
+	old, err := m.CopyOut(ctx, path, maxExclude)
+	if errors.Is(err, machine.ErrNotRegular) {
+		// git's template (init.templateDir) made it a link: the clone gets a file of its own instead.
+		old, err = m.Run(ctx, machine.Command{Program: "cat", Args: []string{path}, MaxOutput: maxExclude})
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if b, added := withExcluded(old); added {
+		return m.WriteFile(ctx, path, b, 0o644)
+	}
+	return nil
+}
+
+// withExcluded is old, an exclude file, with excluded as a line; added is false when it had it.
+func withExcluded(old []byte) (b []byte, added bool) {
 	if slices.Contains(strings.Split(string(old), "\n"), excluded) {
-		return nil
+		return old, false
 	}
 	if len(old) > 0 && !strings.HasSuffix(string(old), "\n") {
 		old = append(old, '\n')
 	}
-	return os.WriteFile(path, append(old, excluded+"\n"...), 0o644)
+	return append(old, excluded+"\n"...), true
 }
 
 // HTTPSURL is raw with an SSH GitHub remote, `git@github.com:o/r.git` or

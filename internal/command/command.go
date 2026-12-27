@@ -66,7 +66,7 @@ func (c Call) Run(ctx context.Context) ([]byte, error) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-		return nil, &ExitError{Args: c.Args, Stderr: stderr.b.Bytes(), Stdout: stdout.b.Bytes()}
+		return nil, &ExitError{Args: c.Args, Code: status(exit), Stderr: stderr.b.Bytes(), Stdout: stdout.b.Bytes()}
 	}
 	if err != nil {
 		return nil, err
@@ -102,7 +102,7 @@ func (c Call) Detach(log string) (exited <-chan error, err error) {
 		err := cmd.Wait()
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 			said, _ := os.ReadFile(log)
-			err = &ExitError{Args: c.Args, Stderr: said[max(0, len(said)-logEnd):]}
+			err = &ExitError{Args: c.Args, Code: status(exit), Stderr: said[max(0, len(said)-logEnd):]}
 		}
 		end <- err
 	}()
@@ -144,9 +144,19 @@ func (o *output) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ExitError is a run that exited non-zero, with its args and what it wrote.
+// status is a run's exit status as a shell gives it: 128 and the signal's number for one a signal
+// ended.
+func status(exit *exec.ExitError) int {
+	if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return exit.ExitCode()
+}
+
+// ExitError is a run that exited non-zero, with its args, its status and what it wrote.
 type ExitError struct {
 	Args           []string
+	Code           int // 128 and the signal's number when a signal ended it
 	Stderr, Stdout []byte
 }
 

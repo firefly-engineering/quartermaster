@@ -14,6 +14,8 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // An agy run's policy has no HOME and no home area, grants the wrapper's directory and the
@@ -120,7 +122,7 @@ func TestWrapper(t *testing.T) {
 	if err := os.Chmod(prog, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	wrap, err := writeWrapper(t.TempDir(), prog)
+	wrap, err := writeWrapper(t.Context(), machine.Local(hosttools.Tools{}), t.TempDir(), prog)
 	if err != nil {
 		t.Fatal(err)
 	}

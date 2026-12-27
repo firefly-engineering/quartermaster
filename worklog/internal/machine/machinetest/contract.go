@@ -1,0 +1,225 @@
+package machinetest
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+)
+
+// Script is the program Contract runs, for a machine that has a shell: its body after the `#!` line.
+const Script = `verb=$1
+[ -n "$2" ] && printf '%s' "$2"
+case "$verb" in
+cat) PATH=/usr/bin:/bin:$PATH; exec cat ;;
+fail) printf 'why\n' >&2; exit 3 ;;
+where) pwd -P; printf '%s,%s' "${QM-unset}" "${HOME-unset}" ;;
+sleep) PATH=/usr/bin:/bin:$PATH; exec sleep 60 ;;
+esac
+`
+
+// Act is Script as a fake's program.
+func Act(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	args := append(append([]string{}, c.Args...), "", "")
+	stdout = []byte(args[1])
+	switch args[0] {
+	case "cat":
+		stdout = append(stdout, c.Stdin...)
+	case "fail":
+		return stdout, []byte("why\n"), 3
+	case "where":
+		env := map[string]string{"QM": "unset", "HOME": "unset"}
+		for _, kv := range c.Env {
+			k, v, _ := strings.Cut(kv, "=")
+			env[k] = v
+		}
+		stdout = append(stdout, c.Dir+"\n"+env["QM"]+","+env["HOME"]...)
+	case "sleep":
+		<-ctx.Done()
+	}
+	return stdout, nil, 0
+}
+
+// Contract checks m as every machine.Machine is: program is Script there, and dir an empty directory,
+// by its real path. Its parts run at once, and Contract returns when all have ended.
+func Contract(t *testing.T, m machine.Machine, program, dir string) {
+	t.Helper()
+	t.Run("contract", func(t *testing.T) { contract(t, m, program, dir) })
+}
+
+func contract(t *testing.T, m machine.Machine, program, dir string) {
+	part := func(name string, check func(*testing.T)) {
+		t.Run(name, func(t *testing.T) { t.Parallel(); check(t) })
+	}
+	var binary []byte
+	for i := range 1 << 17 { // more than a pipe holds
+		binary = append(binary, byte(i), byte(i>>8))
+	}
+	run := func(t *testing.T, c machine.Command) ([]byte, error) {
+		c.Program = program
+		return m.Run(t.Context(), c)
+	}
+
+	for _, c := range []struct {
+		name string
+		cmd  machine.Command
+		want string
+	}{
+		{"no output", machine.Command{Args: []string{"none"}}, ""},
+		{"no newline added, none removed", machine.Command{Args: []string{"none", "a\r\n\n b\n\n"}}, "a\r\n\n b\n\n"},
+		{"arguments no shell reads", machine.Command{Args: []string{"none", `it's $HOME "*" \n; exit 4`}}, `it's $HOME "*" \n; exit 4`},
+		{"an empty input", machine.Command{Args: []string{"cat"}}, ""},
+		{"an input, binary", machine.Command{Args: []string{"cat"}, Stdin: binary}, string(binary)},
+		{"an input it does not read", machine.Command{Args: []string{"none", "x"}, Stdin: binary}, "x"},
+		{"its directory and whole environment", machine.Command{Args: []string{"where"}, Dir: dir, Env: []string{"QM=it's\nset"}}, dir + "\nit's\nset,unset"},
+		{"an output at its bound", machine.Command{Args: []string{"none", "12345"}, MaxOutput: 5}, "12345"},
+	} {
+		part(c.name, func(t *testing.T) {
+			if out, err := run(t, c.cmd); err != nil || string(out) != c.want {
+				t.Errorf("%d bytes %.80q, %v; want %d", len(out), out, err, len(c.want))
+			}
+		})
+	}
+
+	for _, c := range []struct {
+		name           string
+		cmd            machine.Command
+		stdout, stderr string
+	}{
+		{"a failing command", machine.Command{Args: []string{"fail", "out"}}, "out", "why\n"},
+		{"a failing command over its bound", machine.Command{Args: []string{"fail", "output"}, MaxOutput: 2}, "ou", "wh"},
+	} {
+		part(c.name, func(t *testing.T) {
+			_, err := run(t, c.cmd)
+			if exit := (*command.ExitError)(nil); !errors.As(err, &exit) || exit.Code != 3 || string(exit.Stdout) != c.stdout || string(exit.Stderr) != c.stderr {
+				t.Errorf("%#v", err)
+			}
+		})
+	}
+	part("over its bound", func(t *testing.T) {
+		out, err := run(t, machine.Command{Args: []string{"cat"}, Stdin: binary, MaxOutput: len(binary) - 1})
+		if !errors.Is(err, command.ErrOutput) || out != nil {
+			t.Errorf("%d bytes, %v", len(out), err)
+		}
+	})
+	part("no such program", func(t *testing.T) {
+		for _, env := range [][]string{nil, {"PATH=relative:/none"}} {
+			if _, err := m.Run(t.Context(), machine.Command{Program: "qm-no-such-program", Env: env}); !errors.Is(err, machine.NotFound("qm-no-such-program")) {
+				t.Error(err)
+			}
+		}
+	})
+	part("a program by its name, with no PATH", func(t *testing.T) {
+		if _, err := m.Run(t.Context(), machine.Command{Program: "test", Args: []string{"-e", dir}, Env: []string{"path=x", "IFS=y"}}); err != nil {
+			t.Error(err)
+		}
+	})
+	part("no such directory", func(t *testing.T) {
+		_, err := run(t, machine.Command{Dir: dir + "/none"})
+		if exit := (*command.ExitError)(nil); err == nil || errors.As(err, &exit) {
+			t.Errorf("%v, want one that never ran", err)
+		}
+	})
+	part("past its time", func(t *testing.T) {
+		short, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		start := time.Now()
+		if _, err := m.Run(short, machine.Command{Program: program, Args: []string{"sleep"}}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Error(err)
+		}
+		if d := time.Since(start); d > 30*time.Second {
+			t.Errorf("returned after %v", d)
+		}
+	})
+	part("files", func(t *testing.T) { files(t, m, dir, binary) })
+}
+
+// files checks what m does with files, in dir.
+func files(t *testing.T, m machine.Machine, dir string, binary []byte) {
+	t.Helper()
+	ctx := t.Context()
+	reads := func(path, want string) {
+		t.Helper()
+		if b, err := m.CopyOut(ctx, path, len(want)); err != nil || string(b) != want {
+			t.Errorf("%s: %d bytes, %v; want %d", path, len(b), err, len(want))
+		}
+	}
+	exists := func(path string, want bool) {
+		t.Helper()
+		if got, err := machine.Exists(ctx, m, path); err != nil || got != want {
+			t.Errorf("%s exists %v, %v; want %v", path, got, err, want)
+		}
+	}
+	src := t.TempDir()
+	for path, data := range map[string]string{"one": "1", "tree/a": "a", "tree/sub/b": string(binary)} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(src, path)), 0o755), os.WriteFile(filepath.Join(src, path), []byte(data), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Symlink("a", filepath.Join(src, "tree", "link")), os.Symlink("one", filepath.Join(src, "to-one")), os.Symlink("tree", filepath.Join(src, "to-tree"))); err != nil {
+		t.Fatal(err)
+	}
+
+	in := dir + "/made/it's here"
+	exists(in, false)
+	for range 2 { // one that is there already is no error
+		if err := m.MkdirAll(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists(in, true)
+	for _, c := range []struct{ src, dst string }{{"one", "file"}, {"to-one", "followed"}, {"tree", "tree"}, {"to-tree", "tree2"}} {
+		if err := m.CopyIn(ctx, filepath.Join(src, c.src), in+"/"+c.dst); err != nil {
+			t.Errorf("%s in: %v", c.src, err)
+		}
+	}
+	var together sync.WaitGroup
+	for path, want := range map[string]string{"/file": "1", "/followed": "1", "/tree/a": "a", "/tree2/a": "a", "/tree/sub/b": string(binary)} {
+		together.Go(func() { reads(in+path, want) })
+	}
+	together.Wait()
+	for _, data := range []string{"first", ""} { // the second replaces a read-only one
+		if err := m.WriteFile(ctx, in+"/file", []byte(data), 0o444); err != nil {
+			t.Errorf("written: %v", err)
+		}
+		reads(in+"/file", data)
+	}
+
+	for name, c := range map[string]struct {
+		path  string
+		limit int
+		want  error
+	}{
+		"over its cap": {in + "/tree/sub/b", len(binary) - 1, machine.ErrTooLarge},
+		"missing":      {in + "/none", 10, fs.ErrNotExist},
+		"a directory":  {in + "/tree", 10, machine.ErrNotRegular},
+		"a link":       {in + "/tree/link", 10, machine.ErrNotRegular},
+	} {
+		together.Go(func() {
+			if b, err := m.CopyOut(ctx, c.path, c.limit); !errors.Is(err, c.want) || b != nil {
+				t.Errorf("%s: %d bytes, %v; want %v", name, len(b), err, c.want)
+			}
+		})
+	}
+	together.Wait()
+	if err := m.CopyIn(ctx, filepath.Join(src, "none"), in+"/x"); err == nil {
+		t.Error("a missing file was copied in")
+	}
+	if err := m.WriteFile(ctx, in+"/none/x", nil, 0o644); err == nil {
+		t.Error("written in a directory that is not there")
+	}
+	for range 2 {
+		if err := machine.Remove(ctx, m, dir+"/made"); err != nil {
+			t.Errorf("removing: %v", err)
+		}
+	}
+	exists(in, false)
+}

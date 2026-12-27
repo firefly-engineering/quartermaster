@@ -75,9 +75,13 @@ func TestDirAndEnv(t *testing.T) {
 // Message is standard error, else standard output, trimmed.
 func TestExitError(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, body, want string }{
-		{"stderr", "echo out; echo ' err ' >&2; exit 1\n", "err"},
-		{"stdout", "echo ' out '; exit 2\n", "out"},
+	for _, tc := range []struct {
+		name, body, want string
+		code             int
+	}{
+		{"stderr", "echo out; echo ' err ' >&2; exit 1\n", "err", 1},
+		{"stdout", "echo ' out '; exit 2\n", "out", 2},
+		{"a signal", "echo out; kill -9 $$\n", "out", 137},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +92,9 @@ func TestExitError(t *testing.T) {
 			}
 			if got := strings.Join(exit.Args, " "); got != "a b" {
 				t.Errorf("Args = %q, want %q", got, "a b")
+			}
+			if exit.Code != tc.code {
+				t.Errorf("Code = %d, want %d", exit.Code, tc.code)
 			}
 			if got := exit.Message(); got != tc.want {
 				t.Errorf("Message() = %q, want %q", got, tc.want)
