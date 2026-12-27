@@ -2,6 +2,7 @@ package tools
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -234,5 +235,33 @@ func TestSandboxedUnattendedBlockedNoStateDir(t *testing.T) {
 	}
 	if len(out.Warnings) != 0 {
 		t.Fatalf("warnings = %q", out.Warnings)
+	}
+}
+
+// attention resolves a ritual's name and scope through Record.RitualName: an unprefixed record of
+// kind ritual keeps its own title and gets no configured ritual's scope.
+func TestAttentionRitualUsesRitualName(t *testing.T) {
+	t.Parallel()
+	recs := map[string]string{
+		"ritual-login": recordSrc(t, "ritual-login", "state: TODO\nkind: ritual\ntitle: \"login (global): run login\"\nsummary: expired\n", "", ""),
+		"login":        recordSrc(t, "login", "state: TODO\nkind: ritual\ntitle: custom login note\nsummary: manual\n", "", ""),
+		"ritual-tools": recordSrc(t, "ritual-tools", "state: TODO\nkind: issue\ntitle: issue of ritual-tools\n", "", ""),
+	}
+	d := sendDeps(t, recs, newFakeRex(t))
+	d.Config.Rituals = []config.Ritual{{Name: "login", Scope: "global"}}
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]AsyncView{}
+	for _, v := range out.Async {
+		got[v.Item] = v
+	}
+	want := map[string]AsyncView{
+		"ritual-login": {Item: "ritual-login", Title: "login", State: "TODO", Why: "ritual", Text: "expired", Scope: "global"},
+		"login":        {Item: "login", Title: "custom login note", State: "TODO", Why: "ritual", Text: "manual"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("async = %+v, want %+v", got, want)
 	}
 }

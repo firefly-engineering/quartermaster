@@ -3,12 +3,10 @@ package tools
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
@@ -124,8 +122,10 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		case viewmodel.Why(record.KindTriage):
 			v.Ref = r.Ref
 		case viewmodel.Why(record.KindRitual):
-			name := strings.TrimPrefix(r.ID, note.RitualPrefix)
-			v.Title, v.Text, v.Scope = name, r.Summary, ritualScope(d.Config.Rituals, name)
+			v.Text = r.Summary
+			if r.Ritual != "" {
+				v.Title, v.Scope = r.Ritual, ritualScope(d.Config.Rituals, r.Ritual)
+			}
 		case viewmodel.Why(record.KindEvent):
 			v.Text = r.Summary
 		}

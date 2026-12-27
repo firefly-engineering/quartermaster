@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -20,7 +19,7 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 	if err != nil {
 		r = nil
 	}
-	verb, err := clickVerb(id, choice, r)
+	verb, err := clickVerb(choice, r)
 	if err != nil {
 		return "", err
 	}
@@ -32,12 +31,11 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 			return "", err
 		case !note.IsDate(date):
 			return "", fmt.Errorf("not a date: %q", date)
-		case record.CheckID(id) != nil:
-			return "", fmt.Errorf("not a record id: %q", id)
 		case !send.SameDir(vault, own):
 			return "", fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
 		}
-		opened, err := d.RitualOpen(ctx, date, strings.TrimPrefix(id, note.RitualPrefix))
+		name, _ := r.RitualName()
+		opened, err := d.RitualOpen(ctx, date, name)
 		if err != nil {
 			return "", err
 		}
@@ -62,18 +60,20 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 	return sent.String(), nil
 }
 
-// clickVerb is what a click on record id, with choice made of it, does. r is the record, nil when
-// it cannot be read: a ritual's action needs none, and a send then says what is wrong. The first
-// action of a row of the dashboard's view model says the same beforehand.
-func clickVerb(id string, choice record.Choice, r *record.Record) (viewmodel.Verb, error) {
-	switch {
-	case choice != "":
+// clickVerb is what a click on record r, with choice made of it, does. r is nil when it cannot be
+// read, and a send then says what is wrong. The first action of a row of the dashboard's view
+// model says the same beforehand.
+func clickVerb(choice record.Choice, r *record.Record) (viewmodel.Verb, error) {
+	if choice != "" {
 		return viewmodel.Verb(choice), nil // Choose refuses one r does not have
-	case strings.HasPrefix(id, note.RitualPrefix) && (r == nil || r.Kind == record.KindRitual):
-		return viewmodel.VerbRitual, nil // the id alone is also that of an issue of a repo named ritual-*
-	case r == nil:
+	}
+	if r == nil {
 		return viewmodel.VerbSend, nil
-	case r.JumpsToPane():
+	}
+	if _, ok := r.RitualName(); ok {
+		return viewmodel.VerbRitual, nil
+	}
+	if r.JumpsToPane() {
 		return viewmodel.VerbJump, nil
 	}
 	return send.Verb(r)

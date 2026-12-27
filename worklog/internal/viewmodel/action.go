@@ -89,7 +89,7 @@ func actions(r *record.Record, rituals []config.Ritual) []Action {
 		return nil
 	}
 	of := func(v Verb) Action { return Action{Verb: v, ID: r.ID, Label: v.Label()} }
-	if name, ok := strings.CutPrefix(r.ID, note.RitualPrefix); ok && r.Kind == record.KindRitual {
+	if name, ok := r.RitualName(); ok {
 		// One whose action is a sentence has nothing to run.
 		if slices.ContainsFunc(rituals, func(c config.Ritual) bool { return c.Name == name && len(c.Action.Argv) > 0 }) {
 			return []Action{of(VerbRitual)}

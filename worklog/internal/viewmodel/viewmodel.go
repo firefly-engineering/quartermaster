@@ -111,6 +111,7 @@ type Row struct {
 	// or waits since before that was kept.
 	Since string
 
+	Ritual   string // the ritual's name (record.RitualName), "" unless it is one
 	Why      Why    // "" when it does not wait on the developer
 	Reason   string // the summary without the words that say Why
 	Ask      string // what *Waiting on you* asks, "" for a row it does not have
@@ -203,11 +204,12 @@ func row(r *record.Record, cfg config.Config) Row {
 	if r.Ref != (tracker.Ref{}) {
 		ref = r.Ref.String()
 	}
+	ritual, _ := r.RitualName()
 	out := Row{
 		ID: r.ID, State: r.State, Kind: r.Kind, Title: r.Title, Repo: r.Repo, Ref: ref, Batch: r.Batch,
 		Stage: r.Stage, Tier: r.Tier, Route: r.Route, Summary: r.Summary, PR: r.PR, Links: r.Links,
 		Model: r.Model, AboveMinimum: AboveMinimum(cfg, r.Tier, r.Model), Next: r.Next, Pane: r.Pane, Since: r.WaitingSince,
-		Why: why(r), Reason: r.Reason(), Actions: actions(r, cfg.Rituals),
+		Ritual: ritual, Why: why(r), Reason: r.Reason(), Actions: actions(r, cfg.Rituals),
 	}
 	if r.WaitsOnDeveloper() {
 		out.Ask = ask(r)

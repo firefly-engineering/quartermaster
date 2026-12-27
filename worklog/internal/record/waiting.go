@@ -51,6 +51,20 @@ func (r *Record) JumpsToPane() bool {
 // review, even when it has a prompt.
 func (r *Record) Reviewable() bool { return r.State == note.InReview && r.PR != "" }
 
+// RitualName is the name of the ritual r is for, and whether r is a ritual item: kind `ritual`
+// with an id `ritual-<name>` (spec §9.1). A record of another kind whose id starts with `ritual-`
+// (an issue of a repo named `ritual-*`), or one of kind `ritual` without the prefix, is not one.
+func (r *Record) RitualName() (string, bool) {
+	if r.Kind != KindRitual {
+		return "", false
+	}
+	name, ok := strings.CutPrefix(r.ID, note.RitualPrefix)
+	if !ok || name == "" {
+		return "", false
+	}
+	return name, true
+}
+
 // Choice is what the developer can make of a refused run (spec §9.2): a link of its row on the
 // dashboard, whose URL is the record's ▶ with Suffix after the id.
 type Choice string
