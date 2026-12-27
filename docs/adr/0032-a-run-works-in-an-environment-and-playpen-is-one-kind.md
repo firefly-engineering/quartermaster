@@ -52,3 +52,25 @@ ADR 0025's "no nix inside" holds for playpen. A `vm` may declare nix.
 - Nothing measured yet: a guest's boot time and a nix build inside one are the first things the
   implementation proves.
 - A machine reached through rex fits the same five operations, and is not built.
+
+## Amendment: a warmed template per project and lock (2026-12-27)
+
+Measured on the day of the decision
+([research](../research/vm-environment.md),
+[#679](https://github.com/firefly-engineering/quartermaster/issues/679)): a guest cloned from a
+template is ready in about 8 seconds, but one that enters toolbox's devshell with an empty store
+takes 14 minutes, and 5 seconds the second time. "One base image, the project's devshell entered
+inside" would pay those minutes on every run. So (decided with the developer):
+
+- **A run's guest is a clone of a template that already holds its project's devshell.** The base
+  image is still one, built by nix; from it the worklog makes a template per project and
+  `flake.lock`, by entering the devshell once, and keeps it stopped. A changed lock makes a new
+  template and the old one is removed. This is the `vm` kind's form of playpen's devshell cache.
+- **Preparing a template is not a run**: it holds no agent and no credential, and a run whose
+  template is not ready waits, with a line saying so.
+- **The guest's disk is sized for the store**, 80 GB or more by default for a project that builds
+  from source; a sparse disk costs what is written.
+- **Tart stays the tool.** Its clone took 0.05 seconds and its boot 8; Lima was not measured.
+
+Still unmeasured, and for the implementation to prove first: a harness inside the guest, more
+than one guest at once, and the memory a guest costs the host, which read twice the guest's own.
