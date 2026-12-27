@@ -53,6 +53,91 @@ func TestSet(t *testing.T) {
 	}
 }
 
+// A run is reviewed in the environment its own is reviewed in, whatever else its own does: only its
+// recommendations are read there, and a finished run is removed from both, once when they are one.
+func TestSetReviewer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, env string // the environment the project names
+		apart     bool   // whether its reviewer is in the default one
+	}{{"apart", "far", true}, {"the same", "box", false}, {"by default", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fakes := map[string]*environmenttest.Fake{"": environmenttest.New(t), "box": environmenttest.New(t), "far": environmenttest.New(t)}
+			set := environment.Set{Default: fakes[""], ByName: map[string]environment.Environment{"box": fakes["box"], "far": fakes["far"]},
+				Name: func(string) string { return tc.env },
+				Reviews: func(name string) string {
+					if name == "far" {
+						return ""
+					}
+					return name
+				}}
+			own, reviewer := fakes[tc.env], fakes[tc.env]
+			if tc.apart {
+				reviewer = fakes[""]
+			}
+			if e, err := set.Reviewer("o/r"); err != nil || e != environment.Environment(reviewer) {
+				t.Errorf("reviewed in another environment, %v", err)
+			}
+
+			c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}
+			hold := func(f *environmenttest.Fake, by string) {
+				f.Hold(c, environmenttest.Work{Store: environment.Own, Branches: []string{by}, Files: map[environment.File][]byte{
+					environment.Report: []byte(by), environment.Recommendations: []byte(by)}})
+			}
+			hold(reviewer, "reviewer")
+			hold(own, "own") // over the reviewer's when they are one
+			want := "reviewer"
+			if !tc.apart {
+				want = "own"
+			}
+			run := set.Collect(c)
+			if b, err := run.File(t.Context(), environment.Recommendations, 9); err != nil || string(b) != want {
+				t.Errorf("recommendations %q, %v, want the %s's", b, err, want)
+			}
+			if b, err := run.File(t.Context(), environment.Report, 9); err != nil || string(b) != "own" {
+				t.Errorf("report %q, %v", b, err)
+			}
+			if b, err := run.Branches(t.Context()); err != nil || len(b) != 1 || b[0] != "own" {
+				t.Errorf("branches %q, %v", b, err)
+			}
+
+			own.Leave("own")
+			lines := 1
+			if tc.apart {
+				reviewer.Leave("reviewer's")
+				lines = 2
+			}
+			if left := set.Remove(c); len(left) != lines || len(own.Removed()) != 1 || len(reviewer.Removed()) != 1 {
+				t.Errorf("left %q; removed %+v from its own, %+v from its reviewer's", left, own.Removed(), reviewer.Removed())
+			}
+		})
+	}
+}
+
+// A run whose own environment was never made keeps that from its implementer's side alone: what its
+// reviewer left is read and removed where it was reviewed.
+func TestSetReviewerOfNoEnvironment(t *testing.T) {
+	t.Parallel()
+	box := environmenttest.New(t)
+	set := environment.Set{Default: box, Name: func(string) string { return "vm" }, Reviews: func(string) string { return "" }}
+	c := environment.Checkout{Repo: "o/far", Name: "issue-1", Path: "/ws/o/far/issue-1"}
+	box.Hold(c, environmenttest.Work{Files: map[environment.File][]byte{environment.Report: {}, environment.Recommendations: {}}})
+	run := set.Collect(c)
+	if _, err := run.File(t.Context(), environment.Recommendations, 1); err != nil {
+		t.Errorf("recommendations: %v", err)
+	}
+	if _, err := run.File(t.Context(), environment.Report, 1); !errors.Is(err, environment.ErrNone) {
+		t.Errorf("report: %v", err)
+	}
+	if _, err := run.Store(t.Context()); !errors.Is(err, environment.ErrNone) { // so its checkout stays
+		t.Errorf("store: %v", err)
+	}
+	if left := set.Remove(c); len(left) != 1 || !strings.Contains(left[0], `environment "vm"`) || len(box.Removed()) != 1 {
+		t.Errorf("left %q, removed %+v", left, box.Removed())
+	}
+}
+
 func TestLacks(t *testing.T) {
 	t.Parallel()
 	if got := (environment.Allows{}).Lacks([]string{environment.NeedNix}); len(got) != 1 {

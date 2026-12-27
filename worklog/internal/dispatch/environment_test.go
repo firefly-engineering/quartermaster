@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
@@ -96,6 +97,89 @@ func TestFreshUnfitEnvironment(t *testing.T) {
 			}
 			if f.started() || f.records(t) != f.initial || !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
 				t.Errorf("something was made; rex writes %q", f.rex.Writes())
+			}
+		})
+	}
+}
+
+// apart has o/r's runs work in own, a fake of an environment of kind, and be reviewed in another fake,
+// on a harness with no sandbox key.
+func (f *fixture) apart(t *testing.T, kind string) (own, reviewer *environmenttest.Fake) {
+	t.Helper()
+	reviewer, own = f.inEnvironment(t), environmenttest.New(t)
+	f.names(config.Environment{Kind: kind})
+	f.d.Config.Account = minted
+	f.d.Environment = environment.Set{Default: reviewer, ByName: map[string]environment.Environment{"box": own},
+		Name: func(string) string { return "box" }, Reviews: f.d.Config.ReviewEnvironment}
+	return own, reviewer
+}
+
+// A review is preflighted and prepared in its reviewer's environment alone, whatever the
+// implementer's, which may host none, and on a channel playpen can run.
+func TestReviewInItsReviewersEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{config.KindVM, config.KindHost} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			own, reviewer := f.apart(t, kind)
+			own.Lack("glm", []string{"no reviewer here"}, nil)
+			own.Fail(errors.New("no reviewer here"))
+			f.d.Config.Harness["plain"] = config.Harness{Kind: "omp"}
+			f.d.Config.Models[0].Channels = []config.Channel{{Harness: "plain"}, {Harness: "glm"}}
+			run := ReviewRun{ID: "r-11", Repo: "o/r", WS: filepath.Join(f.root, "o", "r", "issue-11"), Prompt: "Judge it."}
+
+			reviewer.Lack("glm", []string{"no nix"}, nil)
+			if _, err := f.d.Review(t.Context(), run); err == nil || !strings.Contains(err.Error(), "no nix") || f.started() {
+				t.Fatalf("err %v, want the reviewer's preflight; rex writes %q", err, f.rex.Writes())
+			}
+			reviewer.Lack("glm", nil, nil)
+			if _, err := f.d.Review(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			if got := reviewer.Prepared(); len(got) != 1 || !got[0].Review || got[0].Harness != "glm" || len(own.Prepared()) != 0 {
+				t.Errorf("prepared %+v in the reviewer's, %+v in the implementer's", got, own.Prepared())
+			}
+			if w := f.rex.Writes(); !strings.Contains(w, " "+reviewer.ReviewDir(CheckoutAt(run.WS))+"\n") {
+				t.Errorf("rex writes:\n%s\nwant it started in the reviewer's directory", w)
+			}
+		})
+	}
+}
+
+// Every other agent of a run stays in its project's environment.
+func TestStageStaysInItsOwnEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	own, reviewer := f.apart(t, config.KindPlaypen)
+	f.d.Environment = environment.Set{Default: reviewer, ByName: map[string]environment.Environment{"box": own},
+		Name: func(string) string { return "box" }, Reviews: func(string) string { return "" }}
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	write(t, filepath.Join(ws, "a.txt"), "a\n")
+	if _, err := f.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: ws, Prompt: "Answer it."}); err != nil {
+		t.Fatal(err)
+	}
+	if len(own.Prepared()) != 1 || len(reviewer.Prepared()) != 0 {
+		t.Errorf("prepared %+v in its own, %+v in the reviewer's", own.Prepared(), reviewer.Prepared())
+	}
+}
+
+// A reviewer holds a place of the environment it works in: none of the implementer's when that is
+// another, and one as any agent does when it is the same.
+func TestFreshEnvironmentCapOfReviewers(t *testing.T) {
+	t.Parallel()
+	for kind, full := range map[string]bool{config.KindHost: false, config.KindPlaypen: true} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.inEnvironment(t)
+			f.names(config.Environment{Kind: kind, Max: 1})
+			f.d.Config.Account = minted
+			f.members(t)
+			f.running(t, "r-1")
+			f.set(t, "r-1", func(r *record.Record) { r.Phase, r.Stage = record.PhaseReview, record.StageReview })
+			if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); errors.Is(err, ErrFull) != full || !full && err != nil {
+				t.Errorf("err %v, want it full %v", err, full)
 			}
 		})
 	}

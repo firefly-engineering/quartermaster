@@ -22,14 +22,14 @@ type Paths struct {
 	System            string
 }
 
-// New is playpen's environment (ADR 0032) for cfg's projects that name none, on host's programs: it
-// runs the harnesses that set sandbox.
+// New is playpen's environment (ADR 0032) for cfg's projects that name none, and for the reviewers of
+// those whose environment is no playpen, on host's programs.
 func New(cfg config.Config, host hosttools.Tools, at Paths) environment.Environment {
-	return newBoundary(cfg, host, at, cfg.Playpen.Command, func(harness string) bool { return cfg.Harness[harness].Sandbox != "" })
+	return newBoundary(cfg, host, at, cfg.Playpen.Command)
 }
 
-func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command string, runs func(harness string) bool) boundary {
-	return boundary{cfg: cfg, command: command, runs: runs, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
+func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command string) boundary {
+	return boundary{cfg: cfg, command: command, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
 }
 
 // Environments are cfg's environments: playpen's for the projects that name none, and one for each
@@ -37,12 +37,12 @@ func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command stri
 // an environment.ErrNone. at is where playpen's finds its programs, given its command.
 func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Environments {
 	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
-		Name: func(repo string) string { return cfg.Projects.Project(repo).Environment }}
+		Name: func(repo string) string { return cfg.Projects.Project(repo).Environment }, Reviews: cfg.ReviewEnvironment}
 	for name, e := range cfg.Environment {
 		switch e.Kind {
 		case config.KindPlaypen:
 			command := cfg.PlaypenCommand(name)
-			out.ByName[name] = newBoundary(cfg, host, at(command), command, cfg.Boxable)
+			out.ByName[name] = newBoundary(cfg, host, at(command), command)
 		case config.KindHost:
 			out.ByName[name] = unbounded{out.Default}
 		}
@@ -51,8 +51,8 @@ func Environments(cfg config.Config, host hosttools.Tools, at func(command strin
 }
 
 // unbounded is the host as an environment.Environment: an agent in it starts with nothing prepared.
-// Its checkouts are directories on this disk, as playpen's are, so they are collected and removed
-// as playpen's: one may be left from before its project named the host.
+// Its checkouts are directories on this disk, as playpen's are, so they are collected as playpen's:
+// one may be left from before its project named the host.
 type unbounded struct{ environment.Environment }
 
 // Allows implements environment.Environment.
@@ -67,12 +67,16 @@ func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, 
 	return environment.Launch{}, errors.New("the host has no boundary to prepare a run in")
 }
 
+// Remove implements environment.Environment: the host keeps nothing of a run. What a playpen kept of
+// one from before its project named the host goes with the default playpen, its reviewer's
+// environment, which keeps its state where every playpen does.
+func (unbounded) Remove(environment.Checkout) []string { return nil }
+
 // boundary is Playpen as an environment.Environment: it finds in cfg what a Run needs of the
 // configuration.
 type boundary struct {
 	cfg     config.Config
-	command string                    // its playpen executable, as configured
-	runs    func(harness string) bool // whether it runs the harness of that name
+	command string // its playpen executable, as configured
 	p       Playpen
 }
 
@@ -89,7 +93,7 @@ func (b boundary) Allows() environment.Allows {
 // Preflight implements environment.Environment: Preflight's lines, and the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer.
 func (b boundary) Preflight(harness string) (failures, warnings []string) {
-	if !b.runs(harness) {
+	if !b.cfg.Boxable(harness) {
 		return nil, nil
 	}
 	failures, warnings = Preflight(b.cfg, b.command, b.p.Host.Env, harness)

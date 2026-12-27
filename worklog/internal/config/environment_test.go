@@ -56,13 +56,15 @@ environment = "far"
 		repo, name           string
 		needs                int
 		claude, pi, canClaud bool // Boxed on each, CanBox on claude
+		reviewer             string
+		reviews              bool // CanReview on claude
 	}{
-		{"o/r", "box", 1, true, true, true},
-		{"o/*", "box", 1, true, true, true},
-		{"o/none", "box", 0, true, true, true},
-		{"o/open", "open", 1, false, false, false},
-		{"p/far", "far", 0, true, true, true},
-		{"x/y", "", 0, false, false, false},
+		{"o/r", "box", 1, true, true, true, "box", true},
+		{"o/*", "box", 1, true, true, true, "box", true},
+		{"o/none", "box", 0, true, true, true, "box", true},
+		{"o/open", "open", 1, false, false, false, "", true},
+		{"p/far", "far", 0, true, true, true, "", true},
+		{"x/y", "", 0, false, false, false, "", false},
 	} {
 		name, _ := cfg.EnvironmentOf(c.repo)
 		if n := len(cfg.Projects.Project(c.repo).Needs); name != c.name || n != c.needs {
@@ -71,7 +73,13 @@ environment = "far"
 		if a, b, d := cfg.Boxed(c.repo, "claude"), cfg.Boxed(c.repo, "pi"), cfg.CanBox(c.repo, "claude"); a != c.claude || b != c.pi || d != c.canClaud {
 			t.Errorf("%s: boxed on claude %v, on pi %v, can be on claude %v", c.repo, a, b, d)
 		}
-		if cfg.CanBox(c.repo, "pi") {
+		if got := cfg.ReviewEnvironment(name); got != c.reviewer {
+			t.Errorf("%s: reviewed in %q, want %q", c.repo, got, c.reviewer)
+		}
+		if got := cfg.CanReview(c.repo, "claude"); got != c.reviews {
+			t.Errorf("%s: reviewed on claude %v", c.repo, got)
+		}
+		if cfg.CanBox(c.repo, "pi") || cfg.CanReview(c.repo, "pi") {
 			t.Errorf("%s: pi, which playpen cannot run, can be boxed", c.repo)
 		}
 	}

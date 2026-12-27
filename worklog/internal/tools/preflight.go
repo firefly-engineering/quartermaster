@@ -40,7 +40,7 @@ func Preflights(cfg config.Config, envs environment.Environments) []HarnessPrefl
 				p := HarnessPreflight{Harness: h, Environment: name}
 				if err != nil {
 					p.Failures = []string{err.Error()}
-				} else {
+				} else if name != "" || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
 					p.Failures, p.Warnings = env.Preflight(h)
 				}
 				out = append(out, p)

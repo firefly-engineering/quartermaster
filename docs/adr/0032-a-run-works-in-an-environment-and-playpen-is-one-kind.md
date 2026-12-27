@@ -81,3 +81,17 @@ than one guest at once, and the memory a guest costs the host, which read twice 
 and how it is isolated there are two things
 ([ADR 0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md)): a machine offers kinds of
 environment, and an environment's cap becomes its machine's.
+
+## Amendment: which playpen reviews (2026-12-27)
+
+"A review always runs in a local playpen" did not say which one, when several environments are playpens
+or none is configured. [#696](https://github.com/firefly-engineering/quartermaster/issues/696) left that
+open; this answer was made with its implementation, and is the developer's to confirm on its pull
+request:
+
+- **A playpen reviews its own runs.** Its reviewer gets the same playpen command as its implementer.
+- **The default playpen reviews all others**: those of a project that names no environment, and of any
+  kind but `playpen`. It is there whatever the config names, so a review never waits on a table being
+  written, and no key chooses a reviewer's environment.
+- **A reviewer counts in the environment it works in.** The default playpen has no cap, so a run whose
+  reviewer works there holds no place in its own environment meanwhile.

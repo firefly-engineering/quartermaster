@@ -60,6 +60,24 @@ func (c Config) CanBox(repo, harness string) bool {
 	return c.Boxed(repo, harness) && c.Boxable(harness)
 }
 
+// ReviewEnvironment is the name of the environment that reviews the runs of the one called name, ""
+// being that of a project that names none, for either: itself when it is a playpen, else the default
+// playpen, as a review always runs in a local one (ADR 0032).
+func (c Config) ReviewEnvironment(name string) string {
+	if c.Environment[name].Kind == KindPlaypen {
+		return name
+	}
+	return ""
+}
+
+// CanReview reports whether a reviewer of repo's runs can be on harness: one that playpen can run and,
+// for a project that names no environment, that sets sandbox. It is CanBox but for a project on the
+// host, whose reviewer is in a playpen all the same.
+func (c Config) CanReview(repo, harness string) bool {
+	name, _ := c.EnvironmentOf(repo)
+	return c.Boxable(harness) && (name != "" || c.Boxed(repo, harness))
+}
+
 // boxedKind reports whether playpen can run a harness of kind.
 func boxedKind(kind string) bool { return kind == quota.KindClaude || kind == quota.KindAntigravity }
 

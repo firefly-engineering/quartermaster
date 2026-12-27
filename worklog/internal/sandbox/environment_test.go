@@ -91,6 +91,49 @@ func TestEnvironments(t *testing.T) {
 	if _, err := envs.For("o/far"); !errors.Is(err, environment.ErrNone) {
 		t.Errorf("a kind not built: %v", err)
 	}
+	// A playpen reviews its own runs, and the default one those of every other kind.
+	for repo, exe := range map[string]string{"o/none": "playpen", "o/box": "other", "o/open": "playpen", "o/far": "playpen"} {
+		e, err := envs.Reviewer(repo)
+		if b, ok := e.(boundary); err != nil || !ok || b.p.Exe != exe {
+			t.Errorf("%s is reviewed in %+v, %v, want playpen's on %s", repo, e, err, exe)
+		}
+	}
+}
+
+// The host keeps nothing of a run: what a playpen kept of one from before its project named the host
+// is removed with its reviewer's, once, so a failure is said once.
+func TestHostRemove(t *testing.T) {
+	t.Parallel()
+	dir, agents := t.TempDir(), t.TempDir()
+	cfg := config.Config{Environment: map[string]config.Environment{"open": {Kind: config.KindHost}},
+		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Environment: "open"}}}}
+	envs := Environments(cfg, hosttools.Tools{}, func(string) Paths { return Paths{Dir: dir, Agents: agents} })
+	trusted := filepath.Join(agents, "qm-o-r-agy", "agy", ".gemini", "antigravity-cli", "settings.json")
+	for _, file := range []string{trusted, filepath.Join(RunDir(dir, "o/r", "issue-1"), "policy.yaml")} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeT(t, file, "not json")
+	}
+	if left := envs.Remove(environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}); len(left) != 1 {
+		t.Errorf("left %q, want the trust that could not be edited, once", left)
+	}
+	if _, err := os.Stat(RunDir(dir, "o/r", "issue-1")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the run's directory: %v", err)
+	}
+}
+
+// The default playpen says what a harness it can run lacks, though no sandbox key puts it there: it
+// reviews on such a one for a project whose environment is no playpen.
+func TestDefaultPreflightsEveryBoxableHarness(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Harness: map[string]config.Harness{"claude": {Kind: "claude"}},
+		Account: map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}},
+	}
+	if failures, _ := New(cfg, hosttools.Tools{}, Paths{}).Preflight("claude"); len(failures) == 0 {
+		t.Error("nothing lacks with no program on PATH")
+	}
 }
 
 // Playpen allows no nix and every host. With no state directory, there is nowhere for a reviewer

@@ -34,8 +34,8 @@ type launch struct {
 	role       config.Role
 	// rec is the record whose session the agent may resume; nil always starts a new one.
 	rec *record.Record
-	// review is true for a reviewer, which only reads the checkout and starts in a directory of
-	// its environment's.
+	// review is true for a reviewer, which only reads the checkout, and works in the project's
+	// reviewer's environment (environment.Environments.Reviewer), in a directory of its own there.
 	review bool
 	// readOnly are directories the agent may read beside its checkout.
 	readOnly []string
@@ -88,25 +88,28 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	case d.Host.Rex.Run == nil:
 		return none, errors.New("rex not found on PATH")
 	}
-	// A reviewer only reads, in a local playpen, so what its project needs of an environment is not
-	// asked of it (ADR 0032). A project whose environment is the host has none (config).
+	// A reviewer only reads, always in a local playpen, so what its project needs of an environment
+	// is not asked of it (ADR 0032).
 	name, _ := d.Config.EnvironmentOf(l.repo)
 	if name != "" && !l.review {
 		if err := Unfit(d.Config, d.Environment, l.repo, ""); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 	}
-	cfg, needs := d.Config, "a channel"
+	cfg, needs, can := d.Config, "a channel", d.Config.CanBox
+	if l.review {
+		can = d.Config.CanReview
+	}
 	// The environment a project names decides for every harness, so none need be known yet.
 	if l.sandboxed || name != "" && d.Config.Boxed(l.repo, "") {
-		cfg.Models, needs = sandboxedModels(cfg, l.repo), "a sandboxed channel"
+		cfg.Models, needs = sandboxedModels(cfg, l.repo, can), "a sandboxed channel"
 	}
 	on, err := channel.Resolver{Config: cfg, Meter: d.Meter}.Tier(ctx, l.repo, l.tier, l.previous)
 	if err != nil {
 		return none, fmt.Errorf("%s: the agent needs %s to start on: %w", l.id, needs, err)
 	}
 	harness := on.Harness
-	boxed := d.Config.Boxed(l.repo, on.HarnessName)
+	boxed := l.review || d.Config.Boxed(l.repo, on.HarnessName)
 	if l.sandboxed && !boxed {
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
 	}
@@ -120,7 +123,11 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		if d.Environment == nil {
 			return none, fmt.Errorf("%s: not dispatched: no environment to sandbox its agent in", l.id)
 		}
-		if env, err = d.Environment.For(l.repo); err != nil {
+		at := d.Environment.For
+		if l.review {
+			at = d.Environment.Reviewer
+		}
+		if env, err = at(l.repo); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 		if lacks, _ := env.Preflight(on.HarnessName); len(lacks) > 0 {
@@ -250,14 +257,15 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 	return out, nil
 }
 
-// sandboxedModels is cfg's models with only their channels a run of repo is sandboxed on. Every
-// model stays, so the ranks hold; one left with none has nothing to resolve to.
-func sandboxedModels(cfg config.Config, repo string) []config.Model {
+// sandboxedModels is cfg's models with only their channels whose harness can sandbox the agent, as
+// can says of a run of repo. Every model stays, so the ranks hold; one left with none has nothing to
+// resolve to.
+func sandboxedModels(cfg config.Config, repo string, can func(repo, harness string) bool) []config.Model {
 	out := make([]config.Model, len(cfg.Models))
 	for i, m := range cfg.Models {
 		out[i] = config.Model{Name: m.Name}
 		for _, ch := range m.Channels {
-			if cfg.CanBox(repo, ch.Harness) {
+			if can(repo, ch.Harness) {
 				out[i].Channels = append(out[i].Channels, ch)
 			}
 		}

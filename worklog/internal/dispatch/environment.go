@@ -106,8 +106,18 @@ func harnessesOf(cfg config.Config, repo string) []string {
 	return slices.Compact(out)
 }
 
+// worksIn is the name of the environment the agent of r, a fresh dispatch's, works in: its project's,
+// or, for a reviewer, the one that reviews its runs. "" is that of a project that names none.
+func worksIn(cfg config.Config, r *record.Record) string {
+	name, _ := cfg.EnvironmentOf(CheckoutAt(r.WS).Repo)
+	if r.Phase == record.PhaseReview {
+		return cfg.ReviewEnvironment(name)
+	}
+	return name
+}
+
 // admit refuses a fresh dispatch of rec, as the dispatch read it, in repo when its environment has as
-// many runs with an agent running as its cap (ErrFull). The count holds until release is called: a
+// many runs with an agent running in it as its cap (ErrFull). The count holds until release is called: a
 // capped environment's dispatches are made one at a time, under a lock of the environment's own
 // (spec §7), so two never take the last place. Nothing else takes that lock, as nothing else is
 // refused at the cap. The wait for it may be long, so rec is read again: one that can no longer be
@@ -128,11 +138,7 @@ func (d Dispatcher) admit(ctx context.Context, repo string, rec *record.Record) 
 		}
 	}()
 	running, err := d.store().List(func(r *record.Record) bool {
-		if r.ID == id || !r.AgentRunning() {
-			return false
-		}
-		in, _ := d.Config.EnvironmentOf(CheckoutAt(r.WS).Repo)
-		return in == name
+		return r.ID != id && r.AgentRunning() && worksIn(d.Config, r) == name
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s: not dispatched: the runs of environment %q could not be counted: %w", id, name, err)
