@@ -7,15 +7,16 @@ import (
 	"slices"
 
 	"github.com/firefly-engineering/quartermaster/internal/decision"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // The decisions of a run (spec §9.2, ADR 0030): "worth reworking", before its rework, and "nothing
-// new", after a review that answers a response. publishRun asks each only where its default would
-// start another agent, so an answer can skip a stage or end the loop and never add to either; the
-// gates never see one.
+// new", after a review that answers a response. publish.Next says when
+// to ask each, only where its default would start another agent, and what follows from the answer: it
+// can skip a stage or end the loop and never add to either, and the gates never see one.
 //
 // A decision is asked once: the attempt is written on the record before the call, and its outcome, no
 // answer included, before anything acts on it. So a dispatch or a write that fails, or a cap,
@@ -49,10 +50,35 @@ type asker struct {
 	warnings *[]string // where to add one
 }
 
-// worthReworking reports whether the first implementation, of the given size and with its report's
-// lessons, is to be reworked: unless the model says that the ticket is not worth it.
-func (a *asker) worthReworking(ctx context.Context, files, lines int, lessons string) (bool, error) {
-	answer, err := a.decide(ctx, 0, a.Decisions.WorthReworking, decision.Decision{
+// next is what run does next by f and pub, every decision it depends on asked. lessons are its
+// report's. An error leaves the step that awaits the answer.
+func (a *asker) next(ctx context.Context, run publish.Run, f publish.Facts, pub config.Publish, lessons string) (publish.Step, error) {
+	run.Decided = map[string]string{}
+	for {
+		step := publish.Next(run, f, pub)
+		var answer string
+		var err error
+		switch step.Ask {
+		case "":
+			return step, nil
+		case publish.WorthReworking:
+			answer, err = a.worthReworking(ctx, len(f.Paths), f.Lines, lessons)
+		case publish.NothingNew:
+			answer, err = a.nothingNew(ctx, step.Read.Items, step.Read.Round)
+		default:
+			err = fmt.Errorf("no decision is called %q", step.Ask)
+		}
+		if err != nil {
+			return step, err
+		}
+		run.Decided[step.Ask] = answer
+	}
+}
+
+// worthReworking asks whether the first implementation, of the given size and with its report's
+// lessons, is worth reworking.
+func (a *asker) worthReworking(ctx context.Context, files, lines int, lessons string) (string, error) {
+	return a.decide(ctx, 0, a.Decisions.WorthReworking, decision.Decision{
 		Name: publish.WorthReworking,
 		Question: "The JSON text describes a ticket that an agent has implemented once: the issue, how much its implementation " +
 			"changed, and the lessons the agent noted. Is it worth having a second agent implement the ticket again from " +
@@ -76,17 +102,12 @@ func (a *asker) worthReworking(ctx context.Context, files, lines int, lessons st
 			"lessons":              lessons,
 		}, nil
 	})
-	return answer != publish.DecidedNo, err
 }
 
-// nothingNew reports whether the review of round, which by the exact comparison asks something new
+// nothingNew asks whether the review of round, which by the exact comparison asks something new
 // (publish.ResponseDue), only repeats in other words what the last response answered.
-func (a *asker) nothingNew(ctx context.Context, items []publish.ReviewItem, round int) (bool, error) {
-	answered := publish.LastAnswered(items, round)
-	if len(answered) == 0 { // a first review repeats nothing
-		return false, nil
-	}
-	answer, err := a.decide(ctx, round, a.Decisions.NothingNew, decision.Decision{
+func (a *asker) nothingNew(ctx context.Context, items []publish.ReviewItem, round int) (string, error) {
+	return a.decide(ctx, round, a.Decisions.NothingNew, decision.Decision{
 		Name: publish.NothingNew,
 		Question: "The JSON text holds the recommendations of two reviews of the same changes: those answered before, and those of " +
 			"the review made since. Does every recommendation of this review only repeat one that was answered before?",
@@ -101,9 +122,8 @@ func (a *asker) nothingNew(ctx context.Context, items []publish.ReviewItem, roun
 				now = append(now, i.Recommendation)
 			}
 		}
-		return map[string]any{"answered_before": answered, "this_review": now}, nil
+		return map[string]any{"answered_before": publish.LastAnswered(items, round), "this_review": now}, nil
 	})
-	return answer == publish.DecidedYes, err
 }
 
 // decide is the answer to dec about round, 0 for none: the one the record has, else the module's,

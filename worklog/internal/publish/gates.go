@@ -1,7 +1,7 @@
 // Package publish is the pure half of the publisher (spec §9.2, ADR 0025): the gates a sandboxed
 // run's reported changes pass before anything is signed or pushed, and the PR text made from the
-// worker's report. It reads facts, never a repository: refresh gathers them from jj, git and gh
-// as data, and runs nothing of the worker's.
+// worker's report. [Next] says what a run does next by them. It reads facts, never a repository:
+// the run package gathers them from jj, git and gh as data, and runs nothing of the worker's.
 package publish
 
 import (
@@ -33,6 +33,10 @@ const FaultReason = "the reviewer's recommendations "
 // BlockingReason starts the review gate's refusal of a run with a blocking recommendation; the
 // blocking items follow.
 const BlockingReason = "the reviewer's blocking recommendations: "
+
+// AwaitingReview is what a run says while it waits on a reviewer's recommendations, and the review
+// gate's reason when a force passes it with none.
+const AwaitingReview = "awaiting the reviewer's recommendations"
 
 // Head is one reported change as the project's store has it.
 type Head struct {
@@ -77,16 +81,13 @@ type Policy struct {
 	Force     bool
 }
 
-// Refusal is a gate's no, with why. A Pending one is no "no" yet: the review gate waits on a
-// reviewer's recommendations for these commits.
-type Refusal struct {
-	Gate, Reason string
-	Pending      bool
-}
+// Refusal is a gate's no, with why.
+type Refusal struct{ Gate, Reason string }
 
 func (r *Refusal) Error() string { return r.Gate + ": " + r.Reason }
 
 // Check evaluates the gates in order and returns the first refusal, nil when every gate passes.
+// [Next] asks for the review gate only once the review is over, or is forced past.
 // Force passes deny, size and review; it never passes bookmarks or branch. When Force passes
 // one or more gates that refused, forced holds every such refusal in gate order (nil when none
 // refused or when Check itself refuses).
@@ -143,13 +144,12 @@ func review(f Facts, p Policy) *Refusal {
 		return nil
 	}
 	switch {
+	case f.awaitsReview():
+		return &Refusal{Gate: GateReview, Reason: AwaitingReview}
 	case f.ReviewFault != "":
 		return &Refusal{Gate: GateReview, Reason: FaultReason + f.ReviewFault}
 	case !f.Reviewed():
-		if f.ReviewerStopped != "" {
-			return &Refusal{Gate: GateReview, Reason: ReviewerStoppedReason + f.ReviewerStopped}
-		}
-		return &Refusal{Gate: GateReview, Reason: "awaiting the reviewer's recommendations", Pending: true}
+		return &Refusal{Gate: GateReview, Reason: ReviewerStoppedReason + f.ReviewerStopped}
 	}
 	var blocking []string
 	for _, r := range f.Recommendations.Blocking() {
@@ -164,6 +164,28 @@ func review(f Facts, p Policy) *Refusal {
 // Reviewed reports whether the recommendations read are on the reported commits.
 func (f Facts) Reviewed() bool {
 	return f.Recommendations != nil && sameSet(f.Recommendations.Commits, f.Commits)
+}
+
+// awaitsReview reports whether no reviewer has read these commits yet, or one still does: there is
+// nothing for the review gate to judge.
+func (f Facts) awaitsReview() bool {
+	return f.reviewerGaveNone() && f.ReviewerStopped == ""
+}
+
+// reviewerGaveNone reports whether there is no review of these commits, a faulty one included.
+func (f Facts) reviewerGaveNone() bool { return !f.Reviewed() && f.ReviewFault == "" }
+
+// Whole reports whether the run has every reported change, on a history it shares with trunk.
+func (f Facts) Whole() bool {
+	return f.Fork != "" && !slices.ContainsFunc(f.Heads, func(h Head) bool { return h.Commit == "" })
+}
+
+// Top is the commit of the top change, "" with none.
+func (f Facts) Top() string {
+	if len(f.Heads) == 0 {
+		return ""
+	}
+	return f.Heads[len(f.Heads)-1].Commit
 }
 
 // sameSet reports whether a and b hold the same ids, in any order.

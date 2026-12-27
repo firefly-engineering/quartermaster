@@ -1874,6 +1874,102 @@ func TestRework(t *testing.T) {
 	}
 }
 
+// The worker is asked for lessons when its run will be reworked, by the rule the rework itself goes
+// by: its issue's labels as they are now, not the record's, and what the claim leaves on the record.
+func TestLessonsAreAskedOfARunToBeReworked(t *testing.T) {
+	t.Parallel()
+	optOut := []string{"No-Stages"}
+	for _, tc := range []struct {
+		name         string
+		issue        []string // its labels now; nil with gone
+		gone         bool     // the issue cannot be read
+		set          func(*record.Record)
+		stages, want bool
+	}{
+		{name: "a first run", stages: true, want: true},
+		{name: "no rework stage"},
+		{name: "opted out since the record was written", issue: optOut, stages: true},
+		{name: "opted in since", set: func(r *record.Record) { r.Labels = optOut }, stages: true, want: true},
+		{name: "an issue that cannot be read", gone: true, stages: true, want: true},
+		{name: "published before", set: func(r *record.Record) { r.Branches = []string{"issue-11"} }, stages: true},
+		{name: "reworked before", stages: true, set: func(r *record.Record) {
+			r.State, r.Summary, r.Rework = note.Waiting, "stuck: x", &publish.Rework{Outcome: publish.ReworkKept}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.sandboxed(t)
+			project := config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutClone}
+			if tc.stages {
+				project.Stages = &config.Stages{Rework: &config.ReworkStage{}}
+			}
+			f.d.Config.Projects.Repos["o/r"] = project
+			f.d.Config.Stages.OptOutLabel = config.DefaultOptOutLabel
+			trk := trackertest.New(t)
+			if !tc.gone {
+				trk.Add(tracker.Issue{Ref: ref(t, "o/r#11"), Labels: tc.issue})
+			}
+			f.d.Tracker = trk
+			if tc.set != nil {
+				if _, err := f.d.store().Mutate(context.Background(), date, "test", func(tx *record.Tx) (string, error) {
+					r, err := tx.Get("r-11")
+					if err != nil {
+						return "", err
+					}
+					tc.set(r)
+					return "set", tx.Update(r)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(f.rex.Writes(), publish.LessonsFormat()); got != tc.want {
+				t.Errorf("asked for lessons: %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// hookedTracker calls before ahead of each issue it reads.
+type hookedTracker struct {
+	tracker.Tracker
+	before func()
+}
+
+func (h hookedTracker) Issue(ctx context.Context, ref tracker.Ref) (tracker.Issue, error) {
+	h.before()
+	return h.Tracker.Issue(ctx, ref)
+}
+
+// The opt-out is read before the launch: a claimed record whose agent is not prompted yet, while the
+// network answers, is one refresh takes for a stalled worker.
+func TestOptOutIsReadBeforeTheClaim(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sandboxed(t)
+	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutClone,
+		Stages: &config.Stages{Rework: &config.ReworkStage{}}}
+	f.d.Config.Stages.OptOutLabel = config.DefaultOptOutLabel
+	trk := trackertest.New(t)
+	trk.Add(tracker.Issue{Ref: ref(t, "o/r#11")})
+	reads := 0
+	f.d.Tracker = hookedTracker{Tracker: trk, before: func() {
+		reads++
+		if r := f.rec(t, "r-11"); r.State == note.InProgress || r.Pane != "" {
+			t.Errorf("read with the record claimed: %s, pane %q", r.State, r.Pane)
+		}
+	}}
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Errorf("the issue was read %d times, want 1", reads)
+	}
+}
+
 // A rework that fails once its checkout is made leaves neither that nor an agent behind.
 func TestReworkFailureLeavesNoCheckout(t *testing.T) {
 	t.Parallel()

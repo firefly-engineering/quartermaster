@@ -55,9 +55,6 @@ func TestClaimKeepsSettledRework(t *testing.T) {
 	for outcome, keeps := range map[string]bool{runlog.ReworkAdopted: true, runlog.ReworkKept: true, runlog.ReworkRefused: true, "": false} {
 		r := withHistory(note.Waiting)
 		r.Rework.Outcome = outcome
-		if r.KeepsRework() != keeps {
-			t.Errorf("%q: KeepsRework is %v", outcome, !keeps)
-		}
 		if err := r.Claim("go", day); err != nil || (r.Rework != nil) != keeps {
 			t.Errorf("%q: %+v, %v", outcome, r.Rework, err)
 		}

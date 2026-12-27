@@ -1936,12 +1936,37 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      reported again, unchanged if they stand, rather than for a change. A run whose checkout is
      gone is not sent back, and nothing is closed or moved: a new checkout would not hold the work,
      so a plain `fresh` dispatch starts it over.
+     **What a run does next** is one pure function's answer (`publish.Next`), from the record's run, the
+     project's stages, the opt-out label and the facts the publisher read; the publisher carries it out.
+     Every loop of [ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)
+     is counted there. The first row that holds is the answer:
+
+     | When | The run |
+     |---|---|
+     | it is to be reworked (below), its record is at work, it is not forced, *bookmarks* and *branch* pass, and *worth reworking* did not say `no` | is reworked |
+     | *bookmarks* or *branch* refuses, or, not forced, *deny* or *size* | is refused at that gate |
+     | it is forced | is published, past whatever *deny*, *size* and *review* say: no agent is started |
+     | it has no review stage | is published |
+     | its review is read, its round is under `rounds`, its record is at work, an item is new since the last response, and *nothing new* did not say `yes` | is answered |
+     | its review is read and holds a `blocking` item | is refused at gate `review` |
+     | its review is read | is published |
+     | its reviewer left a file that fails a check, or stopped with none | is refused at gate `review` |
+     | its reviewer is at work | waits |
+     | no reviewer has read its commits | is reviewed, one round further |
+
+     A record is at work when it is `IN_PROGRESS`, or goes back there on the report just applied. A
+     decision is asked only where a row would start an agent unless it says otherwise, so an answer can
+     skip the rework or end the loop, and nothing else.
+
      **The rework** (the rework stage, §3): a run's first implementation is reworked once, before
      any review, by a second implementer. It applies to a record that is no batch, whose issue
      carries no opt-out label, that holds no `rework` or `spare_ws` and whose run published
      nothing (`branches` empty), so never to an unblock of an open PR. The closing line of such a
      run's first worker also asks for `lessons` in its report: plain text with no link, cut to
-     4000 characters, on what was harder than expected and what it would do differently. Once that
+     4000 characters, on what was harder than expected and what it would do differently. The same
+     rule says so at the dispatch, from the record as claimed and the issue's labels, read before
+     the agent starts, not those the record keeps; an issue that cannot be read has its worker
+     asked. Once that
      report is valid, and its changes pass the gates no `--force` passes (*bookmarks*, *branch*),
      the publisher makes a second checkout for the record,
      `<workspace_root>/<owner>/<repo>/<name>+rework`, always a clone at trunk, whatever

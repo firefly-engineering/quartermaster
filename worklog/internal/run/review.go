@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
@@ -17,52 +16,35 @@ import (
 )
 
 // With a review stage, the publisher's last gate is a reviewer's recommendations (publish.Check's
-// review gate). This is the publisher's side of it: whether the run has the stage, the
-// recommendations read for the gate, and the one reviewer a report gets when the gate finds none
-// for its commits.
+// review gate). This is the publisher's side of it: the recommendations read for the gate, and the one
+// reviewer a report gets when publish.Next finds none for its commits.
 
-// reviewStage is the review stage of rec's run in repo, nil when it has none: the project runs
-// none, or the run's issue carries the opt-out label. A batch is opted out only when every
-// member is.
-func (d Deps) reviewStage(ctx context.Context, rec *record.Record, members []*record.Record, repo string) (*config.ReviewStage, error) {
+// stages is the stages of repo's runs.
+func (d Deps) stages(repo string) config.Stages {
 	if d.Stages == nil {
-		return nil, nil
+		return config.Stages{}
 	}
-	stage := d.Stages(repo).Review
-	if stage == nil {
-		return nil, nil
-	}
-	out, err := d.optedOut(ctx, rec, members)
-	if err != nil || out {
-		return nil, err
-	}
-	return stage, nil
+	return d.Stages(repo)
 }
 
-// optedOut reports whether the issue of rec's run carries the opt-out label, which keeps it from
-// every optional stage: a batch's, only when every member's does.
-func (d Deps) optedOut(ctx context.Context, rec *record.Record, members []*record.Record) (bool, error) {
-	if d.OptOutLabel == "" {
-		return false, nil
+// standing is where rec's run in p stands for publish.Next, and sets in f what its review
+// came to. atWork is publish.Run's. Changes that are not whole are refused whatever the stages, so
+// nothing is read of those.
+func (d Deps) standing(ctx context.Context, rec *record.Record, members []*record.Record, p *project, atWork, force bool, f *publish.Facts) (publish.Run, error) {
+	r := publish.Run{Progress: rec.Progress(), Stages: d.stages(p.repo), AtWork: atWork, Force: force}
+	if !f.Whole() {
+		return r, nil
 	}
-	of := []*record.Record{rec}
-	if len(members) > 0 {
-		of = members
-	}
-	for _, r := range of {
-		labels := r.Labels
-		if r.Ref != (note.Ref{}) {
-			is, err := d.issue(ctx, r.Ref)
-			if err != nil {
-				return false, fmt.Errorf("the labels of %s: %w", r.Ref, err)
-			}
-			labels = is.Labels
-		}
-		if !slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, d.OptOutLabel) }) {
-			return false, nil
+	if r.OptOutMatters(*f) {
+		var err error
+		if r.OptedOut, err = dispatch.OptedOut(ctx, d.Tracker, d.OptOutLabel, rec, members); err != nil {
+			return r, err
 		}
 	}
-	return true, nil
+	if r.Reviews() {
+		return r, d.reviewFacts(ctx, f, rec, p.repo, p.run)
+	}
+	return r, nil
 }
 
 func (d Deps) issue(ctx context.Context, ref note.Ref) (tracker.Issue, error) {
@@ -137,28 +119,24 @@ func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, 
 	return stopped.summary, nil
 }
 
-// review answers the review gate's wait for rec's run: the reviewer's pane when it dispatches
-// one, "" while the one rec's report has (phase review) is still at work (a stopped reviewer
-// already refused in publish.Check). jj reads the project's store, gitDir its git directory; base
-// is trunk and top the top change. members are a batch's, reviewed as one run.
-func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.Record, repo string, stage config.ReviewStage,
-	jj func(...string) (string, error), gitDir, base, top string, changes []publish.Change, commits []string) (string, error) {
-	if rec.Phase == record.PhaseReview {
-		return "", nil
-	}
+// review dispatches the reviewer step asks for, of rec's run, and returns its pane.
+// commits are the changes', the top one last. members are a batch's, reviewed as one run.
+func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.Record, p *project, stage config.ReviewStage,
+	step publish.Step, changes []publish.Change, commits []string) (string, error) {
 	if d.Review == nil {
 		return "", errors.New("the run has a review stage, and no reviewer can be dispatched here")
 	}
-	fork, err := jj("log", "--no-graph", "-r", "fork_point("+base+" | "+top+")", "-T", "commit_id")
+	top := commits[len(commits)-1]
+	fork, err := p.jj("log", "--no-graph", "-r", "fork_point("+p.base+" | "+top+")", "-T", "commit_id")
 	if err != nil {
 		return "", err
 	}
 	fork = strings.TrimSpace(fork)
-	diff, err := d.diff(ctx, gitDir, fork, top)
+	diff, err := d.diff(ctx, p.gitDir, fork, top)
 	if err != nil {
 		return "", fmt.Errorf("the diff for the reviewer: %w", err)
 	}
-	docs, err := d.trunkDocs(ctx, gitDir, base, stage.Docs)
+	docs, err := d.trunkDocs(ctx, p.gitDir, p.base, stage.Docs)
 	if err != nil {
 		return "", err
 	}
@@ -167,16 +145,14 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 		return "", err
 	}
 	var answered []byte
-	round := rec.ReviewRound + 1
-	final := publish.FinalReview(rec.Recommendations, round, stage.MaxRounds())
-	if final {
-		if answered, err = publish.AnsweredRecommendations(rec.Recommendations, round); err != nil {
+	if step.Final {
+		if answered, err = publish.AnsweredRecommendations(rec.Recommendations, step.Round); err != nil {
 			return "", err
 		}
 	}
 	return d.Review(ctx, dispatch.ReviewRun{
-		ID: rec.ID, Repo: repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier, Answered: answered,
-		Prompt: reviewPrompt(repo, rec.WS, tickets, fork, top, docs, changes, commits, final),
+		ID: rec.ID, Repo: p.repo, WS: rec.WS, Pane: rec.Pane, Diff: diff, Docs: docs, Tier: stage.Tier, Answered: answered,
+		Prompt: reviewPrompt(p.repo, rec.WS, tickets, fork, top, docs, changes, commits, step.Final),
 	})
 }
 

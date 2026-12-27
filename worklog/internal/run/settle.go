@@ -330,7 +330,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		}
 		// A first implementation a rework may supersede has its follow-ups filed by the
 		// publishing, once it knows.
-		held := r.rep.State == publish.ReportInReview && !keeps && d.Publish != nil && d.mayRework(ctx, rec, members)
+		held := r.rep.State == publish.ReportInReview && !keeps && d.Publish != nil && d.mayRework(ctx, rec)
 		if len(r.rep.Followups) > 0 && !held {
 			var warnings []string
 			o.followups, warnings = d.followUps(ctx, rec, r.rep)

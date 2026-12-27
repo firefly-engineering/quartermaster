@@ -39,7 +39,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -82,6 +81,8 @@ type Dispatcher struct {
 	// Beadwork reads a private task for a fresh dispatch's prompt (ADR 0017); nil when no project
 	// has a private tracker, which a beadwork ref's dispatch reports.
 	Beadwork tracker.Tracker
+	// Tracker reads the labels of a run's issue, one of which opts it out of the rework (OptedOut).
+	Tracker tracker.Tracker
 	// Sandbox prepares the fresh dispatch of a harness with sandbox = "playpen" (ADR 0025).
 	Sandbox sandbox.Playpen
 	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
@@ -350,6 +351,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		l.sandboxed, l.files = true, j.back.files
 	}
 	sandboxCheckout, bundled := "", false
+	stages, optedOut := d.Config.StagesFor(j.repo), false
 	l.check = func(on channel.Resolved) (err error) {
 		if on.Harness.Sandbox != "" {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
@@ -367,8 +369,16 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
 		}
 		// The prompt is read here: a private task that cannot be read leaves nothing behind.
-		l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != "")
-		return err
+		if l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != ""); err != nil {
+			return err
+		}
+		// So is the opt-out, for the closing: a read after the claim would leave the record at work
+		// with an idle agent meanwhile, which refresh takes for a stalled one. An issue that cannot be
+		// read did not opt out: lessons nobody uses cost little.
+		if on.Harness.Sandbox != "" && stages.Rework != nil {
+			optedOut, _ = OptedOut(ctx, d.Tracker, d.Config.Stages.OptOutLabel, rec, nil)
+		}
+		return nil
 	}
 	// left is what a failure leaves, once there is something and until the record is claimed.
 	left := ""
@@ -402,6 +412,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return reused, nil
 	}
 	var prev []*record.Record
+	var claimed *record.Record
 	l.claim = func(a launched) (err error) {
 		left = "" // the errors from here say it themselves
 		res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
@@ -412,6 +423,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 				r.Model, r.Harness = a.Model, a.Harness
 				r.Session, r.Account = a.Session, a.Account
 				r.Unattended = d.Unattended
+				claimed = r
 			})
 			return "claim " + rec.ID + " for pane " + a.Pane, err
 		})
@@ -422,7 +434,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		l.closing = send.Closing(send.Item(rec.ID), res.Path)
 		if d.Config.Harness[a.Harness].Sandbox != "" {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
-			if d.asksLessons(j) {
+			// The run's first report is judged from the record as claimed.
+			if (publish.Run{Progress: claimed.Progress(), Stages: stages, OptedOut: optedOut}).WillRework() {
 				l.closing += " " + publish.LessonsFormat()
 			}
 		}
@@ -456,16 +469,6 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
 	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
 	return res, nil
-}
-
-// asksLessons reports whether the run of j's record will be reworked (spec §9.2), so its
-// worker is asked for lessons: the project has the rework stage, the record is no batch and no
-// run of it was published or reworked (a rework the claim keeps included), and it carries no opt-out label.
-func (d Dispatcher) asksLessons(j job) bool {
-	rec := j.rec
-	opt := d.Config.Stages.OptOutLabel
-	return d.Config.StagesFor(j.repo).Rework != nil && rec.Kind != record.KindBatch && len(rec.Branches) == 0 && rec.SpareWS == "" && !rec.KeepsRework() &&
-		(opt == "" || !slices.ContainsFunc(rec.Labels, func(l string) bool { return strings.EqualFold(l, opt) }))
 }
 
 // errRefused is a launch playpen refused.
