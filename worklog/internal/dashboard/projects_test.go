@@ -28,6 +28,23 @@ func TestMergeProjectsCreatesTheFileWithEveryProjectActive(t *testing.T) {
 	}
 }
 
+func TestMergeProjectsNewFileBodyExplainsTextAndObsidian(t *testing.T) {
+	t.Parallel()
+	out, _, err := MergeProjects(nil, []string{"acme/api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, body, ok := strings.Cut(string(out), "\n---\n")
+	if !ok {
+		t.Fatalf("no frontmatter fence:\n%s", out)
+	}
+	for _, want := range []string{"false", "Obsidian", "untick"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q:\n%s", want, body)
+		}
+	}
+}
+
 // Regenerating adds what is missing and never flips a choice, or loses what the developer wrote.
 func TestMergeProjectsKeepsTheDevelopersChoices(t *testing.T) {
 	t.Parallel()
