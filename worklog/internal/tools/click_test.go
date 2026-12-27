@@ -40,9 +40,9 @@ func TestClickDoesWhatTheRowOffers(t *testing.T) {
 	}
 }
 
-// Click treats a record as a ritual only when its record exists and has kind ritual; an id with no
-// record, a non-ritual record whose id starts with "ritual-", a bad date or another vault opens no
-// ritual tab.
+// Click treats a record as a ritual only when its record exists, has kind ritual and an id
+// starting with "ritual-"; a missing record, a non-ritual record whose id starts with "ritual-",
+// a ritual record without the prefix, a bad date or another vault opens no ritual tab.
 func TestClickRitualByKind(t *testing.T) {
 	t.Parallel()
 	d, h := ritualRexDeps(t, new(bool))
@@ -74,6 +74,19 @@ func TestClickRitualByKind(t *testing.T) {
 	if got, err := clickVerb("", d.rec(t, "ritual-gcloud")); err != nil || got == viewmodel.VerbRitual {
 		t.Fatalf("issue record: got=%s err=%v", got, err)
 	}
+
+	// Ritual record whose id lacks the ritual- prefix: dispatches as a discussion, never opens a ritual tab.
+	write("gcloud", "ritual")
+	if got, err := clickVerb("", d.rec(t, "gcloud")); err != nil || got != viewmodel.VerbDiscuss {
+		t.Fatalf("unprefixed ritual record: got=%s err=%v", got, err)
+	}
+	if _, err := d.Click(t.Context(), vault, "2026-10-16", "gcloud"); err != nil {
+		t.Fatalf("unprefixed ritual record: err=%v", err)
+	}
+	if w := h.Writes(); strings.Contains(w, "window run") || !strings.Contains(w, "Let's discuss") {
+		t.Fatalf("unprefixed ritual record did not open a discussion:\n%s", w)
+	}
+	h.ClearCalls()
 
 	// Ritual record: bad date and wrong vault refuse; valid call opens the tab.
 	write("ritual-gcloud", "ritual")

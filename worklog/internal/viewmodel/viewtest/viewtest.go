@@ -83,11 +83,12 @@ func (c Case) Source() (string, error) {
 }
 
 const (
-	noPhase   = "they read the phase from the summary until a write stores it"
-	byRoute   = "their label goes by the route, though the click goes by the prompt"
-	noAnswer  = "they link no answer"
-	oldRitual = "they do not know which rituals are configured, and its link stays"
-	oneAction = "publish anyway is linked in Waiting on you alone"
+	noPhase      = "they read the phase from the summary until a write stores it"
+	byRoute      = "their label goes by the route, though the click goes by the prompt"
+	noAnswer     = "they link no answer"
+	oldRitual    = "they do not know which rituals are configured, and its link stays"
+	ritualByKind = "their label goes by kind alone, though the click needs the ritual- prefix"
+	oneAction    = "publish anyway is linked in Waiting on you alone"
 )
 
 // labelled is a difference in the labels alone.
@@ -154,6 +155,7 @@ var Cases = []Case{
 	{ID: "action", Front: "state: TODO\nkind: action\nchanged: " + Day + "\n", Sections: append(in(vm.SectionQuick), vm.SectionMoving), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "action-ticked", Front: "state: TODO\nkind: action\ndone: true\nchanged: " + Day + "\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "ritual-login", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbRitual)},
+	{ID: "login", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbDiscuss), Formulas: labelled(ritualByKind, vm.VerbRitual)},       // kind ritual without the ritual- prefix
 	{ID: "ritual-tools-7", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: branch\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)}, // a repo named ritual-tools
 	{ID: "ritual-water", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick)},
 	{ID: "ritual-gone", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Formulas: labelled(oldRitual, vm.VerbRitual)}, // no longer configured

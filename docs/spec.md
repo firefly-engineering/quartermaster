@@ -914,7 +914,8 @@ closes. A row has the actions of its record, whichever section it is in, the fir
 Obsidian's formulas differ where they cannot see what the code does: a `WAITING` record with a
 summary that asks and no `phase` is listed as asking until a write stores the phase ([§4.5]); the
 label of a send goes by `route`, not by the prompt block, though the click does what the table says;
-a ritual that is no longer configured keeps its link;
+a ritual that is no longer configured keeps its link, and one whose id lacks `ritual-` gets the
+ritual label though the click does not run a ritual;
 and they link no `answer`, and *publish anyway* in *Waiting on you* alone. These differences are
 written down, record by record, in the view model's table of cases (`viewmodel/viewtest`), and a test of
 the package `dashboard` evaluates the generated base on that table: it fails on any other difference
@@ -1340,9 +1341,11 @@ a button is clicked. Any web page can open an `obsidian://` URI, so the command 
 a date and an id and validates both: the date parses as ISO, the id is a record id (§4.5), the
 record exists in the vault, and the vault is the configured one (`vault.repo` and `vault.dir`,
 §3), where the send is recorded. The date names the journal and the commit only: a record is found by
-its id. A record of kind `ritual` is a ritual item's ▶, which `send` hands to
-`worklog ritual <name>` ([§6], `<name>` being the id after `ritual-`) after the same date, id and
-vault checks, so a vault needs no second Shell command.
+its id. A record of kind `ritual` whose id is `ritual-<name>` is a ritual item's ▶, which `send`
+hands to `worklog ritual <name>` ([§6]) after the same date, id and vault checks, so a vault needs
+no second Shell command; an issue of a repo named `ritual-*` has another `kind`, and a record of
+kind `ritual` without the `ritual-` prefix has no ritual name, so neither opens a ritual tab and
+both go through dispatch by state below.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is

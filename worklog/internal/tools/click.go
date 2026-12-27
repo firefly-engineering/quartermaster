@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -37,7 +36,8 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 		case !send.SameDir(vault, own):
 			return "", fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
 		}
-		opened, err := d.RitualOpen(ctx, date, strings.TrimPrefix(id, note.RitualPrefix))
+		name, _ := r.RitualName()
+		opened, err := d.RitualOpen(ctx, date, name)
 		if err != nil {
 			return "", err
 		}
@@ -66,14 +66,16 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 // read, and a send then says what is wrong. The first action of a row of the dashboard's view
 // model says the same beforehand.
 func clickVerb(choice record.Choice, r *record.Record) (viewmodel.Verb, error) {
-	switch {
-	case choice != "":
+	if choice != "" {
 		return viewmodel.Verb(choice), nil // Choose refuses one r does not have
-	case r == nil:
+	}
+	if r == nil {
 		return viewmodel.VerbSend, nil
-	case r.Kind == record.KindRitual:
+	}
+	if _, ok := r.RitualName(); ok {
 		return viewmodel.VerbRitual, nil
-	case r.JumpsToPane():
+	}
+	if r.JumpsToPane() {
 		return viewmodel.VerbJump, nil
 	}
 	return send.Verb(r)
