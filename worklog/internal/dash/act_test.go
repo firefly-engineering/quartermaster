@@ -308,6 +308,61 @@ func TestCommandsRunBesideTheDashboard(t *testing.T) {
 	}
 }
 
+// A command that hangs is given up on with x: its record takes another action, the dashboard quits
+// without it, and how it ends is still told.
+func TestHungCommandIsGivenUp(t *testing.T) {
+	t.Parallel()
+	m, _, _ := acting(t)
+	ends := make(chan ended)
+	m.o.Command = func(args []string) (string, error) {
+		if strings.Contains(args[2], "a queue") {
+			e := <-ends
+			return e.out, e.err
+		}
+		return "", errors.New("no")
+	}
+	on(t, m, "api-4")
+	typed(m, "x")
+	shows(t, m, "nothing of api-4 is waited for")
+	answer := func(s string) tea.Cmd {
+		typed(m, "a", "2", "ctrl+u")
+		text(m, s)
+		return typed(m, "enter")
+	}
+	hung := answer("a queue")
+	typed(m, "a")
+	shows(t, m, "still running: x stops waiting for it")
+	typed(m, "x")
+	shows(t, m, "answer api-4: running since 09:00:00, not waited for")
+
+	m.Update(answer("a table")())
+	shows(t, m, "! answer api-4 failed: no")
+	var out strings.Builder
+	m.leave(&out)
+	for _, want := range []string{"left running: answer api-4", "perhaps not sent, for api-4: a queue", "not sent, for api-4: a table"} {
+		if !strings.Contains(out.String(), want+"\n") {
+			t.Errorf("%q is not told:\n%s", want, out.String())
+		}
+	}
+
+	// The one given up on ends: the text of the one sent since stays to be sent again.
+	ends <- ended{}
+	m.Update(hung())
+	shows(t, m, "answer api-4: done")
+	m.Update(m.look()())
+	typed(m, "a", "2")
+	shows(t, m, "a table")
+}
+
+func TestNoteIsShownAllAlong(t *testing.T) {
+	t.Parallel()
+	m, _, _ := acting(t)
+	m.o.Note = "actions run by another"
+	shows(t, m, "read at 09:00:00; actions run by another")
+	typed(m, "enter")
+	shows(t, m, "actions run by another")
+}
+
 // A dialog is of the record it was opened on, whatever the rows do meanwhile.
 func TestDialogKeepsItsRecord(t *testing.T) {
 	t.Parallel()

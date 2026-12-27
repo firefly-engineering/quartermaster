@@ -51,6 +51,7 @@ type run struct {
 	out  string
 	err  error
 
+	left    bool // the developer waits for it no more: it runs on, and holds up nothing
 	ended   bool // the dashboard knows it ended
 	settled bool // and has read the records since
 }
@@ -67,15 +68,37 @@ type (
 	}
 )
 
+// current is the row of the record the developer is on, ok false when there is none.
+func (m *program) current() (row viewmodel.Row, ok bool) {
+	if m.opened != nil {
+		return m.rowOf(m.opened.record.ID), true
+	}
+	if m.chosen < len(m.page.rows) {
+		return m.page.rows[m.chosen].row, true
+	}
+	return row, false
+}
+
+// abandon stops waiting for the command of the record the developer is on, one that hangs say. It
+// is not killed, which could leave half of what it does: how it ends is still shown.
+func (m *program) abandon() {
+	row, ok := m.current()
+	if !ok {
+		return
+	}
+	for _, r := range m.runs {
+		if r.action.ID == row.ID && !r.ended && !r.left {
+			r.left = true
+			return
+		}
+	}
+	m.said = "nothing of " + row.ID + " is waited for"
+}
+
 // act opens the actions of the row the developer is on; one alone is invoked.
 func (m *program) act() tea.Cmd {
-	var row viewmodel.Row
-	switch {
-	case m.opened != nil:
-		row = m.rowOf(m.opened.record.ID)
-	case m.chosen < len(m.page.rows):
-		row = m.page.rows[m.chosen].row
-	default:
+	row, ok := m.current()
+	if !ok {
 		return nil
 	}
 	if len(row.Actions) == 0 {
@@ -191,8 +214,8 @@ func (m *program) busy(id string) string {
 		case r.action.ID != id || r.settled:
 		case r.ended:
 			return id + " is about to be read again: try once more then"
-		default:
-			return r.name() + " is still running"
+		case !r.left:
+			return r.name() + " is still running: x stops waiting for it"
 		}
 	}
 	return ""
@@ -203,6 +226,10 @@ func (m *program) finished(r *run) {
 	r.ended, m.again = true, true
 	if !r.action.NeedsText() {
 		return
+	}
+	kept, ok := m.drafts[r.action.ID]
+	if r.left && ok && kept.text != r.text {
+		return // of an answer given since
 	}
 	if r.err == nil {
 		delete(m.drafts, r.action.ID)
@@ -216,6 +243,8 @@ func (r *run) name() string { return clean(r.action.Label) + " " + r.action.ID }
 // notice is what r did, on one line.
 func (r *run) notice() line {
 	switch {
+	case !r.ended && r.left:
+		return line{text: r.name() + ": running since " + r.at.Format(time.TimeOnly) + ", not waited for", row: -1}
 	case !r.ended:
 		return line{text: r.name() + ": running since " + r.at.Format(time.TimeOnly), row: -1}
 	case r.err != nil:
@@ -258,13 +287,21 @@ func (m *program) dismiss() {
 }
 
 // leave ends what the developer quit in the middle of: it removes the file an editor had, and waits
-// for each command that still runs, telling w how it ends and the texts that did not get through.
+// for each command that still runs, but for those the developer waits for no more, telling w how it
+// ends and the texts that did not get through.
 func (m *program) leave(w io.Writer) {
 	if m.dialog != nil && m.dialog.editDir != "" {
 		_ = os.RemoveAll(m.dialog.editDir)
 	}
 	for _, r := range m.runs {
 		if r.ended {
+			continue
+		}
+		if r.left {
+			_, _ = fmt.Fprintf(w, "left running: %s\n", r.name())
+			if r.action.NeedsText() {
+				_, _ = fmt.Fprintf(w, "perhaps not sent, for %s: %s\n", r.action.ID, printable(r.text))
+			}
 			continue
 		}
 		_, _ = fmt.Fprintf(w, "waiting for %s to end (ctrl+c leaves it running)\n", r.name())

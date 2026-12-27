@@ -1131,14 +1131,19 @@ anyway open a tab, which the dashboard does not wait for.
   line above the status says that it runs, then how it ended: what it printed, or the last line of a
   failure. Up to three are shown; escape, in the sections, clears those that ended,
   once the records were read again. A record takes one
-  action at a time, and the next only once the records were read after the last ended. The text of an
+  action at a time, and the next only once the records were read after the last ended. No command has a
+  time limit, and none is killed, which could leave half of what it does: `x`, on the record of one that
+  hangs, stops waiting for it. The record then takes another action, and how the first ends is still
+  shown. The text of an
   answer that failed is there when the input is opened again, which says so, and names the question it
   was written for when the record asks another by then. Quitting closes the dashboard at once,
-  then waits for the commands that still run, telling how each ends and which texts were not sent.
+  then waits for the commands that still run, but for those given up with `x`, telling how each ends and
+  which texts were not, or perhaps not, sent.
 - **On the configured vault alone.** The command reads the default config, whatever `--config` and
   `--vault` the dashboard was given. When that config's vault is not the vault shown, no action can be
   invoked, and the status says why; this is looked at as an action is opened and again as its command
-  starts. With another `--config` of the same vault, the actions run by the default config.
+  starts. With another `--config` of the same vault, the actions run by the default config, which the
+  status line then says all along.
 
 It looks at the records' directory, `Projects.md` and `pulse.json` every second, by each file's size
 and modification time, and reads them all again when one changed, and every 30 seconds whatever they

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -121,23 +122,29 @@ func TestDashActsOnTheConfiguredVaultAlone(t *testing.T) {
 		}
 		return p
 	}
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(repo, link); err != nil {
+	link, linked := filepath.Join(t.TempDir(), "link"), filepath.Join(t.TempDir(), "linked.toml")
+	if err := errors.Join(os.Symlink(repo, link), os.Symlink(defaultConfigPath(h.getenv, h.home), linked)); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name string
 		args []string
 		ok   bool
+		note bool // that the actions run by another config than the one shown
 	}{
-		{"no flag", nil, true},
-		{"--vault, the same", []string{"--vault", link}, true},
-		{"--config, the same vault", []string{"--config", file(repo)}, true},
-		{"--vault, another", []string{"--vault", other}, false},
-		{"--config, another vault", []string{"--config", file(other)}, false},
+		{"no flag", nil, true, false},
+		{"--vault, the same", []string{"--vault", link}, true, false},
+		{"--config, the default file", []string{"--config", linked}, true, false},
+		{"--config, the same vault", []string{"--config", file(repo)}, true, true},
+		{"--vault, another", []string{"--vault", other}, false, false},
+		{"--config, another vault", []string{"--config", file(other)}, false, true},
 	} {
-		if err := dashOf(t, h, tc.args...).Invocable(); (err == nil) != tc.ok {
+		o := dashOf(t, h, tc.args...)
+		if err := o.Invocable(); (err == nil) != tc.ok {
 			t.Errorf("%s: %v", tc.name, err)
+		}
+		if got := strings.Contains(o.Note, defaultConfigPath(h.getenv, h.home)); got != tc.note {
+			t.Errorf("%s: note %q", tc.name, o.Note)
 		}
 	}
 	o := dashOf(t, h)

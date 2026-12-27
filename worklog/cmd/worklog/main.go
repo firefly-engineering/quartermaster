@@ -259,7 +259,7 @@ func dashOptions(cfg config.Config, h host) dash.Options {
 	d := deps(cfg, h)
 	vault := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)
 	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Now: h.now,
-		Vault: vault, Invocable: func() error { return actsOn(vault, h) },
+		Vault: vault, Invocable: func() error { return actsOn(vault, h) }, Note: actsBy(cfg.File, h),
 		Command: func(args []string) (string, error) {
 			if h.exe == "" {
 				return "", errors.New("cannot find this worklog executable to run")
@@ -289,6 +289,23 @@ func actsOn(vault string, h host) error {
 		return fmt.Errorf("actions write to the vault of the default config, %s, which is not the one shown", own)
 	}
 	return nil
+}
+
+// actsBy says that the actions of a dashboard of the config file shown are run by the default
+// config, "" when that is the same file.
+func actsBy(shown string, h host) string {
+	own := defaultConfigPath(h.getenv, h.home)
+	if shown == own {
+		return ""
+	}
+	a, err := os.Stat(shown)
+	if err == nil {
+		var b os.FileInfo
+		if b, err = os.Stat(own); err == nil && os.SameFile(a, b) {
+			return ""
+		}
+	}
+	return "actions run by the default config, " + own
 }
 
 // editor runs the developer's editor on a file: $VISUAL, else $EDITOR, nil when neither is set. It

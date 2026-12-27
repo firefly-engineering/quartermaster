@@ -45,6 +45,8 @@ type Options struct {
 	// Invocable is why no action can be invoked, nil when one can: the commands write to the
 	// configured vault alone, which need not be Vault. It is asked again as each one starts.
 	Invocable func() error
+	// Note is what the developer should know of the actions all along, "" for nothing.
+	Note string
 	// Command runs `worklog` with args, away from this terminal, and returns what it printed; the
 	// last line of its error says why it failed. It is called from several goroutines at once.
 	Command func(args []string) (out string, err error)
@@ -91,7 +93,7 @@ func Print(w io.Writer, o Options) error {
 	return err
 }
 
-// Run shows the dashboard until the developer quits and what they invoked has ended. A first read
+// Run shows the dashboard until the developer quits and what they invoked, and still wait for, has ended. A first read
 // that fails is its error, before the terminal is touched; a later one leaves the last view up.
 func Run(o Options) error {
 	m := newModel(o)
