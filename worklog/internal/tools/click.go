@@ -31,8 +31,6 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 			return "", err
 		case !note.IsDate(date):
 			return "", fmt.Errorf("not a date: %q", date)
-		case record.CheckID(id) != nil:
-			return "", fmt.Errorf("not a record id: %q", id)
 		case !send.SameDir(vault, own):
 			return "", fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
 		}

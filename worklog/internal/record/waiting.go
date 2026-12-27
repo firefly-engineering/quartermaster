@@ -59,7 +59,10 @@ func (r *Record) RitualName() (string, bool) {
 		return "", false
 	}
 	name, ok := strings.CutPrefix(r.ID, note.RitualPrefix)
-	return name, ok && name != ""
+	if !ok || name == "" {
+		return "", false
+	}
+	return name, true
 }
 
 // Choice is what the developer can make of a refused run (spec §9.2): a link of its row on the
