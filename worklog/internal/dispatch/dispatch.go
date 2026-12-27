@@ -464,8 +464,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		left = "workspace " + ws + " is left in place"
 		// A run starts with no report from the one before, so refresh never takes an earlier report
 		// for this run's: an unsandboxed one writes none, and one left would look like its own.
-		// One sent back by the publisher may have to be tried again from it: it goes once the agent
-		// is told.
+		// One sent back by the publisher may have to be tried again from it: the claim sets it aside.
 		if reused && !j.back.byPublisher() {
 			if err := removeReport(ws); err != nil {
 				return false, fmt.Errorf("removing the previous run's report: %w", err)
@@ -488,6 +487,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	var prev []*record.Record
 	var claimed *record.Record
+	var aside *asideReport // the report a run is sent back by the publisher for
 	l.claim = func(a launched) (err error) {
 		left = "" // the errors from here say it themselves
 		res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
@@ -543,9 +543,23 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		// A resumed session has the work already.
 		if a.session.resume {
-			l.prompt, err = d.followUp(j, instruction)
+			if l.prompt, err = d.followUp(j, instruction); err != nil {
+				return err
+			}
 		}
-		return err
+		// The claim cleared the hash of the report applied, so one still there would be taken for the new
+		// run's. It goes last of the claim and before the agent is told: a process that dies between the two
+		// leaves a report to judge again, and nobody at work on its commits.
+		if j.back.byPublisher() {
+			if aside, err = setReportAside(ws); err != nil {
+				err = fmt.Errorf("setting aside the report %s is sent back for: %w; the agent in pane %s was not prompted", rec.ID, err, a.Pane)
+				if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
+					return fmt.Errorf("%w, and %s is still claimed: %v", err, rec.ID, uerr)
+				}
+				return err
+			}
+		}
+		return nil
 	}
 
 	a, err := d.launch(ctx, l)
@@ -554,6 +568,10 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	switch {
 	case errors.As(err, &untold):
 		tab := "workspace " + ws + " is left in place, with its tab, pane " + untold.pane
+		// Before the unclaim: a run put back with no report would wait for one nobody writes.
+		if rerr := aside.restore(); rerr != nil {
+			tab += ", without its report: " + rerr.Error()
+		}
 		if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
 			return Result{}, fmt.Errorf("%w; %s, and %s is still claimed: %v", untold.err, tab, rec.ID, uerr)
 		}
@@ -567,11 +585,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
 	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
-	if j.back.byPublisher() {
-		if err := removeReport(ws); err != nil { // its worker replaces it anyway
-			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: the report it was sent back for is still there: %v", rec.ID, err))
-		}
-	}
+	aside.discard()
 	return res, nil
 }
 

@@ -228,6 +228,18 @@ func TestSendBackConflict(t *testing.T) {
 	f.run(t, f.gitBin, "-C", other, "push", "-q", "origin", "HEAD:main")
 	head := strings.TrimSpace(f.run(t, f.gitBin, "-C", other, "rev-parse", "HEAD"))
 
+	// The claim cleared the report's hash, so the report is gone by the time the worker is told.
+	report := filepath.Join(first.Workspace, publish.ReportFile)
+	client, told := f.d.Host.Rex, false
+	f.d.Host.Rex.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), head) {
+			told = true
+			if _, err := os.Lstat(report); !os.IsNotExist(err) {
+				t.Errorf("the report is still there as the worker is told: %v", err)
+			}
+		}
+		return client.Run(ctx, args...)
+	}
 	c := conflictRun(head)
 	res, err := f.d.SendBackConflict(context.Background(), date, c)
 	if err != nil {
@@ -242,8 +254,8 @@ func TestSendBackConflict(t *testing.T) {
 		t.Errorf("record %+v", r)
 	}
 	ws := first.Workspace
-	if _, err := os.Lstat(filepath.Join(ws, publish.ReportFile)); !os.IsNotExist(err) {
-		t.Errorf("the report is still there: %v", err)
+	if left, err := filepath.Glob(report + "*"); err != nil || len(left) != 0 || !told {
+		t.Errorf("reports left %v, %v; told %v", left, err, told)
 	}
 	if b, err := os.ReadFile(filepath.Join(ws, publish.RefusalFile)); err != nil || !strings.Contains(string(b), "- \"a \\\"b\"\n") || !strings.Contains(string(b), "c0ffee") {
 		t.Errorf("refusal %q, %v", b, err)
@@ -322,6 +334,36 @@ func TestSendBackConflictFails(t *testing.T) {
 				t.Errorf("the report is gone: %v", err)
 			}
 		})
+	}
+}
+
+// A report that cannot be set aside would be judged again as the new run's: the claim is undone, and the
+// worker is told nothing.
+func TestSendBackConflictReportStays(t *testing.T) {
+	t.Parallel()
+	f, first := conflictFixture(t)
+	before := f.rec(t, "r-11")
+	dir := filepath.Join(first.Workspace, publish.ReportDir)
+	c := conflictRun("abcdef")
+	calls := 0
+	c.Refresh = func(*record.Record) error {
+		if calls++; calls == 1 {
+			return nil
+		}
+		// In the claim, past the environment's own writes there.
+		if err := os.Rename(dir, dir+".was"); err != nil {
+			return err
+		}
+		return os.WriteFile(dir, nil, 0o644)
+	}
+	if _, err := f.d.SendBackConflict(context.Background(), date, c); err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Errorf("err %v", err)
+	}
+	if got := f.rec(t, "r-11"); calls != 2 || !reflect.DeepEqual(got.AgentRun, before.AgentRun) || got.State != before.State || got.Summary != before.Summary {
+		t.Errorf("%d calls, record\n%+v\nwas\n%+v", calls, got, before)
+	}
+	if strings.Contains(f.rex.Writes(), "abcdef") {
+		t.Errorf("the worker was told:\n%s", f.rex.Writes())
 	}
 }
 

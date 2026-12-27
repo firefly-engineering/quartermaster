@@ -2371,9 +2371,11 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      never to merge, to resolve each conflict keeping both sides' intent, to run its checks and to report again.
      `.quartermaster/refusal.txt` names the files, each at the lowest commit it conflicts in. A clone
      has trunk's new commits from the bundle every reused clone gets (step 3); a workspace of the
-     project shares the store the publisher fetched them into. Its report is removed once the worker is told, not
-     before: a send-back that fails leaves the run `awaiting`, holding no slot, and a later `refresh` tries again
-     from it, with a `warnings` line unless it only waits for the agent before to stop. The new report goes through all of this again, trunk having moved meanwhile or not, and gets a new
+     project shares the store the publisher fetched them into. Its report is set aside once the record is claimed and before the
+     worker is told, so that it is never taken for the new run's, and put back when the worker is not told: a send-back that
+     fails leaves the run `awaiting`, holding no slot, and a later `refresh` tries again
+     from it, with one `warnings` line unless it only waits for the agent before to stop. A failed try does not count towards
+     `conflict_rounds`, so that line names the way out, `worklog publish --force <id>`, which opens the PR conflicted. The new report goes through all of this again, trunk having moved meanwhile or not, and gets a new
      loop of review, but no rework. After `conflict_rounds` of them (§3) the run is published on its fork point, for
      bosun's unblock pass to hand its PR's conflict to a worker. A PR that conflicts only once it is
      open is that pass's from the start.

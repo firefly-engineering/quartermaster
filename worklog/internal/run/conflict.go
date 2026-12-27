@@ -100,9 +100,11 @@ func (d Deps) sendBack(ctx context.Context, o *outcome, p *project, id string, c
 	if err != nil {
 		var kept *dispatch.Kept
 		if !errors.As(err, &kept) || !kept.Running() {
-			// It may be the developer's to settle, and no PR is opened meanwhile: a warning tells them, as
-			// bosun prints those, and not why a refresh skipped a record.
-			o.warnings = append(o.warnings, id+": it conflicts with "+p.trunk+" and is not sent back yet: "+firstLine(err.Error()))
+			// It may be the developer's to settle, and no PR is opened meanwhile, however often it fails: a
+			// warning tells them, with the way out, as bosun prints those, and not why a refresh skipped a
+			// record. It is the one warning of this failure (publish).
+			o.warnings = append(o.warnings, fmt.Sprintf("%s: it conflicts with %s and is not sent back yet: %s; it is tried again at each refresh, "+
+				"and `worklog publish --force %s` opens its PR conflicted instead, past any review", id, p.trunk, firstLine(err.Error()), id))
 		}
 		return err
 	}

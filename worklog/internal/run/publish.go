@@ -95,7 +95,7 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 		if !fresh && rec.Phase == record.PhaseReview && !gated {
 			o.phase = record.PhaseReview
 		}
-		if errors.Is(err, environment.ErrNotReady) {
+		if errors.Is(err, environment.ErrNotReady) && step.Do != publish.DoSendBack { // sendBack warned of its own
 			// Only the developer ends this wait, so it is told as a warning too: bosun prints a
 			// refresh's warnings, and not why it skipped a record.
 			o.warnings = append(o.warnings, rec.ID+": waits: "+firstLine(err.Error()))

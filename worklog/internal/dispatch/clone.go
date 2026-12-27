@@ -25,15 +25,63 @@ const excluded = publish.ReportDir + "/"
 // checkout. A `.quartermaster` that is not a directory (such as a symlink out of the checkout)
 // is refused.
 func removeReport(ws string) error {
-	dir := filepath.Join(ws, filepath.Dir(publish.ReportFile))
-	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	if there, err := reportDir(ws); err != nil || !there {
 		return err
-	} else if !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
 	}
 	return os.RemoveAll(filepath.Join(ws, publish.ReportFile))
+}
+
+// reportDir reports whether ws has the directory of its report, refusing one that is not a directory.
+func reportDir(ws string) (there bool, err error) {
+	dir := filepath.Join(ws, filepath.Dir(publish.ReportFile))
+	fi, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	case !fi.IsDir():
+		return false, fmt.Errorf("%s is not a directory", dir)
+	}
+	return true, nil
+}
+
+// asideReport is a report set aside, under a name nothing reads, until its run's next agent is told.
+// Nil is none.
+type asideReport struct{ report, aside string }
+
+// setReportAside renames ws's report, following no link, as removeReport. It returns nil when there is
+// none.
+func setReportAside(ws string) (*asideReport, error) {
+	if there, err := reportDir(ws); err != nil || !there {
+		return nil, err
+	}
+	report := filepath.Join(ws, publish.ReportFile)
+	a := &asideReport{report: report, aside: report + ".sent-back"}
+	if err := os.RemoveAll(a.aside); err != nil { // the worker may have made anything there
+		return nil, err
+	}
+	if err := os.Rename(a.report, a.aside); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// restore puts the report back.
+func (a *asideReport) restore() error {
+	if a == nil {
+		return nil
+	}
+	return os.Rename(a.aside, a.report)
+}
+
+// discard deletes it. One that stays is harmless: nothing reads it, and the next set aside replaces it.
+func (a *asideReport) discard() {
+	if a != nil {
+		_ = os.RemoveAll(a.aside)
+	}
 }
 
 // IsJJ reports whether dir is a jj repository (it has a .jj directory).
