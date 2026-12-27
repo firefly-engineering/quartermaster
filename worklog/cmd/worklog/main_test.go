@@ -80,12 +80,13 @@ func TestDeps(t *testing.T) {
 	if err := os.WriteFile(review, []byte("reviewed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if d.StateDir != state || reviewed(d) != "reviewed" || d.PublisherDir != filepath.Join(state, "publisher") {
-		t.Errorf("state %q, reviewer's file %q, publisher %q", d.StateDir, reviewed(d), d.PublisherDir)
+	if d.StateDir != state || reviewed(d) != "reviewed" || d.PublisherDir != filepath.Join(state, "publisher") || d.TempDir != h.tmp {
+		t.Errorf("state %q, reviewer's file %q, publisher %q, tmp %q (want %q)", d.StateDir, reviewed(d), d.PublisherDir, d.TempDir, h.tmp)
 	}
 	h.home = ""
-	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" {
-		t.Errorf("with no home: state %q, reviewer's file %q, publisher %q", d.StateDir, reviewed(d), d.PublisherDir)
+	h.tmp = ""
+	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" || d.TempDir != "" {
+		t.Errorf("with no home: state %q, reviewer's file %q, publisher %q, tmp %q", d.StateDir, reviewed(d), d.PublisherDir, d.TempDir)
 	}
 }
 
@@ -230,6 +231,7 @@ func testHost(t *testing.T) host {
 		getenv:   func(string) string { return "" },
 		home:     t.TempDir(),
 		cwd:      t.TempDir(),
+		tmp:      t.TempDir(),
 		lookPath: func(string) (string, error) { return "", errors.New("not found") },
 		now:      func() time.Time { return time.Date(2026, 10, 19, 8, 30, 0, 0, time.UTC) },
 	}

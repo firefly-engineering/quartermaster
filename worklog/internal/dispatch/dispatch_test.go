@@ -122,8 +122,9 @@ func newFixture(t *testing.T) *fixture {
 				"o/iac": {Path: "/src/iac", Workspace: "iac"},
 			}},
 		},
-		Engine: &engine.Engine{Repo: vaultRepo, Dir: "worklog"},
-		Host:   f.host(f.toolchain),
+		Engine:  &engine.Engine{Repo: vaultRepo, Dir: "worklog"},
+		Host:    f.host(f.toolchain),
+		TempDir: t.TempDir(),
 	}
 	return f
 }

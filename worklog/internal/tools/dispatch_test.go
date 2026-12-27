@@ -385,3 +385,13 @@ func gitRepo(t *testing.T, d Deps, dir string) {
 	d.git(t, "init", "-q", dir)
 	d.git(t, "-C", dir, "commit", "-q", "--allow-empty", "-m", "init")
 }
+
+// TestDispatcherTempDir checks that Deps.TempDir reaches the Dispatcher it constructs.
+func TestDispatcherTempDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	d := Deps{TempDir: dir}
+	if got := d.dispatcher().TempDir; got != dir {
+		t.Errorf("dispatcher().TempDir = %q, want %q", got, dir)
+	}
+}

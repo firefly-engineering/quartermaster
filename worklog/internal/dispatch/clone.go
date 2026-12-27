@@ -338,6 +338,9 @@ const BundleNote = "Your checkout cannot fetch: origin's branches as of this dis
 // shortcut: the fetch and the bundle are of origin's whole history each time; borrow the
 // project's objects (alternates) and bundle only what the clone lacks if repositories grow large.
 func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err error) {
+	if d.TempDir == "" {
+		return errors.New("no temporary directory for origin's branches")
+	}
 	dir := filepath.Join(ws, filepath.Dir(OriginBundle))
 	// The worker could have made the directory a link out of its checkout.
 	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
@@ -357,7 +360,7 @@ func (d Dispatcher) originBundle(ctx context.Context, project, ws string) (err e
 	if err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp("", "qm-origin-*")
+	tmp, err := os.MkdirTemp(d.TempDir, "qm-origin-*")
 	if err != nil {
 		return err
 	}
