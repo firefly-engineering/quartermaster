@@ -74,3 +74,10 @@ inside" would pay those minutes on every run. So (decided with the developer):
 
 Still unmeasured, and for the implementation to prove first: a harness inside the guest, more
 than one guest at once, and the memory a guest costs the host, which read twice the guest's own.
+
+## Amendment: a machine is not a kind (2026-12-27)
+
+"A machine reached through rex fits the same five operations" is withdrawn. Where a run happens
+and how it is isolated there are two things
+([ADR 0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md)): a machine offers kinds of
+environment, and an environment's cap becomes its machine's.
