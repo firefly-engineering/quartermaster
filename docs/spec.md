@@ -201,9 +201,9 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 #
 # Optional: the review stage in full.
 # [projects."arbora-partners/IaC".stages.review]
-# tier = "security-review"                      # the reviewer's tier (the default)
+# tier = "quality-review"                       # the reviewer's tier (the default)
 # rounds = 2                                    # reviews per run; the last is never answered (the default, §9.2)
-# docs = ["DESIGN.md", "AGENTS.md", "docs/adr"] # the design documents it is given, as trunk has them (the default)
+# docs = ["DESIGN.md", "AGENTS.md", "GLOSSARY.md", "docs/adr"] # the design documents it is given, as trunk has them (the default)
 
 # [stages]
 # opt_out_label = "no-stages"   # an issue with this label runs no optional stage (the default); "" is none
@@ -221,7 +221,7 @@ root = "~/src/github.com"       # every project's checkout is <root>/<owner>/<re
 # markers = ["go.mod"]                               # picks it when one is a file at the root of the project's trunk
 # [sandbox_devshell.base]
 # flake = "github:firefly-engineering/toolbox#base"  # no markers: when no entry with markers matches
-# always = true                                      # every sandboxed run gets it too, behind the others
+# always = true                                      # every sandboxed run but a reviewer's gets it too, behind the others
 
 # Optional: a cheap model that decisions about a run are put to (§9.4, ADR 0030); off by default.
 # [decisions]
@@ -327,12 +327,12 @@ implementing and publishing always, and those a project's or an owner's `stages`
 running when its table is there (a repo's `stages` replaces its owner's; an inherited
 `publish.review`, below, still counts). The optional stages are `rework` and `review` (§9.2). The
 rework's `tier` is its second implementer's, the record's own by default; one that is set needs a
-channel on a harness that sets `sandbox`. The review's `tier`, `security-review` by default, is the reviewer's, so a model that
+channel on a harness that sets `sandbox`. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
 may run it needs a channel on a harness that sets `sandbox`. Its `rounds`, 2 by default and at
 least 1, caps the reviews of a run: a response (§9.2) may follow every review but the last, which
 only blocks when an earlier one was answered (the final review, §9.2). Its `docs` are the design documents
 the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
-`AGENTS.md` and `docs/adr` by default, those that exist. `publish = { review = true }`, the
+`AGENTS.md`, `GLOSSARY.md` and `docs/adr` by default, those that exist. `publish = { review = true }`, the
 deprecated form, is read as the review stage on, and `worklog config check` and `refresh` warn,
 naming `stages.review`. An issue carrying `[stages] opt_out_label`, `no-stages` by default (compared
 without case; `""` is none), runs no optional stage; a batch runs none only when every member's
@@ -389,7 +389,7 @@ After merging, each of these is a load error:
   `max_lines` is negative, a project's `format` is empty or has an empty first word, or
   `[publish]` has a `format` (a formatter is a project's);
 - `[publish]` has `review` (a review is a project's or an owner's), or a project's `publish` sets
-  `review` and no model that may run tier `security-review` has a channel on a harness that sets
+  `review` and no model that may run tier `quality-review` has a channel on a harness that sets
   `sandbox`;
 - one `account` is named by harnesses of two kinds;
 - a harness is named as another's later agent, `<other>-<k>` for k of 2 or more (an agent's name
@@ -475,10 +475,11 @@ A sandboxed run's devshells ([§9.2]), first match:
 4. when none matches, every entry with no `markers`;
 5. none: the dispatch fails, naming `sandbox_devshell`.
 
-Then, whichever of these picked the devshells, a worker's run and a reviewer's alike get every
+Then, whichever of these picked the devshells, a worker's run gets every
 `[sandbox_devshell]` entry with `always = true`, in name order; one already picked (the same flake
 reference) is not added again. An `always` entry's `markers` keep their meaning for steps 3 and 4,
-so step 5 is reached only with no `always` entry either.
+so step 5 is reached only with no `always` entry either. A reviewer's run gets no devshell at all,
+an `always` entry's included ([§9.2]).
 
 A flake reference is anything nix accepts; its fragment names the devshell, `<ref>#go` being
 `devShells.<system>.go` and no fragment `devShells.<system>.default`. Several devshells are a
@@ -1643,7 +1644,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      last. A run whose devshells' `PATH`, the system directories left out (macOS's `/usr/bin/git`
      is a shim that fails inside the sandbox), then holds no executable `jj` for a jj project, or
      no `git` for a git project or a clone, fails here, naming the tool and `always`: nothing is
-     launched, the checkout stays and the record is not moved. Under
+     launched, the checkout stays and the record is not moved. A reviewer's run skips all of this:
+     it gets no devshell, so none is looked for, built or checked, and no jj or git config below,
+     nor the variables that name them, since it commits nothing. Under
      the worklog's sandbox state (`$XDG_STATE_HOME`, else `~/.local/state`, then
      `quartermaster/worklog/sandbox`), the run's directory `runs/<owner>/<repo>/<name>` holds a
      GC root for the closure, a read-only jj config (the developer's `user.name` and
@@ -1658,7 +1661,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      programs from, which the dispatch first creates when missing; off macOS such a dispatch is
      refused before anything is made, [ADR 0025]), the closure, the
      harness's program (by absolute path) and the generated config files as its toolchain, a persistent shared
-     area `home`, and the environment `PATH` (the devshell's, then
+     area `home`, and the environment `PATH` (the devshell's, none for a reviewer, then
      `/usr/bin:/bin:/usr/sbin:/sbin`), `HOME` (the `home` area), `GIT_CONFIG_NOSYSTEM=1`,
      `JJ_CONFIG`, `PAGER=cat`, `GIT_PAGER=cat`, `JJ_PAGER=cat`, `GH_PAGER=cat`,
      `GH_PROMPT_DISABLED=1` (so `jj`, `git` and `gh` never wait on a pager or an interactive
@@ -2014,7 +2017,13 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      channels only, under its own playpen profile (`qm-<owner>-<repo>-review`, so no worker's
      agent state or home reaches it), started in a directory of its own beside the run's policy
      (`<sandbox state>/runs/<owner>/<repo>/<name>/review/work`), granted read-write, with the
-     run's checkout granted read-only and no GitHub route: the model API alone. The publisher
+     run's checkout granted read-only and no GitHub route: the model API alone. It reviews the
+     design by reading, and its policy holds no devshell, so it has none of the tools the project's
+     builds, tests and formatters take from one: its toolchain is the harness's program and its
+     `sandbox_toolchain` (for antigravity, its launch wrapper too), and its `PATH` the system's directories,
+     which hold the shell the harness runs. A program that needs more of the nix store than its own
+     path names it in `sandbox_toolchain`. What it looks for, and what it leaves to the
+     implementer's gates and CI, is the skill's (*Publish reviewers*). The publisher
      empties that directory, then writes the diff there (`diff.patch`, `git diff --no-ext-diff
      --no-textconv` on the project's store) and, under `design/`, the stage's `docs` **as
      `origin`'s trunk has them**, never as the run's commits or checkout do, at their paths in the
@@ -2027,8 +2036,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      recommendations keeps them until the run is published or sent back: its pane says why. A responder's tab goes the
      same way once its response is read. Its prompt gives the ticket (its issue's title and body, from its tracker),
      the checkout, the commit range and the commits, the design documents, and the PR text the
-     worker wrote, fenced, and asks what should change. Its closing line, which holds
-     `send.NoPush` too, asks for `recommendations.json` in its directory:
+     worker wrote, fenced, and asks what should change in the design, by reading. Its closing
+     line, which holds `send.NoPush` too, asks for `recommendations.json` in its directory:
      `{"items": [{"class": "blocking" | "advice", "file": "<path>", "line": <n>, "text": "<text>"}, …],
      "commits": ["<id>", …]}`, `items` empty when there is nothing to recommend. It is read as
      hostile input like the report: a regular file opened without following a symlink, at most
@@ -2335,7 +2344,7 @@ own way; the README shows the snippets for `programs.agentSkills`,
 | Obsidian writes mid-mutation | Lost edit | Hash check and retry ([§7]); jj history for the narrow window left. |
 | The signing agent refuses or cannot be reached while publishing | Nothing is pushed, the record stays awaiting publication | The publish is held: `refresh` writes `publish held: …` on the record once, reports it in `held` and as a skipped item, and the next one tries again ([§9.2]). |
 | The signing agent refuses or cannot be reached while the engine commits the vault | The mutation fails and the files are put back; nothing is claimed or dispatched | A lost connection is tried once more ([§7]). `signing.behavior = "drop"` on the vault repository leaves its commits unsigned ([bosun](bosun.md)). |
-| A sandboxed run's devshells hold no `jj` (a jj project) or `git` (a git project, a clone) | The worker could not commit | The dispatch, or the reviewer's, fails before anything is launched, naming the tool: mark a `[sandbox_devshell]` entry that holds it `always` ([§3], [§9.2]). |
+| A sandboxed run's devshells hold no `jj` (a jj project) or `git` (a git project, a clone) | The worker could not commit | The dispatch fails before anything is launched, naming the tool: mark a `[sandbox_devshell]` entry that holds it `always` ([§3], [§9.2]). |
 | Workspace for a ref already exists | `add` fails | Reuse it if it is the ref's; otherwise fail with its path. `git worktree prune` before a git add. |
 | Unparseable note (hand edit broke a structure) | — | Mutating tools refuse, naming the unit and line; `day_read` returns what it could parse plus the errors. Never rewrite what failed to parse. |
 | rex not found or not answering, label ambiguous or missing, or no checkout to open a project's workspace at | Send fails | Fail with the reason; the item stays **to send**. |

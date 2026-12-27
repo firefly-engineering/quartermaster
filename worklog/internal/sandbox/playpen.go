@@ -6,11 +6,11 @@
 // The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
 // with the devshell's PATH, per hash of the trunk's flake.lock; or, by the project's
 // sandbox_devshell key or for a project with no flake, the union of devshells from the developer's
-// config, each kept by the locked revision its reference resolved to (spec §3). Every run also gets
-// the config's `always` devshells behind those, and one with no VCS tool of the project's on its
-// devshells' PATH is refused. Each run has a directory of its
-// own under Dir, holding its policy, its jj (and for a git project, git) config and a GC root for
-// the closure, which refresh removes with the run's checkout (Remove).
+// config, each kept by the locked revision its reference resolved to (spec §3). Every worker's run
+// also gets the config's `always` devshells behind those, and one with no VCS tool of the project's
+// on its devshells' PATH is refused. A reviewer's run gets no devshell. Each run has a directory of
+// its own under Dir, holding its policy and, for a worker's, its jj (and for a git project, git)
+// config and its GC root for the closure, which refresh removes with the run's checkout (Remove).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen
 // carries the executables' paths, their environment and the directories.
@@ -92,7 +92,8 @@ type Run struct {
 	Shared bool
 	// Review is the directory of a reviewer's run (the review stage), ReviewDir, "" for a worker's.
 	// A reviewer's run is granted Checkout read-only and Review read-write, starts there, has no
-	// GitHub route, and runs under ReviewProfile, whose agent state and home no worker reaches.
+	// GitHub route and no devshell, and runs under ReviewProfile, whose agent state and home no
+	// worker reaches.
 	Review string
 	// ReadOnly are further directories a worker's run is granted read-only, as a rework's first
 	// checkout.
@@ -190,14 +191,6 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, err
 	}
 	jjRepo := isJJ(r.Project)
-	rev, show, err := p.trunk(ctx, r.Project, jjRepo)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", r.Repo, err)
-	}
-	shells, err := devshells(r, rev, show)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", r.Repo, err)
-	}
 	run, profile := RunDir(p.Dir, r.Repo, r.Name), r.profile()
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
@@ -205,42 +198,25 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err := os.MkdirAll(run, 0o755); err != nil {
 		return nil, err
 	}
+	// A reviewer gets no devshell, since it only reads (ADR 0029), and no identity, since it commits
+	// nothing.
 	var cl closureOf
-	for i, sh := range shells {
-		root := filepath.Join(run, "gcroot")
-		if i > 0 {
-			root += "-" + strconv.Itoa(i)
+	var jjConfig, gitConfig string
+	if r.Review == "" {
+		if cl, err = p.toolchain(ctx, r, run, jjRepo); err != nil {
+			return nil, fmt.Errorf("%s: %w", r.Repo, err)
 		}
-		c, err := p.closure(ctx, r, rev, sh, root)
-		if err != nil {
-			return nil, fmt.Errorf("%s: the devshell's closure: %w", r.Repo, err)
-		}
-		cl = cl.union(c)
-	}
-	// A clone is a git repository whatever the project is.
-	var vcs []string
-	if jjRepo {
-		vcs = append(vcs, "jj")
-	}
-	if fi, err := os.Stat(filepath.Join(r.Checkout, ".git")); !jjRepo || err == nil && fi.IsDir() {
-		vcs = append(vcs, "git")
-	}
-	if tool := missingTool(cl.PATH, vcs); tool != "" {
-		return nil, fmt.Errorf("%s: no %s in the run's devshells: mark a [sandbox_devshell.<name>] entry that holds it `always = true`", r.Repo, tool)
-	}
-	name, email, err := p.identity(ctx, r.Project, run, jjRepo)
-	if err != nil {
-		return nil, err
-	}
-	jjConfig, err := writeJJConfig(filepath.Join(run, "jj.toml"), name, email)
-	if err != nil {
-		return nil, err
-	}
-	var gitConfig string
-	if !jjRepo {
-		gitConfig, err = writeGitConfig(filepath.Join(run, "gitconfig"), name, email)
+		name, email, err := p.identity(ctx, r.Project, run, jjRepo)
 		if err != nil {
 			return nil, err
+		}
+		if jjConfig, err = writeJJConfig(filepath.Join(run, "jj.toml"), name, email); err != nil {
+			return nil, err
+		}
+		if !jjRepo {
+			if gitConfig, err = writeGitConfig(filepath.Join(run, "gitconfig"), name, email); err != nil {
+				return nil, err
+			}
 		}
 	}
 	launch, wrapDir := exe, ""
@@ -276,6 +252,43 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, fmt.Errorf("seeding the claude state of %s: %w", profile, err)
 	}
 	return append([]string{p.Exe, "run", "--policy", file, "--profile", profile, "--agent", agent, "--", launch}, r.Args...), nil
+}
+
+// toolchain is the union of the devshells of r, a worker's run, each with a GC root in run, the
+// run's directory. A union with no VCS tool of the project's on its PATH is refused.
+func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo bool) (closureOf, error) {
+	rev, show, err := p.trunk(ctx, r.Project, jjRepo)
+	if err != nil {
+		return closureOf{}, err
+	}
+	shells, err := devshells(r, rev, show)
+	if err != nil {
+		return closureOf{}, err
+	}
+	var cl closureOf
+	for i, sh := range shells {
+		root := filepath.Join(run, "gcroot")
+		if i > 0 {
+			root += "-" + strconv.Itoa(i)
+		}
+		c, err := p.closure(ctx, r, rev, sh, root)
+		if err != nil {
+			return closureOf{}, fmt.Errorf("the devshell's closure: %w", err)
+		}
+		cl = cl.union(c)
+	}
+	// A clone is a git repository whatever the project is.
+	var vcs []string
+	if jjRepo {
+		vcs = append(vcs, "jj")
+	}
+	if fi, err := os.Stat(filepath.Join(r.Checkout, ".git")); !jjRepo || err == nil && fi.IsDir() {
+		vcs = append(vcs, "git")
+	}
+	if tool := missingTool(cl.PATH, vcs); tool != "" {
+		return closureOf{}, fmt.Errorf("no %s in the run's devshells: mark a [sandbox_devshell.<name>] entry that holds it `always = true`", tool)
+	}
+	return cl, nil
 }
 
 // isJJ reports whether project is a jj repository (it has a .jj directory).
@@ -615,7 +628,8 @@ const (
 	githubMinter = "github"
 )
 
-// hostPath is what follows the devshell's PATH: the OS's own directories, which the floor grants.
+// hostPath is what follows the devshells' PATH, and all of a reviewer's: the OS's own directories,
+// which the floor grants.
 const hostPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // roots are the directories r's policy grants, read-write: its checkout, and for a workspace
@@ -649,11 +663,12 @@ func (r Run) roots() []root {
 }
 
 // policy is the policy of run r under profile name: the run's checkout as the root, with the
-// main checkout's store when the run is a workspace of it (Run.roots), the closure, the harness's
-// executable exe, its extra toolchain and the generated identity configs as the toolchain, a
-// shared home area, the environment, and the model-API and GitHub routes with the account's
-// minters. gitConfig is empty for a jj project, leaving its policy unchanged. A reviewer's has no
-// GitHub route: it reads the run as data. An agy run has no home area, no HOME, which playpen's
+// main checkout's store when the run is a workspace of it (Run.roots), the closure c, empty for a
+// reviewer, the harness's executable exe, its extra toolchain and the generated identity configs
+// as the toolchain, a shared home area, the environment, and the model-API and GitHub routes with
+// the account's minters. gitConfig is empty for a jj project, leaving its policy unchanged. A
+// reviewer's has neither identity config, both empty, and no GitHub route: it reads the run as
+// data. An agy run has no home area, no HOME, which playpen's
 // agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
 // on the session phantom (agyRoutes) with the account's model minter.
 func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig string) ([]byte, error) {
@@ -669,7 +684,6 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 	if wrapDir != "" {
 		toolchain = append(toolchain, root{Path: wrapDir})
 	}
-	toolchain = append(toolchain, root{Path: jjConfig})
 	path := hostPath
 	if c.PATH != "" {
 		path = c.PATH + ":" + hostPath
@@ -689,7 +703,6 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 	envSet := map[string]any{
 		"PATH":                path,
 		"GIT_CONFIG_NOSYSTEM": "1",
-		"JJ_CONFIG":           jjConfig,
 		"PAGER":               "cat",
 		"GIT_PAGER":           "cat",
 		"JJ_PAGER":            "cat",
@@ -700,6 +713,10 @@ func policy(name string, r Run, c closureOf, exe, wrapDir, jjConfig, gitConfig s
 	if !agy {
 		envSet["HOME"] = areaRef(name + "/home")
 		areas = map[string]area{"home": {Lifetime: "persistent", Concurrency: "shared"}}
+	}
+	if jjConfig != "" {
+		toolchain = append(toolchain, root{Path: jjConfig})
+		envSet["JJ_CONFIG"] = jjConfig
 	}
 	if gitConfig != "" {
 		toolchain = append(toolchain, root{Path: gitConfig})

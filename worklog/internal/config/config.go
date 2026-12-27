@@ -103,11 +103,11 @@ type ClaudeDecisions struct {
 
 // Devshell is a [sandbox_devshell.<name>] entry: a devshell by flake reference, and the files
 // at the root of a project's trunk that pick it (spec §3). No markers matches every project
-// that no entry with markers matches. Always adds it to every run, behind the picked ones.
+// that no entry with markers matches. Always adds it to every worker's run, behind the picked ones.
 type Devshell struct {
 	Flake   string   `toml:"flake"`   // any flake reference; its fragment names the devshell, none is default
 	Markers []string `toml:"markers"` // file names at the root of the project's trunk
-	Always  bool     `toml:"always"`  // every sandboxed run gets it, behind the devshells it was picked
+	Always  bool     `toml:"always"`  // every sandboxed run but a reviewer's gets it, behind the devshells it was picked
 }
 
 // IsDevshellName reports whether s, an item of a project's sandbox_devshell, names a library
@@ -207,11 +207,11 @@ func (r ReviewStage) MaxRounds() int {
 }
 
 // ReviewTier is the tier a reviewer runs at unless `stages.review.tier` says otherwise.
-const ReviewTier = "security-review"
+const ReviewTier = "quality-review"
 
 // DefaultReviewDocs is the design documents a reviewer is given unless `stages.review.docs`
 // says otherwise.
-var DefaultReviewDocs = []string{"DESIGN.md", "AGENTS.md", "docs/adr"}
+var DefaultReviewDocs = []string{"DESIGN.md", "AGENTS.md", "GLOSSARY.md", "docs/adr"}
 
 // StageSettings is the [stages] table, every project's.
 type StageSettings struct {

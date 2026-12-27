@@ -326,7 +326,7 @@ func TestLoadErrors(t *testing.T) {
 		{
 			name: "project publish review with no sandboxed harness",
 			file: "[projects.\"o/r\"]\npublish = { review = true }\n",
-			want: []string{`projects."o/r".publish.review`, "security-review", "sandbox"},
+			want: []string{`projects."o/r".publish.review`, "quality-review", "sandbox"},
 		},
 		{
 			name: "project publish negative limit",
@@ -1371,7 +1371,7 @@ func TestSandboxCheckout(t *testing.T) {
 }
 
 // publish.review is a project's or an owner's, read as the review stage with a warning naming
-// the new key, and needs a model that may run tier security-review with a channel on a sandboxed
+// the new key, and needs a model that may run tier quality-review with a channel on a sandboxed
 // harness.
 func TestPublishReview(t *testing.T) {
 	t.Parallel()
@@ -1396,7 +1396,7 @@ func TestPublishReview(t *testing.T) {
 		!strings.Contains(cfg.Warnings[0], `projects."o/*".stages.review`) || !strings.Contains(cfg.Warnings[1], `projects."x/y".stages.review`) {
 		t.Errorf("warnings %q", cfg.Warnings)
 	}
-	_, err = Load(Options{Home: home, Config: write(t, harnesses+"[tier_minimum]\ndefault = \"weak\"\n\"security-review\" = \"strong\"\n"+
+	_, err = Load(Options{Home: home, Config: write(t, harnesses+"[tier_minimum]\ndefault = \"weak\"\n\"quality-review\" = \"strong\"\n"+
 		"[projects.\"o/*\"]\npublish = { review = true }\n")})
 	if err == nil || !strings.Contains(err.Error(), `projects."o/*".publish.review`) {
 		t.Errorf("a review whose tier's models run unsandboxed: %v", err)
@@ -1680,7 +1680,7 @@ func TestStages(t *testing.T) {
 		"[[model]]\nname = \"weak\"\nchannels = [{ harness = \"box\" }]\n[tier_minimum]\ndefault = \"weak\"\n"
 	cfg, err := Load(Options{Home: home, Config: write(t, harnesses+
 		"[projects.\"o/*\"]\nstages = { review = { tier = \"design\", docs = [\"docs/design/\", \"X.md\"] } }\n"+
-		"[projects.\"o/off\"]\nstages = {}\n[projects.\"x/y\".stages.review]\ndocs = []\nrounds = 1\n")})
+		"[projects.\"o/off\"]\nstages = {}\n[projects.\"x/y\".stages.review]\ndocs = []\nrounds = 1\n[projects.\"x/bare\"]\nstages = { review = {} }\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1692,6 +1692,9 @@ func TestStages(t *testing.T) {
 	}
 	if r := cfg.StagesFor("x/y").Review; r == nil || r.Tier != ReviewTier || r.Docs == nil || len(r.Docs) != 0 {
 		t.Errorf("x/y: %+v", r)
+	}
+	if r := cfg.StagesFor("x/bare").Review; r == nil || r.Tier != "quality-review" {
+		t.Errorf("x/bare: %+v, want tier quality-review", r)
 	}
 	for _, repo := range []string{"o/off", "z/z"} {
 		if r := cfg.StagesFor(repo).Review; r != nil {

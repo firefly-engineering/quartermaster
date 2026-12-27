@@ -77,3 +77,21 @@ is answered. So (decided with the developer):
 Considered and not taken: printing the last round's advice under its own heading (the look is
 fixed, the pile stays), and filing it as a follow-up issue per PR (an issue to triage for every
 run). Either may come back once it is known how much of that advice mattered.
+
+## Amendment: the reviewer reads for design and runs nothing (2026-12-26)
+
+On the same first day the reviewers ran tests and wrote probes, and most of what they recommended
+was edge-case bugs found by execution. Tests, formatting and lint are the implementer's gates and
+CI's. So (decided with the developer,
+[#671](https://github.com/firefly-engineering/quartermaster/issues/671)):
+
+- **The review is of the design, by reading.** The worklog skill lists what the reviewer looks for
+  and what it leaves to the gates. What makes an item `blocking` is unchanged.
+- **The sandbox takes the project's tools away; the skill's rule covers the rest.** A reviewer's
+  policy holds no devshell, the project's or an `always` one: only what its harness needs. It is
+  no barrier to execution: the shell, and whatever interpreters and build tools the OS ships in
+  its own directories, still run.
+- **It is given the glossary.** `GLOSSARY.md` joins the default `docs`, since the terms are among
+  what it judges against.
+- **Its default tier is `quality-review`**, in place of the `security-review` of
+  [ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md).
