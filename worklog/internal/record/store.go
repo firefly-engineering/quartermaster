@@ -117,9 +117,18 @@ func (s *Store) ByRef(ref tracker.Ref) (*Record, error) {
 	return nil, fmt.Errorf("%s: %w", ref, ErrNotFound)
 }
 
+// ReadError is a record's file that List could not read or parse. It says what Err does.
+type ReadError struct {
+	ID  string
+	Err error
+}
+
+func (e *ReadError) Error() string { return e.Err.Error() }
+func (e *ReadError) Unwrap() error { return e.Err }
+
 // List reads every record that filter picks, by id. A file that is not a record, or does not
-// parse, is skipped and joined into the error, so one bad file hides no other: the records
-// returned are valid whatever the error.
+// parse, is skipped and joined into the error as a *ReadError, so one bad file hides no other: the
+// records returned are valid whatever the error.
 func (s *Store) List(filter Filter) ([]*Record, error) {
 	ents, err := os.ReadDir(s.dir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -137,7 +146,7 @@ func (s *Store) List(filter Filter) ([]*Record, error) {
 		}
 		r, err := s.Get(id)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, &ReadError{ID: id, Err: err})
 			continue
 		}
 		if filter == nil || filter(r) {

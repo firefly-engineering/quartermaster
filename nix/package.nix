@@ -47,7 +47,7 @@ in
   # the packages a build imports, so it would differ per tool; proxyVendor hashes the module
   # download instead, which is the same for both.
   proxyVendor = true;
-  vendorHash = "sha256-gu6/069aPdjxHvdazDSEIXbfszs+vE32AQ75GQ88hZY=";
+  vendorHash = "sha256-12EL55lsil4ihjX9Lar+qfsa3MHM4BB3PUIzrQPIXXY=";
   subPackages = [ "${pname}/cmd/${pname}" ];
   # CI's `just check` runs every package's tests, with -race; testing again here only slows the build.
   doCheck = false;

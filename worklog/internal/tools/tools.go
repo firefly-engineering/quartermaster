@@ -299,8 +299,9 @@ func All(d Deps) []Tool {
 				"the pipeline (agents running against the cap, the agent queue's depth, records in review) and what is on the developer " +
 				"(quick and deep counts) from the records, the cap and each account's budget from the input, and a verdict (AFK ok, " +
 				"quick unblock, design session) as a callout of its own type. A block that differs only in its updated time is not " +
-				"rewritten: nothing is written or committed. A page with no markers is the developer's and is kept. bosun calls it " +
-				"at the end of each tick.",
+				"rewritten, and nothing is committed. A page with no markers is the developer's and is kept. Every call also keeps " +
+				"the cap and the budgets, with the time, in pulse.json in the worklog's state directory, outside the vault, for " +
+				"worklog dash; budgets_not_kept says why when it could not, which fails nothing. bosun calls it at the end of each tick.",
 			Run: d.pulse,
 		},
 		Def[RefreshInput, RefreshOutput]{

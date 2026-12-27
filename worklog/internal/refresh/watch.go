@@ -171,7 +171,7 @@ func (w watched) save() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(w.path, watchFile+".*", b)
+	return WriteFileAtomic(w.path, watchFile+".*", b)
 }
 
 // KeepRead keeps what Gather read of GitHub, moving its watermarks. The caller calls it once the

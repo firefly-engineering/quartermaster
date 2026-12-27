@@ -16,13 +16,14 @@ type fakeNotes struct {
 	rituals    worklog.Rituals
 	ritualsErr error
 	pulseErr   error
+	result     worklog.PulseResult
 	got        []worklog.Pulse
 }
 
 func (f *fakeNotes) Rituals(context.Context) (worklog.Rituals, error) { return f.rituals, f.ritualsErr }
 func (f *fakeNotes) Pulse(_ context.Context, p worklog.Pulse) (worklog.PulseResult, error) {
 	f.got = append(f.got, p)
-	return worklog.PulseResult{}, f.pulseErr
+	return f.result, f.pulseErr
 }
 
 type fakeBudgets map[string]quota.Budget
@@ -105,6 +106,16 @@ func TestRunWritesThePulseWhenTheHarnessesAreUnknown(t *testing.T) {
 	}
 	if len(n.got) != 1 || n.got[0].Cap != 2 || len(n.got[0].Budgets) != 0 || !strings.Contains(out.String(), "boom") {
 		t.Errorf("got %+v, out %q", n.got, out.String())
+	}
+}
+
+// Budgets the worklog could not keep are said, and fail nothing.
+func TestRunSaysTheBudgetsWereNotKept(t *testing.T) {
+	t.Parallel()
+	n := &fakeNotes{result: worklog.PulseResult{NotKept: "disk full"}}
+	var out bytes.Buffer
+	if err := (Pass{Notes: n, Out: &out}).Run(t.Context()); err != nil || !strings.Contains(out.String(), "disk full") {
+		t.Errorf("err %v, out %q", err, out.String())
 	}
 }
 

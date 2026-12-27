@@ -37,6 +37,7 @@ type PulseResult struct {
 	Verdict   string `json:"verdict"`
 	Result    string `json:"result"` // written, unchanged or kept
 	Committed bool   `json:"committed"`
+	NotKept   string `json:"budgets_not_kept"` // why `worklog dash` goes on showing the previous budgets
 }
 
 // Pulse rewrites the pulse block of the dashboard (`pulse`): written, unchanged (nothing

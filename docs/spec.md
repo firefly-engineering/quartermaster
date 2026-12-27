@@ -59,6 +59,7 @@ One binary, several subcommands:
 | `worklog send <vault> <date> <record-id>` | ▶ button handler; replaces the skill's `worklog-send` script ([§9]) |
 | `worklog jump <record-id \| pane-id>`, `worklog jump --back` | focus a pane in rex, or return to where focus was ([§6], [ADR 0014]) |
 | `worklog dashboard [--force]` | write `Work items.base`, `Dashboard.md`, `Projects.md` and the dashboard's CSS snippet, or bring them up to date ([§4.6], [ADR 0021], [ADR 0022]) |
+| `worklog dash` | the dashboard in a terminal, live and read-only: its sections, the pulse and a record's detail ([§4.6], [ADR 0031]) |
 | `worklog migrate [--date <date>]` | one-off: turn the open work of the latest note of the old layout into records ([§4.7], [ADR 0021]) |
 | `worklog ritual [--date <date>] [--run] <name>` | open a rex tab running a ritual's action, and re-check it once the action exits; the ▶ of a ritual record ([§6], [ADR 0019]) |
 | `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
@@ -985,7 +986,8 @@ The files:
   until bosun writes between the markers; a regeneration keeps what is there), then a heading and
   an embed (`![[Work items.base#Next]]`) for each view.
 - The **pulse** is a callout bosun rewrites each tick ([bosun](bosun.md)), through a worklog verb
-  that writes only that block through the engine, with no commit when it is unchanged. It says:
+  that writes only that block of the vault, through the engine, with no commit when it is unchanged,
+  and keeps the cap and the budgets for `worklog dash` in its state directory. It says:
   the **pipeline** (agents running against the cap — `IN_PROGRESS` records with a `ws` and either no
   `phase` or a phase whose traits say an agent runs, `working` or `review`, the same rule bosun's
   caps use for fresh dispatches, [ADR 0028] — the agent queue's depth, PRs in review); what
@@ -1043,6 +1045,28 @@ files whole. The page never gains the embed of a view the base lacks, and a file
 kept. A second run changes nothing. To open
 it, run `worklog dashboard` once, then open `Dashboard` in Obsidian; the views refresh as the
 records change.
+
+**In a terminal**, `worklog dash` shows the same view model ([ADR 0031]): the pulse, then every
+section in order, each row with its icon and title, the labels of the actions it offers (none can be
+invoked there yet) and the fields its Obsidian view shows, which a test compares with the columns of
+the generated base; a section grouped by `repo` has a line
+per project. The age is counted from `waiting_since` alone. The arrows or `j`/`k` move between rows,
+tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
+its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
+back, `r` reads again and `q` quits. It writes nothing and takes no lock.
+
+It looks at the records' directory, `Projects.md` and `pulse.json` every second, by each file's size
+and modification time, and reads them all again when one changed, and every 30 seconds whatever they
+look like, for the day and the ages. `pulse.json`, in the worklog's state directory, is the cap and
+the budgets as the `pulse` tool was last given them: no record has them. When the tool cannot keep
+them it says why in `budgets_not_kept`, and does not fail. A read that fails keeps the
+last view, and the status line says so: no records' directory, or records none of which can be read.
+One record that cannot be read hides no other: the status line names it, and its detail, when open,
+stays as last read and says that the record is not readable, or that it is gone. A line too long for the
+terminal is cut in the sections and wrapped in the detail. There is colour only when `NO_COLOR` is
+unset, and it is never the only sign of anything. Control and formatting characters in a record's
+text are shown as `U+FFFD`. When its input or output is not a terminal, or `TERM` is `dumb`, it
+prints the view once as plain text, uncut, and exits.
 
 ### 4.7 The journal, and `worklog migrate`
 

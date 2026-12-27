@@ -36,7 +36,8 @@ type Pass struct {
 // Run tells the worklog the cap and every configured quota's budget. The quotas are those the
 // worklog's channels draw on (ADR 0024), whether or not a tier reaches one. When the worklog
 // cannot say which, the pulse is written with no budgets and Out says why: the pipeline is still
-// worth showing. The worklog's own failure is returned.
+// worth showing. Out says too when the worklog could not keep the budgets for its terminal
+// dashboard. The worklog's own failure is returned.
 func (p Pass) Run(ctx context.Context) error {
 	in := worklog.Pulse{Cap: p.Cap}
 	rs, err := p.Notes.Rituals(ctx)
@@ -50,10 +51,14 @@ func (p Pass) Run(ctx context.Context) error {
 			in.Budgets = append(in.Budgets, budget(a, p.Budgets.Budget(ctx, a)))
 		}
 	}
-	if _, err := p.Notes.Pulse(ctx, in); err != nil {
+	res, err := p.Notes.Pulse(ctx, in)
+	if err != nil {
 		return fmt.Errorf("pulse: %w", err)
 	}
-	return nil
+	if res.NotKept != "" {
+		_, err = fmt.Fprintf(p.Out, "pulse: written, but its budgets were not kept for worklog dash: %s\n", res.NotKept)
+	}
+	return err
 }
 
 // quotas lists the paced quotas the channels of rs's models draw on, once each, as the account

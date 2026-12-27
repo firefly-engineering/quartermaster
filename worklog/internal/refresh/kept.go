@@ -199,11 +199,11 @@ func (s timeSnapshot) save() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.path, s.pattern, append(b, '\n'))
+	return WriteFileAtomic(s.path, s.pattern, append(b, '\n'))
 }
 
-// writeFileAtomic writes data to path via a temp file in the same directory and an atomic rename.
-func writeFileAtomic(path, pattern string, data []byte) error {
+// WriteFileAtomic writes data to path via a temp file in the same directory and an atomic rename.
+func WriteFileAtomic(path, pattern string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
