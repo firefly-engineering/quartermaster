@@ -106,6 +106,10 @@ func TestEnvironmentErrors(t *testing.T) {
 		"empty vm key":  {boxes + "[environment.x]\nkind = \"host\"\nbuilders = \"\"\n", `builders is for an environment of kind "vm"`},
 		"base, no name": {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g\"\n", "want <flake>#<name>"},
 		"base, a path":  {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g#a.b\"\n", "want <flake>#<name>"},
+		"base, ./":      {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"./g#a\"\n", "its absolute path"},
+		"base, ~":       {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"~/g#a\"\n", "its absolute path"},
+		"base, path:":   {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:g#a\"\n", "its absolute path"},
+		"base, no path": {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"?dir=g#a\"\n", "its absolute path"},
 		"relative key":  {boxes + "[environment.x]\nkind = \"vm\"\nssh_key = \"key\"\n", "environment.x.ssh_key"},
 		"ssh user":      {boxes + "[environment.x]\nkind = \"vm\"\nssh_user = \"-oX\"\n", "want a login"},
 		"no memory":     {boxes + "[environment.x]\nkind = \"vm\"\nmemory_gb = -1\n", "memory_gb is -1"},
@@ -154,6 +158,25 @@ builders = ""
 	}
 	if got := cfg.Environment["box"].Missing(); len(got) != 0 {
 		t.Errorf("a playpen lacks %q", got)
+	}
+}
+
+// A base that may change under its reference is warned of, one that cannot is not.
+func TestUnpinnedBase(t *testing.T) {
+	t.Parallel()
+	const rev = "0123456789abcdef0123456789abcdef01234567"
+	for base, want := range map[string]int{
+		"github:me/guests": 1, "github:me/guests/main": 1, "path:/guests": 1, "/guests": 1, "guests": 1, "git+file:///guests?ref=main": 1, "git+https://h/" + rev: 1,
+		"github:me/guests/" + rev: 0, "github:me/guests?rev=" + rev: 0, "git+file:///guests?rev=" + rev: 0, "path:/guests?narHash=sha256-x": 0, "/nix/store/x-guests": 0,
+	} {
+		cfg, err := Load(Options{Home: home, Config: write(t, boxes+"[environment.x]\nkind = \"vm\"\nbase = \""+base+"#agent\"\n")})
+		if err != nil {
+			t.Errorf("%s: %v", base, err)
+			continue
+		}
+		if len(cfg.Warnings) != want || want == 1 && !strings.Contains(cfg.Warnings[0], "environment.x.base") {
+			t.Errorf("%s: warnings %q", base, cfg.Warnings)
+		}
 	}
 }
 

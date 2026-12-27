@@ -131,14 +131,15 @@ func (f *Fake) Allows() environment.Allows {
 }
 
 // Preflight implements environment.Environment.
-func (f *Fake) Preflight(_ context.Context, harness string) (failures, warnings []string) {
+func (f *Fake) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.lacks[harness]), slices.Clone(f.warns[harness])
+	out := make([]environment.Readiness, len(harnesses))
+	for i, h := range harnesses {
+		out[i] = environment.Readiness{Failures: slices.Clone(f.lacks[h]), Warnings: slices.Clone(f.warns[h])}
+	}
+	return out
 }
-
-// SamePreflight implements environment.Environment: a test sets what each harness lacks.
-func (f *Fake) SamePreflight() bool { return false }
 
 // Prepare implements environment.Environment: the launch line is Program, the run's harness and
 // its arguments.

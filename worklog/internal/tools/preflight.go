@@ -34,24 +34,18 @@ func (d Deps) preflight(ctx context.Context, _ PreflightInput) (PreflightOutput,
 func Preflights(ctx context.Context, cfg config.Config, envs environment.Environments) []HarnessPreflight {
 	out := []HarnessPreflight{}
 	in := func(name string, runs func(harness string) bool) {
+		harnesses := slices.DeleteFunc(slices.Sorted(maps.Keys(cfg.Harness)), func(h string) bool { return !runs(h) })
+		var ready []environment.Readiness
 		env, err := envs.Named(name)
-		var asked *HarnessPreflight // the answer that does for every harness, once there is one
-		for _, h := range slices.Sorted(maps.Keys(cfg.Harness)) {
-			if !runs(h) {
-				continue
-			}
+		if err == nil {
+			ready = env.Preflight(ctx, harnesses...)
+		}
+		for i, h := range harnesses {
 			p := HarnessPreflight{Harness: h, Environment: name}
-			switch {
-			case err != nil:
+			if err != nil {
 				p.Failures = []string{err.Error()}
-			case name == "" && cfg.Harness[h].Sandbox == "": // with no environment named, only that key puts a run in one
-			case asked != nil:
-				p.Failures, p.Warnings = asked.Failures, asked.Warnings
-			default:
-				p.Failures, p.Warnings = env.Preflight(ctx, h)
-				if env.SamePreflight() {
-					asked = &p
-				}
+			} else if name != "" || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
+				p.Failures, p.Warnings = ready[i].Failures, ready[i].Warnings
 			}
 			out = append(out, p)
 		}

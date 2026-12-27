@@ -332,8 +332,10 @@ Its `kind` is one of three:
   public half beside it as `<ssh_key>.pub`; `ssh_user`; `memory_gb`; and, optional, `disk_gb`, 80 when
   absent, and `builders`, nix's option of that name for the base's build, `""` for this machine's own
   builder, nix's own setting when absent. The first four have no default, and `worklog config check`
-  names each one missing. A changed `base`, key or `disk_gb` makes a new base; `base` is compared as
-  it is written, so pin a revision in it and change that to take a new one.
+  names each one missing. A flake on this machine is named in `base` by its absolute path, with no `~`.
+  A changed `base`, key or `disk_gb` makes a new base; `base` is compared as
+  it is written, so pin a revision in it and change that to take a new one: `worklog config check` and `refresh`
+  warn of one with none.
 
 The environment a project names decides for all its `fresh` dispatches, whatever a harness's
 `sandbox` says: under `playpen` every one is sandboxed, on the channels whose harness playpen can run
@@ -488,7 +490,7 @@ After merging, each of these is a load error:
   not absolute;
 - an `[environment.<name>]` has a name that does not match `[a-z][a-z0-9_-]*`, a `kind` that is none
   of the three, a negative `max`, a `command` and another kind than `playpen`, or a key of kind `vm`'s
-  and another kind; a `vm`'s `base` is not `<flake>#<name>`, its `ssh_key` not absolute, its `ssh_user`
+  and another kind; a `vm`'s `base` is not `<flake>#<name>` or names a flake by a relative or `~` path, its `ssh_key` not absolute, its `ssh_user`
   no login, or its `memory_gb` or `disk_gb` negative;
 - a project's or owner's `environment` names no `[environment.<name>]`, or its `needs` has one the
   worklog does not know;
@@ -2487,10 +2489,12 @@ Rex knows no agents, only the programs its panes run, so dispatch, like a sessio
 
 **The guests of a `vm` environment** ([§3], [ADR 0032]). No agent runs in one yet; what a run will
 start from is made ahead, by `worklog environment prepare <name> [<owner/repo>]`, as it takes
-minutes. With no project it prepares every one the config lists that names the environment. It prints
+minutes. With no project it prepares every one the config lists that names the environment, one's failure stopping
+no other's, and names each owner's table (`<owner>/*`) that does too, whose other projects it cannot list. A
+project that does not name the environment is refused: no run would use its template. It prints
 a line for each thing made, found or deleted, makes nothing that is there already, and removes what it
 half made when it fails or is interrupted, and what one that was killed left, the link that keeps an
-installer image in the nix store included. A project with no checkout or no `flake.lock` is refused before
+installer image in the nix store included; of these, one that cannot be deleted is told of and left. A project with no checkout or no `flake.lock` is refused before
 the base is built. It has three kinds of machine, all in Tart's local list:
 
 - The **base**, `qm-vm-base-…`, one for each `base`, key and `disk_gb`: nix builds devbox's installer
@@ -2508,6 +2512,9 @@ the base is built. It has three kinds of machine, all in Tart's local list:
   and named, as another environment may use it; so is an old base, which is yours to `tart delete`.
 - A run's **guest**, `qm-vm-run-…`, a clone of its project's template, started with no window, which
   answers over ssh in seconds. One that does not within two minutes is deleted, and the error names it.
+  Guests share their base's keys, so the one that answers must also have the MAC address Tart gave the
+  clone (`tart get`): another at the same address is not taken for it. A guest given up on is deleted
+  only once its `tart run` has ended; one that does not end within a minute is kept, and the error names it.
   With no template ready it is refused, naming the command to run: nothing is built inline.
 
 A base or a template is made as `qm-vm-new-…` and cloned to its name once whole. No machine whose name

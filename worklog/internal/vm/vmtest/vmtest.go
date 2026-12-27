@@ -46,6 +46,13 @@ type State struct {
 	TartHung bool
 	// BadInstall makes an installer power off with nothing installed.
 	BadInstall bool
+	// Late is how many times a machine started is refused a stop, as one that Tart does not list as
+	// running yet.
+	Late int
+	// Answers, when not "", is the machine that answers at every address.
+	Answers string
+	// Orphans are the machines deleted while their `tart run` went on.
+	Orphans []string
 	// StopStatus is what a `tart run` that was stopped ends with, nil for status 0.
 	StopStatus error
 }
@@ -58,7 +65,8 @@ type Machine struct {
 	Installed   bool // an installer ran in it, or in what it was cloned from
 	Project     bool // it was sent a project
 	Warm        bool // a devshell was entered in it
-	exited      chan error
+	MACAddress  string
+	exited      chan error // not nil while its `tart run` goes on
 }
 
 // Fake is the programs, safe for parallel use.
@@ -68,6 +76,7 @@ type Fake struct {
 	calls []string
 	store string              // nix's
 	env   map[string][]string // each program's last one, by its path
+	macs  int                 // given out
 }
 
 // New is a fake whose projects have a flake.lock, and with these machines, stopped.
@@ -75,9 +84,15 @@ func New(t testing.TB, machines ...string) *Fake {
 	t.Helper()
 	f := &Fake{s: State{Lock: "lock 1", Fail: map[string]string{}}, store: t.TempDir(), env: map[string][]string{}}
 	for _, m := range machines {
-		f.s.Machines = append(f.s.Machines, Machine{Name: m, State: "stopped"})
+		f.s.Machines = append(f.s.Machines, Machine{Name: m, State: "stopped", MACAddress: f.mac()})
 	}
 	return f
+}
+
+// mac is a new MAC address.
+func (f *Fake) mac() string {
+	f.macs++
+	return fmt.Sprintf("0a:00:00:00:00:%02x", f.macs)
 }
 
 // Edit changes the state.
@@ -192,6 +207,9 @@ func (f *Fake) vcs(program string, args []string) ([]byte, error) {
 
 // at is the running machine at address, which is its name.
 func (f *Fake) at(address string) *Machine {
+	if f.s.Answers != "" {
+		address = f.s.Answers
+	}
 	if m := f.find(address); m != nil && m.State == "running" && !f.s.Silent {
 		return m
 	}
@@ -243,6 +261,8 @@ func (f *Fake) ssh(args []string) error {
 	switch {
 	case m == nil || !m.Installed:
 		return refuse("connection refused")
+	case strings.HasPrefix(line, "grep ") && !strings.Contains(line, m.MACAddress):
+		return refuse("another machine answers at its address")
 	case !strings.Contains(line, "nix develop"):
 	case !m.Project:
 		return refuse("no project")
@@ -274,20 +294,25 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 	case "list":
 		return json.Marshal(f.s.Machines)
 	case "create": // --linux <name> --disk-size <GB>
-		f.s.Machines = append(f.s.Machines, Machine{Name: args[1], State: "stopped", DiskGB: args[3]})
+		f.s.Machines = append(f.s.Machines, Machine{Name: args[1], State: "stopped", DiskGB: args[3], MACAddress: f.mac()})
 		return nil, nil
+	case "get": // --format json <name>
+		args = args[2:]
 	}
 	m := f.find(args[0])
 	if m == nil {
 		return nil, refuse("the specified VM %q does not exist", args[0])
 	}
 	switch verb {
+	case "get":
+		return json.Marshal(m)
 	case "clone":
 		if f.find(args[1]) != nil {
 			return nil, refuse("VM %q already exists", args[1])
 		}
 		to := *m
 		to.Name, to.State, to.exited = args[1], "stopped", nil
+		to.MACAddress = f.mac()
 		f.s.Machines = append(f.s.Machines, to)
 	case "set": // <name> --memory <MB>
 		m.MemoryMB = args[2]
@@ -297,18 +322,29 @@ func (f *Fake) tart(args []string) ([]byte, error) {
 		}
 		return []byte(m.Name + "\n"), nil
 	case "stop":
+		if m.exited != nil && f.s.Late > 0 {
+			f.s.Late--
+			if m.State = "stopped"; f.s.Late == 0 {
+				m.State = "running"
+			}
+			return nil, refuse("VM %q is not running", m.Name)
+		}
 		if m.State != "running" {
 			return nil, refuse("VM %q is not running", m.Name)
 		}
 		m.State = "stopped"
 		m.exited <- f.s.StopStatus
 		close(m.exited)
+		m.exited = nil
 		if f.s.StopRaces {
 			return nil, refuse("VM %q is not running", m.Name)
 		}
 	case "delete":
 		if m.State == "running" {
 			return nil, refuse("VM %q is running", m.Name)
+		}
+		if m.exited != nil {
+			f.s.Orphans = append(f.s.Orphans, m.Name)
 		}
 		f.s.Machines = slices.DeleteFunc(f.s.Machines, func(o Machine) bool { return o.Name == args[0] })
 	default:
@@ -339,6 +375,8 @@ func (f *Fake) Start(c command.Call, log string) (<-chan error, error) {
 		close(exited)
 		return exited, nil
 	}
-	m.State, m.exited = "running", exited
+	if m.exited = exited; f.s.Late == 0 {
+		m.State = "running"
+	}
 	return exited, nil
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,6 +24,7 @@ list) on=$(cat "$vms.on" 2>/dev/null); sep='['
   done
   [ "$sep" = '[' ] && printf '['; echo ']';;
 create) : > "$vms/$3";;
+get) echo '{"MACAddress":"0a:00:00:00:00:01"}';;
 clone) cp "$vms/$2" "$vms/$3";;
 delete) rm "$vms/$2";;
 set) ;;
@@ -35,6 +37,13 @@ stop) rm "$vms.on";;
 esac
 `
 
+// fakeGit has a trunk in every checkout, and a flake.lock in those that hold one; a push does nothing.
+const fakeGit = `case "$*" in
+*rev-parse*) echo 0123456789abcdef0123456789abcdef01234567;;
+*show*) cat "$2/flake.lock";;
+esac
+`
+
 // fakeNix makes the installer's image in $0's directory's store, and a link where --out-link says; it logs its calls.
 const fakeNix = `store="${0%/*}/store"; echo "$*" >> "${0%/*}/nix.log"
 while [ $# -gt 0 ]; do
@@ -43,13 +52,12 @@ shift
 done
 `
 
-// `worklog environment prepare` builds the base with the programs on PATH and prints what it did,
-// once; the preflight asks for it before, and for nothing after.
-func TestEnvironmentPrepare(t *testing.T) {
-	t.Parallel()
-	h := testHost(t)
-	bin := t.TempDir()
-	for name, body := range map[string]string{"tart": fakeTart, "nix": fakeNix, "ssh": "exit 0\n"} {
+// guestHost is a host with the fake programs, in bin, and a config of the vm environment guest, two
+// others and the tables in projects.
+func guestHost(t *testing.T, projects string) (h host, bin, cfg string) {
+	t.Helper()
+	h, bin = testHost(t), t.TempDir()
+	for name, body := range map[string]string{"tart": fakeTart, "nix": fakeNix, "git": fakeGit, "ssh": "exit 0\n"} {
 		if err := exectest.WriteScript(filepath.Join(bin, name), body); err != nil {
 			t.Fatal(err)
 		}
@@ -75,16 +83,92 @@ memory_gb = 8
 kind = "vm"
 [environment.open]
 kind = "host"
-`), 0o644); err != nil {
+[projects]
+root = "`+h.cwd+`"
+`+projects), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return h, bin, cfg
+}
+
+// runHost runs the worklog on h, which must exit with want.
+func runHost(t *testing.T, h host, want int, args ...string) (stdout, stderr string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	if code := run(args, &out, &errb, h); code != want {
+		t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out.String(), errb.String())
+	}
+	return out.String(), errb.String()
+}
+
+// Without a project, every one the config lists that names the environment is prepared, one's failure
+// stopping no other's, and an owner's table is told of; with one, it alone is, if it names it.
+func TestEnvironmentPrepareProjects(t *testing.T) {
+	t.Parallel()
+	h, bin, cfg := guestHost(t, `[projects."o/*"]
+environment = "guest"
+[projects."o/bare"]
+[projects."o/good"]
+[projects."p/last"]
+environment = "guest"
+[projects."p/open"]
+environment = "open"
+[projects."p/none"]
+`)
+	for _, repo := range []string{"o/bare", "o/good", "o/unlisted", "p/last"} {
+		if err := os.MkdirAll(filepath.Join(h.cwd, repo), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if repo == "o/bare" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(h.cwd, repo, "flake.lock"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	templates := func(want ...string) {
+		t.Helper()
+		all, err := filepath.Glob(filepath.Join(bin, "vms", "qm-vm-template-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, m := range all {
+			got = append(got, m[strings.LastIndex(m, "-")+1:])
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("templates of %q, want %q", got, want)
+		}
+	}
+	for repo, in := range map[string]string{"p/open": `"open"`, "p/none": `""`} {
+		if _, stderr := runHost(t, h, 1, "environment", "prepare", "--config", cfg, "guest", repo); !strings.Contains(stderr, "no run of "+repo+" would use it: its environment is "+in) {
+			t.Errorf("%s: stderr %q", repo, stderr)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(bin, "vms")); err == nil {
+		t.Error("a project refused had something made")
+	}
+	const owner = `projects."o/*" names it too: `
+	stdout, stderr := runHost(t, h, 1, "environment", "prepare", "--config", cfg, "guest")
+	if strings.Count(stdout, owner) != 1 || strings.Count(stderr, "\n") != 1 || !strings.Contains(stderr, "o/bare has no flake.lock at trunk") {
+		t.Errorf("stdout %q, stderr %q", stdout, stderr)
+	}
+	templates("good", "last")
+	if stdout, _ := runHost(t, h, 0, "environment", "prepare", "--config", cfg, "guest", "o/unlisted"); strings.Contains(stdout, owner) {
+		t.Errorf("stdout %q", stdout)
+	}
+	templates("good", "last", "unlisted")
+}
+
+// `worklog environment prepare` builds the base with the programs on PATH and prints what it did,
+// once; the preflight asks for it before, and for nothing after.
+func TestEnvironmentPrepare(t *testing.T) {
+	t.Parallel()
+	h, bin, cfg := guestHost(t, "")
 	try := func(want int, args ...string) (stdout, stderr string) {
 		t.Helper()
-		var out, errb bytes.Buffer
-		if code := run(args, &out, &errb, h); code != want {
-			t.Errorf("%q: code %d, stdout %q, stderr %q", args, code, out.String(), errb.String())
-		}
-		return out.String(), errb.String()
+		return runHost(t, h, want, args...)
 	}
 	const missing = "environment guest: its base qm-vm-base-"
 	if out, _ := try(1, "preflight", "--config", cfg); strings.Count(out, missing) != 1 || !strings.Contains(out, `environment empty: environment "empty" lacks base`) {

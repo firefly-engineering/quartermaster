@@ -399,6 +399,76 @@ func TestGuestNeverAnswers(t *testing.T) {
 	}
 }
 
+// A machine given up on before Tart lists it as running is stopped once it can be, and only then
+// deleted; one that never stops is kept, so that its name is there to stop it by.
+func TestGivenUpBeforeListed(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	f.Edit(func(s *vmtest.State) { s.Late = 3 })
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Errorf("err %v", err)
+	}
+	check := func(want int) {
+		t.Helper()
+		f.Edit(func(s *vmtest.State) {
+			if len(s.Orphans) != 0 {
+				t.Errorf("deleted while running: %q", s.Orphans)
+			}
+		})
+		if got := f.ours(guestPrefix); len(got) != want {
+			t.Errorf("guests %q, want %d", got, want)
+		}
+	}
+	check(0)
+	f.Edit(func(s *vmtest.State) { s.Late = 1 << 30 })
+	f.vm.at.Bounds.Stop = 50 * time.Millisecond
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err == nil || !strings.Contains(err.Error(), "is kept, as it did not stop within 50ms") {
+		t.Errorf("err %v", err)
+	}
+	check(1)
+	f.Edit(func(s *vmtest.State) { s.Late = 1 })
+	f.vm.at.Bounds.Stop = time.Minute
+	if _, err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Error(err)
+	}
+	check(0)
+}
+
+// A guest is not taken for another that answers at its address.
+func TestAnotherGuestAnswers(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	one, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Edit(func(s *vmtest.State) { s.Answers = one.Name })
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-2"); err == nil || !strings.Contains(err.Error(), "another machine answers at its address") {
+		t.Errorf("err %v", err)
+	}
+	if got := f.ours(guestPrefix); !slices.Equal(got, []string{one.Name}) || f.Machine(one.Name).State != "running" {
+		t.Errorf("guests %q", got)
+	}
+}
+
+// What a killed preparation left, and Tart cannot delete, is told of and stops no other preparation.
+func TestLeftoverThatStays(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	stuck := newPrefix + "template-stuck"
+	f.Edit(func(s *vmtest.State) {
+		s.Machines = append(s.Machines, vmtest.Machine{Name: stuck, State: "stopped"}, vmtest.Machine{Name: newPrefix + "template-z", State: "stopped"})
+		s.Fail["tart delete "+stuck] = "busy"
+	})
+	f.build(t, "o/r")
+	if len(f.ours(templatePrefix)) != 1 || !slices.Equal(f.ours(newPrefix), []string{stuck}) ||
+		!strings.Contains(strings.Join(f.said, "\n"), stuck+": left by a preparation that was killed, and still there: tart delete: busy") {
+		t.Errorf("machines %q, said %q", f.Machines(), f.said)
+	}
+}
+
 // No call that changes a machine is made on one that is not the worklog's, whoever asks.
 func TestForeignMachinesAreRefused(t *testing.T) {
 	t.Parallel()
@@ -450,8 +520,9 @@ func TestPreflight(t *testing.T) {
 	const noRuns = "runs in a vm are not built yet"
 	check := func(f *fixture, want ...string) {
 		t.Helper()
-		got, warnings := f.vm.Preflight(t.Context(), "claude")
-		if len(got) != len(want) || len(warnings) != 0 {
+		ready := f.vm.Preflight(t.Context(), "claude", "agy") // the same for each, asked once
+		got, warnings := ready[0].Failures, ready[0].Warnings
+		if len(ready) != 2 || !slices.Equal(ready[1].Failures, got) || len(got) != len(want) || len(warnings) != 0 {
 			t.Errorf("failures %q, warnings %q, want %q", got, warnings, want)
 			return
 		}

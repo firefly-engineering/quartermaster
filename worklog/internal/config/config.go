@@ -64,7 +64,8 @@ type Config struct {
 	Decisions Decisions `toml:"decisions"`
 	// File is the file it was loaded from, which need not exist when it is the default one.
 	File string `toml:"-"`
-	// Warnings are one line each, naming a deprecated key the file sets and the key to use.
+	// Warnings are one line each: a deprecated key the file sets, with the key to use, or a vm's base
+	// that is not pinned.
 	Warnings []string `toml:"-"`
 	// SandboxDevshell is the developer's library of devshells, keyed by name, that a sandboxed
 	// run of a project with no flake of its own picks from (spec §3). None by default.
@@ -1014,7 +1015,7 @@ func Load(opts Options) (Config, error) {
 	if err := validateStages(cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.Warnings = deprecations(cfg)
+	cfg.Warnings = append(deprecations(cfg), unpinnedBases(cfg)...)
 	if err := validateDevshells(cfg); err != nil {
 		return Config{}, err
 	}

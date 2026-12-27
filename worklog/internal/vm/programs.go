@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,6 +95,23 @@ func (v VM) list(ctx context.Context) ([]machine, error) {
 	return all, nil
 }
 
+// mac is the MAC address of the machine called name, which Tart gives each clone anew.
+func (v VM) mac(ctx context.Context, name string) (string, error) {
+	out, err := v.tart(ctx, "get", "--format", "json", name)
+	if err != nil {
+		return "", err
+	}
+	var m struct{ MACAddress string }
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		return "", fmt.Errorf("tart get: %w", err)
+	}
+	mac, err := net.ParseMAC(m.MACAddress)
+	if err != nil {
+		return "", fmt.Errorf("tart get %s: its MACAddress, which Tart 2.43.0 gives: %w", name, err)
+	}
+	return mac.String(), nil
+}
+
 // create makes name, an empty machine for a Linux guest.
 func (v VM) create(ctx context.Context, name string) error {
 	return v.change(ctx, []string{"create", "--linux"}, name, "--disk-size", strconv.Itoa(v.env.Disk()))
@@ -133,6 +151,7 @@ func (v VM) start(name string, options ...string) (exited <-chan error, err erro
 	if exited, err = v.at.Start(command.Call{Path: v.at.Tart, Dir: v.at.Dir, Env: slices.Concat(v.at.Host.Env, []string{noPrune}), Args: args}, log); err != nil {
 		return nil, fmt.Errorf("tart run: %w", err)
 	}
+	v.started.Store(name, exited)
 	return exited, nil
 }
 

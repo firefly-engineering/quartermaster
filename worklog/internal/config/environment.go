@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,6 +92,8 @@ func validateVM(at string, e Environment) error {
 	switch {
 	case e.Base != "" && (flake == "" || name == "" || strings.ContainsFunc(name, func(r rune) bool { return !nameRune(r) && r != '_' })):
 		return fmt.Errorf("%s.base %q: want <flake>#<name>, the name of one of the flake's nixosConfigurations", at, e.Base)
+	case e.Base != "" && !anywhere(flake):
+		return fmt.Errorf("%s.base %q: a flake on this machine is named by its absolute path, with no ~", at, e.Base)
 	case e.SSHUser != "" && !validHarnessName(e.SSHUser):
 		return fmt.Errorf("%s.ssh_user %q: want a login, [a-z][a-z0-9_-]*", at, e.SSHUser)
 	case e.MemoryGB < 0:
@@ -98,6 +102,53 @@ func validateVM(at string, e Environment) error {
 		return fmt.Errorf("%s.disk_gb is %d: want 1 or more, or none for %d", at, e.DiskGB, DefaultDiskGB)
 	}
 	return nil
+}
+
+// splitFlake is the parts of the flake reference ref: its scheme, "" for a bare path or a name of nix's
+// registry, what the scheme is followed by, and its parameters.
+func splitFlake(ref string) (scheme, rest string, params url.Values) {
+	ref, query, _ := strings.Cut(ref, "?")
+	params, _ = url.ParseQuery(query) // what is malformed is nix's to refuse
+	if scheme, rest, ok := strings.Cut(ref, ":"); ok {
+		return scheme, strings.TrimPrefix(rest, "//"), params
+	}
+	return "", ref, params
+}
+
+// anywhere reports whether ref means the same flake whatever directory nix runs in.
+func anywhere(ref string) bool {
+	scheme, rest, _ := splitFlake(ref)
+	if scheme == "path" || scheme == "file" || strings.HasSuffix(scheme, "+file") {
+		return filepath.IsAbs(rest)
+	}
+	return rest != "" && !strings.ContainsRune(".~", rune(rest[0]))
+}
+
+// pinned reports whether ref names one content for good: by a revision or a hash, or in nix's store.
+func pinned(ref string) bool {
+	scheme, rest, params := splitFlake(ref)
+	if params.Has("rev") || params.Has("narHash") {
+		return true
+	}
+	if filepath.IsAbs(rest) {
+		return strings.HasPrefix(rest, "/nix/store/")
+	}
+	parts := strings.Split(rest, "/")
+	last := parts[len(parts)-1]
+	return !strings.Contains(scheme, "+") && len(parts) > 1 && len(last) == 40 && strings.Trim(last, "0123456789abcdef") == ""
+}
+
+// unpinnedBases is a warning for each environment whose base may change while its reference does not:
+// a new base is made only for a new reference (ADR 0032).
+func unpinnedBases(cfg Config) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
+		base := cfg.Environment[name].Base
+		if flake, _, _ := strings.Cut(base, "#"); base != "" && !pinned(flake) {
+			out = append(out, fmt.Sprintf("environment.%s.base %q is not pinned: when what it names changes, no new base is made; name a revision in it, as ?rev=<commit>", name, base))
+		}
+	}
+	return out
 }
 
 // EnvironmentOf is the environment repo's project or its owner names, with its name; "" when

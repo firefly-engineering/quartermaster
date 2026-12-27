@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
@@ -77,6 +78,9 @@ type VM struct {
 	cfg  config.Config
 	env  config.Environment
 	at   Paths
+	// started is the end of each `tart run` this process started, by its machine's name, until the
+	// machine is discarded: Tart lists one as running only some time after its start (halt).
+	started *sync.Map
 }
 
 var _ environment.Environment = VM{}
@@ -105,7 +109,7 @@ func New(cfg config.Config, name string, at Paths) (VM, error) {
 			*b.d = b.standard
 		}
 	}
-	return VM{name: name, cfg: cfg, env: env, at: at}, nil
+	return VM{name: name, cfg: cfg, env: env, at: at, started: &sync.Map{}}, nil
 }
 
 // Environments are cfg's environments of kind vm, by name.
@@ -124,15 +128,22 @@ func (v VM) Allows() environment.Allows {
 	return environment.Allows{Nix: true, Network: environment.NetworkOpen, NoSharedStore: "a vm shares no directory with the host"}
 }
 
-// SamePreflight implements environment.Environment: a guest lacks the same whatever the harness.
-func (v VM) SamePreflight() bool { return true }
+// Preflight implements environment.Environment: a guest lacks the same whatever the harness, so Tart
+// is asked once.
+func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
+	if len(harnesses) == 0 {
+		return nil
+	}
+	return slices.Repeat([]environment.Readiness{{Failures: v.lacks(ctx)}}, len(harnesses))
+}
 
-// Preflight implements environment.Environment. It never passes while no agent runs in a guest
+// lacks is Preflight's failures. There is always one while no agent runs in a guest
 // (environment.ErrNoRuns), so bosun holds the work instead of trying dispatches that are refused. The
 // builder is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it.
-func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []string) {
+// That a project has no template is not seen here, as no project is given: only Prepare refuses it.
+func (v VM) lacks(ctx context.Context) (failures []string) {
 	if err := v.ready(); err != nil {
-		return []string{err.Error()}, nil
+		return []string{err.Error()}
 	}
 	for _, p := range []struct{ name, path string }{{"tart", v.at.Tart}, {"ssh", v.at.SSH}} {
 		if p.path == "" {
@@ -141,14 +152,14 @@ func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []strin
 	}
 	base, err := v.base()
 	if err != nil {
-		return append(failures, err.Error()), nil
+		return append(failures, err.Error())
 	}
 	if v.at.Tart == "" {
-		return failures, nil
+		return failures
 	}
 	all, err := v.list(ctx)
 	if err != nil {
-		return append(failures, err.Error()), nil
+		return append(failures, err.Error())
 	}
 	if !has(all, base) {
 		failures = append(failures, fmt.Sprintf("its base %s is not installed: run `worklog environment prepare %s`", base, v.name))
@@ -158,7 +169,7 @@ func (v VM) Preflight(ctx context.Context, _ string) (failures, warnings []strin
 			}
 		}
 	}
-	return append(failures, environment.ErrNoRuns.Error()), nil
+	return append(failures, environment.ErrNoRuns.Error())
 }
 
 // Prepare implements environment.Environment: it refuses every run, one whose template is not ready
@@ -325,7 +336,8 @@ func (v VM) installer(name string) string { return filepath.Join(v.at.Dir, insta
 const installerPrefix = "installer-"
 
 // sweep deletes the unfinished machines that nobody is making, and the links to installers: a
-// preparation that was killed left them, a machine running perhaps, a link with no machine yet.
+// preparation that was killed left them, a machine running perhaps, a link with no machine yet. One
+// that cannot be deleted is told of and left: nothing else is made from it.
 func (v VM) sweep(ctx context.Context, say func(string)) error {
 	all, err := v.list(ctx)
 	if err != nil {
@@ -354,16 +366,16 @@ func (v VM) sweep(ctx context.Context, say func(string)) error {
 		if errors.Is(err, context.Canceled) {
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		err = v.discard(ctx, name)
 		if err == nil {
-			err = removeFile(v.installer(name))
+			err = v.discard(ctx, name)
+			if err == nil {
+				err = removeFile(v.installer(name))
+			}
+			release()
 		}
-		release()
 		if err != nil {
-			return err
+			say(fmt.Sprintf("%s: left by a preparation that was killed, and still there: %v", name, err))
+			continue
 		}
 		say(name + ": deleted, left by a preparation that was killed")
 	}
@@ -584,9 +596,14 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 }
 
 // boot starts the machine called name, with the environment's memory, and waits until it answers over
-// ssh at address.
+// ssh at address. Every guest has the same keys, so it is known by its MAC address, asked for inside:
+// another one that answers there, given the same address, is not taken for it.
 func (v VM) boot(ctx context.Context, name string) (address string, exited <-chan error, err error) {
 	if err := v.setMemory(ctx, name); err != nil {
+		return "", nil, err
+	}
+	mac, err := v.mac(ctx, name)
+	if err != nil {
 		return "", nil, err
 	}
 	if exited, err = v.start(name); err != nil {
@@ -598,7 +615,7 @@ func (v VM) boot(ctx context.Context, name string) (address string, exited <-cha
 	for {
 		out, err := v.tart(ctx, "ip", name)
 		if address = strings.TrimSpace(out); err == nil {
-			err = v.ssh(ctx, address, "true")
+			err = v.ssh(ctx, address, "grep -qixF "+mac+" /sys/class/net/*/address || { echo 'another machine answers at its address' >&2; exit 1; }")
 		}
 		if err == nil {
 			return address, exited, nil
@@ -638,6 +655,9 @@ func (v VM) discard(ctx context.Context, name string) error {
 		}
 		return "", err
 	}
+	if err := v.halt(ctx, name); err != nil {
+		return err
+	}
 	was, err := state()
 	if err != nil || was == "" {
 		return err
@@ -654,6 +674,30 @@ func (v VM) discard(ctx context.Context, name string) error {
 		return err
 	}
 	return removeFile(v.log(name))
+}
+
+// halt stops the machine called name and waits for the end of its `tart run`, when this process started
+// it. Tart lists a machine as running, and stops it, only some time after its start: one deleted before
+// that would run on, with no name left to stop it by. So it is stopped until it ends, and kept, with an
+// error, when it does not before ctx does.
+func (v VM) halt(ctx context.Context, name string) error {
+	held, ok := v.started.Load(name)
+	if !ok {
+		return nil
+	}
+	exited := held.(<-chan error) // closed at its end, so it may have been read already
+	var refused error
+	for pause := time.Duration(0); ; pause = v.at.Bounds.Poll {
+		select {
+		case <-exited: //nolint:errcheck // whatever its status, it ended
+			v.started.Delete(name)
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("%s is kept, as it did not stop within %s: %w", name, v.at.Bounds.Stop, errors.Join(ctx.Err(), refused))
+		case <-time.After(pause):
+			refused = v.stop(ctx, name)
+		}
+	}
 }
 
 // removeFile removes the file at path, if there is one.

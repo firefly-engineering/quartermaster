@@ -59,10 +59,9 @@ type unbounded struct{ environment.Environment }
 func (unbounded) Allows() environment.Allows { return environment.Host }
 
 // Preflight implements environment.Environment.
-func (unbounded) Preflight(context.Context, string) (failures, warnings []string) { return nil, nil }
-
-// SamePreflight implements environment.Environment.
-func (unbounded) SamePreflight() bool { return true }
+func (unbounded) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
+	return make([]environment.Readiness, len(harnesses))
+}
 
 // Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
 // it is.
@@ -95,19 +94,20 @@ func (b boundary) Allows() environment.Allows {
 
 // Preflight implements environment.Environment: Preflight's lines, and the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer.
-func (b boundary) Preflight(_ context.Context, harness string) (failures, warnings []string) {
-	if !b.cfg.Boxable(harness) {
-		return nil, nil
+func (b boundary) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
+	out := make([]environment.Readiness, len(harnesses))
+	for i, harness := range harnesses {
+		if !b.cfg.Boxable(harness) {
+			continue
+		}
+		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
+		if b.p.Dir == "" || b.p.Agents == "" {
+			failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
+		}
+		out[i] = environment.Readiness{Failures: failures, Warnings: warnings}
 	}
-	failures, warnings = Preflight(b.cfg, b.command, b.p.Host.Env, harness)
-	if b.p.Dir == "" || b.p.Agents == "" {
-		failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
-	}
-	return failures, warnings
+	return out
 }
-
-// SamePreflight implements environment.Environment: each harness has a program and minters of its own.
-func (b boundary) SamePreflight() bool { return false }
 
 // errNoState is a playpen with nowhere to keep a run's policy.
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")

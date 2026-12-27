@@ -19,7 +19,8 @@ import (
 // environmentVerb is `worklog environment prepare [--config <file>] <name> [<owner/repo>]` (spec
 // §9.2): it builds what the runs of the vm environment called name start from, its base and the
 // template of the project, or of every project the config lists that names it, and prints what it did.
-// Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
+// A project that does not name it is refused, and an owner whose table does is told of, as its projects
+// are not listed. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
 func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if len(args) == 0 || args[0] != "prepare" {
 		return usage(stderr)
@@ -43,7 +44,11 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if err == nil {
 		v, err = vm.New(cfg, name, vmPaths(h, hostTools(h)))
 	}
+	if in, _ := cfg.EnvironmentOf(repo); err == nil && repo != "" && in != name {
+		err = fmt.Errorf("no run of %s would use it: its environment is %q, not %q", repo, in, name)
+	}
 	if err == nil {
+		say := func(line string) { _, _ = fmt.Fprintln(stdout, line) }
 		repos := []string{repo}
 		if repo == "" {
 			for _, r := range slices.Sorted(maps.Keys(cfg.Projects.Repos)) {
@@ -54,7 +59,7 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		}
 		var errs []error // one project's failure stops no other's template
 		for _, r := range repos {
-			if err := v.Build(ctx, r, func(line string) { _, _ = fmt.Fprintln(stdout, line) }); err != nil {
+			if err := v.Build(ctx, r, say); err != nil {
 				errs = append(errs, err)
 				if r == "" || ctx.Err() != nil {
 					break // no base, or interrupted
@@ -62,6 +67,11 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 			}
 		}
 		err = errors.Join(errs...)
+		for _, owner := range slices.Sorted(maps.Keys(cfg.Projects.Wildcards)) {
+			if repo == "" && cfg.Projects.Wildcards[owner].Environment == name {
+				say(fmt.Sprintf("projects.%q names it too: a project of %s with no table of its own is not prepared: run `worklog environment prepare %s %s/<repo>` for each", owner+"/*", owner, name, owner))
+			}
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog environment prepare:", err)
