@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -1759,7 +1760,7 @@ func TestStagesAskTheirEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := environmenttest.Program + " glm --model opus"
-	want := "window new w1 r-11 " + filepath.Dir(env.Collect(first).Recommendations) + "\nlabel " + pane + " r-11\npaste " + pane + " " + line + "\n"
+	want := "window new w1 r-11 " + env.ReviewDir(first) + "\nlabel " + pane + " r-11\npaste " + pane + " " + line + "\n"
 	if w := f.rex.Writes(); !strings.Contains(w, "paste "+res.Pane+" "+line+" --session-id ") || !strings.Contains(w, want) {
 		t.Errorf("rex writes:\n%s\nwant the review's:\n%s", w, want)
 	}
@@ -1862,10 +1863,12 @@ func TestReviewPreflight(t *testing.T) {
 	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
 		t.Fatal(err)
 	}
+	f.d.Environment.(*box).at.Dir = "" // nowhere for a reviewer
 	before := f.rex.Writes()
 	_, err = f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."})
-	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") {
-		t.Fatalf("err %v, want the preflight's line", err)
+	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") ||
+		!strings.Contains(err.Error(), "harness glm: no state directory for the sandbox's policy") {
+		t.Fatalf("err %v, want the preflight's lines", err)
 	}
 	if w := f.rex.Writes(); w != before {
 		t.Errorf("rex was written to:\n%s", strings.TrimPrefix(w, before))
@@ -1945,7 +1948,7 @@ func TestRework(t *testing.T) {
 		t.Errorf("tab label %q", tab)
 	}
 	second := res.Workspace + "+rework"
-	if got.Workspace != second || got.Pane == res.Pane || !IsClone(second) {
+	if got.Workspace != second || got.Pane == res.Pane || !checkout.IsClone(second) {
 		t.Fatalf("started %+v", got)
 	}
 	if b, err := os.ReadFile(filepath.Join(second, publish.LessonsFile)); err != nil || string(b) != "lessons\n" {
@@ -2313,7 +2316,8 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "did not start") {
 		t.Fatalf("err %v, want the failed start", err)
 	}
-	short, cancel := context.WithTimeout(ctx, time.Second)
+	// Bounds a wait for a lock that was kept; long, as it covers all of Prepare on a busy machine.
+	short, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	again, err := f.box.Prepare(short, other)
 	if err != nil {

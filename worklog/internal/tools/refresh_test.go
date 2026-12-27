@@ -364,6 +364,7 @@ func checkoutDeps(t *testing.T, vcs string) (d Deps, project, ws string) {
 		d.git(t, "-C", project, "commit", "-q", "--allow-empty", "-m", "init")
 		d.git(t, "-C", project, "worktree", "add", "-q", "-b", "issue-13", ws)
 	}
+	d.onHost(t)
 	return d, project, ws
 }
 
@@ -792,6 +793,7 @@ func TestRefreshHeldPublishCommitsOnce(t *testing.T) {
 		return nil, errors.New("Signing error\n" + agentLine)
 	}))
 	d.Host.Rex = rex.Client{Run: noRun(t)}
+	d.onHost(t)
 	wantHeld := []refresh.Held{{Item: "r-7", Ref: "o/r#7", Reason: "signing failed: " + agentLine}}
 	out1, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
 	if err != nil {
@@ -870,6 +872,7 @@ func TestRefreshSerializesConcurrentFollowups(t *testing.T) {
 	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
 	d.Config.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {}}}
 	d.Host.GH, d.Host.Rex = ghExec(filer.gh(t)), rex.Client{Run: noRun(t)}
+	d.onHost(t)
 
 	type res struct {
 		out RefreshOutput
@@ -959,6 +962,7 @@ func TestReportsIncludesWaitingRecords(t *testing.T) {
 	d.Config.Projects = config.Projects{Root: "/src"}
 	d.Host.Git = hosttools.Program(fakeGit, nil)
 
+	d.onHost(t)
 	got, err := d.Reports(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -986,6 +990,7 @@ func TestRefreshBackfillsPhase(t *testing.T) {
 	})
 	d.github(t, nil)
 	d.Config.Harness = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}}
+	d.onHost(t)
 	refresh := func() RefreshOutput {
 		t.Helper()
 		out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})

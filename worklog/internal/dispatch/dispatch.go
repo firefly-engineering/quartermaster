@@ -47,6 +47,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -324,9 +325,9 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	if rec == nil {
 		return Result{}, fmt.Errorf("no record for %s: a fresh dispatch records its agent on one, so item_upsert it first", j.ref)
 	}
-	checkout := d.Config.Projects.Project(j.repo).Path
+	mainCheckout := d.Config.Projects.Project(j.repo).Path
 	switch {
-	case checkout == "":
+	case mainCheckout == "":
 		return Result{}, fmt.Errorf("neither projects.root nor projects.%q.path is set: a fresh dispatch needs the checkout", j.repo)
 	case d.Config.Dispatch.WorkspaceRoot == "":
 		return Result{}, errors.New("dispatch.workspace_root is not set")
@@ -367,8 +368,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		if err := (note.Dispatch{Pane: "-", Workspace: ws}).Check(); err != nil {
 			return fmt.Errorf("dispatch.workspace_root: %w", err)
 		}
-		if fi, err := os.Stat(checkout); err != nil || !fi.IsDir() {
-			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, checkout, j.repo)
+		if fi, err := os.Stat(mainCheckout); err != nil || !fi.IsDir() {
+			return fmt.Errorf("no checkout of %s at %s: clone it there, or set projects.%q.path", j.repo, mainCheckout, j.repo)
 		}
 		// The prompt is read here: a private task that cannot be read leaves nothing behind.
 		if l.prompt, err = d.prompt(ctx, j, instruction, on.Harness.Sandbox != ""); err != nil {
@@ -386,7 +387,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	left := ""
 	l.prepare = func(on channel.Resolved) (reused bool, err error) {
 		boxed := on.Harness.Sandbox != ""
-		if reused, err = d.workspace(ctx, j.repo, checkout, ws, wsName, sandboxCheckout); err != nil {
+		if reused, err = d.workspace(ctx, j.repo, mainCheckout, ws, wsName, sandboxCheckout); err != nil {
 			return false, err
 		}
 		res.Reused = reused
@@ -399,8 +400,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			}
 		}
 		// A clone reused for a sandboxed run cannot fetch: origin's branches go in as a file.
-		if bundled = reused && boxed && IsClone(ws); bundled {
-			if err := d.originBundle(ctx, checkout, ws); err != nil {
+		if bundled = reused && boxed && checkout.IsClone(ws); bundled {
+			if err := d.originBundle(ctx, mainCheckout, ws); err != nil {
 				return false, fmt.Errorf("bringing origin's branches into the clone: %w", err)
 			}
 		}

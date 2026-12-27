@@ -53,9 +53,8 @@ func (d Deps) issue(ctx context.Context, ref note.Ref) (tracker.Issue, error) {
 	return d.Tracker.Issue(ctx, ref)
 }
 
-// reviewFacts sets f's reported commits and the reviewer's recommendations, read from the
-// reviewer's file of rec's run. A file that fails a check or names
-// other commits, or a missing one once this report's reviewer has stopped, counts only when the
+// reviewFacts sets f's reported commits and the reviewer's recommendations, collected
+// from rec's run. A file that fails a check or names other commits, or a missing one once this report's reviewer has stopped, counts only when the
 // reviewer has stopped: one left by an earlier report's is ignored, and one the reviewer is still
 // writing waits.
 func (d Deps) reviewFacts(ctx context.Context, f *publish.Facts, rec *record.Record) error {
@@ -72,11 +71,10 @@ func (d Deps) reviewFacts(ctx context.Context, f *publish.Facts, rec *record.Rec
 	if rec.ReviewRound == 0 && rec.Phase != record.PhaseReview {
 		return nil
 	}
-	file := d.collect(rec.WS).Recommendations
-	if file == "" {
-		return errors.New("review: no sandbox state directory to read recommendations from")
+	var err error
+	if f.Recommendations, f.ReviewFault, err = readRecommendations(ctx, d.collect(rec.WS)); err != nil {
+		return fmt.Errorf("review: %w", err)
 	}
-	f.Recommendations, f.ReviewFault = readRecommendations(file)
 	// Commits that are not the run's refuse the file as a whole.
 	if f.Recommendations != nil && !f.Reviewed() {
 		f.Recommendations, f.ReviewFault = nil, "name commits that are not the run's"

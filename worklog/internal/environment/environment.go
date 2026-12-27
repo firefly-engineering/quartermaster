@@ -23,8 +23,8 @@ type Environment interface {
 	// files. What it returns is the launch line, and all a rex tab needs to run it. An error leaves
 	// nothing to undo, and nothing for Launch.Started to be called on.
 	Prepare(ctx context.Context, r Run) (Launch, error)
-	// Collect says where the work of the run in c is, whether or not it is there yet. It touches
-	// nothing.
+	// Collect hands over the work of the run in c, whether or not it is there yet: nothing is read
+	// before a method of what it returns is called.
 	Collect(c Checkout) Collected
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
 	// once the checkout itself is gone. It returns what it could not, one line each, each
@@ -76,15 +76,61 @@ type Launch struct {
 // again would be refused again.
 var ErrRefused = errors.New("the environment refused the run")
 
-// Collected is where a run's work is, as paths on the host.
-type Collected struct {
-	// Commits is a repository to fetch the run's commits from. It is the agent's: run nothing in it.
-	Commits string
-	// Report is the worker's report file.
-	Report string
-	// Recommendations is the reviewer's file; "" when the environment has nowhere for a reviewer.
-	Recommendations string
+// Collected is a run's work as it leaves the environment, its commits and the files its stages
+// leave, each by transfer: the caller is given no path to them, so an environment that shares no
+// directory with the host can hand them over too. All of it is the agents', hostile input: nothing
+// of theirs, a command or a repository's configuration, is run to hand it over.
+type Collected interface {
+	// Store says whose store the run's commits are in, and so whether there are any to fetch.
+	Store(ctx context.Context) (Store, error)
+	// Branches names the branches the run has, a jj bookmark being one.
+	Branches(ctx context.Context) ([]string, error)
+	// Fetch copies the commits of a run with a store of its own into the caller's repository, whose
+	// git directory is gitDir, by refspecs, as `git fetch` takes them. It fetches no tags.
+	Fetch(ctx context.Context, gitDir string, refspecs ...string) error
+	// File is the content of file f, at most limit bytes. An fs.ErrNotExist is one not there yet, a
+	// FileRefusal one refused for what it is, ErrNoReviewer recommendations nobody could have left
+	// here, and any other error one that could not be read.
+	File(ctx context.Context, f File, limit int) ([]byte, error)
 }
+
+// Store is whose store a run's commits are in.
+type Store int
+
+const (
+	// Gone is a checkout that is not there.
+	Gone Store = iota
+	// Own is a store of the run's own, to fetch its commits from.
+	Own
+	// Shared is the project's store: the commits are there already, under the agent's own names, and
+	// there is nothing to fetch.
+	Shared
+)
+
+// File is a file a run's stage leaves.
+type File int
+
+const (
+	// Report is the worker's, publish.ReportFile. A responder's answers are in it.
+	Report File = iota
+	// Recommendations is the reviewer's, publish.RecommendationsFile.
+	Recommendations
+)
+
+// ErrNoReviewer is what reading Recommendations gives when the environment has nowhere for a
+// reviewer. Whether one can be started is Preflight's to say, and Prepare's.
+var ErrNoReviewer = errors.New("the environment has nowhere for a reviewer")
+
+// FileRefusal is why a file a run left is refused, none of its content handed over.
+type FileRefusal string
+
+func (r FileRefusal) Error() string { return "the file is " + string(r) }
+
+const (
+	Symlink    FileRefusal = "a symlink, or in one"
+	NotRegular FileRefusal = "not a regular file"
+	TooLarge   FileRefusal = "over its size cap"
+)
 
 // Allows is what an environment lets an agent inside do. A field left at its zero value allows
 // nothing.

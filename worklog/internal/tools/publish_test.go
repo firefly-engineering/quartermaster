@@ -61,6 +61,7 @@ func testPublishRefusal(t *testing.T, applied bool) {
 		}
 		return noRun(t)(context.Background(), args...)
 	})
+	d.onHost(t)
 	got, _, err := d.Publish(t.Context(), fixtureDate, "r-7", false)
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -164,6 +165,7 @@ func TestSettlingClosesTheReadReviewer(t *testing.T) {
 				s.Agent(rex.Agent{Kind: "claude", Name: "r-7", Workspace: "w1", Tab: "w1/t5", Pane: "w1/p5", Status: rex.Idle})
 			})
 			d.Host.Rex = rx.Client()
+			d.onHost(t)
 			if err := settle(d); err != nil {
 				t.Fatal(err)
 			}

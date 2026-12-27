@@ -34,7 +34,7 @@ type Deps struct {
 	JJ, Git  Runner          // run jj and git
 	GH       Runner          // runs gh, to publish; nil publishes nothing
 	Projects config.Projects // where a run's project is checked out
-	// Environment says where a sandboxed run's commits, report and recommendations are; required.
+	// Environment hands over a run's commits, report and recommendations; required.
 	Environment environment.Environment
 	// Agents lists rex's agents, for a caller that reads them once; nil asks Rex.
 	Agents func(context.Context) ([]rex.Agent, error)
@@ -56,8 +56,9 @@ type Settings struct {
 	Store *record.Store
 	Date  string
 	// PublisherDir holds the publisher's own jj repositories, one per git project,
-	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go). "" has none,
-	// and a git project's run waits, awaiting.
+	// <PublisherDir>/<owner>/<repo>, over the checkout's git store (publisher.go), and the
+	// repository a jj project's run is fetched through, for the fetch (jjFetchRun). "" has
+	// neither: a git project's run, and a clone of a jj one, waits, awaiting.
 	PublisherDir string
 	// Stages is the stages of a project's runs (config.StagesFor); nil is none but implementing
 	// and publishing.
@@ -81,7 +82,8 @@ type Settings struct {
 	Filer tracker.Filer
 }
 
-// collect is where the work of the run in ws is.
+// collect is the work of the run in ws: this package reads its files, and the commits of a run with a
+// store of its own, in no other way.
 func (d Deps) collect(ws string) environment.Collected {
 	return d.Environment.Collect(dispatch.CheckoutAt(ws))
 }

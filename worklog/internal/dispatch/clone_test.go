@@ -13,6 +13,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -62,7 +63,7 @@ func TestFreshSandboxedClonesJJ(t *testing.T) {
 	if res.Reused || res.Workspace != ws {
 		t.Errorf("result %+v", res)
 	}
-	if !IsClone(ws) {
+	if !checkout.IsClone(ws) {
 		t.Errorf("%s is not a clone", ws)
 	}
 	if fi, err := os.Stat(filepath.Join(ws, ".git")); err != nil || !fi.IsDir() {
@@ -121,7 +122,7 @@ func TestCloneGit(t *testing.T) {
 			t.Fatalf("reused %v, %v; want %v", reused, err, want)
 		}
 	}
-	if !IsClone(ws) {
+	if !checkout.IsClone(ws) {
 		t.Fatalf("%s is not a clone", ws)
 	}
 	if b := strings.TrimSpace(f.run(t, f.gitBin, "-C", ws, "branch", "--show-current")); b != "issue-5" {
@@ -151,7 +152,7 @@ func TestFreshUnsandboxedIsNoClone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if IsClone(res.Workspace) {
+		if checkout.IsClone(res.Workspace) {
 			t.Errorf("%s is told a clone", res.Workspace)
 		}
 	}
@@ -210,8 +211,8 @@ func TestFreshSandboxedWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Workspace != ws || IsClone(ws) {
-			t.Fatalf("result %+v, clone %v", res, IsClone(ws))
+		if res.Workspace != ws || checkout.IsClone(ws) {
+			t.Fatalf("result %+v, clone %v", res, checkout.IsClone(ws))
 		}
 		f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.Waiting, "stuck: x" })
 	}
@@ -307,7 +308,7 @@ func TestFreshReusesEitherKind(t *testing.T) {
 		f.d.Config.Harness["glm"] = h
 		f.set(t, "r-11", waiting)
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-		if err != nil || !res.Reused || !IsClone(res.Workspace) {
+		if err != nil || !res.Reused || !checkout.IsClone(res.Workspace) {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
@@ -320,7 +321,7 @@ func TestFreshReusesEitherKind(t *testing.T) {
 		f.sandboxed(t)
 		f.set(t, "r-11", waiting)
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-		if err != nil || !res.Reused || IsClone(res.Workspace) {
+		if err != nil || !res.Reused || checkout.IsClone(res.Workspace) {
 			t.Fatalf("%+v %v", res, err)
 		}
 	})
@@ -592,8 +593,8 @@ func TestFreshCheckoutDropsSigning(t *testing.T) {
 			if err != nil {
 				t.Fatalf("first dispatch: %v", err)
 			}
-			if res.Reused || IsClone(res.Workspace) != tc.wantClone {
-				t.Fatalf("first dispatch: %+v, clone=%v, wantClone=%v", res, IsClone(res.Workspace), tc.wantClone)
+			if res.Reused || checkout.IsClone(res.Workspace) != tc.wantClone {
+				t.Fatalf("first dispatch: %+v, clone=%v, wantClone=%v", res, checkout.IsClone(res.Workspace), tc.wantClone)
 			}
 			f.set(t, "r-11", waiting)
 			res, err = f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")

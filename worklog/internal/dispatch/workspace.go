@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
@@ -24,7 +25,7 @@ import (
 func (d Dispatcher) workspace(ctx context.Context, key, project, ws, name, sandbox string) (reused bool, err error) {
 	// A checkout of this run already at ws is kept as it is, whatever the harness's sandbox is now:
 	// a clone, or a workspace or worktree that jjWorkspace and gitWorktree find.
-	if IsClone(ws) {
+	if checkout.IsClone(ws) {
 		return true, nil
 	}
 	_, statErr := os.Lstat(ws)

@@ -21,29 +21,21 @@ import (
 //
 // The clone is the worker's: it may hold any config, hooks or fsmonitor command, which git or jj
 // run on `status`, a snapshot or a bookmark write. So nothing here ever runs either with the clone as
-// its repository or its cwd. It only fetches, from project, with the clone as the remote's path,
-// which git's upload-pack serves: it reads the clone's objects and refs and runs none of its
-// fsmonitor or hooks (TestRemoveCloneRunsNothingOfTheClone checks it). What is carried is
-// therefore what the worker committed and bookmarked (jj) or put on a branch (git); uncommitted
-// edits and unbookmarked commits go with the directory. An abandoned commit is hidden, not lost:
-// it stays in the store until that is collected, to be had by its id.
+// its repository or its cwd: its commits are only collected, which runs none of its fsmonitor or
+// hooks (TestRemoveCloneRunsNothingOfTheClone checks it). What is carried is therefore what the
+// worker committed and bookmarked (jj) or put on a branch (git); uncommitted edits and
+// unbookmarked commits go with the directory. An abandoned commit is hidden, not lost: it stays in
+// the store until that is collected, to be had by its id.
 func (d Deps) cloneRemove(ctx context.Context, project, ws string) error {
-	there, err := exists(ws)
-	if err != nil {
-		return err
-	}
-	if !there {
-		return nil
-	}
 	owner, rname, name := dispatch.SplitCheckout(ws)
-	commits := d.collect(ws).Commits
 	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
 	repoDir := project
+	var err error
 	if dispatch.IsJJ(project) {
-		err = d.jjFetch(ctx, project, commits, name)
+		err = d.jjFetchRun(ctx, project, ws, name)
 	} else {
 		repoDir = d.publisherJJ(owner + "/" + rname)
-		_, err = d.Git(ctx, append([]string{"-C", project, "fetch", "--no-tags", commits}, gitCloneFetchRefspecs(name)...)...)
+		err = d.collect(ws).Fetch(ctx, filepath.Join(project, ".git"), gitCloneFetchRefspecs(name)...)
 	}
 	if err != nil {
 		return fmt.Errorf("fetching the clone's commits into %s: %w", project, err)

@@ -28,6 +28,7 @@ type cloneEnv struct {
 	root    string // the workspace root
 	project string
 	origin  string
+	state   string // playpen's state directory
 	d       Deps
 }
 
@@ -58,8 +59,10 @@ func newCloneEnv(t *testing.T, jjProject bool) *cloneEnv {
 	e.d = Deps{
 		JJ: Command("jj", hosttools.Program(e.jj, e.env)), Git: Command("git", hosttools.Program(e.git, e.env)),
 		Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: e.project}}},
-		Settings: Settings{Store: newVault(t).store}, Environment: environmenttest.New(t),
+		Settings: Settings{Store: newVault(t).store, PublisherDir: filepath.Join(t.TempDir(), "publisher")},
 	}
+	e.state = t.TempDir()
+	e.d.Environment = playpen(e.d, e.state)
 	e.origin = bare
 	return e
 }
@@ -324,7 +327,6 @@ func TestFetchBackSkipsQMBookmarks(t *testing.T) {
 	t.Run("git", func(t *testing.T) {
 		t.Parallel()
 		e := newCloneEnv(t, false)
-		e.d.PublisherDir = t.TempDir()
 		ws1 := e.clone("issue-1", false)
 		e.write(filepath.Join(ws1, "a.txt"), "a\n")
 		e.do(e.git, ws1, "add", ".")
@@ -518,7 +520,7 @@ func TestCheckoutsWaitOnRunLock(t *testing.T) {
 	branches, wrote := "refs/heads/qm/old/feat\n", 0
 	v := newVault(t)
 	v.add("over", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: /ws/o/r/issue-1\n")
-	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store},
+	d := Deps{Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}}, Settings: Settings{Store: v.store}, Environment: environmenttest.New(t),
 		Git: func(_ context.Context, args ...string) ([]byte, error) {
 			if slices.Contains(args, "for-each-ref") {
 				return []byte(branches), nil
@@ -575,7 +577,7 @@ func TestRemoveCheckoutOfAChangedRecord(t *testing.T) {
 			v := newVault(t)
 			v.add("r-1", "state: DONE\nkind: issue\ntitle: t\nclosed: 2026-10-01\nws: "+own+"\nspare_ws: "+spare+"\n")
 			ran := 0
-			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store},
+			d := Deps{Projects: config.Projects{Root: t.TempDir()}, Settings: Settings{Store: v.store}, Environment: environmenttest.New(t),
 				Git: func(context.Context, ...string) ([]byte, error) { ran++; return nil, nil }}
 			judged := v.get("r-1")
 			if _, err := v.store.Update(t.Context(), date, "test", "r-1", func(r *record.Record) error {

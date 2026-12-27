@@ -1,12 +1,15 @@
 // Package environmenttest is a fake environment for the tests of the packages that take one: the
-// runs prepared and removed are held in memory, and nothing is written, checked or locked. A
-// run's report is read from its checkout, where a test puts one; a reviewer's recommendations from
-// a directory of the fake's own.
+// runs prepared and removed are held in memory, and nothing is checked or locked. So is
+// the work of a run, which a test has it hold: a run it holds none of is gone, and its checkout is
+// never looked at. Only a fetch writes: the bundle git reads, to a file for as long as it runs.
 package environmenttest
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,7 +17,7 @@ import (
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
 
 // Program is the first word of the launch line of every run the fake prepares.
@@ -25,7 +28,7 @@ const refusal = "environment refused: "
 
 // Fake is an environment.Environment in memory, safe for parallel use.
 type Fake struct {
-	dir string // the reviewers' directories
+	dir string // the reviewers' directories, and the bundles being fetched
 
 	mu       sync.Mutex
 	allows   environment.Allows
@@ -36,6 +39,19 @@ type Fake struct {
 	prepared []environment.Run
 	removed  []environment.Checkout
 	starting int
+	work     map[environment.Checkout]Work
+}
+
+// Work is what a run left, in memory.
+type Work struct {
+	Store environment.Store
+	// Branches are the names of the run's branches.
+	Branches []string
+	// Bundle is a git bundle of its commits, whose refs are the run's, which Git fetches from.
+	Bundle []byte
+	Git    hosttools.Exec
+	// Files are the files its stages left; one not in it is not there yet.
+	Files map[environment.File][]byte
 }
 
 var _ environment.Environment = (*Fake)(nil)
@@ -44,7 +60,7 @@ var _ environment.Environment = (*Fake)(nil)
 func New(t testing.TB) *Fake {
 	t.Helper()
 	return &Fake{dir: t.TempDir(), allows: environment.Allows{Nix: true, Network: environment.NetworkOpen, SharedStore: true},
-		lacks: map[string][]string{}, warns: map[string][]string{}}
+		lacks: map[string][]string{}, warns: map[string][]string{}, work: map[environment.Checkout]Work{}}
 }
 
 // Refusal is what the screen of a launch refused with why shows.
@@ -76,6 +92,13 @@ func (f *Fake) Leave(left ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.left = left
+}
+
+// Hold makes w the work of the run in c.
+func (f *Fake) Hold(c environment.Checkout, w Work) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.work[c] = w
 }
 
 // Prepared is the runs prepared, in order.
@@ -125,7 +148,7 @@ func (f *Fake) Prepare(_ context.Context, r environment.Run) (environment.Launch
 	f.starting++
 	dir := r.Path
 	if r.Review {
-		dir = filepath.Dir(f.recommendations(r.Checkout))
+		dir = f.ReviewDir(r.Checkout)
 	}
 	return environment.Launch{Argv: append([]string{Program, r.Harness}, r.Args...), Dir: dir, Refused: refused,
 		Started: sync.OnceFunc(func() {
@@ -146,11 +169,63 @@ func refused(screen []byte) error {
 
 // Collect implements environment.Environment.
 func (f *Fake) Collect(c environment.Checkout) environment.Collected {
-	return environment.Collected{Commits: c.Path, Report: filepath.Join(c.Path, publish.ReportFile), Recommendations: f.recommendations(c)}
+	return collected{f, c}
 }
 
-func (f *Fake) recommendations(c environment.Checkout) string {
-	return filepath.Join(f.dir, filepath.FromSlash(c.Repo), c.Name, publish.RecommendationsFile)
+// ReviewDir is the directory the reviewer of the run in c starts in.
+func (f *Fake) ReviewDir(c environment.Checkout) string {
+	return filepath.Join(f.dir, filepath.FromSlash(c.Repo), c.Name)
+}
+
+// collected is the work held of the run in c.
+type collected struct {
+	f *Fake
+	c environment.Checkout
+}
+
+func (h collected) work() Work {
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	return h.f.work[h.c]
+}
+
+// Store implements environment.Collected.
+func (h collected) Store(context.Context) (environment.Store, error) { return h.work().Store, nil }
+
+// Branches implements environment.Collected.
+func (h collected) Branches(context.Context) ([]string, error) {
+	return slices.Clone(h.work().Branches), nil
+}
+
+// Fetch implements environment.Collected.
+func (h collected) Fetch(ctx context.Context, gitDir string, refspecs ...string) (err error) {
+	w := h.work()
+	if w.Git == nil {
+		return errors.New("the fake holds no commits of the run")
+	}
+	file, err := os.CreateTemp(h.f.dir, "*.bundle")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.Remove(file.Name())) }()
+	_, err = file.Write(w.Bundle)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	_, err = w.Git(ctx, "", append([]string{"--git-dir", gitDir, "fetch", "--no-tags", file.Name()}, refspecs...)...)
+	return err
+}
+
+// File implements environment.Collected.
+func (h collected) File(_ context.Context, f environment.File, limit int) ([]byte, error) {
+	data, ok := h.work().Files[f]
+	switch {
+	case !ok:
+		return nil, fs.ErrNotExist
+	case len(data) > limit:
+		return nil, environment.TooLarge
+	}
+	return slices.Clone(data), nil
 }
 
 // Remove implements environment.Environment.

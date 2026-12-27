@@ -44,10 +44,18 @@ func (b boundary) Allows() environment.Allows {
 	return a
 }
 
-// Preflight implements environment.Environment.
+// Preflight implements environment.Environment: Preflight's lines, and the state directories, without
+// which there is nowhere for a run's policy, nor for a reviewer.
 func (b boundary) Preflight(harness string) (failures, warnings []string) {
-	return Preflight(b.cfg, b.p.Host.Env, harness)
+	failures, warnings = Preflight(b.cfg, b.p.Host.Env, harness)
+	if b.cfg.Harness[harness].Sandbox != "" && (b.p.Dir == "" || b.p.Agents == "") {
+		failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
+	}
+	return failures, warnings
 }
+
+// errNoState is a playpen with nowhere to keep a run's policy.
+var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 
 // Prepare implements environment.Environment. The launch holds its profile's Lock until it has
 // started.
@@ -63,7 +71,7 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 	dir := r.Path
 	if r.Review {
 		if b.p.Dir == "" {
-			return none, errors.New("no sandbox state directory for the reviewer")
+			return none, errNoState
 		}
 		dir = ReviewDir(b.p.Dir, r.Repo, r.Name)
 		run.Review = dir
@@ -87,13 +95,9 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 	return environment.Launch{Argv: argv, Dir: dir, Refused: refused, Started: sync.OnceFunc(unlock)}, nil
 }
 
-// Collect implements environment.Environment: the checkout is the run's own, on the host.
+// Collect implements environment.Environment.
 func (b boundary) Collect(c environment.Checkout) environment.Collected {
-	out := environment.Collected{Commits: c.Path, Report: filepath.Join(c.Path, publish.ReportFile)}
-	if b.p.Dir != "" {
-		out.Recommendations = filepath.Join(ReviewDir(b.p.Dir, c.Repo, c.Name), publish.RecommendationsFile)
-	}
-	return out
+	return collected{b: b, c: c}
 }
 
 // Remove implements environment.Environment: the trust of the run's agy profiles, then the run's

@@ -27,6 +27,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 )
 
@@ -60,13 +62,24 @@ func TestDeps(t *testing.T) {
 	// and the publisher's repositories side by side.
 	state := filepath.Join(h.home, ".local", "state", "quartermaster", "worklog")
 	reviewed := func(d tools.Deps) string {
-		return d.Environment.Collect(environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}).Recommendations
+		b, err := d.Environment.Collect(environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}).File(t.Context(), environment.Recommendations, 9)
+		if err != nil {
+			return err.Error()
+		}
+		return string(b)
 	}
-	if d.StateDir != state || !strings.HasPrefix(reviewed(d), filepath.Join(state, "sandbox")+"/") || d.PublisherDir != filepath.Join(state, "publisher") {
+	review := filepath.Join(sandbox.ReviewDir(filepath.Join(state, "sandbox"), "o/r", "issue-1"), publish.RecommendationsFile)
+	if err := os.MkdirAll(filepath.Dir(review), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(review, []byte("reviewed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d.StateDir != state || reviewed(d) != "reviewed" || d.PublisherDir != filepath.Join(state, "publisher") {
 		t.Errorf("state %q, reviewer's file %q, publisher %q", d.StateDir, reviewed(d), d.PublisherDir)
 	}
 	h.home = ""
-	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != "" || d.PublisherDir != "" {
+	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != environment.ErrNoReviewer.Error() || d.PublisherDir != "" {
 		t.Errorf("with no home: state %q, reviewer's file %q, publisher %q", d.StateDir, reviewed(d), d.PublisherDir)
 	}
 }

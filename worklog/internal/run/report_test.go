@@ -3,21 +3,21 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 )
 
 // sandboxedWS is a checkout whose report file holds report ("" writes none).
@@ -54,11 +54,13 @@ func bookmarks(t *testing.T, have ...string) Runner {
 }
 
 func sandboxedDeps(t *testing.T, git Runner) Deps {
-	return Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"}, Environment: environmenttest.New(t),
+	d := Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
 		Settings: Settings{Harnesses: map[string]config.Harness{
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
 		}}}
+	d.Environment = playpen(d, t.TempDir())
+	return d
 }
 
 const waitingReport = `{"state":"WAITING","summary":"question: [which](https://x.example) db?"}`
@@ -299,6 +301,7 @@ func TestRefusedReportWaitsWithWhyAndAppliesOncePassing(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec.Git = bookmarks(t, "feat")
+			rec.Environment = playpen(rec, t.TempDir())
 			if got := v.reports(rec, "w"); got["w"] == "" {
 				t.Errorf("Reports = %v, want w", got)
 			}
@@ -459,6 +462,7 @@ func TestWaitingReportRefusedWhenWorkerIdles(t *testing.T) {
 	}
 	// Once the bookmark exists, the report applies as usual.
 	rec.Git = bookmarks(t, "feat")
+	rec.Environment = playpen(rec, t.TempDir())
 	applied, skipped = v.run(rec)
 	if len(applied) != 1 || applied[0].From != "WAITING" || applied[0].To != "IN_PROGRESS" ||
 		applied[0].Publish != PublishAwaiting {
@@ -527,6 +531,7 @@ func TestRewordedRefusalIsKept(t *testing.T) {
 	gone.Rex = rextest.New(t).Client()
 	unread := rec
 	unread.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	unread.Environment = playpen(unread, t.TempDir())
 	for name, d := range map[string]Deps{"idle": rec, "gone": gone, "unchecked": unread} {
 		if applied, _ := v.run(d); len(applied) != 0 || v.all() != before {
 			t.Errorf("%s: applied %+v", name, applied)
@@ -542,6 +547,7 @@ func TestRewordedRefusalIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec.Git = bookmarks(t, "feat")
+	rec.Environment = playpen(rec, t.TempDir())
 	if applied, _ := v.run(rec); len(applied) != 1 || applied[0].Publish != PublishAwaiting {
 		t.Errorf("passing: applied %+v", applied)
 	}
@@ -558,6 +564,7 @@ func TestOldRefusalKeepsItsSummary(t *testing.T) {
 	// A report that cannot be checked gives no reason to keep: the real one would then differ.
 	down := rec
 	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	down.Environment = playpen(down, t.TempDir())
 	unread := v.all()
 	if applied, _ := v.run(down); len(applied) != 0 || v.all() != unread {
 		t.Errorf("unchecked: applied %+v, record %+v", applied, v.get("w"))
@@ -610,6 +617,7 @@ func TestRefusalKeepsTheAppliedReport(t *testing.T) {
 	}
 	down := rec
 	down.Git = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }
+	down.Environment = playpen(down, t.TempDir())
 	down.Rex = rextest.New(t).Client() // its worker is gone
 	v.run(down)
 	if r := v.get("w"); r.Phase != record.PhaseRefusedReport || r.Report != applied {
@@ -676,6 +684,7 @@ func TestExitedWorkersRefusedReportSaysWhy(t *testing.T) {
 				t.Errorf("applied %+v", applied)
 			}
 			rec.Git = bookmarks(t, "feat")
+			rec.Environment = playpen(rec, t.TempDir())
 			applied, skipped := v.run(rec)
 			if len(applied) != 1 || applied[0].To != "IN_PROGRESS" || applied[0].Publish != PublishAwaiting {
 				t.Fatalf("after fix: applied %+v, skipped %+v", applied, skipped)
@@ -711,75 +720,48 @@ func TestRefusedReportSummaryKeptWhenRexFails(t *testing.T) {
 	}
 }
 
-// A symlinked report, or one bigger than the cap, is refused without being read through.
-func TestReadReportFileRefusals(t *testing.T) {
-	t.Parallel()
-	ws := sandboxedWS(t, "")
-	secret := filepath.Join(t.TempDir(), "secret")
-	if err := os.WriteFile(secret, []byte(waitingReport), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(ws, publish.ReportDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(secret, filepath.Join(ws, publish.ReportFile)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readReportFile(filepath.Join(ws, publish.ReportFile)); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Errorf("err %v", err)
-	}
-	big := sandboxedWS(t, strings.Repeat("x", publish.MaxReportSize*2))
-	data, err := readReportFile(filepath.Join(big, publish.ReportFile))
-	if err != nil || len(data) != publish.MaxReportSize+1 {
-		t.Errorf("read %d bytes, %v", len(data), err)
-	}
-	if _, err := publish.ParseReport(data, nil); err == nil {
-		t.Error("oversized report parsed")
-	}
+// playpen is playpen's environment for d's projects and git, its state in state.
+func playpen(d Deps, state string) environment.Environment {
+	return sandbox.New(config.Config{Projects: d.Projects}, hosttools.Tools{
+		Git: func(ctx context.Context, _ string, args ...string) ([]byte, error) { return d.Git(ctx, args...) },
+	}, sandbox.Paths{Dir: state})
 }
 
-// The clone's own config is the worker's: a core.fsmonitor in it must never run, and its bookmark
-// is still found.
-func TestBookmarkCheckNeverRunsTheCloneConfig(t *testing.T) {
+// A report refused for what its file is, or not there, says so, and is told from one that could not
+// be read.
+func TestReadReportSaysWhatItsFileIs(t *testing.T) {
 	t.Parallel()
-	gitExe, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("no git")
-	}
-	root := t.TempDir()
-	ws := filepath.Join(root, "o", "r", "issue-1")
-	project := filepath.Join(root, "main")
-	marker := filepath.Join(root, "marker")
-	script := filepath.Join(root, "fsmonitor.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []string{ws, project} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	env := exectest.VCSEnv(t)
-	git := func(args ...string) {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), gitExe, args...)
-		cmd.Dir, cmd.Env = ws, env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-	git("init", "-q")
-	git("commit", "-q", "--allow-empty", "-m", "x")
-	git("branch", "feat")
-	git("config", "core.fsmonitor", script)
-	d := Deps{Git: Command("git", hosttools.Program(gitExe, env)), Projects: config.Projects{Root: root}}
-	if err := d.bookmarkOf(t.Context(), ws, ws, "feat"); err != nil {
-		t.Errorf("feat: %v", err)
-	}
-	if err := d.bookmarkOf(t.Context(), ws, ws, "nope"); err == nil {
-		t.Error("nope accepted")
-	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Error("the clone's fsmonitor ran")
+	for _, c := range []struct {
+		name, reason string
+		refused      bool
+		make         func(t *testing.T, file string) error
+	}{
+		{"none", "no report yet", false, func(*testing.T, string) error { return nil }},
+		{"a symlink", "report skipped: the report path is a symlink or not a regular file", true, func(t *testing.T, file string) error {
+			secret := filepath.Join(t.TempDir(), "secret")
+			return errors.Join(os.WriteFile(secret, []byte(waitingReport), 0o644), os.Symlink(secret, file))
+		}},
+		{"a directory", "report skipped: the report path is a symlink or not a regular file", true, func(_ *testing.T, file string) error {
+			return os.Mkdir(file, 0o755)
+		}},
+		{"oversized", fmt.Sprintf("report skipped: the report is over %d bytes", publish.MaxReportSize), true, func(_ *testing.T, file string) error {
+			return os.WriteFile(file, []byte(strings.Repeat(" ", publish.MaxReportSize+1)), 0o644)
+		}},
+		{"unreadable", "report skipped: open ", true, func(_ *testing.T, file string) error {
+			return os.WriteFile(file, []byte(waitingReport), 0)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ws := sandboxedWS(t, "")
+			file := filepath.Join(ws, publish.ReportFile)
+			if err := errors.Join(os.Mkdir(filepath.Dir(file), 0o755), c.make(t, file)); err != nil {
+				t.Fatal(err)
+			}
+			r := sandboxedDeps(t, bookmarks(t)).readReport(t.Context(), &record.Record{AgentRun: record.AgentRun{WS: ws}}, "")
+			if !strings.HasPrefix(r.reason, c.reason) || r.refused != c.refused || r.unchecked {
+				t.Errorf("read %+v, want %q", r, c.reason)
+			}
+		})
 	}
 }
