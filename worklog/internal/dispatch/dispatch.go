@@ -88,6 +88,9 @@ type Dispatcher struct {
 	// Environment is where the agent of a sandboxed run works (ADR 0032), each in the environment
 	// its project names; nil refuses its fresh dispatch.
 	Environment environment.Environments
+	// TempDir is where a throwaway repository for origin's branches is made (originBundle); ""
+	// refuses to make one rather than reading TMPDIR.
+	TempDir string
 	// Unattended says nobody chose this dispatch: a session send takes no agent started by hand
 	// (send.Sender.Unattended), and any tab a fresh or session dispatch spawns gets
 	// Config.Dispatch's prefix for its role before its label. A later stage (Review, Stage,

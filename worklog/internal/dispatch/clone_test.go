@@ -375,6 +375,64 @@ func TestFreshSandboxedAgainBundlesOrigin(t *testing.T) {
 	}
 }
 
+// originBundle's throwaway bare repository is made under Dispatcher.TempDir and removed once the
+// bundle is written; an empty TempDir fails rather than reading TMPDIR.
+func TestOriginBundleTempDir(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*fixture, *string) {
+		t.Helper()
+		f := newFixture(t)
+		f.sandboxed(t)
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+			t.Fatal(err)
+		}
+		f.set(t, "r-11", func(r *record.Record) { r.State, r.Summary = note.InReview, "https://github.com/o/r/pull/11" })
+		var created string
+		realGit := f.d.Host.Git
+		f.d.Host.Git = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+			if len(args) >= 4 && args[0] == "init" && args[1] == "--bare" {
+				created = args[3]
+			}
+			return realGit(ctx, dir, args...)
+		}
+		return f, &created
+	}
+
+	t.Run("made under TempDir and removed", func(t *testing.T) {
+		t.Parallel()
+		f, created := setup(t)
+		scratch := t.TempDir()
+		f.d.TempDir = scratch
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "rebase it"); err != nil {
+			t.Fatal(err)
+		}
+		if *created == "" {
+			t.Fatal("git init --bare was not called")
+		}
+		if filepath.Dir(*created) != scratch || !strings.HasPrefix(filepath.Base(*created), "qm-origin-") {
+			t.Errorf("throwaway repo %q, want qm-origin-* under %q", *created, scratch)
+		}
+		if left, err := os.ReadDir(scratch); err != nil {
+			t.Fatal(err)
+		} else if len(left) != 0 {
+			t.Errorf("scratch directory not empty after dispatch: %v", left)
+		}
+	})
+
+	t.Run("empty TempDir refused", func(t *testing.T) {
+		t.Parallel()
+		f, created := setup(t)
+		f.d.TempDir = ""
+		_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "rebase it")
+		if err == nil || !strings.Contains(err.Error(), "no temporary directory") {
+			t.Fatalf("err = %v, want error naming missing temporary directory", err)
+		}
+		if *created != "" {
+			t.Errorf("git init --bare ran at %q despite empty TempDir", *created)
+		}
+	})
+}
+
 // A clone of a project that holds qm/... bookmarks carries none of them, whatever the project
 // holds, and in a jj clone trunk() resolves to the fork commit on the default branch with no
 // warning (including a non-standard default branch).

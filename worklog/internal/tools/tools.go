@@ -84,6 +84,9 @@ type Deps struct {
 	// PublisherDir holds the publisher's own repositories (spec §9.2, run.Settings.PublisherDir),
 	// under the worklog's state directory; "" has none.
 	PublisherDir string
+	// TempDir is where a throwaway repository is made, resolved once by main
+	// (dispatch.Dispatcher.TempDir).
+	TempDir string
 	// Decisions is the model a run's decisions are put to (spec §9.4), at the config's thresholds;
 	// the zero Module is off.
 	Decisions decision.Module
@@ -453,7 +456,7 @@ func (d Deps) engine() *engine.Engine {
 
 // dispatcher starts work on records (spec §9.2). Every dispatcher of the tools is this one.
 func (d Deps) dispatcher() dispatch.Dispatcher {
-	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Environment: d.Environment, Tracker: d.router()}
+	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Environment: d.Environment, Tracker: d.router(), TempDir: d.TempDir}
 	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
 		dd.Beadwork = d.Beadwork
 	}

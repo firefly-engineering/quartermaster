@@ -1,6 +1,7 @@
 package run
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -92,4 +93,54 @@ func TestPublishOfAGoneCheckout(t *testing.T) {
 	if c := e.originHas("feat"); c != "" {
 		t.Errorf("the developer's feat was pushed: %s", c)
 	}
+}
+
+// jjFetchRun makes its throwaway bare repository under PublisherDir and removes it afterwards;
+// an empty PublisherDir fails with an error saying so rather than reading TMPDIR.
+func TestJJFetchRunUsesPublisherDir(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*pubEnv, *string) {
+		t.Helper()
+		e := newPubEnvOf(t, true)
+		e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+		e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
+		var handed string
+		realGit := e.rec.Git
+		e.rec.Git = func(ctx context.Context, args ...string) ([]byte, error) {
+			if len(args) >= 4 && args[0] == "init" && args[2] == "--bare" {
+				handed = args[3]
+			}
+			return realGit(ctx, args...)
+		}
+		return e, &handed
+	}
+
+	t.Run("made under PublisherDir and removed", func(t *testing.T) {
+		t.Parallel()
+		e, handed := setup(t)
+		applied, skipped := e.v.run(e.rec)
+		if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
+			t.Fatalf("applied %+v\nskipped %+v", applied, skipped)
+		}
+		want := filepath.Join(e.rec.PublisherDir, ".fetch", "o", "r", "issue-7")
+		if *handed != want {
+			t.Errorf("throwaway repo %q, want %q", *handed, want)
+		}
+		if _, err := os.Stat(*handed); !os.IsNotExist(err) {
+			t.Errorf("throwaway repo %q still exists: %v", *handed, err)
+		}
+	})
+
+	t.Run("empty PublisherDir refused", func(t *testing.T) {
+		t.Parallel()
+		e, handed := setup(t)
+		e.rec.PublisherDir = ""
+		applied, skipped := e.v.run(e.rec)
+		if len(applied) != 1 || applied[0].Publish != PublishAwaiting || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "no state directory") {
+			t.Fatalf("applied %+v\nskipped %+v, want awaiting publish with error naming missing state directory", applied, skipped)
+		}
+		if *handed != "" {
+			t.Errorf("git init --bare ran at %q despite empty PublisherDir", *handed)
+		}
+	})
 }
