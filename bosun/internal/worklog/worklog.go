@@ -509,7 +509,7 @@ type Held struct {
 	Reason string `json:"reason"`
 }
 
-// Wait is one sandboxed run whose rework or response, which `refresh` starts, waits for its
+// Wait is one sandboxed run whose rework, response or rebase, which `refresh` starts, waits for its
 // environment to be prepared for the project.
 type Wait struct {
 	Item        string `json:"item"`

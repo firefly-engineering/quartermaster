@@ -47,7 +47,7 @@ type Result struct {
 	// asked.
 	Why  string
 	Held string // why the publish was held for the signing agent; "" when not held
-	// Waits is the environment that the agent of the run's next stage, a rework or a response, waits
+	// Waits is the environment that the run's next agent, for a rework, a response or a rebase, waits
 	// for, not prepared for the project; nil for none.
 	Waits    *environment.NotReadyError
 	Report   string // for Ask.Probe: the hash of the report not applied yet; "" for none

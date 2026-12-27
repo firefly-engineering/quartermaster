@@ -658,8 +658,8 @@ alike: no failed tick, no stale-skip clock, no backoff. A triage works in the pr
 it never waits for this. No tick ends this wait, though, only you: it raises one `template`
 [event](#events) per project.
 
-A rework or response waits alike. It is `refresh`'s to start, so the tick prints `refresh`'s warning,
-one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
+A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
+`refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
 dispatch pass. The event names the environment the run was claimed in, which may not be the one the
 project names now, and it is the one shown when a dispatch waits too.
 
@@ -1511,7 +1511,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
-| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework or response of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
+| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

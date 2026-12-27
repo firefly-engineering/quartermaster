@@ -396,10 +396,11 @@ func TestConflictDispatched(t *testing.T) {
 }
 
 // A send-back that cannot be made is warned of once, with the way out, whatever keeps it from being made.
+// The result has the environment that one waits for, for bosun's event.
 func TestConflictNotDispatchedWarnsOnce(t *testing.T) {
 	t.Parallel()
 	for name, fail := range map[string]func(*environmenttest.Fake){
-		"not ready":    func(env *environmenttest.Fake) { env.NotReady("o/r", "prepare it") },
+		"not ready":    func(env *environmenttest.Fake) { env.NotReady("o/r", "box") },
 		"not prepared": func(env *environmenttest.Fake) { env.Fail(errors.New("no room")) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -412,6 +413,9 @@ func TestConflictNotDispatchedWarnsOnce(t *testing.T) {
 				s := e.v.settle(e.rec)
 				if len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "worklog publish --force r-7") {
 					t.Errorf("warnings %q", s.warnings)
+				}
+				if ready := name != "not ready"; ready != (len(s.waits) == 0) || !ready && (s.waits[0].Environment != "box" || s.waits[0].Repo != "o/r") {
+					t.Errorf("waits %+v", s.waits)
 				}
 			}
 			if r := e.v.get("r-7"); r.State != note.InProgress || r.Phase != record.PhaseAwaiting || r.ConflictRound != 0 || e.dispatched() != 0 {

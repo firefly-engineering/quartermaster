@@ -65,7 +65,7 @@ type outcome struct {
 
 	// For the caller, not the record.
 	held string // why the publish was held for the signing agent
-	// waits is the environment that the next stage's agent waits for, not prepared for the project; nil for none.
+	// waits is the environment that the run's next agent waits for, not prepared for the project; nil for none.
 	waits    *environment.NotReadyError
 	stale    bool // the record changed while its run was published: nothing is to be written
 	warnings []string

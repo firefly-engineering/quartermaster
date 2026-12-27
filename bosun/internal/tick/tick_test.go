@@ -217,7 +217,7 @@ func TestTickRefreshes(t *testing.T) {
 	}
 }
 
-// TestTickTemplateOfARun: a rework or response that the refresh says waits for its environment raises
+// TestTickTemplateOfARun: a rework, response or rebase that the refresh says waits for its environment raises
 // its project's template event, whatever the dispatch pass finds; the event closes once no run waits,
 // also where that pass does not go, and never on a refresh that failed.
 func TestTickTemplateOfARun(t *testing.T) {

@@ -173,7 +173,7 @@ type Held struct {
 	Reason string `json:"reason" jsonschema:"why the publish was held: the signing agent's own line"`
 }
 
-// Wait is a sandboxed run whose rework or response waits for its environment to be prepared for the
+// Wait is a sandboxed run whose rework, response or rebase waits for its environment to be prepared for the
 // project (spec §9.2), which only the developer does: each refresh tries again.
 type Wait struct {
 	Item        string `json:"item" jsonschema:"the record's id"`

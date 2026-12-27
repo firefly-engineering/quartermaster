@@ -452,7 +452,7 @@ func CandidateTriageFailed(repo, ref string, err error) Event {
 		ref, line(first, 160))}
 }
 
-// TemplateMissing is the event of project repo's work, a dispatch or the rework or response of a run,
+// TemplateMissing is the event of project repo's work, a dispatch or the rework, response or rebase of a run,
 // waiting for environment to be prepared for it: no tick ends that wait, unlike that of a full one.
 func TemplateMissing(environment, repo string) Event {
 	return Event{Kind: Template, Repo: repo, Title: fmt.Sprintf("work in %s waits: environment %s is not prepared for it; run `worklog environment prepare %s %s`, the next tick retries",
