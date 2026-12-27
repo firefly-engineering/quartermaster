@@ -84,11 +84,9 @@ func (c Case) Source() (string, error) {
 
 const (
 	noPhase   = "they read the phase from the summary until a write stores it"
-	noGate    = "they read no gate from a summary, so they link no publish anyway"
-	noPR      = "their label is the review's, though the click discusses"
 	byRoute   = "their label goes by the route, though the click goes by the prompt"
-	noRitual  = "their label is discuss, though the click runs the ritual"
 	noAnswer  = "they link no answer"
+	oldRitual = "they do not know which rituals are configured, and its link stays"
 	oneAction = "publish anyway is linked in Waiting on you alone"
 )
 
@@ -111,7 +109,8 @@ var Cases = []Case{
 	{ID: "queued-batch", Front: "state: TODO\nkind: batch\nroute: /mass-implement\n", Prompt: true, Sections: in(vm.SectionQueue), Actions: verbs(vm.VerbSend)},
 	{ID: "in-progress", Front: "state: IN_PROGRESS\nkind: issue\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "in-review", Front: "state: IN_REVIEW\nkind: issue\nphase: published\npr: acme/web#4\n", Prompt: true, Sections: in(vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbReview)},
-	{ID: "in-review-no-pr", Front: "state: IN_REVIEW\nkind: issue\n", Sections: in(vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbDiscuss), Formulas: labelled(noPR, vm.VerbReview)},
+	{ID: "in-review-no-pr", Front: "state: IN_REVIEW\nkind: issue\n", Sections: in(vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbDiscuss)},
+	{ID: "in-review-no-pr-prompt", Front: "state: IN_REVIEW\nkind: issue\nroute: /implement\n", Prompt: true, Sections: in(vm.SectionNext, vm.SectionInReview), Actions: verbs(vm.VerbSend)},
 	{ID: "waiting-by-hand", Front: "state: WAITING\nkind: issue\nsummary: on a call\n", Sections: in(), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "done", Front: "state: DONE\nkind: decision\nnext: 1\nrun: x\n"},
 	{ID: "dropped", Front: "state: DROPPED\nkind: issue\nphase: stuck\nblocked: true\npane: w1/p1\n"},
@@ -132,7 +131,8 @@ var Cases = []Case{
 	{ID: "refused", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: deny\nws: /ws/a\npane: w1/p1\nblocked: true\n", Prompt: true, Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack, vm.VerbPublishAnyway), Formulas: &Formulas{Why: oneAction, Elsewhere: verbs(vm.VerbSendBack)}},
 	{ID: "refused-hard", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: branch\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)},
 	{ID: "refused-old-key", Front: "state: WAITING\nkind: issue\npublish: refused\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)},
-	{ID: "refused-old-gate", Front: "state: WAITING\nkind: issue\npublish: refused\nws: /ws/a\nsummary: 'publish refused: deny: x'\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack, vm.VerbPublishAnyway), Formulas: labelled(noGate, vm.VerbSendBack)},
+	{ID: "refused-old-gate", Front: "state: WAITING\nkind: issue\npublish: refused\nws: /ws/a\nsummary: 'publish refused: deny: x'\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack, vm.VerbPublishAnyway), Formulas: &Formulas{Why: oneAction, Elsewhere: verbs(vm.VerbSendBack)}},
+	{ID: "refused-old-key-left", Front: "state: IN_PROGRESS\nkind: issue\nphase: working\npublish: refused\nws: /ws/a\n", Sections: in(vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "refused-no-checkout", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: deny\npane: w1/p1\nblocked: true\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "refused-moved-on", Front: "state: IN_PROGRESS\nkind: issue\nphase: refused\ngate: deny\nws: /ws/a\n", Sections: in(vm.SectionWaiting, vm.SectionInProgress), Actions: verbs(vm.VerbDiscuss)},
 
@@ -153,9 +153,10 @@ var Cases = []Case{
 	{ID: "triage-answered", Front: "state: WAITING\nkind: triage\nref: acme/web#7\nsummary: 'answer: so'\n", Sections: in(vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "action", Front: "state: TODO\nkind: action\nchanged: " + Day + "\n", Sections: append(in(vm.SectionQuick), vm.SectionMoving), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "action-ticked", Front: "state: TODO\nkind: action\ndone: true\nchanged: " + Day + "\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
-	{ID: "ritual-login", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbRitual), Formulas: labelled(noRitual, vm.VerbDiscuss)},
+	{ID: "ritual-login", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbRitual)},
 	{ID: "ritual-tools-7", Front: "state: WAITING\nkind: issue\nphase: refused\ngate: branch\nws: /ws/a\n", Sections: in(vm.SectionWaiting), Actions: verbs(vm.VerbSendBack)}, // a repo named ritual-tools
 	{ID: "ritual-water", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick)},
+	{ID: "ritual-gone", Front: "state: TODO\nkind: ritual\n", Sections: in(vm.SectionQuick), Formulas: labelled(oldRitual, vm.VerbRitual)}, // no longer configured
 	{ID: "event", Front: "state: TODO\nkind: event\ncreated: " + Day + "\nchanged: " + Day + "\n", Sections: in(vm.SectionQuick), Actions: verbs(vm.VerbDiscuss)},
 	{ID: "event-asks", Front: "state: WAITING\nkind: event\nphase: question\npane: w1/p1\nblocked: true\n", Sections: in(vm.SectionNext, vm.SectionQuick), Actions: verbs(vm.VerbJump)},
 
