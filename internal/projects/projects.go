@@ -1,6 +1,6 @@
 // Package projects is how the worklog and bosun locate a GitHub project's checkout: by
-// convention, at <root>/<owner>/<repo>, under a root that defaults to [DefaultRoot]. Both tools
-// read `projects.root` from their config and resolve it the same way.
+// convention, at <root>/<owner>/<repo>, under a root that defaults to [DefaultRoot], with `~`
+// expansion. Both tools read `projects.root` from their config and resolve it the same way.
 //
 // The package reads neither the environment nor the cwd: main passes the home directory in.
 package projects

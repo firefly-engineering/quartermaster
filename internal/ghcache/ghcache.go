@@ -1,10 +1,10 @@
-// Package ghcache makes repeat `gh api` reads cheap: it keeps the ETag and the body of each
-// REST read, sends the ETag back as If-None-Match, and serves the kept body when GitHub answers
-// 304. A 304 does not count against the rate limit, so a read of something unchanged costs
-// nothing, for the tick's reads and refresh's alike.
+// Package ghcache is the ETag cache of `gh api` GET reads: it keeps the ETag and the body of
+// each REST GET read, sends the ETag back as If-None-Match, and serves the kept body when GitHub
+// answers 304. A 304 does not count against the rate limit, so a read of something unchanged
+// costs nothing, for the tick's reads and refresh's alike. ghcachetest is a fake gh with ETags.
 //
-// Like every package but main, this one reads neither the environment nor the cwd: the caller
-// gives the directory the cache lives in.
+// Like every package but main, this one reads neither the environment nor the cwd: main injects
+// the directory the cache lives in (bosun's state directory, the worklog's cache directory).
 package ghcache
 
 import (

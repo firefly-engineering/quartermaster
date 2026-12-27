@@ -1,9 +1,13 @@
-// Package vocab is what the worklog and bosun both know about a record: its shape as the
-// worklog's CLI prints it, with who claims and who may reopen it, the names of its states,
-// kinds and run phases, the texts that cross that CLI between them, and what follows
-// from a ref (its record's id, its branch) and from a `pr` value. Names, plain types and pure
-// functions only: it imports nothing of worklog/ or bosun/, which cannot import each other's internals
-// (ADR 0015).
+// Package vocab is what the worklog and bosun both know about a record: [Record], its shape as
+// the worklog's verbs print it and bosun decodes it, with [Record.Claimed] and [Record.Reopenable]
+// (who may reopen which finished record, spec §4.3) on it; and names and pure functions: states,
+// kinds, a run's phases and their table (ADR 0028), its stages (ADR 0029), the `left_triage` and
+// `acked` keys, a ref's record id and branch, a checkout's branch (a rework's suffix aside), the
+// PR number of a `pr`, the texts of an environment at its cap, of one not prepared for the
+// project, and of a pool with no machine free, the needs an issue's labels add, the `WAITING`
+// summary prefixes, the `answer:` to a triage, and a refused dispatch's text. Names, plain types
+// and pure functions only: it imports nothing of worklog/ or bosun/, which cannot import each
+// other's internals (ADR 0015).
 package vocab
 
 import (

@@ -1,8 +1,8 @@
 // Package automerge is bosun's merge pass (ADR 0016): it finds a project's open PR stacks,
-// holds each to the project's policy gates, and merges the ones that pass, whole, through
-// GitHub's merge-async on the top PR.
-//
-// This file is the gates: pure functions of what GitHub and the note say.
+// holds each to the project's policy gates (gates.go, pure functions of what GitHub and the note
+// say), and merges the ones that pass, whole, through GitHub's merge-async on the top PR. Its
+// GitHub client embeds internal/ghstack's. It writes the "Auto-merged" Part, or with no journal
+// section a summary on each PR's record.
 package automerge
 
 import (

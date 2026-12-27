@@ -1,5 +1,7 @@
-// Package engine is the only writer of a worklog note. Every mutation runs the sequence of
-// spec §7 (ADR 0006): lock, read and hash, splice, write a temp file, re-hash, rename, commit.
+// Package engine is the only writer of a worklog note or record (ADR 0006, ADR 0021), and of one
+// JSON file, the dashboard's manifest. Every mutation runs the sequence of spec §7 under one
+// vault lock: lock, read and hash, splice, write a temp file, re-hash, rename, and jj commit of
+// one or many files ([Engine.MutateFiles]; [Engine.Mutate] is its one-note form).
 package engine
 
 import (

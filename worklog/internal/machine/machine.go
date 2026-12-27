@@ -1,6 +1,15 @@
-// Package machine is the place a run happens (ADR 0033), as the few things a run needs of it: a
-// command run to its end, a file or a directory put there, a file read back, and rex for its tabs.
-// Local is the machine the worklog runs on, Remote one reached through rex and nothing else.
+// Package machine is the place a run happens (ADR 0033), as the [Machine] interface: Run a
+// command to its end, CopyIn a file or directory, WriteFile, CopyOut as capped bytes, and Rex for
+// its tabs; plus functions over it, each a command or a small sh script: [MkdirAll], [MkdirIn]
+// (under a root an agent can write, no link followed), [Remove], [Undo] (of something half made,
+// once given up on too), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
+// [RealPath] and [LookPath].
+//
+// [Local] is the worklog's own machine over hosttools and internal/command; [Remote] is one
+// reached through `rex -S <host>` and nothing else, whose commands go through files (`rex cp`,
+// `rex run --wait`), as a terminal gives back no bytes. dispatch makes a clone and sandbox
+// prepares a run on one, all of it but its locks and the staged copy of the developer's files,
+// which stay on the main machine; no config names one yet.
 //
 // Like every package but main, this one reads neither the environment nor the cwd.
 package machine

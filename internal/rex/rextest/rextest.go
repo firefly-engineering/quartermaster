@@ -1,6 +1,7 @@
 // Package rextest is a fake rex for the tests of the packages that drive it: sessions of
 // blocks, answered through rex's CLI as package rex calls it. One fake answers both in process,
-// as a rex.Runner, and on disk, as the executable a test hands where a path to rex goes.
+// as a rex.Runner, and on disk, as the executable a test hands where a path to rex goes. With a
+// Home, its `run` and `cp` act for real, on this disk.
 //
 // The executable is a shell script that hands each call to the test process through a FIFO in
 // the fake's directory, and prints the answer it gets back: a test binary started per call

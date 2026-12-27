@@ -7,7 +7,8 @@
 //
 // Most calls go through `rex api call <method> <json>`, which answers JSON. Sessions and windows
 // are made with `rex new` and `rex window new`, which take a cwd and a label where the raw API
-// wants a block layout.
+// wants a block layout. remote.go adds the client of another server ([Client.On]) and what a
+// remote machine needs of it (`rex cp` and `rex run --wait`).
 //
 // Like every package but main, this one reads neither the environment nor the cwd: the caller
 // gives the executable's path and its environment.

@@ -4,21 +4,39 @@
 //
 // Mode session prompts the project's session through package send, the path of
 // `worklog send`, which records the prompted pane on the record. Mode fresh gives the ref,
-// or a batch, a workspace of its own (ADR 0004), starts an agent there under rex, then
-// records the agent's pane and workspace on the record, through the engine. Dispatched fresh
-// again, as after an escalation, it reuses the workspace, and first closes its previous agent's
-// tab under the guards refresh closes a finished one's with (CloseTab), or refuses while that
-// agent runs. It finds it by the record's marker and, for a record with none, by the name it is
-// about to give the new agent.
+// or a batch, a jj workspace of its own (ADR 0004), or for a sandboxed harness a local,
+// hardlinked clone (clone.go: HTTPSURL, and origin's branches as a bundle file when it is reused;
+// ADR 0025), or a jj workspace when the project's `sandbox_checkout` says so, starts an agent
+// there under rex, then records the agent's pane, workspace and environment on the record,
+// through the engine. A sandboxed harness's host `trust_file` is left alone; a sandboxed agent is
+// prepared by the run's environment, told once it has started. Dispatched fresh again, as after an
+// escalation, it reuses the workspace, and first closes its previous agent's tab under the guards
+// refresh closes a finished one's with (CloseTab), or refuses while that agent runs. It finds it
+// by the record's marker and, for a record with none, by the name it is about to give the new
+// agent.
 //
 // A dispatch claims its record: it moves it to IN_PROGRESS in the same mutation that records
-// the marker, before the prompt is typed into the agent, so the claim is on disk before any
-// work can start. A record that is claimed already is refused, naming its state. Two states are
-// dispatched again on purpose, the ones a stopped worker leaves a record in: WAITING, as after
-// an escalation (spec §9.2 step 9), and IN_REVIEW, as bosun's unblock pass does; the state is how
-// they are told apart from a claim, since a worker that is running leaves its record
-// IN_PROGRESS (record.Record.CheckClaim). A batch is claimed with its members, the records whose
-// `batch` names it: one that someone else has refuses the whole dispatch (record.Tx.Claim).
+// the marker (`pane`, `ws`, `environment`), before the prompt is typed into the agent, so the
+// claim is on disk before any work can start. A record that is claimed already is refused, naming
+// its state. Two states are dispatched again on purpose, the ones a stopped worker leaves a record
+// in: WAITING, as after an escalation (spec §9.2 step 9), and IN_REVIEW, as bosun's unblock pass
+// does; the state is how they are told apart from a claim, since a worker that is running leaves
+// its record IN_PROGRESS (record.Record.CheckClaim). A batch is claimed with its members, the
+// records whose `batch` names it: one that someone else has refuses the whole dispatch
+// (record.Tx.Claim).
+//
+// launch.go starts every new agent, for a fresh dispatch and the three later stages, which each
+// prepare only what is theirs: Review, the publisher's sandboxed reviewer (review.go), Stage, a
+// later stage's new agent in a run's checkout (stage.go), SendBack, a refused run dispatched again
+// with what was refused as files (sendback.go), and Rework, a record's second checkout, always a
+// clone, and its agent, which may only read the first (rework.go). environment.go decides whether
+// a run's agent is in a boundary (Boxed), what its environment refuses (Unfit, and
+// CheckEnvironments for `config check`), and its cap—a reviewer counted in the environment it
+// works in, held under the environment's own lock until the claim (ErrFull). machine.go picks the
+// machine and isolation a fresh dispatch goes to, by placement, chosen and held under the machines'
+// own locks ([ErrBusy] when none is free, [ErrElsewhere] for another machine than this one, not
+// built yet). optout.go decides whether a run's issue opts out of the stages (OptedOut), and
+// whether its first report may yet be reworked (MayRework).
 //
 // A fresh dispatch on a harness of kind claude names its agent's session, and a later one of the
 // same record resumes it (session.go).

@@ -1,9 +1,14 @@
 // Package quota reads an account's usage of its agent plan and says whether it is on pace (ADR
 // 0020): used no faster than the plan renews, pro-rated to the time left before each window's
-// reset. The pace is a pure function ([Evaluate]); the readings come from `agy usage --json`
-// ([ParseAgy]), from an optional per-account `usage_command` ([CommandRunner]) or `token_command`
-// with Claude's usage endpoint ([TokenRunner]), and from Claude Code's status line, which
-// `worklog quota record` keeps in the worklog's cache directory ([Record], [Load]). A [Meter] ties them together for bosun and the worklog.
+// reset. The pace is a pure function ([Evaluate]); [Budget] compares the windows' use against
+// their elapsed time for the pulse, [Slack] measures how far a quota's worst window is behind
+// pace, and [Resolve] is the pure pick of a model's channel from the quotas' headroom (ADR 0024).
+//
+// Readings are parsed into windows from `agy usage --json` ([ParseAgy]), from an optional
+// per-account `usage_command` ([CommandRunner]) or `token_command` with Claude's usage endpoint
+// (usage.go, [TokenRunner]; the token is never kept), and from Claude Code's status line, which
+// `worklog quota record` keeps in the worklog's cache directory ([Record], [Load]). A [Meter]
+// ties them together for bosun and the worklog to judge accounts with.
 //
 // The package reads neither the environment nor the cwd: the caller passes the cache directory,
 // the clock, the way to run agy or a configured command, and the HTTP client and URL.

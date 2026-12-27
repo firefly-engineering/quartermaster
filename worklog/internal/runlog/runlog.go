@@ -1,7 +1,8 @@
 // Package runlog is what a sandboxed run keeps on its record beside its phase and stage (spec
-// §4.5): the recommendations its reviewers made, its rework and the decisions it asked. They are
-// types and names, with what follows from those alone, so that the record can hold them and the
-// publisher (package publish) judge them, neither knowing the other.
+// §4.5): the recommendations its reviewers made (review items), its rework, the decisions it
+// asked, the [Refusal] its question is made of, and [Progress], what of it says what the run does
+// next. They are types and names, with what follows from those alone, so that the record can hold
+// them and the publisher (package publish) judge them, neither knowing the other.
 package runlog
 
 import (

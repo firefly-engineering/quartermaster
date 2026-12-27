@@ -1,12 +1,15 @@
 // Package events writes bosun's events as records (ADR 0018, ADR 0021): what bosun met in a tick
-// that only the developer can settle, such as a project's pass failing, a `max_in_review` hold or
-// a triage dispatch that failed. Each is one record of kind `event`, with the project as its repo,
-// or none when it belongs to no project, so `attention` lists it. docs/bosun.md specifies it.
+// that only the developer can settle, such as a project's pass failing, a `max_in_review` hold, a
+// failed triage dispatch, a project's triage stopped, a project's template missing, a ready issue
+// stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
+// project as its repo, or none when it belongs to no project, so `attention` lists it.
+// docs/bosun.md specifies it.
 //
 // The passes report into a [Sink] as they run: [Sink.Raise] for a condition that holds, [Sink.Clear]
 // for one they checked and found gone. A pass reports nothing for a condition it could not
 // check, and the item stays as it is. The [Recorder] collects the reports and, at the end of the
-// tick, [Recorder.Flush] writes them through the worklog's CLI, once.
+// tick, [Recorder.Flush] upserts each through the worklog's CLI once and closes it once clear; a
+// re-raised event takes the next free `-again-<n>` id, found with `record`.
 //
 // Every read and write goes through the worklog's CLI (package worklog). The package reads
 // neither the environment nor the cwd.

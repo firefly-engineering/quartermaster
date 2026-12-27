@@ -1,6 +1,13 @@
-// Package vm is the environment of kind vm (ADR 0032): Tart's virtual machines, with a Linux guest.
-// It builds and keeps what a run's guest is made from, and makes, reaches and deletes guests; no
-// agent runs in one yet (environment.ErrNoRuns).
+// Package vm is the environment of kind vm (ADR 0032, spec §9.2): Tart's virtual machines, with a
+// Linux guest. It builds and keeps what a run's guest is made from, and makes, reaches and
+// deletes guests; no agent runs in one yet (environment.ErrNoRuns).
+//
+// vm.go holds [VM.Build] (the base and a project's template, which `worklog environment prepare`
+// calls), [VM.StartGuest] and [VM.StopGuest], and the kind as an environment.Environment;
+// programs.go is the one client of tart, ssh and nix over internal/command; names.go defines the
+// machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
+// it uses of the pinned devbox's, from the file devbox.json, which the flake check `guest` reads
+// too. vmtest is a fake of the programs, in process.
 //
 // A base is installed once per base reference from an image nix builds. From it comes a template per
 // project and flake.lock, whose store holds the project's devshell, entered once, and which is kept

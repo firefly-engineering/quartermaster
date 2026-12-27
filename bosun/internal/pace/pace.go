@@ -1,6 +1,7 @@
 // Package pace is how bosun decides whether a firing of its timer runs a full tick
-// (docs/bosun.md, "Pace"): the state it keeps between ticks, in a file of its state directory,
-// and the rule over it. The wake file, which the worklog writes, is beside it.
+// (docs/bosun.md, "Pace", ADR 0026): the pace state it keeps between ticks in pace.json of its
+// state directory (last tick's end, last change, low budget, reports seen), and the rule over it.
+// The wake file, which the worklog writes, is beside it.
 //
 // The package reads neither the environment nor the cwd: the caller gives the paths and the time.
 package pace

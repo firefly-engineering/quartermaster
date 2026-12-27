@@ -1,6 +1,6 @@
-// Package resolve picks the repo a Linear issue belongs to (ADR 0013, docs/bosun.md): the first
-// two steps of the resolution order, which are pure. The agent triage and the human question
-// that follow when it fails belong to bosun's dispatch pass.
+// Package resolve picks the repo a Linear issue belongs to (ADR 0013, docs/bosun.md): by note
+// section, `repo:` label, or sole candidate, the pure steps of the resolution order. The agent
+// triage and the human question that follow when it fails belong to bosun's dispatch pass.
 package resolve
 
 import (

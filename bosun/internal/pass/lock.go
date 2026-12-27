@@ -1,5 +1,6 @@
-// Package pass serializes bosun's passes (ADR 0015): one lock file in bosun's state
-// directory, taken without waiting, so a pass that finds another running does nothing.
+// Package pass serializes bosun's passes (ADR 0015): a non-blocking flock on one lock file in
+// bosun's state directory, taken without waiting, so passes never overlap and one that finds
+// another running does nothing.
 package pass
 
 import (

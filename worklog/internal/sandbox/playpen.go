@@ -1,18 +1,32 @@
-// Package sandbox prepares a fresh dispatch that runs inside playpen (ADR 0025): the policy,
-// generated outside the boundary from the project's trunk, the claude or agy state seeded in the
-// profile's agent state directory, an agy run's launch wrapper, and the command line the run's
-// tab types.
+// Package sandbox is playpen's kind of environment, and the host's (ADR 0025, ADR 0032): it
+// prepares a fresh dispatch that runs inside playpen—the policy generated outside the boundary
+// from the project's trunk, `playpen check`, the claude or agy state seeded in the profile's
+// agent state directory (claude's, or an antigravity run's own profile with its checkout trusted
+// and no login), an agy run's launch wrapper, and the `playpen run` command line the run's tab
+// types.
 //
 // The toolchain is the closure of the project's devshell, realised and listed with nix and kept,
 // with the devshell's PATH, per hash of the trunk's flake.lock; or, by the project's
-// sandbox_devshell key or for a project with no flake, the union of devshells from the developer's
-// config, each kept by the locked revision its reference resolved to (spec §3). Every worker's run
-// also gets the config's `always` devshells behind those, and one with no VCS tool of the project's
-// on its devshells' PATH is refused. A reviewer's run gets no devshell. Each run has a directory of
-// its own under Dir, holding its policy and, for a worker's, its jj (and for a git project, git)
-// config and its GC root for the closure, which refresh removes with the run's checkout (Remove).
+// sandbox_devshell key or its trunk's root markers for a project with no flake, the union of
+// devshells from the developer's config (devshells), each kept by the locked revision its
+// reference resolved to (spec §3). Every worker's run also gets the config's `always` devshells
+// behind those, and one with no `jj` or `git` of the project's on its devshells' PATH is refused.
+// A reviewer's run gets no devshell. Each run has a directory of its own under Dir, holding its
+// policy and, for a worker's, its jj (and for a git project, git) config and its GC root for the
+// closure, which refresh removes with the run's checkout (Remove).
 //
-// New is the package as the worklog uses it, an environment (ADR 0032); everything else here is
+// File roles: environment.go exposes [Environments], all that main calls of it (one per playpen
+// or host environment of the config, over [New]; main adds vm's to them), and writes the files a
+// stage is given; collect.go reads the commits and files a run leaves as hostile input, with
+// nothing of its clone's run; store.go builds a workspace run's write exclusions on the shared
+// store, macOS only; agy.go runs antigravity on playpen's session phantom (its five routes, the
+// generated launch wrapper that writes the phantom into agy's login file, the removal of a login
+// an earlier version kept, and Lock, one launch of a profile at a time until its first status);
+// preflight.go checks what a playpen launch lacks on a PATH, reached through the environment's
+// Preflight (dispatch.launch runs it before starting any new agent—a fresh dispatch, a rework, a
+// review, a response—`worklog preflight` and the `preflight` tool report it, and bosun's tick
+// holds the failing harness's work, but for what only a reviewer would lack, via
+// bosun/internal/dispatch/preflight.go, docs/bosun.md, "Preflight"). Everything else here is
 // playpen's own, which other packages name in tests alone.
 //
 // Like every package but main, this one reads neither the environment nor the cwd: Playpen

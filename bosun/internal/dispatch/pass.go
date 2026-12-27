@@ -1,8 +1,13 @@
-// Package dispatch is bosun's dispatch pass (ADR 0015, steps 2 and 3): it first unblocks the
-// `IN_REVIEW` items whose PRs need work (unblock.go), then picks the
-// `ready-for-agent` issues of the projects that opted in, as work items in the day's *Agent
-// queue*, and starts each in a `fresh` dispatch while the caps leave a slot. docs/bosun.md
-// specifies it.
+// Package dispatch is bosun's dispatch pass (ADR 0015, steps 2-4): it first unblocks `IN_REVIEW`
+// items whose PR has a red check, new review comments or a conflict with its base (unblock.go),
+// then picks the `ready-for-agent` issues of the projects that opted in, ranks them, holds the
+// caps, waits on an environment, or on the machines, the worklog says are full, or on a project's
+// template it says is missing (one line a tick, and for the template an event; ADR 0032, ADR 0033),
+// upserts each as a work item in the day's *Agent queue*, and starts it in a `fresh` dispatch—related
+// issues as one batch (group.go, pure, and batch.go; ADR 0023). It also triages a Linear issue with
+// no repo and the GitHub triage candidates of projects with `triage = true` (candidates.go, ADR 0027),
+// and holds work for a harness whose preflight fails, but for what only a reviewer would lack
+// (preflight.go, docs/bosun.md, "Preflight"). docs/bosun.md specifies it.
 //
 // Every note read and write goes through the worklog's CLI (package worklog); the issues come
 // from the trackers. The package reads neither the environment nor the cwd.

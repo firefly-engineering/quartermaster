@@ -1,6 +1,7 @@
-// Package ghstack is what merging a PR through gh needs, shared by bosun's merge pass and the
-// worklog's review: the open PRs of a repo, the stacks they chain into (Stacks), whether a chain
-// is one native GitHub stack, and merge-async on its top PR (API.Merge).
+// Package ghstack is what merging a PR through `gh api` needs, shared by bosun's merge pass and
+// the worklog's review: the open PRs of a repo, the stacks they chain into by base to the default
+// branch ([Stacks]), whether a chain is one native GitHub stack, and merge-async on its top PR
+// ([API.Merge]).
 package ghstack
 
 import (

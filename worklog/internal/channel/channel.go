@@ -1,7 +1,8 @@
 // Package channel resolves a work item's tier to the channel a send runs it on (ADR 0024): the
 // weakest model the tier's minimum allows that has a quota with headroom, through the harness
-// and arguments of its best channel. The ranking is quota.Resolve; this package supplies its
-// inputs, from the config and a quota.Meter, and keeps what a send records and says.
+// and arguments of its best channel. [Resolver.Tier] feeds quota.Resolve from the config and a
+// quota.Meter, reuses a record's `model`/`harness` while its quota has headroom, and keeps what a
+// send records and says ([Resolved.Warning] is the line a send adds when none has headroom).
 //
 // The package reads neither the environment nor the cwd: the Meter carries what reads a quota.
 package channel

@@ -1,9 +1,16 @@
-// Package dashboard generates the vault's dashboard (ADR 0021): `Work items.base`, the Bases
-// views over the records in `items/`, `Dashboard.md`, the note that embeds them, and the CSS
-// snippet that styles it (SnippetFile).
-// Both are generated from the record package's own keys and the note package's own states and
-// icons, so a renamed key or icon cannot leave the views behind. The syntax is Obsidian's:
-// https://obsidian.md/help/bases/syntax.
+// Package dashboard generates the vault's dashboard (ADR 0021, spec §4.6): `Work items.base`,
+// the Bases views over the records in `items/`, `Dashboard.md`, the note that embeds them, the
+// CSS snippet that styles it ([SnippetFile]), and `Projects.md` (a checkbox property per project,
+// `false` is inactive; regenerating only adds). They are generated from the record package's own
+// keys and the note package's own states and icons, so a renamed key or icon cannot leave the
+// views behind. The formulas are a second copy of the rules of worklog/internal/viewmodel, whose
+// names they are written with. The syntax is Obsidian's: https://obsidian.md/help/bases/syntax.
+//
+// pulse.go renders and splices the pulse block of the page ([Render], [WithPulse]; ADR 0022).
+// upkeep.go ([Upkeep]) brings the files up to what this binary generates part by part, keeping
+// the developer's edits, told by the digests in the vault's manifest and, for older vaults, in
+// `legacy.json`, which is closed. `worklog dashboard`, the `dashboard` tool and each `refresh`
+// write them through the engine.
 package dashboard
 
 import (
