@@ -190,8 +190,7 @@ func TestSendFlagsAndTabs(t *testing.T) {
 		strings.Contains(out, "warning:") {
 		t.Errorf("send --config review: code %d, stdout %q, stderr %q, writes:\n%s", code, out, errb, w)
 	}
-	// send with --config and --vault passes both (resolved to absolute paths) to review, ritual and publish tabs,
-	// without the prompted-session MCP warning.
+	// send with --config and --vault passes both (resolved to absolute paths) to review, ritual and publish tabs.
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -240,10 +239,10 @@ func TestSendFlagsAndTabs(t *testing.T) {
 	}
 }
 
-// TestSendOtherVaultWarns: prompting an unsandboxed session prints a warning when --config or
-// --vault targets a vault other than the default config's, and prints none when the vault matches
-// the default (as `worklog dash` without flags passes --vault) or when no session is prompted.
-func TestSendOtherVaultWarns(t *testing.T) {
+// TestSendClosingFlags: prompting an unsandboxed session with --config or --vault tells the agent
+// to write through `worklog note` carrying those flags (as absolute, shell-quoted paths) rather
+// than the MCP tools, prints no cross-vault warning, and leaves the prompt unchanged with no flags.
+func TestSendClosingFlags(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)
 	h.exe = "/bin/worklog"
@@ -251,7 +250,6 @@ func TestSendOtherVaultWarns(t *testing.T) {
 	rx.Edit(func(s *rextest.State) {
 		s.Workspace("w1", "r")
 		s.Agent(rex.Agent{Kind: "claude", Name: "r-claude-default", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Cwd: "/src/r", Status: rex.Idle})
-		s.Pane(rex.Pane{ID: "w1/p2", Workspace: "w1", Tab: "w1/t2"})
 	})
 	h.lookPath = func(name string) (string, error) {
 		if name == "rex" {
@@ -261,21 +259,18 @@ func TestSendOtherVaultWarns(t *testing.T) {
 	}
 
 	defRepo := t.TempDir()
-	otherRepo := t.TempDir()
+	otherRepo := filepath.Join(h.cwd, "other-repo")
+	spaceRepo := filepath.Join(h.cwd, "my vault")
 	defVault := filepath.Join(defRepo, "worklog")
 	otherVault := filepath.Join(otherRepo, "worklog")
-	for _, v := range []string{defVault, otherVault} {
+	spaceVault := filepath.Join(spaceRepo, "worklog")
+	for _, v := range []string{defVault, otherVault, spaceVault} {
 		dir := filepath.Join(v, "items")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for name, body := range map[string]string{
-			"r-1.md": "---\nstate: TODO\nkind: issue\ntitle: t\nrepo: o/r\n---\n",
-			"r-2.md": "---\nstate: IN_PROGRESS\nkind: issue\ntitle: t\nrepo: o/r\npane: w1/p2\nblocked: true\n---\n",
-		} {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.WriteFile(filepath.Join(dir, "r-1.md"), []byte("---\nstate: TODO\nkind: issue\ntitle: t\nrepo: o/r\n---\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -291,40 +286,41 @@ func TestSendOtherVaultWarns(t *testing.T) {
 	if err := os.WriteFile(otherCfg, []byte("[vault]\nrepo = "+strconv.Quote(otherRepo)+proj), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sameVaultCfg := filepath.Join(h.cwd, "same.toml")
-	if err := os.WriteFile(sameVaultCfg, []byte("[vault]\nrepo = "+strconv.Quote(defRepo)+proj), 0o644); err != nil {
+	spaceCfg := filepath.Join(h.cwd, "my config.toml")
+	if err := os.WriteFile(spaceCfg, []byte("[vault]\nrepo = "+strconv.Quote(spaceRepo)+proj), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	for _, tc := range []struct {
-		name string
-		args []string
-		warn bool
+		name      string
+		args      []string
+		wantNote  string
+		wantNoCmd bool
 	}{
-		{"no flags on default vault", []string{"send", defVault, "2026-10-16", "r-1"}, false},
-		{"--vault matching default", []string{"send", "--vault", defRepo, defVault, "2026-10-16", "r-1"}, false},
-		{"--config matching default vault", []string{"send", "--config", "same.toml", defVault, "2026-10-16", "r-1"}, false},
-		{"--vault on another vault", []string{"send", "--vault", otherRepo, otherVault, "2026-10-16", "r-1"}, true},
-		{"--config on another vault", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"}, true},
-		{"jump on another vault", []string{"send", "--vault", otherRepo, otherVault, "2026-10-16", "r-2"}, false},
+		{"no flags on default vault", []string{"send", defVault, "2026-10-16", "r-1"}, "", true},
+		{"relative --vault", []string{"send", "--vault", "other-repo", otherVault, "2026-10-16", "r-1"},
+			"`worklog note --vault " + otherRepo + "`", false},
+		{"relative --config", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"},
+			"`worklog note --config " + otherCfg + "`", false},
+		{"--config and --vault with spaces", []string{"send", "--config", "my config.toml", "--vault", "my vault", spaceVault, "2026-10-16", "r-1"},
+			"`worklog note --config '" + spaceCfg + "' --vault '" + spaceRepo + "'`", false},
 	} {
+		rx.ClearCalls()
 		var out, errb bytes.Buffer
 		if code := run(tc.args, &out, &errb, h); code != 0 {
 			t.Fatalf("%s: code %d, stderr %q", tc.name, code, errb.String())
 		}
-		if got := strings.Contains(out.String(), "warning: the session's MCP server"); got != tc.warn {
-			t.Errorf("%s: warn=%v, want %v, stdout:\n%s", tc.name, got, tc.warn, out.String())
+		if strings.Contains(out.String(), "warning:") {
+			t.Errorf("%s: unexpected warning in stdout:\n%s", tc.name, out.String())
 		}
-	}
-
-	// Without a default config, --vault still warns when prompting a session.
-	if err := os.Remove(defCfg); err != nil {
-		t.Fatal(err)
-	}
-	var out, errb bytes.Buffer
-	if code := run([]string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"}, &out, &errb, h); code != 0 ||
-		!strings.Contains(out.String(), "warning: the session's MCP server") {
-		t.Errorf("no default config: code %d, stdout %q, stderr %q", code, out.String(), errb.String())
+		w := rx.Writes()
+		if tc.wantNoCmd {
+			if strings.Contains(w, "worklog note") {
+				t.Errorf("%s: unexpected worklog note in prompt:\n%s", tc.name, w)
+			}
+		} else if !strings.Contains(w, tc.wantNote) {
+			t.Errorf("%s: prompt lacks %s:\n%s", tc.name, tc.wantNote, w)
+		}
 	}
 }
 

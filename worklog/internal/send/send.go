@@ -332,8 +332,34 @@ func (s Sender) Deliver(ctx context.Context, p Prompt) (Sent, error) {
 
 // Closing is the line that ends every prompt sent, asking the agent to record its outcome on
 // what, as Item(id) or `owner/repo#N`, in the file at path: the record's, or the ref's.
-func Closing(what, path string) string {
-	return ClosingLead + what + " in " + path + ". Record the outcome and refresh Next."
+// When flags sets --config or --vault, the line also tells the agent to write the record and
+// Next through `worklog note` with those flags rather than the worklog MCP tools, which run on
+// their own config.
+func Closing(what, path string, flags config.Flags) string {
+	line := ClosingLead + what + " in " + path + ". Record the outcome and refresh Next."
+	if flags == (config.Flags{}) {
+		return line
+	}
+	cmd := shellLine(append([]string{"worklog"}, flags.Command("note")...))
+	return line + " Write the record and Next with `" + cmd + "`, not the worklog MCP tools."
+}
+
+// shellLine formats words as a POSIX shell command line: each word not plainly safe is
+// single-quoted.
+func shellLine(words []string) string {
+	q := make([]string, len(words))
+	for i, w := range words {
+		if w != "" && !strings.ContainsFunc(w, func(r rune) bool { return !safeShellRune(r) }) {
+			q[i] = w
+			continue
+		}
+		q[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+	}
+	return strings.Join(q, " ")
+}
+
+func safeShellRune(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_=+:,./@%", r)
 }
 
 // NoPush tells a sandboxed agent, worker or reviewer, that publishing is not its own: without it,
@@ -442,7 +468,7 @@ func (s Sender) deliver(ctx context.Context, p Prompt) (Sent, error) {
 	if s.Unattended {
 		prompt = res.Harness.UnattendedPrompt
 	}
-	if err := s.client().AgentPrompt(ctx, a.Pane, prompt(p.Text)+"\n\n"+Closing(what, path)); err != nil {
+	if err := s.client().AgentPrompt(ctx, a.Pane, prompt(p.Text)+"\n\n"+Closing(what, path, s.Config.Flags)); err != nil {
 		if undo != nil {
 			if uerr := undo(); uerr != nil {
 				err = fmt.Errorf("%w; %s is still claimed: %v", err, p.Item, uerr)
@@ -519,7 +545,7 @@ func claimable(r *record.Record) error {
 func Item(id string) string { return "work item " + id }
 
 // PromptTag is the start of the closing line about record id, up to the record's path: the part
-// of Closing(Item(id), path) before the path. refresh finds an agent's reply to the prompt
+// of Closing(Item(id), path, flags) before the path. refresh finds an agent's reply to the prompt
 // after it.
 func PromptTag(id string) string { return ClosingLead + Item(id) + " in " }
 

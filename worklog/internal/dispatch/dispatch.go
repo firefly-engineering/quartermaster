@@ -474,7 +474,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		release() // the run is counted from here
 		release = func() {}
-		l.closing = send.Closing(send.Item(rec.ID), res.Path)
+		l.closing = send.Closing(send.Item(rec.ID), res.Path, d.Config.Flags)
 		if place.Boxed(a.Harness) {
 			l.closing = send.ClosingSandboxed() // no worklog tool inside the boundary
 			// The run's first report is judged from the record as claimed.

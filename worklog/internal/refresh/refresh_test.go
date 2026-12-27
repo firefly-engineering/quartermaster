@@ -500,7 +500,7 @@ func TestNoRunners(t *testing.T) {
 func TestReplyLinks(t *testing.T) {
 	t.Parallel()
 	text := "noise https://github.com/o/r/pull/1\n" +
-		"> " + send.Closing(send.Item("port"), "/v/n.md") + "\n" +
+		"> " + send.Closing(send.Item("port"), "/v/n.md", config.Flags{}) + "\n" +
 		"Done: [PR](https://github.com/o/infra/pull/7), https://github.com/o/infra/pull/7.\n" +
 		"not GitHub: https://example.com/o/r/pull/8 and `https://github.com/o/infra/issues/9`\n"
 	got, ok := replyLinks(text, "port")
@@ -513,17 +513,36 @@ func TestReplyLinks(t *testing.T) {
 	}
 }
 
+// TestReplyLinksWithFlags: refresh still finds an agent's reply when the prompt's closing line
+// carries --config and --vault flags, and still ends it at a later prompt's closing line.
+func TestReplyLinksWithFlags(t *testing.T) {
+	t.Parallel()
+	flags := config.Flags{Config: "/my cfg/worklog.toml", Vault: "/my vault/repo"}
+	text := "> " + send.Closing(send.Item("port"), "/v/n.md", flags) + "\n" +
+		"Done: https://github.com/o/infra/pull/7\n" +
+		"> " + send.Closing(send.Item("dns"), "/v/n.md", flags) + "\n" +
+		"Done: https://github.com/o/infra/pull/8\n"
+	for id, want := range map[string][]string{
+		"port": {"https://github.com/o/infra/pull/7"},
+		"dns":  {"https://github.com/o/infra/pull/8"},
+	} {
+		if got, ok := replyLinks(text, id); !ok || !slices.Equal(got, want) {
+			t.Errorf("^%s: links %v %v, want %v", id, got, ok, want)
+		}
+	}
+}
+
 // TestReplyLinksTwoPrompts gives each of the prompts sent to one pane only the links from its
 // own reply: a reply ends at the next prompt's closing line, for a work item or a ref, not at
 // a mention of an item in reply prose.
 func TestReplyLinksTwoPrompts(t *testing.T) {
 	t.Parallel()
-	text := "> " + send.Closing(send.Item("port"), "/v/n.md") + "\n" +
+	text := "> " + send.Closing(send.Item("port"), "/v/n.md", config.Flags{}) + "\n" +
 		"Done, unlike work item ^dns: https://github.com/o/infra/pull/7\n" +
 		"Recorded work item ^port in the worklog.\n" +
-		"> " + send.Closing(send.Item("dns"), "/v/n.md") + "\n" +
+		"> " + send.Closing(send.Item("dns"), "/v/n.md", config.Flags{}) + "\n" +
 		"Done: https://github.com/o/infra/pull/8\n" +
-		"> " + send.Closing("o/infra#3", "/v/n.md") + "\n" +
+		"> " + send.Closing("o/infra#3", "/v/n.md", config.Flags{}) + "\n" +
 		"Done: https://github.com/o/infra/pull/9\n"
 	for id, want := range map[string][]string{
 		"port": {"https://github.com/o/infra/pull/7"},
@@ -539,10 +558,10 @@ func TestReplyLinksTwoPrompts(t *testing.T) {
 // its closing line, still counts as the earlier item's reply.
 func TestReplyLinksLaterPromptBody(t *testing.T) {
 	t.Parallel()
-	text := "> " + send.Closing(send.Item("port"), "/v/n.md") + "\n" +
+	text := "> " + send.Closing(send.Item("port"), "/v/n.md", config.Flags{}) + "\n" +
 		"Done: https://github.com/o/infra/pull/7\n" +
 		"> Fix https://github.com/o/infra/issues/5\n" +
-		"> " + send.Closing(send.Item("dns"), "/v/n.md") + "\n"
+		"> " + send.Closing(send.Item("dns"), "/v/n.md", config.Flags{}) + "\n"
 	want := []string{"https://github.com/o/infra/pull/7", "https://github.com/o/infra/issues/5"}
 	if got, ok := replyLinks(text, "port"); !ok || !slices.Equal(got, want) {
 		t.Errorf("links %v %v, want %v", got, ok, want)

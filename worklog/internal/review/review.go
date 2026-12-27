@@ -246,7 +246,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 	if alive && !v.sandboxed(r) {
 		h := v.workerHarness(r)
 		text := Instruction(pr, comments, false)
-		closing := send.Closing(send.Item(r.ID), store.Path(r.ID))
+		closing := send.Closing(send.Item(r.ID), store.Path(r.ID), v.Config.Flags)
 		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+closing); err != nil {
 			return Result{}, err
 		}

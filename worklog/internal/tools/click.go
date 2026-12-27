@@ -10,16 +10,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
-// Clicked is what Click did for one ▶ or dashboard action.
-type Clicked struct {
-	Text     string // what `worklog send` prints
-	Prompted bool   // an unsandboxed session agent was prompted (not a jump, ritual, review or choice)
-}
-
 // Click is `worklog send`, what every ▶ and choice of the dashboard runs (spec §9.1): it does what
 // clickVerb says item, a record's id with the choice made of it, if any, asks for, and says what it
 // did. Any web page can open a ▶'s URI, so each way checks the vault, the date and the id.
-func (d Deps) Click(ctx context.Context, vault, date, item string) (Clicked, error) {
+func (d Deps) Click(ctx context.Context, vault, date, item string) (string, error) {
 	id, choice := record.CutChoice(item)
 	r, err := d.records().Get(id) // which reads nothing for what is no id
 	if err != nil {
@@ -27,44 +21,43 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (Clicked, err
 	}
 	verb, err := clickVerb(choice, r)
 	if err != nil {
-		return Clicked{}, err
+		return "", err
 	}
 	switch verb {
 	case viewmodel.VerbRitual:
 		own, err := d.vault()
 		switch {
 		case err != nil:
-			return Clicked{}, err
+			return "", err
 		case !note.IsDate(date):
-			return Clicked{}, fmt.Errorf("not a date: %q", date)
+			return "", fmt.Errorf("not a date: %q", date)
 		case !send.SameDir(vault, own):
-			return Clicked{}, fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
+			return "", fmt.Errorf("vault %s is not the configured one, vault.repo and vault.dir", vault)
 		}
 		name, _ := r.RitualName()
 		opened, err := d.RitualOpen(ctx, date, name)
 		if err != nil {
-			return Clicked{}, err
+			return "", err
 		}
-		return Clicked{Text: opened.String()}, nil
+		return opened.String(), nil
 	case viewmodel.VerbJump:
 		out, jumped, err := d.ClickJump(ctx, vault, date, id)
 		if err != nil {
-			return Clicked{}, err
+			return "", err
 		}
 		if jumped {
-			return Clicked{Text: fmt.Sprintf("jumped to %s (%s)", out.Item, out.Pane)}, nil
+			return fmt.Sprintf("jumped to %s (%s)", out.Item, out.Pane), nil
 		}
 		// Its pane is gone: the send it otherwise is.
 	case viewmodel.VerbSend, viewmodel.VerbDiscuss, viewmodel.VerbReview:
 	default:
-		out, err := d.Choose(ctx, vault, date, id, choice)
-		return Clicked{Text: out}, err
+		return d.Choose(ctx, vault, date, id, choice)
 	}
 	sent, err := d.Sender().Send(ctx, vault, date, id)
 	if err != nil {
-		return Clicked{}, err
+		return "", err
 	}
-	return Clicked{Text: sent.String(), Prompted: !sent.Review}, nil
+	return sent.String(), nil
 }
 
 // clickVerb is what a click on record r, with choice made of it, does. r is nil when it cannot be

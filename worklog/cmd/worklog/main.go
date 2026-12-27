@@ -44,7 +44,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	qmrun "github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
-	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
@@ -320,21 +319,15 @@ func migrateVerb(args []string, stdout, stderr io.Writer, h host) int {
 
 // send runs the ▶ button handler (spec §9.1): --config and --vault before the first positional
 // argument load the configuration as other subcommands do, and rex and jj are found by h. A rex
-// not found stays "", which Send reports only once the date and id are valid. When an unsandboxed
-// session is prompted for a vault other than the default config's, a warning notes that the
-// agent's MCP server may use another vault.
+// not found stays "", which Send reports only once the date and id are valid.
 func send(args []string, stdout, stderr io.Writer, h host) int {
 	cfg, rest, err := configFlags("send", args, stderr, h)
 	if errors.Is(err, errUsage) || err == nil && len(rest) != 3 {
 		return usage(stderr)
 	}
 	if err == nil {
-		var res tools.Clicked
-		if res, err = deps(cfg, h).Click(context.Background(), rest[0], rest[1], rest[2]); err == nil {
-			out := res.Text
-			if res.Prompted && (cfg.Flags.Config != "" || cfg.Flags.Vault != "") && !defaultVaultMatches(rest[0], h) {
-				out += "\nwarning: the session's MCP server may be on another vault, not this one"
-			}
+		var out string
+		if out, err = deps(cfg, h).Click(context.Background(), rest[0], rest[1], rest[2]); err == nil {
 			_, err = fmt.Fprintln(stdout, out)
 		}
 	}
@@ -343,20 +336,6 @@ func send(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	return 0
-}
-
-// defaultVaultMatches reports whether the default config loads and names the same vault directory
-// as vault.
-func defaultVaultMatches(vault string, h host) bool {
-	cfg, err := config.Load(config.Options{
-		Home:        h.home,
-		DefaultPath: defaultConfigPath(h.getenv, h.home),
-		NoCheckouts: true,
-	})
-	if err != nil || cfg.Vault.Repo == "" {
-		return false
-	}
-	return qmsend.SameDir(vault, filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir))
 }
 
 // ritualVerb is `worklog ritual <name>`: it opens a rex tab, in the developer's current session,
