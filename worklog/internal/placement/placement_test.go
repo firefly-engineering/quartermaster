@@ -14,14 +14,16 @@ func TestChoose(t *testing.T) {
 		return Machine{Name: name, Capabilities: []string{"linux", "x86_64", "nix", "host"}, Max: max, Running: running, Answers: true}
 	}
 	mac := func(name string, max int, running ...string) Machine {
-		return Machine{Name: name, Capabilities: []string{"macos", "aarch64", "nix", "playpen", "host", "claude"}, Max: max, Running: running, Answers: true}
+		return Machine{Name: name, Capabilities: []string{"macos", "aarch64", "nix", "playpen", "host", "claude"}, Harnesses: []string{"claude"}, Max: max, Running: running, Answers: true}
 	}
 	silent := func(m Machine) Machine { m.Answers = false; return m }
 	either := []string{"playpen", "host"}
 	for name, c := range map[string]struct {
 		pool       []Machine
 		needs      []string
+		labels     []string
 		isolations []string
+		harnesses  map[string][]string
 		want       Choice
 		none       string // the error's text
 		waits      bool
@@ -29,7 +31,7 @@ func TestChoose(t *testing.T) {
 		"a need no machine has": {pool: []Machine{linux("a", 0), mac("m", 0)}, needs: []string{"agy", "nix"}, isolations: []string{"host"},
 			none: "no machine of its pool can take it: a lacks agy in host; m lacks agy in host"},
 		"needs no one machine has together": {pool: []Machine{linux("a", 0), mac("m", 0)}, needs: []string{"linux", "claude"}, isolations: either,
-			none: "no machine of its pool can take it: a lacks claude in host; m lacks linux in playpen, and linux in host"},
+			none: "no machine of its pool can take it: a lacks claude in host; m lacks linux in playpen, and lacks linux in host"},
 		"the freer of two":                       {pool: []Machine{linux("a", 3, "x", "y"), linux("b", 3, "z")}, isolations: either, want: Choice{"b", "host"}},
 		"free slots, not fewer runs":             {pool: []Machine{linux("a", 1), linux("b", 9, "x", "y")}, isolations: either, want: Choice{"b", "host"}},
 		"a tie goes by the pool's order":         {pool: []Machine{linux("b", 2, "x"), linux("a", 1)}, isolations: either, want: Choice{"b", "host"}},
@@ -46,12 +48,22 @@ func TestChoose(t *testing.T) {
 		"the project's order, not the machine's": {pool: []Machine{mac("m", 0)}, isolations: []string{"host", "playpen"}, want: Choice{"m", "host"}},
 		"the first that gives the needs":         {pool: []Machine{mac("m", 0)}, needs: []string{"nix"}, isolations: either, want: Choice{"m", "host"}},
 		"an accepted one that lacks a need":      {pool: []Machine{mac("m", 0)}, needs: []string{"nix"}, isolations: []string{"playpen"}, none: "no machine of its pool can take it: m lacks nix in playpen"},
-		"the harness says how":                   {pool: []Machine{linux("a", 0), mac("m", 0)}, needs: []string{"macos"}, want: Choice{Machine: "m"}},
-		"the harness says how, a need lacked":    {pool: []Machine{linux("", 0)}, needs: []string{"macos"}, none: "no machine of its pool can take it: this machine lacks macos"},
+		"a label does not leave the boundary": {pool: []Machine{mac("m", 0)}, labels: []string{"nix"}, isolations: either,
+			none: "no machine of its pool can take it: m lacks nix in playpen, and leaves its boundary for host only when the project's own needs ask it"},
+		"a label, where the project left it":     {pool: []Machine{mac("m", 0)}, needs: []string{"nix"}, labels: []string{"macos", "nix"}, isolations: either, want: Choice{"m", "host"}},
+		"a label, to a machine with no boundary": {pool: []Machine{mac("m", 0), linux("a", 1)}, labels: []string{"linux"}, isolations: either, want: Choice{"a", "host"}},
+		"a label, from the host to a boundary":   {pool: []Machine{mac("m", 0)}, labels: []string{"playpen"}, isolations: []string{"host", "playpen"}, want: Choice{"m", "playpen"}},
+		"one with a harness of the run's": {pool: []Machine{mac("m", 0), {Name: "b", Capabilities: []string{"host"}, Harnesses: []string{"omp"}, Max: 1, Answers: true}},
+			isolations: either, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"omp"}}, want: Choice{"b", "host"}},
+		"no harness of the run's": {pool: []Machine{mac("m", 0)}, isolations: either, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"claude"}},
+			none: "no machine of its pool can take it: m has no harness the run may start on in playpen, and leaves its boundary for host only when the project's own needs ask it"},
+		"no harness, which says how":          {pool: []Machine{mac("m", 0)}, harnesses: map[string][]string{"": {"omp"}}, none: "no machine of its pool can take it: m has no harness the run may start on"},
+		"the harness says how":                {pool: []Machine{linux("a", 0), mac("m", 0)}, needs: []string{"macos"}, want: Choice{Machine: "m"}},
+		"the harness says how, a need lacked": {pool: []Machine{linux("", 0)}, needs: []string{"macos"}, none: "no machine of its pool can take it: this machine lacks macos"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := Choose(c.pool, Want{Needs: c.needs, Isolations: c.isolations, Allows: allows})
+			got, err := Choose(c.pool, Want{Needs: c.needs, Labels: c.labels, Harnesses: c.harnesses, Isolations: c.isolations, Allows: allows})
 			if c.none == "" {
 				if err != nil || got != c.want {
 					t.Errorf("chose %+v, %v, want %+v", got, err, c.want)

@@ -157,7 +157,7 @@ environment).
 
 Something a **machine** declares it has: a system, an architecture, nix, an isolation it offers,
 a harness. A project's **needs** are capabilities, and a run goes only to a machine that has them
-all. An issue adds one with a label.
+all. An issue adds one with a label. A run starts only on a harness its machine declares.
 
 ## Pool
 

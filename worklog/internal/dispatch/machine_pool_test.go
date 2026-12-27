@@ -120,13 +120,16 @@ func TestFreshNoMachineHasIt(t *testing.T) {
 	}
 }
 
-// A batch needs what each of its members does.
+// A batch needs what each of its members does that is not finished.
 func TestFreshBatchNeeds(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.pooled(t)
 	f.members(t)
 	f.d.Tracker.(*trackertest.Fake).Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 2}, Labels: []string{"needs:macos"}})
+	f.d.Tracker.(*trackertest.Fake).Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", N: 1}, Labels: []string{"needs:linux"}})
+	f.set(t, "r-1", func(r *record.Record) { r.State = note.Done }) // finished: its needs are no longer the batch's
+	f.set(t, "batch", func(r *record.Record) { r.State = note.InReview })
 	if _, err := f.d.DispatchItem(t.Context(), date, "batch", Fresh, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -230,6 +233,113 @@ func TestFreshStaysWithItsCheckout(t *testing.T) {
 	}
 }
 
+// A record left on another machine goes back there or nowhere, whatever its project says since: with no
+// pool, no isolation and no table that is this machine too.
+func TestFreshNeverLeavesItsMachine(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		drop string
+		want string
+	}{
+		"the machine is there": {"ash", ErrElsewhere.Error()},
+		"no machine at all":    {"shirka", `its run is on machine "shirka", and the configuration has no [machine.shirka]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.pooled(t)
+			delete(f.d.Config.Machine, "ash")
+			delete(f.d.Config.Machine, c.drop)
+			p := f.d.Config.Projects.Repos["o/r"]
+			p.Pool, p.Isolation = nil, nil
+			f.d.Config.Projects.Repos["o/r"] = p
+			f.set(t, "r-11", func(r *record.Record) {
+				r.WorkIn(filepath.Join(f.root, "o", "r", "issue-11"))
+				r.Machine = "shirka"
+			})
+			_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+			if err == nil || !strings.Contains(err.Error(), c.want) || f.started() || f.rec(t, "r-11").Machine != "shirka" {
+				t.Errorf("err %v, started %v, on %q", err, f.started(), f.rec(t, "r-11").Machine)
+			}
+		})
+	}
+}
+
+// A run starts only on a harness its machine declares: another channel of its tier is taken, and with
+// none there the machine cannot take it.
+func TestFreshOnADeclaredHarness(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.pooled(t, "needs:macos")
+	glm := f.d.Config.Harness["glm"]
+	f.d.Config.Harness = map[string]config.Harness{"glm": glm, "other": glm}
+	f.d.Config.Models = []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "glm"}, {Harness: "other"}}}}
+	f.d.Config.TierMinimum = map[string]string{config.DefaultTier: "m"}
+	f.machine("ash", func(m *config.Machine) { m.Capabilities = append(m.Capabilities, "other") })
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.rec(t, "r-11"); r.Harness != "other" {
+		t.Errorf("on harness %q", r.Harness)
+	}
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	f.d.Config.Models[0].Channels = f.d.Config.Models[0].Channels[:1]
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || errors.Is(err, ErrBusy) ||
+		!strings.Contains(err.Error(), "ash has no harness the run may start on in host") {
+		t.Errorf("err %v", err)
+	}
+}
+
+// A machine that fills up between the choice and the hold is a wait, and the lock is let go.
+func TestHoldCountsAgain(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.pooled(t)
+	f.members(t)
+	f.machine("ash", func(m *config.Machine) { m.Max = 1 })
+	rec := f.rec(t, "r-11")
+	release, err := f.d.hold(t.Context(), "ash", rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	f.running(t, "r-1")
+	for range 2 {
+		if _, err := f.d.hold(t.Context(), "ash", rec); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "ash is at its cap (1/1): ^r-1") {
+			t.Errorf("err %v", err)
+		}
+	}
+}
+
+// Where a project's runs would be claimed, for bosun: what every machine that can take them gives, else
+// the environment it names.
+func TestRunEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.inEnvironment(t).SetAllows(environment.Allows{})
+	f.pooled(t)
+	cfg := f.d.Config
+	cfg.Environment = map[string]config.Environment{"box": {Kind: config.KindPlaypen}}
+	both := []string{config.KindPlaypen, config.KindHost}
+	for name, c := range map[string]struct {
+		p    config.Project
+		want string
+	}{
+		"nothing says":        {config.Project{}, ""},
+		"playpen alone":       {config.Project{Isolation: both[:1]}, environment.BySandbox},
+		"the host alone":      {config.Project{Isolation: both[1:]}, environment.None},
+		"the host, for nix":   {config.Project{Isolation: both, Needs: []string{"nix"}}, environment.None},
+		"a named playpen":     {config.Project{Isolation: both[:1], Environment: "box"}, "box"},
+		"one or the other":    {config.Project{Isolation: both, Pool: []string{"shirka", "ash"}}, ""},
+		"no machine takes it": {config.Project{Isolation: both, Needs: []string{"aarch64"}, Environment: "box"}, "box"},
+	} {
+		cfg.Projects.Repos = map[string]config.Project{"o/r": c.p}
+		if got := RunEnvironment(cfg, f.d.Environment, "o/r"); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 // A project that accepts only playpen is boxed by that alone, its harness's sandbox key or not, and one
 // whose isolation its harness says is still held to its needs once that is known.
 func TestFreshIsolation(t *testing.T) {
@@ -305,9 +415,9 @@ func TestDispatchToldByTheIsolationChosen(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.inEnvironment(t).SetAllows(environment.Allows{})
-	f.pooled(t, "needs:macos", "needs:nix")
+	f.pooled(t, "needs:macos")
 	p := f.d.Config.Projects.Repos["o/r"]
-	p.Isolation = []string{config.KindPlaypen, config.KindHost}
+	p.Isolation, p.Needs = []string{config.KindPlaypen, config.KindHost}, []string{"nix"}
 	f.d.Config.Projects.Repos["o/r"] = p
 	var told []bool
 	if _, err := f.d.DispatchTold(t.Context(), date, "r-11", func(sandboxed bool) string {

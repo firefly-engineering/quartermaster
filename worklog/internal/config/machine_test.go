@@ -72,6 +72,10 @@ isolation = ["playpen"]
 			t.Errorf("%s: works in %q, boxed %v", c.repo, p.Name, p.Boxed("claude"))
 		}
 	}
+	// The harnesses a machine declares, and all of them for one that declares none.
+	if a, b := cfg.Candidate("ash").Harnesses, cfg.Candidate("shirka").Harnesses; !slices.Equal(a, []string{"claude"}) || !slices.Equal(b, []string{"claude", "pi"}) {
+		t.Errorf("runs start on %q and %q", a, b)
+	}
 	if a, b := cfg.ClaimOf("o/r", KindPlaypen), cfg.ClaimOf("o/r", KindHost); a != "box" || b != environment.None {
 		t.Errorf("claims %q and %q", a, b)
 	}

@@ -62,6 +62,11 @@ const EnvironmentFull = "its environment has no room for another run"
 // first, which only the developer does (ADR 0032). bosun finds it as it finds EnvironmentFull.
 const EnvironmentNotReady = "its environment is not prepared for the project"
 
+// DefaultPlaypen stands for the default playpen where an environment's name would be: on the record of a
+// run no named environment was claimed for, and in what the worklog tells bosun of a project and of a
+// preflight. No environment can be named so.
+const DefaultPlaypen = "+sandbox"
+
 // MachinesBusy is what a fresh dispatch says when machines of its project's pool could take the run,
 // and each of them is at its cap or does not answer (ADR 0033). bosun finds it as EnvironmentFull.
 const MachinesBusy = "no machine of its pool is free"

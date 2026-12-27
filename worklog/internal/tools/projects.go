@@ -23,8 +23,8 @@ type ProjectConfig struct {
 	Repo     string         `json:"repo" jsonschema:"owner/repo, or <owner>/* for an owner table"`
 	Linear   *ProjectLinear `json:"linear,omitempty" jsonschema:"the project's Linear mapping, absent when its issues are its repo's"`
 	Accounts []string       `json:"accounts" jsonschema:"the accounts a fresh dispatch of the project may use (ADR 0024), sorted: its perimeter, less, when its runs may be isolated by playpen, those playpen cannot run on"`
-	// Environment is the environment the project or its owner names, of a kind the project accepts.
-	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032); absent when it names none, or one of a kind its isolation leaves out: its isolation then decides, else each harness's sandbox key"`
+	// Environment is where the project's runs work (dispatch.RunEnvironment).
+	Environment string `json:"environment,omitempty" jsonschema:"the environment its runs work in, by its name in the config (ADR 0032), or +sandbox, the default playpen, or +none, the host, when its isolation gives one of those; when its machines would not all give the same, the one the project names. Absent for none: each harness's sandbox key then decides"`
 }
 
 // ProjectsReadOutput is projects_read's result.
@@ -48,7 +48,7 @@ func (d Deps) projectsRead(_ context.Context, _ ProjectsReadInput) (ProjectsRead
 		FollowupLabel:    d.Config.Publish.FollowupLabel,
 		NeedsLabelPrefix: d.Config.Dispatch.NeedsLabelPrefix,
 	}
-	environment := func(repo string) string { name, _ := d.Config.EnvironmentOf(repo); return name }
+	environment := func(repo string) string { return dispatch.RunEnvironment(d.Config, d.Environment, repo) }
 	for _, owner := range slices.Sorted(maps.Keys(d.Config.Projects.Wildcards)) {
 		w := d.Config.Projects.Wildcards[owner]
 		v := ProjectConfig{Repo: owner + "/*", Accounts: nonNil(dispatch.RunAccounts(d.Config, d.Environment, owner+"/*")), Environment: environment(owner + "/*")}

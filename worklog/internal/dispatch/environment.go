@@ -122,8 +122,9 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 	for _, key := range cfg.Projects.Keys() {
 		harnesses := []string{""}
 		if cfg.Isolations(key) == nil {
-			harnesses = harnessesOf(cfg, key)
+			harnesses = harnessesOf(cfg, key, cfg.Models)
 		}
+		before := len(errs)
 		for _, h := range harnesses {
 			check := lacking
 			if cfg.Placed(key) {
@@ -133,15 +134,20 @@ func CheckEnvironments(cfg config.Config, envs environment.Environments) []error
 				errs = append(errs, err)
 			}
 		}
+		if cfg.Placed(key) && len(errs) == before {
+			if err := unstartable(cfg, envs, key); err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
 	return errs
 }
 
-// harnessesOf is the harnesses with a channel inside the perimeter of repo, sorted.
-func harnessesOf(cfg config.Config, repo string) []string {
+// harnessesOf is the harnesses with a channel of models inside the perimeter of repo, sorted.
+func harnessesOf(cfg config.Config, repo string, models []config.Model) []string {
 	allowed := cfg.AllowedAccounts(repo)
 	var out []string
-	for _, m := range cfg.Models {
+	for _, m := range models {
 		for _, ch := range m.Channels {
 			if allowed[cfg.Harness[ch.Harness].AccountName()] {
 				out = append(out, ch.Harness)

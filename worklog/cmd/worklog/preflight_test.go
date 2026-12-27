@@ -60,6 +60,8 @@ kind = "playpen"
 command = "other-playpen"
 [environment.open]
 kind = "host"
+[projects."o/r"]
+isolation = ["playpen"]
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -68,10 +70,16 @@ kind = "host"
 	if code != 1 || !strings.Contains(out.String(), "other-playpen") {
 		t.Errorf("code %d, stdout %q, stderr %q", code, out.String(), errb.String())
 	}
+	in := map[string]bool{}
 	for line := range strings.Lines(out.String()) {
-		if !strings.HasPrefix(line, "environment box: harness claude: ") {
+		env, _, ok := strings.Cut(line, ": harness claude: ")
+		if in[env] = true; !ok {
 			t.Errorf("line %q", line)
 		}
+	}
+	// The default playpen too, though no harness sets sandbox: the project's isolation puts runs there.
+	if len(in) != 2 || !in["environment box"] || !in["environment +sandbox"] {
+		t.Errorf("checked in %v", in)
 	}
 }
 

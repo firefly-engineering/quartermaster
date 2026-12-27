@@ -59,10 +59,14 @@ func QuotaKind(account, pool string) Kind {
 
 // PreflightKind is the kind of the event of a sandboxed harness failing its preflight:
 // `preflight-<harness>`, or `preflight-<harness>-in-<environment>` when it fails in a configured
-// environment, sanitised as [Project] does, with no repo.
+// environment, sanitised as [Project] does, or in the default playpen by a project's isolation, with no repo.
 func PreflightKind(environment, harness string) Kind {
 	k := "preflight-" + Project(harness)
-	if environment != "" {
+	switch environment {
+	case "":
+	case vocab.DefaultPlaypen: // its sign would make a `--`, which no id has, and without it is a name
+		k += "-in-default-playpen"
+	default:
 		k += "-in-" + Project(environment)
 	}
 	return Kind(k)

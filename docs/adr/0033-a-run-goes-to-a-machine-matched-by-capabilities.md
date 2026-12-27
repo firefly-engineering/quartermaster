@@ -70,7 +70,21 @@ confirm on its pull request:
 - **A run gets the first accepted isolation that gives it its needs**, not the first its machine
   offers whatever it lacks. A project that needs nix and accepts playpen, then the host, works on the
   host of a machine that offers both, as playpen does not allow nix.
-- **A record with a checkout left goes back to its machine**, in the pool still or not, and is refused
+- **Only the project's own needs do that, never a label.** On a machine whose playpen gives what the
+  project needs, a label that playpen does not satisfy makes that machine unfit; it does not drop the
+  boundary. A label may still send the run to another machine of the pool, and one that offers only
+  `host` runs it bare, as the project accepts.
+- **Accepting `host` costs a project its rework and review stages**, for all its runs, those that get
+  playpen included: the config does not load with both. The stages need a boundary, and are configured
+  per project, while the isolation is now chosen per run. Applying them to the runs that got a boundary
+  is the alternative, not taken here.
+- **A run starts only on a harness its machine declares**, and a machine with none for the run's tier
+  cannot take it. A machine that declares no harness has not said, and any may start there. A reviewer
+  is not held to it.
+- **A `vm` that is accepted and offered is chosen, and refused, until an agent can run in one**, rather
+  than passed over for the next isolation, which may be the host. `config check` names it.
+- **A record with a checkout left goes back to its machine**, in the pool still or not, whatever its
+  project says since, and is refused
   when that one can no longer take it: an unblock needs the checkout, and no run moves.
 - **A project's own `environment` beats its owner's `isolation`**, so a project that asked for a
   boundary never loses it to its owner's table.

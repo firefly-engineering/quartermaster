@@ -1496,8 +1496,50 @@ isolation = ["playpen"]
 needs = ["linux"]
 `)
 	want := `worklog config check: projects."o/boxed": no machine of its pool can take it: shirka does not offer playpen; ash lacks linux, nix in playpen
-worklog config check: projects."o/claude": no machine of its pool can take it: shirka lacks claude in host; ash lacks claude in playpen, and claude in host
+worklog config check: projects."o/claude": no machine of its pool can take it: shirka lacks claude in host; ash lacks claude in playpen, and lacks claude in host
 worklog config check: projects."p/unsaid": on harness claude, no machine of its pool can take it: ash lacks linux in host
+`
+	if code != 1 || stderr != want {
+		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
+	}
+
+	// An isolation in which no agent runs yet, and a tier whose harness no machine declares.
+	code, stderr = checkConfig(t, `[harness.claude]
+kind = "claude"
+[harness.second]
+kind = "claude"
+account = "second"
+[account.claude]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[account.second]
+model_minter = ["mint"]
+github_minter = ["mint"]
+[[model]]
+name = "small"
+channels = [{ harness = "claude" }]
+[[model]]
+name = "big"
+channels = [{ harness = "second" }]
+[tier_minimum]
+default = "small"
+architecture = "big"
+[environment.guest]
+kind = "vm"
+base = "github:me/guests#agent"
+ssh_key = "/keys/guest"
+ssh_user = "devbox"
+memory_gb = 8
+[machine.ash]
+capabilities = ["vm", "playpen", "host", "claude"]
+[projects."o/guest"]
+environment = "guest"
+isolation = ["vm", "playpen"]
+[projects."o/deep"]
+isolation = ["host"]
+`)
+	want = `worklog config check: projects."o/deep": at tier architecture, no machine of its pool can take it: ash has no harness the run may start on in host
+worklog config check: projects."o/guest": ash would isolate its runs by vm: runs in a vm are not built yet: running an agent in a guest comes next (https://github.com/firefly-engineering/quartermaster/issues/676)
 `
 	if code != 1 || stderr != want {
 		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)

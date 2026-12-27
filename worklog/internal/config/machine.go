@@ -78,14 +78,20 @@ func (c Config) Placed(repo string) bool {
 
 // Candidate is the machine called name as package placement takes it, with nothing running and
 // answering. This machine with no name has all a machine can have but what nobody said of it: its
-// system and its architecture.
+// system and its architecture. Runs start only on the harnesses a machine declares; one that declares
+// none has not said, and may start them on any.
 func (c Config) Candidate(name string) placement.Machine {
+	all := slices.Sorted(maps.Keys(c.Harness))
 	if name == "" {
 		had := append([]string{environment.NeedNix}, environment.Kinds()...)
-		return placement.Machine{Capabilities: append(had, slices.Sorted(maps.Keys(c.Harness))...), Answers: true}
+		return placement.Machine{Capabilities: append(had, all...), Harnesses: all, Answers: true}
 	}
 	m := c.Machine[name]
-	return placement.Machine{Name: name, Capabilities: m.Capabilities, Max: m.Max, Answers: true}
+	declared := slices.DeleteFunc(slices.Clone(all), func(h string) bool { return !slices.Contains(m.Capabilities, h) })
+	if len(declared) == 0 {
+		declared = all
+	}
+	return placement.Machine{Name: name, Capabilities: m.Capabilities, Harnesses: declared, Max: m.Max, Answers: true}
 }
 
 // ClaimOf is what a run of repo isolated as kind is claimed in: the environment its project names

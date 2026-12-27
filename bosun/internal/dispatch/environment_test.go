@@ -10,6 +10,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/bosun/internal/config"
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // boxed is ghCfg with each of repos in environment box.
@@ -76,6 +77,15 @@ func TestPreflightByEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "harness agy in environment box") {
 		t.Errorf("out %q", out.String())
+	}
+
+	// So is the default playpen, for a project whose isolation alone puts its runs there.
+	r.Preflight = map[string][]string{worklog.PreflightKey(vocab.DefaultPlaypen, "agy"): {"harness agy: x"}}
+	p := r.cfg.Projects["o/b"]
+	p.Environment = vocab.DefaultPlaypen
+	r.cfg.Projects["o/b"] = p
+	if r.preflightHolds("o/a", tier, "", "") || !r.preflightHolds("o/b", tier, "", "") {
+		t.Error("the default playpen's project is not held, or another is")
 	}
 }
 

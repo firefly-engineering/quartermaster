@@ -67,8 +67,8 @@ type Placed struct {
 
 // What a run claimed in no named environment is recorded with. No environment can be named so.
 const (
-	BySandbox = "+sandbox" // in the default playpen, by its harness's sandbox key
-	None      = "+none"    // in none, with no boundary
+	BySandbox = vocab.DefaultPlaypen // in the default playpen, by its harness's sandbox key or its project's isolation
+	None      = "+none"              // in none, with no boundary
 )
 
 // Named reports whether claimed, as Placed has it, is a configured environment's name, or was.

@@ -114,6 +114,7 @@ func TestTemplateEventCloses(t *testing.T) {
 	}{
 		{"dispatched", func(*staleTicks) {}, nil, true},
 		{"refused at the cap, which comes after", func(s *staleTicks) { s.n.failDisp = map[string]error{"r-1": fullEnv("r-1")} }, nil, true},
+		{"no machine free, which may be asked first", func(s *staleTicks) { s.n.failDisp = map[string]error{"r-1": busyMachines("r-1")} }, nil, false},
 		{"nothing ready", func(s *staleTicks) { s.gh = trackertest.New(s.t) }, nil, true},
 		{"switched off", func(s *staleTicks) { s.cfg, s.off = ghCfg(3), []string{"o/r"} }, nil, true},
 		{"still missing", func(s *staleTicks) { s.n.failDisp = map[string]error{"r-1": notReady("r-1", "o/r")} }, nil, false},

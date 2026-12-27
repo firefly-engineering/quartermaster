@@ -68,7 +68,8 @@ func TestProjectsRead(t *testing.T) {
       "accounts": [
         "claude",
         "omp"
-      ]
+      ],
+      "environment": "+none"
     },
     {
       "repo": "acme/web",

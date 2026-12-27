@@ -60,7 +60,7 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 	}
 	made := false
 	out, err := d.launch(ctx, &launch{
-		id: rec.ID, repo: r.Repo, ws: ws, claimed: rec.Environment, pane: rec.Pane, prevWS: first,
+		id: rec.ID, repo: r.Repo, ws: ws, claimed: rec.Environment, machine: machineOf(d.Config, rec), pane: rec.Pane, prevWS: first,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true, role: config.RoleRework,
 		readOnly: []string{first}, files: r.Files, prompt: text + "\n\n" + r.About + "\n\n" + ClosingRework(),
 		prepare: func(channel.Resolved) (bool, error) {
