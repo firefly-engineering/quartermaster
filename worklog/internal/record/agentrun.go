@@ -69,6 +69,9 @@ type AgentRun struct {
 	// has either.
 	Gate            string
 	ReviewerStopped string
+	// Refusal is what the question of a run in PhaseRefused is made of, nil for one refused before
+	// the record kept it. No other phase has it.
+	Refusal *runlog.Refusal
 	// Branches are the branches the publisher pushed for the record's run, bottom of the stack
 	// first: a later report of the run may update them, and no one else's (spec §9.2).
 	Branches []string
@@ -119,7 +122,13 @@ func (a *AgentRun) WorkIn(ws string) {
 // Reach has the run get as far as p. gate and reviewerStopped are what stops its publish, "" for
 // nothing (Gate).
 func (a *AgentRun) Reach(p Phase, gate, reviewerStopped string) {
-	a.Phase, a.Gate, a.ReviewerStopped = p, gate, reviewerStopped
+	a.Phase, a.Gate, a.ReviewerStopped, a.Refusal = p, gate, reviewerStopped, nil
+}
+
+// Refuse is Reach of PhaseRefused, with f what the question it asks is made of.
+func (a *AgentRun) Refuse(gate, reviewerStopped string, f *runlog.Refusal) {
+	a.Reach(PhaseRefused, gate, reviewerStopped)
+	a.Refusal = f
 }
 
 // Turn has the run go to stage s.
@@ -149,7 +158,7 @@ const maxEarlier = 100
 // run's alone: the marker, which the next claim replaces, the checkouts on disk with their environments, the branches
 // pushed with the gates forced for them, and the follow-ups, which are issues.
 func (a *AgentRun) endDropping() {
-	a.Phase, a.Stage, a.Gate, a.ReviewerStopped = "", "", "", ""
+	a.Phase, a.Stage, a.Gate, a.ReviewerStopped, a.Refusal = "", "", "", "", nil
 	a.Report = "" // any report in the checkout is the next run's
 	a.ReviewRound, a.Recommendations, a.AdviceNotKept, a.Earlier, a.Rework = 0, nil, 0, nil, nil
 	a.Decisions = nil // the next run asks anew (ADR 0030)
@@ -219,7 +228,7 @@ func (a *AgentRun) closed() {
 // settle drops what the phase, the marker and the checkouts no longer allow. open is the record's.
 func (a *AgentRun) settle(open bool) {
 	if a.Phase != PhaseRefused {
-		a.ReviewerStopped = ""
+		a.ReviewerStopped, a.Refusal = "", nil
 		if a.Phase != PhaseRefusedReport && !a.AwaitsPublisher() {
 			a.Gate = ""
 		}
@@ -268,7 +277,7 @@ func (a *AgentRun) waits(summary string) {
 
 // refusedBy is a refused publish whose gate, and why its reviewer stopped, only summary says.
 func (a *AgentRun) refusedBy(summary string) {
-	a.Phase = PhaseRefused
+	a.Phase, a.Refusal = PhaseRefused, nil
 	rest, ok := strings.CutPrefix(summary, RefusedPrefix+" ")
 	if !ok {
 		return
@@ -294,6 +303,7 @@ func (a *AgentRun) clone() AgentRun {
 	c.Recommendations = slices.Clone(a.Recommendations)
 	c.Earlier = slices.Clone(a.Earlier)
 	c.Decisions = slices.Clone(a.Decisions)
+	c.Refusal = a.Refusal.Clone()
 	if a.Rework != nil {
 		rw := *a.Rework
 		c.Rework = &rw
@@ -343,6 +353,7 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 		{KeyRecs, &a.Recommendations, "a list of recommendations"},
 		{KeyEarlier, &a.Earlier, "a list of recommendations"},
 		{KeyDecisions, &a.Decisions, "a list of the run's decisions"},
+		{KeyRefusal, &a.Refusal, "a mapping of the refusal"},
 	} {
 		if v := value(m, k.key); v != nil && !isNull(v) {
 			if err := v.Decode(k.into); err != nil {

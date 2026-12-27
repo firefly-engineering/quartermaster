@@ -58,7 +58,7 @@ var schema = []string{
 	record.KeyState, record.KeyKind, record.KeyTitle, record.KeyRepo, record.KeyRef, record.KeyBatch, record.KeyTier, record.KeyRoute,
 	record.KeyLabels, record.KeySummary, record.KeyPR, record.KeyLinks, record.KeyNext, record.KeyRun, record.KeyPane,
 	record.KeyWS, record.KeyModel, record.KeyHarness, record.KeyReport, record.KeyPhase, record.KeyStage, record.KeyOldPublish,
-	record.KeyBranch, record.KeyForced, record.KeyGate, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
+	record.KeyBranch, record.KeyForced, record.KeyGate, record.KeyRefusal, record.KeyBlocked, record.KeySince, record.KeyCreated, record.KeyClosed, record.KeyChanged, record.KeyDone,
 }
 
 // The views tell kinds apart by the `kind` property: no view reads a file name (ADR 0021).
@@ -124,7 +124,8 @@ func TestEveryFilterNamesOnlySchemaProperties(t *testing.T) {
 		check := func(where, expr string) {
 			t.Helper()
 			for _, name := range properties(strings.ReplaceAll(expr, thisDate, "file")) {
-				if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" && name != "date" && name != "relative" && name != "mtime" {
+				if !slices.Contains(schema, name) && name != "file" && name != "formula" && name != "link" && name != "if" && name != "properties" && name != "date" && name != "relative" && name != "mtime" &&
+					!slices.Contains([]string{"map", "value", "join", "toString", "isEmpty"}, name) {
 					t.Errorf("%s %s: %q names %q, which is not a record property", cfgName, where, expr, name)
 				}
 			}
@@ -268,7 +269,7 @@ func TestChoiceFormulas(t *testing.T) {
 	if f, want := action(), `if(`+refusal+`, link(run + "--send-back", "↩ send back"), link(run, `; !strings.Contains(f, want) {
 		t.Errorf("action:\n%s\nlacks\n%s", f, want)
 	}
-	if f, want := ask(), `if(`+refusal+`, "Send it back" + if(`+gates+`, ", or publish it anyway", "") + ". " + if(summary.isEmpty(), "", summary), `; !strings.HasPrefix(f, want) {
+	if f, want := ask(), `if(`+refusal+`, if(refusal.isEmpty(), "Send it back" + if(`+gates+`, ", or publish it anyway", "") + ". " + if(summary.isEmpty(), "", summary), `; !strings.HasPrefix(f, want) {
 		t.Errorf("ask:\n%s\nlacks\n%s", f, want)
 	}
 }

@@ -266,7 +266,7 @@ func dashVerb(args []string, stdout, stderr io.Writer, h host) int {
 func dashOptions(cfg config.Config, h host) dash.Options {
 	d := deps(cfg, h)
 	vault := filepath.Join(cfg.Vault.Repo, cfg.Vault.Dir)
-	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Now: h.now,
+	return dash.Options{Read: d.DashboardView, Sources: d.DashboardSources(), Diff: d.RefusedDiff, Now: h.now,
 		Vault: vault, Invocable: func() error { return actsOn(vault, h) }, Note: actsBy(cfg.File, h),
 		Command: func(args []string) (string, error) {
 			if h.exe == "" {

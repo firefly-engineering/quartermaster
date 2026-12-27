@@ -18,8 +18,7 @@ import (
 	"strings"
 )
 
-// A value is nil for an absent property, a bool, a float64, a string, or one of these. A list or a
-// mapping of a note's is kept as YAML gives it, and an operation can tell only that it is there.
+// A value is nil for an absent property, a bool, a float64, a string, or one of these.
 type (
 	// Date is a date as written, "mtime" for a file's last change.
 	Date string
@@ -31,6 +30,7 @@ type (
 		Props map[string]any
 	}
 	object map[string]any
+	list   []any
 )
 
 // Env is what an expression is evaluated in.
@@ -39,6 +39,8 @@ type Env struct {
 	This     Note            // the note that embeds the base
 	Files    map[string]Note // the notes file() finds, by path
 	Formulas map[string]Expr // the base's formulas
+
+	value *any // in map(), the element at hand
 }
 
 // Expr is a parsed expression.
@@ -298,7 +300,12 @@ func (p *parser) primary() node {
 			return f.eval(env)
 		}
 	}
-	return func(env Env) any { return env.File.Props[t.text] }
+	return func(env Env) any {
+		if t.text == "value" && env.value != nil {
+			return *env.value
+		}
+		return env.File.Props[t.text]
+	}
 }
 
 // property is the name after `of.`. What `this` has beside its note's properties is unknown.
@@ -325,6 +332,17 @@ func (p *parser) call(of string, args ...node) node {
 				return args[1](env)
 			}
 			return args[2](env)
+		}
+	}
+	if of == ".map" && len(args) == 2 {
+		return func(env Env) any {
+			var out list
+			for _, v := range as[list]("map()", args[0](env)) {
+				in := env
+				in.value = &v
+				out = append(out, args[1](in))
+			}
+			return out
 		}
 	}
 	f, ok := functions[of]
@@ -373,6 +391,8 @@ var functions = map[string]struct {
 			return a[0] == nil || a[0] == ""
 		case float64, Date:
 			return false
+		case object:
+			return len(a[0].(object)) == 0
 		}
 		refuse("isEmpty() of %#v", a[0])
 		return nil
@@ -382,6 +402,16 @@ var functions = map[string]struct {
 	}},
 	".replace": {3, 3, func(_ Env, a []any) any {
 		return strings.ReplaceAll(as[string]("replace()", a[0]), as[string]("replace()", a[1]), as[string]("replace()", a[2]))
+	}},
+	".toString": {1, 1, func(_ Env, a []any) any {
+		return strconv.FormatFloat(as[float64]("toString()", a[0]), 'f', -1, 64)
+	}},
+	".join": {2, 2, func(_ Env, a []any) any {
+		var out []string
+		for _, v := range as[list]("join()", a[0]) {
+			out = append(out, as[string]("join()", v))
+		}
+		return strings.Join(out, as[string]("join()", a[1]))
 	}},
 	".relative": {1, 1, func(_ Env, a []any) any { return "since " + string(as[Date]("relative()", a[0])) }},
 	".inFolder": {2, 2, func(_ Env, a []any) any {

@@ -1,6 +1,7 @@
 package dash
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -36,7 +37,8 @@ type program struct {
 	dialog *dialog          // nil when nothing is asked
 	runs   []*run           // the commands invoked, the oldest first; dismiss and start forget those of no use
 	drafts map[string]draft // by record
-	said   string           // why the last key did nothing, "" when it did
+	diffs  diffs
+	said   string // why the last key did nothing, "" when it did
 }
 
 // opened is the record whose detail is shown, kept as last read when the vault has it no more or it
@@ -44,6 +46,7 @@ type program struct {
 type opened struct {
 	record *record.Record
 	row    viewmodel.Row
+	diff   *diff  // nil for none
 	stale  string // why record is not what the vault has now, "" when it is
 	lines  []line
 	top    int
@@ -64,7 +67,9 @@ type (
 )
 
 func newModel(o Options) *program {
-	return &program{o: o, width: o.Width, height: o.Height, drafts: map[string]draft{}}
+	m := &program{o: o, width: o.Width, height: o.Height, drafts: map[string]draft{}}
+	m.diffs.ctx, m.diffs.stop = context.WithCancel(context.Background())
+	return m
 }
 
 // Init implements tea.Model.
@@ -189,7 +194,7 @@ func (m *program) draw() { m.page = pageOf(m.view, m.o.Now(), m.width) }
 
 func (m *program) drawOpened() {
 	o := m.opened
-	o.lines = detailOf(o.record, o.row, m.o.Now(), m.width)
+	o.lines = detailOf(o.record, o.row, o.diff, m.o.Now(), m.width)
 	if o.stale != "" {
 		o.lines = append([]line{{text: fit("! this record is "+o.stale+"; this is how it was", m.width), style: alert, row: -1}}, o.lines...)
 	}
@@ -335,7 +340,13 @@ func (m *program) update(msg tea.Msg) tea.Cmd {
 		return m.next()
 	case readMsg:
 		m.took(msg)
-		return m.next()
+		cmd := m.readDiff()
+		if m.opened != nil {
+			m.drawOpened()
+		}
+		return tea.Batch(m.next(), cmd)
+	case diffMsg:
+		m.tookDiff(msg.diff)
 	case endMsg:
 		m.finished(msg.run)
 	case editedMsg:
@@ -415,7 +426,9 @@ func (m *program) key(k string) tea.Cmd {
 		if m.chosen < len(m.page.rows) {
 			row := m.page.rows[m.chosen].row
 			m.opened = &opened{record: m.records[row.ID], row: row}
+			cmd := m.readDiff()
 			m.drawOpened()
+			return cmd
 		}
 	}
 	return nil

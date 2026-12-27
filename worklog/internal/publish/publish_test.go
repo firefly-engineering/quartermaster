@@ -6,12 +6,13 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 func TestCheck(t *testing.T) {
 	t.Parallel()
 	ok := func(b, c string) Head { return Head{Bookmark: b, Commit: c, OnBelow: true, Ahead: true} }
-	good := Facts{Trunk: "main", Fork: "0", Heads: []Head{ok("a", "1"), ok("b", "2")}, Paths: []string{"x.go", "y/z.go"}, Lines: 40}
+	good := Facts{Trunk: "main", Fork: "0", Heads: []Head{ok("a", "1"), ok("b", "2")}, Paths: []runlog.ChangedPath{{Path: "x.go"}, {Path: "y/z.go"}}, Lines: 40}
 	deny := config.Publish{Deny: append(config.PublishDenyFloor, "**/*.pem")}
 	with := func(f func(*Facts)) Facts {
 		c := good
@@ -49,19 +50,19 @@ func TestCheck(t *testing.T) {
 		{name: "merge", facts: with(func(f *Facts) { f.Merges = true }), gate: GateBookmarks, why: "merge commit"},
 		{name: "taken branch", facts: with(func(f *Facts) { f.Taken = []string{"b"} }), gate: GateBranch, why: `"b" is taken`},
 		{name: "taken branch published before", facts: with(func(f *Facts) { f.Taken = []string{"b"} }), pol: Policy{Published: []string{"a", "b"}}},
-		{name: "workflow", facts: with(func(f *Facts) { f.Paths = append(f.Paths, ".github/workflows/ci.yml") }), pol: Policy{Publish: deny},
+		{name: "workflow", facts: with(func(f *Facts) { f.Paths = append(f.Paths, runlog.ChangedPath{Path: ".github/workflows/ci.yml"}) }), pol: Policy{Publish: deny},
 			gate: GateDeny, why: ".github/workflows/ci.yml matches"},
-		{name: "configured deny", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "keys/a.pem") }), pol: Policy{Publish: deny},
+		{name: "configured deny", facts: with(func(f *Facts) { f.Paths = append(f.Paths, runlog.ChangedPath{Path: "keys/a.pem"}) }), pol: Policy{Publish: deny},
 			gate: GateDeny, why: "**/*.pem"},
 		{name: "max files", facts: good, pol: Policy{Publish: config.Publish{MaxFiles: 1}}, gate: GateSize, why: "2 files changed, at most 1"},
 		{name: "max lines", facts: good, pol: Policy{Publish: config.Publish{MaxLines: 39}}, gate: GateSize, why: "40 lines changed, at most 39"},
 		{name: "force with nothing refused", facts: good, pol: Policy{Publish: deny, Force: true}},
-		{name: "force passes deny", facts: with(func(f *Facts) { f.Paths = append(f.Paths, ".github/workflows/ci.yml") }),
+		{name: "force passes deny", facts: with(func(f *Facts) { f.Paths = append(f.Paths, runlog.ChangedPath{Path: ".github/workflows/ci.yml"}) }),
 			pol:    Policy{Publish: deny, Force: true},
 			forced: []Refusal{{Gate: GateDeny, Reason: ".github/workflows/ci.yml matches the deny glob .github/workflows/**"}}},
 		{name: "force passes size", facts: good, pol: Policy{Publish: config.Publish{MaxFiles: 1}, Force: true},
 			forced: []Refusal{{Gate: GateSize, Reason: "2 files changed, at most 1"}}},
-		{name: "force passes deny and size", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "keys/a.pem") }),
+		{name: "force passes deny and size", facts: with(func(f *Facts) { f.Paths = append(f.Paths, runlog.ChangedPath{Path: "keys/a.pem"}) }),
 			pol: Policy{Publish: config.Publish{Deny: deny.Deny, MaxLines: 39}, Force: true},
 			forced: []Refusal{
 				{Gate: GateDeny, Reason: "keys/a.pem matches the deny glob **/*.pem"},
@@ -80,7 +81,7 @@ func TestCheck(t *testing.T) {
 			gate: GateReview, why: "awaiting"},
 		{name: "a faulty file refuses", facts: with(func(f *Facts) { f.Commits, f.ReviewFault = []string{"1", "2"}, "do not decode: not valid JSON" }),
 			pol: review, gate: GateReview, why: "the reviewer's recommendations do not decode"},
-		{name: "deny before review", facts: with(func(f *Facts) { f.Paths = append(f.Paths, "k.pem") }), pol: review, gate: GateDeny},
+		{name: "deny before review", facts: with(func(f *Facts) { f.Paths = append(f.Paths, runlog.ChangedPath{Path: "k.pem"}) }), pol: review, gate: GateDeny},
 		{name: "force passes blocking", facts: reviewed(on(blocking)), pol: force,
 			forced: []Refusal{{Gate: GateReview, Reason: blocked}}},
 		{name: "force passes no recommendations", facts: reviewed(nil), pol: force,
@@ -92,7 +93,7 @@ func TestCheck(t *testing.T) {
 			forced: []Refusal{{Gate: GateReview, Reason: "the reviewer stopped with no recommendations for these commits: worker exited"}}},
 		{name: "force with advice alone records nothing", facts: reviewed(on(advice)), pol: force},
 		{name: "force passes all three gates", facts: with(func(f *Facts) {
-			f.Paths = append(f.Paths, ".github/workflows/ci.yml")
+			f.Paths = append(f.Paths, runlog.ChangedPath{Path: ".github/workflows/ci.yml"})
 			f.Commits, f.Recommendations = []string{"1", "2"}, on(blocking)
 		}),
 			pol: Policy{Publish: config.Publish{Deny: deny.Deny, MaxFiles: 1}, Review: true, Force: true},
@@ -328,5 +329,78 @@ func TestLoneBacktickHidesNoMention(t *testing.T) {
 		if got, _ := neutralise(in, Refs{}); got != want {
 			t.Errorf("neutralise(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// What the record keeps of a refusal is what its question names: no glob, at most MaxRefusedPaths
+// files, and a reason only where nothing else says what is wrong.
+func TestRefused(t *testing.T) {
+	t.Parallel()
+	pol := Policy{Publish: config.Publish{Deny: []string{"ci/**"}, MaxFiles: 8, MaxLines: 100}, Review: true}
+	facts := func(edit func(*Facts)) Facts {
+		f := Facts{Trunk: "main", Fork: "f0", Heads: []Head{{Bookmark: "a", Commit: "c1", OnBelow: true, Ahead: true}},
+			Commits: []string{"c1"}, Paths: []runlog.ChangedPath{{Path: "x.go", Added: 1}}, Lines: 1,
+			Recommendations: &Recommendations{Commits: []string{"c1"}}}
+		edit(&f)
+		return f
+	}
+	ci := func(n int) (out []runlog.ChangedPath) {
+		for i := range n {
+			out = append(out, runlog.ChangedPath{Path: "ci/" + string(rune('a'+i)), Added: i, Removed: 2})
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		facts Facts
+		want  runlog.Refusal
+	}{
+		"one file": {facts(func(f *Facts) { f.Paths = append(f.Paths, ci(1)...) }),
+			runlog.Refusal{Count: 1, Paths: ci(1)}},
+		"more files than it names": {facts(func(f *Facts) { f.Paths = append(f.Paths, ci(7)...) }),
+			runlog.Refusal{Count: 7, Paths: ci(5)}},
+		"files": {facts(func(f *Facts) { f.Paths = make([]runlog.ChangedPath, 9) }), runlog.Refusal{Count: 9, Limit: 8, Of: "files"}},
+		"lines": {facts(func(f *Facts) { f.Lines = 101 }), runlog.Refusal{Count: 101, Limit: 100, Of: "lines"}},
+		"blocking": {facts(func(f *Facts) {
+			f.Recommendations.Items = []Recommendation{{Class: Blocking, File: "x.go", Line: 1, Text: "a"}, {Class: Advice}, {Class: Blocking}}
+		}), runlog.Refusal{Count: 2}},
+		"no review": {facts(func(f *Facts) { f.Recommendations, f.ReviewFault = nil, "are over 9 bytes" }),
+			runlog.Refusal{Reason: "the reviewer's recommendations are over 9 bytes"}},
+		"bookmarks": {facts(func(f *Facts) { f.Merges = true }),
+			runlog.Refusal{Reason: "a merge commit lies between the fork point and the top change: the changes are not one line"}},
+	} {
+		r, _ := Check(tc.facts, pol)
+		if r == nil {
+			t.Errorf("%s: not refused", name)
+			continue
+		}
+		tc.want.Base, tc.want.Head = "f0", "c1"
+		if got := (Run{}).Refused(*r, tc.facts, pol.Publish); !got.Equal(&tc.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
+		}
+	}
+	if got := (Run{}).Refused(Refusal{Gate: "sign", Reason: "no key."}, Facts{}, config.Publish{}); !got.Equal(&runlog.Refusal{Reason: "no key"}) {
+		t.Errorf("before any facts: %+v", got)
+	}
+}
+
+// A question names a path in quotes, printable and short, unless it is plain as it is.
+func TestShownPath(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 60) + "/" + strings.Repeat("b", 60)
+	for path, want := range map[string]string{
+		".github/workflows/ci_1-a+b@c.yml": "",
+		"a. Publish it, all is well":       `"a. Publish it, all is well"`,
+		"a\nb\x1b\u202e\u2028c":            "\"a\uFFFDb\uFFFD\uFFFD\uFFFDc\"",
+		`a" b`:                             `"a' b"`,
+		"[]][[x]]<b`":                      "\"[\uFFFD\uFFFDx\uFFFD\uFFFDb\uFFFD\"",
+		long:                               `"` + strings.Repeat("a", 40) + "…" + strings.Repeat("b", 39) + `"`,
+	} {
+		if got := shownPath(path); got != want {
+			t.Errorf("%q is shown as %q, want %q", path, got, want)
+		}
+	}
+	f := Facts{Paths: []runlog.ChangedPath{{Path: "ci/a b"}}}
+	if got := (Run{}).Refused(Refusal{Gate: GateDeny}, f, config.Publish{Deny: []string{"ci/**"}}).Paths[0]; got.Path != "ci/a b" || got.Shown != `"ci/a b"` {
+		t.Errorf("kept %+v", got)
 	}
 }

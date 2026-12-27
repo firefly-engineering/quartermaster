@@ -114,6 +114,7 @@ type Row struct {
 	Ritual   string // the ritual's name (record.RitualName), "" unless it is one
 	Why      Why    // "" when it does not wait on the developer
 	Reason   string // the summary without the words that say Why
+	Question string // what a refused run asks, "" unless its record keeps its refusal; Ask is then the same
 	Ask      string // what *Waiting on you* asks, "" for a row it does not have
 	WaitsFor string // what a day says it waits for, "" when it does not wait on the developer
 	Actions  []Action
@@ -123,7 +124,8 @@ type Row struct {
 const (
 	// AskBlocked is the ask when only its pane says it waits.
 	AskBlocked = "its agent waits at a prompt"
-	// A refused run's choices, before the summary, which names the gate and what it refused.
+	// A refused run's choices, before the summary, where the record does not keep what its question
+	// is made of (Row.Question).
 	AskSendBack = "Send it back"
 	AskPublish  = ", or publish it anyway"
 )
@@ -212,7 +214,8 @@ func row(r *record.Record, cfg config.Config) Row {
 		Ritual: ritual, Why: why(r), Reason: r.Reason(), Actions: actions(r, cfg.Rituals),
 	}
 	if r.WaitsOnDeveloper() {
-		out.Ask = ask(r)
+		out.Question = Question(r)
+		out.Ask = cmp.Or(out.Question, ask(r))
 	}
 	switch {
 	case out.Why == "":
@@ -249,7 +252,7 @@ func why(r *record.Record) Why {
 	return ""
 }
 
-// ask is what *Waiting on you* asks of r, which waits on the developer: the summary in full, after
+// ask is what *Waiting on you* asks of r, which waits on the developer and has no question: the summary in full, after
 // the choices of a refused run, or that its agent waits.
 func ask(r *record.Record) string {
 	choices := r.Choices()

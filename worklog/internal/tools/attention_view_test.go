@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
@@ -71,6 +72,19 @@ func TestAttentionPrintsAsItDid(t *testing.T) {
 	}
 	if got.String() != attentionGolden {
 		t.Errorf("attention prints\n%s\nwant\n%s", got.String(), attentionGolden)
+	}
+}
+
+// A refused run that keeps its refusal is listed with the question it asks.
+func TestAttentionAsksTheQuestion(t *testing.T) {
+	t.Parallel()
+	d := sendDeps(t, map[string]string{"r": recordSrc(t, "r", attended["refused"]+"refusal: {count: 1, paths: [{path: ci.yml, added: 6, removed: 0}]}\n", "", "")}, newFakeRex(t))
+	out, err := d.attention(t.Context(), AttentionInput{})
+	if err != nil || len(out.Async) != 1 {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if got := out.Async[0].Text; !strings.HasPrefix(got, "This run changed 1 file agents may not change without you: ci.yml (+6 -0). Publish it") {
+		t.Errorf("asks %q", got)
 	}
 }
 

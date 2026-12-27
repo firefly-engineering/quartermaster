@@ -9,6 +9,27 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+// nested is v with what a mapping or a list holds as the evaluator has it.
+func nested(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		o := object{}
+		for k, x := range v {
+			o[k] = nested(x)
+		}
+		return o
+	case []any:
+		l := make(list, len(v))
+		for i, x := range v {
+			l[i] = nested(x)
+		}
+		return l
+	case int:
+		return float64(v)
+	}
+	return v
+}
+
 // Properties are the properties of the note src as Obsidian has them: what its frontmatter says,
 // with none of the worklog's reading of it.
 func Properties(src string) (map[string]any, error) {
@@ -34,7 +55,7 @@ func Properties(src string) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		out[key] = v
+		out[key] = nested(v)
 	}
 	return out, nil
 }

@@ -159,7 +159,7 @@ func (m *program) submit(d *dialog) tea.Cmd {
 // developer chose was for the other.
 func (m *program) changed(d *dialog) bool {
 	now := m.rowOf(d.row.ID)
-	if now.Summary == d.row.Summary || len(now.Actions) == 0 {
+	if now.Summary == d.row.Summary && now.Question == d.row.Question || len(now.Actions) == 0 {
 		return false
 	}
 	d.row, d.chosen = now, min(d.chosen, len(now.Actions)-1)
@@ -503,7 +503,7 @@ func (m *program) dialogLines(d *dialog) (lines []line, fits bool) {
 	switch d.kind {
 	case menu:
 		add(heading, fit(d.row.ID+": "+title, m.width))
-		add(plain, clean(d.row.Summary))
+		add(plain, clean(cmp.Or(d.row.Question, d.row.Summary)))
 		if d.say != "" {
 			add(alert, "! "+d.say)
 		}
@@ -517,11 +517,11 @@ func (m *program) dialogLines(d *dialog) (lines []line, fits bool) {
 	case confirm:
 		add(heading, clean(d.action.Label)+" "+d.row.ID+"? y: yes, n: no")
 		add(plain, title)
-		add(plain, clean(d.row.Summary))
+		add(plain, clean(cmp.Or(d.row.Question, d.row.Summary)))
 		add(plain, d.action.Consequence())
 	case input:
 		add(heading, fit(clean(d.action.Label)+" "+d.row.ID+": "+title, m.width))
-		add(plain, clean(d.row.Summary))
+		add(plain, clean(cmp.Or(d.row.Question, d.row.Summary)))
 	}
 	if d.say != "" && d.kind != menu {
 		add(alert, "! "+d.say)

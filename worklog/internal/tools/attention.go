@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -42,8 +43,8 @@ type AsyncView struct {
 	Title   string `json:"title"`
 	State   string `json:"state"`
 	Stage   string `json:"stage,omitempty" jsonschema:"which agent's turn the item's run is at: implement, rework, review, respond or publish; absent with no run"`
-	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, the gate and why in text (worklog publish <id> --force passes deny, size and review); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
-	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled, exited or publish refused: the item's summary, without its leading question:, stuck:, stalled:, worker exited: or publish refused:; why ritual: the check's reason"`
+	Why     string `json:"why" jsonschema:"question: a WAITING item asking something; stuck: a WAITING item whose dispatch escalated; stalled: a WAITING item whose fresh worker went idle without moving it (text starting report skipped: names why a sandboxed run's report was refused), its pane is what jump takes; exited: a WAITING item whose fresh worker is gone without moving it; publish refused: a sandboxed run whose changes the publisher refused, what it asks in text (worklog publish <id> --force passes deny, size and review); decision, triage, ritual or event: an open record with that label (a due ritual, an event of a tick)"`
+	Text    string `json:"text,omitempty" jsonschema:"why question, stuck, stalled or exited: the item's summary, without its leading question:, stuck:, stalled: or worker exited:; why publish refused: the question it asks, with what was changed and what each choice does, or for a record refused before it kept that, the summary without publish refused:; why ritual: the check's reason"`
 	Ref     string `json:"ref,omitempty" jsonschema:"why triage or stuck: the issue the item's title links, owner/repo#N or <workspace>/<TEAM>-<N>, where it has one"`
 	Tier    string `json:"tier,omitempty" jsonschema:"why stuck: the item's tier, which routes a fresh dispatch"`
 	Pane    string `json:"pane,omitempty" jsonschema:"the pane its marker records, where known: what jump takes"`
@@ -109,7 +110,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		case viewmodel.WhyBlocked:
 			continue // in_session has it, from rex
 		case viewmodel.WhyRefused:
-			v.Text = r.Reason
+			v.Text = cmp.Or(r.Question, r.Reason)
 			for _, a := range r.Actions {
 				if a.Verb == viewmodel.VerbSendBack || a.Verb == viewmodel.VerbPublishAnyway {
 					v.Choices = append(v.Choices, a.Label)

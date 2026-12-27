@@ -114,12 +114,84 @@ type Decision struct {
 // Same reports whether o is of the same decision, about the same round.
 func (d Decision) Same(o Decision) bool { return d.Name == o.Name && d.Round == o.Round }
 
-// The gates a refused run may be published past, whose names its record keeps.
+// The gates the publisher refuses a run at, whose names its record keeps. The first three are those
+// it may be published past.
 const (
-	GateDeny   = "deny"
-	GateSize   = "size"
-	GateReview = "review" // judges the recommendations, only when the run has a review stage
+	GateDeny      = "deny"
+	GateSize      = "size"
+	GateReview    = "review" // judges the recommendations, only when the run has a review stage
+	GateBookmarks = "bookmarks"
+	GateBranch    = "branch"
+	GateProject   = "project"
+	GateFormat    = "format"
+	GateSign      = "sign"
 )
+
+// Refusal is what the question a refused run asks needs beside its gate, as the record keeps it.
+// Each gate sets its own part.
+type Refusal struct {
+	// Paths are the files the deny gate refused, at most MaxRefusedPaths of them, and Count all of
+	// them. Of the size gate Count is what is over Limit, counted in Of; of the review gate it is the
+	// open blocking recommendations.
+	Paths []ChangedPath `yaml:"paths,omitempty"`
+	Count int           `yaml:"count,omitempty"`
+	Limit int           `yaml:"limit,omitempty"`
+	Of    string        `yaml:"of,omitempty"` // OfFiles or OfLines
+	// Reason is what is wrong, in plain text with no gate's name, where no other field says it.
+	Reason string `yaml:"reason,omitempty"`
+	Also   `yaml:",inline"`
+	// Base and Head are the commits the refused changes lie between: the run's fork point with trunk,
+	// and its top change. "" when it was refused before they were known.
+	Base string `yaml:"base,omitempty"`
+	Head string `yaml:"head,omitempty"`
+}
+
+// Also is what a force past the gate that refused a run would pass besides it, so that the question
+// hides none of it. The gate itself is not in it.
+type Also struct {
+	Oversize   bool `yaml:"oversize,omitempty"`   // the size gate refuses too
+	Blocking   bool `yaml:"blocking,omitempty"`   // its reviewer's blocking recommendations are open
+	Unreviewed bool `yaml:"unreviewed,omitempty"` // it is to be reviewed, and these changes were not
+}
+
+// MaxRefusedPaths is how many files a Refusal names.
+const MaxRefusedPaths = 5
+
+// What the size gate counts.
+const (
+	OfFiles = "files"
+	OfLines = "lines"
+)
+
+// ChangedPath is a file a run changed, with the lines added and removed, which a binary one has none
+// of.
+type ChangedPath struct {
+	Path string `yaml:"path"`
+	// Shown is Path as a question names it, quoted, printable and shortened; "" when Path itself is.
+	Shown   string `yaml:"shown,omitempty"`
+	Added   int    `yaml:"added"`
+	Removed int    `yaml:"removed"`
+	Binary  bool   `yaml:"binary,omitempty"`
+}
+
+// Clone is a deep copy, nil for nil.
+func (r *Refusal) Clone() *Refusal {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.Paths = slices.Clone(r.Paths)
+	return &c
+}
+
+// Equal reports whether r and o say the same.
+func (r *Refusal) Equal(o *Refusal) bool {
+	if r == nil || o == nil {
+		return r == o
+	}
+	return slices.Equal(r.Paths, o.Paths) && r.Count == o.Count && r.Limit == o.Limit && r.Of == o.Of &&
+		r.Reason == o.Reason && r.Also == o.Also && r.Base == o.Base && r.Head == o.Head
+}
 
 // ForceGates are the gates `worklog publish --force` passes.
 var ForceGates = []string{GateDeny, GateSize, GateReview}

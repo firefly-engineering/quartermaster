@@ -14,11 +14,13 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/ghstack"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/signing"
 )
 
@@ -38,9 +40,9 @@ const HeldPrefix = "publish held:"
 
 // The gates the publisher refuses at outside publish.Check's.
 const (
-	gateProject = "project"
-	gateFormat  = "format"
-	gateSign    = "sign"
+	gateProject = runlog.GateProject
+	gateFormat  = runlog.GateFormat
+	gateSign    = runlog.GateSign
 )
 
 // publish publishes rep's changes for rec, o's record as o leaves it so far, and adds to o what
@@ -69,6 +71,9 @@ func (d Deps) publish(ctx context.Context, o *outcome, rec *record.Record, membe
 	case errors.As(err, &refusal):
 		o.moves(note.Waiting, RefusedPrefix+" "+refusal.Error())
 		o.phase, o.publish, o.gate = record.PhaseRefused, PublishRefused, refusal.Gate
+		if o.refusal == nil { // refused before the gates judged it, or after
+			o.refusal = publish.Run{}.Refused(*refusal, publish.Facts{}, config.Publish{})
+		}
 		return ""
 	case errors.As(err, &gone):
 		o.stale = true
@@ -144,7 +149,12 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 		judged.Reach(record.PhaseAwaiting, "", "")
 	}
 	atWork := o.report != "" || rec.State == note.InProgress // a report applied now moves it back there
-	run, err := d.standing(ctx, judged, members, p, atWork, ask.Force, &facts)
+	force := ask.Force
+	if force && ask.Head != "" && facts.Top() != ask.Head {
+		force = false
+		o.warnings = append(o.warnings, "its changes are not the ones the refusal was about any more: the gates judged them again")
+	}
+	run, err := d.standing(ctx, judged, members, p, atWork, force, &facts)
 	if err != nil {
 		return step, false, err
 	}
@@ -187,6 +197,7 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 		o.round = step.Round
 	case publish.DoRefuse:
 		o.stage, o.reviewerStopped = step.Stage, step.ReviewerStopped
+		o.refusal = run.Refused(*step.Refusal, facts, d.Publish(p.repo))
 		return step, false, step.Refusal
 	case publish.DoPublish:
 		o.stage = step.Stage
@@ -750,13 +761,13 @@ func rebase(jj func(...string) (string, error), fork, base, top, bookmark string
 // fork point with trunk, to top, with git's numstat on the project's store: NUL-separated and with
 // renames split into a deletion and an addition, so a path moved out of a denied directory
 // counts too. No external diff or textconv runs.
-func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]string, int, error) {
+func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]runlog.ChangedPath, int, error) {
 	b, err := d.Git(ctx, "--git-dir", gitDir, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z",
 		fork, top)
 	if err != nil {
 		return nil, 0, err
 	}
-	var paths []string
+	var paths []runlog.ChangedPath
 	lines := 0
 	for _, rec := range strings.Split(string(b), "\x00") {
 		added, rest, ok := strings.Cut(rec, "\t")
@@ -767,12 +778,17 @@ func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]string,
 		if !ok {
 			continue
 		}
-		paths = append(paths, path)
-		for _, n := range []string{added, removed} {
-			if v, err := strconv.Atoi(n); err == nil { // "-" for a binary file
-				lines += v
+		c := runlog.ChangedPath{Path: path, Binary: added == "-"}
+		if !c.Binary {
+			if c.Added, err = strconv.Atoi(added); err == nil {
+				c.Removed, err = strconv.Atoi(removed)
+			}
+			if err != nil {
+				return nil, 0, fmt.Errorf("git's numstat of %q: %w", path, err)
 			}
 		}
+		paths = append(paths, c)
+		lines += c.Added + c.Removed
 	}
 	return paths, lines, nil
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
@@ -263,11 +264,45 @@ func jumps() string {
 	return fmt.Sprintf("(%s.isEmpty() == false && %s && !%s)", record.KeyPane, blocked(), refused())
 }
 
-// ask is what a row of *Waiting on you* asks: the summary in full, after the choices of a refused
-// run, or viewmodel.AskBlocked.
+// ask is what a row of *Waiting on you* asks: the question of a refused run, or its choices and the
+// summary in full where the record does not keep its refusal, else the summary, or
+// viewmodel.AskBlocked.
 func ask() string {
-	return fmt.Sprintf("if(%s, %q + if(%s, %q, \"\") + \". \" + %s, if(%s, %s, %q))",
-		chooses(), viewmodel.AskSendBack, forceable(), viewmodel.AskPublish, textOf(record.KeySummary), asks(), record.KeySummary, viewmodel.AskBlocked)
+	old := fmt.Sprintf("%q + if(%s, %q, \"\") + \". \" + %s", viewmodel.AskSendBack, forceable(), viewmodel.AskPublish, textOf(record.KeySummary))
+	return fmt.Sprintf("if(%s, %s, if(%s, %s, %q))", chooses(), question(old), asks(), record.KeySummary, viewmodel.AskBlocked)
+}
+
+// question is the twin of the view model's: what a refused run asks, by its gate, or the expression
+// old where its record does not keep what that needs.
+func question(old string) string {
+	of := func(key string) string { return fmt.Sprintf("%s[%q]", record.KeyRefusal, key) }
+	has := func(key string) string { return of(key) + ".isEmpty() == false" }
+	gate := func(g string) string { return fmt.Sprintf("%s == %q", record.KeyGate, g) }
+	count, one := of("count")+".toString()", of("count")+" == 1"
+	flag := func(key, text string) string { return fmt.Sprintf(`if(%s == true, %q, "")`, of(key), text) }
+	const does = viewmodel.AskPublishDoes + viewmodel.AskSendBackDoes
+	both := fmt.Sprintf("%s + %s + %s + %q", flag("oversize", viewmodel.AskOversize), flag("blocking", viewmodel.AskBlocking),
+		flag("unreviewed", viewmodel.AskUnreviewed), does)
+
+	paths := fmt.Sprintf(`%s.map(if(value["shown"].isEmpty(), value["path"], value["shown"]) + if(value["binary"] == true, " (binary)", " (+" + value["added"].toString() + " -" + value["removed"].toString() + ")")).join(", ") + if(%s > %d, %q, "")`,
+		of("paths"), of("count"), runlog.MaxRefusedPaths, viewmodel.AskOthers)
+	deny := fmt.Sprintf("if(%s, %q, %q + %s + %q) + %s + if(%s, %q, %q) + %s", one,
+		viewmodel.AskDenyOne, viewmodel.AskDeny, count, viewmodel.AskDenyMany, paths, one, viewmodel.AskDenyOneOr, viewmodel.AskDenyOr, both)
+	size := fmt.Sprintf(`%q + %s + " " + %s + %q + %s.toString() + %q + %s`,
+		viewmodel.AskSize, count, of("of"), viewmodel.AskSizeLimit, of("limit"), viewmodel.AskSizeOr, both)
+	review := fmt.Sprintf("if(%s, %q, %s + %q)", one, viewmodel.AskReviewOne+does, count, viewmodel.AskReviewMany+does)
+
+	expr := old
+	for _, h := range slices.Backward(viewmodel.HardGates) {
+		expr = fmt.Sprintf("if(%s && %s, %q + %s + %q, %s)", gate(h.Gate), has("reason"),
+			h.Words, of("reason"), viewmodel.AskHardOr+viewmodel.AskSendBackDoes, expr)
+	}
+	expr = fmt.Sprintf("if(%s && %s, %q + %s + %q, %s)", gate(runlog.GateReview), has("reason"),
+		viewmodel.AskUnread, of("reason"), viewmodel.AskUnreadOr+does, expr)
+	for _, g := range []struct{ gate, text string }{{runlog.GateReview, review}, {runlog.GateSize, size}, {runlog.GateDeny, deny}} {
+		expr = fmt.Sprintf("if(%s && %s, %s, %s)", gate(g.gate), has("count"), g.text, expr)
+	}
+	return fmt.Sprintf("if(%s.isEmpty(), %s, %s)", record.KeyRefusal, old, expr)
 }
 
 // age is how long ago a record started to wait. A waiting record or an event written before

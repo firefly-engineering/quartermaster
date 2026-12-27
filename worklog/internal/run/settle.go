@@ -23,6 +23,8 @@ type Ask struct {
 	// its worker is not looked at.
 	Publish bool
 	Force   bool // past the deny, size and review gates
+	// Head is the top commit a Force is for, "" for any: the gates judge others as with no Force.
+	Head string
 }
 
 // tool names the mutations made for a, in the vault's commits.
