@@ -271,8 +271,8 @@ func (c Client) PaneGet(ctx context.Context, id string) (Pane, error) {
 	return v.Pane, err
 }
 
-// WorkspaceCreate is `rex new <label> -c <cwd>`: a session with one shell. It returns that
-// shell's pane. rex new shows the session in no app.
+// WorkspaceCreate is `rex new <label> -c <cwd>`: a session with one shell, started where rex starts
+// one when cwd is "". It returns that shell's pane. rex new shows the session in no app.
 func (c Client) WorkspaceCreate(ctx context.Context, cwd, label string) (Pane, error) {
 	var r struct {
 		Session string `json:"session_id"`
@@ -281,7 +281,11 @@ func (c Client) WorkspaceCreate(ctx context.Context, cwd, label string) (Pane, e
 			Blocks []string `json:"block_ids"`
 		} `json:"initial_windows"`
 	}
-	if err := c.json(ctx, &r, "new", label, "-c", cwd, "--json"); err != nil {
+	args := []string{"new", label}
+	if cwd != "" {
+		args = append(args, "-c", cwd)
+	}
+	if err := c.json(ctx, &r, append(args, "--json")...); err != nil {
 		return Pane{}, err
 	}
 	if r.Session == "" || len(r.Windows) == 0 || len(r.Windows[0].Blocks) == 0 {
@@ -730,6 +734,9 @@ func (c Client) run(ctx context.Context, args ...string) ([]byte, error) {
 
 // verb is the call args make, as `api call session.list` or `window new`, which errors name it by.
 func verb(args []string) string {
+	if len(args) >= 2 && args[0] == serverFlag {
+		args = args[2:]
+	}
 	switch {
 	case len(args) >= 3 && args[0] == "api":
 		return strings.Join(args[:3], " ")

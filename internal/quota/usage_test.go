@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 )
 
 const testToken = "sk-ant-oat-SECRET"
@@ -17,7 +19,7 @@ const testToken = "sk-ant-oat-SECRET"
 func tokenScript(t *testing.T, body string) []string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	if err := exectest.WriteScript(path, body+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	return []string{path}

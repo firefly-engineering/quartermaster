@@ -41,10 +41,12 @@ import (
 	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // Playpen prepares sandboxed runs. The caller resolves every field.
@@ -54,6 +56,16 @@ type Playpen struct {
 	// Host is jj and git, and the environment playpen and nix run with too, whose PATH the
 	// harness's program is looked up on.
 	Host hosttools.Tools
+	// prepareOn is where Prepare runs its programs and writes the run's directory and the closure
+	// cache; nil is this one, with Host's programs.
+	//
+	// shortcut: only the local machine works, so only tests set it. The agent's state and the skills
+	// copied into it, the checks of a checkout and a shared store, and the lookup of the harness's
+	// program are this machine's whatever prepareOn is, so another would get half a run; an old login,
+	// for one, is removed there while the new state is seeded here. Move them,
+	// https://github.com/firefly-engineering/quartermaster/issues/722, before a playpen runs on
+	// another, and export it then.
+	prepareOn machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
 	Dir string
@@ -166,14 +178,14 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 			return nil, err
 		}
 	}
-	agy := r.agy()
+	m, agy := p.machine(), r.agy()
 	if agy {
 		// A login the removed `worklog sandbox login` kept is a real Google refresh token.
 		old, err := oldLogin(p.Agents, r.AccountName)
 		if err != nil {
 			return nil, err
 		}
-		if err := os.RemoveAll(old); err != nil {
+		if err := machine.Remove(ctx, m, old); err != nil {
 			return nil, fmt.Errorf("removing the old kept login of account %s: %w", r.AccountName, err)
 		}
 	}
@@ -186,7 +198,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
 	}
-	if err := os.MkdirAll(run, 0o755); err != nil {
+	if err := machine.MkdirAll(ctx, m, run); err != nil {
 		return nil, err
 	}
 	// A reviewer gets no devshell, since it only reads (ADR 0029), and no identity, since it commits
@@ -201,18 +213,18 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if jjConfig, err = writeJJConfig(filepath.Join(run, "jj.toml"), name, email); err != nil {
+		if jjConfig, err = writeJJConfig(ctx, m, filepath.Join(run, "jj.toml"), name, email); err != nil {
 			return nil, err
 		}
 		if !jjRepo {
-			if gitConfig, err = writeGitConfig(filepath.Join(run, "gitconfig"), name, email); err != nil {
+			if gitConfig, err = writeGitConfig(ctx, m, filepath.Join(run, "gitconfig"), name, email); err != nil {
 				return nil, err
 			}
 		}
 	}
 	launch, wrapDir := exe, ""
 	if agy {
-		if launch, err = writeWrapper(run, exe); err != nil {
+		if launch, err = writeWrapper(ctx, m, run, exe); err != nil {
 			return nil, err
 		}
 		wrapDir = wrapperDir(run)
@@ -227,10 +239,10 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, err
 	}
 	file := filepath.Join(run, "policy.yaml")
-	if err := writeFile(file, doc, 0o444); err != nil {
+	if err := m.WriteFile(ctx, file, doc, 0o444); err != nil {
 		return nil, err
 	}
-	if _, err := hosttools.Run(ctx, "playpen", hosttools.Program(p.Exe, p.Host.Env), "", "check", "--policy", file); err != nil {
+	if _, err := p.run(ctx, "playpen", p.Exe, "", "check", "--policy", file); err != nil {
 		return nil, fmt.Errorf("the generated policy %s: %w", file, err)
 	}
 	agent := "claude"
@@ -248,7 +260,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 // toolchain is the union of the devshells of r, a worker's run, each with a GC root in run, the
 // run's directory. A union with no VCS tool of the project's on its PATH is refused.
 func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo bool) (closureOf, error) {
-	rev, show, err := checkout.Trunk(ctx, p.Host, r.Project)
+	rev, show, err := checkout.Trunk(ctx, p.tools(), r.Project)
 	if err != nil {
 		return closureOf{}, err
 	}
@@ -384,12 +396,15 @@ func missingTool(path string, tools []string) string {
 	return ""
 }
 
+// maxClosure bounds a cached closure, some hundred bytes for each of its store paths.
+const maxClosure = 64 << 20
+
 // closure is the closure of devshell sh, with a GC root at root. The project's own flake at rev is
 // cached by the hash of its lock; a reference is resolved by nix and cached by the locked
 // revision it resolved to, when it has one (a rev or a narHash).
 func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root string) (closureOf, error) {
 	nix := func(args ...string) (string, error) {
-		return hosttools.Run(ctx, "nix", hosttools.Program(p.Nix, p.Host.Env), p.Dir, args...)
+		return p.run(ctx, "nix", p.Nix, p.Dir, args...)
 	}
 	system := p.system()
 	var flake, cache string
@@ -421,10 +436,13 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 		}
 	}
 	var c closureOf
-	if b, err := os.ReadFile(cache); cache != "" && err == nil && json.Unmarshal(b, &c) == nil && c.Out != "" {
-		// A closure collected since it was cached is built again below.
-		if _, err := nix("build", "--quiet", "--out-link", root, c.Out); err == nil {
-			return c, nil
+	if cache != "" {
+		// One that cannot be read is made again.
+		if b, err := p.machine().CopyOut(ctx, cache, maxClosure); err == nil && json.Unmarshal(b, &c) == nil && c.Out != "" {
+			// A closure collected since it was cached is built again below.
+			if _, err := nix("build", "--quiet", "--out-link", root, c.Out); err == nil {
+				return c, nil
+			}
 		}
 	}
 	out, err := nix("build", "--quiet", "--out-link", root, "--print-out-paths", flake+".inputDerivation")
@@ -459,10 +477,10 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 	if err != nil {
 		return closureOf{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
+	if err := machine.MkdirAll(ctx, p.machine(), filepath.Dir(cache)); err != nil {
 		return closureOf{}, err
 	}
-	return c, writeFile(cache, b, 0o644)
+	return c, p.machine().WriteFile(ctx, cache, b, 0o644)
 }
 
 // hostSystem is this host's nix system, as aarch64-darwin.
@@ -481,9 +499,9 @@ func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bo
 		var v string
 		var err error
 		if jjRepo {
-			v, err = hosttools.Run(ctx, "jj", p.Host.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
+			v, err = p.run(ctx, "jj", "jj", project, "-R", project, "--ignore-working-copy", "config", "get", key)
 		} else {
-			v, err = hosttools.Run(ctx, "jj", p.Host.JJ, runDir, "config", "get", key)
+			v, err = p.run(ctx, "jj", "jj", runDir, "config", "get", key)
 		}
 		if err != nil {
 			return "", fmt.Errorf("the jj identity of a sandboxed run: %w", err)
@@ -501,7 +519,7 @@ func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bo
 
 // writeJJConfig writes the run's read-only jj config at path: the developer's identity and
 // unsigned commits, since no key is reachable inside.
-func writeJJConfig(path, name, email string) (string, error) {
+func writeJJConfig(ctx context.Context, m machine.Machine, path, name, email string) (string, error) {
 	var b bytes.Buffer
 	if err := toml.NewEncoder(&b).Encode(map[string]any{
 		"user":    map[string]string{"name": name, "email": email},
@@ -509,7 +527,7 @@ func writeJJConfig(path, name, email string) (string, error) {
 	}); err != nil {
 		return "", err
 	}
-	return path, writeFile(path, b.Bytes(), 0o444)
+	return path, m.WriteFile(ctx, path, b.Bytes(), 0o444)
 }
 
 // gitEscaper escapes the characters git-config(1) interprets inside a double-quoted value; UTF-8
@@ -524,10 +542,10 @@ var gitEscaper = strings.NewReplacer(
 
 // writeGitConfig writes the run's read-only git config at path: the developer's identity and
 // unsigned commits, since no key is reachable inside.
-func writeGitConfig(path, name, email string) (string, error) {
+func writeGitConfig(ctx context.Context, m machine.Machine, path, name, email string) (string, error) {
 	body := fmt.Sprintf("[user]\n\tname = \"%s\"\n\temail = \"%s\"\n[commit]\n\tgpgsign = false\n",
 		gitEscaper.Replace(name), gitEscaper.Replace(email))
-	return path, writeFile(path, []byte(body), 0o444)
+	return path, m.WriteFile(ctx, path, []byte(body), 0o444)
 }
 
 // The policy document's tables (playpen docs/spec.md §10.3), the ones quartermaster writes.
@@ -742,7 +760,7 @@ func (p Playpen) seed(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFile(filepath.Join(dir, "settings.json"), b, 0o644); err != nil {
+	if err := machine.ReplaceFile(filepath.Join(dir, "settings.json"), b, 0o644); err != nil {
 		return err
 	}
 	if p.Home == "" {
@@ -778,7 +796,7 @@ func setTrue(file string, perm fs.FileMode, keys ...string) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(file, b, perm)
+	return machine.ReplaceFile(file, b, perm)
 }
 
 // refresh replaces dst with a copy of src, symlinks dereferenced; a src that is gone removes dst.
@@ -841,48 +859,37 @@ func Refusal(screen []byte) string {
 // lookPath is name's absolute path: name itself when it holds a slash, else the first
 // executable of that name on env's PATH.
 func lookPath(name string, env []string) (string, error) {
-	if strings.ContainsRune(name, '/') {
-		return name, nil
-	}
-	for _, dir := range filepath.SplitList(pathOf(env)) {
-		if !filepath.IsAbs(dir) {
-			continue
-		}
-		p := filepath.Join(dir, name)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("%s not found on PATH: a sandboxed run names its program by its absolute path", name)
-}
-
-// pathOf is env's PATH, the last one set.
-func pathOf(env []string) string {
-	var path string
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
-			path = v
-		}
-	}
-	return path
-}
-
-// writeFile writes b to path through a temporary file renamed into place, with mode perm, so a
-// read-only file can be written again.
-func writeFile(path string, b []byte, perm fs.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	path, err := command.LookPath(name, env)
 	if err != nil {
-		return err
+		return "", fmt.Errorf("%w: a sandboxed run names its program by its absolute path", err)
 	}
-	defer func() { _ = os.Remove(tmp.Name()) }() // gone once renamed
-	if _, err := tmp.Write(b); err != nil {
-		return errors.Join(err, tmp.Close())
+	return path, nil
+}
+
+// machine is where a run is prepared.
+func (p Playpen) machine() machine.Machine {
+	if p.prepareOn != nil {
+		return p.prepareOn
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	return machine.Local(p.Host)
+}
+
+// run runs program, a name or a path, "" for one not found, named what in errors, with args in dir
+// on the machine, and returns its stdout.
+func (p Playpen) run(ctx context.Context, what, program, dir string, args ...string) (string, error) {
+	if program == "" {
+		return "", command.NotFound(what)
 	}
-	if err := os.Chmod(tmp.Name(), perm); err != nil {
-		return err
+	out, err := p.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
+	return string(out), command.Failure(what, args[:min(len(args), 3)], err)
+}
+
+// tools are jj and git run on the machine, for what takes the host's.
+func (p Playpen) tools() hosttools.Tools {
+	on := func(program string) hosttools.Exec {
+		return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+			return p.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
+		}
 	}
-	return os.Rename(tmp.Name(), path)
+	return hosttools.Tools{JJ: on("jj"), Git: on("git")}
 }

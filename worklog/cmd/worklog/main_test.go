@@ -856,8 +856,8 @@ func TestQuotaMeterUsageCommand(t *testing.T) {
 	reset := now.Add(150 * time.Minute)
 	bin := t.TempDir()
 	script := filepath.Join(bin, "claude-usage")
-	body := "#!/bin/sh\nprintf '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":20,\"resets_at\":" + strconv.FormatInt(reset.Unix(), 10) + "}}}'\n"
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+	body := "printf '{\"rate_limits\":{\"five_hour\":{\"used_percentage\":20,\"resets_at\":" + strconv.FormatInt(reset.Unix(), 10) + "}}}'\n"
+	if err := exectest.WriteScript(script, body); err != nil {
 		t.Fatal(err)
 	}
 	h.lookPath = func(name string) (string, error) {
@@ -893,7 +893,7 @@ func TestQuotaMeterTokenCommand(t *testing.T) {
 	t.Cleanup(srv.Close)
 	h.usage = srv.URL
 	script := filepath.Join(t.TempDir(), "claude-token")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\necho tok\n"), 0o755); err != nil {
+	if err := exectest.WriteScript(script, "echo tok\n"); err != nil {
 		t.Fatal(err)
 	}
 	h.lookPath = func(name string) (string, error) {

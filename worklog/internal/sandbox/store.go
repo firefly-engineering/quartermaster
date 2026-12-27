@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // A workspace run shares the main checkout's store read-write, and that store holds files git
@@ -97,7 +97,7 @@ func isDir(path string) bool {
 func (p Playpen) protect(ctx context.Context, r Run) error {
 	// jj writes config-id, and moves a config.toml of the store to the developer's own config,
 	// now, so that no later jj finds one to move.
-	if _, err := hosttools.Run(ctx, "jj", p.Host.JJ, r.Project, "-R", r.Project, "--ignore-working-copy", "config", "path", "--repo"); err != nil {
+	if _, err := p.run(ctx, "jj", "jj", r.Project, "-R", r.Project, "--ignore-working-copy", "config", "path", "--repo"); err != nil {
 		return err
 	}
 	legacy := filepath.Join(r.Project, ".jj", "repo", "config.toml")
@@ -138,5 +138,5 @@ func ensure(path string, jjLink bool) error {
 			return err
 		}
 	}
-	return writeFile(path, content, 0o644)
+	return machine.ReplaceFile(path, content, 0o644)
 }

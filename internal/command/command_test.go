@@ -30,7 +30,7 @@ func TestDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 	var exit *ExitError
-	if err := <-exited; !errors.As(err, &exit) || exit.Message() != "out\nerr" {
+	if err := <-exited; !errors.As(err, &exit) || exit.Code != 3 || exit.Message() != "out\nerr" {
 		t.Errorf("ended with %v", err)
 	}
 	if err, open := <-exited; err != nil || open {
@@ -75,9 +75,13 @@ func TestDirAndEnv(t *testing.T) {
 // Message is standard error, else standard output, trimmed.
 func TestExitError(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, body, want string }{
-		{"stderr", "echo out; echo ' err ' >&2; exit 1\n", "err"},
-		{"stdout", "echo ' out '; exit 2\n", "out"},
+	for _, tc := range []struct {
+		name, body, want string
+		code             int
+	}{
+		{"stderr", "echo out; echo ' err ' >&2; exit 1\n", "err", 1},
+		{"stdout", "echo ' out '; exit 2\n", "out", 2},
+		{"a signal", "echo out; kill -9 $$\n", "out", 137},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +92,9 @@ func TestExitError(t *testing.T) {
 			}
 			if got := strings.Join(exit.Args, " "); got != "a b" {
 				t.Errorf("Args = %q, want %q", got, "a b")
+			}
+			if exit.Code != tc.code {
+				t.Errorf("Code = %d, want %d", exit.Code, tc.code)
 			}
 			if got := exit.Message(); got != tc.want {
 				t.Errorf("Message() = %q, want %q", got, tc.want)
@@ -162,5 +169,39 @@ func TestCallDetached(t *testing.T) {
 		if out, err := c.Run(t.Context()); err != nil || strings.TrimSpace(string(out)) != want {
 			t.Errorf("detached %v: %q, %v, want %s", detached, out, err, want)
 		}
+	}
+}
+
+// TestCallGroup ends a child with everything it started once the context ends, though the child itself
+// has exited and left another that holds its output.
+func TestCallGroup(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	c := Call{Path: script(t, "sleep 20 &\n"), Env: []string{"PATH=/usr/bin:/bin"}, Group: true}
+	start := time.Now()
+	_, _ = c.Run(ctx) // the child ended well: whether that is an error is not what is asked
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("returned after %v", d)
+	}
+}
+
+// TestLookPath finds the first executable on the last PATH set, skips relative directories, and looks
+// in the others given after it.
+func TestLookPath(t *testing.T) {
+	t.Parallel()
+	p := script(t, "")
+	dir, env := filepath.Dir(p), []string{"PATH=/none", "PATH=.:" + t.TempDir()}
+	if got, err := LookPath("fake", append(env, "PATH=.:"+dir)); err != nil || got != p {
+		t.Errorf("on PATH: %q, %v", got, err)
+	}
+	if got, err := LookPath("fake", env, dir); err != nil || got != p {
+		t.Errorf("after PATH: %q, %v", got, err)
+	}
+	if got, err := LookPath("./fake", nil); err != nil || got != "./fake" {
+		t.Errorf("a path: %q, %v", got, err)
+	}
+	if _, err := LookPath("fake", env); !errors.Is(err, NotFound("fake")) {
+		t.Errorf("nowhere: %v", err)
 	}
 }

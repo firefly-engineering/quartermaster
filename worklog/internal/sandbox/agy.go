@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
@@ -59,22 +60,19 @@ login="$dir/antigravity-oauth-token-unified"
   chmod 600 "$login" "$login-session"
 )
 export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
-exec ` + shellQuote(exe) + ` "$@"
+exec ` + machine.Quote(exe) + ` "$@"
 `)
 }
 
-// shellQuote is s as one sh word: single-quoted, each ' closed, escaped and reopened.
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
 // writeWrapper writes the launch wrapper of an agy run that execs exe into run's wrapper
 // directory, read-only, and returns its path.
-func writeWrapper(run, exe string) (string, error) {
+func writeWrapper(ctx context.Context, m machine.Machine, run, exe string) (string, error) {
 	dir := wrapperDir(run)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := machine.MkdirAll(ctx, m, dir); err != nil {
 		return "", err
 	}
 	path := filepath.Join(dir, wrapperName)
-	return path, writeFile(path, wrapper(exe), 0o555)
+	return path, m.WriteFile(ctx, path, wrapper(exe), 0o555)
 }
 
 // oldLogin is where the removed `worklog sandbox login` kept account's login: a profile's agent

@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // An agy run's policy has no HOME and no home area, grants the wrapper's directory and the
@@ -116,11 +119,10 @@ func TestWrapper(t *testing.T) {
 	t.Parallel()
 	bin := t.TempDir()
 	prog := filepath.Join(bin, "it's agy") // a quote and a space in the path
-	writeT(t, prog, "#!/bin/sh\nprintf '%s|' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" \"$(umask)\" \"$@\"\n")
-	if err := os.Chmod(prog, 0o755); err != nil {
+	if err := exectest.WriteScript(prog, "printf '%s|' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" \"$(umask)\" \"$@\"\n"); err != nil {
 		t.Fatal(err)
 	}
-	wrap, err := writeWrapper(t.TempDir(), prog)
+	wrap, err := writeWrapper(t.Context(), machine.Local(hosttools.Tools{}), t.TempDir(), prog)
 	if err != nil {
 		t.Fatal(err)
 	}

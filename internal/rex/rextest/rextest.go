@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -77,6 +78,10 @@ type State struct {
 	// focus call pushes the one it leaves, and focus_history.reverse pops. Both start empty.
 	Focused string
 	History []string
+	// Home is the home directory of the server's machine, which stands in for it: `run` runs its
+	// command for real, with Home as HOME and Path as PATH, and `cp` copies to and from it.
+	// "" is a server that does neither.
+	Home, Path string
 }
 
 // File is a file's path and its text.
@@ -181,9 +186,10 @@ func (s *State) find(id string) (sess, blk int) {
 type Fake struct {
 	Bin string // its executable, for where a path to rex goes
 
-	mu    sync.Mutex
-	state State
-	calls []string
+	mu      sync.Mutex
+	state   State
+	calls   []string
+	running map[string]*exec.Cmd // what `run` runs, by its window's tab id, which closing it ends
 }
 
 // New is a fake with no session, its executable written in a directory of its own and served
@@ -242,10 +248,10 @@ func (f *Fake) serve(req *os.File) {
 				return
 			}
 		}
-		out, err := f.call(args)
+		out, err := f.call(context.Background(), args)
 		code, stderr := 0, []byte(nil)
 		if exit := (*rex.ExitError)(nil); errors.As(err, &exit) {
-			code, stderr = 1, exit.Stderr
+			out, code, stderr = exit.Stdout, cmp.Or(exit.Code, 1), exit.Stderr
 		} else if err != nil {
 			code, stderr = 3, []byte(err.Error()+"\n")
 		}
@@ -263,7 +269,7 @@ func (f *Fake) serve(req *os.File) {
 func (f *Fake) Client() rex.Client { return rex.Client{Run: f.Run, Tick: time.Millisecond} }
 
 // Run answers one rex call, as a rex.Runner.
-func (f *Fake) Run(_ context.Context, args ...string) ([]byte, error) { return f.call(args) }
+func (f *Fake) Run(ctx context.Context, args ...string) ([]byte, error) { return f.call(ctx, args) }
 
 // Edit changes f's state through edit.
 func (f *Fake) Edit(edit func(*State)) {
@@ -288,6 +294,10 @@ func (f *Fake) Edit(edit func(*State)) {
 //	new <label> <cwd>
 //	window new <session> <label> <cwd>
 //	window run <session> <label> <cwd> <argv, space-joined>
+//	run <session> <argv, space-joined>
+//	cp <source> <destination>
+//
+// One made on a server by name, with -S, starts with `-S <server> `.
 func (f *Fake) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -298,7 +308,11 @@ func (f *Fake) Calls() []string {
 func (f *Fake) Writes() string {
 	var w strings.Builder
 	for _, c := range f.Calls() {
-		if name, _, _ := strings.Cut(c, " "); !slices.Contains(reads, name) {
+		words := strings.Fields(c)
+		if words[0] == "-S" {
+			words = words[2:]
+		}
+		if name := words[0]; !slices.Contains(reads, name) {
 			w.WriteString(c + "\n")
 		}
 	}
@@ -318,14 +332,23 @@ var reads = []string{"session.list", "session.list_blocks", "process", "program_
 // call answers args as rex would: its standard output, or a *rex.ExitError whose standard
 // error ends as rex's CLI ends one, `(status=<n> code=<code>)`. Any other error is a call the
 // fake does not know.
-func (f *Fake) call(args []string) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	s := &f.state
+func (f *Fake) call(ctx context.Context, args []string) ([]byte, error) {
 	c, err := parse(args)
 	if err != nil {
 		return nil, err
 	}
+	out, err := f.answer(c, args)
+	if err != nil || c.name != "run" {
+		return out, err
+	}
+	return f.wait(ctx, c, args, out)
+}
+
+// answer acts out c, whose arguments are args, and starts what a run runs.
+func (f *Fake) answer(c call, args []string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := &f.state
 	if c.name == "window run" && c.session == "" {
 		// No -s: rex's selected session, the focused pane's, else the only one.
 		if sid, _, ok := strings.Cut(s.Focused, "/"); ok {
@@ -351,18 +374,115 @@ func (f *Fake) call(args []string) ([]byte, error) {
 	gone := func(code string) error {
 		return &rex.ExitError{Args: args, Stderr: []byte("Error: " + c.name + " failed (status=404 code=" + code + ")\n")}
 	}
-	return answer(s, c, gone, fail)
+	switch c.name {
+	case "cp":
+		return nil, f.copy(c, args)
+	case "run":
+		return f.start(c, gone)
+	}
+	out, err := answer(s, c, gone, fail)
+	if tab := c.session + "/" + c.target; err == nil && c.name == "close" && f.running[tab] != nil {
+		_ = syscall.Kill(-f.running[tab].Process.Pid, syscall.SIGKILL)
+	}
+	return out, err
+}
+
+// copy is `rex cp`, whose rules are cp's.
+func (f *Fake) copy(c call, args []string) error {
+	home := f.state.Home
+	if home == "" {
+		return errors.New("rextest: cp on a server with no Home")
+	}
+	there := func(path string) string {
+		p, ok := strings.CutPrefix(path, ":")
+		if ok && !filepath.IsAbs(p) {
+			return filepath.Join(home, p)
+		}
+		return p
+	}
+	flags := "-fpH"
+	if c.recursive {
+		flags = "-fRpH"
+	}
+	if out, err := exec.Command("cp", flags, there(c.text), there(c.target)).CombinedOutput(); err != nil {
+		return &rex.ExitError{Args: args, Code: 1, Stderr: out}
+	}
+	return nil
+}
+
+// start starts what c, a run, runs, in a process group and a window of its own, and is the answer rex
+// gives before it waits.
+func (f *Fake) start(c call, gone func(string) error) ([]byte, error) {
+	s := &f.state
+	i := s.session(c.session)
+	if i < 0 {
+		return nil, gone("session_not_found")
+	}
+	if s.Home == "" {
+		return nil, errors.New("rextest: run on a server with no Home")
+	}
+	n := s.next()
+	cmd := exec.Command(c.argv[0], c.argv[1:]...)
+	cmd.Env, cmd.Dir = []string{"HOME=" + s.Home, "PATH=" + s.Path}, s.Home
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	s.Sessions[i].Blocks = append(s.Sessions[i].Blocks, Block{ID: "p" + n, Window: "t" + n})
+	if f.running == nil {
+		f.running = map[string]*exec.Cmd{}
+	}
+	f.running[c.session+"/t"+n] = cmd
+	return []byte(`{"window_id":"t` + n + `","block_ids":["p` + n + `"]}`), nil
+}
+
+// wait waits for what c, a run whose answer is made, runs, whose window then closes. When ctx ends
+// first, rex is what ends: the window stays, with what runs in it.
+func (f *Fake) wait(ctx context.Context, c call, args []string, made []byte) ([]byte, error) {
+	var in struct {
+		Window string `json:"window_id"`
+	}
+	if err := json.Unmarshal(made, &in); err != nil {
+		return nil, err
+	}
+	tab := c.session + "/" + in.Window
+	f.mu.Lock()
+	cmd := f.running[tab]
+	f.mu.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.running, tab)
+		if i := f.state.session(c.session); i >= 0 {
+			sess := &f.state.Sessions[i]
+			sess.Blocks = slices.DeleteFunc(sess.Blocks, func(b Block) bool { return b.Window == in.Window })
+		}
+		done <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, &rex.ExitError{Args: args, Code: 137, Stdout: made}
+	case err := <-done:
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			return nil, &rex.ExitError{Args: args, Code: exit.ExitCode(), Stdout: made}
+		}
+		return made, err
+	}
+}
+
+// next numbers the next session, window or block.
+func (s *State) next() string {
+	if s.Next == 0 {
+		s.Next = 9
+	}
+	s.Next++
+	return strconv.Itoa(s.Next - 1)
 }
 
 // answer acts out c on s.
 func answer(s *State, c call, gone func(string) error, fail func(string) error) ([]byte, error) {
-	next := func() string {
-		if s.Next == 0 {
-			s.Next = 9
-		}
-		s.Next++
-		return strconv.Itoa(s.Next - 1)
-	}
 	switch c.name {
 	case "session.list":
 		type session struct {
@@ -385,7 +505,7 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		sid, blk, _ := strings.Cut(last, "/")
 		return json.Marshal(map[string]any{"reversed": true, "session_id": sid, "block_id": blk})
 	case "new":
-		id := "w" + next()
+		id := "w" + s.next()
 		s.Sessions = append(s.Sessions, Session{ID: id, Label: c.label, Blocks: []Block{{ID: "p1", Window: "t1", Cwd: c.cwd}}})
 		return []byte(`{"session_id":"` + id + `","initial_windows":[{"window_id":"t1","block_ids":["p1"]}]}`), nil
 	}
@@ -409,12 +529,12 @@ func answer(s *State, c call, gone func(string) error, fail func(string) error) 
 		}
 		return json.Marshal(r)
 	case "window run":
-		n := next()
+		n := s.next()
 		sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: "t" + n, Cwd: c.cwd, Label: c.label})
 		setWindowLabel(sess, "t"+n, c.label)
 		return []byte(`{"session_id":"` + sess.ID + `","block_ids":["p` + n + `"]}`), nil
 	case "window new":
-		n := next()
+		n := s.next()
 		sess.Blocks = append(sess.Blocks, Block{ID: "p" + n, Window: "t" + n, Cwd: c.cwd})
 		setWindowLabel(sess, "t"+n, c.label)
 		return []byte(`{"block_ids":["p` + n + `"]}`), nil
@@ -515,9 +635,17 @@ type call struct {
 	name             string
 	session, target  string // a block's or window's id, in session
 	label, cwd, text string
+	server           string // the one -S names
+	recursive        bool
+	argv             []string // what run runs
 }
 
 func (c call) String() string {
+	if c.server != "" {
+		on := "-S " + c.server + " "
+		c.server = ""
+		return on + c.String()
+	}
 	pane := c.session + "/" + c.target
 	switch c.name {
 	case "session.list", "focus-back":
@@ -532,6 +660,10 @@ func (c call) String() string {
 		return "new " + c.label + " " + c.cwd
 	case "window new":
 		return "window new " + c.session + " " + c.label + " " + c.cwd
+	case "run":
+		return "run " + c.session + " " + strings.Join(c.argv, " ")
+	case "cp":
+		return "cp " + c.text + " " + c.target
 	case "window run":
 		return "window run " + c.session + " " + c.label + " " + c.cwd + " " + c.text
 	}
@@ -540,6 +672,11 @@ func (c call) String() string {
 
 // parse reads args as one of the calls package rex makes.
 func parse(args []string) (call, error) {
+	if len(args) > 2 && args[0] == "-S" {
+		c, err := parse(args[2:])
+		c.server = args[1]
+		return c, err
+	}
 	bad := fmt.Errorf("rextest: unexpected rex %q", args)
 	if len(args) == 0 {
 		return call{}, bad
@@ -602,7 +739,12 @@ func parse(args []string) (call, error) {
 		c.name, rest = "window new", args[2:]
 	}
 	var words []string
+	waits := false
 	for i := 0; i < len(rest); i++ {
+		if rest[i] == "--" && c.name == "run" {
+			c.argv = rest[i+1:]
+			break
+		}
 		if rest[i] == "--" && c.name == "window new" {
 			// A tab running a program: everything after -- is its argv, as the one text.
 			c.name, c.text = "window run", strings.Join(rest[i+1:], " ")
@@ -622,6 +764,10 @@ func parse(args []string) (call, error) {
 			case "-c":
 				c.cwd = rest[i]
 			}
+		case "-r":
+			c.recursive = true
+		case "--wait":
+			waits = true
 		case "--json", "--focus=false", "--keep-open", "--trim", "--unwrap":
 		default:
 			words = append(words, a)
@@ -638,6 +784,15 @@ func parse(args []string) (call, error) {
 			return call{}, bad
 		}
 		c.text = words[0]
+	case "cp":
+		if len(words) != 2 || strings.HasPrefix(words[0], ":") == strings.HasPrefix(words[1], ":") {
+			return call{}, bad
+		}
+		c.text, c.target = words[0], words[1]
+	case "run":
+		if len(words) != 0 || len(c.argv) == 0 || !waits {
+			return call{}, bad
+		}
 	case "capture":
 		if len(words) != 0 {
 			return call{}, bad

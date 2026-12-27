@@ -7,9 +7,6 @@ package hosttools
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
@@ -36,22 +33,26 @@ func Program(path string, env []string) Exec {
 		return nil
 	}
 	return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-		return command.Run(ctx, path, dir, env, args)
+		_, group := ctx.Value(inGroup{}).(bool)
+		return command.Call{Path: path, Dir: dir, Env: env, Args: args, Group: group}.Run(ctx)
 	}
 }
+
+type inGroup struct{}
+
+// InGroup is ctx for the runs of a Program that are to end whole with it: each is a command.Call's
+// Group. The others share this process's group, as one that asks for a passphrase on the terminal must.
+func InGroup(ctx context.Context) context.Context { return context.WithValue(ctx, inGroup{}, true) }
 
 // Run runs bin, named what in errors, with args in dir, and returns its standard output. A nil bin
 // is a program not found on PATH.
 func Run(ctx context.Context, what string, bin Exec, dir string, args ...string) (string, error) {
 	if bin == nil {
-		return "", fmt.Errorf("%s not found on PATH", what)
+		return "", command.NotFound(what)
 	}
 	out, err := bin(ctx, dir, args...)
-	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-		return "", fmt.Errorf("%s %s: %s", what, strings.Join(args[:min(len(args), 3)], " "), exit.Message())
-	}
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", what, err)
+		return "", command.Failure(what, args[:min(len(args), 3)], err)
 	}
 	return string(out), nil
 }

@@ -43,6 +43,10 @@ type Call struct {
 	// Detached runs the child in a session of its own: it has no terminal to read, write or prompt
 	// on, and a signal of this process's terminal does not reach it.
 	Detached bool
+	// Group runs the child in a process group of its own, all of which is killed when the context ends,
+	// what the child started included, so that none of it goes on writing. Only what moved to another
+	// group or session gets away. Like a Detached child's, it gets no signal of this process's terminal.
+	Group bool
 	// MaxOutput is the most bytes read of each output stream; 0 is no limit. A run that writes
 	// more to standard output returns ErrOutput; standard error is cut there.
 	MaxOutput int
@@ -59,14 +63,13 @@ func (c Call) Run(ctx context.Context) ([]byte, error) {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
 	cmd.WaitDelay = c.WaitDelay
-	if c.Detached {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	}
+	// One that leads a session leads a group too, and may not move to another.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: c.Detached, Setpgid: c.Group && !c.Detached}
 	stdout, stderr := output{max: c.MaxOutput}, output{max: c.MaxOutput}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err := c.run(ctx, cmd)
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
-		return nil, &ExitError{Args: c.Args, Stderr: stderr.b.Bytes(), Stdout: stdout.b.Bytes()}
+		return nil, &ExitError{Args: c.Args, Code: status(exit), Stderr: stderr.b.Bytes(), Stdout: stdout.b.Bytes()}
 	}
 	if err != nil {
 		return nil, err
@@ -75,6 +78,26 @@ func (c Call) Run(ctx context.Context) ([]byte, error) {
 		return nil, ErrOutput
 	}
 	return stdout.b.Bytes(), nil
+}
+
+// run runs cmd, c's, to its end.
+func (c Call) run(ctx context.Context, cmd *exec.Cmd) error {
+	if !c.Group {
+		return cmd.Run()
+	}
+	kill := func() error {
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return os.ErrProcessDone
+	}
+	cmd.Cancel = kill
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// Cancel is not called once the child has exited, though what it started may still hold its output.
+	defer context.AfterFunc(ctx, func() { _ = kill() })()
+	return cmd.Wait()
 }
 
 // Detach starts c in a session of its own, so it outlives this process and its terminal, and returns
@@ -102,7 +125,7 @@ func (c Call) Detach(log string) (exited <-chan error, err error) {
 		err := cmd.Wait()
 		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 			said, _ := os.ReadFile(log)
-			err = &ExitError{Args: c.Args, Stderr: said[max(0, len(said)-logEnd):]}
+			err = &ExitError{Args: c.Args, Code: status(exit), Stderr: said[max(0, len(said)-logEnd):]}
 		}
 		end <- err
 	}()
@@ -127,6 +150,53 @@ func (c Call) place(cmd *exec.Cmd) {
 	}
 }
 
+// NotFound is a program, by name, that is not on the PATH it was looked up on.
+type NotFound string
+
+func (n NotFound) Error() string { return string(n) + " not found on PATH" }
+
+// LookPath is the path of program: itself when it holds a slash, else the first executable of that
+// name in the directories of env's PATH, then in the ones of after. Relative directories are skipped.
+// None is a NotFound.
+func LookPath(program string, env []string, after ...string) (string, error) {
+	if strings.ContainsRune(program, filepath.Separator) {
+		return program, nil
+	}
+	for _, dir := range append(filepath.SplitList(PathOf(env)), after...) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		p := filepath.Join(dir, program)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", NotFound(program)
+}
+
+// PathOf is env's PATH, the last one set.
+func PathOf(env []string) string {
+	path := ""
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	return path
+}
+
+// Failure is err, of a run of the program called what, said with args, the first of its arguments, and
+// what it wrote; nil when err is nil. A NotFound says it all itself.
+func Failure(what string, args []string, err error) error {
+	if exit := (*ExitError)(nil); errors.As(err, &exit) {
+		return fmt.Errorf("%s: %s", strings.Join(append([]string{what}, args...), " "), exit.Message())
+	}
+	if missing := NotFound(""); err == nil || errors.As(err, &missing) {
+		return err
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
 // output keeps the first max bytes written to it, all of them when max is 0, and drops the rest,
 // so a child that writes too much is drained rather than blocked.
 type output struct {
@@ -144,9 +214,19 @@ func (o *output) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ExitError is a run that exited non-zero, with its args and what it wrote.
+// status is a run's exit status as a shell gives it: 128 and the signal's number for one a signal
+// ended.
+func status(exit *exec.ExitError) int {
+	if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return exit.ExitCode()
+}
+
+// ExitError is a run that exited non-zero, with its args, its status and what it wrote.
 type ExitError struct {
 	Args           []string
+	Code           int // 128 and the signal's number when a signal ended it
 	Stderr, Stdout []byte
 }
 
