@@ -140,6 +140,27 @@ A **sandbox** is the environment of kind playpen; a virtual machine and the host
 others. The config names environments, and a project or an owner picks one.
 _Avoid_: sandbox, for the general case.
 
+
+## Machine
+
+Where a **run** happens: a computer with a rex server, reached by its host's label
+([ADR 0033](docs/adr/0033-a-run-goes-to-a-machine-matched-by-capabilities.md)). The **main
+machine** holds the worklog, bosun, the vault and the publisher; any other holds a checkout and
+an agent's tab. A machine offers **environments**; the two are independent.
+_Avoid_: worker machine (a worker is an agent), host (rex's word for the label, and a kind of
+environment).
+
+## Capability
+
+Something a **machine** declares it has: a system, an architecture, nix, an isolation it offers,
+a harness. A project's **needs** are capabilities, and a run goes only to a machine that has them
+all.
+
+## Pool
+
+The **machines** a project's runs may go to. Dispatch picks one by capabilities first, capacity
+next.
+
 ## Report
 
 The file a sandboxed worker leaves in its checkout to say how its work ended and what it asks
