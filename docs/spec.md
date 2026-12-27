@@ -1586,10 +1586,13 @@ repo named `ritual-*` has another `kind`, and a record of kind `ritual` without 
 has no ritual name, so neither opens a ritual tab and both go through dispatch by state below. When
 `--config` or `--vault` was given, the same flags (as absolute paths) are handed to any `worklog`
 tab `send` opens: review, ritual and publish anyway. When an unsandboxed session or `fresh`
-dispatch is prompted with `--config` or `--vault` set, the closing line (`send.Closing`) also tells
-the agent to write the record and *Next* through `worklog note` carrying those flags (shell-quoted
+dispatch is prompted with `--config` or `--vault` targeting a vault other than the default config's
+(including when no default config names a vault), the closing line (`send.Closing`) also tells the
+agent to run every worklog operation for that item, reads included, through `<exe> note` carrying
+those flags (the running `worklog` executable, falling back to `worklog` when unknown, shell-quoted
 when needed) rather than through the worklog MCP tools, whose server runs on its own config. With
-no flags, the closing line is unchanged.
+no flags, or when the target vault matches the default config's (as plain `worklog dash` passes
+`--vault` for the repo it loaded), the closing line is unchanged.
 
 **A choice.** An id followed by `--<choice>` (no id holds `--`, §4.5) makes a choice of a refused
 run ([§9.2]), after the same checks; the dashboard appends it to the record's `run` URL. It is
@@ -1703,9 +1706,9 @@ alone, not `prompt_send`'s. Then, in one switch:
 5. Paste the text into the agent's pane (`block.event`) and press Enter (`rex send-key`),
    with no shell in between, the text ending with the closing line the skill relies on
    (`send.Closing`): update work item `<id>`, or `owner/repo#N` for a prompt no block
-   holds, in the record at its path; when `--config` or `--vault` was given, it also tells the
-   agent to write the record and *Next* with `worklog note` carrying those flags instead of the
-   worklog MCP tools. A send fails, and records nothing,
+   holds, in the record at its path; when `--config` or `--vault` targets a vault other than the
+   default config's, it also tells the agent to run every worklog operation for that item, reads
+   included, through `<exe> note` carrying those flags instead of the worklog MCP tools. A send fails, and records nothing,
    when the agent does not take its prompt: no `working` or `blocked`, nor a status newer
    than the send, within 15 s ([ADR 0012]). Once the prompt is taken, when the send is for a
    record, the agent bears a spawn name (`send.ChannelOf` named: its pane keeps

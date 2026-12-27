@@ -27,7 +27,7 @@ func (d Deps) Review(ctx context.Context, date, id string, in io.Reader, out io.
 		return review.Result{}, err
 	}
 	v := review.Reviewer{
-		Config: d.Config, Engine: d.engine(), Host: d.Host,
+		Config: d.Config, Engine: d.engine(), Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags,
 		Attach: d.Act, Capture: d.Capture, Fresh: d.dispatcher(), In: in, Out: out,
 	}
 	if d.Host.GH != nil {

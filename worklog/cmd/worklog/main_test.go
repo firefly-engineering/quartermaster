@@ -35,6 +35,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
 // TestDeps hands the tools jj, git, gh and rex as found on PATH, each run with the environment.
@@ -239,9 +240,10 @@ func TestSendFlagsAndTabs(t *testing.T) {
 	}
 }
 
-// TestSendClosingFlags: prompting an unsandboxed session with --config or --vault tells the agent
-// to write through `worklog note` carrying those flags (as absolute, shell-quoted paths) rather
-// than the MCP tools, prints no cross-vault warning, and leaves the prompt unchanged with no flags.
+// TestSendClosingFlags: prompting an unsandboxed session steers to `<exe> note` only when
+// --config or --vault targets a vault other than the default config's, leaves prompts unchanged
+// when no flags are given or when the vault matches the default (as plain `worklog dash` passes
+// --vault), prints no cross-vault warning, and shell-quotes paths as needed.
 func TestSendClosingFlags(t *testing.T) {
 	t.Parallel()
 	h := testHost(t)
@@ -282,6 +284,10 @@ func TestSendClosingFlags(t *testing.T) {
 	if err := os.WriteFile(defCfg, []byte("[vault]\nrepo = "+strconv.Quote(defRepo)+proj), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	sameCfg := filepath.Join(h.cwd, "same.toml")
+	if err := os.WriteFile(sameCfg, []byte("[vault]\nrepo = "+strconv.Quote(defRepo)+proj), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	otherCfg := filepath.Join(h.cwd, "other.toml")
 	if err := os.WriteFile(otherCfg, []byte("[vault]\nrepo = "+strconv.Quote(otherRepo)+proj), 0o644); err != nil {
 		t.Fatal(err)
@@ -293,21 +299,28 @@ func TestSendClosingFlags(t *testing.T) {
 
 	for _, tc := range []struct {
 		name      string
+		exe       string
 		args      []string
 		wantNote  string
 		wantNoCmd bool
 	}{
-		{"no flags on default vault", []string{"send", defVault, "2026-10-16", "r-1"}, "", true},
-		{"relative --vault", []string{"send", "--vault", "other-repo", otherVault, "2026-10-16", "r-1"},
+		{"no flags on default vault", "/bin/worklog", []string{"send", defVault, "2026-10-16", "r-1"}, "", true},
+		{"--vault matching default (plain dash)", "/bin/worklog", []string{"send", "--vault", defRepo, defVault, "2026-10-16", "r-1"}, "", true},
+		{"--config matching default vault", "/bin/worklog", []string{"send", "--config", "same.toml", defVault, "2026-10-16", "r-1"}, "", true},
+		{"relative --vault on another vault", "/bin/worklog", []string{"send", "--vault", "other-repo", otherVault, "2026-10-16", "r-1"},
+			"`/bin/worklog note --vault " + otherRepo + "`", false},
+		{"relative --config on another vault", "/bin/worklog", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"},
+			"`/bin/worklog note --config " + otherCfg + "`", false},
+		{"--config and --vault with spaces", "/my bin/worklog", []string{"send", "--config", "my config.toml", "--vault", "my vault", spaceVault, "2026-10-16", "r-1"},
+			"`'/my bin/worklog' note --config '" + spaceCfg + "' --vault '" + spaceRepo + "'`", false},
+		{"unknown exe falls back to worklog", "", []string{"send", "--vault", "other-repo", otherVault, "2026-10-16", "r-1"},
 			"`worklog note --vault " + otherRepo + "`", false},
-		{"relative --config", []string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"},
-			"`worklog note --config " + otherCfg + "`", false},
-		{"--config and --vault with spaces", []string{"send", "--config", "my config.toml", "--vault", "my vault", spaceVault, "2026-10-16", "r-1"},
-			"`worklog note --config '" + spaceCfg + "' --vault '" + spaceRepo + "'`", false},
 	} {
 		rx.ClearCalls()
+		hh := h
+		hh.exe = tc.exe
 		var out, errb bytes.Buffer
-		if code := run(tc.args, &out, &errb, h); code != 0 {
+		if code := run(tc.args, &out, &errb, hh); code != 0 {
 			t.Fatalf("%s: code %d, stderr %q", tc.name, code, errb.String())
 		}
 		if strings.Contains(out.String(), "warning:") {
@@ -321,6 +334,51 @@ func TestSendClosingFlags(t *testing.T) {
 		} else if !strings.Contains(w, tc.wantNote) {
 			t.Errorf("%s: prompt lacks %s:\n%s", tc.name, tc.wantNote, w)
 		}
+	}
+
+	// Plain `worklog dash` (no flags) always passes --vault for the repo it loaded, which matches
+	// the default config's vault and must not steer the session away from the MCP tools; `dash`
+	// on another vault does steer.
+	for _, tc := range []struct {
+		name      string
+		dashArgs  []string
+		wantNote  string
+		wantNoCmd bool
+	}{
+		{"plain dash on default vault", nil, "", true},
+		{"dash with --vault on another vault", []string{"--vault", "other-repo"}, "`/bin/worklog note --vault " + otherRepo + "`", false},
+	} {
+		o := dashOf(t, h, tc.dashArgs...)
+		args, err := viewmodel.Action{Verb: viewmodel.VerbDiscuss, ID: "r-1"}.Command(o.Vault, o.Flags, "2026-10-16", "")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		rx.ClearCalls()
+		var out, errb bytes.Buffer
+		if code := run(args, &out, &errb, h); code != 0 {
+			t.Fatalf("%s: code %d, stderr %q", tc.name, code, errb.String())
+		}
+		w := rx.Writes()
+		if tc.wantNoCmd {
+			if strings.Contains(w, "worklog note") {
+				t.Errorf("%s: unexpected worklog note in prompt:\n%s", tc.name, w)
+			}
+		} else if !strings.Contains(w, tc.wantNote) {
+			t.Errorf("%s: prompt lacks %s:\n%s", tc.name, tc.wantNote, w)
+		}
+	}
+
+	// Without a default config, --config still steers.
+	if err := os.Remove(defCfg); err != nil {
+		t.Fatal(err)
+	}
+	rx.ClearCalls()
+	var out, errb bytes.Buffer
+	if code := run([]string{"send", "--config", "other.toml", otherVault, "2026-10-16", "r-1"}, &out, &errb, h); code != 0 {
+		t.Fatalf("no default config: code %d, stderr %q", code, errb.String())
+	}
+	if want := "`/bin/worklog note --config " + otherCfg + "`"; !strings.Contains(rx.Writes(), want) {
+		t.Errorf("no default config: prompt lacks %s:\n%s", want, rx.Writes())
 	}
 }
 

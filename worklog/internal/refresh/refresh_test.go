@@ -500,7 +500,7 @@ func TestNoRunners(t *testing.T) {
 func TestReplyLinks(t *testing.T) {
 	t.Parallel()
 	text := "noise https://github.com/o/r/pull/1\n" +
-		"> " + send.Closing(send.Item("port"), "/v/n.md", config.Flags{}) + "\n" +
+		"> " + send.Closing(send.Item("port"), "/v/n.md", "", config.Flags{}) + "\n" +
 		"Done: [PR](https://github.com/o/infra/pull/7), https://github.com/o/infra/pull/7.\n" +
 		"not GitHub: https://example.com/o/r/pull/8 and `https://github.com/o/infra/issues/9`\n"
 	got, ok := replyLinks(text, "port")
@@ -518,9 +518,9 @@ func TestReplyLinks(t *testing.T) {
 func TestReplyLinksWithFlags(t *testing.T) {
 	t.Parallel()
 	flags := config.Flags{Config: "/my cfg/worklog.toml", Vault: "/my vault/repo"}
-	text := "> " + send.Closing(send.Item("port"), "/v/n.md", flags) + "\n" +
+	text := "> " + send.Closing(send.Item("port"), "/v/n.md", "/bin/worklog", flags) + "\n" +
 		"Done: https://github.com/o/infra/pull/7\n" +
-		"> " + send.Closing(send.Item("dns"), "/v/n.md", flags) + "\n" +
+		"> " + send.Closing(send.Item("dns"), "/v/n.md", "/bin/worklog", flags) + "\n" +
 		"Done: https://github.com/o/infra/pull/8\n"
 	for id, want := range map[string][]string{
 		"port": {"https://github.com/o/infra/pull/7"},
@@ -537,12 +537,12 @@ func TestReplyLinksWithFlags(t *testing.T) {
 // a mention of an item in reply prose.
 func TestReplyLinksTwoPrompts(t *testing.T) {
 	t.Parallel()
-	text := "> " + send.Closing(send.Item("port"), "/v/n.md", config.Flags{}) + "\n" +
+	text := "> " + send.Closing(send.Item("port"), "/v/n.md", "", config.Flags{}) + "\n" +
 		"Done, unlike work item ^dns: https://github.com/o/infra/pull/7\n" +
 		"Recorded work item ^port in the worklog.\n" +
-		"> " + send.Closing(send.Item("dns"), "/v/n.md", config.Flags{}) + "\n" +
+		"> " + send.Closing(send.Item("dns"), "/v/n.md", "", config.Flags{}) + "\n" +
 		"Done: https://github.com/o/infra/pull/8\n" +
-		"> " + send.Closing("o/infra#3", "/v/n.md", config.Flags{}) + "\n" +
+		"> " + send.Closing("o/infra#3", "/v/n.md", "", config.Flags{}) + "\n" +
 		"Done: https://github.com/o/infra/pull/9\n"
 	for id, want := range map[string][]string{
 		"port": {"https://github.com/o/infra/pull/7"},
@@ -558,10 +558,10 @@ func TestReplyLinksTwoPrompts(t *testing.T) {
 // its closing line, still counts as the earlier item's reply.
 func TestReplyLinksLaterPromptBody(t *testing.T) {
 	t.Parallel()
-	text := "> " + send.Closing(send.Item("port"), "/v/n.md", config.Flags{}) + "\n" +
+	text := "> " + send.Closing(send.Item("port"), "/v/n.md", "", config.Flags{}) + "\n" +
 		"Done: https://github.com/o/infra/pull/7\n" +
 		"> Fix https://github.com/o/infra/issues/5\n" +
-		"> " + send.Closing(send.Item("dns"), "/v/n.md", config.Flags{}) + "\n"
+		"> " + send.Closing(send.Item("dns"), "/v/n.md", "", config.Flags{}) + "\n"
 	want := []string{"https://github.com/o/infra/pull/7", "https://github.com/o/infra/issues/5"}
 	if got, ok := replyLinks(text, "port"); !ok || !slices.Equal(got, want) {
 		t.Errorf("links %v %v, want %v", got, ok, want)

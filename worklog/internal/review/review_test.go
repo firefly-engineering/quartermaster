@@ -345,12 +345,12 @@ func TestCommentsToLiveUnsandboxedPane(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			f.v.Config.Flags = tc.flags
+			f.v.Exe, f.v.ClosingFlags = "/bin/worklog", tc.flags
 			if _, err := f.v.Run(context.Background(), date, "rv"); err != nil {
 				t.Fatal(err)
 			}
 			w := f.rex.Writes()
-			closing := send.Closing(send.Item("rv"), filepath.Join(f.vault, record.Dir, "rv.md"), tc.flags)
+			closing := send.Closing(send.Item("rv"), filepath.Join(f.vault, record.Dir, "rv.md"), "/bin/worklog", tc.flags)
 			for _, want := range []string{"Address them, push, and move the work item back to IN_REVIEW.", closing} {
 				if !strings.Contains(w, want) {
 					t.Errorf("rex writes lack %q:\n%s", want, w)

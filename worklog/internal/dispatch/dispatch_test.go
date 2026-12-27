@@ -301,23 +301,37 @@ func TestFreshJJ(t *testing.T) {
 	}
 }
 
-// TestFreshWithFlags: an unsandboxed fresh dispatch with --config and --vault closes with
-// `worklog note` carrying those flags (shell-quoted), while a sandboxed fresh dispatch keeps
+// TestFreshWithFlags: an unsandboxed fresh or session dispatch with ClosingFlags closes with
+// `<exe> note` carrying those flags (shell-quoted), while a sandboxed fresh dispatch keeps
 // ClosingSandboxed unchanged.
 func TestFreshWithFlags(t *testing.T) {
 	t.Parallel()
+	const exe = "/bin/worklog"
 	flags := config.Flags{Config: "/my cfg/worklog.toml", Vault: "/my vault/repo"}
 
-	t.Run("unsandboxed", func(t *testing.T) {
+	t.Run("unsandboxed fresh", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
-		f.d.Config.Flags = flags
+		f.d.Exe, f.d.ClosingFlags = exe, flags
 		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 			t.Fatal(err)
 		}
-		want := send.Closing(send.Item("r-11"), f.path("r-11"), flags)
+		want := send.Closing(send.Item("r-11"), f.path("r-11"), exe, flags)
 		if w := f.rex.Writes(); !strings.Contains(w, want) ||
-			!strings.Contains(w, "`worklog note --config '/my cfg/worklog.toml' --vault '/my vault/repo'`") {
+			!strings.Contains(w, "`/bin/worklog note --config '/my cfg/worklog.toml' --vault '/my vault/repo'`") {
+			t.Errorf("rex writes lack closing with flags %q:\n%s", want, w)
+		}
+	})
+
+	t.Run("unsandboxed session", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.d.Exe, f.d.ClosingFlags = exe, flags
+		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Session, ""); err != nil {
+			t.Fatal(err)
+		}
+		want := send.Closing(send.Item("r-11"), f.path("r-11"), exe, flags)
+		if w := f.rex.Writes(); !strings.Contains(w, want) {
 			t.Errorf("rex writes lack closing with flags %q:\n%s", want, w)
 		}
 	})
@@ -326,7 +340,7 @@ func TestFreshWithFlags(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		f.sandboxed(t)
-		f.d.Config.Flags = flags
+		f.d.Exe, f.d.ClosingFlags = exe, flags
 		if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 			t.Fatal(err)
 		}

@@ -44,9 +44,11 @@ type Redispatcher interface {
 
 // Reviewer runs one review. The caller resolves every field.
 type Reviewer struct {
-	Config config.Config
-	Engine *engine.Engine  // the records' only writer
-	Host   hosttools.Tools // rex
+	Config       config.Config
+	Engine       *engine.Engine  // the records' only writer
+	Host         hosttools.Tools // rex
+	Exe          string          // this worklog executable's path, for a closing line's note command; "" falls back to "worklog"
+	ClosingFlags config.Flags    // when non-zero, the --config and --vault flags a closing line tells an unsandboxed worker to pass to `worklog note` instead of the MCP tools
 	// Attach runs argv in the terminal this process holds, with its standard streams: tuicr.
 	// Capture runs argv and returns its standard output: tuicr's comments.
 	Attach  func(ctx context.Context, argv []string) error
@@ -246,7 +248,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 	if alive && !v.sandboxed(r) {
 		h := v.workerHarness(r)
 		text := Instruction(pr, comments, false)
-		closing := send.Closing(send.Item(r.ID), store.Path(r.ID), v.Config.Flags)
+		closing := send.Closing(send.Item(r.ID), store.Path(r.ID), v.Exe, v.ClosingFlags)
 		if err := c.AgentPrompt(ctx, r.Pane, h.Prompt(text)+"\n\n"+closing); err != nil {
 			return Result{}, err
 		}
