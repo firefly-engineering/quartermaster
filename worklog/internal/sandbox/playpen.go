@@ -41,8 +41,8 @@ import (
 	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 )
@@ -181,7 +181,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	jjRepo := isJJ(r.Project)
+	jjRepo := checkout.IsJJ(r.Project)
 	run, profile := RunDir(p.Dir, r.Repo, r.Name), r.profile()
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
@@ -230,7 +230,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err := writeFile(file, doc, 0o444); err != nil {
 		return nil, err
 	}
-	if _, err := p.run(ctx, "playpen", hosttools.Program(p.Exe, p.Host.Env), "", "check", "--policy", file); err != nil {
+	if _, err := hosttools.Run(ctx, "playpen", hosttools.Program(p.Exe, p.Host.Env), "", "check", "--policy", file); err != nil {
 		return nil, fmt.Errorf("the generated policy %s: %w", file, err)
 	}
 	agent := "claude"
@@ -248,7 +248,7 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 // toolchain is the union of the devshells of r, a worker's run, each with a GC root in run, the
 // run's directory. A union with no VCS tool of the project's on its PATH is refused.
 func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo bool) (closureOf, error) {
-	rev, show, err := p.trunk(ctx, r.Project, jjRepo)
+	rev, show, err := checkout.Trunk(ctx, p.Host, r.Project)
 	if err != nil {
 		return closureOf{}, err
 	}
@@ -280,32 +280,6 @@ func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo bool) 
 		return closureOf{}, fmt.Errorf("no %s in the run's devshells: mark a [sandbox_devshell.<name>] entry that holds it `always = true`", tool)
 	}
 	return cl, nil
-}
-
-// isJJ reports whether project is a jj repository (it has a .jj directory).
-func isJJ(project string) bool {
-	fi, err := os.Stat(filepath.Join(project, ".jj"))
-	return err == nil && fi.IsDir()
-}
-
-// trunk is the project's trunk commit, and show, which reads a file of it: never the working copy.
-func (p Playpen) trunk(ctx context.Context, project string, jjRepo bool) (rev string, show func(string) (string, error), err error) {
-	show = func(file string) (string, error) {
-		return p.run(ctx, "git", p.Host.Git, project, "-C", project, "show", rev+":"+file)
-	}
-	if jjRepo {
-		jj := func(args ...string) (string, error) {
-			return p.run(ctx, "jj", p.Host.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
-		}
-		rev, err = jj("log", "-r", "trunk()", "--no-graph", "-T", "commit_id")
-		show = func(file string) (string, error) { return jj("file", "show", "-r", rev, file) }
-	} else {
-		rev, err = p.run(ctx, "git", p.Host.Git, project, "-C", project, "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}")
-	}
-	if err != nil {
-		return "", nil, fmt.Errorf("finding trunk: %w", err)
-	}
-	return strings.TrimSpace(rev), show, nil
 }
 
 // shell is one devshell a run gets: a flake reference from the config, or, when ref is "", the
@@ -415,14 +389,13 @@ func missingTool(path string, tools []string) string {
 // revision it resolved to, when it has one (a rev or a narHash).
 func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root string) (closureOf, error) {
 	nix := func(args ...string) (string, error) {
-		return p.run(ctx, "nix", hosttools.Program(p.Nix, p.Host.Env), p.Dir, args...)
+		return hosttools.Run(ctx, "nix", hosttools.Program(p.Nix, p.Host.Env), p.Dir, args...)
 	}
 	system := p.system()
 	var flake, cache string
 	if sh.ref == "" {
-		sum := sha256.Sum256(sh.lock)
 		owner, repo, _ := strings.Cut(r.Repo, "/")
-		cache = filepath.Join(p.Dir, "closures", owner, repo, hex.EncodeToString(sum[:])+".json")
+		cache = filepath.Join(p.Dir, "closures", owner, repo, checkout.LockHash(sh.lock)+".json")
 		flake = (&url.URL{Scheme: "git+file", Path: r.Project, RawQuery: "rev=" + rev}).String() + "#devShells." + system + ".default"
 	} else {
 		ref, attr, _ := strings.Cut(sh.ref, "#")
@@ -508,9 +481,9 @@ func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bo
 		var v string
 		var err error
 		if jjRepo {
-			v, err = p.run(ctx, "jj", p.Host.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
+			v, err = hosttools.Run(ctx, "jj", p.Host.JJ, project, "-R", project, "--ignore-working-copy", "config", "get", key)
 		} else {
-			v, err = p.run(ctx, "jj", p.Host.JJ, runDir, "config", "get", key)
+			v, err = hosttools.Run(ctx, "jj", p.Host.JJ, runDir, "config", "get", key)
 		}
 		if err != nil {
 			return "", fmt.Errorf("the jj identity of a sandboxed run: %w", err)
@@ -912,19 +885,4 @@ func writeFile(path string, b []byte, perm fs.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
-}
-
-// run runs bin, named what in errors, with args in dir, and returns its stdout.
-func (p Playpen) run(ctx context.Context, what string, bin hosttools.Exec, dir string, args ...string) (string, error) {
-	if bin == nil {
-		return "", fmt.Errorf("%s not found on PATH", what)
-	}
-	out, err := bin(ctx, dir, args...)
-	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
-		return "", fmt.Errorf("%s %s: %s", what, strings.Join(args[:min(len(args), 3)], " "), exit.Message())
-	}
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", what, err)
-	}
-	return string(out), nil
 }

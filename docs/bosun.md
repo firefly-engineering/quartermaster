@@ -363,8 +363,11 @@ something (its sandboxed program, `sandbox_command` or else `command`, an execut
   and work that resolves to another harness goes on.
 
 A harness is checked once for the projects that name no environment, by its `sandbox` key, and once in each
-playpen environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
-`preflight-<harness>-in-<environment>` and holds that environment's projects alone.
+`playpen` or `vm` environment that can run it ([spec §3](spec.md#3-configuration)), whose event is
+`preflight-<harness>-in-<environment>` and holds that environment's projects alone. A `vm`
+environment always fails for now, its base installed or not, as no agent runs in one yet
+([#676](https://github.com/firefly-engineering/quartermaster/issues/676)): configuring one raises its events, and
+naming it for a project holds that project's work, instead of a refused dispatch every tick.
 
 A program that is a `#!` script is a warning, not a failure: it raises no event and holds
 nothing, and the tick prints it at most once a day per harness (`preflight-warned.json` in the

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -49,15 +50,11 @@ type Call struct {
 
 // Run runs c as the function Run does.
 func (c Call) Run(ctx context.Context) ([]byte, error) {
-	if !strings.ContainsRune(c.Path, filepath.Separator) {
-		return nil, fmt.Errorf("%q is not a path: Run looks nothing up on PATH", c.Path)
+	if err := c.check(); err != nil {
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
-	cmd.Dir = c.Dir
-	cmd.Env = c.Env
-	if cmd.Env == nil {
-		cmd.Env = []string{} // nil would hand the child this process's environment
-	}
+	c.place(cmd)
 	if c.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.Stdin)
 	}
@@ -78,6 +75,56 @@ func (c Call) Run(ctx context.Context) ([]byte, error) {
 		return nil, ErrOutput
 	}
 	return stdout.b.Bytes(), nil
+}
+
+// Detach starts c in a session of its own, so it outlives this process and its terminal, and returns
+// at once. What it writes goes to the file log, made anew. exited gives its end once, nil or as Run's
+// error, whose text is the log's end, and is closed. Only Path, Dir, Env and Args are used.
+func (c Call) Detach(log string) (exited <-chan error, err error) {
+	if err := c.check(); err != nil {
+		return nil, err
+	}
+	out, err := os.Create(log)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = out.Close() }() // the child has its own
+	cmd := exec.Command(c.Path, c.Args...)
+	c.place(cmd)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	end := make(chan error, 1)
+	go func() {
+		defer close(end)
+		err := cmd.Wait()
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			said, _ := os.ReadFile(log)
+			err = &ExitError{Args: c.Args, Stderr: said[max(0, len(said)-logEnd):]}
+		}
+		end <- err
+	}()
+	return end, nil
+}
+
+// logEnd is how much of a detached run's log its error holds.
+const logEnd = 4 << 10
+
+func (c Call) check() error {
+	if !strings.ContainsRune(c.Path, filepath.Separator) {
+		return fmt.Errorf("%q is not a path: nothing is looked up on PATH", c.Path)
+	}
+	return nil
+}
+
+// place gives cmd c's directory and environment.
+func (c Call) place(cmd *exec.Cmd) {
+	cmd.Dir, cmd.Env = c.Dir, c.Env
+	if cmd.Env == nil {
+		cmd.Env = []string{} // nil would hand the child this process's environment
+	}
 }
 
 // output keeps the first max bytes written to it, all of them when max is 0, and drops the rest,

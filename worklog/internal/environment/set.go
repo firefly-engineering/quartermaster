@@ -39,6 +39,10 @@ type Environments interface {
 // ErrNone is an environment that the configuration names and nothing here makes.
 var ErrNone = errors.New("no such environment is built")
 
+// ErrNoRuns is every run in an environment of kind vm, until an agent can be started in a guest.
+var ErrNoRuns = errors.New("runs in a vm are not built yet: running an agent in a guest " +
+	"comes next (https://github.com/firefly-engineering/quartermaster/issues/676)")
+
 // Set is Environments over those made.
 type Set struct {
 	Default Environment            // Named("")
@@ -110,7 +114,7 @@ func (s Set) Collect(c Placed) Collected {
 func (s Set) collect(name string, c Checkout) Collected {
 	e, err := s.Named(name)
 	if err != nil {
-		return uncollected{err}
+		return Uncollected(err)
 	}
 	return e.Collect(c)
 }
@@ -146,6 +150,9 @@ func (r reviewedApart) File(ctx context.Context, f File, limit int) ([]byte, err
 	}
 	return r.Collected.File(ctx, f, limit)
 }
+
+// Uncollected is a run whose work cannot be reached: each of its methods returns err.
+func Uncollected(err error) Collected { return uncollected{err} }
 
 // uncollected is a run whose work cannot be reached, for err.
 type uncollected struct{ err error }

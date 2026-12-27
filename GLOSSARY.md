@@ -138,9 +138,9 @@ whatever the run's environment.
 
 Where a **run**'s agent works, and the only thing the worklog asks to prepare, launch, collect
 from and remove ([ADR 0032](docs/adr/0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md)).
-A **sandbox** is the environment of kind playpen; a virtual machine and the host itself are the
-others. The config names environments, and a project or an owner picks one. An open run keeps the
-one it was claimed in, which its **record** holds.
+A **sandbox** is the environment of kind playpen; a virtual machine, a run's **guest**, and the host
+itself are the others. The config names environments, and a project or an owner picks one. An open run
+keeps the one it was claimed in, which its **record** holds.
 _Avoid_: sandbox, for the general case.
 
 
@@ -163,6 +163,21 @@ all.
 
 The **machines** a project's runs may go to. Dispatch picks one by capabilities first, capacity
 next.
+
+## Base
+
+What the **templates** of a `vm` **environment** are cloned from: a virtual machine installed once, from
+the image nix builds of the configured reference. It holds no project.
+
+## Template
+
+A clone of the **base** that holds one project's trunk and its devshell, entered once: one per project
+and `flake.lock`, kept stopped, and made ahead of any **run** by `worklog environment prepare`.
+
+## Guest
+
+One **run**'s virtual machine: a clone of its project's **template**, started for the run and deleted
+after it. _Avoid_: vm, which is the kind of **environment**.
 
 ## Report
 

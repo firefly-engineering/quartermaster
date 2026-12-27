@@ -47,6 +47,7 @@ import (
 	qmsend "github.com/firefly-engineering/quartermaster/worklog/internal/send"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/server"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
 var version = "dev"
@@ -145,6 +146,7 @@ func usage(stderr io.Writer) int {
 		"       worklog migrate [--config <file>] [--vault <repo>] [--date <date>]\n"+
 		"       worklog config check [--config <file>]\n"+
 		"       worklog preflight [--config <file>]\n"+
+		"       worklog environment prepare [--config <file>] <name> [<owner/repo>]\n"+
 		"       worklog reports [--config <file>] [--vault <repo>]\n"+
 		"       worklog decisions [--config <file>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
@@ -190,6 +192,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return reportsVerb(args[1:], stdout, stderr, h)
 	case "preflight":
 		return preflightVerb(args[1:], stdout, stderr, h)
+	case "environment":
+		return environmentVerb(args[1:], stdout, stderr, h)
 	case "decisions":
 		return decisionsVerb(args[1:], stdout, stderr, h)
 	case "quota":
@@ -506,8 +510,11 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stderr, "worklog preflight:", err)
 		return 1
 	}
+	ht := hosttools.Tools{Env: h.environ}
+	vms := vmPaths(h, ht)
+	vms.AskBuilder = true // the developer asks, and can wait
 	code := 0
-	for _, p := range tools.Preflights(cfg, runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})) {
+	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, ht, vms)) {
 		in := ""
 		if p.Environment != "" {
 			in = "environment " + p.Environment + ": "
@@ -835,17 +842,17 @@ func quotaMeter(cfg config.Config, h host) quota.Meter {
 	return m
 }
 
+// hostTools are the host's programs, found on PATH. One not found is fine until a tool needs it: jj
+// for a jj vault or project, git for a git project, gh for refresh (which reports it missing, per
+// item), rex to refresh, send or dispatch.
+func hostTools(h host) hosttools.Tools {
+	return hosttools.Tools{Rex: rex.New(h.path("rex"), h.environ), Env: h.environ,
+		JJ: hosttools.Program(h.path("jj"), h.environ), Git: hosttools.Program(h.path("git"), h.environ), GH: hosttools.Program(h.path("gh"), h.environ)}
+}
+
 // deps are the tools' dependencies, from the configuration and the host.
 func deps(cfg config.Config, h host) tools.Deps {
-	// Each "" is fine until a tool needs it: jj for a jj vault or project, git for a git
-	// project, gh for refresh (which reports it missing, per item), rex to refresh, send or
-	// dispatch.
-	jj, _ := h.lookPath("jj")
-	git, _ := h.lookPath("git")
-	gh, _ := h.lookPath("gh")
-	rexPath, _ := h.lookPath("rex")
-	ht := hosttools.Tools{Rex: rex.New(rexPath, h.environ), Env: h.environ,
-		JJ: hosttools.Program(jj, h.environ), Git: hosttools.Program(git, h.environ), GH: hosttools.Program(gh, h.environ)}
+	ht := hostTools(h)
 	var wrote func(string)
 	if h.wake != nil {
 		wrote = h.wake.wrote
@@ -856,7 +863,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		StateDir: stateDir(h, "quartermaster", "worklog"),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht), Format: formatter(h),
+		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht, vmPaths(h, ht)), Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), TempDir: h.tmp, Decisions: decisionModule(cfg, h)}
 }
 
@@ -876,11 +883,24 @@ func stateDir(h host, elem ...string) string {
 // runEnvironment is where sandboxed runs work (ADR 0032), each in the environment its project names:
 // playpen's, its command found on PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
 // own agent state directories under the same base, as playpen derives them.
-func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environments {
-	return sandbox.Environments(cfg, ht, func(command string) sandbox.Paths {
+func runEnvironment(cfg config.Config, h host, ht hosttools.Tools, vms vm.Paths) environment.Environments {
+	return environments(cfg, ht, func(command string) sandbox.Paths {
 		return sandbox.Paths{Exe: h.path(command), Nix: h.path("nix"), Home: h.home,
 			Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")}
-	})
+	}, vms)
+}
+
+// environments are cfg's environments of every kind, their programs where at and vms say.
+func environments(cfg config.Config, ht hosttools.Tools, at func(command string) sandbox.Paths, vms vm.Paths) environment.Environments {
+	set := sandbox.Environments(cfg, ht, at)
+	maps.Copy(set.ByName, vm.Environments(cfg, vms))
+	return set
+}
+
+// vmPaths is where the vm environments find their programs, on PATH, and keep their state.
+func vmPaths(h host, ht hosttools.Tools) vm.Paths {
+	return vm.Paths{Tart: h.path("tart"), SSH: h.path("ssh"), Nix: h.path("nix"), Git: h.path("git"), Host: ht,
+		Dir: stateDir(h, "quartermaster", "worklog", "vm")}
 }
 
 // ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its

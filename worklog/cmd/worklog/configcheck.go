@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
 // configVerb is `worklog config check [--config <file>]`: it loads the configuration as every
@@ -43,7 +44,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	}
 	// What a dispatch would refuse is refused here; only what an environment allows is asked of it,
 	// so its programs are not looked for.
-	envs := sandbox.Environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} })
+	envs := environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} }, vm.Paths{})
 	if errs := dispatch.CheckEnvironments(cfg, envs); len(errs) > 0 {
 		for _, err := range errs {
 			_, _ = fmt.Fprintln(stderr, "worklog config check:", err)

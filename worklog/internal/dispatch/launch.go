@@ -149,7 +149,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (launched, error) {
 		if env, err = at(run); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
-		if lacks, _ := env.Preflight(on.HarnessName); len(lacks) > 0 {
+		if lacks := env.Preflight(ctx, on.HarnessName)[0].Failures; len(lacks) > 0 {
 			return none, fmt.Errorf("%s: not dispatched, the sandbox preflight fails:\n%s", l.id, strings.Join(lacks, "\n"))
 		}
 	}

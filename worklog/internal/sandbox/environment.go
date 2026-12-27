@@ -33,9 +33,9 @@ func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command stri
 }
 
 // Environments are cfg's environments: playpen's for the projects that name none, and one for each
-// [environment.<name>] of kind playpen or host. A kind that is not built has none, and a run in it is
-// an environment.ErrNone. at is where playpen's finds its programs, given its command.
-func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Environments {
+// [environment.<name>] of kind playpen or host. One of kind vm is not among them: package vm's are for
+// the caller to add. at is where playpen's finds its programs, given its command.
+func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths) environment.Set {
 	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
 		Name: func(repo, claimed string) string { return cfg.Place(repo, claimed).Name }, Reviews: cfg.ReviewEnvironment}
 	for name, e := range cfg.Environment {
@@ -59,7 +59,9 @@ type unbounded struct{ environment.Environment }
 func (unbounded) Allows() environment.Allows { return environment.Host }
 
 // Preflight implements environment.Environment.
-func (unbounded) Preflight(string) (failures, warnings []string) { return nil, nil }
+func (unbounded) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
+	return make([]environment.Readiness, len(harnesses))
+}
 
 // Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
 // it is.
@@ -92,15 +94,19 @@ func (b boundary) Allows() environment.Allows {
 
 // Preflight implements environment.Environment: Preflight's lines, and the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer.
-func (b boundary) Preflight(harness string) (failures, warnings []string) {
-	if !b.cfg.Boxable(harness) {
-		return nil, nil
+func (b boundary) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
+	out := make([]environment.Readiness, len(harnesses))
+	for i, harness := range harnesses {
+		if !b.cfg.Boxable(harness) {
+			continue
+		}
+		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
+		if b.p.Dir == "" || b.p.Agents == "" {
+			failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
+		}
+		out[i] = environment.Readiness{Failures: failures, Warnings: warnings}
 	}
-	failures, warnings = Preflight(b.cfg, b.command, b.p.Host.Env, harness)
-	if b.p.Dir == "" || b.p.Agents == "" {
-		failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
-	}
-	return failures, warnings
+	return out
 }
 
 // errNoState is a playpen with nowhere to keep a run's policy.

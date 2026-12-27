@@ -1818,8 +1818,13 @@ func expandPaths(cfg *Config, home string) error {
 				return fmt.Errorf("environment.%s.command: %w", name, err)
 			}
 			e.Command = v
-			cfg.Environment[name] = e
 		}
+		v, err := expand(e.SSHKey, home)
+		if err != nil {
+			return fmt.Errorf("environment.%s.ssh_key: %w", name, err)
+		}
+		e.SSHKey = v
+		cfg.Environment[name] = e
 	}
 	for name, h := range cfg.Harness {
 		v, err := expand(h.TrustFile, home)

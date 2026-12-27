@@ -14,7 +14,7 @@ type PreflightInput struct{}
 
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
-	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, for each playpen environment by name, each harness it can run"`
+	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, for each playpen environment or vm environment by name, each harness it can run"`
 }
 
 // HarnessPreflight is what one harness's sandboxed launch lacks, and what may stop it.
@@ -26,30 +26,33 @@ type HarnessPreflight struct {
 }
 
 // preflight checks, with their environment, that each sandboxed harness can be launched.
-func (d Deps) preflight(context.Context, PreflightInput) (PreflightOutput, error) {
-	return PreflightOutput{Harnesses: Preflights(d.Config, d.Environment)}, nil
+func (d Deps) preflight(ctx context.Context, _ PreflightInput) (PreflightOutput, error) {
+	return PreflightOutput{Harnesses: Preflights(ctx, d.Config, d.Environment)}, nil
 }
 
 // Preflights is the preflight of every harness of cfg in each of envs that a run may start it in.
-func Preflights(cfg config.Config, envs environment.Environments) []HarnessPreflight {
+func Preflights(ctx context.Context, cfg config.Config, envs environment.Environments) []HarnessPreflight {
 	out := []HarnessPreflight{}
 	in := func(name string, runs func(harness string) bool) {
+		harnesses := slices.DeleteFunc(slices.Sorted(maps.Keys(cfg.Harness)), func(h string) bool { return !runs(h) })
+		var ready []environment.Readiness
 		env, err := envs.Named(name)
-		for _, h := range slices.Sorted(maps.Keys(cfg.Harness)) {
-			if runs(h) {
-				p := HarnessPreflight{Harness: h, Environment: name}
-				if err != nil {
-					p.Failures = []string{err.Error()}
-				} else if name != "" || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
-					p.Failures, p.Warnings = env.Preflight(h)
-				}
-				out = append(out, p)
+		if err == nil {
+			ready = env.Preflight(ctx, harnesses...)
+		}
+		for i, h := range harnesses {
+			p := HarnessPreflight{Harness: h, Environment: name}
+			if err != nil {
+				p.Failures = []string{err.Error()}
+			} else if name != "" || cfg.Harness[h].Sandbox != "" { // with no environment named, only that key puts a run in one
+				p.Failures, p.Warnings = ready[i].Failures, ready[i].Warnings
 			}
+			out = append(out, p)
 		}
 	}
 	in("", func(string) bool { return true })
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
-		if cfg.Environment[name].Kind == config.KindPlaypen {
+		if cfg.Environment[name].Kind != config.KindHost {
 			in(name, cfg.Boxable)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +16,7 @@ import (
 // The kinds of an environment (ADR 0032).
 const (
 	KindPlaypen = SandboxPlaypen // playpen's sandbox, on this machine
-	KindVM      = "vm"           // a virtual machine for each run, which is not built yet
+	KindVM      = "vm"           // a virtual machine for each run, in which no agent runs yet
 	KindHost    = "host"         // no boundary: the agent runs as the developer
 )
 
@@ -28,6 +29,91 @@ type Environment struct {
 	Max int `toml:"max"`
 	// Command is the playpen executable, as Playpen.Command, which it is when "". KindPlaypen only.
 	Command string `toml:"command"`
+
+	// The rest is KindVM's own (spec §3). Missing says which of them it lacks.
+
+	// Base is the NixOS configuration the guests are installed from, `<flake>#<name>`, built with
+	// firefly-engineering/devbox.
+	Base string `toml:"base"`
+	// SSHKey is the private key the worklog reaches a guest with; its public half, SSHKey + ".pub",
+	// is installed in the base. SSHUser is the guest's user.
+	SSHKey  string `toml:"ssh_key"`
+	SSHUser string `toml:"ssh_user"`
+	// MemoryGB is a guest's memory, and DiskGB the size of its disk, DefaultDiskGB when 0.
+	MemoryGB int `toml:"memory_gb"`
+	DiskGB   int `toml:"disk_gb"`
+	// Builders is nix's `builders` option for the build of the base: nil leaves nix's own setting,
+	// and "" is this machine's builder alone.
+	Builders *string `toml:"builders"`
+}
+
+// DefaultDiskGB is the size of a guest's disk: a devshell built from source takes tens of GB, and
+// the disk is sparse, so it costs what is written.
+const DefaultDiskGB = 80
+
+// Disk is the size of a guest's disk, in GB.
+func (e Environment) Disk() int { return cmp.Or(e.DiskGB, DefaultDiskGB) }
+
+// vmKey is a key that only KindVM has.
+type vmKey struct {
+	name          string
+	set, required bool
+}
+
+func (e Environment) vmKeys() []vmKey {
+	return []vmKey{{"base", e.Base != "", true}, {"ssh_key", e.SSHKey != "", true}, {"ssh_user", e.SSHUser != "", true},
+		{"memory_gb", e.MemoryGB != 0, true}, {"disk_gb", e.DiskGB != 0, false}, {"builders", e.Builders != nil, false}}
+}
+
+// Missing is the keys e's kind needs and e does not set. It is no error of Load's: `config check`
+// and a dispatch refuse it, so one unfinished environment stops no other command.
+func (e Environment) Missing() []string {
+	var out []string
+	for _, k := range e.vmKeys() {
+		if e.Kind == KindVM && k.required && !k.set {
+			out = append(out, k.name)
+		}
+	}
+	return out
+}
+
+// validateVM checks the keys of kind KindVM that e sets, and that no other kind sets one.
+func validateVM(at string, e Environment) error {
+	if e.Kind != KindVM {
+		for _, k := range e.vmKeys() {
+			if k.set {
+				return fmt.Errorf("%s.%s is for an environment of kind %q, not %q", at, k.name, KindVM, e.Kind)
+			}
+		}
+		return nil
+	}
+	flake, name, _ := strings.Cut(e.Base, "#")
+	switch {
+	case e.Base != "" && (flake == "" || name == "" || strings.ContainsFunc(name, func(r rune) bool { return !nameRune(r) && r != '_' })):
+		return fmt.Errorf("%s.base %q: want <flake>#<name>, the name of one of the flake's nixosConfigurations", at, e.Base)
+	case e.Base != "" && !anywhere(flake):
+		return fmt.Errorf("%s.base %q: a flake on this machine is named by its absolute path, with no ~", at, e.Base)
+	case e.SSHUser != "" && !validHarnessName(e.SSHUser):
+		return fmt.Errorf("%s.ssh_user %q: want a login, [a-z][a-z0-9_-]*", at, e.SSHUser)
+	case e.MemoryGB < 0:
+		return fmt.Errorf("%s.memory_gb is %d: want 1 or more", at, e.MemoryGB)
+	case e.DiskGB < 0:
+		return fmt.Errorf("%s.disk_gb is %d: want 1 or more, or none for %d", at, e.DiskGB, DefaultDiskGB)
+	}
+	return nil
+}
+
+// anywhere reports whether the flake reference ref means the same flake whatever directory nix runs in.
+// The rest of what it says is nix's to read.
+func anywhere(ref string) bool {
+	if ref == "" || strings.ContainsRune(".~?", rune(ref[0])) {
+		return false
+	}
+	scheme, rest, ok := strings.Cut(ref, ":")
+	if ok && (scheme == "path" || scheme == "file" || strings.HasSuffix(scheme, "+file")) {
+		return filepath.IsAbs(strings.TrimPrefix(rest, "//"))
+	}
+	return true
 }
 
 // EnvironmentOf is the environment repo's project or its owner names, with its name; "" when
@@ -170,9 +256,8 @@ func (c Config) playpenConfigured() bool {
 }
 
 // validateEnvironments checks [environment] and every project's environment and needs: a known
-// kind with that kind's keys, a name that is configured, and needs this worklog knows. What a kind
-// not built, or an environment that lacks a need, refuses is left to `config check` and the
-// dispatch, so one project's mistake stops no other command.
+// kind with that kind's keys, a name that is configured, and needs this worklog knows. What an
+// environment that misses a key, or lacks a need, refuses is left to `config check` and the dispatch, so one project's mistake stops no other command.
 func validateEnvironments(cfg Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Environment)) {
 		at, e := "environment."+strconv.Quote(name), cfg.Environment[name]
@@ -185,6 +270,9 @@ func validateEnvironments(cfg Config) error {
 			return fmt.Errorf("%s.max is %d: want 0 (no cap) or more", at, e.Max)
 		case e.Command != "" && e.Kind != KindPlaypen:
 			return fmt.Errorf("%s.command is for a playpen environment, not one of kind %q", at, e.Kind)
+		}
+		if err := validateVM(at, e); err != nil {
+			return err
 		}
 	}
 	for _, key := range cfg.Projects.Keys() {

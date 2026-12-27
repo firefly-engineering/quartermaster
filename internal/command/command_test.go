@@ -21,6 +21,26 @@ func script(t *testing.T, body string) string {
 	return p
 }
 
+// A detached run is a session of its own, writes to its log, and gives its end once.
+func TestDetach(t *testing.T) {
+	t.Parallel()
+	log := filepath.Join(t.TempDir(), "log")
+	exited, err := Call{Path: "/bin/sh", Args: []string{"-c", "echo out; echo $A >&2; exit 3"}, Env: []string{"A=err"}}.Detach(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exit *ExitError
+	if err := <-exited; !errors.As(err, &exit) || exit.Message() != "out\nerr" {
+		t.Errorf("ended with %v", err)
+	}
+	if err, open := <-exited; err != nil || open {
+		t.Errorf("a second end: %v", err)
+	}
+	if _, err := (Call{Path: "sh"}).Detach(log); err == nil {
+		t.Error("a name was looked up on PATH")
+	}
+}
+
 // TestNilEnvIsEmpty runs the child with an empty environment for a nil env, so it inherits
 // none of this process's: HOME, set for every test run, is unset in the child.
 func TestNilEnvIsEmpty(t *testing.T) {

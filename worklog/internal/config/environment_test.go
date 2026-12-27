@@ -102,6 +102,19 @@ func TestEnvironmentErrors(t *testing.T) {
 		"no kind":       {boxes + "[environment.x]\n", `environment."x".kind ""`},
 		"unknown kind":  {boxes + "[environment.x]\nkind = \"docker\"\n", `want "playpen", "vm" or "host"`},
 		"unknown key":   {boxes + "[environment.x]\nkind = \"vm\"\nimage = \"i\"\n", "image"},
+		"vm key":        {boxes + "[environment.x]\nkind = \"playpen\"\nmemory_gb = 8\n", `memory_gb is for an environment of kind "vm"`},
+		"empty vm key":  {boxes + "[environment.x]\nkind = \"host\"\nbuilders = \"\"\n", `builders is for an environment of kind "vm"`},
+		"base, no name": {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g\"\n", "want <flake>#<name>"},
+		"base, a path":  {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:/g#a.b\"\n", "want <flake>#<name>"},
+		"base, ./":      {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"./g#a\"\n", "its absolute path"},
+		"base, ~":       {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"~/g#a\"\n", "its absolute path"},
+		"base, path:":   {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"path:g#a\"\n", "its absolute path"},
+		"base, file:":   {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"git+file:g?ref=a:b#a\"\n", "its absolute path"},
+		"base, no path": {boxes + "[environment.x]\nkind = \"vm\"\nbase = \"?dir=g#a\"\n", "its absolute path"},
+		"relative key":  {boxes + "[environment.x]\nkind = \"vm\"\nssh_key = \"key\"\n", "environment.x.ssh_key"},
+		"ssh user":      {boxes + "[environment.x]\nkind = \"vm\"\nssh_user = \"-oX\"\n", "want a login"},
+		"no memory":     {boxes + "[environment.x]\nkind = \"vm\"\nmemory_gb = -1\n", "memory_gb is -1"},
+		"no disk":       {boxes + "[environment.x]\nkind = \"vm\"\ndisk_gb = -1\n", "disk_gb is -1"},
 		"bad name":      {boxes + "[environment.X]\nkind = \"host\"\n", "environment name"},
 		"negative max":  {boxes + "[environment.x]\nkind = \"host\"\nmax = -1\n", "max is -1"},
 		"host command":  {boxes + "[environment.x]\nkind = \"host\"\ncommand = \"p\"\n", "is for a playpen environment"},
@@ -119,6 +132,33 @@ func TestEnvironmentErrors(t *testing.T) {
 				t.Errorf("err %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// A vm's keys are read, its key's path expanded and its disk given a size; Missing names those left out.
+func TestVMEnvironment(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(Options{Home: home, Config: write(t, boxes+`
+[environment.guest]
+kind = "vm"
+base = "github:me/guests#agent"
+ssh_key = "~/.ssh/guest"
+ssh_user = "devbox"
+memory_gb = 8
+builders = ""
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := cfg.Environment["guest"]
+	if len(e.Missing()) != 0 || e.SSHKey != home+"/.ssh/guest" || e.Disk() != 80 || e.Builders == nil {
+		t.Errorf("environment %+v lacks %q", e, e.Missing())
+	}
+	if got := cfg.Environment["far"].Missing(); !slices.Equal(got, []string{"base", "ssh_key", "ssh_user", "memory_gb"}) {
+		t.Errorf("an empty one lacks %q", got)
+	}
+	if got := cfg.Environment["box"].Missing(); len(got) != 0 {
+		t.Errorf("a playpen lacks %q", got)
 	}
 }
 

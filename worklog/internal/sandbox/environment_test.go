@@ -89,7 +89,7 @@ func TestEnvironments(t *testing.T) {
 		t.Errorf("a checkout on the host: store %v, %v", s, err)
 	}
 	if _, err := envs.For(environment.Placed{Checkout: environment.Checkout{Repo: "o/far"}}); !errors.Is(err, environment.ErrNone) {
-		t.Errorf("a kind not built: %v", err)
+		t.Errorf("a vm, which is not made here: %v", err)
 	}
 	// A playpen reviews its own runs, and the default one those of every other kind.
 	for repo, exe := range map[string]string{"o/none": "playpen", "o/box": "other", "o/open": "playpen", "o/far": "playpen"} {
@@ -131,7 +131,7 @@ func TestDefaultPreflightsEveryBoxableHarness(t *testing.T) {
 		Harness: map[string]config.Harness{"claude": {Kind: "claude"}},
 		Account: map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}},
 	}
-	if failures, _ := New(cfg, hosttools.Tools{}, Paths{}).Preflight("claude"); len(failures) == 0 {
+	if ready := New(cfg, hosttools.Tools{}, Paths{}).Preflight(t.Context(), "claude"); len(ready[0].Failures) == 0 {
 		t.Error("nothing lacks with no program on PATH")
 	}
 }
@@ -153,8 +153,8 @@ func TestEnvironmentWithoutState(t *testing.T) {
 	}
 	boxed := config.Config{Harness: map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "bare": {Kind: "claude"}}}
 	lacks := func(harness string, at Paths) bool {
-		failures, _ := New(boxed, hosttools.Tools{}, at).Preflight(harness)
-		return slices.Contains(failures, "harness glm: no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
+		ready := New(boxed, hosttools.Tools{}, at).Preflight(t.Context(), harness)
+		return slices.Contains(ready[0].Failures, "harness glm: no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 	}
 	if !lacks("glm", Paths{}) || !lacks("glm", Paths{Dir: "/s"}) || lacks("glm", Paths{Dir: "/s", Agents: "/a"}) || lacks("bare", Paths{}) {
 		t.Error("the preflight does not say that there is no state directory, or says it when it should not")

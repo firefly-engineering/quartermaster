@@ -68,7 +68,7 @@ func TestFreshHostEnvironment(t *testing.T) {
 	}
 }
 
-// What an environment cannot give is refused before anything is made: a kind that is not built, and
+// What an environment cannot give is refused before anything is made: a vm, in which no agent runs yet, and
 // a need it does not allow, by the environment the project names or by its harness's sandbox.
 func TestFreshUnfitEnvironment(t *testing.T) {
 	t.Parallel()
@@ -77,7 +77,7 @@ func TestFreshUnfitEnvironment(t *testing.T) {
 		want string
 	}{
 		"vm": {func(f *fixture) { f.names(config.Environment{Kind: config.KindVM}) },
-			`environment "box" is of kind "vm", which is not built yet (https://github.com/firefly-engineering/quartermaster/issues/676)`},
+			`environment "box": runs in a vm are not built yet: running an agent in a guest comes next`},
 		"nix in playpen": {func(f *fixture) {
 			f.names(config.Environment{Kind: config.KindPlaypen, Max: 1})
 			f.d.Config.Projects.Wildcards["o"] = config.Project{Environment: "box", Needs: []string{environment.NeedNix}}

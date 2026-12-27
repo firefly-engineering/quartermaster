@@ -333,7 +333,8 @@ func All(d Deps) []Tool {
 		Def[PreflightInput, PreflightOutput]{
 			Name: "preflight", Verb: "preflight", ReadOnly: true,
 			Description: "Check, on this process's PATH, that each sandboxed harness can be launched: its program " +
-				"nix, playpen.command and its account's minters. It only reads files. Returns every " +
+				"nix, playpen.command and its account's minters. For a vm environment, that tart and its base are there. " +
+				"It makes nothing. Returns every " +
 				"harness with one line per thing missing, and a warning when its program is a script. bosun runs it at the start of every tick.",
 			Run: d.preflight,
 		},
