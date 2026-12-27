@@ -79,6 +79,7 @@ func TestProjects(t *testing.T) {
 
 		want       map[string]int // each effective project's dispatch max, 0 without a table
 		off        []string
+		anyOff     bool
 		out        []string // lines said
 		raised     int
 		unlisted   string
@@ -115,7 +116,15 @@ func TestProjects(t *testing.T) {
 			worklog:  fakeWorklog{inactive: []string{"o/web", "p/web", "x/undeclared"}},
 			want:     map[string]int{"p/api": 1},
 			off:      []string{"o/web"},
+			anyOff:   true,
 			out:      []string{"bosun: o/web is inactive in Projects.md: skipped", "bosun: p/web is inactive in Projects.md: skipped"},
+		},
+		{
+			name:     "an inactive project with no dispatch table is said apart",
+			explicit: map[string]config.Project{"p/web": merge},
+			worklog:  fakeWorklog{inactive: []string{"p/web"}},
+			anyOff:   true,
+			out:      []string{"bosun: p/web is inactive in Projects.md: skipped"},
 		},
 		{
 			name:       "a private remote the checkout lacks turns the private tracker off",
@@ -186,6 +195,9 @@ func TestProjects(t *testing.T) {
 			}
 			if !slices.Equal(set.Off, tt.off) {
 				t.Errorf("off = %v, want %v", set.Off, tt.off)
+			}
+			if set.AnyOff != tt.anyOff {
+				t.Errorf("any off = %v, want %v", set.AnyOff, tt.anyOff)
 			}
 			if len(tt.privateOff) > 0 && beadwork(set.Config, nil) != nil {
 				t.Error("a beadwork tracker for a project whose private tracker is off")

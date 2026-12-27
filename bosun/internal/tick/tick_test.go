@@ -261,6 +261,8 @@ func TestTickTemplateOfARun(t *testing.T) {
 		{name: "switched off", toml: both, read: read(event, working), close: true, set: off},
 		{name: "switched off, with no other project", toml: visited, read: read(event), close: true, set: off},
 		{name: "switched off, with no other project and a run between two stages", toml: visited, read: read(event, awaiting), set: off},
+		{name: "switched off, auto_merge alone, with no other project", toml: mergeTOML("o/web"), read: read(event), close: true, set: off},
+		{name: "switched off, auto_merge alone, a run between two stages", toml: mergeTOML("o/web"), read: read(event, awaiting), set: off},
 		{name: "switched off, a run that waits", toml: both, read: read(awaiting), refresh: waits, raise: true, set: off},
 		{name: "switched off, a run that awaits for another reason", toml: both, read: read(event, awaiting), set: off},
 		{name: "switched off, the refresh failed", toml: both, read: read(event), fails: true,

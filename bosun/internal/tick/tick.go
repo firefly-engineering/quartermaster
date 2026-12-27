@@ -159,7 +159,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// "Preflight"): the dispatch pass holds the work that would resolve to a failing one.
 	failing, preflightErr := r.preflight(ctx)
 	qm := newQuotaLog(t.clients.Meter)
-	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, set.Off) })
+	refreshErr := skippable(held, "refresh", func() error { return r.refreshNote(ctx, set.AnyOff) })
 	err = errors.Join(set.Unlisted, preflightErr, refreshErr,
 		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),
 		skippable(held, "dispatch", func() error { return r.dispatchPass(ctx, failing, set.Off, qm) }))

@@ -20,12 +20,13 @@ import (
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
 // reads the records, which needs no journal. What the worklog's guards leave for
 // later is no failure. Its failure is raised as an event and returned; success clears the event. A
-// run that waits for its environment to be prepared raises its project's template event. off is the
-// projects switched off: with no other, nothing is refreshed, and their template events still close.
-func (r *run) refreshNote(ctx context.Context, off []string) error {
+// run that waits for its environment to be prepared raises its project's template event. anyOff says
+// that a project was switched off: with no other, nothing is refreshed, and the template events of
+// those still close.
+func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 	cfg, stdout, ev, changed := r.cfg, r.out, r.ev, r.changed
 	if !hasPass(cfg) {
-		if len(off) > 0 {
+		if anyOff {
 			r.settleTemplates()
 		}
 		return nil

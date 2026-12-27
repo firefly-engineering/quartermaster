@@ -38,6 +38,9 @@ type Set struct {
 	// Off is the sorted projects with a dispatch table that the developer switched off, which
 	// Config no longer holds.
 	Off []string
+	// AnyOff says that the developer switched a project off, whatever its tables: Off lacks one with
+	// no dispatch table.
+	AnyOff bool
 	// Unlisted is the owners whose listing failed, whose repos Config lacks: the passes still run,
 	// and the tick fails with it.
 	Unlisted error
@@ -79,7 +82,7 @@ func Projects(ctx context.Context, cfg config.Config, src Sources, out io.Writer
 	if err := resolve(ctx, &cfg, src); err != nil {
 		return stop(cfg, err)
 	}
-	return Set{Config: cfg, Off: off, Unlisted: unlisted}, nil
+	return Set{Config: cfg, Off: off, AnyOff: len(cfg.Projects) < len(all.Projects), Unlisted: unlisted}, nil
 }
 
 // hasPass reports whether a project of cfg has a dispatch or an auto_merge table: with none, no
