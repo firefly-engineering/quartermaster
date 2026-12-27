@@ -68,6 +68,10 @@ type AgentRun struct {
 	// most maxEarlier: a claim moves them here. The PR's body lists them, and nothing else reads
 	// them, so they count in no loop.
 	Earlier []runlog.ReviewItem
+	// ConflictRound is how many times the run was sent back to its worker because its first publish
+	// would conflict with trunk, 0 for none: what caps that loop. The claim that sends it back counts
+	// it (dispatch.Dispatcher.SendBackConflict), and any other claim starts from 0.
+	ConflictRound int
 	// Decisions are those the run put to a model (ADR 0030), in the order asked.
 	Decisions []runlog.Decision
 	// Gate is what stops the run, and the reason its summary was written for: the gate that refused
@@ -105,7 +109,7 @@ func (a *AgentRun) AwaitsPublisher() bool {
 // Progress is how far r's run has got, for the rule that says what it does next.
 func (r *Record) Progress() runlog.Progress {
 	return runlog.Progress{Batch: r.Kind == KindBatch, Phase: r.Phase, Stage: r.Stage, Rework: r.Rework, Spare: r.SpareWS != "",
-		Branches: r.Branches, Round: r.ReviewRound, Recommendations: r.Recommendations}
+		Branches: r.Branches, Round: r.ReviewRound, Recommendations: r.Recommendations, ConflictRound: r.ConflictRound}
 }
 
 // StartRun marks a record just claimed for a dispatch as having a run at work, at its first stage.
@@ -178,6 +182,7 @@ func (a *AgentRun) endDropping() {
 	a.ReviewOwed = false // the next run's is NextOwesReview's to say
 	a.Report = ""        // any report in the checkout is the next run's
 	a.ReviewRound, a.Recommendations, a.AdviceNotKept, a.Earlier, a.Rework = 0, nil, 0, nil, nil
+	a.ConflictRound = 0
 	a.Decisions = nil // the next run asks anew (ADR 0030)
 	a.Blocked, a.Unattended = false, false
 }
@@ -363,6 +368,11 @@ func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary str
 	if s := str(KeyNotKept); s != "" {
 		if a.AdviceNotKept, err = strconv.Atoi(s); err != nil || a.AdviceNotKept < 0 {
 			return fmt.Errorf("%s: %q is not a count", KeyNotKept, s)
+		}
+	}
+	if s := str(KeyConflict); s != "" {
+		if a.ConflictRound, err = strconv.Atoi(s); err != nil || a.ConflictRound < 0 {
+			return fmt.Errorf("%s: %q is not a number of rounds", KeyConflict, s)
 		}
 	}
 	for _, k := range []struct {

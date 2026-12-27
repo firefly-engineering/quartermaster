@@ -51,11 +51,24 @@ type asker struct {
 }
 
 // next is what run does next by f and pub, every decision it depends on asked. lessons are its
-// report's. An error leaves the step that awaits the answer.
-func (a *asker) next(ctx context.Context, run publish.Run, f publish.Facts, pub config.Publish, lessons string) (publish.Step, error) {
+// report's. conflicts reads f.Conflicts, which next sets, once and only when they matter. An error
+// leaves the step that awaits the answer.
+func (a *asker) next(ctx context.Context, run publish.Run, f *publish.Facts, pub config.Publish, lessons string,
+	conflicts func() ([]publish.Conflict, error)) (publish.Step, error) {
 	run.Decided = map[string]string{}
+	looked := false
 	for {
-		step := publish.Next(run, f, pub)
+		step := publish.Next(run, *f, pub)
+		if !looked && run.ConflictsMatter(step, *f, pub) {
+			looked = true
+			var err error
+			if f.Conflicts, err = conflicts(); err != nil {
+				return step, err
+			}
+			if len(f.Conflicts) > 0 {
+				continue
+			}
+		}
 		var answer string
 		var err error
 		switch step.Ask {

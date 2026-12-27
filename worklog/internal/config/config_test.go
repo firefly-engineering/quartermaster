@@ -46,7 +46,7 @@ func wantDefaults() Config {
 		Quota:       Quota{Grace: quota.DefaultGrace},
 		Projects:    Projects{Root: "/home/u/src/github.com", Repos: map[string]Project{}},
 		Playpen:     Playpen{Command: "playpen"},
-		Publish:     Publish{Mentions: []string{"me"}},
+		Publish:     Publish{Mentions: []string{"me"}, ConflictRounds: new(2)},
 		Refresh:     Refresh{KeptTabAfter: Duration(DefaultKeptTabAfter), BlockedAfter: Duration(DefaultBlockedAfter)},
 		Stages:      StageSettings{OptOutLabel: "no-stages"},
 	}
@@ -339,6 +339,11 @@ func TestLoadErrors(t *testing.T) {
 			name: "project publish negative limit",
 			file: "[projects.\"o/r\"]\npublish = { max_lines = -1 }\n",
 			want: []string{`projects."o/r".publish`, "max_files and max_lines"},
+		},
+		{
+			name: "project publish negative conflict rounds",
+			file: "[projects.\"o/r\"]\npublish = { conflict_rounds = -1 }\n",
+			want: []string{`projects."o/r".publish.conflict_rounds`, "0 (none is sent back) or more"},
 		},
 		{
 			name: "unknown nested key",
@@ -968,8 +973,8 @@ func TestLoadReview(t *testing.T) {
 func TestLoadPublish(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "worklog.toml")
-	file := "[publish]\ndeny = [\"**/*.pem\"]\nmax_files = 10\nmax_lines = 500\ncoauthors = [\"pal@example.com\"]\nmentions = [\"me\", \"pal\"]\n\n" +
-		"[projects.\"o/r\"]\npublish = { deny = [\"nix/**\"], max_lines = 50, format = [\"nix\", \"run\", \"{trunk}#formatter\"], coauthors = [\"bud@example.com\"], mentions = [\"bud\"] }\n"
+	file := "[publish]\ndeny = [\"**/*.pem\"]\nmax_files = 10\nmax_lines = 500\nconflict_rounds = 3\ncoauthors = [\"pal@example.com\"]\nmentions = [\"me\", \"pal\"]\n\n" +
+		"[projects.\"o/r\"]\npublish = { deny = [\"nix/**\"], max_lines = 50, conflict_rounds = 0, format = [\"nix\", \"run\", \"{trunk}#formatter\"], coauthors = [\"bud@example.com\"], mentions = [\"bud\"] }\n"
 	if err := os.WriteFile(path, []byte(file), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -979,15 +984,15 @@ func TestLoadPublish(t *testing.T) {
 	}
 	want := Publish{Deny: []string{".github/workflows/**", "**/*.pem", "nix/**"}, MaxFiles: 10, MaxLines: 50,
 		Format: []string{"nix", "run", "{trunk}#formatter"}, Coauthors: []string{"pal@example.com", "bud@example.com"},
-		Mentions: []string{"me", "pal", "bud"}}
+		Mentions: []string{"me", "pal", "bud"}, ConflictRounds: new(0)}
 	if got := cfg.PublishFor("o/r"); !reflect.DeepEqual(got, want) {
 		t.Errorf("o/r: %+v, want %+v", got, want)
 	}
 	if got := cfg.PublishFor("o/other"); !reflect.DeepEqual(got, Publish{Deny: []string{".github/workflows/**", "**/*.pem"}, MaxFiles: 10, MaxLines: 500,
-		Coauthors: []string{"pal@example.com"}, Mentions: []string{"me", "pal"}}) {
+		Coauthors: []string{"pal@example.com"}, Mentions: []string{"me", "pal"}, ConflictRounds: new(3)}) {
 		t.Errorf("o/other: %+v", got)
 	}
-	if got := Defaults().PublishFor("o/r"); !reflect.DeepEqual(got, Publish{Deny: PublishDenyFloor, Mentions: []string{"me"}}) {
+	if got := Defaults().PublishFor("o/r"); !reflect.DeepEqual(got, Publish{Deny: PublishDenyFloor, Mentions: []string{"me"}, ConflictRounds: new(2)}) {
 		t.Errorf("defaults: %+v", got)
 	}
 }

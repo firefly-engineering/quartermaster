@@ -20,7 +20,7 @@ func (s *Store) CheckClaim(r *Record) error {
 // Claim moves the record id to `IN_PROGRESS` with summary, as Record.Claim does, and lets mark
 // set its dispatch marker. A batch's members move with it, in the same mutation; a member that
 // another worker has refuses the whole claim, so nothing is written. A member gets no marker:
-// its worker is the batch's. It returns every record it moved as it was, for Store.Unclaim.
+// its worker is the batch's. It returns every record it moved as it was, r first, for Store.Unclaim.
 func (tx *Tx) Claim(id, summary, date string, mark func(*Record)) ([]*Record, error) {
 	r, err := tx.Get(id)
 	if err != nil {

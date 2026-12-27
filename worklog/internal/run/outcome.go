@@ -14,6 +14,7 @@ const (
 	PublishReview   = "review"
 	PublishRespond  = "respond"
 	PublishRework   = "rework"
+	PublishSentBack = "sent-back"
 	PublishHeld     = "held"
 	PublishDone     = "published"
 	PublishRefused  = "refused"
@@ -56,6 +57,10 @@ type outcome struct {
 	// there, and the rework as given.
 	rework, back *publish.Rework
 	followups    []record.Followup // those filed, or listed
+
+	// sent is the dispatch that sent the run back to be rebased, whose claim wrote the outcome on the
+	// record (conflict.go): nothing more is to be written.
+	sent *dispatch.Result
 
 	// For the caller, not the record.
 	held     string // why the publish was held for the signing agent

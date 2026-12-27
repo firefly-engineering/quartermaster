@@ -62,7 +62,7 @@ type Applied struct {
 	Summary   string   `json:"summary,omitempty" jsonschema:"the evidence, written as its summary, its URLs moved to pr and links"`
 	PR        string   `json:"pr,omitempty" jsonschema:"an open record with no pr: the pull request its summary links, set as its pr"`
 	Report    string   `json:"report,omitempty" jsonschema:"a sandboxed worker's report applied: its content hash, kept on the record"`
-	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's recommendations (the review stage); rework, a second agent implements the work again; respond, a new agent answers the review's recommendations; held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
+	Publish   string   `json:"publish,omitempty" jsonschema:"a sandboxed worker's IN_REVIEW report: awaiting, its changes wait to be published; review, they wait on the reviewer's recommendations (the review stage); rework, a second agent implements the work again; respond, a new agent answers the review's recommendations; sent-back, its changes conflict with trunk, so its worker rebases them before any PR is opened; held, the signing agent could not sign so the publish waits; published, the publisher pushed them and opened the PRs; refused, a gate refused them"`
 	Branches  []string `json:"branches,omitempty" jsonschema:"a sandboxed run published: the branches pushed, bottom of the stack first"`
 	Forced    []string `json:"forced,omitempty" jsonschema:"a sandboxed run published with --force: the gates passed by force"`
 	Followups []string `json:"followups,omitempty" jsonschema:"a sandboxed worker's follow-ups filed as issues: their URLs"`
@@ -198,6 +198,15 @@ func (d Deps) lockRun(ctx context.Context) (func(), error) {
 // judged on is left as it is, for the next look.
 func (d Deps) write(ctx context.Context, o *outcome, ask Ask, res Result) (Result, error) {
 	a := o.applied()
+	if o.sent != nil { // its dispatch wrote it
+		res.Applied, res.Files = &a, o.sent.Note
+		now, err := d.Store.Get(o.was.ID)
+		if err != nil {
+			return res, fmt.Errorf("%s: %w", a.Headline(), err)
+		}
+		res.Record = now
+		return res, nil
+	}
 	now, files, err := d.update(ctx, o.was, ask, a.Headline(), func(r *record.Record) error { return o.apply(r, d.Date) })
 	if gone := (*notWrittenError)(nil); errors.As(err, &gone) {
 		res.Settled = true
@@ -465,7 +474,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 	if o.stale || retry && reason != "" {
 		return nil
 	}
-	if ask.Publish || len(o.followups) > 0 || o.phase != rec.Phase || o.to != rec.State || o.gate != "" && o.gate != rec.Gate {
+	if ask.Publish || o.sent != nil || len(o.followups) > 0 || o.phase != rec.Phase || o.to != rec.State || o.gate != "" && o.gate != rec.Gate {
 		return o
 	}
 	return nil

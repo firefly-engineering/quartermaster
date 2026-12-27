@@ -5,7 +5,7 @@
 // runs nothing of the worker's.
 //
 // File roles: next.go is the one rule of what a run does next ([Next]: rework, review, wait,
-// respond, refuse or publish, ADR 0029; [Run.WillRework], which dispatch asks too); report.go and
+// respond, send back, refuse or publish, ADR 0029; [Run.WillRework], which dispatch asks too); report.go and
 // recommendations.go hold the worker report and reviewer recommendations parsers and prompt
 // formats ([ParseReport], [ReportFormat], [ParseRecommendations], [RecommendationsFormat],
 // [PlainText]); rounds.go manages the rounds of review and response ([ResponseDue],
@@ -88,6 +88,9 @@ type Facts struct {
 	Recommendations *Recommendations
 	ReviewFault     string
 	ReviewerStopped string
+	// Conflicts are the commits of the changes that would be conflicted on trunk's head, none when
+	// they move there cleanly. Read only when Run.ConflictsMatter.
+	Conflicts []Conflict
 }
 
 // Policy is how the gates judge: the project's publish config, whether the run has a review

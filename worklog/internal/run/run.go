@@ -23,7 +23,8 @@
 // store; review.go dispatches one reviewer per report, rework.go runs the rework (a second
 // implementer in a checkout of its own before any review, and the way back to the first
 // implementation), and respond.go dispatches the responder that answers it, each when
-// publish.Next says so; decide.go puts decisions ("worth reworking" and "nothing new") to the
+// publish.Next says so; conflict.go finds a run whose first publish would conflict with trunk
+// and sends it back to its worker; decide.go puts decisions ("worth reworking" and "nothing new") to the
 // decision module, each asked once and kept on the record (ADR 0030); diff.go computes the diff
 // of the files a run was refused for (for `worklog dash` and `publish --confirm`); checkout.go
 // and clone.go remove a finished run's checkout—a clone after fetching its commits into the
@@ -94,6 +95,9 @@ type Settings struct {
 	// Rework makes the second checkout of a run's rework stage and starts its agent
 	// (dispatch.Dispatcher.Rework); nil starts none, and such a run waits.
 	Rework func(ctx context.Context, r dispatch.ReworkRun) (dispatch.Started, error)
+	// SendBack sends a run whose first publish would conflict with trunk back to its worker
+	// (dispatch.Dispatcher.SendBackConflict); nil sends none, and such a run waits.
+	SendBack func(ctx context.Context, date string, c dispatch.ConflictRun) (dispatch.Result, error)
 	// Decisions is what a run may put to a cheap model (decide.go); the zero value asks nothing.
 	Decisions Decisions
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them

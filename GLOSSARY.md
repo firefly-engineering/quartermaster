@@ -207,6 +207,8 @@ says whose turn it is. _Avoid_: status.
 
 What the developer can make of a refused **run**: *send back*, which dispatches it again with what
 was refused, or *publish anyway*, which publishes past the gate.
+The publisher sends a run back on its own in one case, before anything is refused: its first publish
+would conflict with trunk.
 
 ## Stage
 
