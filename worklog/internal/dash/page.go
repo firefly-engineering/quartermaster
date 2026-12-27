@@ -58,10 +58,11 @@ const sep = " · "
 // timeLayout is how a moment is shown.
 const timeLayout = "2006-01-02 15:04 MST"
 
-// clean is s on one line, for a terminal: what s would make it do is U+FFFD (publish.Printable).
-func clean(s string) string {
-	return publish.Printable(strings.Join(strings.Fields(s), " "))
-}
+// printable is s with what it would make a terminal do as U+FFFD.
+func printable(s string) string { return publish.Printable(s) }
+
+// clean is s on one line, for a terminal, printable.
+func clean(s string) string { return printable(strings.Join(strings.Fields(s), " ")) }
 
 // fit is s cut to width cells; a width of 0 or less is no limit.
 func fit(s string, width int) string {

@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/runlog"
 )
 
 // Verb is what an action does with its record.
@@ -52,9 +53,19 @@ type Action struct {
 // NeedsText reports whether the action takes a text of the developer's.
 func (a Action) NeedsText() bool { return a.Verb == VerbAnswer }
 
-// Confirms reports whether the action asks for confirmation before it does anything: the tab it
-// opens does.
+// Confirms reports whether a surface that can ask does, naming the record and the Consequence,
+// before it runs the action's command. That command asks too, in the tab it opens, where the
+// refusal is read: Obsidian's links cannot ask, and any web page can open one.
 func (a Action) Confirms() bool { return a.Verb == VerbPublishAnyway }
+
+// Consequence is what a yes to an action that Confirms does, "" for any other.
+func (a Action) Consequence() string {
+	if !a.Confirms() {
+		return ""
+	}
+	return fmt.Sprintf("A tab opens that shows why the run was refused and asks once more. A yes there publishes its changes past the %s gates.",
+		strings.Join(runlog.ForceGates, ", "))
+}
 
 // Command is the arguments of the `worklog` command line that does a, its write dated date
 // (YYYY-MM-DD). vault is the path of the vault a was read from: `worklog send` refuses one that is

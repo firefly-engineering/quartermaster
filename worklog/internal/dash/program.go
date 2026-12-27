@@ -14,7 +14,7 @@ import (
 )
 
 // program is the terminal's state: the last view read, where the developer is in it, and the record
-// they opened.
+// they opened, what they are asked and what they invoked.
 type program struct {
 	o             Options
 	width, height int
@@ -25,13 +25,18 @@ type program struct {
 	problem string    // what is wrong with the last read, "" for nothing
 
 	stamp string // the sources as the last read found them, "" to read again
-	again bool   // the developer asked for a read
+	again bool   // to read whatever the sources look like: the developer asked, or a command ended
 
 	page   page
 	chosen int // the index in page.rows
 	top    int // the first line shown
 
 	opened *opened // nil on the dashboard
+
+	dialog *dialog          // nil when nothing is asked
+	runs   []*run           // the commands invoked, the oldest first; dismiss and start forget those of no use
+	drafts map[string]draft // by record
+	said   string           // why the last key did nothing, "" when it did
 }
 
 // opened is the record whose detail is shown, kept as last read when the vault has it no more or it
@@ -54,10 +59,13 @@ type (
 		err      error
 		stamp    string
 		at       time.Time
+		after    []*run // the commands that had ended before it
 	}
 )
 
-func newModel(o Options) *program { return &program{o: o, width: o.Width, height: o.Height} }
+func newModel(o Options) *program {
+	return &program{o: o, width: o.Width, height: o.Height, drafts: map[string]draft{}}
+}
 
 // Init implements tea.Model.
 func (m *program) Init() tea.Cmd { return m.next() }
@@ -71,17 +79,25 @@ func (m *program) next() tea.Cmd {
 func (m *program) look() tea.Cmd {
 	was, due := m.stamp, m.again || m.o.Now().Sub(m.at) >= PollEvery
 	m.again = false
+	var after []*run
+	for _, r := range m.runs {
+		if r.ended {
+			after = append(after, r)
+		}
+	}
 	return func() tea.Msg {
 		is := stamp(m.o.Sources)
 		if is == was && !due {
 			return sameMsg{}
 		}
-		return m.read(is)
+		r := m.read(is)
+		r.after = after
+		return r
 	}
 }
 
 // read reads the sources, whose stamp was taken before: a change meanwhile differs from it.
-func (m *program) read(stamp string) tea.Msg {
+func (m *program) read(stamp string) readMsg {
 	in, warnings, err := m.o.Read()
 	return readMsg{in: in, warnings: warnings, err: err, stamp: stamp, at: m.o.Now()}
 }
@@ -100,6 +116,9 @@ func (m *program) took(r readMsg) {
 			m.problem += "; "
 		}
 		m.problem += clean(w.Error())
+	}
+	for _, c := range r.after {
+		c.settled = true
 	}
 	m.view = viewmodel.Of(r.in)
 	m.records = make(map[string]*record.Record, len(r.in.Records))
@@ -177,16 +196,31 @@ func (m *program) drawOpened() {
 	o.top = m.clamp(o.top, len(o.lines))
 }
 
-// bars are the lines under the view: the status and the keys, when there is room for them.
-func (m *program) bars() int {
+// maxNotices is how many commands are told of at once.
+const maxNotices = 3
+
+// bars are the lines under the view: what was invoked, then the status and the keys, when there is
+// room for them.
+func (m *program) bars() []line {
 	if m.height < 4 {
-		return 0
+		return m.notices(min(m.height-1, 1))
 	}
-	return 2
+	status := line{text: "read at " + m.at.Format(time.TimeOnly), style: dim}
+	if m.problem != "" {
+		status = line{text: "! " + m.problem, style: alert}
+	}
+	keys := "up/down row  tab section  enter detail  a act  r read again  q quit"
+	if m.opened != nil {
+		keys = "up/down scroll  a act  esc back  r read again  q quit"
+	}
+	if m.dialog != nil {
+		keys = m.dialog.keys()
+	}
+	return append(m.notices(min(m.height-3, maxNotices)), status, line{text: keys, style: dim})
 }
 
 // room is how many lines of the view are shown.
-func (m *program) room() int { return max(m.height-m.bars(), 1) }
+func (m *program) room() int { return max(m.height-len(m.bars()), 1) }
 
 // clamp is top, kept within n lines.
 func (m *program) clamp(top, n int) int { return max(min(top, n-m.room()), 0) }
@@ -261,6 +295,29 @@ func (m *program) screen(by int) {
 
 // Update implements tea.Model.
 func (m *program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	room, seen := m.room(), m.sees()
+	cmd := m.update(msg)
+	if m.room() != room { // the lines under the view came or went: the row stays in sight
+		if m.top = m.clamp(m.top, len(m.page.lines)); seen && !m.sees() {
+			m.choose(m.chosen)
+		}
+		if m.opened != nil {
+			m.opened.top = m.clamp(m.opened.top, len(m.opened.lines))
+		}
+	}
+	return m, cmd
+}
+
+// sees reports whether the screen has the row the developer is on, whole.
+func (m *program) sees() bool {
+	if m.chosen >= len(m.page.rows) {
+		return false
+	}
+	from, to := m.page.span(m.chosen)
+	return from >= m.top && to < m.top+m.room()
+}
+
+func (m *program) update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -270,22 +327,37 @@ func (m *program) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.drawOpened()
 		}
 	case lookMsg:
-		return m, m.look()
+		return m.look()
 	case sameMsg:
-		return m, m.next()
+		return m.next()
 	case readMsg:
 		m.took(msg)
-		return m, m.next()
+		return m.next()
+	case endMsg:
+		m.finished(msg.run)
+	case editedMsg:
+		return m.edited(msg.d, msg.err)
+	case tea.PasteMsg:
+		m.paste(msg.Content)
 	case tea.KeyPressMsg:
-		return m, m.key(msg.String())
+		m.said = ""
+		if msg.String() == "ctrl+c" {
+			return tea.Quit
+		}
+		if m.dialog != nil {
+			return m.keyIn(m.dialog, msg)
+		}
+		return m.key(msg.String())
 	}
-	return m, nil
+	return nil
 }
 
 func (m *program) key(k string) tea.Cmd {
 	switch k {
-	case "q", "ctrl+c":
+	case "q":
 		return tea.Quit
+	case "a":
+		return m.act()
 	case "r":
 		m.again = true
 		return nil
@@ -313,6 +385,8 @@ func (m *program) key(k string) tea.Cmd {
 		return nil
 	}
 	switch k {
+	case "esc":
+		m.dismiss()
 	case "down", "j":
 		m.step(1)
 	case "up", "k":
@@ -345,18 +419,25 @@ func (m *program) key(k string) tea.Cmd {
 func (m *program) View() tea.View {
 	v := tea.NewView(m.screenText())
 	v.AltScreen = true
+	if m.dialog != nil {
+		_, v.Cursor = m.dialogView(m.dialog)
+	}
 	return v
 }
 
 // screenText is what the terminal shows, never more than its lines and columns.
 func (m *program) screenText() string {
-	lines, top, keys := m.page.lines, m.top, "up/down row  tab section  enter detail  r read again  q quit"
+	lines, top := m.page.lines, m.top
 	if m.opened != nil {
-		lines, top, keys = m.opened.lines, m.opened.top, "up/down scroll  esc back  r read again  q quit"
+		lines, top = m.opened.lines, m.opened.top
+	}
+	if m.dialog != nil {
+		lines, _ = m.dialogView(m.dialog)
+		top = 0
 	}
 	out := make([]string, 0, m.height)
 	for _, l := range lines[min(top, len(lines)):min(top+m.room(), len(lines))] {
-		if m.opened == nil && l.row >= 0 && l.row == m.chosen {
+		if m.opened == nil && m.dialog == nil && l.row >= 0 && l.row == m.chosen {
 			l.style = chosen
 			if first := len(out) == 0 || lines[top+len(out)-1].row != l.row; first {
 				l.text = cursor + strings.TrimPrefix(l.text, gutter)
@@ -364,15 +445,13 @@ func (m *program) screenText() string {
 		}
 		out = append(out, m.paint(l))
 	}
-	if m.bars() > 0 {
+	if bars := m.bars(); len(bars) > 0 {
 		for len(out) < m.room() {
 			out = append(out, "")
 		}
-		status := line{text: "read at " + m.at.Format(time.TimeOnly), style: dim}
-		if m.problem != "" {
-			status = line{text: "! " + m.problem, style: alert}
+		for _, l := range bars {
+			out = append(out, m.paint(l))
 		}
-		out = append(out, m.paint(status), m.paint(line{text: keys, style: dim}))
 	}
 	return strings.Join(out, "\n")
 }
