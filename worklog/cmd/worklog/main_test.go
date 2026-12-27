@@ -25,7 +25,9 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/skills"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/tools"
 )
 
 // TestDeps hands the tools jj, git, gh and rex as found on PATH, each run with the environment.
@@ -57,12 +59,15 @@ func TestDeps(t *testing.T) {
 	// The state directory's base, ~/.local/state with no XDG_STATE_HOME, holds the sandbox's state
 	// and the publisher's repositories side by side.
 	state := filepath.Join(h.home, ".local", "state", "quartermaster", "worklog")
-	if d.StateDir != state || d.Sandbox.Dir != filepath.Join(state, "sandbox") || d.PublisherDir != filepath.Join(state, "publisher") {
-		t.Errorf("state %q, sandbox %q, publisher %q", d.StateDir, d.Sandbox.Dir, d.PublisherDir)
+	reviewed := func(d tools.Deps) string {
+		return d.Environment.Collect(environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}).Recommendations
+	}
+	if d.StateDir != state || !strings.HasPrefix(reviewed(d), filepath.Join(state, "sandbox")+"/") || d.PublisherDir != filepath.Join(state, "publisher") {
+		t.Errorf("state %q, reviewer's file %q, publisher %q", d.StateDir, reviewed(d), d.PublisherDir)
 	}
 	h.home = ""
-	if d := deps(config.Config{}, h); d.StateDir != "" || d.Sandbox.Dir != "" || d.PublisherDir != "" {
-		t.Errorf("with no home: state %q, sandbox %q, publisher %q", d.StateDir, d.Sandbox.Dir, d.PublisherDir)
+	if d := deps(config.Config{}, h); d.StateDir != "" || reviewed(d) != "" || d.PublisherDir != "" {
+		t.Errorf("with no home: state %q, reviewer's file %q, publisher %q", d.StateDir, reviewed(d), d.PublisherDir)
 	}
 }
 

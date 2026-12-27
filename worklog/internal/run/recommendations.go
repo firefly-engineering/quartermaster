@@ -5,18 +5,17 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
-// readRecommendations reads and checks the recommendations in dir, a reviewer's directory
-// (sandbox.ReviewDir): nil and "" when there are none yet, else them or why their file failed a
+// readRecommendations reads and checks the recommendations in path, a reviewer's file
+// (environment.Collected): nil and "" when there are none yet, else them or why their file failed a
 // check. The file is a regular one, opened without following a symlink, and read to at most
 // publish.MaxRecommendationsSize+1 bytes.
-func readRecommendations(dir string) (*publish.Recommendations, string) {
-	f, err := os.OpenFile(filepath.Join(dir, publish.RecommendationsFile), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func readRecommendations(path string) (*publish.Recommendations, string) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, ""

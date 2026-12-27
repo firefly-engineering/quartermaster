@@ -5,13 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"path"
 	"path/filepath"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -22,6 +21,18 @@ func ClosingReviewer(final bool) string {
 	return publish.RecommendationsFormat(final) + " Change nothing else. " + send.NoPush + "Then stop."
 }
 
+// The files a reviewer is given beside the prompt that names them, in the directory it starts in.
+const (
+	// DiffFile is the changes under review.
+	DiffFile = "diff.patch"
+	// AnsweredFile is, for a run's final reviewer, the recommendations of the rounds before it with
+	// their answers.
+	AnsweredFile = "answered.json"
+	// DocsDir is the directory holding the project's design documents as trunk has them, at their
+	// paths in the repository.
+	DocsDir = "design"
+)
+
 // ReviewRun is a reviewer's run on a sandboxed run's reported changes.
 type ReviewRun struct {
 	ID     string // the record's id, for errors
@@ -29,11 +40,11 @@ type ReviewRun struct {
 	WS     string // the run's checkout, which the reviewer reads and never writes
 	Pane   string // the run's worker's pane, whose tab closes first; "" for none
 	Prompt string // what to judge; ClosingReviewer follows it
-	Diff   []byte // the changes, written as sandbox.DiffFile in the reviewer's directory
-	Docs   []Doc  // the design documents, written under sandbox.DocsDir there
+	Diff   []byte // the changes, written as DiffFile in the reviewer's directory
+	Docs   []Doc  // the design documents, written under DocsDir there
 	Tier   string // the reviewer's tier; "" is config.ReviewTier
 	// Answered is set for the run's final review alone (publish.FinalReview), and makes it one: the
-	// earlier rounds' recommendations with their answers, written as sandbox.AnsweredFile there.
+	// earlier rounds' recommendations with their answers, written as AnsweredFile there.
 	Answered []byte
 }
 
@@ -45,7 +56,7 @@ type Doc struct {
 }
 
 // Review starts a reviewer on r (the review stage, spec §9.2): a fresh agent of tier r.Tier on
-// a sandboxed channel only, in its own directory (sandbox.ReviewDir) holding the diff and the
+// a sandboxed channel only, in a directory of its own holding the diff and the
 // design documents, with the run's checkout granted read-only and no GitHub route. What an
 // earlier review left goes first. The worker's tab, and any of an agent a fresh dispatch of the
 // checkout named, closes before, under CloseTab's guards. The reviewer bears the name a fresh
@@ -53,48 +64,34 @@ type Doc struct {
 // it, so its tab is labelled as an unattended dispatch's. It returns the reviewer's pane; it writes
 // no record.
 func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
-	if d.Sandbox.Dir == "" {
+	if d.Environment == nil || d.Environment.Collect(CheckoutAt(r.WS)).Recommendations == "" {
 		return "", errors.New("no sandbox state directory for the reviewer")
 	}
-	owner, repo, name := SplitCheckout(r.WS)
-	dir := sandbox.ReviewDir(d.Sandbox.Dir, owner+"/"+repo, name)
-	out, err := d.launch(ctx, &launch{
+	l := &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, pane: r.Pane, prevWS: r.WS,
 		tier: cmp.Or(r.Tier, config.ReviewTier), sandboxed: true, unattended: true, role: config.RoleReview,
-		review: dir, prompt: r.Prompt, closing: ClosingReviewer(r.Answered != nil),
-		prepare: func(channel.Resolved) (bool, error) { return false, r.writeInto(dir) },
-	})
+		review: true, prompt: r.Prompt, closing: ClosingReviewer(r.Answered != nil),
+	}
+	l.prepare = func(channel.Resolved) (_ bool, err error) {
+		l.files, err = r.files()
+		return false, err
+	}
+	out, err := d.launch(ctx, l)
 	return out.Pane, err
 }
 
-// writeInto makes dir, the reviewer's directory, anew, holding the diff and the design documents.
-func (r ReviewRun) writeInto(dir string) error {
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(dir, sandbox.DiffFile), r.Diff, 0o444); err != nil {
-		return err
-	}
+// files is what the reviewer is given: the diff, the answers of a final review and the design
+// documents.
+func (r ReviewRun) files() (map[string][]byte, error) {
+	out := map[string][]byte{DiffFile: r.Diff}
 	if r.Answered != nil {
-		if err := os.WriteFile(filepath.Join(dir, sandbox.AnsweredFile), r.Answered, 0o444); err != nil {
-			return err
-		}
+		out[AnsweredFile] = r.Answered
 	}
 	for _, doc := range r.Docs {
-		rel := filepath.FromSlash(doc.Path)
-		if !filepath.IsLocal(rel) {
-			return fmt.Errorf("the design document %q is not inside the repository", doc.Path)
+		if !filepath.IsLocal(filepath.FromSlash(doc.Path)) {
+			return nil, fmt.Errorf("the design document %q is not inside the repository", doc.Path)
 		}
-		at := filepath.Join(dir, sandbox.DocsDir, rel)
-		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(at, doc.Data, 0o444); err != nil {
-			return err
-		}
+		out[path.Join(DocsDir, doc.Path)] = doc.Data
 	}
-	return nil
+	return out, nil
 }

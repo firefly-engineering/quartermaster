@@ -230,7 +230,7 @@ func (d Deps) open(ctx context.Context, rec *record.Record) (*project, error) {
 		return string(b), err
 	}
 	if dispatch.IsClone(rec.WS) {
-		if err := d.fetchRun(ctx, checkout, p.dir, rec.WS, run); err != nil {
+		if err := d.fetchRun(ctx, checkout, p.dir, d.collect(rec.WS).Commits, run); err != nil {
 			return nil, fmt.Errorf("fetching the run's commits: %w", err)
 		}
 		p.prefix = "qm/" + run + "/"

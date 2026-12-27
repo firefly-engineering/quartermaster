@@ -16,8 +16,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-// A sandboxed worker has no worklog tool: it reports through publish.ReportFile in its checkout,
-// which run reads from the working directory and parses through publish.ParseReport as hostile
+// A sandboxed worker has no worklog tool: it reports through a file (environment.Collected.Report),
+// which run reads from the disk and parses through publish.ParseReport as hostile
 // input (ADR 0025, spec §9.2).
 
 func reportWasRefused(rec *record.Record) bool {
@@ -49,15 +49,15 @@ type reportRead struct {
 // commit. A symlink anywhere on its path is refused, so the worker cannot make run read
 // another file.
 func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string) reportRead {
-	ws := rec.WS
-	data, err := readReportFile(ws)
+	at := d.collect(rec.WS)
+	data, err := readReportFile(at.Report)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return reportRead{reason: "no report yet"}
 	case err != nil:
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true}
 	}
-	rep, err := publish.ParseReport(data, func(name string) error { return d.bookmarkOf(ctx, ws, name) })
+	rep, err := publish.ParseReport(data, func(name string) error { return d.bookmarkOf(ctx, rec.WS, at.Commits, name) })
 	if err != nil {
 		return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: errors.Is(err, errUnchecked)}
 	}
@@ -77,12 +77,10 @@ func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string
 	return reportRead{rep: rep}
 }
 
-// readReportFile reads publish.ReportFile under ws, at most publish.MaxReportSize+1 bytes, a
-// regular file that no symlink leads to.
-func readReportFile(ws string) ([]byte, error) {
-	dir := filepath.Join(ws, filepath.Dir(publish.ReportFile))
-	path := filepath.Join(ws, publish.ReportFile)
-	for _, p := range []string{dir, path} {
+// readReportFile reads the report at path, at most publish.MaxReportSize+1 bytes, a regular file
+// whose directory, the worker's too, is no symlink either.
+func readReportFile(path string) ([]byte, error) {
+	for _, p := range []string{filepath.Dir(path), path} {
 		fi, err := os.Lstat(p)
 		if err != nil {
 			return nil, err
@@ -106,12 +104,12 @@ func readReportFile(ws string) ([]byte, error) {
 // errUnchecked is a bookmark that could not be checked.
 var errUnchecked = errors.New("it could not be checked")
 
-// bookmarkOf asks whether name is one of the bookmarks of the clone at ws, as a branch head,
-// with `git ls-remote --heads <ws>` run in the project's main checkout: git's upload-pack is
+// bookmarkOf asks whether name is one of the bookmarks of commits, the clone of the run in ws, as a
+// branch head, with `git ls-remote --heads <commits>` run in the project's main checkout: git's upload-pack is
 // meant for untrusted repositories, and run never runs jj or git with the worker's clone as
 // its repo or cwd, since both load the clone's own config (core.fsmonitor, aliases). A jj clone is
 // colocated, so its bookmarks are the branches under refs/heads.
-func (d Deps) bookmarkOf(ctx context.Context, ws, name string) error {
+func (d Deps) bookmarkOf(ctx context.Context, ws, commits, name string) error {
 	if d.Git == nil {
 		return fmt.Errorf("%w: git is not available", errUnchecked)
 	}
@@ -120,7 +118,7 @@ func (d Deps) bookmarkOf(ctx context.Context, ws, name string) error {
 	if project == "" {
 		return fmt.Errorf("%w: the project's checkout is not known", errUnchecked)
 	}
-	out, err := d.Git(ctx, "-C", project, "ls-remote", "--heads", ws)
+	out, err := d.Git(ctx, "-C", project, "ls-remote", "--heads", commits)
 	if err != nil {
 		return fmt.Errorf("%w: its clone's bookmarks could not be listed", errUnchecked)
 	}

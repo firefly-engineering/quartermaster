@@ -20,6 +20,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -192,6 +193,7 @@ func newPubEnvOf(t *testing.T, jjProject bool) *pubEnv {
 	e.rec = e.d
 	e.rec.PublisherDir = filepath.Join(t.TempDir(), "publisher")
 	e.rec.GH = e.gh.run
+	e.rec.Environment = environmenttest.New(t)
 	e.rec.Harnesses = map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}}
 	e.rec.Publish = func(string) config.Publish { return e.pol }
 	e.rec.Store = e.v.store

@@ -42,7 +42,6 @@ func newReworkEnv(t *testing.T) *reworkEnv {
 	e.first, e.second = e.ws, filepath.Join(filepath.Dir(e.ws), "issue-7+rework")
 	e.rec.Stages = func(string) config.Stages { return e.stages }
 	e.rec.OptOutLabel = config.DefaultOptOutLabel
-	e.rec.SandboxDir = t.TempDir()
 	trk := trackertest.New(t)
 	trk.Add(tracker.Issue{Ref: ticketRef, Title: "Add a", Body: "Please add a."})
 	e.rec.Tracker, e.filer = trk, trk

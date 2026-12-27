@@ -14,6 +14,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -159,6 +160,40 @@ func TestFreshUnsandboxedIsNoClone(t *testing.T) {
 	}
 }
 
+// An environment that does not allow a shared store refuses sandbox_checkout = "workspace" before a
+// checkout is made, with its reason when it gives one; one that says nothing of it refuses too.
+func TestFreshSharedStoreRefused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := f.inEnvironment(t)
+	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
+	for want, allows := range map[string]environment.Allows{
+		"cannot share the project's store": {},
+		"no store in a vm":                 {NoSharedStore: "no store in a vm"},
+	} {
+		env.SetAllows(allows)
+		_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err %v, want %q", err, want)
+		}
+	}
+	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "--ignore-working-copy", "workspace", "list"); strings.Contains(got, "issue-11") {
+		t.Errorf("a workspace was added:\n%s", got)
+	}
+	if ws := filepath.Join(f.root, "o", "r", "issue-11"); !missing(ws) {
+		t.Errorf("%s was made", ws)
+	}
+	if len(env.Prepared()) != 0 || strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
+		t.Errorf("started:\n%s", f.rex.Writes())
+	}
+}
+
+// missing reports whether nothing is at path.
+func missing(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // A sandboxed jj project with sandbox_checkout = "workspace" gets a jj workspace of the main
 // checkout, with .quartermaster/ excluded once in the project's store, and a policy that grants
 // the store beside the workspace; a git project with it is refused.
@@ -169,19 +204,7 @@ func TestFreshSandboxedWorkspace(t *testing.T) {
 	f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
 	ws := filepath.Join(f.root, "o", "r", "issue-11")
 
-	// On Linux playpen has no exclusions: refused before a checkout is made.
-	f.d.Sandbox.System = "x86_64-linux"
-	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-	if err == nil || !strings.Contains(err.Error(), "only keep them read-only on macOS") {
-		t.Fatalf("linux: %v", err)
-	}
-	if got := f.run(t, f.jjBin, "-R", f.jjRepo, "--ignore-working-copy", "workspace", "list"); strings.Contains(got, "issue-11") {
-		t.Errorf("linux: a workspace was added:\n%s", got)
-	}
-	if _, err := os.Lstat(ws); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("linux: %s was made: %v", ws, err)
-	}
-	f.d.Sandbox.System = "aarch64-darwin"
+	f.box.at.System = "aarch64-darwin"
 	for range 2 {
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 		if err != nil {
@@ -522,10 +545,10 @@ func (f *fixture) lockSigning(t *testing.T) {
 	env := patch(f.d.Host.Env)
 	f.d.Host = f.host(env)
 	f.d.Host.JJ = hosttools.Program(fake, env)
-	if len(f.d.Sandbox.Host.Env) > 0 {
-		env := patch(f.d.Sandbox.Host.Env)
-		f.d.Sandbox.Host = f.host(env)
-		f.d.Sandbox.Host.JJ = hosttools.Program(fake, env)
+	if f.box != nil {
+		env := patch(f.box.host.Env)
+		f.box.host = f.host(env)
+		f.box.host.JJ = hosttools.Program(fake, env)
 	}
 }
 
@@ -550,7 +573,7 @@ func TestFreshCheckoutDropsSigning(t *testing.T) {
 			name: "sandboxed workspace",
 			setup: func(t *testing.T, f *fixture) {
 				f.sandboxed(t)
-				f.d.Sandbox.System = "aarch64-darwin"
+				f.box.at.System = "aarch64-darwin"
 				f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
 			},
 		},
@@ -599,7 +622,7 @@ func TestFreshSandboxedAgainClearsReport(t *testing.T) {
 			name: "sandboxed workspace",
 			setup: func(t *testing.T, f *fixture) {
 				f.sandboxed(t)
-				f.d.Sandbox.System = "aarch64-darwin"
+				f.box.at.System = "aarch64-darwin"
 				f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
 			},
 		},
@@ -719,7 +742,7 @@ func TestFreshSandboxedAgainReportNotFollowed(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
 		f.sandboxed(t)
-		f.d.Sandbox.System = "aarch64-darwin"
+		f.box.at.System = "aarch64-darwin"
 		f.d.Config.Projects.Repos["o/r"] = config.Project{Path: f.jjRepo, SandboxCheckout: config.CheckoutWorkspace}
 		res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 		if err != nil {

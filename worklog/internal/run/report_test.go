@@ -13,6 +13,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -53,7 +54,7 @@ func bookmarks(t *testing.T, have ...string) Runner {
 }
 
 func sandboxedDeps(t *testing.T, git Runner) Deps {
-	return Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"},
+	return Deps{Rex: rextest.New(t).Client(), Git: git, Projects: config.Projects{Root: "/src"}, Environment: environmenttest.New(t),
 		Settings: Settings{Harnesses: map[string]config.Harness{
 			"box":   {Kind: "claude", Sandbox: config.SandboxPlaypen},
 			"plain": {Kind: "claude"},
@@ -724,11 +725,11 @@ func TestReadReportFileRefusals(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(ws, publish.ReportFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readReportFile(ws); err == nil || !strings.Contains(err.Error(), "symlink") {
+	if _, err := readReportFile(filepath.Join(ws, publish.ReportFile)); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Errorf("err %v", err)
 	}
 	big := sandboxedWS(t, strings.Repeat("x", publish.MaxReportSize*2))
-	data, err := readReportFile(big)
+	data, err := readReportFile(filepath.Join(big, publish.ReportFile))
 	if err != nil || len(data) != publish.MaxReportSize+1 {
 		t.Errorf("read %d bytes, %v", len(data), err)
 	}
@@ -772,10 +773,10 @@ func TestBookmarkCheckNeverRunsTheCloneConfig(t *testing.T) {
 	git("branch", "feat")
 	git("config", "core.fsmonitor", script)
 	d := Deps{Git: Command("git", hosttools.Program(gitExe, env)), Projects: config.Projects{Root: root}}
-	if err := d.bookmarkOf(t.Context(), ws, "feat"); err != nil {
+	if err := d.bookmarkOf(t.Context(), ws, ws, "feat"); err != nil {
 		t.Errorf("feat: %v", err)
 	}
-	if err := d.bookmarkOf(t.Context(), ws, "nope"); err == nil {
+	if err := d.bookmarkOf(t.Context(), ws, ws, "nope"); err == nil {
 		t.Error("nope accepted")
 	}
 	if _, err := os.Stat(marker); err == nil {

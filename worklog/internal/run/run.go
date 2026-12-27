@@ -21,6 +21,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -33,9 +34,8 @@ type Deps struct {
 	JJ, Git  Runner          // run jj and git
 	GH       Runner          // runs gh, to publish; nil publishes nothing
 	Projects config.Projects // where a run's project is checked out
-	// SandboxDir is the worklog's sandbox state (package sandbox), where a reviewer's recommendations are.
-	// "" has none.
-	SandboxDir string
+	// Environment says where a sandboxed run's commits, report and recommendations are; required.
+	Environment environment.Environment
 	// Agents lists rex's agents, for a caller that reads them once; nil asks Rex.
 	Agents func(context.Context) ([]rex.Agent, error)
 }
@@ -79,4 +79,9 @@ type Settings struct {
 	// Filer files the issues of a sandboxed worker's follow-ups (followup.go); nil files them
 	// on GitHub through GH.
 	Filer tracker.Filer
+}
+
+// collect is where the work of the run in ws is.
+func (d Deps) collect(ws string) environment.Collected {
+	return d.Environment.Collect(dispatch.CheckoutAt(ws))
 }

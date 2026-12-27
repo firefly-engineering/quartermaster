@@ -13,7 +13,7 @@ import (
 // use, with rex's agents read once per refresh.
 func (g *gatherer) deps() run.Deps {
 	return run.Deps{Settings: g.Run, Tracker: g.Tracker, Rex: g.Rex, JJ: g.JJ, Git: g.Git, GH: g.GH,
-		Projects: g.Projects, SandboxDir: g.SandboxDir, Agents: g.agents}
+		Projects: g.Projects, Environment: g.Environment, Agents: g.agents}
 }
 
 // settle has rec's run settled, which writes it, and adds what was written to the plan's report.

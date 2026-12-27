@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -60,6 +63,7 @@ type fixture struct {
 	gitBin    string
 	toolchain []string // the env jj and git run with
 	bare      string   // o/r's origin, once sandboxed gives it one
+	box       *box     // playpen, once sandboxed
 	shellBin  string   // the sandboxed devshell's PATH, once sandboxed
 }
 
@@ -1371,6 +1375,43 @@ func TestFreshPerimeter(t *testing.T) {
 	}
 }
 
+// box is playpen's environment for the fixture's configuration as it is at each call, which a test
+// may change after sandboxed.
+type box struct {
+	d    *Dispatcher
+	host hosttools.Tools
+	at   sandbox.Paths
+}
+
+func (b *box) now() environment.Environment { return sandbox.New(b.d.Config, b.host, b.at) }
+
+func (b *box) Allows() environment.Allows { return b.now().Allows() }
+func (b *box) Preflight(harness string) (failures, warnings []string) {
+	return b.now().Preflight(harness)
+}
+func (b *box) Collect(c environment.Checkout) environment.Collected { return b.now().Collect(c) }
+func (b *box) Remove(c environment.Checkout) []string               { return b.now().Remove(c) }
+func (b *box) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
+	return b.now().Prepare(ctx, r)
+}
+
+// inEnvironment makes the fixture's harness a claude one that runs in a fake environment, with
+// nothing of playpen: o/r has a trunk and an origin to clone.
+func (f *fixture) inEnvironment(t *testing.T) *environmenttest.Fake {
+	t.Helper()
+	write(t, filepath.Join(f.jjRepo, "a.txt"), "a\n")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "commit", "-m", "a")
+	f.run(t, f.jjBin, "-R", f.jjRepo, "bookmark", "create", "main", "-r", "@-")
+	f.bare = f.withOrigin(t, f.jjRepo, "o/r")
+	jjCfg := filepath.Join(t.TempDir(), "jj.toml")
+	write(t, jjCfg, "[user]\nname = \"Dev\"\nemail = \"dev@example.com\"\n[revset-aliases]\n\"trunk()\" = \"main\"\n"+exectest.JJGit(t))
+	f.d.Host = f.host(append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg))
+	env := environmenttest.New(t)
+	f.d.Environment = env
+	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--model", "opus"}}}
+	return env
+}
+
 // sandboxed makes the fixture's harness a claude one that runs in playpen (ADR 0025): o/r's
 // trunk, its main bookmark, holds a flake, nix and playpen are fakes, and claude is found on
 // the sandbox's PATH. It returns playpen's path, claude's and the sandbox's state directory.
@@ -1408,7 +1449,8 @@ esac
 	f.d.Config.Playpen.Command = playpen
 	env := append(slices.Clone(f.toolchain), "JJ_CONFIG="+jjCfg, "PATH="+bin)
 	dir = t.TempDir()
-	f.d.Sandbox = sandbox.Playpen{Exe: playpen, Nix: nix, Host: f.host(env), Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}
+	f.box = &box{d: &f.d, host: f.host(env), at: sandbox.Paths{Exe: playpen, Nix: nix, Dir: dir, Agents: t.TempDir(), System: "x86_64-linux"}}
+	f.d.Environment = f.box
 	f.d.Config.Harness = map[string]config.Harness{"glm": {Kind: "claude", Sandbox: config.SandboxPlaypen, Args: []string{"--model", "opus"}}}
 	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint", "model"}, GitHubMinter: []string{"mint", "gh"}}}
 	return playpen, claude, dir
@@ -1423,23 +1465,25 @@ func binary(t *testing.T, path string) {
 }
 
 // A dispatch by hand on a harness whose preflight fails is refused before any checkout exists,
-// and nothing starts.
+// and nothing starts; a preflight that only warns holds nothing back.
 func TestFreshSandboxPreflight(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	playpen, _, _ := f.sandboxed(t)
-	if err := os.Remove(filepath.Join(filepath.Dir(playpen), "nix")); err != nil {
-		t.Fatal(err)
-	}
+	env := f.inEnvironment(t)
+	env.Lack("glm", []string{"harness glm: no such tool"}, nil)
 	_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-	if err == nil || !strings.Contains(err.Error(), "harness glm: tool nix not found on PATH (1 entries)") {
+	if err == nil || !strings.Contains(err.Error(), "harness glm: no such tool") {
 		t.Fatalf("err %v, want the preflight's line", err)
 	}
-	if _, err := os.Stat(filepath.Join(f.root, "o", "r", "issue-11")); !os.IsNotExist(err) {
-		t.Errorf("a checkout exists: %v", err)
+	if !missing(filepath.Join(f.root, "o", "r", "issue-11")) {
+		t.Error("a checkout exists")
 	}
-	if strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
+	if len(env.Prepared()) != 0 || strings.Contains(f.rex.Writes(), "paste") || f.records(t) != f.initial {
 		t.Errorf("started:\n%s", f.rex.Writes())
+	}
+	env.Lack("glm", nil, []string{"harness glm: an old tool"})
+	if _, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Errorf("refused on a warning: %v", err)
 	}
 }
 
@@ -1494,7 +1538,7 @@ func TestFreshSandboxedPublishesNothing(t *testing.T) {
 		t.Run(c.item, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			f.sandboxed(t)
+			f.inEnvironment(t)
 			bw := trackertest.New(t)
 			bw.Add(tracker.Issue{Ref: tracker.Ref{Repo: "o/r", Task: "bw-a1b2"}, Title: "T", Labels: []string{tracker.Label}})
 			f.d.Beadwork = bw
@@ -1643,7 +1687,7 @@ func TestReviewSandboxed(t *testing.T) {
 	}
 	review := sandbox.ReviewDir(dir, "o/r", "issue-11")
 	write(t, filepath.Join(review, publish.RecommendationsFile), `{"items":[]}`)
-	write(t, filepath.Join(review, sandbox.DocsDir, "OLD.md"), "old\n")
+	write(t, filepath.Join(review, DocsDir, "OLD.md"), "old\n")
 	records := f.records(t)
 
 	pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n"),
@@ -1676,22 +1720,104 @@ func TestReviewSandboxed(t *testing.T) {
 			t.Errorf("policy holds %q:\n%s", no, b)
 		}
 	}
-	if got, err := os.ReadFile(filepath.Join(review, sandbox.DiffFile)); err != nil || string(got) != "the diff\n" {
+	if got, err := os.ReadFile(filepath.Join(review, DiffFile)); err != nil || string(got) != "the diff\n" {
 		t.Errorf("diff %q, %v", got, err)
 	}
-	if got, err := os.ReadFile(filepath.Join(review, sandbox.AnsweredFile)); err != nil || string(got) != "answers\n" {
+	if got, err := os.ReadFile(filepath.Join(review, AnsweredFile)); err != nil || string(got) != "answers\n" {
 		t.Errorf("answers %q, %v", got, err)
 	}
-	for _, old := range []string{publish.RecommendationsFile, filepath.Join(sandbox.DocsDir, "OLD.md")} {
+	for _, old := range []string{publish.RecommendationsFile, filepath.Join(DocsDir, "OLD.md")} {
 		if _, err := os.Stat(filepath.Join(review, old)); err == nil {
 			t.Errorf("the earlier %s is left", old)
 		}
 	}
-	if got, err := os.ReadFile(filepath.Join(review, sandbox.DocsDir, "docs", "adr", "0001-x.md")); err != nil || string(got) != "decided\n" {
+	if got, err := os.ReadFile(filepath.Join(review, DocsDir, "docs", "adr", "0001-x.md")); err != nil || string(got) != "decided\n" {
 		t.Errorf("design document %q, %v", got, err)
 	}
 	if f.records(t) != records {
 		t.Errorf("the records changed:\n%s", f.records(t))
+	}
+}
+
+// What a stage asks of its run's environment: the harness by name with its arguments, the checkout,
+// what the agent may only read, and its files; its launch line and directory are the environment's,
+// and it is told that the agent started. A launch it refuses fails as its refusal, and one it
+// cannot prepare starts nothing.
+func TestStagesAskTheirEnvironment(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := f.inEnvironment(t)
+	ctx := context.Background()
+	res, err := f.d.Dispatch(ctx, date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := environment.Checkout{Repo: "o/r", Name: "issue-11", Path: res.Workspace}
+	pane, err := f.d.Review(ctx, ReviewRun{ID: "r-11", Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("the diff\n"),
+		Docs: []Doc{{Path: "docs/adr/0001-x.md", Data: []byte("decided\n")}}, Answered: []byte("answers\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := environmenttest.Program + " glm --model opus"
+	want := "window new w1 r-11 " + filepath.Dir(env.Collect(first).Recommendations) + "\nlabel " + pane + " r-11\npaste " + pane + " " + line + "\n"
+	if w := f.rex.Writes(); !strings.Contains(w, "paste "+res.Pane+" "+line+" --session-id ") || !strings.Contains(w, want) {
+		t.Errorf("rex writes:\n%s\nwant the review's:\n%s", w, want)
+	}
+	files := map[string][]byte{publish.ReportDir + "/x.json": []byte("x")}
+	rec := f.rec(t, "r-11")
+	rec.Pane = pane
+	again, err := f.d.Rework(ctx, ReworkRun{Record: rec, Repo: "o/r", Files: files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--model", "opus"}
+	runs := []environment.Run{
+		{Checkout: first, Harness: "glm", Args: args},
+		{Checkout: first, Harness: "glm", Args: args, Review: true, Files: map[string][]byte{
+			DiffFile: []byte("the diff\n"), AnsweredFile: []byte("answers\n"), DocsDir + "/docs/adr/0001-x.md": []byte("decided\n")}},
+		{Checkout: CheckoutAt(again.Workspace), Harness: "glm", Args: args, ReadOnly: []string{first.Path}, Files: files},
+	}
+	if got := env.Prepared(); !reflect.DeepEqual(got, runs) {
+		t.Errorf("prepared %+v\nwant %+v", got, runs)
+	}
+	if n := env.Starting(); n != 0 {
+		t.Errorf("%d launches never said to have started", n)
+	}
+
+	stage := StageRun{ID: "r-11", Repo: "o/r", WS: again.Workspace, Pane: again.Pane, Prompt: "Answer."}
+	env.Fail(errors.New("no room"))
+	before := strings.Count(f.rex.Writes(), "paste ")
+	if _, err := f.d.Stage(ctx, stage); err == nil || !strings.Contains(err.Error(), "no room") || strings.Count(f.rex.Writes(), "paste ") != before {
+		t.Errorf("err %v, rex writes:\n%s\nwant nothing started", err, f.rex.Writes())
+	}
+	env.Fail(nil)
+	f.rex.Edit(func(s *rextest.State) {
+		s.Exits = map[string]string{environmenttest.Program: environmenttest.Refusal("too many") + "\n"}
+	})
+	if _, err := f.d.Stage(ctx, stage); !errors.Is(err, environment.ErrRefused) || !strings.Contains(err.Error(), "too many") {
+		t.Errorf("err %v, want the refusal", err)
+	}
+	if n := env.Starting(); n != 0 {
+		t.Errorf("%d launches never given up", n)
+	}
+}
+
+// A reviewer is prepared for the checkout as its path names it, whatever the case of the
+// record's repo: its recommendations are collected by that path.
+func TestReviewIsPreparedWhereItIsCollected(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := f.inEnvironment(t)
+	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Review(context.Background(), ReviewRun{ID: "r-11", Repo: "O/R", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it."}); err != nil {
+		t.Fatal(err)
+	}
+	runs := env.Prepared()
+	if got, want := runs[len(runs)-1].Checkout, CheckoutAt(res.Workspace); got != want {
+		t.Errorf("prepared for %+v, collected from %+v", got, want)
 	}
 }
 
@@ -1700,7 +1826,7 @@ func TestReviewSandboxed(t *testing.T) {
 func TestReviewIsUnattended(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.sandboxed(t)
+	f.inEnvironment(t)
 	f.d.Config.Dispatch = config.Defaults().Dispatch
 	f.d.Config.Dispatch.WorkspaceRoot = f.root
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
@@ -1754,7 +1880,7 @@ func TestReviewPreflight(t *testing.T) {
 func TestLaterStagesWaitForTheAgentBefore(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.sandboxed(t)
+	f.inEnvironment(t)
 	res, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
 	if err != nil {
 		t.Fatal(err)
@@ -2101,7 +2227,7 @@ func TestStageStartsANewAgent(t *testing.T) {
 func TestReviewNeedsASandbox(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.d.Sandbox.Dir = t.TempDir()
+	f.d.Environment = environmenttest.New(t)
 	_, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: filepath.Join(f.root, "o", "r", "issue-11"), Prompt: "Judge it."})
 	if err == nil || !strings.Contains(err.Error(), "sandboxed") {
 		t.Fatalf("err %v", err)
@@ -2120,8 +2246,8 @@ func (f *fixture) sandboxedAgy(t *testing.T, host string) (old string) {
 	h.Kind, h.TrustFile, h.Account = "antigravity", host, "pro"
 	f.d.Config.Harness["glm"] = h
 	f.d.Config.Account = map[string]config.Account{"pro": f.d.Config.Account["claude"]}
-	binary(t, filepath.Join(filepath.Dir(f.d.Sandbox.Exe), "antigravity"))
-	old = filepath.Join(f.d.Sandbox.Agents, "qm-login-pro")
+	binary(t, filepath.Join(filepath.Dir(f.box.at.Exe), "antigravity"))
+	old = filepath.Join(f.box.at.Agents, "qm-login-pro")
 	write(t, filepath.Join(old, "agy", ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), "SECRET-TOKEN")
 	return old
 }
@@ -2163,9 +2289,10 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	playpen, _, _ := f.sandboxed(t)
 	f.sandboxedAgy(t, "")
 	f.rex.Edit(func(s *rextest.State) { s.Fail = map[string]string{"start": "did not start"} })
-	agy := sandbox.Run{Repo: "o/r", Kind: "antigravity"}
 	ctx := context.Background()
-	release, err := f.d.Sandbox.Lock(ctx, agy)
+	// Another run of the project, whose agent has not reported yet.
+	other := environment.Run{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-12", Path: t.TempDir()}, Harness: "glm"}
+	before, err := f.box.Prepare(ctx, other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2182,17 +2309,17 @@ func TestFreshSandboxedAgyWaitsForTheProfile(t *testing.T) {
 	if strings.Contains(f.rex.Writes(), playpen) {
 		t.Errorf("launched while another launch held the profile:\n%s", f.rex.Writes())
 	}
-	release()
+	before.Started()
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "did not start") {
 		t.Fatalf("err %v, want the failed start", err)
 	}
 	short, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	again, err := f.d.Sandbox.Lock(short, agy)
+	again, err := f.box.Prepare(short, other)
 	if err != nil {
 		t.Fatalf("the failed dispatch kept the profile's lock: %v", err)
 	}
-	again()
+	again.Started()
 }
 
 // A sandboxed launch — a claude worker, an agy worker or a reviewer — passes the harness's args,
@@ -2221,7 +2348,7 @@ func TestSandboxArgs(t *testing.T) {
 		if !strings.Contains(f.rex.Writes(), want) {
 			t.Errorf("worker rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), want)
 		}
-		assertBypassSeeded(t, filepath.Join(f.d.Sandbox.Agents, "qm-o-r", "claude", "settings.json"))
+		assertBypassSeeded(t, filepath.Join(f.box.at.Agents, "qm-o-r", "claude", "settings.json"))
 
 		pane, err := f.d.Review(context.Background(), ReviewRun{Repo: "o/r", WS: res.Workspace, Pane: res.Pane, Prompt: "Judge it.", Diff: []byte("diff\n")})
 		if err != nil {
@@ -2233,7 +2360,7 @@ func TestSandboxArgs(t *testing.T) {
 		if !strings.Contains(f.rex.Writes(), wantReview) {
 			t.Errorf("reviewer rex writes:\n%s\nwant the line:\n%s", f.rex.Writes(), wantReview)
 		}
-		assertBypassSeeded(t, filepath.Join(f.d.Sandbox.Agents, "qm-o-r-review", "claude", "settings.json"))
+		assertBypassSeeded(t, filepath.Join(f.box.at.Agents, "qm-o-r-review", "claude", "settings.json"))
 	})
 
 	t.Run("agy worker", func(t *testing.T) {

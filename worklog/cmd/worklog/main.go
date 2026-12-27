@@ -34,6 +34,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	qmnote "github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -461,7 +462,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 }
 
 // preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
-// that each sandboxed harness can be launched (sandbox.Preflight), prints one line per thing
+// that each sandboxed harness can be launched (environment.Environment.Preflight), prints one line per thing
 // missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault,
 // state directory or checkout.
 func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
@@ -482,8 +483,9 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	code := 0
+	box := runEnvironment(cfg, h, hosttools.Tools{Env: h.environ})
 	for _, name := range slices.Sorted(maps.Keys(cfg.Harness)) {
-		failures, warnings := sandbox.Preflight(cfg, h.environ, name)
+		failures, warnings := box.Preflight(name)
 		for _, line := range failures {
 			_, _ = fmt.Fprintln(stdout, line)
 			code = 1
@@ -828,7 +830,7 @@ func deps(cfg config.Config, h host) tools.Deps {
 		StateDir: stateDir(h, "quartermaster", "worklog"),
 		Ritual:   ritualRunner(h), Act: ritualAction(h), Capture: capture(h), Exe: h.exe, Home: h.home,
 		Linear:   tracker.NewLinear(&http.Client{Timeout: time.Minute}, tracker.LinearEndpoint, linearKeys(cfg, h)),
-		Beadwork: beadwork(cfg, h), Sandbox: playpen(cfg, h, ht), Format: formatter(h),
+		Beadwork: beadwork(cfg, h), Environment: runEnvironment(cfg, h, ht), Format: formatter(h),
 		PublisherDir: stateDir(h, "quartermaster", "worklog", "publisher"), Decisions: decisionModule(cfg, h)}
 }
 
@@ -845,14 +847,12 @@ func stateDir(h host, elem ...string) string {
 	return filepath.Join(append([]string{base}, elem...)...)
 }
 
-// playpen prepares sandboxed fresh dispatches (ADR 0025): playpen.command found on PATH, nix,
-// the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's own
-// agent state directories under the same base, as playpen derives them.
-func playpen(cfg config.Config, h host, ht hosttools.Tools) sandbox.Playpen {
-	p := sandbox.Playpen{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), Host: ht, Home: h.home}
-	p.Dir = stateDir(h, "quartermaster", "worklog", "sandbox")
-	p.Agents = stateDir(h, "playpen", "agents")
-	return p
+// runEnvironment is where sandboxed runs work (ADR 0032), playpen's: playpen.command found on
+// PATH, nix, the worklog's sandbox state under $XDG_STATE_HOME, else ~/.local/state, and playpen's
+// own agent state directories under the same base, as playpen derives them.
+func runEnvironment(cfg config.Config, h host, ht hosttools.Tools) environment.Environment {
+	return sandbox.New(cfg, ht, sandbox.Paths{Exe: h.path(cfg.Playpen.Command), Nix: h.path("nix"), Home: h.home,
+		Dir: stateDir(h, "quartermaster", "worklog", "sandbox"), Agents: stateDir(h, "playpen", "agents")})
 }
 
 // ritualRunner runs a ritual's check (ADR 0019): argv[0] looked up on PATH, the rest its

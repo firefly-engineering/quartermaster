@@ -92,10 +92,10 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/trust"
 )
 
@@ -109,12 +109,9 @@ type Reconciler struct {
 	// TrustFiles are the settings files a fresh dispatch may have trusted its checkout in (package
 	// trust): removing the checkout drops it from them.
 	TrustFiles []string
-	// SandboxDir is the worklog's sandbox state (package sandbox): removing a checkout removes its
-	// run's policy and GC root there. "" has none.
-	SandboxDir string
-	// SandboxAgents is playpen's agent state directories (sandbox.Playpen.Agents): removing a
-	// checkout drops it from its agy profiles' trusted folders there. "" has none.
-	SandboxAgents string
+	// Environment is where sandboxed runs work: removing a checkout removes what it keeps of the
+	// checkout's run. Required, as run.Deps has it.
+	Environment environment.Environment
 	// Run is what only a sandboxed run's path from report to PR needs (package run).
 	Run run.Settings
 	// Models are the configured models, whose names, with Run.Harnesses, tell a triage's agent
@@ -600,19 +597,11 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 	return m, ""
 }
 
-// forget drops what is kept of ws, a removed checkout of record id: its sandbox run's directory
-// and its place in the trust files.
+// forget drops what is kept of ws, a removed checkout of record id: what its environment
+// keeps of its run and its place in the trust files.
 func (g *gatherer) forget(p *Plan, id, ws string) {
-	if g.SandboxDir != "" {
-		owner, repo, name := dispatch.SplitCheckout(ws)
-		if g.SandboxAgents != "" {
-			if err := sandbox.Untrust(g.SandboxAgents, g.SandboxDir, owner+"/"+repo, name, ws); err != nil {
-				p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but still trusted by its agy profile: %v; remove it there by hand", id, ws, err))
-			}
-		}
-		if err := sandbox.Remove(g.SandboxDir, owner+"/"+repo, name); err != nil {
-			p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but not its sandbox's policy: %v; remove it by hand", id, ws, err))
-		}
+	for _, left := range g.Environment.Remove(dispatch.CheckoutAt(ws)) {
+		p.warnings = append(p.warnings, fmt.Sprintf("%s: its checkout %s is removed but %s", id, ws, left))
 	}
 	for _, f := range g.TrustFiles {
 		if err := trust.Remove(f, ws); err != nil {
