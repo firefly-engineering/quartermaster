@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // A workspace run's preparation makes every excluded path of the main store exist, and a
@@ -36,14 +38,14 @@ func TestProtectedStore(t *testing.T) {
 			}
 
 			r := Run{Repo: "o/r", Project: project, Checkout: ws, Shared: true}
-			if err := p.protect(ctx, r); err != nil {
+			if _, err := p.protect(ctx, r); err != nil {
 				t.Fatal(err)
 			}
 			if b, err := os.ReadFile(legacy); err != nil || !strings.Contains(string(b), "never") {
 				t.Errorf("config.toml %q, %v: want its content kept", b, err)
 			}
 			var excluded []string
-			for _, root := range r.roots() {
+			for _, root := range rootsOf(t, r) {
 				for _, x := range root.Exclude {
 					excluded = append(excluded, x.Path)
 				}
@@ -71,7 +73,7 @@ func TestProtectedStore(t *testing.T) {
 			}
 			// The developer's jj and the preparation of the next run still work.
 			jj(env, project, "log")
-			if err := p.protect(ctx, r); err != nil {
+			if _, err := p.protect(ctx, r); err != nil {
 				t.Error(err)
 			}
 		})
@@ -118,8 +120,37 @@ func TestProtectSymlink(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), link); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensure(link, false); err == nil || !strings.Contains(err.Error(), "symlink") {
+	found, err := machine.Look(t.Context(), local(), link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(t.Context(), local(), link, found[0], false); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Errorf("symlink: %v", err)
+	}
+}
+
+// jj's link to a config that cannot be reached is refused, never taken for one that is gone, which
+// would drop it.
+func TestProtectUnreachable(t *testing.T) {
+	t.Parallel()
+	closed, link := filepath.Join(t.TempDir(), "closed"), filepath.Join(t.TempDir(), "config.toml")
+	writeT(t, filepath.Join(closed, "sub", "config.toml"), "kept")
+	if err := os.Symlink(filepath.Join(closed, "sub", "config.toml"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(closed, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.Stat(link); err == nil {
+		t.Skip("this user reads every file")
+	}
+	if found, err := machine.Look(t.Context(), local(), link); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("found %+v, %v", found, err)
 	}
 }
 

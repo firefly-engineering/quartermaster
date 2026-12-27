@@ -21,10 +21,16 @@ func IsJJ(project string) bool {
 // Trunk is the trunk commit of project, a main checkout, and show, which reads a file of it: never
 // the working copy. It is trunk as the checkout last fetched it.
 func Trunk(ctx context.Context, host hosttools.Tools, project string) (rev string, show func(file string) (string, error), err error) {
+	return TrunkOf(ctx, host, project, IsJJ(project))
+}
+
+// TrunkOf is Trunk of a project known to be a jj repository or not, which may be on another machine
+// than this one, host's programs running there.
+func TrunkOf(ctx context.Context, host hosttools.Tools, project string, isJJ bool) (rev string, show func(file string) (string, error), err error) {
 	show = func(file string) (string, error) {
 		return hosttools.Run(ctx, "git", host.Git, project, "-C", project, "show", rev+":"+file)
 	}
-	if IsJJ(project) {
+	if isJJ {
 		jj := func(args ...string) (string, error) {
 			return hosttools.Run(ctx, "jj", host.JJ, project, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		}

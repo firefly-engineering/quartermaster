@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 )
 
@@ -103,6 +103,10 @@ func (b boundary) Preflight(_ context.Context, harnesses ...string) []environmen
 		if !b.cfg.Boxable(harness) {
 			continue
 		}
+		if b.p.Machine != nil {
+			out[i].Failures = []string{fmt.Sprintf("harness %s: %v", harness, errElsewhere)}
+			continue
+		}
 		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
 		if b.p.Dir == "" || b.p.Agents == "" {
 			failures = append(failures, fmt.Sprintf("harness %s: %v", harness, errNoState))
@@ -118,10 +122,16 @@ var errNoState = errors.New("no state directory for the sandbox's policy: set HO
 // ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
 func (boundary) ReadyFor(context.Context, string) error { return nil }
 
+// errElsewhere refuses what is only done on the main machine, for a run on another (Playpen.Machine).
+var errElsewhere = errors.New("not supported for a run on another machine yet")
+
 // Prepare implements environment.Environment. The launch holds its profile's Lock until it has
 // started.
 func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
 	var none environment.Launch
+	if err := b.p.ready(); err != nil {
+		return none, fmt.Errorf("sandboxing the run: %w", err)
+	}
 	h := b.cfg.Harness[r.Harness]
 	run := Run{
 		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
@@ -131,16 +141,13 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 	}
 	dir := r.Path
 	if r.Review {
-		if b.p.Dir == "" {
-			return none, errNoState
-		}
 		dir = ReviewDir(b.p.Dir, r.Repo, r.Name)
 		run.Review = dir
-		if err := fill(dir, r.Files); err != nil {
+		if err := fill(ctx, b.p.machine(), dir, r.Files); err != nil {
 			return none, err
 		}
 	} else if len(r.Files) > 0 {
-		if err := writeInto(dir, r.Files); err != nil {
+		if err := writeInto(ctx, b.p.machine(), dir, r.Files); err != nil {
 			return none, err
 		}
 	}
@@ -158,17 +165,23 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 
 // Collect implements environment.Environment.
 func (b boundary) Collect(c environment.Checkout) environment.Collected {
+	if b.p.Machine != nil {
+		return elsewhere{}
+	}
 	return collected{b: b, c: c}
 }
 
 // Remove implements environment.Environment: the trust of the run's agy profiles, then the run's
-// directory.
+// directory. Both are left on another machine, never looked for at their paths on this one.
 func (b boundary) Remove(c environment.Checkout) (left []string) {
 	if b.p.Dir == "" {
 		return nil
 	}
+	if b.p.Machine != nil {
+		return []string{fmt.Sprintf("not its sandbox's policy, nor its agy profile's trust: %v; remove them there by hand", errElsewhere)}
+	}
 	if b.p.Agents != "" {
-		if err := Untrust(b.p.Agents, b.p.Dir, c.Repo, c.Name, c.Path); err != nil {
+		if err := b.p.Untrust(c.Repo, c.Name, c.Path); err != nil {
 			left = append(left, fmt.Sprintf("still trusted by its agy profile: %v; remove it there by hand", err))
 		}
 	}
@@ -195,63 +208,56 @@ func refused(screen []byte) error {
 	return nil
 }
 
-// fill makes dir, a reviewer's directory, anew, holding files, read-only, by their slash-separated
+// fill makes dir on m, a reviewer's directory, anew, holding files, read-only, by their slash-separated
 // paths in it.
-func fill(dir string, files map[string][]byte) error {
-	if err := os.RemoveAll(dir); err != nil {
+func fill(ctx context.Context, m machine.Machine, dir string, files map[string][]byte) error {
+	if err := machine.Remove(ctx, m, dir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := machine.MkdirAll(ctx, m, dir); err != nil {
 		return err
 	}
+	made := map[string]bool{dir: true}
 	for name, data := range files {
 		rel := filepath.FromSlash(name)
 		if !filepath.IsLocal(rel) {
 			return fmt.Errorf("%s is not inside the reviewer's directory", name)
 		}
 		at := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
-			return err
+		if parent := filepath.Dir(at); !made[parent] {
+			if err := machine.MkdirAll(ctx, m, parent); err != nil {
+				return err
+			}
+			made[parent] = true
 		}
-		if err := os.WriteFile(at, data, 0o444); err != nil {
+		if err := m.WriteFile(ctx, at, data, 0o444); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// writeInto writes files into checkout ws, each directly under publish.ReportDir. The sandboxed
+// writeInto writes files into checkout ws on m, each directly under publish.ReportDir. The sandboxed
 // agent before could have made that directory, or a file in it, a link out of the checkout: the
 // directory must be one, and a file is made anew.
-func writeInto(ws string, files map[string][]byte) error {
-	dir := filepath.Join(ws, publish.ReportDir)
-	if fi, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			return err
-		}
-	} else if err != nil {
+func writeInto(ctx context.Context, m machine.Machine, ws string, files map[string][]byte) error {
+	if err := machine.MkdirIn(ctx, m, ws, 0o755, publish.ReportDir); err != nil {
 		return err
-	} else if !fi.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
 	}
+	dir := filepath.Join(ws, publish.ReportDir)
 	for name, data := range files {
 		path := filepath.Join(ws, filepath.FromSlash(name))
 		if filepath.Dir(path) != dir {
 			return fmt.Errorf("%s is not directly under %s", name, publish.ReportDir)
 		}
-		// RemoveAll follows no link, and takes a directory left in the file's place too.
-		if err := os.RemoveAll(path); err != nil {
+		// It follows no link, and takes a directory left in the file's place too.
+		if err := machine.Remove(ctx, m, path); err != nil {
 			return err
 		}
 		if data == nil {
 			continue
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if err != nil {
-			return err
-		}
-		_, err = f.Write(data)
-		if err = errors.Join(err, f.Close()); err != nil {
+		if err := m.WriteFile(ctx, path, data, 0o644); err != nil {
 			return err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -22,9 +23,10 @@ import (
 type Program func(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int)
 
 // Fake is a machine.Machine in memory, safe for parallel use. It has the programs a test gives it,
-// and rm, test and the sh of machine.MkdirAll as package machine runs them.
+// and rm, test, cat and the sh of package machine's functions as they are run there.
 type Fake struct {
 	Client rex.Client // its rex server's
+	Path   string     // the PATH a command with no environment of its own has
 
 	mu       sync.Mutex
 	programs map[string]Program
@@ -60,9 +62,42 @@ func (f *Fake) Mkdir(at string) {
 }
 
 func (f *Fake) mkdir(at string) {
-	for ; f.files[at].mode == 0; at = path.Dir(at) {
+	for at = f.real(at, true); f.files[at].mode == 0; at = path.Dir(at) {
 		f.files[at] = file{mode: fs.ModeDir | 0o755}
 	}
+}
+
+// real is at with the links in it followed, the one at itself too when last. One that leads round in
+// a circle is "", where nothing is. f.mu is held.
+func (f *Fake) real(at string, last bool) string {
+	at = path.Clean(at)
+	for range 40 { // about as many as a system follows
+		next, linked := f.follow(at, last)
+		if !linked {
+			return at
+		}
+		at = next
+	}
+	return ""
+}
+
+// follow is at with the first link in it replaced by its target. f.mu is held.
+func (f *Fake) follow(at string, last bool) (string, bool) {
+	for i := 1; i <= len(at); i++ {
+		if i < len(at) && at[i] != '/' || i == len(at) && !last {
+			continue
+		}
+		x := f.files[at[:i]]
+		if x.mode&fs.ModeSymlink == 0 {
+			continue
+		}
+		to := string(x.data)
+		if !path.IsAbs(to) {
+			to = path.Join(path.Dir(at[:i]), to)
+		}
+		return path.Join(to, at[i:]), true
+	}
+	return at, false
 }
 
 // File is the file at, and its permissions; ok is false when there is none.
@@ -82,7 +117,7 @@ func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 	f.ran = append(f.ran, c)
 	program := f.programs[c.Program]
 	if program == nil {
-		program = map[string]Program{"rm": f.runRm, "test": f.runTest, "/bin/sh": f.runMkdir}[c.Program]
+		program = map[string]Program{"rm": f.runRm, "test": f.runTest, "cat": f.runCat, "/bin/sh": f.runScript}[c.Program]
 	}
 	noDir := c.Dir != "" && !f.files[path.Clean(c.Dir)].mode.IsDir()
 	f.mu.Unlock()
@@ -99,19 +134,107 @@ func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 	return machine.Outcome(c, stdout, stderr, code)
 }
 
-// runMkdir is the sh of machine.MkdirAll, which runs no other script.
-func (f *Fake) runMkdir(_ context.Context, c machine.Command) (_, stderr []byte, code int) {
-	if len(c.Args) != 4 || c.Args[1] != machine.MkdirScript {
+// runScript is the sh of package machine's functions, which runs no other script.
+func (f *Fake) runScript(_ context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(c.Args) < 4 {
+		return nil, []byte("machinetest: /bin/sh with no script and argument"), 127
+	}
+	args := c.Args[3:]
+	switch c.Args[1] {
+	case machine.MkdirScript:
+		if f.mkdir(args[0]); !f.isDir(args[0]) {
+			return nil, []byte(args[0] + ": File exists"), 1
+		}
+	case machine.MkdirInScript:
+		return f.runMkdirIn(args)
+	case machine.LookScript:
+		for _, at := range args {
+			stdout = append(stdout, f.look(at)...)
+		}
+	case machine.DirsScript:
+		dir := f.real(args[0], true)
+		for at, x := range f.files {
+			if x.mode.IsDir() && at != "/" && path.Dir(at) == dir {
+				stdout = append(stdout, path.Base(at)+"\x00"...)
+			}
+		}
+	case machine.RealPathScript:
+		if !f.isDir(args[0]) {
+			return nil, []byte(args[0] + ": no such directory"), 1
+		}
+		stdout = []byte(f.real(args[0], true) + "\n")
+	case machine.LookPathScript:
+		list := f.Path
+		if c.Env != nil {
+			list = command.PathOf(c.Env)
+		}
+		for _, dir := range strings.Split(list, ":") {
+			at := path.Join(dir, args[0])
+			if x := f.files[f.real(at, true)]; path.IsAbs(dir) && x.mode.IsRegular() && x.mode&0o111 != 0 {
+				return []byte(at), nil, 0
+			}
+		}
+	default:
 		return nil, []byte("machinetest: no program /bin/sh for this script"), 127
 	}
-	f.Mkdir(c.Args[3])
+	return stdout, nil, 0
+}
+
+// runMkdirIn is machine.MkdirInScript. f.mu is held.
+func (f *Fake) runMkdirIn(args []string) (_, stderr []byte, code int) {
+	mode, err := strconv.ParseUint(args[0], 8, 32)
+	if err != nil {
+		return nil, []byte(err.Error()), 1
+	}
+	at := args[1]
+	for _, name := range args[2:] {
+		at = f.real(path.Join(at, name), false)
+		if _, there := f.files[at]; !there {
+			if err := f.put(at, file{mode: fs.ModeDir | fs.FileMode(mode)}); err != nil {
+				return nil, []byte(err.Error()), 1
+			}
+		}
+		if !f.files[at].mode.IsDir() {
+			return nil, []byte(at + " is not a directory"), 1
+		}
+	}
 	return nil, nil, 0
+}
+
+// look is machine.LookScript's line for at. f.mu is held.
+func (f *Fake) look(at string) string {
+	link, kind := "-", "-"
+	if f.files[f.real(at, false)].mode&fs.ModeSymlink != 0 {
+		link = "l"
+	}
+	switch x, there := f.files[f.real(at, true)]; {
+	case !there:
+	case x.mode.IsDir():
+		kind = "d"
+	case x.mode.IsRegular():
+		kind = "f"
+	default:
+		kind = "o"
+	}
+	return link + kind + "\n"
+}
+
+func (f *Fake) runCat(_ context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	x := f.files[f.real(c.Args[len(c.Args)-1], true)]
+	if !x.mode.IsRegular() || x.mode == 0 {
+		return nil, []byte("cat: no such file"), 1
+	}
+	return x.data, nil, 0
 }
 
 func (f *Fake) runRm(_ context.Context, c machine.Command) (_, stderr []byte, code int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	gone := path.Clean(c.Args[len(c.Args)-1])
+	gone := f.real(c.Args[len(c.Args)-1], false)
 	for at := range f.files {
 		if at == gone || strings.HasPrefix(at, gone+"/") {
 			delete(f.files, at)
@@ -123,7 +246,7 @@ func (f *Fake) runRm(_ context.Context, c machine.Command) (_, stderr []byte, co
 func (f *Fake) runTest(_ context.Context, c machine.Command) (_, stderr []byte, code int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.files[path.Clean(c.Args[len(c.Args)-1])].mode == 0 {
+	if _, there := f.files[f.real(c.Args[len(c.Args)-1], false)]; !there {
 		code = 1
 	}
 	return nil, nil, code
@@ -132,9 +255,11 @@ func (f *Fake) runTest(_ context.Context, c machine.Command) (_, stderr []byte, 
 // put holds x at, whose directory is there and which is no directory itself. f.mu is held.
 func (f *Fake) put(at string, x file) error {
 	refused := func(err error) error { return &fs.PathError{Op: "copy", Path: at, Err: err} }
-	switch {
-	case !path.IsAbs(at):
+	if !path.IsAbs(at) {
 		return refused(errors.New("not an absolute path"))
+	}
+	at = f.real(at, false)
+	switch {
 	case !f.files[path.Dir(at)].mode.IsDir():
 		return refused(fs.ErrNotExist)
 	case f.isDir(at):
@@ -146,15 +271,7 @@ func (f *Fake) put(at string, x file) error {
 
 // isDir reports whether a directory, or a link to one, is at. f.mu is held.
 func (f *Fake) isDir(at string) bool {
-	x := f.files[at]
-	if x.mode&fs.ModeSymlink != 0 {
-		to := string(x.data)
-		if !path.IsAbs(to) {
-			to = path.Join(path.Dir(at), to)
-		}
-		x = f.files[path.Clean(to)]
-	}
-	return x.mode.IsDir()
+	return f.files[f.real(at, true)].mode.IsDir()
 }
 
 // CopyIn implements machine.Machine.
@@ -215,7 +332,7 @@ func (f *Fake) WriteFile(_ context.Context, at string, data []byte, perm fs.File
 func (f *Fake) CopyOut(_ context.Context, at string, limit int) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	x, ok := f.files[at]
+	x, ok := f.files[f.real(at, false)]
 	var err error
 	switch {
 	case !ok:
