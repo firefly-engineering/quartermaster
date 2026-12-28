@@ -151,7 +151,9 @@ open, a preflight given the project or an error of the dispatch's own. This take
 the developer's to confirm on its pull request:
 
 - **The sixth question is whether the environment is ready for a project.** A `vm` answers by the template of
-  the project's trunk; a playpen and the host always are. Preflight stays about harnesses.
+  the project's trunk; a playpen and the host always are (one on
+  another machine too, though a slow devshell can fail its launch, as [ADR
+  0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md) says). Preflight stays about harnesses.
 - **It is asked before anything is closed, made or claimed, and before the cap is counted**, at every start
   of an agent there: a fresh dispatch and each later stage. So a refusal at the cap says that the template
   is there. A lock that changes after the question is refused by prepare, with the same error.

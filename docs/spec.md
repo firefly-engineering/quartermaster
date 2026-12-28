@@ -2029,7 +2029,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        a run that outlives it fails at its next request. A launch that fails has the file removed.
      - **In a playpen** the launch is playpen's there, on a policy generated for that machine as one here is. The policy, the closures and the rest of
        playpen's state for these runs are in `.playpen` in `workspace_root`, a run's own at `.playpen/runs/<owner>/<repo>/<name>`; the
-       agents' state is where playpen keeps it for that machine's user. Trunk and the developer's identity are read from
+       agents' state is where playpen keeps it for that machine's user: `playpen/agents` under `$XDG_STATE_HOME`, else `~/.local/state`, as a
+       command that machine's rex server runs has the variable. playpen itself is started in a tab, so the tab's login shell must have the same
+       value: if it sets another, what is seeded there (settings, skills, folder trust) is where playpen does not look, and nothing reports it. Trunk and the developer's identity are read from
        the project here. When the project's own devshell is not built there yet, trunk's files go there as an archive, which nix there
        evaluates. All of it has 10 minutes: a devshell that takes longer fails the launch, with an error that names the `nix develop` command that builds
        it there by hand. What was built is kept, for that and for the next launch.

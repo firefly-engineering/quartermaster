@@ -17,12 +17,13 @@ const (
 	// a token has left.
 	renewEvery = 5 * time.Minute
 	// renewWithin is what the time between two full ticks must be under: playpen-minter-agy gives the token it
-	// has until that much of its life is left (docs/bosun.md, "Tokens on other machines").
-	renewWithin = 10 * time.Minute
+	// has until 10 minutes of its life are left, and one minute is for what a tick does after its last renewal
+	// and for a timer that fires late (docs/bosun.md, "Tokens on other machines").
+	renewWithin = 9 * time.Minute
 )
 
 // startRenewing has the worklog renew the tokens of the live runs on other machines (docs/bosun.md, "Tokens on other
-// machines"), now and every renewEvery until r.finish, beside the passes. It comes before anything that reads
+// machines"), now and every renewEvery until r.finish, beside the passes, and once more there. It comes before anything that reads
 // GitHub or can fail the tick, and no budget holds it: a token that is not renewed in time stops its agent.
 // Only r.finish touches what the passes share, the output and the events.
 func (r *run) startRenewing(ctx context.Context) {
@@ -49,6 +50,10 @@ func (r *run) startRenewing(ctx context.Context) {
 	r.renewed = func() error {
 		close(done)
 		again.Wait() // one under way ends by itself: cut short, it could leave a token half replaced
+		// The next tick is counted from the end of this one, and the last renewal may be renewEvery old.
+		if ctx.Err() == nil {
+			got, err = wl.Renew(ctx)
+		}
 		if err != nil {
 			return err
 		}
@@ -67,7 +72,7 @@ func (r *run) startRenewing(ctx context.Context) {
 	}
 }
 
-// finish ends the renewals, and writes the tick's events. Every way out of a tick that started renewing
+// finish ends the renewals with a last one, and writes the tick's events. Every way out of a tick that started renewing
 // takes it, once.
 func (r *run) finish(ctx context.Context) error {
 	return errors.Join(r.renewed(), r.flushEvents(ctx, r.ev))

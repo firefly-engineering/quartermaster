@@ -161,8 +161,8 @@ minter to run. So, as the developer decided (2026-12-27):
   minted again here and replaced there at once, never written in place. playpen drops a credential for good when its minter fails or prints
   something malformed. That is why the minter prints an expired token as readily as a good one: playpen then asks again about every second, and a renewal that
   comes late still reaches it.
-- **A tick renews again every 5 minutes while it runs**, as one launch may take longer than a token has left. It raises an event when the config sets
-  its full ticks 10 minutes apart or more and a project has another machine.
+- **A tick renews again every 5 minutes while it runs, and as it ends**, as one launch may take longer than a token has left and the next tick is
+  counted from the end. It raises an event when the config sets its full ticks 9 minutes apart or more and a project has another machine.
 - **An environment is asked a seventh thing**, beside the six of [ADR
   0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md) as amended: to renew the tokens of a run at work in it (`TokenRenewer`). Only one that
   isolates runs on another machine is asked, and must answer: a run there whose environment cannot is reported as not renewed, never passed over. A bare
@@ -174,4 +174,10 @@ minter to run. So, as the developer decided (2026-12-27):
 - **The project and the developer's identity are read here.** The policy is generated from the trunk of the project's
   checkout on the main machine, whose files go there as an archive when its devshell is to be built. Nothing there evaluates the run's own
   checkout, which is the agent's to write.
+- **A project whose devshell is slow to build there is not refused beforehand.** ADR 0032 has a playpen always ready for a project, and a launch
+  makes there what it lacks, within 10 minutes. A devshell that takes longer fails the launch late, with an error that names the `nix develop`
+  command to run there. It is no "not ready" refusal, unlike a missing `vm` template: only the attempt shows that the build is slow, a machine that
+  stopped answering looks the same, and to refuse the next launch before anything is made, the worklog would have to remember the failure and
+  learn when it no longer holds. What nix finished is kept, so later attempts go further, unless one build alone takes over 10 minutes. The
+  cost, for the developer to confirm on the pull request: bosun tries again at its next pass, and each try may take 10 minutes of it until the command has been run.
 - **An `antigravity` harness runs there too**, as its token comes through playpen's proxy; on a bare host it still cannot.

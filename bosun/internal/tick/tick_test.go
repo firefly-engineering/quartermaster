@@ -428,7 +428,7 @@ func TestTickRenews(t *testing.T) {
 	f.calls.want(t, "worklog refresh") // the passes run all the same
 }
 
-// TestTickRenewsWhileItRuns: a tick whose launch takes long renews again meanwhile, stops with the tick, and
+// TestTickRenewsWhileItRuns: a tick whose launch takes long renews again meanwhile and once as it ends, and
 // reports what the last renewal left, not what an earlier one did.
 func TestTickRenewsWhileItRuns(t *testing.T) {
 	t.Parallel()
@@ -447,8 +447,8 @@ func TestTickRenewsWhileItRuns(t *testing.T) {
 		launch = 12 * time.Minute
 		began := time.Now()
 		out := f.mustRun()
-		if n := len(f.calls.starting("worklog renew")); n != 3 || time.Since(began) != launch {
-			t.Errorf("renewed %d times in %s, want 3 in %s", n, time.Since(began), launch)
+		if n := len(f.calls.starting("worklog renew")); n != 4 || time.Since(began) != launch {
+			t.Errorf("renewed %d times in %s, want 4 in %s", n, time.Since(began), launch)
 		}
 		if n := strings.Count(out, "bosun: renew: "); n != 1 {
 			t.Errorf("want what failed said once:\n%s", out)
@@ -469,7 +469,7 @@ func TestTickRenewsWhileItRuns(t *testing.T) {
 	})
 }
 
-// TestTickRenewalGap: full ticks 10 minutes apart or more, by [pace] or by what [backoff] says of the timer, raise
+// TestTickRenewalGap: full ticks 9 minutes apart or more, by [pace] or by what [backoff] says of the timer, raise
 // an event once a project has another machine; it closes when they are closer, or no project has one.
 func TestTickRenewalGap(t *testing.T) {
 	t.Parallel()
@@ -485,8 +485,8 @@ func TestTickRenewalGap(t *testing.T) {
 		toml, projects string
 		raise          bool
 	}{
-		"idle too long":       {pace("10m"), away, true},
-		"idle short enough":   {pace("9m"), away, false},
+		"idle too long":       {pace("9m"), away, true},
+		"idle short enough":   {pace("8m"), away, false},
 		"timer too slow":      {"[backoff]\ntick = \"15m\"\n", away, true},
 		"timer not stated":    {"", away, false},
 		"no other machine":    {pace("30m"), `{"projects":[{"repo":"o/r","accounts":[]}]}`, false},

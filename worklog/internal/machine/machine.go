@@ -167,7 +167,8 @@ func Replace(ctx context.Context, m Machine, from, to string) error {
 // Facts are what a machine says of itself.
 type Facts struct {
 	// State is the directory of its user's state, $XDG_STATE_HOME, else ~/.local/state, as the programs its
-	// rex server starts find it.
+	// rex server starts find it. A tab's login shell may set the variable to another, which is not seen here
+	// (docs/spec.md, §9.2).
 	State string
 	// System is its nix system, as aarch64-darwin.
 	System string
