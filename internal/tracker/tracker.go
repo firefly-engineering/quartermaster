@@ -198,8 +198,9 @@ type Comment struct {
 // NeedsTriage reports whether the open issue is a triage candidate (ADR 0018): it carries
 // LabelTriage, or none of the state labels and has no sub-issues (an epic parent has nothing to
 // triage of its own), or sits in a Linear workflow state of type TriageType, or carries
-// LabelNeedsInfo and its reporter commented after the last comment starting with TriageDisclaimer. The reporter rule reads Author and Comments, oldest first: an
-// issue with no Author, as every beadwork task, never passes it. A closed issue is never one.
+// LabelNeedsInfo and its reporter commented after the last comment starting with
+// TriageDisclaimer. The reporter rule reads Author and Comments, oldest first: an issue with no
+// Author, as every beadwork task, never passes it. A closed issue is never one.
 func NeedsTriage(is Issue) bool {
 	if is.State != Open {
 		return false

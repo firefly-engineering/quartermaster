@@ -724,6 +724,31 @@ func TestTriageKeepsWhatAwaitsTheReporter(t *testing.T) {
 	}
 }
 
+// An epic parent with no state label ends its triage in any open state, one that runs, asks or
+// holds an answer included: bosun would not go on with it.
+func TestTriageEpicParentEndsAnyOpenRecord(t *testing.T) {
+	t.Parallel()
+	gh := trackertest.New(t)
+	for n := 1; n <= 4; n++ {
+		gh.Add(tracker.Issue{Ref: ghRef(n), SubIssues: 2})
+	}
+	v := newVault(t)
+	v.add("r-1", "state: TODO\nkind: triage\nrepo: o/r\nref: o/r#1\ntitle: one\n")
+	v.add("r-2", "state: IN_PROGRESS\nkind: triage\nrepo: o/r\nref: o/r#2\ntitle: two\n")
+	v.add("r-3", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#3\ntitle: three\nphase: question\nsummary: 'question: split it?'\n")
+	v.add("r-4", "state: WAITING\nkind: triage\nrepo: o/r\nref: o/r#4\ntitle: four\nsummary: 'answer: yes'\n")
+	applied, skipped, warns := triageRun(t, v, tracker.Router{GitHub: gh}, repos())
+	want := []string{"r-1 TODO>DONE", "r-2 IN_PROGRESS>DONE", "r-3 WAITING>DONE", "r-4 WAITING>DONE"}
+	if !slices.Equal(ids(applied), want) || len(skipped) != 0 || len(warns) != 0 {
+		t.Errorf("applied %q, skipped %+v, warnings %q, want %q", ids(applied), skipped, warns, want)
+	}
+	for _, id := range []string{"r-1", "r-2", "r-3", "r-4"} {
+		if r := v.get(id); !r.LeftTriage || r.Summary != "left triage: an epic parent" {
+			t.Errorf("%s is %+v", id, r)
+		}
+	}
+}
+
 // A TODO triage record of a tracked ref drops a send pane rex no longer lists, keeps a live pane
 // with a skipped reason, and closes cleanly without a spurious skip when its issue leaves triage.
 func TestTriageTodoDeadSendPane(t *testing.T) {
