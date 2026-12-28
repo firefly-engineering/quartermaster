@@ -158,7 +158,7 @@ type Issue struct {
 	Parent      Ref       // the issue's direct parent epic, zero when none: GitHub's Ready and ReadyInOwner and Linear's Ready fill it
 	Author      string    // GitHub's login or Linear's display name of its reporter; Triage fills it for a LabelNeedsInfo issue only, and TriageCandidates for every one; "" for beadwork, which records none
 	Created     time.Time // when it was opened; TriageCandidates fills it
-	SubIssues   int       // how many sub-issues it has, which an epic parent has; TriageCandidates fills it
+	SubIssues   int       // how many sub-issues it has, which an epic parent has; GitHub's Issue, Issues, Triage, TriageCandidates and TriageCandidatesInOwner fill it
 	Updated     time.Time // when it last changed; TriageCandidates fills it
 }
 
@@ -196,10 +196,11 @@ type Comment struct {
 }
 
 // NeedsTriage reports whether the open issue is a triage candidate (ADR 0018): it carries
-// LabelTriage, or none of the state labels, or sits in a Linear workflow state of type
-// TriageType, or carries LabelNeedsInfo and its reporter commented after the last comment
-// starting with TriageDisclaimer. The reporter rule reads Author and Comments, oldest first: an
-// issue with no Author, as every beadwork task, never passes it. A closed issue is never one.
+// LabelTriage, or none of the state labels and has no sub-issues (an epic parent has nothing to
+// triage of its own), or sits in a Linear workflow state of type TriageType, or carries
+// LabelNeedsInfo and its reporter commented after the last comment starting with
+// TriageDisclaimer. The reporter rule reads Author and Comments, oldest first: an issue with no
+// Author, as every beadwork task, never passes it. A closed issue is never one.
 func NeedsTriage(is Issue) bool {
 	if is.State != Open {
 		return false
@@ -214,7 +215,7 @@ func NeedsTriage(is Issue) bool {
 		return true
 	}
 	if !slices.ContainsFunc(StateLabels, has) {
-		return true
+		return is.SubIssues == 0
 	}
 	return has(LabelNeedsInfo) && ReporterReplied(is)
 }

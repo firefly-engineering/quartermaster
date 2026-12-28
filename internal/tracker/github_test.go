@@ -75,6 +75,8 @@ func TestIssue(t *testing.T) {
 		want              Issue
 	}{
 		{"open", rest("open", "", false, ""), "", Issue{State: Open}},
+		{"open with sub-issues", strings.TrimSuffix(rest("open", "", false, ""), "}") + `,"sub_issues_summary":{"total":2}}`, "",
+			Issue{State: Open, SubIssues: 2}},
 		{"closed by a PR", rest("closed", "completed", false, ""), closer("https://github.com/o/r/pull/9"),
 			Issue{State: Closed, Reason: Completed, ClosedBy: "https://github.com/o/r/pull/9"}},
 		{"closed, nothing recorded", rest("closed", "not_planned", false, ""), closer(""), Issue{State: Closed, Reason: NotPlanned}},
@@ -338,7 +340,7 @@ func equal(a, b Issue) bool {
 	return a.Ref == b.Ref && a.Title == b.Title && a.Body == b.Body && a.URL == b.URL && a.State == b.State &&
 		a.Reason == b.Reason && a.ClosedBy == b.ClosedBy && a.PullRequest == b.PullRequest && slices.Equal(a.Labels, b.Labels) &&
 		slices.Equal(a.Assignees, b.Assignees) && a.Priority == b.Priority && a.Project == b.Project &&
-		slices.Equal(a.BlockedBy, b.BlockedBy) && a.Parent == b.Parent
+		slices.Equal(a.BlockedBy, b.BlockedBy) && a.Parent == b.Parent && a.SubIssues == b.SubIssues
 }
 
 func TestGitHubRefusesLinearRef(t *testing.T) {

@@ -1099,6 +1099,7 @@ section, `Agent batch: Triaged`, one line per dispatch and per comment it answer
 
 `refresh` leaves open a `needs-info` issue's triage record that is `IN_PROGRESS`, or `WAITING` with
 a question or an answer (spec §6); closing the issue or labelling it past triage still ends it.
+An issue with sub-issues and no state label has its record closed in any open state.
 
 ## Unblock
 

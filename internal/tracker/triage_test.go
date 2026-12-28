@@ -39,6 +39,11 @@ func TestNeedsTriage(t *testing.T) {
 		{"an unrelated label only", Issue{State: Open, Labels: []string{"bug"}}, true},
 		{"needs-triage", Issue{State: Open, Labels: []string{"bug", "needs-triage"}}, true},
 		{"needs-triage, any case", Issue{State: Open, Labels: []string{"Needs-Triage"}}, true},
+		{"an unlabelled epic parent", Issue{State: Open, SubIssues: 2}, false},
+		{"an epic parent with an unrelated label only", Issue{State: Open, SubIssues: 2, Labels: []string{"bug"}}, false},
+		{"an epic parent labelled needs-triage", Issue{State: Open, SubIssues: 2, Labels: []string{"needs-triage"}}, true},
+		{"an epic parent labelled needs-info, the reporter replied", Issue{State: Open, SubIssues: 2, Author: "ann", Labels: []string{"needs-info"},
+			Comments: []Comment{{Author: "ann", Text: "more"}}}, true},
 		{"ready-for-agent", Issue{State: Open, Labels: []string{"ready-for-agent"}}, false},
 		{"ready-for-human", Issue{State: Open, Labels: []string{"bug", "ready-for-human"}}, false},
 		{"wontfix", Issue{State: Open, Labels: []string{"wontfix"}}, false},
@@ -91,7 +96,9 @@ func TestGitHubTriage(t *testing.T) {
 	unlabelled := `[
  {"number":1,"title":"plain","body":"","url":"https://github.com/o/r/issues/1","labels":[],"author":{"login":"ann"},"comments":[]},
  {"number":2,"title":"triage","body":"","url":"https://github.com/o/r/issues/2","labels":[{"name":"needs-triage"}],"author":{"login":"ann"},"comments":[]},
- {"number":3,"title":"elsewhere","body":"","url":"https://github.com/o/other/issues/3","labels":[],"author":{"login":"ann"},"comments":[]}
+ {"number":3,"title":"elsewhere","body":"","url":"https://github.com/o/other/issues/3","labels":[],"author":{"login":"ann"},"comments":[]},
+ {"number":6,"title":"epic","body":"","url":"https://github.com/o/r/issues/6","labels":[],"author":{"login":"ann"},"comments":[],"subIssuesSummary":{"total":2}},
+ {"number":7,"title":"epic to triage","body":"","url":"https://github.com/o/r/issues/7","labels":[{"name":"needs-triage"}],"author":{"login":"ann"},"comments":[],"subIssuesSummary":{"total":2}}
 ]`
 	info := `[
  {"number":4,"title":"replied","body":"","url":"https://github.com/o/r/issues/4","labels":[{"name":"needs-info"}],"author":{"login":"ann"},
@@ -112,17 +119,17 @@ func TestGitHubTriage(t *testing.T) {
 			t.Errorf("issue %+v", is)
 		}
 	}
-	if !slices.Equal(nums, []int{1, 2, 4}) {
-		t.Errorf("listed %v, want the unlabelled, the needs-triage and the replied needs-info, not another repo's or the waiting one", nums)
+	if !slices.Equal(nums, []int{1, 2, 7, 4}) {
+		t.Errorf("listed %v, want the unlabelled, the needs-triage and the replied needs-info, not another repo's, the unlabelled epic parent or the waiting one", nums)
 	}
-	if last := got[2]; last.Author != "ann" || len(last.Comments) != 2 || last.Comments[1].Author != "ann" ||
+	if last := got[3]; last.Author != "ann" || len(last.Comments) != 2 || last.Comments[1].Author != "ann" ||
 		last.Comments[1].At.IsZero() || !strings.HasPrefix(last.Comments[0].Text, TriageDisclaimer) {
 		t.Errorf("needs-info issue %+v", last)
 	}
 	if got[0].Author != "" || got[0].Comments != nil {
 		t.Errorf("an issue not labelled needs-info carries %+v", got[0])
 	}
-	json := "number,title,body,url,labels,author,comments"
+	json := "number,title,body,url,labels,author,comments,subIssuesSummary"
 	want := [][]string{
 		{"api", "repos/o/r"},
 		{"issue", "list", "-R", "o/r", "--state", "open", "--limit", "200", "--json", json, "--search",

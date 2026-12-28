@@ -330,7 +330,8 @@ CLI's reauthentication. Declared with a check, and kept as a **record** while du
 ## Triage candidate
 
 An issue or private task that waits on the developer's triage: unlabeled, `needs-triage`, in
-Linear's triage state, or `needs-info` with a reply from its reporter. _Avoid_: untriaged issue.
+Linear's triage state, or `needs-info` with a reply from its reporter. A GitHub issue
+with sub-issues and no state label, an epic parent, is not one. _Avoid_: untriaged issue.
 
 ## Bosun
 

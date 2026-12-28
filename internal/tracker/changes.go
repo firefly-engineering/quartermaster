@@ -77,6 +77,7 @@ const batchFields = `fragment f on IssueOrPullRequest {
   __typename
   ... on Issue {
     title url issueState: state stateReason labels(first: 100) { nodes { name } }
+    subIssuesSummary { total }
     ` + closedByFields + `
   }
   ... on PullRequest { title url prState: state labels(first: 100) { nodes { name } } }
@@ -91,6 +92,9 @@ type batchNode struct {
 	StateReason   string       `json:"stateReason"`
 	Labels        labelNodes   `json:"labels"`
 	TimelineItems closedEvents `json:"timelineItems"`
+	SubIssues     struct {
+		Total int `json:"total"`
+	} `json:"subIssuesSummary"`
 }
 
 // Issues groups refs by repo and reads each group with one GraphQL query, split at batchSize.
@@ -168,7 +172,7 @@ func (g *GitHub) batch(ctx context.Context, refs []Ref) (map[Ref]Issue, error) {
 		if x == nil {
 			continue
 		}
-		is := Issue{Ref: r, Title: x.Title, URL: x.URL, PullRequest: x.Type == "PullRequest"}
+		is := Issue{Ref: r, Title: x.Title, URL: x.URL, PullRequest: x.Type == "PullRequest", SubIssues: x.SubIssues.Total}
 		for _, l := range x.Labels.Nodes {
 			is.Labels = append(is.Labels, l.Name)
 		}

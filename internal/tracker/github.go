@@ -78,6 +78,9 @@ type restIssue struct {
 	PullRequest *struct {
 		MergedAt *time.Time `json:"merged_at"`
 	} `json:"pull_request"`
+	SubIssues struct {
+		Total int `json:"total"`
+	} `json:"sub_issues_summary"`
 }
 
 // closerReply is gh's answer to closerQuery.
@@ -131,7 +134,7 @@ func (g *GitHub) Issue(ctx context.Context, ref Ref) (Issue, error) {
 	if err := json.Unmarshal(out, &x); err != nil {
 		return Issue{}, fmt.Errorf("gh: %s: %w", ref, err)
 	}
-	is := Issue{Ref: ref, Title: x.Title, Body: x.Body, URL: x.URL, PullRequest: x.PullRequest != nil}
+	is := Issue{Ref: ref, Title: x.Title, Body: x.Body, URL: x.URL, PullRequest: x.PullRequest != nil, SubIssues: x.SubIssues.Total}
 	for _, l := range x.Labels {
 		is.Labels = append(is.Labels, l.Name)
 	}
@@ -351,14 +354,18 @@ type triageListed struct {
 		Body      string                 `json:"body"`
 		CreatedAt time.Time              `json:"createdAt"`
 	} `json:"comments"`
+	SubIssues struct {
+		Total int `json:"total"`
+	} `json:"subIssuesSummary"`
 }
 
 // Triage first checks `gh api repos/<project>` for `has_issues` (a 304 through ghcache when
 // unchanged, costing no rate limit); when issues are disabled, it returns none and no error
 // without running `gh issue list`. Otherwise it runs two `gh issue list` of project's open
 // issues, up to 200 each: those labelled neither Label, LabelHuman, LabelNeedsInfo nor
-// LabelWontfix, which are the unlabelled ones and the LabelTriage ones, then those labelled
-// LabelNeedsInfo, kept when their reporter replied (ReporterReplied). The first is a search of
+// LabelWontfix, which are the unlabelled ones, less the epic parents (NeedsTriage), and the
+// LabelTriage ones, then those labelled LabelNeedsInfo, kept when their reporter replied
+// (ReporterReplied). The first is a search of
 // negated labels, which GitHub ANDs with gh's own `state:open` and `repo:`; the second filters
 // server-side with --label. Like Ready, it drops any issue of another repo, and it never lists
 // a PR.
@@ -406,7 +413,7 @@ func (g *GitHub) hasIssues(ctx context.Context, project string) (bool, error) {
 // triageList runs one `gh issue list` of open issues with extra args and keeps those NeedsTriage.
 func (g *GitHub) triageList(ctx context.Context, project string, extra ...string) ([]Issue, error) {
 	args := append([]string{"issue", "list", "-R", project, "--state", "open", "--limit", "200",
-		"--json", "number,title,body,url,labels,author,comments"}, extra...)
+		"--json", "number,title,body,url,labels,author,comments,subIssuesSummary"}, extra...)
 	out, err := g.gh(ctx, args...)
 	if err != nil {
 		return nil, err
@@ -420,7 +427,7 @@ func (g *GitHub) triageList(ctx context.Context, project string, extra ...string
 		if r, ok := RefFromURL(l.URL); !ok || !strings.EqualFold(r.Repo, project) {
 			continue
 		}
-		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open}
+		is := Issue{Ref: Ref{Repo: project, N: l.Number}, Title: l.Title, Body: l.Body, URL: l.URL, State: Open, SubIssues: l.SubIssues.Total}
 		for _, lb := range l.Labels {
 			is.Labels = append(is.Labels, lb.Name)
 		}

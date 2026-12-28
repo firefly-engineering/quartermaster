@@ -31,8 +31,8 @@ import (
 //     reply puts a needs-info issue back;
 //   - a triage record whose ref is one of the project's trackers' and that is not DONE or
 //     DROPPED is moved to DONE, the summary saying why, once its issue is no longer listed:
-//     closed, or labelled into a state past triage. A needs-info one stays while its triage
-//     runs or waits on an answer (see left);
+//     closed, labelled into a state past triage, or an epic parent with no state label. A
+//     needs-info one stays while its triage runs or waits on an answer (see left);
 //   - a triage record's labels are replaced by its issue's whenever the issue is listed or read;
 //   - nothing else is touched: a record of another kind, one with no tracker ref, or one whose
 //     ref this project's trackers do not list is left alone, and so is a candidate whose ref
@@ -268,7 +268,9 @@ func needingTriage(ctx context.Context, gh ownerLister, project string, candidat
 // left says why is, the issue of rec, which does not await triage, is out of triage: the summary
 // of its record's move to DONE. It is empty, and the record stays, for a needs-info issue whose
 // triage waits on an answer (WAITING, asking), holds an answer bosun has not acted on yet, or
-// still runs (IN_PROGRESS): the record is what the developer sees of it.
+// still runs (IN_PROGRESS): the record is what the developer sees of it. An epic parent with no
+// state label gets no such grace, whatever its record's state: bosun triages none, even once its
+// question is answered, so a record left open would wait for nothing.
 func left(is tracker.Issue, rec *record.Record) string {
 	switch {
 	case is.State == tracker.Merged:
@@ -290,6 +292,9 @@ func left(is tracker.Issue, rec *record.Record) string {
 			return ""
 		}
 		return record.LeftTriagePrefix + "waiting on the reporter (needs-info)"
+	}
+	if is.SubIssues > 0 {
+		return record.LeftTriagePrefix + "an epic parent"
 	}
 	return record.LeftTriagePrefix + "no longer awaits triage"
 }

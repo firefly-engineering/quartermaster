@@ -312,7 +312,7 @@ A human session that turns open questions into agent-ready work.
 
 1. Build the **decision list**: every HITL ticket in scope (`ready-for-human`,
    `needs-info`, open questions in tickets). Order it by what each
-   decision unblocks. An issue only needing triage (`needs-triage`, or no label) is a record
+   decision unblocks. An issue only needing triage is a record
    of kind `triage`, which `refresh` keeps and `attention` lists.
    A `stalled:` one is bosun's triage whose agent stopped without moving it: `item_upsert` it with
    `reopen` to have it triaged again. Write each decision with
