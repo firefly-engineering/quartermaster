@@ -1,6 +1,8 @@
 package exectest_test
 
 import (
+	"bufio"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,26 +76,16 @@ func TestVCSEnv(t *testing.T) {
 		}
 	}
 	if gitBin, err := exec.LookPath("git"); err == nil {
-		run := func(dir string, args ...string) string {
-			t.Helper()
-			cmd := exec.CommandContext(t.Context(), gitBin, args...)
-			cmd.Dir, cmd.Env = dir, env
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-			return string(out)
-		}
 		repo := t.TempDir()
-		run(repo, "init", "-q")
-		run(repo, "commit", "-q", "--allow-empty", "-m", "init")
-		out := run(repo, "config", "--list", "--show-origin")
+		runGit(t, gitBin, env, repo, "init", "-q")
+		runGit(t, gitBin, env, repo, "commit", "-q", "--allow-empty", "-m", "init")
+		out := runGit(t, gitBin, env, repo, "config", "--list", "--show-origin")
 		for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 			if strings.Contains(line, "/etc/gitconfig") {
 				t.Errorf("git read system config: %s", line)
 			}
 		}
-		if branch := strings.TrimSpace(run(repo, "branch", "--show-current")); branch != "main" {
+		if branch := strings.TrimSpace(runGit(t, gitBin, env, repo, "branch", "--show-current")); branch != "main" {
 			t.Errorf("default branch = %q, want main", branch)
 		}
 	}
@@ -107,4 +99,87 @@ func TestVCSEnv(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestVCSEnvNoAutoMaintenance verifies that committing and pushing to a bare repository under
+// VCSEnv starts no git maintenance or git gc child on either the client or the receiving
+// repository.
+func TestVCSEnvNoAutoMaintenance(t *testing.T) {
+	t.Parallel()
+	tracePath := filepath.Join(t.TempDir(), "trace2.jsonl")
+	env := slices.Concat(exectest.VCSEnv(t), []string{"GIT_TRACE2_EVENT=" + tracePath})
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal("git not found: run the tests in the dev shell")
+	}
+
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	work := filepath.Join(root, "work")
+	runGit(t, gitBin, env, root, "init", "--bare", "-q", origin)
+	runGit(t, gitBin, env, root, "init", "-q", work)
+	runGit(t, gitBin, env, work, "commit", "-q", "--allow-empty", "-m", "init")
+	runGit(t, gitBin, env, work, "remote", "add", "origin", origin)
+	runGit(t, gitBin, env, work, "push", "-q", "origin", "main")
+
+	f, err := os.Open(tracePath)
+	if err != nil {
+		t.Fatalf("open trace2 log: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	type traceEvent struct {
+		Event string   `json:"event"`
+		Name  string   `json:"name"`
+		Argv  []string `json:"argv"`
+	}
+	seenCmds := map[string]bool{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var ev traceEvent
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatalf("parse trace2 event %q: %v", sc.Text(), err)
+		}
+		switch ev.Event {
+		case "cmd_name":
+			seenCmds[ev.Name] = true
+			if ev.Name == "maintenance" || ev.Name == "gc" {
+				t.Errorf("unexpected git %s command in trace: %s", ev.Name, sc.Text())
+			}
+		case "child_start":
+			if isMaintenanceOrGC(ev.Argv) {
+				t.Errorf("unexpected child_start in trace: %v", ev.Argv)
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("read trace2 log: %v", err)
+	}
+	for _, want := range []string{"commit", "push", "receive-pack"} {
+		if !seenCmds[want] {
+			t.Errorf("trace2 log missing expected %q command (saw %v)", want, seenCmds)
+		}
+	}
+}
+
+func runGit(t *testing.T, gitBin string, env []string, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), gitBin, args...)
+	cmd.Dir, cmd.Env = dir, env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func isMaintenanceOrGC(argv []string) bool {
+	if len(argv) == 0 {
+		return false
+	}
+	bin := filepath.Base(argv[0])
+	if bin == "git-maintenance" || bin == "git-gc" {
+		return true
+	}
+	return bin == "git" && len(argv) >= 2 && (argv[1] == "maintenance" || argv[1] == "gc")
 }
