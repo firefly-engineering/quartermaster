@@ -67,7 +67,7 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 	}
 	remove := func() error {
 		if at.away {
-			return d.removeAway(at, ws)
+			return d.removeAway(at, ws, rec.Environment)
 		}
 		return os.RemoveAll(ws)
 	}

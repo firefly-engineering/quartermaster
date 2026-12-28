@@ -279,7 +279,11 @@ func (d Deps) Misplaced(rec *record.Record, ws string) bool { return d.unplaced(
 // unplaced is Unplaced's line for ws, the run's checkout or its spare one, "" for none.
 func (d Deps) unplaced(rec *record.Record, ws string) string {
 	name := rec.EnvironmentOf(ws)
-	if ws == "" || name == "" || d.Environment.Missing(dispatch.PlacedOf(rec, ws)) == nil {
+	if ws == "" || name == "" {
+		return ""
+	}
+	missing := d.Environment.Missing(dispatch.PlacedOf(rec, ws))
+	if missing == nil {
 		return ""
 	}
 	held, until := "its checkout cannot be removed", "it is"
@@ -289,7 +293,7 @@ func (d Deps) unplaced(rec *record.Record, ws string) string {
 	case rec.State == note.InProgress || rec.State == note.Waiting:
 		held, until = "its report is not read, its changes are not published and its checkout cannot be removed", "the run is finished"
 	}
-	if d.away(rec, ws) {
+	if _, ok := errors.AsType[environment.NoMachineError](missing); ok {
 		return fmt.Sprintf("its run is on machine %q, which the configuration no longer has: %s: configure [machine.%s] again until %s",
 			rec.Machine, held, rec.Machine, until)
 	}

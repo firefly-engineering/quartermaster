@@ -18,11 +18,11 @@ It lives apart from `docs/spec.md`, which specifies the worklog.
 
 With a [`[pace]`](#pace) table, `tick` first probes whether a pass is due, and exits when not.
 
-`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
+`tick` writes a `tick-start` line first and a `tick-end` line last ([the log](#the-log)), loads the config, takes the pass lock, has the worklog [renew the tokens](#tokens-on-other-machines) of the runs on other machines, [checks the rate-limit budget](#the-rate-limit-budget), runs the [preflight](#preflight), runs the worklog's `refresh` unless the budget holds it (merged work moves to `DONE`, finished `fresh` dispatches' tabs close and their checkouts go, so their slots free; a failure is a `refresh` [event](#events) and fails the tick, the passes still run), then runs the merge pass and the dispatch pass (below), in that order; the dispatch pass [checks the rituals](#rituals), [triages](#triage) the candidates, unblocks, then picks. One pass failing does not stop the other: each error is reported on stderr and the tick exits 1. After both, the tick writes [its events](#events) into the note.
 
 ## The rate-limit budget
 
-Right after the lock, before any pass, `tick` reads GitHub's remaining rate-limit budget with
+Before any pass, `tick` reads GitHub's remaining rate-limit budget with
 `gh api rate_limit`, which GitHub does not count against any limit. The resources are `core`
 (REST), `graphql` and `search`; the merge pass draws on `core` and `graphql`, the dispatch pass
 on those and `search`. bosun does not read the response headers of its own calls.
@@ -55,6 +55,26 @@ prints `bosun: another pass is running; nothing to do` and exits 0, since the ti
 again. The lock is the open descriptor's, so the OS frees it when its holder dies. The
 worklog's lock (spec §7) waits up to a timeout; bosun's never waits, so the two share no code.
 
+## Tokens on other machines
+
+A run in a playpen on another machine holds its tokens in files there, which this machine alone can renew
+([ADR 0033](adr/0033-a-run-goes-to-a-machine-matched-by-capabilities.md), [spec §9.2](spec.md#92-task_dispatch)).
+Right after the lock, before anything reads GitHub, every full tick runs `worklog renew`, which replaces each one that has less than half its life,
+or 15 minutes, left. No budget holds it, and the passes run whatever comes of it. While they do, the tick runs it again every 5 minutes:
+a launch may take longer than a token has left, and no other firing does anything meanwhile. It runs it once more as it ends, since the
+next tick is counted from there.
+
+- What the tick's last renewal could not renew is one line for each run and one `machine-renewal-<machine>` [event](#events) for each machine, and is
+  tried again by the next tick. It does not fail the tick; a `worklog renew` that cannot run does.
+- The time between two full ticks must be less than what a token has left when it is due: half its life, 30 minutes for one of an hour. A
+  minter may also give a token it had already: `playpen-minter-agy` takes a new one only once 10 minutes remain. So keep a [`[pace]`](#pace)
+  `idle` plus its `probe`, or the interval of a timer with no `[pace]`, under 9 minutes: the tenth is for the end of a tick and a timer that fires late.
+  The probe interval counts because a full tick starts only as the timer fires, up to that much after `idle` has passed. A tick that finds it longer, while the pool of a project has another machine, raises a
+  `renewal-gap` [event](#events). With no `probe` in the table it goes by `idle` alone. With no `[pace]` it goes by [`[backoff] tick`](#backoff), which the home-manager module sets to the
+  timer's interval, and says nothing when that is unset.
+- With no timer nothing is renewed, and such a run's requests fail once its first tokens expire. `worklog renew` by hand
+  does the same as a tick.
+
 ## Pace
 
 A tick every 5 minutes is slow while the developer is reviewing what it produces, and a full
@@ -67,9 +87,12 @@ firing decides from local state whether to run a full tick
 active = "60s"   # between full ticks while things are changing
 idle = "5m"      # between full ticks otherwise; at least active
 hold = "15m"     # how long after the last change bosun stays active
+probe = "30s"    # how often the timer fires; optional
 ```
 
-The three keys are Go durations, have no default and are stated together. Without the table
+The keys are Go durations with no default, and the first three are stated together. `probe` changes no pace: bosun cannot see
+its timer's interval, and needs it only to tell whether full ticks come often enough for the
+[tokens on other machines](#tokens-on-other-machines). With a timer of your own, set it to that timer's interval. Without the table
 every firing is a full tick and there is no wake. The home-manager module writes the table from
 its [pace options](#packaging).
 
@@ -1524,6 +1547,8 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
 | `machine-silent-<machine>` | `bosun-machine-silent-<machine>` | another machine did not answer the tick's `worklog note refresh`, which left its records as they were; closed once it answers. One per machine, which belongs to no project: its record has no repo. `<machine>` is sanitised as `<project>` is | `machine shirka does not answer: <reason>; its records stay as they were and it takes no work, bring it back, the next tick asks again` |
 | `machine-preflight-<machine>` | `bosun-machine-preflight-<machine>` | a machine lacks something its table declares ([preflight](#preflight)). One per machine, as above | `machine shirka fails its preflight: nix: nix not found on PATH there; work that needs it goes to another machine or waits, fix it, the next tick checks again` |
+| `machine-renewal-<machine>` | `bosun-machine-renewal-<machine>` | the [tokens](#tokens-on-other-machines) of a run on the machine are due and could not be renewed; closed by the first tick that leaves none due. One per machine, as above | `the tokens of r-7 on machine shirka are not renewed: <reason>; its agent stops once they expire, fix it, the next tick tries again` |
+| `renewal-gap` | `bosun-renewal-gap` | full ticks are 9 minutes apart or more by the config, too far to renew the [tokens](#tokens-on-other-machines) of runs on other machines in time, and a project's pool has another machine; closed by the first tick that finds either otherwise. One for the config, which belongs to no project: its record has no repo | `bosun's full ticks are 15m0s apart and runs of o/r may go to another machine, where their tokens can expire between two; set [pace] idle and probe, added up, or the timer's interval with no [pace], under 9m0s` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
 | `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |

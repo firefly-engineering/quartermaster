@@ -143,14 +143,17 @@ project is given one later, and can lose it again.
 
 ## Amendment: an environment is asked whether it is ready for a project (2026-12-27)
 
-"The worklog asks it five things and assumes no more" is now six. The template amendment has a run wait for
+"The worklog asks it five things and assumes no more" is now six. (A seventh, asked only on another machine, is in [ADR
+0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md): renewing a run's tokens.) The template amendment has a run wait for
 its template, but preflight is given harnesses and no project, so only prepare found one missing, after the
 checkout was made. [#719](https://github.com/firefly-engineering/quartermaster/issues/719) left two ways
 open, a preflight given the project or an error of the dispatch's own. This takes some of both, and is
 the developer's to confirm on its pull request:
 
 - **The sixth question is whether the environment is ready for a project.** A `vm` answers by the template of
-  the project's trunk; a playpen and the host always are. Preflight stays about harnesses.
+  the project's trunk; a playpen and the host always are (one on
+  another machine too, though a slow devshell can fail its launch, as [ADR
+  0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md) says). Preflight stays about harnesses.
 - **It is asked before anything is closed, made or claimed, and before the cap is counted**, at every start
   of an agent there: a fresh dispatch and each later stage. So a refusal at the cap says that the template
   is there. A lock that changes after the question is refused by prepare, with the same error.

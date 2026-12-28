@@ -50,14 +50,21 @@ type need struct {
 }
 
 // needsOf is the programs of what the machine called name declares: a harness's, nix, and that of each
-// isolation. What says only what the machine is, as its system, has none.
-func needsOf(cfg config.Config, name string) []need {
+// isolation. What says only what the machine is, as its system, has none. kinds is how the runs on another machine
+// than this one are isolated: a harness is looked for as each of them starts it.
+func needsOf(cfg config.Config, name string, kinds []string) []need {
 	var out []need
 	for _, c := range cfg.Machine[name].Capabilities {
 		h, harness := cfg.Harness[c]
 		switch {
 		case harness && cfg.Elsewhere(name):
-			out = append(out, need{c, []string{h.Program()}})
+			for _, kind := range kinds {
+				program := h.Program()
+				if kind != environment.KindHost {
+					program = h.SandboxProgram()
+				}
+				out = append(out, need{c, []string{program}})
+			}
 		case harness:
 			out = append(out, need{c, []string{h.Program(), h.SandboxProgram()}}) // by how a run is isolated here
 		case c == environment.NeedNix:
@@ -74,26 +81,49 @@ func needsOf(cfg config.Config, name string) []need {
 // PreflightMachine checks the configured machine called name, which is m, nil for this one, whose programs
 // are looked for with host's environment: that its rex server answers, that what it declares is there, and
 // the directory for its checkouts. A harness that another machine declares must be one that can be started
-// there too, with the minters of its account here. It starts no agent and changes nothing.
+// there too, with the minters of its account here, in each isolation the machine declares that it can start in. It starts no agent and changes nothing.
 func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.Environments, host hosttools.Tools, name string, m machine.Machine) MachinePreflight {
+	if cfg.Elsewhere(name) {
+		return preflightAway(ctx, cfg, envs, name, m, "", nil)
+	}
 	out := MachinePreflight{Missing: map[string]string{}}
-	if !cfg.Elsewhere(name) {
-		for _, n := range needsOf(cfg, name) {
-			why := ""
-			for _, program := range n.programs {
-				if why = sandbox.Absent(program, host.Env); why == "" {
-					break
-				}
-			}
-			if why != "" {
-				out.Missing[n.capability] = why
+	for _, n := range needsOf(cfg, name, nil) {
+		why := ""
+		for _, program := range n.programs {
+			if why = sandbox.Absent(program, host.Env); why == "" {
+				break
 			}
 		}
-		return out
+		if why != "" {
+			out.Missing[n.capability] = why
+		}
 	}
+	return out
+}
+
+// preflightAway is PreflightMachine of another machine than this one, for the runs of repo claimed in each of
+// claims: nil is one in each isolation it declares, or on its bare host when it declares none.
+func preflightAway(ctx context.Context, cfg config.Config, envs environment.Environments, name string, m machine.Machine, repo string, claims []string) MachinePreflight {
+	out := MachinePreflight{Missing: map[string]string{}}
 	if m == nil {
 		out.Silent = errors.New("it cannot be reached from here")
 		return out
+	}
+	declared := cfg.Machine[name].Capabilities
+	if claims == nil {
+		if slices.Contains(declared, environment.KindPlaypen) {
+			claims = append(claims, environment.BySandbox)
+		}
+		if claims == nil || slices.Contains(declared, environment.KindHost) {
+			claims = append(claims, environment.None)
+		}
+	}
+	kinds := make([]string, len(claims))
+	for i, claimed := range claims {
+		kinds[i] = environment.KindHost
+		if cfg.Place(repo, claimed).Boxed("") {
+			kinds[i] = environment.KindPlaypen
+		}
 	}
 	asking, cancel := context.WithTimeout(ctx, machine.AnswerWait)
 	defer cancel()
@@ -101,17 +131,19 @@ func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.E
 		out.Silent = fmt.Errorf("its rex server does not answer: %w", err)
 		return out
 	}
-	if err := machine.Within(ctx, name, probeWait, func(ctx context.Context) error { return out.look(ctx, cfg, name, m) }); err != nil {
+	if err := machine.Within(ctx, name, probeWait, func(ctx context.Context) error { return out.look(ctx, cfg, name, m, kinds) }); err != nil {
 		out.Broken = err
 		if errors.Is(err, machine.ErrNotReachable) {
 			out.Broken, out.Silent = nil, err
 		}
 		return out
 	}
-	harnesses := slices.DeleteFunc(slices.Clone(cfg.Candidate(name).Harnesses), func(h string) bool {
-		return out.Missing[h] != "" || !slices.Contains(cfg.Machine[name].Capabilities, h)
-	})
-	out.start(ctx, envs, environment.Placed{Machine: name}, harnesses)
+	for i, claimed := range claims {
+		harnesses := slices.DeleteFunc(slices.Clone(cfg.Candidate(name).HarnessesIn(kinds[i])), func(h string) bool {
+			return out.Missing[h] != "" || !slices.Contains(declared, h)
+		})
+		out.start(ctx, envs, environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed, Machine: name}, harnesses)
+	}
 	return out
 }
 
@@ -133,8 +165,8 @@ func (p *MachinePreflight) start(ctx context.Context, envs environment.Environme
 }
 
 // look sets what m, the other machine called name, lacks: the directory for its checkouts, and the programs
-// of what it declares. The error is of a machine that could not be looked at.
-func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name string, m machine.Machine) error {
+// of what it declares, for runs isolated as each of kinds. The error is of a machine that could not be looked at.
+func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name string, m machine.Machine, kinds []string) error {
 	root := cfg.Machine[name].WorkspaceRoot
 	paths := []string{root}
 	if root == "" {
@@ -147,7 +179,7 @@ func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name str
 	if root != "" && !found[0].Dir {
 		p.Broken = fmt.Errorf("its workspace_root %s is not a directory there", root)
 	}
-	needs := needsOf(cfg, name)
+	needs := needsOf(cfg, name, kinds)
 	var programs []string
 	for _, n := range needs {
 		programs = append(programs, n.programs[0])

@@ -198,3 +198,36 @@ func TestSetClaimed(t *testing.T) {
 		t.Errorf("claimed in one no longer there: %v", err)
 	}
 }
+
+// A run on another machine is in the environment there that it was claimed in: its bare host for one
+// claimed in none, the default playpen there for one claimed in a playpen with no name, and none for a name
+// or a machine the configuration no longer has, which are told apart.
+func TestSetClaimedElsewhere(t *testing.T) {
+	t.Parallel()
+	for claimed, want := range map[string]string{"": "host", environment.None: "host", environment.BySandbox: "playpen", "box": "box", "gone": ""} {
+		there := map[string]*environmenttest.Fake{"host": environmenttest.New(t), "playpen": environmenttest.New(t), "box": environmenttest.New(t)}
+		here := environmenttest.New(t)
+		set := environment.Set{Default: here, Away: func(m string) bool { return m == "shirka" },
+			Elsewhere: map[string]environment.There{"shirka": {Host: there["host"], Playpen: there["playpen"], ByName: map[string]environment.Environment{"box": there["box"]}}}}
+		c := environment.Placed{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}, Claimed: claimed, Machine: "shirka"}
+		e, err := set.For(c)
+		if want == "" {
+			_, machine := errors.AsType[environment.NoMachineError](err)
+			if !errors.Is(err, environment.ErrNone) || machine || !errors.Is(set.Missing(c), environment.ErrNone) {
+				t.Errorf("claimed in %q: %v, %v", claimed, e, err)
+			}
+			if left := set.Remove(c); len(left) == 0 || len(there["playpen"].Removed()) != 0 {
+				t.Errorf("claimed in %q: left %q, removed %v by the default playpen", claimed, left, there["playpen"].Removed())
+			}
+			c.Machine = "ash"
+			set.Away = func(string) bool { return true }
+			if _, ok := errors.AsType[environment.NoMachineError](set.Missing(c)); !ok {
+				t.Errorf("on a machine that is gone: %v", set.Missing(c))
+			}
+			continue
+		}
+		if err != nil || e != environment.Environment(there[want]) {
+			t.Errorf("claimed in %q: %v, not the %s", claimed, err, want)
+		}
+	}
+}

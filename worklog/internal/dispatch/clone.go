@@ -303,14 +303,7 @@ func clearCloneRefs(ctx context.Context, m machine.Machine, ws string) error {
 
 // gitDir is the git directory of project's store: its .git, or a jj project's backing store.
 func (d Dispatcher) gitDir(ctx context.Context, project string, isJJ bool) (string, error) {
-	var out string
-	var err error
-	if isJJ {
-		out, err = d.run(ctx, "jj", d.Host.JJ, project, "-R", project, "--ignore-working-copy", "git", "root")
-	} else {
-		out, err = d.run(ctx, "git", d.Host.Git, project, "-C", project, "rev-parse", "--absolute-git-dir")
-	}
-	return strings.TrimSpace(out), err
+	return checkout.GitDir(ctx, d.Host, project, isJJ)
 }
 
 // trunk is project's trunk commit: jj's trunk(), or git's origin/HEAD, else its HEAD.

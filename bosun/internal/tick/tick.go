@@ -2,7 +2,8 @@
 // effective project set (wildcards, private checks, `Projects.md`, the worklog's resolution, in
 // that order), one state type opens and saves the state directory's stores (nil is off), and the
 // passes are run with them and one worklog client, in the order of ADR 0015. The refresh's runs that
-// wait for their environment raise their project's template event there (passes.go). [Tick.Due] decides whether
+// wait for their environment raise their project's template event there (passes.go). Before any of it the tokens
+// of the runs on other machines are renewed, and again while the tick runs (renew.go). [Tick.Due] decides whether
 // a firing runs a full tick.
 //
 // The package reads neither the environment nor the cwd, and finds no program: main resolves them
@@ -93,7 +94,8 @@ type run struct {
 	state *state
 	// unlisted says that an owner's repos could not be listed, so cfg may lack some.
 	unlisted bool
-	changed  func() // told of what keeps bosun active
+	changed  func()       // told of what keeps bosun active
+	renewed  func() error // ends the renewals that startRenewing started, for finish
 }
 
 // Run runs the passes, under the pass lock, saying what they did on out. A tick that finds
@@ -116,10 +118,13 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// read and written under the lock, and the wake is served: one written from here on is the
 	// next firing's.
 	var changed, low, active bool
+	rec := events.New(out)
+	r := &run{Tick: t, out: out, ev: rec, state: st, changed: func() { changed = true }}
 	if t.cfg.Pace != nil {
 		woke, werr := st.openPace()
 		if werr != nil {
-			return werr
+			r.startRenewing(ctx)
+			return errors.Join(werr, r.finish(ctx))
 		}
 		changed = woke
 		_, _, hold := t.cfg.Pace.Durations()
@@ -129,15 +134,16 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 			err = errors.Join(err, st.savePace(t.clients.Now(), low, changed))
 		}()
 	}
-	rec := events.New(out)
-	r := &run{Tick: t, out: out, ev: rec, state: st, changed: func() { changed = true }}
+	// Before anything that fails or holds the tick.
+	r.startRenewing(ctx)
 	// The projects are made once, under the lock, before any pass: every pass then reads the same
 	// ones.
 	set, err := Projects(ctx, t.cfg, t.sources(), out, rec)
 	if err != nil {
-		return errors.Join(err, t.flushEvents(ctx, rec))
+		return errors.Join(err, r.finish(ctx))
 	}
 	r.cfg, r.unlisted = set.Config, set.Unlisted != nil
+	r.checkGap()
 	// The merge pass runs first, then the dispatch (ADR 0015). One failing does not stop the
 	// other: each is a pass over what the developer opted into. The dispatch pass unblocks before
 	// it picks.
@@ -145,7 +151,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// failed write goes to the output and fails the tick no earlier than the passes would.
 	// The backoff state (docs/bosun.md, "Backoff") is read once and written once, under the lock.
 	if err := st.openBackoff(r.cfg); err != nil {
-		return errors.Join(set.Unlisted, err, t.flushEvents(ctx, rec))
+		return errors.Join(set.Unlisted, err, r.finish(ctx))
 	}
 	// The note is refreshed before the passes (step 0, ADR 0015): merged work is DONE, finished
 	// tabs are closed and their slots free when the dispatch pass counts them. A failure is an event
@@ -164,7 +170,7 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 		skippable(held, "auto-merge", func() error { return r.mergePass(ctx) }),
 		skippable(held, "dispatch", func() error { return r.dispatchPass(ctx, failing, set.Off, qm) }))
 	changed = changed || st.backoff.Changed()
-	err = errors.Join(err, st.save(out), t.flushEvents(ctx, rec))
+	err = errors.Join(err, st.save(out), r.finish(ctx))
 	// The pulse comes last, so it counts what this tick wrote.
 	err = errors.Join(err, r.pulseStep(ctx, qm))
 	return errors.Join(err, qm.write(out))

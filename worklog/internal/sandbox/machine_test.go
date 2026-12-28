@@ -1,22 +1,31 @@
 package sandbox
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
@@ -63,22 +72,55 @@ func tree(t *testing.T, dir string) string {
 	return b.String()
 }
 
-// Everything Prepare does for a run is done on its machine, for claude and for agy, a worker, a later
-// stage and a reviewer: every path of the machine's is one of this disk's too, with files there that
-// Prepare would edit, replace or remove, and none is touched. What it leaves here is its locks.
+// project is a git project on this disk, whose trunk has a devshell and leaves a file out of an archive.
+func project(t *testing.T, git hosttools.Exec) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "project")
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := git(t.Context(), "", args...); err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+	}
+	run("init", "--quiet", dir)
+	for name, data := range map[string]string{"flake.nix": "{}", "flake.lock": "lock", "left-out": "in", ".gitattributes": "left-out export-ignore\n"} {
+		writeT(t, filepath.Join(dir, name), data)
+	}
+	run("-C", dir, "add", ".")
+	run("-C", dir, "commit", "--quiet", "-m", "trunk")
+	run("-C", dir, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+	return dir
+}
+
+// minting is a minter whose token is told by its host, in life; it appends each host it is asked for to log.
+func minting(t *testing.T, life time.Duration) (argv []string, log string) {
+	t.Helper()
+	dir := t.TempDir()
+	at, log := filepath.Join(dir, "mint"), filepath.Join(dir, "log")
+	if err := exectest.WriteScript(at, `asked=$(cat); host=${asked#*'"host":"'}; host=${host%%'"'*}
+echo "$host" >>'`+log+`'
+printf '{"token":"SECRET-%s","expires_at":"%s"}' "$host" '`+time.Now().Add(life).UTC().Format(time.RFC3339)+"'\n"); err != nil {
+		t.Fatal(err)
+	}
+	return []string{at}, log
+}
+
+// Everything Prepare does for a run is done on its machine, for claude and for agy, a worker and a later
+// stage: every path of the machine's is one of this disk's too, with files there that Prepare would edit,
+// replace or remove, and none is touched. What it leaves here is its locks, and when its tokens expire. The
+// project and the developer's identity are read here.
 func TestPrepareOnMachine(t *testing.T) {
 	t.Parallel()
 	const store = "/nix/store/aaa-shell-env"
-	account := config.Account{ModelMinter: []string{"/mint"}, GitHubMinter: []string{"/mint"}}
+	mint, _ := minting(t, time.Hour)
+	account := config.Account{ModelMinter: mint, GitHubMinter: mint}
 	for _, kind := range []string{quota.KindClaude, quota.KindAntigravity} {
-		for _, stage := range []string{"worker", "later stage", "reviewer"} {
+		for _, stage := range []string{"worker", "later stage"} {
 			t.Run(kind+" "+stage, func(t *testing.T) {
 				t.Parallel()
 				root, home, here := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "here")
-				dir, agents, project, ws, tools := filepath.Join(root, "state"), filepath.Join(root, "agents"), filepath.Join(root, "project"), filepath.Join(root, "ws", "issue-1"), filepath.Join(root, "tools")
+				dir, agents, ws, tools := filepath.Join(root, "state"), filepath.Join(root, "agents"), filepath.Join(root, "o", "r", "issue-1"), filepath.Join(root, "tools")
 				m := machinetest.New(map[string]machinetest.Program{
-					"git": answer(map[string]string{"rev-parse": "c0ffee\n", "show c0ffee:flake.nix": "{}", "show c0ffee:flake.lock": "lock"}),
-					"jj":  answer(map[string]string{"user.name": "Dev\n", "user.email": "dev@example.com\n"}),
 					"/opt/nix": answer(map[string]string{
 						"--out-link": store + "\n", "path-info": store + "\n",
 						"print-dev-env": `{"variables":{"PATH":{"value":"` + tools + `"}}}`,
@@ -86,16 +128,17 @@ func TestPrepareOnMachine(t *testing.T) {
 					"/opt/playpen": answer(map[string]string{"check --policy": ""}),
 				})
 				m.Path = "/opt/bin"
+				host := awayOn(t, m, root).host
+				host.JJ = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+					return []byte(map[string]string{"user.name": "Dev\n", "user.email": "dev@example.com\n"}[args[len(args)-1]]), nil
+				}
+				project := project(t, host.Git)
 
 				r := environment.Run{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-1", Path: ws}, Harness: "h"}
 				work, profile, runDir := ws, "qm-o-r", RunDir(dir, "o/r", "issue-1")
 				report := filepath.Join(ws, publish.ReportDir)
-				switch stage {
-				case "later stage":
+				if stage == "later stage" {
 					r.Files = map[string][]byte{publish.ReportDir + "/new": []byte("new"), publish.ReportDir + "/gone": nil}
-				case "reviewer":
-					r.Review, r.Files = true, map[string][]byte{"diff": []byte("diff"), "docs/adr/1.md": []byte("one")}
-					work, profile, runDir = ReviewDir(dir, "o/r", "issue-1"), "qm-o-r-review", filepath.Dir(ReviewDir(dir, "o/r", "issue-1"))
 				}
 				if kind == quota.KindAntigravity {
 					profile += "-agy"
@@ -108,10 +151,8 @@ func TestPrepareOnMachine(t *testing.T) {
 				// What is on the machine, and, as "here", on this disk.
 				for path, there := range map[string]string{
 					filepath.Join(tools, "git"):                                   "",
-					filepath.Join(project, "README"):                              "",
 					filepath.Join(ws, "README"):                                   "",
 					filepath.Join(report, "gone"):                                 "stale",
-					filepath.Join(ReviewDir(dir, "o/r", "issue-1"), "stale"):      "stale",
 					filepath.Join(agents, "qm-login-pro", "login"):                "SECRET",
 					filepath.Join(state, ".claude.json"):                          `{"kept":1}`,
 					filepath.Join(state, "skills", "stale", "SKILL.md"):           "stale",
@@ -143,13 +184,14 @@ func TestPrepareOnMachine(t *testing.T) {
 				}
 				before := tree(t, root)
 
-				env := boundary{
+				env := boundary{on: "shirka",
 					cfg: config.Config{
+						Machine:  map[string]config.Machine{"shirka": {Rex: "shirka", WorkspaceRoot: root}},
 						Harness:  map[string]config.Harness{"h": {Kind: kind, Command: "agent", Account: "pro", Sandbox: config.SandboxPlaypen}},
 						Account:  map[string]config.Account{"pro": account},
 						Projects: config.Projects{Repos: map[string]config.Project{"o/r": {Path: project}}},
 					},
-					p: Playpen{Exe: "/opt/playpen", Nix: "/opt/nix", Machine: m, Dir: dir, Agents: agents, Local: here, Home: home, System: "aarch64-darwin"},
+					p: Playpen{Exe: "/opt/playpen", Nix: "/opt/nix", Host: host, Machine: m, Dir: dir, Agents: agents, Local: here, Home: home, System: "aarch64-darwin"},
 				}
 				launch, err := env.Prepare(t.Context(), r)
 				if err != nil {
@@ -169,9 +211,9 @@ func TestPrepareOnMachine(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				locks := []string{"locks", "locks/" + profile + ".state.lock"}
+				locks := []string{"expiries", "expiries/shirka/o/r/issue-1.json", "expiries/shirka/o/r/issue-1.json.lock", "locks", "locks/" + profile + ".state.lock"}
 				if kind == quota.KindAntigravity {
-					locks = slices.Insert(locks, 1, "locks/"+profile+".lock")
+					locks = slices.Insert(locks, 4, "locks/"+profile+".lock")
 				}
 				if !slices.Equal(left, locks) {
 					t.Errorf("left here: %q, want %q", left, locks)
@@ -179,13 +221,9 @@ func TestPrepareOnMachine(t *testing.T) {
 
 				want := map[string]string{filepath.Join(state, "skills", "terse", "SKILL.md"): "a skill"}
 				gone := []string{filepath.Join(state, "skills", "stale", "SKILL.md"), filepath.Join(state, "skills", ".trash", "x")}
-				switch stage {
-				case "later stage":
+				if stage == "later stage" {
 					want[filepath.Join(report, "new")] = "new"
 					gone = append(gone, filepath.Join(report, "gone"))
-				case "reviewer":
-					want[filepath.Join(work, "diff")], want[filepath.Join(work, "docs", "adr", "1.md")] = "diff", "one"
-					gone = append(gone, filepath.Join(work, "stale"))
 				}
 				has := func(path string, keys ...string) map[string]any {
 					t.Helper()
@@ -226,11 +264,7 @@ func TestPrepareOnMachine(t *testing.T) {
 				if !ok || !strings.Contains(string(policy), "path: /opt/bin/agent\n") {
 					t.Errorf("policy %s", policy)
 				}
-				written := []string{"policy.yaml"}
-				if stage != "reviewer" {
-					written = append(written, "jj.toml", "gitconfig")
-				}
-				for _, name := range written {
+				for _, name := range []string{"policy.yaml", "jj.toml", "gitconfig"} {
 					if b, perm, ok := m.File(filepath.Join(runDir, name)); !ok || len(b) == 0 || perm != 0o444 {
 						t.Errorf("%s: %v, %d bytes, %v", name, ok, len(b), perm)
 					}
@@ -238,6 +272,62 @@ func TestPrepareOnMachine(t *testing.T) {
 				if len(launch.Argv) < 4 || launch.Argv[0] != "/opt/playpen" || launch.Argv[3] != filepath.Join(runDir, "policy.yaml") || launch.Dir != work {
 					t.Errorf("launch %+v", launch)
 				}
+
+				// The policy names no minter of the account, and grants no token file.
+				files := tokenFiles(t, m, filepath.Join(runDir, "tokens"))
+				if want := map[string]int{quota.KindClaude: 2, quota.KindAntigravity: 6}[kind]; len(files) != want {
+					t.Errorf("%d token files, want %d: %v", len(files), want, files)
+				}
+				if strings.Contains(string(policy), mint[0]) || strings.Contains(string(policy), "SECRET") {
+					t.Errorf("a minter or a token is in the policy:\n%s", policy)
+				}
+				for file, host := range files {
+					if !strings.Contains(string(policy), file) {
+						t.Errorf("no minter prints %s:\n%s", file, policy)
+					}
+					b, perm, _ := m.File(file)
+					if perm != 0o600 || !strings.HasSuffix(string(b), "\n") || !strings.Contains(string(b), `"token":"SECRET-`+host+`"`) {
+						t.Errorf("%s, mode %v: %s", file, perm, b)
+					}
+				}
+				for _, granted := range grants(t, policy) {
+					if rel, err := filepath.Rel(granted, runDir+"/tokens/x"); err != nil || !strings.HasPrefix(rel, "..") {
+						t.Errorf("the tokens are in %s, which the policy grants", granted)
+					}
+				}
+				if b, err := os.ReadFile(filepath.Join(here, "expiries/shirka/o/r/issue-1.json")); err != nil || strings.Contains(string(b), "SECRET") {
+					t.Errorf("the expiries kept: %s, %v", b, err)
+				}
+				for _, c := range m.Ran() {
+					if line := c.Program + " " + strings.Join(c.Args, " ") + strings.Join(c.Env, " ") + string(c.Stdin); strings.Contains(line, "SECRET") {
+						t.Errorf("a token is in %s", line)
+					}
+				}
+				// The archive's path is its commit's, as nix does not soon read one it has read again.
+				fromArchive := func(ran []machine.Command) {
+					t.Helper()
+					rev, err := host.Git(t.Context(), "", "-C", project, "rev-parse", "HEAD")
+					if err != nil {
+						t.Fatal(err)
+					}
+					archive := filepath.Join(runDir, "trunk-"+strings.TrimSpace(string(rev))+".tar.gz")
+					b, _, ok := m.File(archive)
+					if !ok {
+						t.Fatalf("no archive at %s", archive)
+					}
+					if in := archived(t, b); !in["source/left-out"] || !in["source/flake.nix"] {
+						t.Errorf("the trunk's archive has %v", in)
+					}
+					shell := "tarball+file://" + archive + "#devShells.aarch64-darwin.default"
+					for verb, flake := range map[string]string{"build": shell + ".inputDerivation", "print-dev-env": shell} {
+						if !slices.ContainsFunc(ran, func(c machine.Command) bool {
+							return c.Program == "/opt/nix" && c.Args[0] == verb && slices.Contains(c.Args, flake)
+						}) {
+							t.Errorf("no nix %s of %s", verb, flake)
+						}
+					}
+				}
+				fromArchive(m.Ran())
 
 				// Again, the closure comes from the cache there.
 				ran := len(m.Ran())
@@ -250,8 +340,111 @@ func TestPrepareOnMachine(t *testing.T) {
 						t.Errorf("not from the cache: nix %q", c.Args)
 					}
 				}
+
+				// Once trunk's lock has changed, the devshell is built from the new files.
+				writeT(t, filepath.Join(project, "flake.lock"), "another lock")
+				for _, args := range [][]string{{"commit", "--quiet", "-am", "lock"}, {"update-ref", "refs/remotes/origin/HEAD", "HEAD"}} {
+					if _, err := host.Git(t.Context(), "", append([]string{"-C", project}, args...)...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ran = len(m.Ran())
+				if launch, err = env.Prepare(t.Context(), r); err != nil {
+					t.Fatal(err)
+				}
+				launch.Started()
+				fromArchive(m.Ran()[ran:])
+
+				// Given up on, no token is left, nor when it would expire.
+				if err := launch.Undo(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if left := tokenFiles(t, m, filepath.Join(runDir, "tokens")); len(left) != 0 {
+					t.Errorf("left %v", left)
+				}
+				if _, err := os.Stat(filepath.Join(here, "expiries/shirka/o/r/issue-1.json")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("the expiries: %v", err)
+				}
 			})
 		}
+	}
+}
+
+// tokenFiles are the files in dir on m, with the host each is for.
+func tokenFiles(t *testing.T, m *machinetest.Fake, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, host := range append([]string{environment.ModelHost, environment.GitHubHost}, agyHosts()...) {
+		for _, name := range []string{modelMinter, githubMinter, agyMinter} {
+			file := filepath.Join(dir, credential{route: route{Host: host, Minter: name}}.file())
+			if _, _, ok := m.File(file); ok {
+				out[file] = host
+			}
+		}
+	}
+	if there := m.Files(dir); len(there) != len(out) {
+		t.Errorf("the files in %s are %q", dir, there)
+	}
+	return out
+}
+
+func agyHosts() (out []string) {
+	for _, r := range agyRoutes {
+		out = append(out, r.Host)
+	}
+	return out
+}
+
+// grants are the paths that a policy opens to the agent: its roots, and its toolchain's.
+func grants(t *testing.T, data []byte) (out []string) {
+	t.Helper()
+	var doc any
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(v any, in bool)
+	walk = func(v any, in bool) {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, x := range v {
+				if k != "minters" {
+					walk(x, in || k == "roots" || k == "toolchain")
+				}
+			}
+		case []any:
+			for _, x := range v {
+				walk(x, in)
+			}
+		case string:
+			if in && filepath.IsAbs(v) {
+				out = append(out, v)
+			}
+		}
+	}
+	walk(doc, false)
+	if len(out) == 0 {
+		t.Fatalf("no grant found in %s", data)
+	}
+	return out
+}
+
+// archived is the names in a gzipped tar.
+func archived(t *testing.T, data []byte) map[string]bool {
+	t.Helper()
+	z, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for r := tar.NewReader(z); ; {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[h.Name] = true
 	}
 }
 
@@ -289,20 +482,26 @@ func TestPrepareNeedsLocal(t *testing.T) {
 // The refusal comes before anything is written, on either machine.
 func TestPrepareNeedsLocalFirst(t *testing.T) {
 	t.Parallel()
-	for name, r := range map[string]environment.Run{
-		"reviewer":    {Review: true, Files: map[string][]byte{"diff": []byte("diff")}},
-		"later stage": {Files: map[string][]byte{publish.ReportDir + "/new": []byte("new")}},
+	for name, c := range map[string]struct {
+		run   environment.Run
+		spoil func(*boundary)
+		want  string
+	}{
+		"reviewer": {environment.Run{Review: true, Files: map[string][]byte{"diff": []byte("diff")}}, func(*boundary) {}, errReviewThere.Error()},
+		"no state here": {environment.Run{Files: map[string][]byte{publish.ReportDir + "/new": []byte("new")}},
+			func(b *boundary) { b.p.Local = "" }, errNoState.Error()},
+		"no minter":    {environment.Run{}, func(b *boundary) { b.cfg.Account = nil }, "needs both model_minter and github_minter"},
+		"no directory": {environment.Run{}, func(b *boundary) { b.cfg.Machine = nil }, "workspace_root is not set"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root, m := t.TempDir(), machinetest.New(nil)
-			env := boundary{
-				cfg: config.Config{Harness: map[string]config.Harness{"h": {Kind: quota.KindAntigravity, Command: "agent"}}},
-				p:   Playpen{Exe: "/opt/playpen", Machine: m, Dir: filepath.Join(root, "state"), Agents: filepath.Join(root, "agents"), System: "aarch64-darwin"},
-			}
+			env, at := playpenOn(t, m, root)
+			c.spoil(&env)
 			before := tree(t, root)
-			r.Harness, r.Checkout = "h", environment.Checkout{Repo: "o/r", Name: "issue-1", Path: filepath.Join(root, "ws")}
-			if _, err := env.Prepare(t.Context(), r); err == nil || !strings.Contains(err.Error(), "another machine needs") {
+			r := c.run
+			r.Harness, r.Checkout = "h", at
+			if _, err := env.Prepare(t.Context(), r); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err %v", err)
 			}
 			if ran := m.Ran(); len(ran) != 0 {
@@ -415,7 +614,7 @@ func TestPreflightThere(t *testing.T) {
 		t.Fatal(err)
 	}
 	check([]string{"harness h: the sandbox's state directory " + env.p.Agents + " is not a directory there"}, nil)
-	env.p.Agents = ""
+	env.p.Dir = ""
 	check([]string{"harness h: " + errNoState.Error()}, nil)
 }
 
@@ -665,6 +864,34 @@ func TestPlaypenThereHangs(t *testing.T) {
 			t.Errorf("Remove left %q", left)
 		}
 	})
+}
+
+// A devshell that is not built there in time is said as that, with the command that builds it, and not as a
+// machine that is not reachable; a caller that gives up first is told of that alone.
+func TestSlowDevshellThere(t *testing.T) {
+	t.Parallel()
+	m := &stuck{machinetest.New(nil), func(c machine.Command) bool { return c.Program == "/opt/nix" }}
+	env, c := playpenOn(t, m, "/box")
+	env.p.Exe, env.p.Nix, env.p.System = "/opt/playpen", "/opt/nix", "aarch64-darwin"
+	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	at := project(t, env.p.Host.Git)
+	for ref, want := range map[string]string{"": "`nix develop -c true` in a checkout of o/r", "github:o/shells#go": "`nix develop 'github:o/shells#go' -c true`"} {
+		env.cfg.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: at}}}
+		if ref != "" {
+			env.cfg.Projects.Repos["o/r"] = config.Project{Path: at, SandboxDevshell: []string{ref}}
+		}
+		synctest.Test(t, func(t *testing.T) {
+			_, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"})
+			if err == nil || errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), "not built on machine shirka within 10m0s") || !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: %v", ref, err)
+			}
+			given, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if _, err := env.Prepare(given, environment.Run{Checkout: c, Harness: "h"}); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "not built") {
+				t.Errorf("%q, given up on: %v", ref, err)
+			}
+		})
+	}
 }
 
 // A copy that cannot be staged leaves the profile's last one; a source that is gone removes it.
@@ -960,5 +1187,134 @@ func TestSeedLinkedState(t *testing.T) {
 	}
 	if after := tree(t, away); after != before {
 		t.Errorf("changed through a link:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// A token past half its life is minted again and replaced whole, and a fresher one is left. One that cannot
+// be minted, or written, keeps the old file and is due still; one whose run was removed is not made again.
+func TestRenew(t *testing.T) {
+	t.Parallel()
+	ctx, m := t.Context(), machinetest.New(nil)
+	env, c := playpenOn(t, m, "/box")
+	mint, asked := minting(t, time.Hour)
+	bad := filepath.Join(t.TempDir(), "mint")
+	if err := exectest.WriteScript(bad, "exit 3\n"); err != nil {
+		t.Fatal(err)
+	}
+	minters := func(model, github []string) {
+		env.cfg.Account = map[string]config.Account{"claude": {ModelMinter: model, GitHubMinter: github}}
+	}
+	minters(mint, mint)
+	run := env.run(environment.Run{Checkout: c, Harness: "h"})
+	model, github := run.credentials()[0].file(), run.credentials()[1].file()
+	now := time.Now()
+	fresh, due := expiry{now.Add(-25 * time.Minute), now.Add(35 * time.Minute)}, expiry{now.Add(-35 * time.Minute), now.Add(25 * time.Minute)}
+	set := func(model_, github_ expiry) {
+		t.Helper()
+		for _, name := range []string{model, github} {
+			putThere(t, m, filepath.Join(run.Tokens, name), "old")
+		}
+		if err := env.keep(c, map[string]expiry{model: model_, github: github_}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what string, wantRenewed bool, wantErr string, isNew map[string]bool) {
+		t.Helper()
+		renewed, err := env.RenewTokens(ctx, c, "h")
+		if renewed != wantRenewed || (err != nil) != (wantErr != "") || err != nil && (!strings.Contains(err.Error(), wantErr) || strings.Contains(err.Error(), "SECRET")) {
+			t.Errorf("%s: renewed %v, %v; want %v, %q", what, renewed, err, wantRenewed, wantErr)
+		}
+		for name, fresh := range isNew {
+			b, perm, _ := m.File(filepath.Join(run.Tokens, name))
+			if strings.Contains(string(b), "SECRET-") != fresh || !fresh && string(b) != "old" || fresh && perm != 0o600 {
+				t.Errorf("%s: %s is %q, mode %v", what, name, b, perm)
+			}
+		}
+	}
+
+	set(due, fresh)
+	check("one due", true, "", map[string]bool{model: true, github: false})
+	if b, err := os.ReadFile(asked); err != nil || string(b) != environment.ModelHost+"\n" {
+		t.Errorf("minted for %q, %v", b, err)
+	}
+	ran := len(m.Ran())
+	check("none due", false, "", map[string]bool{model: true, github: false})
+	if len(m.Ran()) != ran {
+		t.Errorf("the machine was asked: %v", m.Ran()[ran:])
+	}
+
+	set(due, due)
+	minters([]string{bad}, mint)
+	check("a mint fails", true, "model_minter", map[string]bool{model: false, github: true})
+	minters(mint, mint)
+	check("the next time", true, "", map[string]bool{model: true, github: true})
+
+	set(due, fresh)
+	env.p.Machine = &stuck{m, func(cmd machine.Command) bool { return slices.Contains(cmd.Args, machine.ReplaceScript) }}
+	given, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if renewed, err := env.RenewTokens(given, c, "h"); renewed || err == nil {
+		t.Errorf("not replaced: %v, %v", renewed, err)
+	}
+	env.p.Machine = m
+	check("once it answers", true, "", map[string]bool{model: true, github: false})
+
+	if err := env.forget(c); err != nil {
+		t.Fatal(err)
+	}
+	check("nothing known of either", true, "", map[string]bool{model: true, github: true})
+	for _, c := range m.Ran() {
+		if line := strings.Join(c.Args, " ") + string(c.Stdin); strings.Contains(line, "SECRET") {
+			t.Errorf("a token is in %s", line)
+		}
+	}
+
+	// One near its end when it was minted is due before half its life.
+	set(expiry{now.Add(-time.Minute), now.Add(11 * time.Minute)}, fresh)
+	check("a short one", true, "", map[string]bool{model: true, github: false})
+
+	// What a launch wrote while the token was minted stays.
+	set(due, fresh)
+	if put, err := env.replaceToken(ctx, c, filepath.Join(run.Tokens, model), fresh, token{"SECRET-late", fresh}); put || err != nil {
+		t.Errorf("over a launch's: %v, %v", put, err)
+	}
+	if b, _, _ := m.File(filepath.Join(run.Tokens, model)); string(b) != "old" {
+		t.Errorf("over a launch's: %q", b)
+	}
+
+	if left := env.Remove(c); len(left) != 0 {
+		t.Fatalf("left %q", left)
+	}
+	if _, err := os.Stat(env.expiries(c)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the expiries: %v", err)
+	}
+	if renewed, err := env.RenewTokens(ctx, c, "h"); renewed || err != nil {
+		t.Errorf("once removed: %v, %v", renewed, err)
+	}
+	if left := tokenFiles(t, m, run.Tokens); len(left) != 0 {
+		t.Errorf("made again: %v", left)
+	}
+}
+
+// The minter that a policy there names prints the file as it is, an expired token too, whether it is given
+// its request with an end of line or without.
+func TestPrintToken(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "it's a token")
+	const line = `{"expires_at":"2001-01-01T00:00:00Z","token":"a\\b%s"}` + "\n"
+	writeT(t, file, line)
+	r := Run{Kind: quota.KindClaude, Tokens: filepath.Dir(file)}
+	minters, routes := r.authenticated()
+	argv := slices.Clone(minters[routes[0].Minter].Command)
+	if want := filepath.Join(r.Tokens, "model-api-anthropic-com"); argv[len(argv)-1] != want {
+		t.Errorf("it prints %s, want %s", argv[len(argv)-1], want)
+	}
+	argv[len(argv)-1] = file
+	for _, asked := range []string{"", "{}", "{}\n"} {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env, cmd.Stdin = []string{}, strings.NewReader(asked)
+		if out, err := cmd.Output(); err != nil || string(out) != line {
+			t.Errorf("asked %q: %q, %v", asked, out, err)
+		}
 	}
 }

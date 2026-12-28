@@ -52,11 +52,41 @@ type Set struct {
 	// Default for either; nil is each its own.
 	Reviews func(name string) string
 	// Away reports whether a run whose record keeps machine is on another machine than this one; nil is
-	// that none is. Elsewhere is the environment of the runs on each such machine, by its name: a run
-	// there works in that one, however it is isolated, and is reviewed here all the same.
+	// that none is. Elsewhere is the environments of the runs on each such machine, by its name: a run
+	// there works in one of those, and is reviewed here all the same.
 	Away      func(machine string) bool
-	Elsewhere map[string]Environment
+	Elsewhere map[string]There
 }
+
+// There is the environments of another machine.
+type There struct {
+	Host Environment // its bare host: of a run claimed in no environment
+	// Playpen is the default playpen there, of a run claimed in one with no name (BySandbox), and ByName that
+	// of each name configured. Nil is none.
+	Playpen Environment
+	ByName  map[string]Environment
+}
+
+// of is the environment of a run claimed in name; nil for none, as for a name the configuration no longer has:
+// no other takes its place (ADR 0032).
+func (t There) of(name string) Environment {
+	switch name {
+	case "", None:
+		return t.Host
+	case BySandbox:
+		return t.Playpen
+	}
+	return t.ByName[name]
+}
+
+// NoMachineError is a run's machine that the configuration no longer has, by its name: an ErrNone, as none of
+// that machine's environments is made.
+type NoMachineError string
+
+func (e NoMachineError) Error() string { return fmt.Sprintf("machine %q: %v", string(e), ErrNone) }
+
+// Unwrap is ErrNone.
+func (e NoMachineError) Unwrap() error { return ErrNone }
 
 var _ Environments = Set{}
 
@@ -90,11 +120,18 @@ func (s Set) names(c Placed) (own, reviewer string) {
 // For implements Environments.
 func (s Set) For(c Placed) (Environment, error) {
 	if s.away(c) {
-		e := s.Elsewhere[c.Machine]
-		if e == nil {
-			return nil, fmt.Errorf("machine %q: %w", c.Machine, ErrNone)
+		claimed := c.Claimed
+		if s.Name != nil {
+			claimed = s.Name(c.Repo, claimed)
 		}
-		return e, nil
+		there, ok := s.Elsewhere[c.Machine]
+		if !ok {
+			return nil, NoMachineError(c.Machine)
+		}
+		if e := there.of(claimed); e != nil {
+			return e, nil
+		}
+		return nil, fmt.Errorf("environment %q on machine %q: %w", claimed, c.Machine, ErrNone)
 	}
 	own, _ := s.names(c)
 	return s.Named(own)
@@ -109,7 +146,7 @@ func (s Set) Reviewer(c Placed) (Environment, error) {
 	return s.Named(reviewer)
 }
 
-// Missing implements Runs. A run on another machine is in its machine's, whatever its claim names.
+// Missing implements Runs. A run on another machine is in one of its machine's.
 func (s Set) Missing(c Placed) error {
 	_, err := s.For(c)
 	return err

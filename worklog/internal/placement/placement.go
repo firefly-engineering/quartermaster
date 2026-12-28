@@ -19,9 +19,12 @@ type Machine struct {
 	Name         string   // its name in the configuration; "" is this machine when it has none
 	Capabilities []string // what it declares, the isolations it offers among them
 	Harnesses    []string // the harnesses a run may start on there
-	Max          int      // the most runs at once; 0 is no cap
-	Running      []string // the ids of the records whose runs hold a place there
-	Answers      bool     // whether it can be reached
+	// Only is, by the kind of environment, those of Harnesses that may start in one there; a kind with no
+	// entry takes them all.
+	Only    map[string][]string
+	Max     int      // the most runs at once; 0 is no cap
+	Running []string // the ids of the records whose runs hold a place there
+	Answers bool     // whether it can be reached
 	// Broken is why it takes no run for now, and Missing each of Capabilities and Harnesses that was
 	// looked for and is not there, to why.
 	Broken  string
@@ -34,6 +37,15 @@ func (m Machine) free() int {
 		return math.MaxInt
 	}
 	return m.Max - len(m.Running)
+}
+
+// HarnessesIn is the harnesses a run may start on there, isolated as kind.
+func (m Machine) HarnessesIn(kind string) []string {
+	only, some := m.Only[kind]
+	if !some {
+		return m.Harnesses
+	}
+	return slices.DeleteFunc(slices.Clone(m.Harnesses), func(h string) bool { return !slices.Contains(only, h) })
 }
 
 func (m Machine) String() string {
@@ -144,7 +156,7 @@ const noHarness = "no harness the run may start on"
 // starts reports whether m has a harness the run may start on, isolated as kind.
 func (w Want) starts(m Machine, kind string) bool {
 	may, asked := w.Harnesses[kind]
-	return !asked || slices.ContainsFunc(may, func(h string) bool { return slices.Contains(m.Harnesses, h) })
+	return !asked || slices.ContainsFunc(may, func(h string) bool { return slices.Contains(m.HarnessesIn(kind), h) })
 }
 
 // None is why no machine of a pool can take a run now.

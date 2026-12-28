@@ -447,6 +447,11 @@ func TestMachineEvents(t *testing.T) {
 		r.SettleAll(events.MachinePreflight)
 	}
 	step([]string{"transition bosun-machine-preflight-shirka DONE ", "transition bosun-machine-silent-shirka DONE "}, answers)
+	step([]string{"item bosun-machine-renewal-shirka "}, func(r *events.Recorder) {
+		r.Raise(events.MachineRenewalFailed("Shirka", "r-1", "no route"))
+		r.SettleAll(events.MachineRenewal)
+	})
+	step([]string{"transition bosun-machine-renewal-shirka DONE "}, func(r *events.Recorder) { r.SettleAll(events.MachineRenewal) })
 	step([]string{"item bosun-machine-silent-shirka-again-2 "}, silent)
 	step([]string{"transition bosun-machine-silent-shirka-again-2 DONE "}, answers)
 }

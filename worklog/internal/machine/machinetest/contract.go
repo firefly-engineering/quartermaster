@@ -334,6 +334,26 @@ func paths(t *testing.T, m machine.Machine, dir string) {
 	if err := machine.Rename(ctx, m, in+"/none", in+"/new"); err == nil {
 		t.Error("moved nothing")
 	}
+
+	// One file takes another's place, a read-only one's and a link's, and never a directory's.
+	for at, data := range map[string]string{"file": "newer", "to-file": "first", "fresh": "only"} {
+		fatal(m.WriteFile(ctx, in+"/"+at+".new", []byte(data), 0o600))
+		fatal(machine.Replace(ctx, m, in+"/"+at+".new", in+"/"+at))
+		if b, err := m.CopyOut(ctx, in+"/"+at, 10); err != nil || string(b) != data {
+			t.Errorf("replaced %s: %q, %v; want %q", at, b, err, data)
+		}
+		if there, err := machine.Exists(ctx, m, in+"/"+at+".new"); err != nil || there {
+			t.Errorf("%s.new is still there: %v, %v", at, there, err)
+		}
+	}
+	for _, c := range [][2]string{{"file", "bin"}, {"none", "file"}} {
+		if err := machine.Replace(ctx, m, in+"/"+c[0], in+"/"+c[1]); err == nil {
+			t.Errorf("%s took the place of %s", c[0], c[1])
+		}
+	}
+	if b, err := m.CopyOut(ctx, in+"/file", 10); err != nil || string(b) != "newer" {
+		t.Errorf("kept %q, %v", b, err)
+	}
 	fatal(machine.Remove(ctx, m, in))
 }
 

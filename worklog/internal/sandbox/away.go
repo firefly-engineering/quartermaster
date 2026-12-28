@@ -47,6 +47,10 @@ type away struct {
 // runsDir holds the runs' own directories in a machine's.
 const runsDir = ".runs"
 
+// playpenDir is the state of the playpens in a machine's directory (Playpen.Dir): the runs' policies and tokens,
+// and the closures. It is outside every checkout.
+const playpenDir = ".playpen"
+
 // The files of a run's launch, in its own directory.
 const (
 	launchFile = "launch"
@@ -62,7 +66,7 @@ const TrunkRef = "refs/quartermaster/trunk"
 
 // Allows implements environment.Environment.
 func (a away) Allows() environment.Allows {
-	return environment.Allows{Nix: true, Network: environment.NetworkOpen, NoSharedStore: "a run on another machine cannot share the project's store"}
+	return environment.Allows{Nix: true, Network: environment.NetworkOpen, NoSharedStore: noStoreThere}
 }
 
 // Preflight implements environment.Environment: whether each harness can be handed its tokens, and the
@@ -70,7 +74,7 @@ func (a away) Allows() environment.Allows {
 func (a away) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
 	out := make([]environment.Readiness, len(harnesses))
 	for i, h := range harnesses {
-		if err := a.cfg.CanGoElsewhere(h); err != nil {
+		if err := a.cfg.CanGoElsewhere(h, config.KindHost); err != nil {
 			out[i].Failures = []string{err.Error()}
 			continue
 		}
@@ -111,9 +115,9 @@ func (away) Rest(context.Context, environment.Checkout, environment.Reading) err
 func (a away) Prepare(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
 	var none environment.Launch
 	if r.Review {
-		return none, errors.New("a reviewer works on this machine")
+		return none, errReviewThere
 	}
-	if err := a.cfg.CanGoElsewhere(r.Harness); err != nil {
+	if err := a.cfg.CanGoElsewhere(r.Harness, config.KindHost); err != nil {
 		return none, err
 	}
 	at, err := a.place(r.Checkout)
@@ -123,12 +127,12 @@ func (a away) Prepare(ctx context.Context, r environment.Run) (_ environment.Lau
 	var names []string
 	var tokens strings.Builder
 	for _, m := range a.minters(r.Harness) {
-		token, err := mint(ctx, m.key, m.argv, a.host.Env, m.host)
+		token, err := mint(ctx, m.key, m.argv, a.host.Env, m.host, environment.CredentialPath)
 		if err != nil {
 			return none, fmt.Errorf("harness %s: %w", r.Harness, err)
 		}
 		names = append(names, m.deliverAs)
-		tokens.WriteString(token + "\n")
+		tokens.WriteString(token.Token + "\n")
 	}
 	launch, file := path.Join(at.run, launchFile), path.Join(at.run, tokensFile)
 	script := tokenWrapper(file, r.Path, names, append([]string{a.cfg.Harness[r.Harness].Program()}, r.Args...))
@@ -248,13 +252,14 @@ func (a away) within(ctx context.Context, wait time.Duration, do func(context.Co
 	return machine.Within(ctx, a.name, wait, do)
 }
 
-// Remove implements environment.Environment: the checkout, then the run's directory. Neither is deleted
+// Remove implements environment.Environment: the checkout, then the run's directories. None is deleted
 // through a link, which an agent could have put in the place of a directory above it.
 func (a away) Remove(c environment.Checkout) []string {
 	at, err := a.place(c)
 	if err == nil {
 		err = a.within(context.Background(), machine.StepWait, func(ctx context.Context) error {
-			return removeIn(ctx, a.m, at.root, at.checkout, at.run)
+			// A playpen's too, whose tokens may be there still: an earlier run in this checkout may have been in one.
+			return removeIn(ctx, a.m, at.root, at.checkout, at.run, RunDir(path.Join(at.root, playpenDir), c.Repo, c.Name))
 		})
 	}
 	if err != nil {

@@ -46,6 +46,18 @@ func TrunkOf(ctx context.Context, host hosttools.Tools, project string, isJJ boo
 	return rev, show, nil
 }
 
+// GitDir is the git directory of project, a main checkout, which holds a jj repository's objects too.
+func GitDir(ctx context.Context, host hosttools.Tools, project string, isJJ bool) (string, error) {
+	var out string
+	var err error
+	if isJJ {
+		out, err = hosttools.Run(ctx, "jj", host.JJ, project, "-R", project, "--ignore-working-copy", "git", "root")
+	} else {
+		out, err = hosttools.Run(ctx, "git", host.Git, project, "-C", project, "rev-parse", "--absolute-git-dir")
+	}
+	return strings.TrimSpace(out), err
+}
+
 // LockHash is the hash of a flake.lock that what is made of a project's devshell is kept by.
 func LockHash(lock []byte) string {
 	sum := sha256.Sum256(lock)

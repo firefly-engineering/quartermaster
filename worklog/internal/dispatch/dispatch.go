@@ -37,7 +37,7 @@
 // works in, held under the environment's own lock until the claim (ErrFull). machine.go picks the
 // machine and isolation a fresh dispatch goes to, by placement, chosen and held under the machines'
 // own locks ([ErrBusy] when none is free, [ErrElsewhere] for a run that would be isolated on another
-// machine than this one). away.go is a run there: its machine as a launch reaches it (spot), and its checkout, a
+// machine than this one by what is not built there). away.go is a run there: its machine as a launch reaches it (spot), and its checkout, a
 // clone made from a bundle. preflight.go checks a configured machine against what it declares
 // (PreflightMachine), which a dispatch does before it chooses one, and servers.go asks each machine's rex
 // server, so a pane's id is only ever looked up on its own (Servers). optout.go decides whether a run's issue opts out of the stages (OptedOut), and

@@ -248,7 +248,7 @@ func TestMint(t *testing.T) {
 	t.Parallel()
 	const secret = "s3cret"
 	for name, c := range map[string]struct{ body, want string }{
-		"a token":     {`read -r in; case "$in" in *'"host":"api.example"'*) echo '{"token":"` + secret + `","expires_at":"2999-01-01T00:00:00Z"}' ;; esac`, ""},
+		"a token":     {`read -r in; case "$in" in *'"host":"api.example","path_prefix":"/v1"'*) echo '{"token":"` + secret + `","expires_at":"2999-01-01T00:00:00Z"}' ;; esac`, ""},
 		"fails":       {"echo " + secret + "; echo " + secret + " >&2; exit 3", "it exited with status 3"},
 		"no JSON":     {"echo " + secret, `it wrote no {"token", "expires_at"}`},
 		"no expiry":   {`echo '{"token":"` + secret + `"}'`, `it wrote no {"token", "expires_at"}`},
@@ -265,14 +265,14 @@ func TestMint(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			token, err := mint(t.Context(), "model_minter", []string{at}, []string{"PATH=/usr/bin:/bin"}, "api.example")
+			token, err := mint(t.Context(), "model_minter", []string{at}, []string{"PATH=/usr/bin:/bin"}, "api.example", "/v1")
 			if c.want == "" {
-				if err != nil || token != secret {
+				if err != nil || token.Token != secret || token.Expires.Year() != 2999 || token.Minted.IsZero() {
 					t.Errorf("%q, %v", token, err)
 				}
 				return
 			}
-			if token != "" || err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "model_minter") || strings.Contains(err.Error(), secret) {
+			if token.Token != "" || err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "model_minter") || strings.Contains(err.Error(), secret) {
 				t.Errorf("%q, %v; want %q", token, err, c.want)
 			}
 		})

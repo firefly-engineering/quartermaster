@@ -1,6 +1,6 @@
 // Package worklog is bosun's client of the worklog's CLI: `worklog note [--config <file>]
 // <verb> [<json>]` (`read`, `record`, `part`, `item`, `batch`, `dispatch`, `workspace`,
-// `transition`), JSON in and out (spec §6). bosun never reads a note file itself.
+// `transition`), JSON in and out (spec §6), and `worklog reports` and `worklog renew`. bosun never reads a note file itself.
 //
 // It reads a project's watched PRs and dispatch branches (from the records) and next Part number
 // (when the journal has its section), today's objectives and the open records, and one record by
@@ -624,6 +624,37 @@ func (c *Client) Reports(ctx context.Context) (map[string]string, error) {
 		return nil, fmt.Errorf("worklog reports: %w", err)
 	}
 	return v.Reports, nil
+}
+
+// Renewal is what [Client.Renew] did of the tokens that live runs on other machines hold.
+type Renewal struct {
+	Renewed []string    `json:"renewed"` // the records whose run got one, by id
+	Failed  []Unrenewed `json:"failed"`
+}
+
+// Unrenewed is a run whose tokens are due and could not be renewed: it keeps the ones it has.
+type Unrenewed struct {
+	Item    string `json:"item"`
+	Machine string `json:"machine"`
+	Reason  string `json:"reason"`
+}
+
+// Renew renews the tokens of the live runs on other machines that are past half their life (`worklog
+// renew`). It writes no record.
+func (c *Client) Renew(ctx context.Context) (Renewal, error) {
+	args := []string{"renew"}
+	if c.config != "" {
+		args = append(args, "--config", c.config)
+	}
+	var v Renewal
+	out, err := c.run(ctx, args...)
+	if err == nil {
+		err = json.Unmarshal(out, &v)
+	}
+	if err != nil {
+		return Renewal{}, fmt.Errorf("worklog renew: %w", err)
+	}
+	return v, nil
 }
 
 // Preflight is one harness's answer to [Client.Preflight], one line each: what its sandboxed

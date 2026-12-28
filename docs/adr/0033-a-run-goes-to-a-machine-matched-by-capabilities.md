@@ -34,7 +34,8 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
   capped files**, the transfer ADR 0032 requires. A machine needs no credential for the
   project's forge, and none that can push.
 - **A minted token reaches a machine as a file only its user can read**, read by the launch
-  wrapper and deleted once the harness has started. It is never typed into a tab.
+  wrapper and deleted once the harness has started. It is never typed into a tab. (Amended below: under a
+  playpen the file lives as long as the run.)
 - **A review still runs in a playpen on the main machine**, over the collected commits.
 - **The worklog installs nothing on a machine.** Its harnesses, tools and rex server are the
   developer's to provide, by that machine's own configuration.
@@ -143,3 +144,42 @@ Refresh, jump, attention and preflight work across machines since
 - **Silence is no evidence.** A record of a machine that does not answer is left whole by that refresh, its issue's state included, so
   that nothing is settled from half of what is known. A machine the configuration lacks is not silent: that does not end by
   itself, so its records follow their issues, keep their pane and checkout, and are warned of.
+
+## Amendment: a playpen on another machine, its tokens renewed from the main one (2026-12-28)
+
+A run works in a playpen on another machine since
+[#744](https://github.com/firefly-engineering/quartermaster/issues/744). playpen mints its credentials by
+running a minter beside it and runs it again before each expires, but that machine has no login and no
+minter to run. So, as the developer decided (2026-12-27):
+
+- **The account's minters run on the main machine alone.** A callback from the other machine into this one was
+  refused: a machine is reached through rex from here, and nothing there can ask anything of here.
+- **Under `playpen` a token file lives as long as the run**, one for each credential route, in the run's own
+  directory there, outside everything its policy grants. Under `host` it is still deleted once the harness has
+  started. The policy's minter there only prints the file, so playpen itself is unchanged.
+- **bosun's tick renews them**, the first thing it does, whatever GitHub's budget: a token with less than half its life, or 15 minutes, left is
+  minted again here and replaced there at once, never written in place. playpen drops a credential for good when its minter fails or prints
+  something malformed. That is why the minter prints an expired token as readily as a good one: playpen then asks again about every second, and a renewal that
+  comes late still reaches it.
+- **A tick renews again every 5 minutes while it runs, and as it ends**, as one launch may take longer than a token has left and the next tick is
+  counted from the end. It raises an event when the config sets its full ticks 9 minutes apart or more, the timer's own interval counted, and a project has another machine.
+- **An environment is asked a seventh thing**, beside the six of [ADR
+  0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md) as amended: to renew the tokens of a run at work in it (`TokenRenewer`). Only one that
+  isolates runs on another machine is asked, and must answer: a run there whose environment cannot is reported as not renewed, never passed over. A bare
+  host is not asked, as its tokens went with the launch.
+- **A run there keeps its environment as one here does** ([ADR 0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md), "an open run keeps
+  its environment"): one claimed in a name the configuration no longer has gets no other. It is not collected, removed or renewed until the table is back.
+- **The main machine keeps when each token expires, and never a token.**
+- **The cost is accepted**: a live token is on that machine's disk while the run is, readable by its user. The GitHub one can
+  only read ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)). And with no bosun timer nothing renews: the run's
+  credentials end with their first tokens.
+- **The project and the developer's identity are read here.** The policy is generated from the trunk of the project's
+  checkout on the main machine, whose files go there as an archive when its devshell is to be built. Nothing there evaluates the run's own
+  checkout, which is the agent's to write.
+- **A project whose devshell is slow to build there is not refused beforehand.** ADR 0032 has a playpen always ready for a project, and a launch
+  makes there what it lacks, within 10 minutes. A devshell that takes longer fails the launch late, with an error that names the `nix develop`
+  command to run there. It is no "not ready" refusal, unlike a missing `vm` template: only the attempt shows that the build is slow, a machine that
+  stopped answering looks the same, and to refuse the next launch before anything is made, the worklog would have to remember the failure and
+  learn when it no longer holds. What nix finished is kept, so later attempts go further, unless one build alone takes over 10 minutes. The
+  cost, for the developer to confirm on the pull request: bosun tries again at its next pass, and each try may take 10 minutes of it until the command has been run.
+- **An `antigravity` harness runs there too**, as its token comes through playpen's proxy; on a bare host it still cannot.

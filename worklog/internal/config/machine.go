@@ -59,22 +59,25 @@ func (c Config) Elsewhere(machine string) bool {
 	return machine != "" && (!ok || m.Rex != "")
 }
 
-// CanGoElsewhere is why a run on harness cannot work on another machine, nil when it can. An agent there
-// has no playpen to authenticate it: it is handed its account's minted tokens in its environment, which
-// claude alone reads them from.
-func (c Config) CanGoElsewhere(harness string) error {
+// CanGoElsewhere is why a run on harness, isolated as kind, cannot work on another machine, nil when it
+// can. Its tokens are minted here by its account's minters. In a playpen its proxy authenticates the agent;
+// on the bare host the agent is handed them in its environment, which claude alone reads them from.
+func (c Config) CanGoElsewhere(harness, kind string) error {
 	h := c.Harness[harness]
 	a := c.Account[h.AccountName()]
 	switch {
-	case h.Kind == quota.KindAntigravity:
-		return fmt.Errorf("harness %s cannot run on another machine: one of kind %s gets its token from playpen's proxy, never from its environment", harness, h.Kind)
-	case h.Kind != quota.KindClaude:
+	case h.Kind == quota.KindAntigravity && kind == KindHost:
+		return fmt.Errorf("harness %s cannot run on another machine's bare host: one of kind %s gets its token from playpen's proxy, never from its environment", harness, h.Kind)
+	case !boxedKind(h.Kind):
 		return fmt.Errorf("harness %s cannot run on another machine: one of kind %s cannot be handed a minted token", harness, h.Kind)
 	case noProgram(a.ModelMinter) || noProgram(a.GitHubMinter):
 		return fmt.Errorf("harness %s cannot run on another machine: account.%s needs both model_minter and github_minter, for the tokens it is handed there", harness, h.AccountName())
 	}
 	return nil
 }
+
+// BuiltElsewhere is the kinds of environment that another machine than this one can give a run.
+func BuiltElsewhere() []string { return []string{KindPlaypen, KindHost} }
 
 // Pool is the machines repo's runs may go to, in the project's order: this one alone, by its name or
 // "" for none, when the project lists none.
@@ -112,7 +115,7 @@ func (c Config) Placed(repo string) bool {
 // answering. This machine with no name has all a machine can have but what nobody said of it: its
 // system and its architecture. Runs start only on the harnesses a machine declares; one that declares
 // none has not said, and may start them on any. Another machine than this one has only those that can go
-// there (CanGoElsewhere).
+// there, in each kind of environment (CanGoElsewhere).
 func (c Config) Candidate(name string) placement.Machine {
 	all := slices.Sorted(maps.Keys(c.Harness))
 	if name == "" {
@@ -124,10 +127,17 @@ func (c Config) Candidate(name string) placement.Machine {
 	if len(declared) == 0 {
 		declared = all
 	}
+	out := placement.Machine{Name: name, Capabilities: m.Capabilities, Harnesses: declared, Max: m.Max, Answers: true}
 	if m.Rex != "" {
-		declared = slices.DeleteFunc(slices.Clone(declared), func(h string) bool { return c.CanGoElsewhere(h) != nil })
+		out.Only = map[string][]string{}
+		for _, kind := range BuiltElsewhere() {
+			out.Only[kind] = slices.DeleteFunc(slices.Clone(declared), func(h string) bool { return c.CanGoElsewhere(h, kind) != nil })
+		}
+		out.Harnesses = slices.DeleteFunc(slices.Clone(declared), func(h string) bool {
+			return !slices.ContainsFunc(BuiltElsewhere(), func(kind string) bool { return slices.Contains(out.Only[kind], h) })
+		})
 	}
-	return placement.Machine{Name: name, Capabilities: m.Capabilities, Harnesses: declared, Max: m.Max, Answers: true}
+	return out
 }
 
 // bareHere reports whether a new run of repo may be given this machine's bare host: the project accepts it

@@ -87,7 +87,7 @@ func TestTabsCloseOnTheirMachine(t *testing.T) {
 			rec.Projects = config.Projects{Root: "/src"}
 			rec.Environment = environment.Set{Default: environmenttest.New(t), // a reviewer's
 				Away:      func(m string) bool { return m == "shirka" },
-				Elsewhere: map[string]environment.Environment{"shirka": envThere}}
+				Elsewhere: map[string]environment.There{"shirka": {Host: envThere}}}
 			v.add("r-7", "kind: issue\ntitle: t\nws: /work/o/r/issue-7\npane: "+samePane+"\n"+onShirka+fm)
 			if name == "done" {
 				applied, skipped := v.run(rec)

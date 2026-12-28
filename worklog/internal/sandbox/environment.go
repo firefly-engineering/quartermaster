@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,19 @@ func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command stri
 	return boundary{cfg: cfg, command: command, p: Playpen{Exe: at.Exe, Nix: at.Nix, Host: host, Dir: at.Dir, Agents: at.Agents, Home: at.Home, System: at.System}}
 }
 
+// boundaryOn is the playpen, called by command, of the runs on the machine of bare. Its state is in that
+// machine's directory, and what is not known here is asked of the machine (boundary.known). here is where this
+// machine's keeps its state, for the locks, as launches of one profile take turns whatever their machines, and
+// for when the runs' tokens expire.
+func boundaryOn(bare away, here Paths, command string) boundary {
+	b := boundary{cfg: bare.cfg, command: command, on: bare.name, temp: bare.temp,
+		p: Playpen{Host: bare.host, Machine: bare.m, Local: here.Dir, Home: here.Home}}
+	if root := bare.cfg.Machine[bare.name].WorkspaceRoot; root != "" {
+		b.p.Dir = path.Join(root, playpenDir)
+	}
+	return b
+}
+
 // Environments are cfg's environments: playpen's for the projects that name none, and one for each
 // [environment.<name>] of kind playpen or host. One of kind vm is not among them: package vm's are for
 // the caller to add. at is where playpen's finds its programs, given its command. machines are the
@@ -40,9 +54,20 @@ func newBoundary(cfg config.Config, host hosttools.Tools, at Paths, command stri
 func Environments(cfg config.Config, host hosttools.Tools, at func(command string) Paths, machines map[string]machine.Machine, temp string) environment.Set {
 	out := environment.Set{Default: New(cfg, host, at(cfg.Playpen.Command)), ByName: map[string]environment.Environment{},
 		Name: func(repo, claimed string) string { return cfg.Place(repo, claimed).Name }, Reviews: cfg.ReviewEnvironment,
-		Away: cfg.Elsewhere, Elsewhere: map[string]environment.Environment{}}
+		Away: cfg.Elsewhere, Elsewhere: map[string]environment.There{}}
 	for name, m := range machines {
-		out.Elsewhere[name] = away{cfg: cfg, name: name, m: m, host: host, temp: temp}
+		bare := away{cfg: cfg, name: name, m: m, host: host, temp: temp}
+		playpen := func(command string) environment.Environment { return boundaryOn(bare, at(command), command) }
+		there := environment.There{Host: bare, Playpen: playpen(cfg.Playpen.Command), ByName: map[string]environment.Environment{}}
+		for env, e := range cfg.Environment {
+			switch e.Kind {
+			case config.KindPlaypen:
+				there.ByName[env] = playpen(cfg.PlaypenCommand(env))
+			case config.KindHost:
+				there.ByName[env] = bare
+			}
+		}
+		out.Elsewhere[name] = there
 	}
 	for name, e := range cfg.Environment {
 		switch e.Kind {
@@ -92,21 +117,60 @@ type boundary struct {
 	cfg     config.Config
 	command string // its playpen executable, as configured
 	p       Playpen
-	// on is the name in cfg of p.Machine, "" with none. Nothing sets the two yet but tests: the runs that
-	// a playpen has on another machine come with their launch there (#744).
-	on string
+	// on is the name in cfg of p.Machine, "" with none, and temp a directory of this machine for what is on
+	// its way from there; "" is p.Local.
+	on, temp string
 }
 
 // there is where b's runs are on its machine, another than this one, and how their work comes back: as
 // that of the runs on its bare host, whose checkouts are in the same places.
 func (b boundary) there() away {
-	return away{cfg: b.cfg, name: b.on, m: b.p.Machine, host: b.p.Host, temp: b.p.Local}
+	return away{cfg: b.cfg, name: b.on, m: b.p.Machine, host: b.p.Host, temp: cmp.Or(b.temp, b.p.Local)}
 }
+
+// known is b with what only its machine can say of where the runs work there: playpen's directory of agent
+// states, as playpen derives it, and the nix system.
+func (b boundary) known(ctx context.Context) (boundary, error) {
+	if b.p.Agents != "" && b.p.System != "" {
+		return b, nil
+	}
+	facts, err := machine.FactsOf(ctx, b.p.Machine)
+	if err != nil {
+		return b, err
+	}
+	b.p.Agents = cmp.Or(b.p.Agents, path.Join(facts.State, "playpen", "agents"))
+	b.p.System = cmp.Or(b.p.System, facts.System)
+	return b, nil
+}
+
+// located is known with the paths there of playpen and nix.
+func (b boundary) located(ctx context.Context) (boundary, error) {
+	b, err := b.known(ctx)
+	if err != nil {
+		return b, err
+	}
+	for name, at := range map[string]*string{b.command: &b.p.Exe, "nix": &b.p.Nix} {
+		if *at != "" {
+			continue
+		}
+		if *at, err = machine.LookPath(ctx, b.p.Machine, name, nil); err != nil {
+			return b, err
+		}
+	}
+	return b, nil
+}
+
+// noStoreThere is why no run on another machine is a workspace of its project's.
+const noStoreThere = "a run on another machine cannot share the project's store"
 
 // Allows implements environment.Environment. Playpen confines what an agent can read, write and
 // authenticate as, never the network; the nix daemon is outside its reach (ADR 0025).
 func (b boundary) Allows() environment.Allows {
 	a := environment.Allows{Network: environment.NetworkOpen, SharedStore: true}
+	if b.p.Machine != nil {
+		a.SharedStore, a.NoSharedStore = false, noStoreThere
+		return a
+	}
 	if err := b.p.CheckShared(); err != nil {
 		a.SharedStore, a.NoSharedStore = false, err.Error()
 	}
@@ -142,6 +206,10 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 	names := []string{"nix", b.command}
 	for i, h := range harnesses {
 		if b.cfg.Boxable(h) {
+			if err := b.cfg.CanGoElsewhere(h, config.KindPlaypen); err != nil {
+				out[i].Failures = []string{err.Error()}
+				continue
+			}
 			boxable[i] = h
 			names = append(names, b.cfg.Harness[h].SandboxProgram())
 		}
@@ -152,6 +220,10 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 	a := b.there()
 	err := a.within(ctx, machine.StepWait, func(ctx context.Context) error {
 		launch, err := programsOn(ctx, a.m, names)
+		if err != nil {
+			return err
+		}
+		b, err := b.known(ctx)
 		if err != nil {
 			return err
 		}
@@ -179,7 +251,7 @@ func (b boundary) preflightThere(ctx context.Context, harnesses []string) []envi
 // lacksState is why p's state directories on its machine will not do, "" when they will: one that is not
 // there is made by Prepare.
 func (p Playpen) lacksState(ctx context.Context) (string, error) {
-	if p.Dir == "" || p.Agents == "" {
+	if p.Dir == "" || p.Agents == "" || p.Local == "" {
 		return errNoState.Error(), nil
 	}
 	dirs := []string{p.Dir, p.Agents}
@@ -205,20 +277,15 @@ func (boundary) ReadyFor(context.Context, environment.Checkout, string) error { 
 // started.
 func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
 	var none environment.Launch
+	if b.p.Machine != nil {
+		return b.prepareThere(ctx, r)
+	}
 	if err := b.p.ready(); err != nil {
 		return none, fmt.Errorf("sandboxing the run: %w", err)
 	}
-	h := b.cfg.Harness[r.Harness]
-	run := Run{
-		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
-		Program: h.SandboxProgram(), Args: r.Args, Account: b.cfg.Account[h.AccountName()],
-		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: h.SandboxToolchain,
-		Devshells: b.cfg.DevshellRefs(r.Repo), Library: b.cfg.SandboxDevshell,
-	}
-	dir := r.Path
+	run, dir := b.run(r), r.Path
 	if r.Review {
-		dir = ReviewDir(b.p.Dir, r.Repo, r.Name)
-		run.Review = dir
+		dir = run.Review
 		if err := fill(ctx, b.p.machine(), dir, r.Files); err != nil {
 			return none, err
 		}
@@ -238,6 +305,103 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 	}
 	return environment.Launch{Argv: argv, Dir: dir, Refused: refused, Started: sync.OnceFunc(unlock)}, nil
 }
+
+// run is r as Playpen takes it.
+func (b boundary) run(r environment.Run) Run {
+	h := b.cfg.Harness[r.Harness]
+	run := Run{
+		Repo: r.Repo, Project: b.cfg.Projects.Project(r.Repo).Path, Checkout: r.Path, Name: r.Name, ReadOnly: r.ReadOnly, Shared: r.Shared,
+		Program: h.SandboxProgram(), Args: r.Args, Account: b.cfg.Account[h.AccountName()],
+		Kind: h.Kind, Harness: r.Harness, AccountName: h.AccountName(), Toolchain: h.SandboxToolchain,
+		Devshells: b.cfg.DevshellRefs(r.Repo), Library: b.cfg.SandboxDevshell,
+	}
+	if r.Review {
+		run.Review = ReviewDir(b.p.Dir, r.Repo, r.Name)
+	}
+	if b.p.Machine != nil {
+		run.Tokens = path.Join(RunDir(b.p.Dir, r.Repo, r.Name), tokensDir)
+	}
+	return run
+}
+
+// prepareThere is Prepare for a run on another machine, whose tokens are minted here (handOver) once all else is
+// ready. A devshell that takes longer to build there than machine.TransferWait fails the launch with the command that
+// builds it there by hand (slowShell); what was built is kept.
+func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
+	var none environment.Launch
+	a := b.there()
+	failed := func(err error) (environment.Launch, error) {
+		return none, fmt.Errorf("sandboxing the run: %w", a.said(err))
+	}
+	if r.Review {
+		return none, errReviewThere
+	}
+	if err := b.cfg.CanGoElsewhere(r.Harness, config.KindPlaypen); err != nil {
+		return none, err
+	}
+	if _, err := a.place(r.Checkout); err != nil {
+		return none, err
+	}
+	if b.p.Local == "" {
+		return failed(errNoState)
+	}
+	if err := a.within(ctx, machine.StepWait, func(ctx context.Context) (err error) {
+		b, err = b.located(ctx)
+		return err
+	}); err != nil {
+		return failed(err)
+	}
+	if err := b.p.ready(); err != nil {
+		return failed(err)
+	}
+	run := b.run(r)
+	unlock, err := b.p.Lock(ctx, run) // waits for another launch, not for the machine
+	if err != nil {
+		return failed(err)
+	}
+	defer func() {
+		if err != nil {
+			unlock()
+		}
+	}()
+	var argv []string
+	late := false
+	if err := a.within(ctx, machine.TransferWait, func(ctx context.Context) (err error) {
+		if len(r.Files) > 0 {
+			if err := writeInto(ctx, b.p.Machine, r.Path, r.Files); err != nil {
+				return err
+			}
+		}
+		argv, err = b.p.Prepare(ctx, run)
+		late = ctx.Err() != nil
+		return err
+	}); err != nil {
+		if sh := (*shellError)(nil); late && ctx.Err() == nil && errors.As(err, &sh) {
+			err = b.slowShell(r.Repo, sh.sh)
+		}
+		return failed(err)
+	}
+	undo, err := b.handOver(ctx, r.Checkout, run)
+	if err != nil {
+		return none, errors.Join(err, undo(ctx))
+	}
+	return environment.Launch{Argv: argv, Dir: r.Path, Refused: refused, Started: sync.OnceFunc(unlock), Undo: undo}, nil
+}
+
+// slowShell is devshell sh of repo not being there once machine.TransferWait has passed. It names the way to
+// build one that needs longer, which no launch would ever finish. A machine that stopped answering meanwhile
+// looks the same from here.
+func (b boundary) slowShell(repo string, sh shell) error {
+	build := "`nix develop -c true` in a checkout of " + repo
+	if sh.ref != "" {
+		build = "`nix develop " + machine.Quote(sh.ref) + " -c true`"
+	}
+	return fmt.Errorf("the devshell was not built on machine %s within %s: run %s there, which has no such limit, then dispatch again; if that is quick, the machine had stopped answering",
+		b.on, machine.TransferWait, build)
+}
+
+// errReviewThere is a reviewer asked for on another machine.
+var errReviewThere = errors.New("a reviewer works on this machine")
 
 // Collect implements environment.Environment.
 func (b boundary) Collect(c environment.Checkout) environment.Collected {
@@ -296,8 +460,12 @@ func (b boundary) removeThere(c environment.Checkout) (left []string) {
 		if there, err = machine.Exists(ctx, a.m, at.checkout); err != nil {
 			return err
 		}
+		b, err := b.known(ctx)
+		if err != nil {
+			return err
+		}
 		// First, as a folder is trusted by its real path, which cannot be told once it is gone.
-		if b.p.Agents != "" && b.p.Dir != "" {
+		if b.p.Dir != "" {
 			trusted = b.p.Untrust(ctx, c.Repo, c.Name, c.Path)
 			if trusted != nil && (ctx.Err() != nil || errors.Is(trusted, machine.ErrNotReachable)) {
 				err, trusted = trusted, nil // nothing is deleted, so the next call has all of it to do
@@ -315,6 +483,8 @@ func (b boundary) removeThere(c environment.Checkout) (left []string) {
 	}
 	if err != nil {
 		left = append(left, a.said(err).Error())
+	} else if err := b.forget(c); err != nil {
+		left = append(left, fmt.Sprintf("not when its tokens expire: %v; remove it by hand", err))
 	}
 	return left
 }

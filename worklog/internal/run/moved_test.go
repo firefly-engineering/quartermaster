@@ -314,3 +314,19 @@ func newOwedEnv(t *testing.T, status string) *reviewEnv {
 	}
 	return e
 }
+
+// The warning of a run on another machine names what is gone, the machine or the environment there, as each
+// is put back by a table of its own.
+func TestUnplacedElsewhereSaysWhatIsGone(t *testing.T) {
+	t.Parallel()
+	d := sandboxedDeps(t, bookmarks(t))
+	d.Away = func(*record.Record, string) bool { return true }
+	d.Environment = environment.Set{Name: func(_, claimed string) string { return claimed },
+		Away: func(string) bool { return true }, Elsewhere: map[string]environment.There{"shirka": {}}}
+	for machine, want := range map[string]string{"shirka": "configure [environment.box]", "ash": "configure [machine.ash]"} {
+		r := &record.Record{ID: "a", State: note.InProgress, WS: "/ws/o/r/issue-1", Environment: "box", Machine: machine}
+		if got := d.Unplaced(r); len(got) != 1 || !strings.Contains(got[0], want) || !strings.Contains(got[0], "its report is not read") {
+			t.Errorf("on %s: %q, want %q in it", machine, got, want)
+		}
+	}
+}

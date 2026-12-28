@@ -149,6 +149,7 @@ let
       job.StartInterval == 30
       && job.WatchPaths == [ "/Users/check/.local/share/quartermaster/bosun/wake" ]
       && boundTick pacedHome == "300s"
+      && pacedHome.config.programs.quartermaster.bosun.settings.pace.probe == "30s"
       # A config with only `interval` yields the job it did before.
       && config.launchd.agents.bosun.config.WatchPaths == null
       && !(config.programs.quartermaster.bosun.settings ? pace)
