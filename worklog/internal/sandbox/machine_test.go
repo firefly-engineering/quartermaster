@@ -835,6 +835,34 @@ func TestPlaypenThereHangs(t *testing.T) {
 	})
 }
 
+// A devshell that is not built there in time is said as that, with the command that builds it, and not as a
+// machine that is not reachable; a caller that gives up first is told of that alone.
+func TestSlowDevshellThere(t *testing.T) {
+	t.Parallel()
+	m := &stuck{machinetest.New(nil), func(c machine.Command) bool { return c.Program == "/opt/nix" }}
+	env, c := playpenOn(t, m, "/box")
+	env.p.Exe, env.p.Nix, env.p.System = "/opt/playpen", "/opt/nix", "aarch64-darwin"
+	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	at := project(t, env.p.Host.Git)
+	for ref, want := range map[string]string{"": "`nix develop -c true` in a checkout of o/r", "github:o/shells#go": "`nix develop 'github:o/shells#go' -c true`"} {
+		env.cfg.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: at}}}
+		if ref != "" {
+			env.cfg.Projects.Repos["o/r"] = config.Project{Path: at, SandboxDevshell: []string{ref}}
+		}
+		synctest.Test(t, func(t *testing.T) {
+			_, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"})
+			if err == nil || errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), "not built on machine shirka within 10m0s") || !strings.Contains(err.Error(), want) {
+				t.Errorf("%q: %v", ref, err)
+			}
+			given, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if _, err := env.Prepare(given, environment.Run{Checkout: c, Harness: "h"}); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "not built") {
+				t.Errorf("%q, given up on: %v", ref, err)
+			}
+		})
+	}
+}
+
 // A copy that cannot be staged leaves the profile's last one; a source that is gone removes it.
 func TestRefreshKeepsLastCopy(t *testing.T) {
 	t.Parallel()
@@ -1161,7 +1189,7 @@ func TestRenew(t *testing.T) {
 	}
 	check := func(what string, wantRenewed bool, wantErr string, isNew map[string]bool) {
 		t.Helper()
-		renewed, err := env.Renew(ctx, c, "h")
+		renewed, err := env.RenewTokens(ctx, c, "h")
 		if renewed != wantRenewed || (err != nil) != (wantErr != "") || err != nil && (!strings.Contains(err.Error(), wantErr) || strings.Contains(err.Error(), "SECRET")) {
 			t.Errorf("%s: renewed %v, %v; want %v, %q", what, renewed, err, wantRenewed, wantErr)
 		}
@@ -1194,7 +1222,7 @@ func TestRenew(t *testing.T) {
 	env.p.Machine = &stuck{m, func(cmd machine.Command) bool { return slices.Contains(cmd.Args, machine.ReplaceScript) }}
 	given, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if renewed, err := env.Renew(given, c, "h"); renewed || err == nil {
+	if renewed, err := env.RenewTokens(given, c, "h"); renewed || err == nil {
 		t.Errorf("not replaced: %v, %v", renewed, err)
 	}
 	env.p.Machine = m
@@ -1229,7 +1257,7 @@ func TestRenew(t *testing.T) {
 	if _, err := os.Stat(env.expiries(c)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the expiries: %v", err)
 	}
-	if renewed, err := env.Renew(ctx, c, "h"); renewed || err != nil {
+	if renewed, err := env.RenewTokens(ctx, c, "h"); renewed || err != nil {
 		t.Errorf("once removed: %v, %v", renewed, err)
 	}
 	if left := tokenFiles(t, m, run.Tokens); len(left) != 0 {

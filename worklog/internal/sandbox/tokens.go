@@ -204,10 +204,12 @@ func (b boundary) handOver(ctx context.Context, c environment.Checkout, r Run) (
 	return undo, b.keep(c, kept)
 }
 
-// Renew implements environment.Renewer: each token of the run in c that has less than half its life left is
+var _ environment.TokenRenewer = boundary{}
+
+// RenewTokens implements environment.TokenRenewer: each token of the run in c that has less than half its life left is
 // minted again here and replaced there. One that cannot be leaves the old, which is due still. A machine is
 // reached only for a token that was minted.
-func (b boundary) Renew(ctx context.Context, c environment.Checkout, harness string) (renewed bool, err error) {
+func (b boundary) RenewTokens(ctx context.Context, c environment.Checkout, harness string) (renewed bool, err error) {
 	if b.p.Machine == nil { // playpen runs the account's minters itself
 		return false, nil
 	}

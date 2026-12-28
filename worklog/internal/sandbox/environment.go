@@ -325,8 +325,8 @@ func (b boundary) run(r environment.Run) Run {
 }
 
 // prepareThere is Prepare for a run on another machine, whose tokens are minted here (handOver) once all else is
-// ready. A devshell that takes longer to build there than machine.TransferWait fails the launch, and the next
-// goes on with what was built.
+// ready. A devshell that takes longer to build there than machine.TransferWait fails the launch with the command that
+// builds it there by hand (slowShell); what was built is kept.
 func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
 	var none environment.Launch
 	a := b.there()
@@ -365,6 +365,7 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 		}
 	}()
 	var argv []string
+	late := false
 	if err := a.within(ctx, machine.TransferWait, func(ctx context.Context) (err error) {
 		if len(r.Files) > 0 {
 			if err := writeInto(ctx, b.p.Machine, r.Path, r.Files); err != nil {
@@ -372,8 +373,12 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 			}
 		}
 		argv, err = b.p.Prepare(ctx, run)
+		late = ctx.Err() != nil
 		return err
 	}); err != nil {
+		if sh := (*shellError)(nil); late && ctx.Err() == nil && errors.As(err, &sh) {
+			err = b.slowShell(r.Repo, sh.sh)
+		}
 		return failed(err)
 	}
 	undo, err := b.handOver(ctx, r.Checkout, run)
@@ -381,6 +386,18 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 		return none, errors.Join(err, undo(ctx))
 	}
 	return environment.Launch{Argv: argv, Dir: r.Path, Refused: refused, Started: sync.OnceFunc(unlock), Undo: undo}, nil
+}
+
+// slowShell is devshell sh of repo not being there once machine.TransferWait has passed. It names the way to
+// build one that needs longer, which no launch would ever finish. A machine that stopped answering meanwhile
+// looks the same from here.
+func (b boundary) slowShell(repo string, sh shell) error {
+	build := "`nix develop -c true` in a checkout of " + repo
+	if sh.ref != "" {
+		build = "`nix develop " + machine.Quote(sh.ref) + " -c true`"
+	}
+	return fmt.Errorf("the devshell was not built on machine %s within %s: run %s there, which has no such limit, then dispatch again; if that is quick, the machine had stopped answering",
+		b.on, machine.TransferWait, build)
 }
 
 // errReviewThere is a reviewer asked for on another machine.

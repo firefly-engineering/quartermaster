@@ -78,13 +78,16 @@ func (d Deps) Renew(ctx context.Context) (Renewal, error) {
 
 func (d Deps) renew(ctx context.Context, rec *record.Record) (bool, error) {
 	at := dispatch.PlacedOf(rec, rec.WS)
+	if !d.Config.Place(at.Repo, at.Claimed).Boxed(rec.Harness) {
+		return false, nil // on a bare host its tokens went with its launch, whether or not its machine is configured still
+	}
 	env, err := d.Environment.For(at)
 	if err != nil {
 		return false, err
 	}
-	r, ok := env.(environment.Renewer)
-	if !ok { // its tokens went with its launch
-		return false, nil
+	r, ok := env.(environment.TokenRenewer)
+	if !ok {
+		return false, errors.New("its environment cannot renew them")
 	}
-	return r.Renew(ctx, at.Checkout, rec.Harness)
+	return r.RenewTokens(ctx, at.Checkout, rec.Harness)
 }

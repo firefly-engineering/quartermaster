@@ -1566,7 +1566,8 @@ network and writes nothing. It is a CLI command only, not a tool.
 `worklog renew` renews the tokens of the live runs in a playpen on another machine that have less than half their
 life, or 15 minutes, left ([§9.2]), and prints `{"renewed": [<record id>], "failed": [{"item", "machine", "reason"}]}`. A run in `failed` keeps
 the tokens it has, fails no command and is tried again by the next call; the other runs of a machine that is not reachable are not tried. [bosun](bosun.md#tokens-on-other-machines) calls it
-at each tick. It reads the records, writes none, and is a CLI command only, not a tool.
+at each tick, and again while one runs. A run on a bare host has no token to renew, and is passed over even when the config no longer
+has its machine. It reads the records, writes none, and is a CLI command only, not a tool.
 
 `worklog quota record --account <name>` keeps the usage of an account ([ADR 0020]): it reads on stdin the JSON
 Claude Code passes a status line ([statusline](https://code.claude.com/docs/en/statusline)): `rate_limits.five_hour`
@@ -2030,7 +2031,8 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        playpen's state for these runs are in `.playpen` in `workspace_root`, a run's own at `.playpen/runs/<owner>/<repo>/<name>`; the
        agents' state is where playpen keeps it for that machine's user. Trunk and the developer's identity are read from
        the project here. When the project's own devshell is not built there yet, trunk's files go there as an archive, which nix there
-       evaluates. All of it has 10 minutes: a devshell that takes longer fails the launch, and the next goes on from what was built.
+       evaluates. All of it has 10 minutes: a devshell that takes longer fails the launch, with an error that names the `nix develop` command that builds
+       it there by hand. What was built is kept, for that and for the next launch.
      - **A playpen's tokens** are minted here as the last thing before the tab is opened, one for each credential route of the
        policy, with the request playpen would send for it. Each goes to a file of its own in `tokens` in that run's directory, mode 0600 in a
        directory of 0700, which no root or toolchain of the policy holds. The policy's minter for the route prints the file, and is

@@ -317,7 +317,7 @@ func (p Playpen) toolchain(ctx context.Context, r Run, run string, jjRepo, clone
 		}
 		c, err := p.closure(ctx, r, rev, sh, root)
 		if err != nil {
-			return closureOf{}, fmt.Errorf("the devshell's closure: %w", err)
+			return closureOf{}, &shellError{sh, err}
 		}
 		cl = cl.union(c)
 	}
@@ -343,6 +343,15 @@ type shell struct {
 	ref  string
 	lock []byte
 }
+
+// shellError is why the closure of a devshell is not there.
+type shellError struct {
+	sh  shell
+	err error
+}
+
+func (e *shellError) Error() string { return "the devshell's closure: " + e.err.Error() }
+func (e *shellError) Unwrap() error { return e.err }
 
 // devshells is r's devshells at trunk rev, whose files show reads (spec §3): the picked ones,
 // then every library entry marked always that was not picked, in name order.

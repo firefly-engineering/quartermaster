@@ -143,7 +143,8 @@ project is given one later, and can lose it again.
 
 ## Amendment: an environment is asked whether it is ready for a project (2026-12-27)
 
-"The worklog asks it five things and assumes no more" is now six. The template amendment has a run wait for
+"The worklog asks it five things and assumes no more" is now six. (A seventh, asked only on another machine, is in [ADR
+0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md): renewing a run's tokens.) The template amendment has a run wait for
 its template, but preflight is given harnesses and no project, so only prepare found one missing, after the
 checkout was made. [#719](https://github.com/firefly-engineering/quartermaster/issues/719) left two ways
 open, a preflight given the project or an error of the dispatch's own. This takes some of both, and is

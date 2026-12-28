@@ -6,8 +6,8 @@
 // including capability.go (the names of the capabilities, and [Lacks], the one answer to what a run
 // does not get of its needs, from its machine and its environment together).
 // Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
-// is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [Renewer] is one
-// whose live runs hold credentials that this machine renews.
+// is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [TokenRenewer]
+// is one whose live runs hold tokens that this machine renews.
 //
 // set.go holds [Set], the configured environments as [Environments]: each run goes to the one it
 // was claimed in (Placed.Claimed, the record's), else its project's, and its recommendations and
@@ -63,12 +63,12 @@ type Environment interface {
 	Remove(c Checkout) (left []string)
 }
 
-// Renewer is an Environment some of whose runs hold credentials that end before they do, and that this machine
-// alone can renew.
-type Renewer interface {
-	// Renew renews what is near its end of those of the run in c, whose agent on harness is at work, and
+// TokenRenewer is an Environment some of whose runs hold tokens that expire before they end, and that this
+// machine alone can renew: one that isolates runs on another machine must be one (ADR 0033).
+type TokenRenewer interface {
+	// RenewTokens renews what is near its end of those of the run in c, whose agent on harness is at work, and
 	// reports whether any was. One it could not renew is as it was, and is tried again by the next call.
-	Renew(ctx context.Context, c Checkout, harness string) (renewed bool, err error)
+	RenewTokens(ctx context.Context, c Checkout, harness string) (renewed bool, err error)
 }
 
 // Readiness is what a launch of a harness would lack, one line each.

@@ -45,6 +45,9 @@ const (
 	Budget   Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
 	// Refresh is the worklog's refresh failing at the start of the tick; it belongs to no project.
 	Refresh Kind = "refresh"
+	// RenewalGap is bosun's full ticks being too far apart to renew the tokens of runs on other machines in
+	// time; it belongs to no project.
+	RenewalGap Kind = "renewal-gap"
 )
 
 // QuotaKind is the kind of the event of a quota being ahead of pace (ADR 0024):
@@ -414,12 +417,13 @@ func (r *Recorder) close(ctx context.Context, notes Notes, day worklog.Day, k ke
 
 // summaries are the summaries of the items a tick closes, by kind.
 var summaries = map[Kind]string{
-	Error:    "cleared: the pass ran without failing",
-	Hold:     "cleared: fewer items wait in review than max_in_review",
-	Triage:   "cleared: no triage dispatch failed",
-	Stalls:   "cleared: a later triage of the project did not stall",
-	Budget:   "cleared: GitHub's rate-limit budget recovered",
-	Template: "cleared: the project's environment is prepared, or nothing waits on it",
+	Error:      "cleared: the pass ran without failing",
+	Hold:       "cleared: fewer items wait in review than max_in_review",
+	Triage:     "cleared: no triage dispatch failed",
+	Stalls:     "cleared: a later triage of the project did not stall",
+	Budget:     "cleared: GitHub's rate-limit budget recovered",
+	RenewalGap: "cleared: the full ticks are close enough, or no project has another machine",
+	Template:   "cleared: the project's environment is prepared, or nothing waits on it",
 }
 
 // summary is the summary of the item of kind that a tick closes.
@@ -557,6 +561,13 @@ func MachinePreflightFailed(machine string, failures []string) Event {
 func MachineRenewalFailed(machine, item, reason string) Event {
 	return Event{Kind: Kind(MachineRenewal + Project(machine)), Title: fmt.Sprintf("the tokens of %s on machine %s are not renewed: %s; its agent stops once they expire, fix it, the next tick tries again",
 		line(item, 60), line(machine, 60), line(reason, 160))}
+}
+
+// RenewalTooSlow is the event of full ticks coming gap apart, by the config, where they must be less than limit
+// apart for the tokens of runs on other machines, which project repo may have. It belongs to no project: its record has no repo.
+func RenewalTooSlow(gap, limit time.Duration, repo string) Event {
+	return Event{Kind: RenewalGap, Title: fmt.Sprintf("bosun's full ticks are %s apart and runs of %s may go to another machine, where their tokens can expire between two; set [pace] idle, or the timer's interval, under %s",
+		gap, line(repo, 60), limit)}
 }
 
 // ReviewPreflightFailed is the event of harness failing, with the lines failures, the preflight of a

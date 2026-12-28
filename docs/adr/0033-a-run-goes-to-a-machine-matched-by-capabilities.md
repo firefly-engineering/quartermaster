@@ -161,6 +161,12 @@ minter to run. So, as the developer decided (2026-12-27):
   minted again here and replaced there at once, never written in place. playpen drops a credential for good when its minter fails or prints
   something malformed. That is why the minter prints an expired token as readily as a good one: playpen then asks again about every second, and a renewal that
   comes late still reaches it.
+- **A tick renews again every 5 minutes while it runs**, as one launch may take longer than a token has left. It raises an event when the config sets
+  its full ticks 10 minutes apart or more and a project has another machine.
+- **An environment is asked a seventh thing**, beside the six of [ADR
+  0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md) as amended: to renew the tokens of a run at work in it (`TokenRenewer`). Only one that
+  isolates runs on another machine is asked, and must answer: a run there whose environment cannot is reported as not renewed, never passed over. A bare
+  host is not asked, as its tokens went with the launch.
 - **The main machine keeps when each token expires, and never a token.**
 - **The cost is accepted**: a live token is on that machine's disk while the run is, readable by its user. The GitHub one can
   only read ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)). And with no bosun timer nothing renews: the run's

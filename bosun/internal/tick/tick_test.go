@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/backoff"
@@ -425,6 +426,84 @@ func TestTickRenews(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 	f.calls.want(t, "worklog refresh") // the passes run all the same
+}
+
+// TestTickRenewsWhileItRuns: a tick whose launch takes long renews again meanwhile, stops with the tick, and
+// reports what the last renewal left, not what an earlier one did.
+func TestTickRenewsWhileItRuns(t *testing.T) {
+	t.Parallel()
+	f := setup(t, webTOML(t))
+	f.web()
+	synctest.Test(t, func(t *testing.T) {
+		f.t = t
+		const failed = `{"renewed":[],"failed":[{"item":"r-1","machine":"shirka","reason":"no route"}]}`
+		f.wl.on("renew", failed)
+		launch := time.Duration(0)
+		f.calls.on = func(line string) {
+			if line == dispatched("web-5") {
+				time.Sleep(launch)
+			}
+		}
+		launch = 12 * time.Minute
+		began := time.Now()
+		out := f.mustRun()
+		if n := len(f.calls.starting("worklog renew")); n != 3 || time.Since(began) != launch {
+			t.Errorf("renewed %d times in %s, want 3 in %s", n, time.Since(began), launch)
+		}
+		if n := strings.Count(out, "bosun: renew: "); n != 1 {
+			t.Errorf("want what failed said once:\n%s", out)
+		}
+		f.calls.want(t, "bosun-machine-renewal-shirka")
+
+		f.calls.reset()
+		f.calls.on = func(line string) {
+			if line == dispatched("web-5") {
+				f.wl.on("renew", `{"renewed":["r-1"],"failed":[]}`)
+				time.Sleep(launch)
+			}
+		}
+		if out := f.mustRun(); strings.Contains(out, "bosun: renew: ") {
+			t.Errorf("want nothing said of what was renewed since:\n%s", out)
+		}
+		f.calls.lack(t, "bosun-machine-renewal-shirka")
+	})
+}
+
+// TestTickRenewalGap: full ticks 10 minutes apart or more, by [pace] or by what [backoff] says of the timer, raise
+// an event once a project has another machine; it closes when they are closer, or no project has one.
+func TestTickRenewalGap(t *testing.T) {
+	t.Parallel()
+	const (
+		raised = `worklog item {"id":"bosun-renewal-gap"`
+		closed = `worklog transition {"item":"bosun-renewal-gap"`
+		away   = `{"projects":[{"repo":"o/r","accounts":[],"elsewhere":true}]}`
+	)
+	pace := func(idle string) string {
+		return "[pace]\nactive = \"1m\"\nidle = \"" + idle + "\"\nhold = \"15m\"\n"
+	}
+	for name, tt := range map[string]struct {
+		toml, projects string
+		raise          bool
+	}{
+		"idle too long":       {pace("10m"), away, true},
+		"idle short enough":   {pace("9m"), away, false},
+		"timer too slow":      {"[backoff]\ntick = \"15m\"\n", away, true},
+		"timer not stated":    {"", away, false},
+		"no other machine":    {pace("30m"), `{"projects":[{"repo":"o/r","accounts":[]}]}`, false},
+		"idle over the timer": {pace("5m") + "[backoff]\ntick = \"15m\"\n", away, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t, mergeTOML("o/r")+tt.toml)
+			f.repo("o/r", `[]`)
+			f.wl.on("projects ", tt.projects)
+			f.wl.on("read ", `{"records":[{"id":"bosun-renewal-gap","kind":"event","state":"TODO","title":"x"}]}`)
+			f.mustRun()
+			if r, c := len(f.calls.starting(raised)), len(f.calls.starting(closed)); (r == 1) != tt.raise || (c == 1) == tt.raise {
+				t.Errorf("raised %d times, closed %d, want raised %v:\n%s", r, c, tt.raise, f.calls)
+			}
+		})
+	}
 }
 
 // TestTickReviewPreflight: a harness that fails the preflight of a reviewer alone raises an event and
