@@ -56,6 +56,7 @@ worklog serve [--config <file>] [--vault <repo>]
 worklog note [--config <file>] [--vault <repo>] <verb> [<json input>]
 worklog config check [--config <file>]
 worklog preflight [--config <file>]
+worklog renew [--config <file>] [--vault <repo>]
 worklog decisions [--config <file>]
 ```
 

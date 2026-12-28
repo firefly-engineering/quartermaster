@@ -334,10 +334,10 @@ func rename(ctx context.Context, m machine.Machine, from, to string) error {
 	return command.Failure("moving "+from+" to "+to, nil, err)
 }
 
-// removeAway removes ws, a checkout this dispatch made on another machine, with what its environment
+// removeAway removes ws, a checkout this dispatch made on another machine for a run claimed in claimed, with what its environment
 // keeps of it.
-func (d Dispatcher) removeAway(at spot, ws string) error {
-	env, err := d.Environment.For(environment.Placed{Checkout: CheckoutAt(ws), Machine: at.name})
+func (d Dispatcher) removeAway(at spot, ws, claimed string) error {
+	env, err := d.Environment.For(environment.Placed{Checkout: CheckoutAt(ws), Claimed: claimed, Machine: at.name})
 	if err != nil {
 		return err
 	}

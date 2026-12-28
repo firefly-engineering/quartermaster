@@ -1,10 +1,12 @@
 package config
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 )
 
@@ -78,6 +80,13 @@ isolation = ["playpen"]
 	bare.Machine = map[string]Machine{"ash": {}}
 	if a, b, c := cfg.Candidate("ash").Harnesses, bare.Candidate("ash").Harnesses, cfg.Candidate("shirka").Harnesses; !slices.Equal(a, []string{"claude"}) || !slices.Equal(b, []string{"claude", "pi"}) || !slices.Equal(c, []string{"claude"}) {
 		t.Errorf("runs start on %q, %q and %q", a, b, c)
+	}
+	agy := cfg
+	agy.Harness = maps.Clone(cfg.Harness)
+	agy.Harness["agy"] = Harness{Kind: quota.KindAntigravity, Account: "claude"}
+	agy.Machine = map[string]Machine{"shirka": {Rex: "shirka"}}
+	if m := agy.Candidate("shirka"); !slices.Equal(m.HarnessesIn(KindPlaypen), []string{"agy", "claude"}) || !slices.Equal(m.HarnessesIn(KindHost), []string{"claude"}) {
+		t.Errorf("there, runs start on %q in a playpen and on %q on the host", m.HarnessesIn(KindPlaypen), m.HarnessesIn(KindHost))
 	}
 	for name, want := range map[string]bool{"": false, "ash": false, "shirka": true, "gone": true} {
 		if got := cfg.Elsewhere(name); got != want {

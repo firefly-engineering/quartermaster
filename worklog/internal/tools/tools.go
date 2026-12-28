@@ -13,6 +13,9 @@
 // `worklog send` does with a ▶ or a choice ([Deps.Click], spec §9.1), which a test checks against what
 // the view model's rows offer.
 //
+// reports.go and renew.go are operations of a CLI verb of their own, for bosun, and no tool: [Deps.Reports],
+// and [Deps.Renew], which renews the tokens of the runs on other machines (ADR 0033).
+//
 // Like every package but main, this one reads neither the environment nor the cwd: [Deps]
 // carries the configuration, the clock, and the paths of jj, git, gh and rex.
 package tools

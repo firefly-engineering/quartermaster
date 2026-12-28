@@ -28,6 +28,8 @@ type Program func(ctx context.Context, c machine.Command) (stdout, stderr []byte
 type Fake struct {
 	Client rex.Client // its rex server's
 	Path   string     // the PATH a command with no environment of its own has
+	// Facts is what it says of itself (machine.FactsOf), New's unless a test sets it.
+	Facts machine.Facts
 
 	mu       sync.Mutex
 	programs map[string]Program
@@ -45,7 +47,7 @@ var _ machine.Machine = (*Fake)(nil)
 
 // New is a fake with programs, by their name or path, and no file.
 func New(programs map[string]Program) *Fake {
-	return &Fake{programs: programs, files: map[string]file{"/": {mode: fs.ModeDir | 0o755}}}
+	return &Fake{programs: programs, Facts: machine.Facts{State: "/home/dev/.local/state", System: "aarch64-darwin"}, files: map[string]file{"/": {mode: fs.ModeDir | 0o755}}}
 }
 
 // Ran are the commands run so far, in order, the ones package machine makes included.
@@ -109,6 +111,19 @@ func (f *Fake) File(at string) (data []byte, perm fs.FileMode, ok bool) {
 	return x.data, x.mode.Perm(), ok && x.mode.IsRegular()
 }
 
+// Files are the paths of the files under dir, sorted.
+func (f *Fake) Files(dir string) (out []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for at, x := range f.files {
+		if strings.HasPrefix(at, dir+"/") && !x.mode.IsDir() {
+			out = append(out, at)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // Run implements machine.Machine.
 func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 	if ctx.Err() != nil {
@@ -139,7 +154,7 @@ func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 func (f *Fake) runScript(_ context.Context, c machine.Command) (stdout, stderr []byte, code int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(c.Args) < 4 {
+	if len(c.Args) < 4 && (len(c.Args) < 3 || c.Args[1] != machine.FactsScript) {
 		return nil, []byte("machinetest: /bin/sh with no script and argument"), 127
 	}
 	args := c.Args[3:]
@@ -152,6 +167,21 @@ func (f *Fake) runScript(_ context.Context, c machine.Command) (stdout, stderr [
 		return f.runMkdirIn(args)
 	case machine.RenameScript:
 		return f.runRename(args[0], args[1])
+	case machine.ReplaceScript:
+		if f.isDir(args[1]) {
+			return nil, []byte(args[1] + " is a directory"), 1
+		}
+		x, there := f.files[f.real(args[0], false)]
+		if !there {
+			return nil, []byte(args[0] + ": no such file or directory"), 1
+		}
+		if err := f.put(args[1], x); err != nil {
+			return nil, []byte(err.Error()), 1
+		}
+		delete(f.files, f.real(args[0], false))
+	case machine.FactsScript:
+		arch, kernel, _ := strings.Cut(f.Facts.System, "-")
+		return []byte(f.Facts.State + "\n\n" + kernel + "\n" + arch + "\n"), nil, 0
 	case machine.TakeScript:
 		return f.runTake(args[0], args[1], args[2], args[5])
 	case machine.LookScript:

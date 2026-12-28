@@ -2,7 +2,7 @@
 // command to its end, CopyIn a file or directory, WriteFile, CopyOut as capped bytes, and Rex for
 // its tabs; plus functions over it, each a command or a small sh script: [MkdirAll], [MkdirIn]
 // (under a root an agent can write, no link followed), [Remove], [Rename], [Undo] (of something half made,
-// once given up on too), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
+// once given up on too), [Replace] (which puts one file in the place of another at once), [Facts] (its state directory and nix system), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
 // [RealPath], [LookPath], [Locate] (many programs, and why each that is missing is) and [Take] (CopyOut of a file an agent may be swapping for a link). [Within] bounds what is asked of one that may stop answering. [Servers] is the rex
 // server of every machine by its name, each asked within a bound and one found silent asked no more.
 //
@@ -147,6 +147,59 @@ func Rename(ctx context.Context, m Machine, from, to string) error {
 	}
 	_, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", RenameScript, "sh", from, to}})
 	return command.Failure("moving "+from+" to "+to, nil, err)
+}
+
+// ReplaceScript is the script of the sh that Replace runs, given the paths.
+const ReplaceScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+if [ -d "$2" ]; then printf '%s is a directory\n' "$2" >&2; exit 1; fi
+exec mv -f -- "$1" "$2"`
+
+// Replace moves the file from to to on m, in the same file system, in the place of what is there: whoever
+// opens to finds the one or the other, whole. It is refused when a directory is at to.
+func Replace(ctx context.Context, m Machine, from, to string) error {
+	if err := errors.Join(absolute(from), absolute(to)); err != nil {
+		return err
+	}
+	_, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", ReplaceScript, "sh", from, to}})
+	return command.Failure("moving "+from+" to "+to, nil, err)
+}
+
+// Facts are what a machine says of itself.
+type Facts struct {
+	// State is the directory of its user's state, $XDG_STATE_HOME, else ~/.local/state, as the programs its
+	// rex server starts find it.
+	State string
+	// System is its nix system, as aarch64-darwin.
+	System string
+}
+
+// FactsScript is the script of the sh that FactsOf runs: a line each for two directories, "" for one not
+// set, the kernel's name and the processor's.
+const FactsScript = `PATH=${PATH:+$PATH:}/usr/bin:/bin
+printf '%s\n' "$XDG_STATE_HOME" "$HOME" && uname -s && uname -m`
+
+// FactsOf asks m for its Facts.
+func FactsOf(ctx context.Context, m Machine) (Facts, error) {
+	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", FactsScript, "sh"}})
+	if err != nil {
+		return Facts{}, command.Failure("asking what it is", nil, err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+	if len(lines) != 4 {
+		return Facts{}, fmt.Errorf("asking what it is: %d answers, want 4", len(lines))
+	}
+	state, home := lines[0], lines[1]
+	if !filepath.IsAbs(state) {
+		if !filepath.IsAbs(home) {
+			return Facts{}, errors.New("it has no state directory: neither HOME nor XDG_STATE_HOME is set there")
+		}
+		state = filepath.Join(home, ".local", "state")
+	}
+	arch := lines[3]
+	if arch == "arm64" {
+		arch = "aarch64"
+	}
+	return Facts{State: filepath.Clean(state), System: arch + "-" + strings.ToLower(lines[2])}, nil
 }
 
 // undoWait bounds an Undo.

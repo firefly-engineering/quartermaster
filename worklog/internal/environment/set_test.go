@@ -198,3 +198,19 @@ func TestSetClaimed(t *testing.T) {
 		t.Errorf("claimed in one no longer there: %v", err)
 	}
 }
+
+// A run on another machine is in the environment there that it was claimed in: its bare host for one
+// claimed in none, and the default playpen there for a name the configuration no longer has.
+func TestSetClaimedElsewhere(t *testing.T) {
+	t.Parallel()
+	for claimed, want := range map[string]string{"": "host", environment.None: "host", environment.BySandbox: "playpen", "box": "box", "gone": "playpen"} {
+		there := map[string]*environmenttest.Fake{"host": environmenttest.New(t), "playpen": environmenttest.New(t), "box": environmenttest.New(t)}
+		here := environmenttest.New(t)
+		set := environment.Set{Default: here, Away: func(m string) bool { return m == "shirka" },
+			Elsewhere: map[string]environment.There{"shirka": {Host: there["host"], Playpen: there["playpen"], ByName: map[string]environment.Environment{"box": there["box"]}}}}
+		c := environment.Placed{Checkout: environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws/o/r/issue-1"}, Claimed: claimed, Machine: "shirka"}
+		if e, err := set.For(c); err != nil || e != environment.Environment(there[want]) {
+			t.Errorf("claimed in %q: %v, not the %s", claimed, err, want)
+		}
+	}
+}

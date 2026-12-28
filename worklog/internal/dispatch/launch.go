@@ -151,23 +151,28 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		can = place.CanReview
 	}
 	// An environment that is known decides for every harness, so none need be known yet.
-	// On another machine there is no boundary to ask for: Candidate leaves only the harnesses it takes.
-	if !at.away && (l.sandboxed || place.Name != "" && place.Boxed("")) {
+	// A later stage on another machine's bare host is in no boundary all the same.
+	inside := place.Name != "" && place.Boxed("")
+	if inside || l.sandboxed && !at.away {
 		cfg.Models, needs = modelsOn(cfg, can), "a sandboxed channel"
 	}
 	if l.machine != "" {
 		if l.without == nil {
-			boxed := ""
-			if l.sandboxed {
-				boxed = l.claimed
+			in := ""
+			if l.sandboxed || at.away {
+				in = l.claimed
 			}
-			found := d.probe(ctx, l.machine, l.repo, boxed)
+			found := d.probe(ctx, l.machine, l.repo, in)
 			if found.Silent != nil {
 				return none, fmt.Errorf("%s: not dispatched: machine %s: %w", l.id, l.machine, found.Silent)
 			}
 			l.without = found.Missing
 		}
-		has := cfg.Candidate(l.machine).Harnesses
+		kind := config.KindHost
+		if inside {
+			kind = config.KindPlaypen
+		}
+		has := cfg.Candidate(l.machine).HarnessesIn(kind)
 		cfg.Models = modelsOn(cfg, func(harness string) bool {
 			return slices.Contains(has, harness) && l.without[harness] == ""
 		})
@@ -180,7 +185,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	harness := on.Harness
 	boxed := l.review || place.Boxed(on.HarnessName)
 	switch {
-	case at.away && boxed:
+	case at.away && boxed && d.Config.Environment[place.Name].Kind == config.KindVM:
 		return none, fmt.Errorf("%s: not dispatched: machine %q: %w", l.id, at.name, ErrElsewhere)
 	case l.sandboxed && !boxed && !at.away:
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
@@ -311,7 +316,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 			Shared: !at.away && project.Checkout() == config.CheckoutWorkspace && !checkout.IsClone(l.ws),
 			Past:   past,
 		}
-		if at.away { // in no boundary, and all its launch says is in what the tab runs
+		if at.away && !boxed { // all its launch says is in what the tab runs
 			r.Args = s.argv(on.Argv())
 		}
 		next, err := env.Prepare(ctx, r)

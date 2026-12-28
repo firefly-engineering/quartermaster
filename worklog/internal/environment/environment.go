@@ -6,13 +6,15 @@
 // including capability.go (the names of the capabilities, and [Lacks], the one answer to what a run
 // does not get of its needs, from its machine and its environment together).
 // Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
-// is an in-memory fake for tests, holding a run's commits (a git bundle) and files too.
+// is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [Renewer] is one
+// whose live runs hold credentials that this machine renews.
 //
 // set.go holds [Set], the configured environments as [Environments]: each run goes to the one it
 // was claimed in (Placed.Claimed, the record's), else its project's, and its recommendations and
 // removal to its reviewer's too (Runs, all that run and refresh take); For, Reviewer (a playpen
 // always: the run's own, else the default one) and Named return one, or an error for a name with
-// none. dispatch and tools take it, which main makes.
+// none. A run on another machine has its environment among that machine's ([There]), by its claim alone.
+// dispatch and tools take it, which main makes.
 //
 // It holds what both sides of the interface name and nothing of any kind: no policy, no profile,
 // no directory of an environment's own.
@@ -59,6 +61,14 @@ type Environment interface {
 	// environment on another machine deletes the checkout too, which nothing here can, and what it returns
 	// is then why the run is not removed.
 	Remove(c Checkout) (left []string)
+}
+
+// Renewer is an Environment some of whose runs hold credentials that end before they do, and that this machine
+// alone can renew.
+type Renewer interface {
+	// Renew renews what is near its end of those of the run in c, whose agent on harness is at work, and
+	// reports whether any was. One it could not renew is as it was, and is tried again by the next call.
+	Renew(ctx context.Context, c Checkout, harness string) (renewed bool, err error)
 }
 
 // Readiness is what a launch of a harness would lack, one line each.

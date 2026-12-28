@@ -174,6 +174,165 @@ func TestFreshOnAnotherMachine(t *testing.T) {
 	}
 }
 
+// boxedAway has o/r's runs go to a playpen on shirka, a fake machine that has what one needs, in root.
+func (f *fixture) boxedAway(t *testing.T, root string) (m *machinetest.Fake, here func() string) {
+	t.Helper()
+	nothing := func(context.Context, machine.Command) (_, _ []byte, _ int) { return nil, nil, 0 }
+	m = machinetest.New(map[string]machinetest.Program{"jj": nothing, "/bin/playpen": nothing,
+		"git": func(_ context.Context, c machine.Command) (_, _ []byte, _ int) {
+			if c.Args[0] == "init" {
+				m.Mkdir(c.Args[len(c.Args)-1] + "/.git/info")
+			}
+			return nil, nil, 0
+		},
+		"/bin/nix": func(_ context.Context, c machine.Command) (stdout, _ []byte, _ int) {
+			if c.Args[0] == "print-dev-env" {
+				return []byte(`{"variables":{"PATH":{"value":"/shell"}}}`), nil, 0
+			}
+			return []byte("/nix/store/aaa-shell-env\n"), nil, 0
+		}})
+	m.Client = f.rex.Client().On("shirka")
+	stocked(t, m, root)
+	m.Mkdir("/shell")
+	for _, path := range []string{"/bin/playpen", "/bin/claude", "/bin/antigravity", "/shell/jj", "/shell/git"} {
+		if err := m.WriteFile(t.Context(), path, []byte("\x7fELF"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	here = f.away(t, m, root)
+	f.d.Config.Playpen.Command = "playpen"
+	f.machine("shirka", func(c *config.Machine) { c.Capabilities = append(c.Capabilities, "playpen") })
+	p := f.d.Config.Projects.Repos["o/r"]
+	p.Isolation = []string{config.KindPlaypen}
+	f.d.Config.Projects.Repos["o/r"] = p
+	return m, here
+}
+
+// A dispatch to a playpen on another machine makes the checkout there and opens one tab there, on
+// playpen's command line; the record names the machine. Its policy names no minter of the account, and no
+// token is in any command line or typed text.
+func TestFreshInAPlaypenOnAnotherMachine(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{quota.KindClaude, quota.KindAntigravity} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			const root = "/work/runs"
+			ws, run := root+"/o/r/issue-11", root+"/.playpen/runs/o/r/issue-11"
+			m, here := f.boxedAway(t, root)
+			f.d.Config.Harness["glm"] = config.Harness{Kind: kind, Account: "claude", Args: []string{"--model", "opus"}}
+			if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			r := f.rec(t, "r-11")
+			if r.Machine != "shirka" || r.Environment != environment.BySandbox || r.WS != ws || r.State != note.InProgress || r.Pane == "" || r.PaneMachine != "shirka" {
+				t.Errorf("record %s on machine %q in %q, ws %s, pane %q on %q", r.State, r.Machine, r.Environment, r.WS, r.Pane, r.PaneMachine)
+			}
+			opened, typed := 0, ""
+			for _, c := range f.rex.Calls() {
+				if strings.Contains(c, "window ") {
+					opened++
+					if !strings.HasPrefix(c, "-S shirka window ") || !strings.HasSuffix(c, " "+ws) {
+						t.Errorf("a tab opened by %q", c)
+					}
+				}
+				if line, ok := strings.CutPrefix(c, "-S shirka paste "+r.Pane+" "); ok && typed == "" {
+					typed = strings.TrimSpace(line)
+				}
+			}
+			if opened != 1 || !strings.HasPrefix(typed, "/bin/playpen run --policy "+run+"/policy.yaml --profile ") || !strings.Contains(typed, " --model opus") {
+				t.Errorf("%d tabs opened, %q typed first:\n%s", opened, typed, f.rex.Writes())
+			}
+			if !strings.Contains(f.rex.Writes(), publish.ReportFile) {
+				t.Error("the agent is not told to report")
+			}
+			f.holdsNoToken(t, here(), m.Ran())
+			policy, _, ok := m.File(run + "/policy.yaml")
+			if mint := f.d.Config.Account["claude"].ModelMinter[0]; !ok || strings.Contains(string(policy), mint) || !strings.Contains(string(policy), run+"/tokens/github-api-github-com") {
+				t.Errorf("policy:\n%s", policy)
+			}
+			if b, perm, ok := m.File(run + "/tokens/github-api-github-com"); !ok || perm != 0o600 || !strings.Contains(string(b), githubToken) {
+				t.Errorf("GitHub's token %q, mode %v", b, perm)
+			}
+
+			if left := f.box.Remove(PlacedOf(r, ws)); len(left) != 0 {
+				t.Errorf("left: %q", left)
+			}
+			for _, path := range []string{run + "/tokens/github-api-github-com", run + "/policy.yaml"} {
+				if _, _, ok := m.File(path); ok {
+					t.Errorf("%s is still there", path)
+				}
+			}
+		})
+	}
+}
+
+// The later stages of a playpen's run there are in a playpen there: a response in the run's checkout, a rework
+// in a second one, whose policy lets it read the first, each with tokens of its own.
+func TestPlaypenAwayLaterStages(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const root = "/work"
+	m, here := f.boxedAway(t, root)
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+		t.Fatal(err)
+	}
+	r := f.rec(t, "r-11")
+	started := func(name, run string, start func() error) {
+		t.Helper()
+		f.rex.ClearCalls()
+		if err := start(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if w := strings.Join(f.rex.Calls(), "\n"); strings.Count(w, "window new ") != strings.Count(w, "-S shirka window new ") ||
+			!strings.Contains(w, "/bin/playpen run --policy "+root+"/.playpen/runs/o/r/"+run+"/policy.yaml") {
+			t.Errorf("%s:\n%s", name, w)
+		}
+		if files := m.Files(root + "/.playpen/runs/o/r/" + run + "/tokens"); len(files) != 2 {
+			t.Errorf("%s: tokens %q", name, files)
+		}
+	}
+	var got Started
+	started("response", "issue-11", func() (err error) {
+		got, err = f.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: r.WS, Environment: r.Environment, Machine: "shirka",
+			Pane: r.Pane, PaneMachine: r.PaneMachine, Prompt: "Answer.", Files: map[string][]byte{publish.ReportDir + "/asked.json": []byte("asked")}})
+		return err
+	})
+	if b, _, _ := m.File(r.WS + "/" + publish.ReportDir + "/asked.json"); string(b) != "asked" {
+		t.Errorf("asked %q", b)
+	}
+	r.Pane, r.PaneMachine = got.Pane, got.PaneMachine
+	started("rework", "issue-11"+reworkSuffix, func() error {
+		_, err := f.d.Rework(t.Context(), ReworkRun{Record: r, Repo: "o/r", About: about})
+		return err
+	})
+	if policy, _, _ := m.File(root + "/.playpen/runs/o/r/issue-11" + reworkSuffix + "/policy.yaml"); !strings.Contains(string(policy), r.WS+"\n") {
+		t.Errorf("the first checkout is not in the rework's policy:\n%s", policy)
+	}
+	f.holdsNoToken(t, here(), m.Ran())
+}
+
+// A token that cannot be minted refuses the dispatch, before a tab is opened.
+func TestPlaypenAwayMintFails(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	m, _ := f.boxedAway(t, "/work")
+	bad := filepath.Join(t.TempDir(), "mint")
+	if err := exectest.WriteScript(bad, "exit 3\n"); err != nil {
+		t.Fatal(err)
+	}
+	a := f.d.Config.Account["claude"]
+	a.GitHubMinter = []string{bad}
+	f.d.Config.Account["claude"] = a
+	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+	if err == nil || !strings.Contains(err.Error(), "github_minter") || f.started() || f.records(t) != f.initial {
+		t.Errorf("err %v, started %v", err, f.started())
+	}
+	if _, _, ok := m.File("/work/.playpen/runs/o/r/issue-11/tokens/model-api-anthropic-com"); ok {
+		t.Error("the other token is there")
+	}
+}
+
 // studio is a machine of real files and programs, in a directory of this one.
 func (f *fixture) studio(t *testing.T) (m *logged, root string, here func() string) {
 	t.Helper()
@@ -297,7 +456,7 @@ func TestAwayRefused(t *testing.T) {
 	}{
 		"antigravity": {func(f *fixture) {
 			f.d.Config.Harness["glm"] = config.Harness{Kind: quota.KindAntigravity}
-		}, "harness glm cannot run on another machine: one of kind antigravity gets its token from playpen's proxy"},
+		}, "harness glm cannot run on another machine's bare host: one of kind antigravity gets its token from playpen's proxy"},
 		"no minter": {func(f *fixture) {
 			f.d.Config.Account["claude"] = config.Account{ModelMinter: []string{"mint"}}
 		}, "account.claude needs both model_minter and github_minter"},

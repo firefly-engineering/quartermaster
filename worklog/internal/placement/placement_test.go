@@ -72,6 +72,8 @@ func TestChoose(t *testing.T) {
 		"a label, from the host to a boundary":   {pool: []Machine{mac("m", 0)}, labels: []string{"playpen"}, isolations: []string{"host", "playpen"}, want: Choice{"m", "playpen"}},
 		"one with a harness of the run's": {pool: []Machine{mac("m", 0), {Name: "b", Capabilities: []string{"host"}, Harnesses: []string{"omp"}, Max: 1, Answers: true}},
 			isolations: either, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"omp"}}, want: Choice{"b", "host"}},
+		"a harness for one isolation alone": {pool: []Machine{{Name: "b", Capabilities: []string{"host", "playpen"}, Harnesses: []string{"agy", "claude"}, Only: map[string][]string{"host": {"claude"}}, Answers: true}},
+			isolations: []string{"host", "playpen"}, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"agy"}}, want: Choice{"b", "playpen"}},
 		"no harness of the run's": {pool: []Machine{mac("m", 0)}, isolations: either, harnesses: map[string][]string{"playpen": {"agy"}, "host": {"claude"}},
 			none: "no machine of its pool can take it: m has no harness the run may start on in playpen, and leaves its boundary for host only when the project's own needs ask it"},
 		"no harness, which says how":          {pool: []Machine{mac("m", 0)}, harnesses: map[string][]string{"": {"omp"}}, none: "no machine of its pool can take it: m has no harness the run may start on"},

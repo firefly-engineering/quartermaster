@@ -149,6 +149,7 @@ func usage(stderr io.Writer) int {
 		"       worklog preflight [--config <file>]\n"+
 		"       worklog environment prepare [--config <file>] <name> [<owner/repo>]\n"+
 		"       worklog reports [--config <file>] [--vault <repo>]\n"+
+		"       worklog renew [--config <file>] [--vault <repo>]\n"+
 		"       worklog decisions [--config <file>]\n"+
 		"       worklog quota record --account <name>   (Claude Code's status line JSON on stdin)")
 	return 2
@@ -191,6 +192,8 @@ func run(args []string, stdout, stderr io.Writer, h host) int {
 		return configVerb(args[1:], stderr, h)
 	case "reports":
 		return reportsVerb(args[1:], stdout, stderr, h)
+	case "renew":
+		return renewVerb(args[1:], stdout, stderr, h)
 	case "preflight":
 		return preflightVerb(args[1:], stdout, stderr, h)
 	case "environment":
@@ -584,6 +587,27 @@ func reportsVerb(args []string, stdout, stderr io.Writer, h host) int {
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog reports:", err)
+		return 1
+	}
+	return 0
+}
+
+// renewVerb is `worklog renew`: it renews the tokens of the live runs on other machines that are past half
+// their life, for bosun's tick, and prints `{"renewed": [<record id>], "failed": [{"item", "machine",
+// "reason"}]}`. A run that could not be served is in failed, and fails no command.
+func renewVerb(args []string, stdout, stderr io.Writer, h host) int {
+	cfg, rest, err := configFlags("renew", args, stderr, h)
+	if errors.Is(err, errUsage) || err == nil && len(rest) != 0 {
+		return usage(stderr)
+	}
+	if err == nil {
+		var out tools.Renewal
+		if out, err = deps(cfg, h).Renew(context.Background()); err == nil {
+			err = json.NewEncoder(stdout).Encode(out)
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "worklog renew:", err)
 		return 1
 	}
 	return 0

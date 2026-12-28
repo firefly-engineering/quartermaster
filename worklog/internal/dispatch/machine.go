@@ -25,9 +25,8 @@ var ErrBusy = errors.New(vocab.MachinesBusy)
 // ErrHomeBusy is ErrBusy of a run that goes on where its checkout is, and so waits for that machine alone.
 var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 
-// ErrElsewhere is a run that would be isolated on another machine than this one, as only the bare host
-// is built there.
-var ErrElsewhere = errors.New("a run on another machine works on its bare host alone")
+// ErrElsewhere is a run that would be isolated on another machine than this one as nothing there does.
+var ErrElsewhere = errors.New("a run on another machine works in a playpen or on its bare host")
 
 // destination is where a fresh dispatch goes.
 type destination struct {
@@ -90,7 +89,7 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	}
 
 	machines := candidates(cfg, pool)
-	if err := d.ask(ctx, j, machines, want); err != nil {
+	if err := d.ask(ctx, j, claimed, machines, want); err != nil {
 		return refuse(err)
 	}
 	held, err := d.lock(ctx, machines, want, rec)
@@ -117,7 +116,7 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 			err = fmt.Errorf("it goes on where its checkout is: %w", err)
 		}
 		err = errors.Join(err, unhanded(cfg, machines, want))
-	} else if j.back == nil { // a run that goes on is on the host there already
+	} else if j.back == nil { // a run that goes on is isolated there already
 		err = builtOn(cfg, choice.Machine, choice.Isolation)
 	}
 	if err != nil {
@@ -153,27 +152,32 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 }
 
 // builtOn refuses a run that would be isolated as isolation, "" for as its harness says, on the machine
-// called name, when that is another one and the project did not accept its bare host: the developer's own
-// files and logins there are within its agent's reach.
+// called name, when that is another one and the isolation is not built there, or not one the project accepts by
+// name: the developer's own files and logins are within the reach of an agent on the bare host.
 func builtOn(cfg config.Config, name, isolation string) error {
-	if !cfg.Elsewhere(name) || isolation == config.KindHost {
+	if !cfg.Elsewhere(name) || slices.Contains(config.BuiltElsewhere(), isolation) {
 		return nil
 	}
 	if isolation == "" {
-		return fmt.Errorf("machine %q: %w: say so with isolation = [%q] on the project", name, ErrElsewhere, config.KindHost)
+		return fmt.Errorf("machine %q: %w: say which with isolation = [%q] or [%q] on the project", name, ErrElsewhere, config.KindPlaypen, config.KindHost)
 	}
 	return fmt.Errorf("machine %q would isolate it by %s: %w", name, isolation, ErrElsewhere)
 }
 
-// unhanded names each harness that a run which wants want could start on, but for its being one that
-// cannot be handed its tokens on another machine, when one of machines is; nil for none.
+// unhanded says of each harness that a run which wants want could start on, but for its being one that
+// cannot be handed its tokens on another machine, why, when one of machines is; nil for none.
 func unhanded(cfg config.Config, machines []placement.Machine, want placement.Want) error {
 	if !slices.ContainsFunc(machines, func(m placement.Machine) bool { return cfg.Elsewhere(m.Name) }) {
 		return nil
 	}
 	var why []error
-	for _, h := range want.Harnesses[config.KindHost] {
-		why = append(why, cfg.CanGoElsewhere(h))
+	said := map[string]bool{}
+	for _, kind := range config.BuiltElsewhere() {
+		for _, h := range want.Harnesses[kind] {
+			if err := cfg.CanGoElsewhere(h, kind); err != nil && !said[err.Error()] {
+				why, said[err.Error()] = append(why, err), true
+			}
+		}
 	}
 	return errors.Join(why...)
 }
@@ -305,7 +309,7 @@ func RunAccounts(cfg config.Config, envs environment.Environments, repo string) 
 	on := map[string]bool{} // the accounts of the harnesses there
 	for _, m := range takers(cfg, repo, want) {
 		given = append(given, m.isolation)
-		for _, h := range m.Harnesses {
+		for _, h := range m.HarnessesIn(m.isolation) {
 			on[cfg.Harness[h].AccountName()] = true
 		}
 	}
@@ -435,9 +439,9 @@ func (d Dispatcher) labelNeeds(ctx context.Context, rec *record.Record) ([]strin
 }
 
 // ask sets which of machines answer and what each lacks (PreflightMachine), all at once, for the run j
-// starts, which wants want: one that could not take it, or that it would be refused on, is not asked. This one always
+// starts, which wants want, or goes on with claimed as: one that could not take it, or that it would be refused on, is not asked. This one always
 // answers, and with no name nothing is declared of it: the launch says what it lacks. The error is ctx's.
-func (d Dispatcher) ask(ctx context.Context, j job, machines []placement.Machine, want placement.Want) error {
+func (d Dispatcher) ask(ctx context.Context, j job, claimed string, machines []placement.Machine, want placement.Want) error {
 	var wg sync.WaitGroup
 	for i := range machines {
 		m := &machines[i]
@@ -449,11 +453,14 @@ func (d Dispatcher) ask(ctx context.Context, j job, machines []placement.Machine
 			continue // the configuration is at fault, and no wait mends it: the choice is refused
 		}
 		wg.Go(func() {
-			boxed := ""
-			if isolation != "" && isolation != config.KindHost {
-				boxed = d.Config.ClaimOf(j.repo, isolation)
+			in := ""
+			switch away := d.Config.Elsewhere(m.Name); {
+			case isolation != "" && (away || isolation != config.KindHost):
+				in = d.Config.ClaimOf(j.repo, isolation)
+			case away && j.back != nil:
+				in = claimed
 			}
-			found := d.probe(ctx, m.Name, j.repo, boxed)
+			found := d.probe(ctx, m.Name, j.repo, in)
 			m.Answers, m.Missing = found.Silent == nil, found.Missing
 			if found.Broken != nil {
 				m.Broken = found.Broken.Error()
@@ -464,11 +471,18 @@ func (d Dispatcher) ask(ctx context.Context, j job, machines []placement.Machine
 	return ctx.Err()
 }
 
-// probe is PreflightMachine of the configured machine called name, for a run of repo. When it is this one and
-// the run is isolated, claimed is the environment it works in, where each harness must start too; "" for none.
+// probe is PreflightMachine of the configured machine called name, for a run of repo claimed in claimed, where each
+// harness must start too. "" is not known, or, on this machine, none.
 func (d Dispatcher) probe(ctx context.Context, name, repo, claimed string) MachinePreflight {
-	found := PreflightMachine(ctx, d.Config, d.Environment, d.Host, name, d.Machines[name])
-	if claimed != "" && !d.Config.Elsewhere(name) {
+	if d.Config.Elsewhere(name) {
+		var claims []string
+		if claimed != "" {
+			claims = []string{claimed}
+		}
+		return preflightAway(ctx, d.Config, d.Environment, name, d.Machines[name], repo, claims)
+	}
+	found := PreflightMachine(ctx, d.Config, d.Environment, d.Host, name, nil)
+	if claimed != "" {
 		found.start(ctx, d.Environment, environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed},
 			d.Config.Candidate(name).Harnesses)
 	}

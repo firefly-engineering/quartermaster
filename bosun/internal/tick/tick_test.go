@@ -393,6 +393,40 @@ func TestTickMachines(t *testing.T) {
 	f.calls.want(t, `transition {"item":"bosun-machine-silent-shirka"`, `transition {"item":"bosun-machine-preflight-ash"`)
 }
 
+// TestTickRenews: the tokens of the runs on other machines are renewed by every tick, before anything reads
+// GitHub, one whose refresh is held and one whose projects cannot be made included. What could not be is a line for each run and one event a
+// machine, closed once all are, and does not fail the tick; a renewal that cannot be asked for does.
+func TestTickRenews(t *testing.T) {
+	t.Parallel()
+	const event = `worklog item {"id":"bosun-machine-renewal-shirka"`
+	f := setup(t, mergeTOML("o/r"))
+	f.repo("o/r", `[]`)
+	f.rest.Set("rate_limit", "", low)
+	f.wl.on("renew", `{"renewed":["r-3"],"failed":[{"item":"r-1","machine":"shirka","reason":"no route"},{"item":"r-2","machine":"shirka","reason":"no route"}]}`)
+	wantOutput(t, f.mustRun(), "bosun: renew: the tokens of r-1 on machine shirka: no route\n", "the tokens of r-2 on machine shirka")
+	f.calls.lack(t, "worklog refresh")
+	if n := len(f.calls.starting(event)); n != 1 {
+		t.Errorf("%d events, want one:\n%s", n, f.calls)
+	}
+	if renew, gh := f.calls.index("worklog renew"), f.calls.index("gh "); renew < 0 || gh >= 0 && gh < renew {
+		t.Errorf("renewed by call %d, GitHub first asked by call %d", renew, gh)
+	}
+
+	f.wl.on("renew", `{"renewed":[],"failed":[]}`)
+	f.wl.on("read ", `{"records":[{"id":"bosun-machine-renewal-shirka","kind":"event","state":"TODO","title":"x"}]}`)
+	f.calls.reset()
+	f.mustRun()
+	f.calls.want(t, `transition {"item":"bosun-machine-renewal-shirka"`)
+
+	f.rest.Set("rate_limit", "", plenty)
+	f.wl.fail("renew", "no vault")
+	f.calls.reset()
+	if _, err := f.run(); err == nil || !strings.Contains(err.Error(), "worklog renew: no vault") {
+		t.Errorf("err %v", err)
+	}
+	f.calls.want(t, "worklog refresh") // the passes run all the same
+}
+
 // TestTickReviewPreflight: a harness that fails the preflight of a reviewer alone raises an event and
 // its work is dispatched all the same, on the host; the event closes when the check passes, and when
 // the entry is gone.

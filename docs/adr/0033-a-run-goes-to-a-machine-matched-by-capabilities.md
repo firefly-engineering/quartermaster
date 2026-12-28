@@ -34,7 +34,8 @@ a command, open a tab and copy a file there. So (decided with the developer, 202
   capped files**, the transfer ADR 0032 requires. A machine needs no credential for the
   project's forge, and none that can push.
 - **A minted token reaches a machine as a file only its user can read**, read by the launch
-  wrapper and deleted once the harness has started. It is never typed into a tab.
+  wrapper and deleted once the harness has started. It is never typed into a tab. (Amended below: under a
+  playpen the file lives as long as the run.)
 - **A review still runs in a playpen on the main machine**, over the collected commits.
 - **The worklog installs nothing on a machine.** Its harnesses, tools and rex server are the
   developer's to provide, by that machine's own configuration.
@@ -143,3 +144,28 @@ Refresh, jump, attention and preflight work across machines since
 - **Silence is no evidence.** A record of a machine that does not answer is left whole by that refresh, its issue's state included, so
   that nothing is settled from half of what is known. A machine the configuration lacks is not silent: that does not end by
   itself, so its records follow their issues, keep their pane and checkout, and are warned of.
+
+## Amendment: a playpen on another machine, its tokens renewed from the main one (2026-12-28)
+
+A run works in a playpen on another machine since
+[#744](https://github.com/firefly-engineering/quartermaster/issues/744). playpen mints its credentials by
+running a minter beside it and runs it again before each expires, but that machine has no login and no
+minter to run. So, as the developer decided (2026-12-27):
+
+- **The account's minters run on the main machine alone.** A callback from the other machine into this one was
+  refused: a machine is reached through rex from here, and nothing there can ask anything of here.
+- **Under `playpen` a token file lives as long as the run**, one for each credential route, in the run's own
+  directory there, outside everything its policy grants. Under `host` it is still deleted once the harness has
+  started. The policy's minter there only prints the file, so playpen itself is unchanged.
+- **bosun's tick renews them**, the first thing it does, whatever GitHub's budget: a token with less than half its life, or 15 minutes, left is
+  minted again here and replaced there at once, never written in place. playpen drops a credential for good when its minter fails or prints
+  something malformed. That is why the minter prints an expired token as readily as a good one: playpen then asks again about every second, and a renewal that
+  comes late still reaches it.
+- **The main machine keeps when each token expires, and never a token.**
+- **The cost is accepted**: a live token is on that machine's disk while the run is, readable by its user. The GitHub one can
+  only read ([ADR 0025](0025-a-fresh-dispatch-can-run-inside-a-playpen-sandbox-and-publishing-stays-outside.md)). And with no bosun timer nothing renews: the run's
+  credentials end with their first tokens.
+- **The project and the developer's identity are read here.** The policy is generated from the trunk of the project's
+  checkout on the main machine, whose files go there as an archive when its devshell is to be built. Nothing there evaluates the run's own
+  checkout, which is the agent's to write.
+- **An `antigravity` harness runs there too**, as its token comes through playpen's proxy; on a bare host it still cannot.

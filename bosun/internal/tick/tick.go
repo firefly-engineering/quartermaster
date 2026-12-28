@@ -2,7 +2,8 @@
 // effective project set (wildcards, private checks, `Projects.md`, the worklog's resolution, in
 // that order), one state type opens and saves the state directory's stores (nil is off), and the
 // passes are run with them and one worklog client, in the order of ADR 0015. The refresh's runs that
-// wait for their environment raise their project's template event there (passes.go). [Tick.Due] decides whether
+// wait for their environment raise their project's template event there (passes.go). Before any of it the tokens
+// of the runs on other machines are renewed (renew.go). [Tick.Due] decides whether
 // a firing runs a full tick.
 //
 // The package reads neither the environment nor the cwd, and finds no program: main resolves them
@@ -116,10 +117,12 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 	// read and written under the lock, and the wake is served: one written from here on is the
 	// next firing's.
 	var changed, low, active bool
+	rec := events.New(out)
+	r := &run{Tick: t, out: out, ev: rec, state: st, changed: func() { changed = true }}
 	if t.cfg.Pace != nil {
 		woke, werr := st.openPace()
 		if werr != nil {
-			return werr
+			return errors.Join(werr, r.renew(ctx), t.flushEvents(ctx, rec))
 		}
 		changed = woke
 		_, _, hold := t.cfg.Pace.Durations()
@@ -129,8 +132,9 @@ func (t *Tick) Run(ctx context.Context, out io.Writer) (err error) {
 			err = errors.Join(err, st.savePace(t.clients.Now(), low, changed))
 		}()
 	}
-	rec := events.New(out)
-	r := &run{Tick: t, out: out, ev: rec, state: st, changed: func() { changed = true }}
+	// Before anything that fails or holds the tick.
+	renewErr := r.renew(ctx)
+	defer func() { err = errors.Join(err, renewErr) }()
 	// The projects are made once, under the lock, before any pass: every pass then reads the same
 	// ones.
 	set, err := Projects(ctx, t.cfg, t.sources(), out, rec)

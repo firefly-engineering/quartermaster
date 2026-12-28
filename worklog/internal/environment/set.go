@@ -52,10 +52,30 @@ type Set struct {
 	// Default for either; nil is each its own.
 	Reviews func(name string) string
 	// Away reports whether a run whose record keeps machine is on another machine than this one; nil is
-	// that none is. Elsewhere is the environment of the runs on each such machine, by its name: a run
-	// there works in that one, however it is isolated, and is reviewed here all the same.
+	// that none is. Elsewhere is the environments of the runs on each such machine, by its name: a run
+	// there works in one of those, and is reviewed here all the same.
 	Away      func(machine string) bool
-	Elsewhere map[string]Environment
+	Elsewhere map[string]There
+}
+
+// There is the environments of another machine.
+type There struct {
+	Host Environment // its bare host: of a run claimed in no environment
+	// ByName is that of each name configured, and Playpen of every other claim: the default playpen's, and a
+	// name the configuration no longer has, whose run is still to be collected and removed. Nil is none.
+	ByName  map[string]Environment
+	Playpen Environment
+}
+
+// of is the environment of a run claimed in name; nil for none.
+func (t There) of(name string) Environment {
+	if name == "" || name == None {
+		return t.Host
+	}
+	if e := t.ByName[name]; e != nil {
+		return e
+	}
+	return t.Playpen
 }
 
 var _ Environments = Set{}
@@ -90,7 +110,11 @@ func (s Set) names(c Placed) (own, reviewer string) {
 // For implements Environments.
 func (s Set) For(c Placed) (Environment, error) {
 	if s.away(c) {
-		e := s.Elsewhere[c.Machine]
+		claimed := c.Claimed
+		if s.Name != nil {
+			claimed = s.Name(c.Repo, claimed)
+		}
+		e := s.Elsewhere[c.Machine].of(claimed)
 		if e == nil {
 			return nil, fmt.Errorf("machine %q: %w", c.Machine, ErrNone)
 		}
@@ -109,7 +133,7 @@ func (s Set) Reviewer(c Placed) (Environment, error) {
 	return s.Named(reviewer)
 }
 
-// Missing implements Runs. A run on another machine is in its machine's, whatever its claim names.
+// Missing implements Runs. A run on another machine is in one of its machine's.
 func (s Set) Missing(c Placed) error {
 	_, err := s.For(c)
 	return err

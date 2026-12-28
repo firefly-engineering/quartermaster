@@ -1654,7 +1654,7 @@ isolation = ["host"]
 	}
 	code, stderr = checkConfig(t, "[harness.claude]\nkind = \"claude\"\n[account.claude]\nmodel_minter = [\"mint\"]\ngithub_minter = [\"mint\"]\n"+
 		"[machine.shirka]\nrex = \"shirka\"\nworkspace_root = \"/work\"\ncapabilities = [\"host\"]\n[projects.\"o/r\"]\npool = [\"shirka\"]\n")
-	if want := `say so with isolation = ["host"] on the project`; code != 1 || !strings.Contains(stderr, want) {
+	if want := `say which with isolation = ["playpen"] or ["host"] on the project`; code != 1 || !strings.Contains(stderr, want) {
 		t.Errorf("code %d, stderr:\n%s\nwant %q", code, stderr, want)
 	}
 

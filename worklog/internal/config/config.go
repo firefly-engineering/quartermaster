@@ -1755,7 +1755,7 @@ func validateStages(cfg Config) error {
 					return fmt.Errorf("%s.stages.rework.tier %q: not a tier; want one of %s", where, tier, strings.Join(tiers, ", "))
 				}
 				if cfg.bareElsewhere(key) {
-					if !cfg.tierOn(tier, func(h string) bool { return cfg.CanGoElsewhere(h) == nil }) {
+					if !cfg.tierOn(tier, func(h string) bool { return cfg.CanGoElsewhere(h, KindHost) == nil }) {
 						return fmt.Errorf("%s.stages.rework: no model that may run tier %s has a channel on a harness that can work on another machine, where the rework of a run there does: that takes a claude harness whose account sets model_minter and github_minter", where, tier)
 					}
 				} else if !cfg.sandboxedTier(key, tier) {

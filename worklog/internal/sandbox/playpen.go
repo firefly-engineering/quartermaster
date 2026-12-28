@@ -20,7 +20,7 @@
 // stage is given; collect.go reads the commits and files a run leaves as hostile input, with
 // nothing of its clone's run; away.go is the bare host of another machine, its launch with minted tokens
 // (mint.go) in a file there, and the collection by bundle and the removal of a run there, which a playpen's
-// on another machine shares; store.go builds a workspace run's write exclusions on the shared
+// on another machine shares; tokens.go hands the tokens of a playpen's run there over in files and renews them; store.go builds a workspace run's write exclusions on the shared
 // store, macOS only; agy.go runs antigravity on playpen's session phantom (its five routes, the
 // generated launch wrapper that writes the phantom into agy's login file, the removal of a login
 // an earlier version kept, and Lock, one launch of a profile at a time until its first status);
@@ -61,7 +61,6 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
@@ -75,7 +74,8 @@ type Playpen struct {
 	Host hosttools.Tools
 	// Machine is the run's machine, where all of Prepare happens but its locks and the staged copy of
 	// the developer's files; nil is the main one, with Host's programs. Exe, Nix, Dir, Agents and a
-	// Run's paths are on it. One that is set needs Local and System too.
+	// Run's paths but Project are on it. One that is set needs Local and System too, and its runs share no
+	// store.
 	Machine machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
@@ -96,7 +96,7 @@ type Playpen struct {
 // Run is one sandboxed run.
 type Run struct {
 	Repo     string   // the project, owner/repo
-	Project  string   // the project's main checkout, whose trunk the policy is generated from
+	Project  string   // the project's main checkout, on the main machine, whose trunk the policy is generated from
 	Checkout string   // the run's checkout, granted read-write, where the tab starts
 	Name     string   // the checkout's name, which keys the run's directory
 	Program  string   // the harness's program, a path or a name looked up on PATH
@@ -127,6 +127,10 @@ type Run struct {
 	// ReadOnly are further directories a worker's run is granted read-only, as a rework's first
 	// checkout.
 	ReadOnly []string
+	// Tokens is the directory on the run's machine of its minted tokens, a file for each credential route,
+	// for a run on another machine than the main one, whose policy names no minter of Account. "" has the
+	// policy name those.
+	Tokens string
 }
 
 // Profile is the playpen profile and workspace of repo's runs: qm-<owner>-<repo>.
@@ -199,6 +203,9 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 		return nil, err
 	}
 	if r.shared() {
+		if p.Machine != nil {
+			return nil, errors.New(noStoreThere)
+		}
 		if err := p.CheckShared(); err != nil {
 			return nil, err
 		}
@@ -218,11 +225,11 @@ func (p Playpen) Prepare(ctx context.Context, r Run) ([]string, error) {
 	if err != nil {
 		return nil, byAbsolutePath(err)
 	}
-	found, err := machine.Look(ctx, m, filepath.Join(r.Project, ".jj"), filepath.Join(r.Checkout, ".git"))
+	found, err := machine.Look(ctx, m, filepath.Join(r.Checkout, ".git"))
 	if err != nil {
 		return nil, err
 	}
-	jjRepo, clone := found[0].Dir, found[1].Dir
+	jjRepo, clone := checkout.IsJJ(r.Project), found[0].Dir
 	run, profile := RunDir(p.Dir, r.Repo, r.Name), r.profile()
 	if r.Review != "" {
 		run = filepath.Dir(r.Review)
@@ -482,6 +489,13 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 			}
 		}
 	}
+	if sh.ref == "" && p.Machine != nil {
+		archive, err := p.sendTrunk(ctx, r, rev, filepath.Dir(root))
+		if err != nil {
+			return closureOf{}, fmt.Errorf("sending the trunk's files: %w", err)
+		}
+		flake = (&url.URL{Scheme: "tarball+file", Path: archive}).String() + "#devShells." + system + ".default"
+	}
 	out, err := nix("build", "--quiet", "--out-link", root, "--print-out-paths", flake+".inputDerivation")
 	if err != nil {
 		return closureOf{}, err
@@ -520,14 +534,58 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 	return c, p.machine().WriteFile(ctx, cache, b, 0o644)
 }
 
+// sendTrunk copies the files of r's project at rev to dir on the machine, the run's directory, as an archive, and returns
+// its path. The project's checkout is not on that machine, and nix there is never run in the run's own, whose git
+// configuration is its agent's to write.
+func (p Playpen) sendTrunk(ctx context.Context, r Run, rev, dir string) (_ string, err error) {
+	store, err := checkout.GitDir(ctx, p.tools(), r.Project, checkout.IsJJ(r.Project))
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(p.Local, 0o755); err != nil {
+		return "", err
+	}
+	tmp, err := os.MkdirTemp(p.Local, "qm-trunk-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+	git := func(args ...string) error {
+		_, err := hosttools.Run(ctx, "git", p.tools().Git, "", args...)
+		return err
+	}
+	// Made in a repository of its own, on the store's objects, whose attributes leave nothing out of it.
+	bare, file := filepath.Join(tmp, "repository"), filepath.Join(tmp, "trunk.tar.gz")
+	if err := git("init", "--quiet", "--bare", "--template=", bare); err != nil {
+		return "", err
+	}
+	for name, line := range map[string]string{"objects/info/alternates": filepath.Join(store, "objects"), "info/attributes": "* -export-ignore -export-subst"} {
+		at := filepath.Join(bare, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(at), 0o755), os.WriteFile(at, []byte(line+"\n"), 0o644)); err != nil {
+			return "", err
+		}
+	}
+	if err := git("--git-dir", bare, "archive", "--format=tar.gz", "--prefix=source/", "--output="+file, rev); err != nil {
+		return "", err
+	}
+	to := filepath.Join(dir, "trunk.tar.gz")
+	return to, p.Machine.CopyIn(ctx, file, to)
+}
+
 // hostSystem is this host's nix system, as aarch64-darwin.
 func hostSystem() string {
 	arch := map[string]string{"arm64": "aarch64", "amd64": "x86_64"}[runtime.GOARCH]
 	return cmp.Or(arch, runtime.GOARCH) + "-" + runtime.GOOS
 }
 
-// identity is the developer's, as the run's commits bear it (checkout.Identity).
+// identity is the developer's on the main machine, as the run's commits bear it (checkout.Identity).
 func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bool) (name, email string, err error) {
+	if p.Machine != nil {
+		runDir = p.Local // that one is not here
+		if err := os.MkdirAll(runDir, 0o755); err != nil {
+			return "", "", err
+		}
+	}
 	return checkout.Identity(ctx, p.tools(), project, runDir, jjRepo)
 }
 
@@ -656,7 +714,7 @@ func (r Run) roots(ctx context.Context, m machine.Machine) ([]root, error) {
 // checkout with the main checkout's store when the run is a workspace of it, the closure c, empty for a
 // reviewer, the harness's executable exe, its extra toolchain and the generated identity configs
 // as the toolchain, a shared home area, the environment, and the model-API and GitHub routes with
-// the account's minters. gitConfig is empty for a jj project, leaving its policy unchanged. A
+// the account's minters, or those of r.Tokens (Run.authenticated). gitConfig is empty for a jj project, leaving its policy unchanged. A
 // reviewer's has neither identity config, both empty, and no GitHub route: it reads the run as
 // data. An agy run has no home area, no HOME, which playpen's
 // agy kind sets, its launch wrapper's directory wrapDir in the toolchain, and agy's five routes
@@ -678,18 +736,7 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 	if c.PATH != "" {
 		path = c.PATH + ":" + hostPath
 	}
-	minters, routes := map[string]minter{}, []route(nil)
-	if agy {
-		minters[agyMinter] = minter{Command: r.Account.ModelMinter}
-		routes = append(routes, agyRoutes...)
-	} else {
-		minters[modelMinter] = minter{Command: r.Account.ModelMinter}
-		routes = append(routes, route{Host: environment.ModelHost, PathPrefix: environment.CredentialPath, Minter: modelMinter, Delivery: delivery{Env: environment.ModelToken}})
-	}
-	if r.Review == "" {
-		minters[githubMinter] = minter{Command: r.Account.GitHubMinter}
-		routes = append(routes, route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter, Delivery: delivery{Env: environment.GitHubToken}})
-	}
+	minters, routes := r.authenticated()
 	envSet := map[string]any{
 		"PATH":                path,
 		"GIT_CONFIG_NOSYSTEM": "1",
@@ -918,11 +965,12 @@ func (p Playpen) run(ctx context.Context, what, program, dir string, args ...str
 	return string(out), command.Failure(what, args[:min(len(args), 3)], err)
 }
 
-// tools are jj and git run on the machine, for what takes the host's.
+// tools are jj and git on the main machine, where the project is, for what takes the host's.
 func (p Playpen) tools() hosttools.Tools {
+	here := machine.Local(p.Host)
 	on := func(program string) hosttools.Exec {
 		return func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-			return p.machine().Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
+			return here.Run(ctx, machine.Command{Program: program, Dir: dir, Args: args})
 		}
 	}
 	return hosttools.Tools{JJ: on("jj"), Git: on("git")}
