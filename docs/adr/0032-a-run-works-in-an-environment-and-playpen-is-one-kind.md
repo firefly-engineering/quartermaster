@@ -178,3 +178,24 @@ triage recommended, and is the developer's to confirm on its pull request:
 - **Not devbox.** Its installer writes a bootstrap system as text into the image, and means a rebuild over ssh
   to replace it. To install the whole configuration, the image would have to carry the caller's flake or its
   built system: a change to devbox, for a step the worklog can do with what devbox already gives.
+
+## Amendment: a run in a guest (2026-12-28)
+
+Decided with the developer on [#748](https://github.com/firefly-engineering/quartermaster/issues/748): a run's
+guest is a clone of its project's template and stays until the run is settled; the tokens reach the harness by a
+file that a wrapper deletes before it starts it; and the harness is the guest's own. Following from these, in
+the implementation, and the developer's to confirm on its pull request:
+
+- **The run keeps a checkout on the host, in which no agent works.** It is what the guest's is made from, what the
+  tab opens in and what the reviewer reads, brought to the collected commits. So a claim, a cap, a removal
+  and a review go by a path on the host, as they do for the other kinds. Only the guest is collected.
+- **A missing harness is the sixth question's to report, not preflight's.** Each project has a template of its own, and its
+  devshell may be what brings the harness, while preflight is given no project. What a template can run is listed once, as it is warmed.
+- **A `vm` runs harnesses of kind `claude` alone.** No token is renewed in a guest: `claude`'s lasts a year,
+  `antigravity`'s an hour. The GitHub token does run out there too, and the agent then goes on without it.
+- **"A known limit" above is resolved.** A `fresh` dispatch that moves a run out of a `vm` brings its commits to the
+  host's checkout, and removes the guest once the run is claimed elsewhere. A run whose checkout was made in another environment is refused by a `vm`.
+- **A guest is stopped while its pull request waits.** The cap counts the runs with an agent running, as for
+  the other kinds, so an open pull request holds no place; a guest left up for each would take the host's
+  memory without bound. So `refresh` stops the guest of a published run with no agent, and deletes nothing: the
+  next agent finds it as it was.

@@ -182,8 +182,8 @@ and `flake.lock`, kept stopped, and made ahead of any **run** by `worklog enviro
 
 ## Guest
 
-One **run**'s virtual machine: a clone of its project's **template**, started for the run and deleted
-after it. _Avoid_: vm, which is the kind of **environment**.
+One **run**'s virtual machine: a clone of its project's **template**, started for the run, stopped while its pull request waits, and deleted
+once it is settled. The run's agents work in it, but for its reviewer; a rework has a guest of its own. _Avoid_: vm, which is the kind of **environment**.
 
 ## Report
 

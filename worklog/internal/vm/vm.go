@@ -1,10 +1,13 @@
 // Package vm is the environment of kind vm (ADR 0032, spec §9.2): Tart's virtual machines, with a
-// Linux guest. It builds and keeps what a run's guest is made from, and makes, reaches and
-// deletes guests; no agent runs in one yet (environment.ErrNoRuns).
+// Linux guest. It builds and keeps what a run's guest is made from, and has each run's agent work in a
+// guest of its own.
 //
 // vm.go holds [VM.Build] (the base and a project's template, which `worklog environment prepare`
-// calls), [VM.StartGuest] and [VM.StopGuest], and the kind as an environment.Environment;
-// programs.go is the one client of tart, ssh and nix over internal/command; names.go defines the
+// calls), [VM.StartGuest] and [VM.StopGuest], and what the kind says before a run (Allows, Preflight,
+// ReadyFor); run.go is a run in its guest: Prepare (the project's clone brought to the run's fork point,
+// the files and the tokens it is given, and the wrapper that the tab's ssh runs), Collect, Rest and Remove;
+// programs.go is the client of tart, nix and, for a guest no agent worked in, ssh, over internal/command (run.go's
+// `in` is the other); names.go defines the
 // machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
 // it uses of the pinned devbox's, from the file devbox.json, which lib.mkGuest and the flake check
 // `guest` read too. vmtest is a fake of the programs, in process.
@@ -13,7 +16,9 @@
 // configuration, which nix builds too. From it comes a template per
 // project and flake.lock, whose store holds the project's devshell, entered once, and which is kept
 // stopped. A run's guest is a clone of its template, ready in seconds. A project's trunk goes in by a
-// git push over ssh; no directory is shared with the host.
+// git push over ssh, what a run's checkout has beyond that as a bundle, and the run's work comes out as a
+// bundle and capped bytes; no directory is shared with the host. Once an agent worked in a guest, all that
+// the guest says is hostile input (collected).
 //
 // Both are made under another name and cloned to their own when finished, so one that exists is
 // whole, and a preparation that died is made again.
@@ -59,7 +64,9 @@ const (
 type Paths struct {
 	Tart, SSH, Nix, Git string
 	Host                hosttools.Tools // jj and git, which read the project, and the environment the programs run with
-	Dir                 string          // the kind's own state: locks and logs
+	Dir                 string          // the kind's own state: locks, logs and what each template can run
+	// Home is the developer's home directory, whose .claude/CLAUDE.md and .claude/skills a guest is given.
+	Home string
 	// Run and Start run a program to its end and in the background, as command.Call's Run and
 	// Detach, which they are when nil.
 	Run    func(ctx context.Context, c command.Call) ([]byte, error)
@@ -76,7 +83,11 @@ type Bounds struct {
 	Builder time.Duration // for the base's builder to build nothing much
 	Install time.Duration // for a base to install and power off, measured at 42s
 	Boot    time.Duration // from a guest's start to its first command over ssh, measured at 8 to 12s
+	Look    time.Duration // for a guest to answer, started first if it was stopped, when its work is only collected
 	Stop    time.Duration // for a machine to be gone once stopped
+	Mint    time.Duration // for a minter to answer, playpen's own bound
+	Ask     time.Duration // for a small command in a guest
+	Send    time.Duration // for a bundle or files to go in or out, or the devshell to be entered at the fork point
 	Poll    time.Duration // between two tries at reaching a guest
 }
 
@@ -111,8 +122,9 @@ func New(cfg config.Config, name string, at Paths) (VM, error) {
 	for _, b := range []struct {
 		d        *time.Duration
 		standard time.Duration
-	}{{&at.Bounds.List, 10 * time.Second}, {&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute},
-		{&at.Bounds.Stop, time.Minute}, {&at.Bounds.Poll, time.Second}} {
+	}{{&at.Bounds.List, 10 * time.Second}, {&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute}, {&at.Bounds.Look, 20 * time.Second},
+		{&at.Bounds.Stop, time.Minute}, {&at.Bounds.Mint, 30 * time.Second}, {&at.Bounds.Ask, time.Minute},
+		{&at.Bounds.Send, 15 * time.Minute}, {&at.Bounds.Poll, time.Second}} {
 		if *b.d == 0 {
 			*b.d = b.standard
 		}
@@ -133,22 +145,41 @@ func Environments(cfg config.Config, at Paths) map[string]environment.Environmen
 
 // Allows implements environment.Environment. The guest's egress is open, as nix needs it.
 func (v VM) Allows() environment.Allows {
-	return environment.Allows{Nix: true, Network: environment.NetworkOpen, NoSharedStore: "a vm shares no directory with the host"}
+	return environment.Allows{Nix: true, Network: environment.NetworkOpen, OffHost: true,
+		NoSharedStore: "a vm shares no directory with the host"}
 }
 
-// Preflight implements environment.Environment: a guest lacks the same whatever the harness, so Tart
-// is asked once.
+// Preflight implements environment.Environment: Tart is asked once, as a guest is made the same whatever
+// the harness, whose own is the minters of its account. That its program is in the guest is not seen here,
+// as each project has a template of its own and no project is given: ReadyFor says it.
 func (v VM) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
 	if len(harnesses) == 0 {
 		return nil
 	}
-	return slices.Repeat([]environment.Readiness{{Failures: v.lacks(ctx)}}, len(harnesses))
+	lacks, out := v.lacks(ctx), make([]environment.Readiness, len(harnesses))
+	for i, name := range harnesses {
+		if !v.cfg.BoxableIn(config.KindVM, name) {
+			continue // it can run no such harness
+		}
+		a := v.cfg.Account[v.cfg.Harness[name].AccountName()]
+		out[i].Failures = slices.Clone(lacks)
+		for _, m := range []struct {
+			what string
+			argv []string
+		}{{"model_minter", a.ModelMinter}, {"github_minter", a.GitHubMinter}} {
+			if len(m.argv) == 0 {
+				out[i].Failures = append(out[i].Failures, fmt.Sprintf("harness %s: its account has no %s", name, m.what))
+			} else if _, err := command.LookPath(m.argv[0], v.at.Host.Env); err != nil {
+				out[i].Failures = append(out[i].Failures, fmt.Sprintf("harness %s: %s %v", name, m.what, err))
+			}
+		}
+	}
+	return out
 }
 
-// lacks is Preflight's failures. There is always one while no agent runs in a guest
-// (environment.ErrNoRuns), so bosun holds the work instead of trying dispatches that are refused. The
-// builder is asked only for Paths.AskBuilder, and while there is no base, as nothing else needs it.
-// That a project has no template is not seen here, as no project is given: ReadyFor says it.
+// lacks is Preflight's failures that no harness changes. The builder is asked only for Paths.AskBuilder,
+// and while there is no base, as nothing else needs it. That a project has no template is not seen here,
+// as no project is given: ReadyFor says it.
 func (v VM) lacks(ctx context.Context) (failures []string) {
 	if err := v.ready(); err != nil {
 		return []string{err.Error()}
@@ -173,36 +204,29 @@ func (v VM) lacks(ctx context.Context) (failures []string) {
 			}
 		}
 	}
-	return append(failures, environment.ErrNoRuns.Error())
+	return failures
 }
 
-// ReadyFor implements environment.Environment: repo's template must be there. It never makes one:
-// that takes minutes.
-func (v VM) ReadyFor(ctx context.Context, repo string) error {
+// ReadyFor implements environment.Environment: the template of c's project must be there, and have
+// harness's program. It never makes one: that takes minutes. A run that has its guest already needs no
+// template of today's flake.lock, but its guest must have the program, as its own template was listed.
+func (v VM) ReadyFor(ctx context.Context, c environment.Checkout, harness string) error {
 	if err := v.ready(); err != nil {
 		return err
 	}
-	_, _, err := v.templateReady(ctx, repo)
-	return err
-}
-
-// Prepare implements environment.Environment: it refuses every run, one whose template is not ready
-// for that, as the lock may have changed since ReadyFor.
-func (v VM) Prepare(ctx context.Context, r environment.Run) (environment.Launch, error) {
-	if err := v.ReadyFor(ctx, r.Repo); err != nil {
-		return environment.Launch{}, err
+	if c.Name != "" {
+		switch name, err := v.guestOf(ctx, c); {
+		case err != nil:
+			return err
+		case name != "":
+			return v.guestHas(name, c.Repo, harness)
+		}
 	}
-	return environment.Launch{}, environment.ErrNoRuns
-}
-
-// Collect implements environment.Environment.
-func (v VM) Collect(environment.Checkout) environment.Collected {
-	return environment.Uncollected(environment.ErrNoRuns)
-}
-
-// Remove implements environment.Environment.
-func (v VM) Remove(environment.Checkout) []string {
-	return []string{fmt.Sprintf("not what environment %q keeps of it: %v", v.name, environment.ErrNoRuns)}
+	t, _, err := v.templateReady(ctx, c.Repo)
+	if err != nil {
+		return err
+	}
+	return v.equipped(t.name(), c.Repo, harness)
 }
 
 // ready is why nothing can be made or reached: a key the configuration lacks, or no state directory.
@@ -274,9 +298,8 @@ func (v VM) trunk(ctx context.Context, repo string) (dir, rev string, t template
 	if err != nil {
 		return "", "", t, fmt.Errorf("%s has no flake.lock at trunk %.12s: %w", repo, rev, err)
 	}
-	_, name, _ := strings.Cut(repo, "/")
 	return dir, rev, template{project: digest(repo), lock: checkout.LockHash([]byte(lock))[:10],
-		base: strings.TrimPrefix(base, basePrefix), repo: label(name)}, nil
+		base: strings.TrimPrefix(base, basePrefix), repo: repoLabel(repo)}, nil
 }
 
 // templateReady is repo's template for its trunk's flake.lock, and every machine there is; an
@@ -335,7 +358,10 @@ func (v VM) Template(ctx context.Context, repo string, say func(line string)) er
 	if err != nil {
 		return err
 	}
-	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, basePrefix+t.base, as, dir, rev, say) }); err != nil {
+	if err := v.unlisted(ctx, t, say); err != nil {
+		return err
+	}
+	if err := v.make(ctx, t.name(), say, func(as string) error { return v.warm(ctx, t, as, dir, rev, say) }); err != nil {
 		return fmt.Errorf("the template of %s: %w", repo, err)
 	}
 	// Trunk may have moved in the minutes that took, and another preparation made its template.
@@ -347,6 +373,27 @@ func (v VM) Template(ctx context.Context, repo string, say func(line string)) er
 		say(fmt.Sprintf("the flake.lock of %s's trunk changed meanwhile: prepare it again, unless another preparation has", repo))
 	}
 	return v.prune(ctx, now, say)
+}
+
+// unlisted deletes the template t when what it can run was never listed, as an earlier worklog made it.
+func (v VM) unlisted(ctx context.Context, t template, say func(string)) error {
+	release, err := v.lock(ctx, t.name())
+	if err != nil {
+		return err
+	}
+	defer release()
+	all, err := v.list(ctx)
+	if err != nil || !has(all, t.name()) {
+		return err
+	}
+	if _, err := os.Stat(v.programs(t.name())); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := v.discard(ctx, t.name()); err != nil {
+		return err
+	}
+	say(t.name() + ": deleted, made before its programs were listed")
+	return nil
 }
 
 // make has the machine called name there: made by the function given, under another name it is to
@@ -499,7 +546,7 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := wait(ctx, exited, v.at.Bounds.Install); err != nil {
 		return fmt.Errorf("installing %s: %w", v.env.Base, err)
 	}
-	address, exited, err := v.boot(ctx, name)
+	address, exited, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
 		return fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
 	}
@@ -510,7 +557,7 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := v.powerOff(ctx, name, exited); err != nil {
 		return err
 	}
-	if address, exited, err = v.boot(ctx, name); err != nil {
+	if address, exited, err = v.boot(ctx, name, v.at.Bounds.Boot); err != nil {
 		if ctx.Err() != nil {
 			return err // given up on, which says nothing of the configuration
 		}
@@ -611,14 +658,14 @@ func (v VM) powerOff(ctx context.Context, name string, exited <-chan error) erro
 	return nil
 }
 
-// warm makes the template called name: a clone of base given the project in dir at its trunk rev,
-// whose devshell is entered once, then stopped. Last, it forgets its machine id, so that each guest
+// warm makes the template t as the machine called name: a clone of its base given the project in dir at its
+// trunk rev, whose devshell is entered once, and what can run in there listed (equipped), then stopped. Last, it forgets its machine id, so that each guest
 // makes its own as it boots: a DHCP client named after a shared one may be given another guest's address.
-func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(string)) error {
-	if err := v.clone(ctx, base, name); err != nil {
+func (v VM) warm(ctx context.Context, t template, name, dir, rev string, say func(string)) error {
+	if err := v.clone(ctx, basePrefix+t.base, name); err != nil {
 		return err
 	}
-	address, exited, err := v.boot(ctx, name)
+	address, exited, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
 		return err
 	}
@@ -631,6 +678,16 @@ func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(stri
 	say(fmt.Sprintf("entering the devshell at trunk %.12s, which takes minutes", rev))
 	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop --profile \"$HOME/"+devshell+"\" -c true && sync"); err != nil {
 		return fmt.Errorf("entering the devshell: %w", err)
+	}
+	has, err := v.call(ctx, "ssh", v.at.SSH, nil, append(v.sshArgs(), v.login(address), "cd "+project+" && "+inDevshell+listPrograms)...)
+	if err != nil {
+		return fmt.Errorf("listing what the devshell can run: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(v.programs(t.name())), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(v.programs(t.name()), []byte(has), 0o644); err != nil {
+		return err
 	}
 	// Emptied, not removed: systemd takes a missing one for a machine's first boot. The
 	// user has sudo with no password, or the base would not have been kept.
@@ -724,11 +781,16 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 	if err := v.clone(ctx, t.name(), name); err != nil {
 		return Guest{}, err // Tart clones whole or not at all
 	}
-	address, _, err := v.boot(ctx, name)
+	address, _, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
 		return Guest{}, errors.Join(err, v.discard(ctx, name))
 	}
-	return Guest{Name: name, SSH: append(append([]string{v.at.SSH}, v.sshArgs()...), v.login(address))}, nil
+	return v.guest(name, address), nil
+}
+
+// guest is the guest called name, which answers at address.
+func (v VM) guest(name, address string) Guest {
+	return Guest{Name: name, SSH: append(append([]string{v.at.SSH}, v.sshArgs()...), v.login(address))}
 }
 
 // StopGuest stops and deletes the guest of the run called run of repo, if there is one, then the
@@ -764,21 +826,29 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 	return warnings, nil
 }
 
-// boot starts the machine called name, with the environment's memory, and waits until it answers over
-// ssh at address. Every guest has the same keys, so it is known by its MAC address, asked for inside:
-// another one that answers there, given the same address, is not taken for it.
-func (v VM) boot(ctx context.Context, name string) (address string, exited <-chan error, err error) {
+// boot starts the machine called name, with the environment's memory, and waits up to bound until it
+// answers over ssh at address. One that does not in time goes on starting.
+func (v VM) boot(ctx context.Context, name string, bound time.Duration) (address string, exited <-chan error, err error) {
 	if err := v.setMemory(ctx, name); err != nil {
-		return "", nil, err
-	}
-	mac, err := v.mac(ctx, name)
-	if err != nil {
 		return "", nil, err
 	}
 	if exited, err = v.start(name); err != nil {
 		return "", nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, v.at.Bounds.Boot)
+	address, err = v.answer(ctx, name, exited, bound)
+	return address, exited, err
+}
+
+// answer waits until the machine called name, which was started, answers over ssh at address. Every guest
+// has the same keys, so it is known by its MAC address, asked for inside: another one that answers there,
+// given the same address, is not taken for it. exited ends the wait; nil is a machine that another process
+// started.
+func (v VM) answer(ctx context.Context, name string, exited <-chan error, bound time.Duration) (address string, err error) {
+	mac, err := v.mac(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	last := errors.New("it was not asked yet")
 	for {
@@ -787,19 +857,19 @@ func (v VM) boot(ctx context.Context, name string) (address string, exited <-cha
 			err = v.ssh(ctx, address, "grep -qixF "+mac+" /sys/class/net/*/address || { echo 'another machine answers at its address' >&2; exit 1; }")
 		}
 		if err == nil {
-			return address, exited, nil
+			return address, nil
 		}
 		if ctx.Err() == nil {
 			last = err
 		}
 		select {
 		case err := <-exited:
-			return "", nil, fmt.Errorf("%s stopped before it answered over ssh: %w", name, orStopped(err))
+			return "", fmt.Errorf("%s stopped before it answered over ssh: %w", name, orStopped(err))
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.Canceled) {
-				return "", nil, fmt.Errorf("waiting for %s: %w", name, ctx.Err())
+				return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
 			}
-			return "", nil, fmt.Errorf("%s did not answer over ssh within %s: %w", name, v.at.Bounds.Boot, last)
+			return "", fmt.Errorf("%s did not answer over ssh within %s: %w", name, bound, last)
 		case <-time.After(v.at.Bounds.Poll):
 		}
 	}
@@ -842,7 +912,7 @@ func (v VM) discard(ctx context.Context, name string) error {
 	if err := v.delete(ctx, name); err != nil {
 		return err
 	}
-	return removeFile(v.log(name))
+	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)))
 }
 
 // halt stops the machine called name and waits for the end of its `tart run`, when this process started

@@ -181,11 +181,13 @@ func newPubEnvOf(t *testing.T, jjProject bool) *pubEnv {
 			e.write(p, string(cfg)+"[signing]\nbackend = \"ssh\"\nkey = \""+key+"\"\n")
 		}
 	}
-	// The origin's main carries a file the trunk checkout of a formatter can see.
+	// The origin's main carries a file the trunk checkout of a formatter can see, and the lock that a
+	// guest's template is kept by.
 	seed := filepath.Join(t.TempDir(), "seed")
 	e.do(e.git, "", "clone", e.origin, seed)
 	e.write(filepath.Join(seed, "TRUNK"), "trunk\n")
-	e.do(e.git, seed, "add", "TRUNK")
+	e.write(filepath.Join(seed, "flake.lock"), "{}\n")
+	e.do(e.git, seed, "add", "TRUNK", "flake.lock")
 	e.do(e.git, seed, "commit", "-m", "trunk")
 	e.do(e.git, seed, "push", "origin", "HEAD:main")
 

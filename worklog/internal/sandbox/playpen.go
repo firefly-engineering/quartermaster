@@ -52,13 +52,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
@@ -524,63 +524,23 @@ func hostSystem() string {
 	return cmp.Or(arch, runtime.GOARCH) + "-" + runtime.GOOS
 }
 
-// identity reads the developer's user.name and user.email from jj. A jj project queries the
-// repository so repo-scoped config applies. A git project (no .jj) queries jj's user config
-// outside any repository (in runDir), rather than git's config, because the publisher publishes
-// git projects through its own jj repository in the state directory and signs and sets authorship
-// with the developer's jj user identity (ADR 0025).
+// identity is the developer's, as the run's commits bear it (checkout.Identity).
 func (p Playpen) identity(ctx context.Context, project, runDir string, jjRepo bool) (name, email string, err error) {
-	get := func(key string) (string, error) {
-		var v string
-		var err error
-		if jjRepo {
-			v, err = p.run(ctx, "jj", "jj", project, "-R", project, "--ignore-working-copy", "config", "get", key)
-		} else {
-			v, err = p.run(ctx, "jj", "jj", runDir, "config", "get", key)
-		}
-		if err != nil {
-			return "", fmt.Errorf("the jj identity of a sandboxed run: %w", err)
-		}
-		return strings.TrimSpace(v), nil
-	}
-	if name, err = get("user.name"); err != nil {
-		return "", "", err
-	}
-	if email, err = get("user.email"); err != nil {
-		return "", "", err
-	}
-	return name, email, nil
+	return checkout.Identity(ctx, p.tools(), project, runDir, jjRepo)
 }
 
-// writeJJConfig writes the run's read-only jj config at path: the developer's identity and
-// unsigned commits, since no key is reachable inside.
+// writeJJConfig writes the run's read-only jj config at path.
 func writeJJConfig(ctx context.Context, m machine.Machine, path, name, email string) (string, error) {
-	var b bytes.Buffer
-	if err := toml.NewEncoder(&b).Encode(map[string]any{
-		"user":    map[string]string{"name": name, "email": email},
-		"signing": map[string]string{"behavior": "drop"},
-	}); err != nil {
+	b, err := checkout.JJConfig(name, email)
+	if err != nil {
 		return "", err
 	}
-	return path, m.WriteFile(ctx, path, b.Bytes(), 0o444)
+	return path, m.WriteFile(ctx, path, b, 0o444)
 }
 
-// gitEscaper escapes the characters git-config(1) interprets inside a double-quoted value; UTF-8
-// passes through verbatim.
-var gitEscaper = strings.NewReplacer(
-	`\`, `\\`,
-	`"`, `\"`,
-	"\n", `\n`,
-	"\t", `\t`,
-	"\b", `\b`,
-)
-
-// writeGitConfig writes the run's read-only git config at path: the developer's identity and
-// unsigned commits, since no key is reachable inside.
+// writeGitConfig writes the run's read-only git config at path.
 func writeGitConfig(ctx context.Context, m machine.Machine, path, name, email string) (string, error) {
-	body := fmt.Sprintf("[user]\n\tname = \"%s\"\n\temail = \"%s\"\n[commit]\n\tgpgsign = false\n",
-		gitEscaper.Replace(name), gitEscaper.Replace(email))
-	return path, m.WriteFile(ctx, path, []byte(body), 0o444)
+	return path, m.WriteFile(ctx, path, checkout.GitConfig(name, email), 0o444)
 }
 
 // The policy document's tables (playpen docs/spec.md §10.3), the ones quartermaster writes.
@@ -722,11 +682,11 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 		routes = append(routes, agyRoutes...)
 	} else {
 		minters[modelMinter] = minter{Command: r.Account.ModelMinter}
-		routes = append(routes, route{Host: "api.anthropic.com", PathPrefix: "/", Minter: modelMinter, Delivery: delivery{Env: "CLAUDE_CODE_OAUTH_TOKEN"}})
+		routes = append(routes, route{Host: environment.ModelHost, PathPrefix: environment.CredentialPath, Minter: modelMinter, Delivery: delivery{Env: environment.ModelToken}})
 	}
 	if r.Review == "" {
 		minters[githubMinter] = minter{Command: r.Account.GitHubMinter}
-		routes = append(routes, route{Host: "api.github.com", PathPrefix: "/", Minter: githubMinter, Delivery: delivery{Env: "GH_TOKEN"}})
+		routes = append(routes, route{Host: environment.GitHubHost, PathPrefix: environment.CredentialPath, Minter: githubMinter, Delivery: delivery{Env: environment.GitHubToken}})
 	}
 	envSet := map[string]any{
 		"PATH":                path,
@@ -773,20 +733,6 @@ func policy(name string, r Run, granted []root, c closureOf, exe, wrapDir, jjCon
 	return b.Bytes(), enc.Close()
 }
 
-// bypassFlags are claude's arguments that start it with every permission bypassed, which asks
-// for a consent on first use.
-var bypassFlags = []string{"--dangerously-skip-permissions", "--permission-mode=bypassPermissions"}
-
-// bypasses reports whether args start claude with permissions bypassed.
-func bypasses(args []string) bool {
-	for i, a := range args {
-		if slices.Contains(bypassFlags, a) || a == "--permission-mode" && i+1 < len(args) && args[i+1] == "bypassPermissions" {
-			return true
-		}
-	}
-	return false
-}
-
 // seed readies the claude state directory dir for an unattended first run: onboarding marked
 // done in .claude.json, keeping what claude wrote there; quartermaster's own settings.json, with
 // the bypass consent only when args ask for that mode; and the developer's CLAUDE.md, as a rule,
@@ -803,14 +749,10 @@ func (p Playpen) seed(ctx context.Context, dir string, args []string) error {
 	if err := machine.MkdirAll(ctx, m, dir); err != nil {
 		return err
 	}
-	if err := setTrue(ctx, m, filepath.Join(dir, ".claude.json"), 0o600, "hasCompletedOnboarding"); err != nil {
+	if err := setTrue(ctx, m, filepath.Join(dir, ".claude.json"), 0o600, checkout.ClaudeOnboarded); err != nil {
 		return err
 	}
-	settings := map[string]bool{}
-	if bypasses(args) {
-		settings["skipDangerousModePermissionPrompt"] = true
-	}
-	b, err := json.MarshalIndent(settings, "", "  ")
+	b, err := checkout.ClaudeSettings(args)
 	if err != nil {
 		return err
 	}

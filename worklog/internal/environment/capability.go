@@ -16,7 +16,7 @@ const (
 
 	// The kinds of an environment (ADR 0032): the isolations a machine offers.
 	KindPlaypen = "playpen" // playpen's sandbox
-	KindVM      = "vm"      // a virtual machine for each run, in which no agent runs yet
+	KindVM      = "vm"      // a virtual machine for each run
 	KindHost    = "host"    // no boundary: the agent runs as the developer
 )
 

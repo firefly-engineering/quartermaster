@@ -40,6 +40,9 @@ type ReviewRun struct {
 	Environment string // the one the run was claimed in, as its record keeps it
 	Pane        string // the run's worker's pane, whose tab closes first; "" for none
 	Prompt      string // what to judge; ClosingReviewer follows it
+	// GitDir is a repository that has the run's commits, and Top the one under review: what WS is brought
+	// to first when the run's environment keeps its checkout itself.
+	GitDir, Top string
 	Diff        []byte // the changes, written as DiffFile in the reviewer's directory
 	Docs        []Doc  // the design documents, written under DocsDir there
 	Tier        string // the reviewer's tier; "" is config.ReviewTier
@@ -70,8 +73,15 @@ func (d Dispatcher) Review(ctx context.Context, r ReviewRun) (string, error) {
 		review: true, prompt: r.Prompt, closing: ClosingReviewer(r.Answered != nil),
 	}
 	l.prepare = func(channel.Resolved) (_ bool, err error) {
-		l.files, err = r.files()
-		return false, err
+		if l.files, err = r.files(); err != nil {
+			return false, err
+		}
+		if d.offHost(d.placed(l)) {
+			if err := d.takeCommit(ctx, r.WS, r.GitDir, r.Top); err != nil {
+				return false, fmt.Errorf("bringing the run's commits to %s: %w", r.WS, err)
+			}
+		}
+		return false, nil
 	}
 	out, err := d.launch(ctx, l)
 	return out.Pane, err

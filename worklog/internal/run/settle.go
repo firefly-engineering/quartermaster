@@ -17,7 +17,7 @@ import (
 // Ask says why a caller has a run settled. The zero value is the reconciler's.
 type Ask struct {
 	// Probe only reads which report would be applied (Result.Report): no lock, nothing filed,
-	// published or written. It is `worklog reports`.
+	// published, written or started, so a run in a guest that is stopped has none. It is `worklog reports`.
 	Probe bool
 	// Publish is the developer's `worklog publish`: a run the publisher refused is tried again, and
 	// its worker is not looked at.
@@ -134,7 +134,11 @@ func alreadyDone(why string, did []string) string {
 func (d Deps) Settle(ctx context.Context, rec *record.Record, members []*record.Record, ask Ask) (Result, error) {
 	var res Result
 	if ask.Probe {
-		if d.has(rec) {
+		// What is asleep is not woken only to look: a refresh does that.
+		if !d.has(rec) {
+			return res, nil
+		}
+		if awake, err := d.collect(dispatch.PlacedOf(rec, rec.WS)).Awake(ctx); err == nil && awake {
 			if r := d.readReport(ctx, rec, rec.Report); r.reason == "" {
 				res.Report = r.rep.Hash
 			}

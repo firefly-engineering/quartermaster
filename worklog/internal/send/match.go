@@ -58,10 +58,13 @@ func IsTriageAgent(cfg config.Config, repo string, a rex.Agent) bool {
 // names res's harness and model. An agent started for one harness or model never matches
 // another, whatever their kind. An agent whose name says neither (started by hand) matches the
 // sole harness of its kind, when the channel's arguments select no model: it may be on any, so
-// only a channel that asks for none can use it.
+// only a channel that asks for none can use it. One behind an ssh matches none: it is a run's in its guest,
+// or works on a machine and in a checkout nobody here knows.
 func Matches(cfg config.Config, repo string, a rex.Agent, res channel.Resolved) bool {
 	h, m, named := ChannelOf(cfg, repo, a)
 	switch {
+	case a.Remote:
+		return false
 	case h == "" || h != res.HarnessName || a.Kind != res.Harness.Kind:
 		return false
 	case named:

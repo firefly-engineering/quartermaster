@@ -13,6 +13,8 @@ type Runs interface {
 	// Collect is Environment.Collect, for the environment of the run in c; the Recommendations are
 	// its reviewer's environment's.
 	Collect(c Placed) Collected
+	// Rest is Environment.Rest, for the environment of the run in c. An ErrNone when it has none.
+	Rest(ctx context.Context, c Placed) error
 	// Remove is Environment.Remove, for the environment of the run in c and for its reviewer's: once
 	// when they are the same.
 	Remove(c Placed) (left []string)
@@ -38,10 +40,6 @@ type Environments interface {
 
 // ErrNone is an environment that the configuration names and nothing here makes.
 var ErrNone = errors.New("no such environment is built")
-
-// ErrNoRuns is every run in an environment of kind vm, until an agent can be started in a guest.
-var ErrNoRuns = errors.New("runs in a vm are not built yet: running an agent in a guest " +
-	"comes next (https://github.com/firefly-engineering/quartermaster/issues/676)")
 
 // Set is Environments over those made.
 type Set struct {
@@ -119,6 +117,15 @@ func (s Set) collect(name string, c Checkout) Collected {
 	return e.Collect(c)
 }
 
+// Rest implements Runs.
+func (s Set) Rest(ctx context.Context, c Placed) error {
+	e, err := s.For(c)
+	if err != nil {
+		return err
+	}
+	return e.Rest(ctx, c.Checkout)
+}
+
 // Remove implements Runs.
 func (s Set) Remove(c Placed) []string {
 	own, reviewer := s.names(c)
@@ -158,6 +165,7 @@ func Uncollected(err error) Collected { return uncollected{err} }
 type uncollected struct{ err error }
 
 func (u uncollected) Store(context.Context) (Store, error)            { return Gone, u.err }
+func (u uncollected) Awake(context.Context) (bool, error)             { return false, u.err }
 func (u uncollected) Branches(context.Context) ([]string, error)      { return nil, u.err }
 func (u uncollected) Fetch(context.Context, string, ...string) error  { return u.err }
 func (u uncollected) File(context.Context, File, int) ([]byte, error) { return nil, u.err }

@@ -1557,7 +1557,7 @@ worklog config check: projects."p/unsaid": on harness claude, no machine of its 
 		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)
 	}
 
-	// An isolation in which no agent runs yet, and a tier whose harness no machine declares.
+	// A tier whose harness no machine declares.
 	code, stderr = checkConfig(t, `[harness.claude]
 kind = "claude"
 [harness.second]
@@ -1593,7 +1593,7 @@ isolation = ["vm", "playpen"]
 isolation = ["host"]
 `)
 	want = `worklog config check: projects."o/deep": at tier architecture, no machine of its pool can take it: ash has no harness the run may start on in host
-worklog config check: projects."o/guest": ash would isolate its runs by vm: runs in a vm are not built yet: running an agent in a guest comes next (https://github.com/firefly-engineering/quartermaster/issues/676)
+worklog config check: projects."o/guest": at tier architecture, no machine of its pool can take it: ash has no harness the run may start on in vm, and has no harness the run may start on in playpen
 `
 	if code != 1 || stderr != want {
 		t.Errorf("code %d, stderr:\n%s\nwant:\n%s", code, stderr, want)

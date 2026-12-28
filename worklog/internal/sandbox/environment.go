@@ -64,13 +64,16 @@ func (unbounded) Preflight(_ context.Context, harnesses ...string) []environment
 }
 
 // ReadyFor implements environment.Environment: the host is as it is.
-func (unbounded) ReadyFor(context.Context, string) error { return nil }
+func (unbounded) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
 
 // Prepare implements environment.Environment. No launch asks it: an agent on the host is started as
 // it is.
 func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, error) {
 	return environment.Launch{}, errors.New("the host has no boundary to prepare a run in")
 }
+
+// Rest implements environment.Environment: the host holds nothing for a run.
+func (unbounded) Rest(context.Context, environment.Checkout) error { return nil }
 
 // Remove implements environment.Environment: the host keeps nothing of a run. What a playpen kept of
 // one from before its project named the host goes with the default playpen, its reviewer's
@@ -120,7 +123,7 @@ func (b boundary) Preflight(_ context.Context, harnesses ...string) []environmen
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 
 // ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
-func (boundary) ReadyFor(context.Context, string) error { return nil }
+func (boundary) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
 
 // errElsewhere refuses what is only done on the main machine, for a run on another (Playpen.Machine).
 var errElsewhere = errors.New("not supported for a run on another machine yet")
@@ -170,6 +173,9 @@ func (b boundary) Collect(c environment.Checkout) environment.Collected {
 	}
 	return collected{b: b, c: c}
 }
+
+// Rest implements environment.Environment: a playpen is no more than its agent's processes.
+func (boundary) Rest(context.Context, environment.Checkout) error { return nil }
 
 // Remove implements environment.Environment: the trust of the run's agy profiles, then the run's
 // directory. Both are left on another machine, never looked for at their paths on this one.

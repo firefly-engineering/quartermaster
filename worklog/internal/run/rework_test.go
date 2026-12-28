@@ -147,8 +147,8 @@ func TestReworkAdopted(t *testing.T) {
 		t.Errorf("rework %+v\nlessons %q\ndiff %s", got, lessons, diff)
 	}
 	// The lessons are a file, never the prompt's.
-	if !strings.Contains(got.About, e.first) || strings.Contains(got.About, "parser") {
-		t.Errorf("about:\n%s", got.About)
+	if about := got.About("/first"); !strings.Contains(about, "/first") || strings.Contains(about, "parser") {
+		t.Errorf("about:\n%s", about)
 	}
 	// `worklog publish` does not publish the first while the rework works.
 	if _, err := e.v.publish(e.rec, false); err == nil || e.originHas("feat") != "" {

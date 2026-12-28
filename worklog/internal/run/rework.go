@@ -43,7 +43,8 @@ func (d Deps) rework(ctx context.Context, rec *record.Record, repo string, stage
 	}
 	r := dispatch.ReworkRun{
 		Record: rec, Repo: repo, Tier: stage.Tier,
-		About: reworkPrompt(rec.WS, private(rec, nil)),
+		GitDir: gitDir, Top: top,
+		About: func(first string) string { return reworkPrompt(first, private(rec, nil)) },
 		Files: map[string][]byte{publish.LessonsFile: []byte(lessons + "\n"), publish.FirstDiffFile: diff},
 	}
 	// Its own tier picks its channel anew.

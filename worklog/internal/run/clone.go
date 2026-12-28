@@ -28,7 +28,7 @@ import (
 // unbookmarked commits go with the directory. An abandoned commit is hidden, not lost: it stays in
 // the store until that is collected, to be had by its id.
 func (d Deps) cloneRemove(ctx context.Context, project string, run environment.Placed) error {
-	ws, name := run.Path, run.Name
+	name := run.Name
 	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
 	repoDir := project
 	var err error
@@ -41,6 +41,13 @@ func (d Deps) cloneRemove(ctx context.Context, project string, run environment.P
 	if err != nil {
 		return fmt.Errorf("fetching the clone's commits into %s: %w", project, err)
 	}
+	return d.dropRun(ctx, project, repoDir, run)
+}
+
+// dropRun abandons what only run keeps in repoDir, where its commits are visible, removes its bookmarks in
+// project, and deletes its checkout on the host.
+func (d Deps) dropRun(ctx context.Context, project, repoDir string, run environment.Placed) error {
+	ws, name := run.Path, run.Name
 	if repoDir != "" {
 		if err := d.abandonRun(ctx, repoDir, name); err != nil {
 			return fmt.Errorf("abandoning %s's commits in %s: %w", name, repoDir, err)

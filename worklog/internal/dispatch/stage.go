@@ -54,7 +54,7 @@ func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
 	}
 	out, err := d.launch(ctx, &launch{
 		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, machine: machineOf(d.Config, r.Machine), pane: r.Pane, prevWS: r.WS,
-		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true,
+		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true, goesOn: true,
 		role:  config.RoleRespond,
 		files: r.Files, prompt: r.Prompt,
 	})

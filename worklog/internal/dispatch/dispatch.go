@@ -30,7 +30,8 @@
 // later stage's new agent in a run's checkout (stage.go), SendBack, a refused run dispatched again
 // with what was refused as files, by the developer or, for a conflict with trunk, by the
 // publisher (sendback.go), and Rework, a record's second checkout, always a
-// clone, and its agent, which may only read the first (rework.go). environment.go decides whether
+// clone, and its agent, which may only read the first (rework.go). offhost.go is what an
+// environment that keeps the run's checkout itself, a vm, makes of the one on the host. environment.go decides whether
 // a run's agent is in a boundary (Boxed), what its environment refuses (Unfit, and
 // CheckEnvironments for `config check`), and its cap—a reviewer counted in the environment it
 // works in, held under the environment's own lock until the claim (ErrFull). machine.go picks the
@@ -59,6 +60,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -393,7 +395,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return Result{}, fmt.Errorf("%s: not sent back: %w: dispatch it `fresh` to start over", rec.ID, err)
 		}
 		// It goes on with the refused run, where that was claimed; any other dispatch starts one anew.
-		l.sandboxed, l.files, l.claimed = true, j.back.files, rec.Environment
+		l.sandboxed, l.goesOn, l.files, l.claimed = true, true, j.back.files, rec.Environment
 	}
 	at, err := d.place(ctx, j, l.claimed)
 	if err != nil {
@@ -403,7 +405,13 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	defer func() { release() }() // when nothing was claimed
 	l.claimed, l.chosen, l.machine = at.claimed, at.chosen, at.machine
 	place := d.Config.Place(j.repo, l.claimed)
-	sandboxCheckout, bundled := "", false
+	// Where the run was, when that is an environment that keeps its checkout itself and the run moves to
+	// another: its work there is brought along, and what is left there goes once the run is claimed anew.
+	var from *environment.Placed
+	if was := PlacedOf(rec, ws); rec.WS == ws && environment.Named(was.Claimed) && d.offHost(was) {
+		from = &was
+	}
+	sandboxCheckout, bundled, offHost := "", false, false
 	stages, optedOut := d.Config.StagesFor(j.repo), false
 	l.check = func(on channel.Resolved) (err error) {
 		if err := at.fits(on.HarnessName); err != nil {
@@ -419,6 +427,15 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			}
 		}
 		boxed := place.Boxed(on.HarnessName)
+		if offHost = boxed && d.offHost(d.placed(l)); offHost {
+			if err := d.untouched(rec, ws, place.Claim(on.HarnessName)); err != nil {
+				return fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+			}
+			l.kept = workedIn(rec, ws, place.Claim(on.HarnessName))
+		}
+		if from != nil && from.Claimed == place.Claim(on.HarnessName) {
+			from = nil // it stays there
+		}
 		if boxed {
 			sandboxCheckout = d.Config.Projects.Project(j.repo).Checkout()
 		}
@@ -453,15 +470,24 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		}
 		return nil
 	}
-	// left is what a failure leaves, once there is something and until the record is claimed.
-	left := ""
+	// made is a checkout this dispatch made, and unclaimed is until the record is claimed, once there is one.
+	made, unclaimed := false, false
+	madeOver := func(claimed bool) {} // ends the making of ws, once
+	defer func() { madeOver(false) }()
+	brought := false
 	l.prepare = func(on channel.Resolved) (reused bool, err error) {
 		boxed := place.Boxed(on.HarnessName)
+		if offHost && !l.kept {
+			if madeOver, err = making(ctx, ws); err != nil {
+				madeOver = func(bool) {}
+				return false, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
+			}
+		}
 		if reused, err = d.workspace(ctx, j.repo, mainCheckout, ws, wsName, sandboxCheckout); err != nil {
 			return false, err
 		}
 		res.Reused = reused
-		left = "workspace " + ws + " is left in place"
+		made, unclaimed = !reused, true
 		// A run starts with no report from the one before, so refresh never takes an earlier report
 		// for this run's: an unsandboxed one writes none, and one left would look like its own.
 		// One sent back by the publisher may have to be tried again from it: the claim sets it aside.
@@ -471,9 +497,19 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			}
 		}
 		// A clone reused for a sandboxed run cannot fetch: origin's branches go in as a file.
-		if bundled = reused && boxed && checkout.IsClone(ws); bundled {
-			if err := d.originBundle(ctx, mainCheckout, ws); err != nil {
-				return false, fmt.Errorf("bringing origin's branches into the clone: %w", err)
+		bundled = reused && boxed && checkout.IsClone(ws)
+		switch {
+		case offHost:
+			err = d.filesOffHost(ctx, l, mainCheckout, bundled, j.back.byPublisher())
+		case bundled:
+			err = d.placeOriginBundle(ctx, mainCheckout, ws)
+		}
+		if err != nil {
+			return false, fmt.Errorf("bringing origin's branches into the clone: %w", err)
+		}
+		if from != nil {
+			if brought, err = d.bringBack(ctx, *from); err != nil {
+				return false, fmt.Errorf("the run's work is in environment %q, which its project left: %w", from.Claimed, err)
 			}
 		}
 		// agy asks about a folder it does not know, and the agent would wait on the answer. A
@@ -489,7 +525,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	var claimed *record.Record
 	var aside *asideReport // the report a run is sent back by the publisher for
 	l.claim = func(a launched) (err error) {
-		left = "" // the errors from here say it themselves
+		unclaimed = false // the errors from here say it themselves
 		res.Note, err = d.store().Mutate(ctx, date, tool, func(tx *record.Tx) (_ string, err error) {
 			was, err := tx.Get(rec.ID)
 			if err != nil {
@@ -528,6 +564,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("the agent started in pane %s, workspace %s, but %s is not claimed: %w; it was not prompted",
 				a.Pane, ws, rec.ID, err)
 		}
+		madeOver(true)
+		madeOver = func(bool) {}
 		release() // the run is counted from here
 		release = func() {}
 		l.closing = send.Closing(send.Item(rec.ID), res.Path, d.Exe, d.ClosingFlags)
@@ -551,7 +589,15 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		// run's. It goes last of the claim and before the agent is told: a process that dies between the two
 		// leaves a report to judge again, and nobody at work on its commits.
 		if j.back.byPublisher() {
-			if aside, err = setReportAside(ws); err != nil {
+			if a.line.SetAside != nil {
+				aside = &asideReport{}
+				aside.back, err = a.line.SetAside(ctx)
+			} else {
+				aside, err = setReportAside(ws)
+			}
+			if err != nil {
+				// One set aside by a command whose answer was lost goes back too.
+				err = errors.Join(err, aside.restore(ctx))
 				err = fmt.Errorf("setting aside the report %s is sent back for: %w; the agent in pane %s was not prompted", rec.ID, err, a.Pane)
 				if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
 					return fmt.Errorf("%w, and %s is still claimed: %v", err, rec.ID, uerr)
@@ -563,13 +609,22 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 
 	a, err := d.launch(ctx, l)
+	checkoutLeft := "workspace " + ws + " is left in place"
+	if err != nil && offHost && made {
+		// No agent wrote in it, and one left with no claim could not be told from another's (untouched).
+		if rerr := os.RemoveAll(ws); rerr != nil {
+			checkoutLeft += ": " + rerr.Error()
+		} else {
+			checkoutLeft = "workspace " + ws + " is removed"
+		}
+	}
 	var kept *Kept
 	var untold *unprompted
 	switch {
 	case errors.As(err, &untold):
-		tab := "workspace " + ws + " is left in place, with its tab, pane " + untold.pane
+		tab := checkoutLeft + ", with its tab, pane " + untold.pane
 		// Before the unclaim: a run put back with no report would wait for one nobody writes.
-		if rerr := aside.restore(); rerr != nil {
+		if rerr := aside.restore(ctx); rerr != nil {
 			tab += ", without its report: " + rerr.Error()
 		}
 		if uerr := d.store().Unclaim(ctx, date, tool, prev); uerr != nil {
@@ -578,14 +633,22 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", untold.err, tab, rec.ID)
 	case errors.As(err, &kept) && kept.Running():
 		return Result{}, fmt.Errorf("%w; dispatch it again once it is idle or done", err)
-	case err != nil && left != "":
-		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", err, left, rec.ID)
+	case err != nil && unclaimed:
+		return Result{}, fmt.Errorf("%w; %s, and %s is not moved", err, checkoutLeft, rec.ID)
 	case err != nil:
 		return Result{}, err
 	}
 	res.Workspace, res.Closed, res.To, res.Pane = ws, a.closed, a.to, a.Pane
 	res.Model, res.Harness, res.Warnings = a.Model, a.Harness, a.Warnings
 	aside.discard()
+	if from != nil {
+		if brought {
+			res.Warnings = append(res.Warnings, "the run left environment "+strconv.Quote(from.Claimed)+" with what it had on its branches: anything uncommitted there is gone")
+		}
+		for _, l := range d.Environment.Remove(*from) {
+			res.Warnings = append(res.Warnings, "the run left environment "+strconv.Quote(from.Claimed)+" but "+l)
+		}
+	}
 	return res, nil
 }
 

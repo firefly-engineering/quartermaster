@@ -27,9 +27,11 @@ type ReworkRun struct {
 	// Tier and Previous pick the channel, as StageRun's.
 	Tier     string
 	Previous channel.Previous
-	// About is what the prompt says of the first implementation, after the ticket's own prompt
-	// and before ClosingRework.
-	About string
+	// GitDir and Top are the first implementation's commits, as ReviewRun's.
+	GitDir, Top string
+	// About is what the prompt says of the first implementation, whose checkout the agent finds at first,
+	// after the ticket's own prompt and before ClosingRework.
+	About func(first string) string
 	Files map[string][]byte // as StageRun's
 }
 
@@ -59,21 +61,34 @@ func (d Dispatcher) Rework(ctx context.Context, r ReworkRun) (Started, error) {
 		return none, fmt.Errorf("%s is the first implementation's checkout", ws)
 	}
 	made := false
-	out, err := d.launch(ctx, &launch{
+	l := &launch{
 		id: rec.ID, repo: r.Repo, ws: ws, claimed: rec.Environment, machine: machineOf(d.Config, rec.Machine), pane: rec.Pane, prevWS: first,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true, role: config.RoleRework,
-		readOnly: []string{first}, files: r.Files, prompt: text + "\n\n" + r.About + "\n\n" + ClosingRework(),
+		readOnly: []string{first}, files: r.Files,
 		prepare: func(channel.Resolved) (bool, error) {
 			made = true
 			if err := os.RemoveAll(ws); err != nil {
 				return false, err
+			}
+			if d.offHost(PlacedOf(rec, first)) {
+				if err := d.takeCommit(ctx, first, r.GitDir, r.Top); err != nil {
+					return false, fmt.Errorf("bringing the first implementation to %s: %w", first, err)
+				}
 			}
 			// A git clone starts on a branch: the one the prompt names, as the first's, not the
 			// checkout's name.
 			_, err := d.cloneWorkspace(ctx, d.Config.Projects.Project(r.Repo).Path, ws, j.name())
 			return false, err
 		},
-	})
+	}
+	l.claim = func(a launched) error {
+		if at := a.line.ReadOnly; len(at) > 0 {
+			first = at[0]
+		}
+		l.prompt = text + "\n\n" + r.About(first) + "\n\n" + ClosingRework()
+		return nil
+	}
+	out, err := d.launch(ctx, l)
 	if err != nil {
 		// Before prepare, ws is not this try's: an agent of an earlier one may be at work there.
 		if !made {

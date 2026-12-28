@@ -31,25 +31,19 @@ func placeOf(cfg config.Config, r *record.Record) config.Place {
 	return cfg.Place(CheckoutAt(r.WS).Repo, r.Environment)
 }
 
-// buildable refuses the environment called name when cfg has none, or it is a vm, in which no agent
-// runs yet.
-func buildable(cfg config.Config, name string) error {
-	e, ok := cfg.Environment[name]
-	switch {
-	case !ok:
+// configured refuses the environment called name when cfg has none.
+func configured(cfg config.Config, name string) error {
+	if _, ok := cfg.Environment[name]; !ok {
 		return fmt.Errorf("the configuration has no [environment.%s]: %w", name, environment.ErrNone)
-	case e.Kind == config.KindVM:
-		return fmt.Errorf("environment %q: %w", name, environment.ErrNoRuns)
 	}
 	return nil
 }
 
 // Unfit is why a new run of repo on harness cannot work where it would, nil when it can: its
-// environment, one of envs, is a vm, in which no agent runs yet, or does not allow what the project
-// needs. The harness matters only for a project that names no environment.
+// environment, one of envs, is not configured, or does not allow what the project needs. The harness matters only for a project that names no environment.
 func Unfit(cfg config.Config, envs environment.Environments, repo, harness string) error {
 	if name, _ := cfg.EnvironmentOf(repo); name != "" {
-		if err := buildable(cfg, name); err != nil {
+		if err := configured(cfg, name); err != nil {
 			return err
 		}
 	}

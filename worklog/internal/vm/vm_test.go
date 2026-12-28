@@ -21,6 +21,12 @@ import (
 // foreign are machines that are not the worklog's, though some look like it.
 var foreign = []string{"ash-devbox", "qm-agent-base", "my-qm-vm-run-1", "qm-vm-"}
 
+// testHarness is the configured harness that a guest can run, and accounts its account, with a minter.
+const testHarness = "claude"
+
+var accounts = map[string]config.Account{"claude": {ModelMinter: []string{vmtest.Mint, "model"}, GitHubMinter: []string{vmtest.Mint, "github"}},
+	"antigravity": {ModelMinter: []string{vmtest.Mint}, GitHubMinter: []string{vmtest.Mint}}}
+
 // fixture is the environment "far" on a fake holding the foreign machines, and what Build said.
 type fixture struct {
 	*vmtest.Fake
@@ -42,6 +48,7 @@ func newFixture(t *testing.T, change func(*config.Environment)) *fixture {
 	}
 	f := &fixture{Fake: vmtest.New(t, foreign...)}
 	v, err := New(config.Config{Environment: map[string]config.Environment{"far": env},
+		Harness: map[string]config.Harness{testHarness: {Kind: "claude"}, "agy": {Kind: "antigravity"}}, Account: accounts,
 		Projects: config.Projects{Root: filepath.Join(dir, "src")}}, "far",
 		Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.Host(), Dir: filepath.Join(dir, "state"), Run: f.Run, Start: f.Start,
 			AskBuilder: true,
@@ -595,12 +602,11 @@ func TestNamesAreApart(t *testing.T) {
 // Preflight says what is missing, and asks the builder only when a base has yet to be built.
 func TestPreflight(t *testing.T) {
 	t.Parallel()
-	const noRuns = "runs in a vm are not built yet"
 	check := func(f *fixture, want ...string) {
 		t.Helper()
-		ready := f.vm.Preflight(t.Context(), "claude", "agy") // the same for each, asked once
+		ready := f.vm.Preflight(t.Context(), testHarness, "agy") // agy never runs in one
 		got, warnings := ready[0].Failures, ready[0].Warnings
-		if len(ready) != 2 || !slices.Equal(ready[1].Failures, got) || len(got) != len(want) || len(warnings) != 0 {
+		if len(ready) != 2 || len(ready[1].Failures) != 0 || len(got) != len(want) || len(warnings) != 0 {
 			t.Errorf("failures %q, warnings %q, want %q", got, warnings, want)
 			return
 		}
@@ -611,21 +617,24 @@ func TestPreflight(t *testing.T) {
 		}
 	}
 	f := newFixture(t, nil)
-	check(f, "is not installed: run `worklog environment prepare far`", noRuns)
+	check(f, "is not installed: run `worklog environment prepare far`")
 	f.Edit(func(s *vmtest.State) { s.Hung = true })
-	check(f, "is not installed", "did not answer within 100ms: start it, or name another with environment.far.builders", noRuns)
+	check(f, "is not installed", "did not answer within 100ms: start it, or name another with environment.far.builders")
 	if err := f.vm.Build(t.Context(), "", func(string) {}); err == nil || !strings.Contains(err.Error(), "did not answer within") || len(f.ours(prefix)) != 0 {
 		t.Errorf("a build with that builder: %v", err)
 	}
 	f.vm.at.AskBuilder = false // as bosun's tick
-	check(f, "is not installed", noRuns)
+	check(f, "is not installed")
 	f.Edit(func(s *vmtest.State) { s.Hung = false })
 	f.build(t, "")
 	f.Forget()
-	check(f, noRuns) // with nothing else missing, bosun still holds the work
+	check(f)
 	if calls := f.Calls(); len(calls) != 1 {
 		t.Errorf("calls %q", calls)
 	}
+	f.vm.cfg.Account = map[string]config.Account{"claude": {ModelMinter: []string{"/fake/mint"}, GitHubMinter: []string{"no-minter"}}}
+	check(f, "github_minter no-minter not found on PATH")
+	f.vm.cfg.Account = accounts
 	f.vm.at.Bounds.List = 10 * time.Millisecond
 	f.Edit(func(s *vmtest.State) { s.TartHung = true })
 	check(f, "tart list: context deadline exceeded")
@@ -636,18 +645,18 @@ func TestPreflight(t *testing.T) {
 	check(newFixture(t, func(e *config.Environment) { e.SSHKey = "/nowhere/key" }), "the public half of ssh_key")
 }
 
-// The kind allows nix and every host, shares no store, and runs no agent yet: a run whose template is
-// not ready is told that first.
+// The kind allows nix and every host and keeps a run's checkout itself. A run whose template is not ready,
+// or lacks its harness, waits; one that has its guest does not.
 func TestEnvironment(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, nil)
-	if a := f.vm.Allows(); !a.Nix || a.Network != environment.NetworkOpen || a.SharedStore {
+	if a := f.vm.Allows(); !a.Nix || a.Network != environment.NetworkOpen || a.SharedStore || !a.OffHost {
 		t.Errorf("allows %+v", a)
 	}
 	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: "/ws"}
-	_, atPrepare := f.vm.Prepare(t.Context(), environment.Run{Checkout: c})
-	for what, err := range map[string]error{"asked": f.vm.ReadyFor(t.Context(), "o/r"), "at Prepare": atPrepare} {
-		if _, ok := errors.AsType[*environment.NotReadyError](err); !ok || !strings.Contains(err.Error(), "run `worklog environment prepare far o/r`") {
+	_, atPrepare := f.vm.Prepare(t.Context(), environment.Run{Checkout: c, Harness: testHarness})
+	for what, err := range map[string]error{"asked": f.vm.ReadyFor(t.Context(), c, testHarness), "at Prepare": atPrepare} {
+		if !isNotReady(err) || !strings.Contains(err.Error(), "run `worklog environment prepare far o/r`") {
 			t.Errorf("with no template, %s: %v", what, err)
 		}
 	}
@@ -655,26 +664,61 @@ func TestEnvironment(t *testing.T) {
 		t.Errorf("it built %q", got)
 	}
 	f.build(t, "o/r")
-	if err := f.vm.ReadyFor(t.Context(), "o/r"); err != nil {
+	if err := f.vm.ReadyFor(t.Context(), c, testHarness); err != nil {
 		t.Errorf("with its template: %v", err)
 	}
 	hung := f.vm
 	hung.at.Bounds.List = 10 * time.Millisecond
 	f.Edit(func(s *vmtest.State) { s.TartHung = true })
-	if err := hung.ReadyFor(t.Context(), "o/r"); err == nil || strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
+	if err := hung.ReadyFor(t.Context(), c, testHarness); err == nil || strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
 		t.Errorf("a tart that does not answer, which preparing does not help: %v", err)
 	}
 	f.Edit(func(s *vmtest.State) { s.TartHung = false })
-	if _, err := f.vm.Prepare(t.Context(), environment.Run{Checkout: c}); !errors.Is(err, environment.ErrNoRuns) {
-		t.Errorf("err %v", err)
+	template := f.ours(templatePrefix)[0]
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude", Command: "/opt/bin/other"}}
+	if err := f.vm.ReadyFor(t.Context(), c, testHarness); !isNotReady(err) || !strings.Contains(err.Error(), `has guests of o/r with no "other"`) || !strings.Contains(err.Error(), "tart delete "+template) {
+		t.Errorf("with no program of the harness's: %v", err)
 	}
-	if _, err := f.vm.Collect(c).Store(t.Context()); !errors.Is(err, environment.ErrNoRuns) {
-		t.Errorf("collect: %v", err)
+	if n := len(f.ours(guestPrefix)); n != 0 {
+		t.Errorf("%d guests were made to ask", n)
 	}
-	if left := f.vm.Remove(c); len(left) != 1 {
-		t.Errorf("left %q", left)
+	if _, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude"}}
+	if err := f.vm.ReadyFor(t.Context(), c, testHarness); err != nil {
+		t.Errorf("a run with its guest waits for a template: %v", err)
+	}
+	// Its guest's own template says what it can run, whatever trunk's would.
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude", Command: "/opt/bin/absent"}}
+	if err := f.vm.ReadyFor(t.Context(), c, testHarness); err == nil || isNotReady(err) || !strings.Contains(err.Error(), `has no "absent"`) {
+		t.Errorf("a guest with no program of the harness's: %v", err)
+	}
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude"}}
+	if left := f.vm.Remove(c); len(left) != 0 || len(f.ours(guestPrefix)) != 0 {
+		t.Errorf("left %q, machines %q", left, f.Machines())
+	}
+	// A template from before its programs were listed is made again.
+	f.build(t, "o/r")
+	template = f.ours(templatePrefix)[0]
+	if err := os.Remove(f.vm.programs(template)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.vm.ReadyFor(t.Context(), environment.Checkout{Repo: "o/r"}, testHarness); !isNotReady(err) || !strings.Contains(err.Error(), "must be made again") {
+		t.Errorf("with no list: %v", err)
+	}
+	f.build(t, "o/r")
+	if len(f.said) != 4 || !strings.Contains(f.said[1], "made before its programs were listed") {
+		t.Errorf("said %q", f.said)
 	}
 	if _, err := New(config.Config{Environment: map[string]config.Environment{"box": {Kind: config.KindPlaypen}}}, "box", Paths{}); err == nil {
 		t.Error("a playpen is a vm")
 	}
+}
+
+// isNotReady reports whether err is an environment not prepared for the project.
+func isNotReady(err error) bool {
+	_, ok := errors.AsType[*environment.NotReadyError](err)
+	return ok
 }
