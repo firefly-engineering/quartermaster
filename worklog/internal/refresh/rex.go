@@ -66,14 +66,14 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 			ref = rec.Ref.String()
 		}
 		if g.silent(rec) {
-			for _, pane := range append([]string{rec.Pane}, rec.OldPanes...) {
+			for _, pane := range append([]string{paneKey(rec)}, rec.OldPanes...) {
 				g.noteKeptTab(rec, pane, nil, true, "")
 			}
 			continue
 		}
 		finished := !rec.Open() || (rec.Kind == record.KindTriage && p.closes(rec.Ref)) || p.movesToFinished(rec.ID)
 		for _, pane := range rec.OldPanes {
-			if pane == rec.Pane {
+			if pane == rec.Pane && !g.paneAway(rec) {
 				continue // current again, by hand: never closed as an old one
 			}
 			tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
@@ -94,7 +94,7 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		}
 		tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
 		if reason != "" {
-			g.noteKeptTab(rec, rec.Pane, kept, unknown, reason)
+			g.noteKeptTab(rec, paneKey(rec), kept, unknown, reason)
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
@@ -141,7 +141,7 @@ func (p Plan) applyOldPanes(tx *record.Tx) (applied []Applied, skipped []Skipped
 			skipped = append(skipped, Skipped{Item: op.id, Reason: err.Error()})
 			continue
 		}
-		if r.Pane == op.pane || !slices.Contains(r.OldPanes, op.pane) {
+		if r.Pane == op.pane && r.PaneMachine == "" || !slices.Contains(r.OldPanes, op.pane) {
 			continue
 		}
 		r.DropOldPane(op.pane)
@@ -187,13 +187,14 @@ func (g *gatherer) server(rec *record.Record) *dispatch.Server {
 	return g.servers.On("")
 }
 
-// silentOn is the machine of rec, its pane's or its checkouts', that does not answer; "" for none.
+// silentOn is the machine of rec, its pane's or its checkouts', that does not answer; "" for none. One the
+// configuration lacks is not silent: what is there stays, as notConfigured warns, and the rest goes on.
 func (g *gatherer) silentOn(rec *record.Record) string {
-	if g.paneAway(rec) && g.servers.On(rec.PaneMachine).Why() != nil {
+	if g.paneAway(rec) && g.servers.On(rec.PaneMachine).Silent() {
 		return rec.PaneMachine
 	}
 	away := g.Run.Away != nil && (g.Run.Away(rec, rec.WS) || g.Run.Away(rec, rec.SpareWS))
-	if away && g.servers.On(rec.Machine).Why() != nil {
+	if away && g.servers.On(rec.Machine).Silent() {
 		return rec.Machine
 	}
 	return ""
@@ -202,6 +203,16 @@ func (g *gatherer) silentOn(rec *record.Record) string {
 // silent reports whether a machine of rec does not answer: nothing is known of the run, and its record is
 // left as it is.
 func (g *gatherer) silent(rec *record.Record) bool { return g.silentOn(rec) != "" }
+
+// notConfigured warns of an agent of rec on a machine the configuration no longer has, whose checkout
+// Unplaced has no line for; "" for none.
+func (g *gatherer) notConfigured(rec *record.Record) string {
+	if !rec.Open() || !g.paneAway(rec) || !g.server(rec).Unconfigured {
+		return ""
+	}
+	return fmt.Sprintf("its pane is on machine %q, which the configuration no longer has: its agent is not looked at: "+
+		"configure [machine.%s] again, or take the pane off the record", rec.PaneMachine, rec.PaneMachine)
+}
 
 // whole runs check, which judges rec, and takes back what it planned for rec when the machine rec has something
 // on stopped answering meanwhile. A run that check settled is written already, and stays.
@@ -220,7 +231,7 @@ func (g *gatherer) whole(p *Plan, rec *record.Record, check func()) {
 // Unanswered is another machine that did not answer refresh, and the records it left as they are for that. A
 // machine that stops answering midway has the ones that were not judged by then.
 type Unanswered struct {
-	Machine string   `json:"machine" jsonschema:"the configured machine, or one that records name and the configuration lacks"`
+	Machine string   `json:"machine" jsonschema:"the configured machine"`
 	Reason  string   `json:"reason" jsonschema:"what asking its rex server said"`
 	Items   []string `json:"items,omitempty" jsonschema:"the ids of the records left as they are, whose agent or checkout is there"`
 }

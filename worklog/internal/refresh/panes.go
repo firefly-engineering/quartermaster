@@ -79,7 +79,7 @@ func (s BlockedState) WaitsOnDeveloper(r *record.Record, boxed func(*record.Reco
 	if r.Blocked {
 		return true
 	}
-	since, ok := s.entries[r.ID][paneKey(r, r.Pane)]
+	since, ok := s.entries[r.ID][paneKey(r)]
 	if !ok || since.After(now) {
 		return false
 	}
@@ -97,7 +97,7 @@ func (s BlockedState) Untimed(r *record.Record, boxed func(*record.Record) bool)
 	if !s.kept || r == nil || r.Blocked || !SandboxedUnattended(boxed, r) {
 		return false
 	}
-	_, ok := s.entries[r.ID][paneKey(r, r.Pane)]
+	_, ok := s.entries[r.ID][paneKey(r)]
 	return !ok
 }
 
@@ -174,7 +174,7 @@ func (g *gatherer) panes(ctx context.Context, recs []*record.Record, p *Plan) {
 			}
 			byPane[at.Machine] = on
 		}
-		key := paneKey(rec, rec.Pane)
+		key := paneKey(rec)
 		if on == nil || g.silent(rec) {
 			if since, ok := old.Entries[rec.ID][key]; ok {
 				next.set(rec.ID, key, since)

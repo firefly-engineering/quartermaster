@@ -201,6 +201,22 @@ func TestUnblockRedCheck(t *testing.T) {
 	}
 }
 
+// The status of a pane here says nothing of the item whose pane, of the same id, is on another machine.
+func TestUnblockPaneOnAnotherMachine(t *testing.T) {
+	t.Parallel()
+	it := inReview("o/r", "r-5", 5)
+	it.Dispatch.Machine, it.Dispatch.PaneMachine = "shirka", "shirka"
+	n := &notes{day: worklog.Day{Items: []worklog.Item{it}}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1")}}, checks: map[string][]automerge.Check{"sha1": {red("lint")}}}
+	ag := &agents{status: map[string]string{"s/r-5": "working"}}
+	if _, err := unblockPass(t, n, rv, ag, trackertest.New(t), 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.log) == 0 || n.log[0] != "dispatch r-5 fresh instruction" || ag.calls != 0 {
+		t.Errorf("log %q, %d calls of rex", n.log, ag.calls)
+	}
+}
+
 // TestUnblockOncePerEvidence runs two passes over the same evidence: the second reads the first's
 // record from the note and does nothing; a push then makes the same red check new.
 func TestUnblockOncePerEvidence(t *testing.T) {

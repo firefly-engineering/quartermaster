@@ -139,4 +139,5 @@ Refresh, jump, attention and preflight work across machines since
 - **The worklog does the holding, not bosun**, which knows no machine: it raises the events, and leaves the runs of a
   project with another machine in its pool to the dispatch. A triage works on this machine, and is held as before.
 - **Silence is no evidence.** A record of a machine that does not answer is left whole by that refresh, its issue's state included, so
-  that nothing is settled from half of what is known.
+  that nothing is settled from half of what is known. A machine the configuration lacks is not silent: that does not end by
+  itself, so its records follow their issues, keep their pane and checkout, and are warned of.

@@ -49,6 +49,10 @@ func TestPaneMachine(t *testing.T) {
 	if r.SetPane("p1", "shirka"); r.Blocked {
 		t.Error("blocked in another machine's pane")
 	}
+	r.OldPanes = []string{"p1"} // this machine's
+	if r.SetPane("p1", "shirka"); !slices.Equal(r.OldPanes, []string{"p1"}) {
+		t.Errorf("old panes %q", r.OldPanes)
+	}
 	b, err := r.Bytes()
 	if err != nil {
 		t.Fatal(err)

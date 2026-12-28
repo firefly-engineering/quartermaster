@@ -1121,8 +1121,9 @@ An item is unblocked when all of these hold:
   its checkout. An item with no checkout is the developer's, or a session's, and is left alone;
 - its worker is not `working` or `blocked` in rex (spec §9.2). bosun reads rex's agents, by the
   marker's pane, before it calls GitHub, and skips such an item without a word, so it is no
-  action. The worklog refuses the dispatch of a running worker too, and that guard is the one
-  that holds when rex is not on bosun's `PATH`;
+  action. It reads this machine's alone, so of a pane on another (`pane_machine`) it knows
+  nothing. The worklog refuses the dispatch of a running worker too, and that guard is the one
+  that holds then, and when rex is not on bosun's `PATH`;
 - it has an open PR, from the repo itself, not a fork. Its PRs are those whose head branches its
   record holds in `branches`, which the publisher writes. With none recorded, a batch's are those
   on its members' branches (`issue-<N>`, a Linear identifier), and any other item's is the one on

@@ -12,9 +12,11 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -183,16 +185,62 @@ func TestMachineLostMidway(t *testing.T) {
 }
 
 // A machine that is configured is asked though no record is on it, and one a record names that is not
-// configured never answers.
+// configured is none that does not answer: it is warned of.
 func TestMachinesAsked(t *testing.T) {
 	t.Parallel()
 	v, _, _, rec := twoMachines(t, rex.Agent{Status: rex.Idle}, rex.Agent{Status: rex.Idle})
 	rec.Machines["mute"] = rex.Client{Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("down") }}
 	v.add("lost", "state: IN_PROGRESS\nkind: issue\npane: "+samePane+"\npane_machine: gone\n")
-	un := v.gather(rec).Unanswered()
-	if len(un) != 2 || un[0].Machine != "gone" || !strings.Contains(un[0].Reason, "no [machine.gone]") || !slices.Equal(un[0].Items, []string{"lost"}) ||
-		un[1].Machine != "mute" || len(un[1].Items) != 0 {
+	plan := v.gather(rec)
+	if un := plan.Unanswered(); len(un) != 1 || un[0].Machine != "mute" || len(un[0].Items) != 0 {
 		t.Errorf("unanswered %+v", un)
+	}
+	if w := plan.Warnings(); len(w) != 1 || !strings.HasPrefix(w[0], "lost: ") || !strings.Contains(w[0], "configure [machine.gone] again") {
+		t.Errorf("warnings %q", w)
+	}
+}
+
+// The records of a machine the configuration lacks follow their issue, and keep what they have there; each is
+// warned of once.
+func TestMachineNotConfigured(t *testing.T) {
+	t.Parallel()
+	v, rxHere, _, rec := twoMachines(t, rex.Agent{Name: "r-1", Status: rex.Blocked}, rex.Agent{Status: rex.Idle})
+	rec.Environment = environment.Set{Default: environmenttest.New(t), Away: func(m string) bool { return m != "" }}
+	rec.Projects = config.Projects{Root: "/src"}
+	gh := &fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("CLOSED", "NOT_PLANNED", "")}}}
+	rec.Tracker = tracker.NewGitHub(gh.run)
+	const gone = "kind: issue\npane: " + samePane + "\nmachine: gone\npane_machine: gone\nenvironment: none\n"
+	v.add("closed", "state: IN_REVIEW\nref: o/r#1\nws: /work/o/r/issue-1\n"+gone)
+	v.add("working", "state: IN_PROGRESS\nws: /work/o/r/issue-2\n"+gone)
+	for range 2 { // the second finds the first DROPPED
+		plan := v.gather(rec)
+		if _, _, err := v.apply(plan); err != nil {
+			t.Fatal(err)
+		}
+		if w := plan.Warnings(); len(plan.Unanswered()) != 0 || len(w) != 2 || !strings.HasPrefix(w[0], "closed: ") || !strings.HasPrefix(w[1], "working: ") {
+			t.Errorf("unanswered %+v, warnings %q", plan.Unanswered(), w)
+		}
+		c, w := v.get("closed"), v.get("working")
+		if c.State != note.Dropped || c.Pane != samePane || c.WS == "" {
+			t.Errorf("closed: %+v", c)
+		}
+		if w.State != note.InProgress || w.Pane != samePane || w.WS == "" || w.Blocked {
+			t.Errorf("working: %+v", w)
+		}
+	}
+	if w := rxHere.Writes(); w != "" {
+		t.Errorf("here %q", w)
+	}
+}
+
+// An old pane is this machine's, though the record's pane on another has the same id: its tab closes.
+func TestOldPaneOfTheSameID(t *testing.T) {
+	t.Parallel()
+	v, rxHere, rxThere, rec := twoMachines(t, rex.Agent{Name: "gone-on", Status: rex.Idle}, rex.Agent{Name: "r-1", Status: rex.Working})
+	v.add("r-1", "state: IN_PROGRESS\nkind: issue\npane: "+samePane+"\npane_machine: shirka\nold_panes: ["+samePane+"]\n")
+	v.run(rec)
+	if r := v.get("r-1"); len(r.OldPanes) != 0 || r.Pane != samePane || rxThere.Writes() != "" {
+		t.Errorf("pane %q, old %q, there %q, here %q", r.Pane, r.OldPanes, rxThere.Writes(), rxHere.Writes())
 	}
 }
 

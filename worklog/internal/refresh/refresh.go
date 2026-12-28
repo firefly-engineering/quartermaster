@@ -14,7 +14,8 @@
 //
 // A record's pane is asked about on the rex server of the machine that has it, and its checkouts removed on
 // theirs (ADR 0033). The records of a machine that does not answer are left as they are, whatever other
-// evidence there is, and [Plan.Unanswered] names it (rex.go).
+// evidence there is, and [Plan.Unanswered] names it (rex.go). Those of a machine the configuration lacks
+// follow their issue or PR, and keep the pane and the checkout there, with a warning.
 //
 // The evidence, per record that is not DONE or DROPPED:
 //
@@ -346,7 +347,11 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 	}
 	var batches, triagePanes []*record.Record
 	for _, rec := range recs {
-		for _, line := range g.deps().Unplaced(rec) {
+		lines := g.deps().Unplaced(rec)
+		if line := g.notConfigured(rec); line != "" && len(lines) == 0 {
+			lines = []string{line}
+		}
+		for _, line := range lines {
 			p.warnings = append(p.warnings, rec.ID+": "+line)
 		}
 		if rec.Batch != "" {
@@ -354,7 +359,7 @@ func (r Reconciler) Gather(ctx context.Context, recs []*record.Record) Plan {
 		}
 		if g.silent(rec) {
 			g.left[rec.ID] = true
-			g.noteKeptTab(rec, rec.Pane, nil, true, "")
+			g.noteKeptTab(rec, paneKey(rec), nil, true, "")
 			continue
 		}
 		switch rec.Kind {
@@ -671,7 +676,7 @@ func (g *gatherer) release(ctx context.Context, p *Plan, m move, rec *record.Rec
 	if rec.Pane != "" {
 		tab, kept, reason := g.closeTab(ctx, rec)
 		if reason != "" {
-			g.noteKeptTab(rec, rec.Pane, kept, kept == nil, reason)
+			g.noteKeptTab(rec, paneKey(rec), kept, kept == nil, reason)
 			return m, reason
 		}
 		m.Pane, m.Tab = rec.Pane, tab

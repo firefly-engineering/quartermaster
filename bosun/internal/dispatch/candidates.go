@@ -49,20 +49,21 @@ func (r *run) triaging(ctx context.Context, it worklog.Item) bool {
 	if it.Kind != vocab.KindTriage || it.Marker().Pane == "" {
 		return false
 	}
-	if r.Agents == nil {
+	if !r.sees(it.Marker()) {
 		return true
 	}
-	busy, err := r.running(ctx, it.Marker().Pane)
+	busy, err := r.running(ctx, it.Marker())
 	return err != nil || busy
 }
 
-// stopped reports whether the agent in pane is known from rex to have stopped (neither working
-// nor blocked). With no rex or no pane, nothing is known, and it returns false.
-func (r *run) stopped(ctx context.Context, pane string) (bool, error) {
-	if r.Agents == nil || pane == "" {
+// stopped reports whether the agent in the pane of at is known from rex to have stopped (neither
+// working nor blocked). With no rex, no pane or one on another machine, nothing is known, and it returns
+// false.
+func (r *run) stopped(ctx context.Context, at vocab.Marker) (bool, error) {
+	if !r.sees(at) {
 		return false, nil
 	}
-	busy, err := r.running(ctx, pane)
+	busy, err := r.running(ctx, at)
 	return !busy && err == nil, err
 }
 
@@ -73,7 +74,7 @@ func (r *run) stopped(ctx context.Context, pane string) (bool, error) {
 // record, as the worklog wrote it when it moved it, and whether it did.
 func (r *run) stalledTriage(ctx context.Context, it worklog.Item, ref string) (_ worklog.Item, moved bool, err error) {
 	pane := it.Marker().Pane
-	stopped, err := r.stopped(ctx, pane)
+	stopped, err := r.stopped(ctx, it.Marker())
 	if err != nil || !stopped {
 		return it, false, err
 	}

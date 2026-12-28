@@ -317,11 +317,12 @@ func (rec *recorder) part(repo string) worklog.Part {
 	return worklog.Part{Repo: repo, N: rec.n, Kind: PartKind, Title: rec.title, Icon: PartIcon, Body: rec.body}
 }
 
-// running reports whether the agent in pane is working or blocked: the states spec §9.2 never
+// running reports whether the agent in the pane of at is working or blocked: the states spec §9.2 never
 // dispatches over. The worklog refuses such a dispatch too; knowing here keeps the pass from
-// calling GitHub for it, or reporting it as an attempt.
-func (r *run) running(ctx context.Context, pane string) (bool, error) {
-	if pane == "" || r.Agents == nil {
+// calling GitHub for it, or reporting it as an attempt. The agents are this machine's: of a pane on another,
+// whose id may be another pane's here, nothing is known, and the worklog's refusal alone holds.
+func (r *run) running(ctx context.Context, at vocab.Marker) (bool, error) {
+	if !r.sees(at) {
 		return false, nil
 	}
 	if r.statuses == nil {
@@ -331,8 +332,13 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 		}
 		r.statuses = s
 	}
-	st := r.statuses[pane]
+	st := r.statuses[at.Pane]
 	return st == rex.Working || st == rex.Blocked, nil
+}
+
+// sees reports whether bosun can ask rex about the pane of at.
+func (r *run) sees(at vocab.Marker) bool {
+	return at.Pane != "" && at.PaneMachine == "" && r.Agents != nil
 }
 
 // unblock is step 2 of ADR 0015, before any pick: it re-dispatches `fresh`, into its own
@@ -428,7 +434,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		if !r.Backoff.Due(key) {
 			continue // unchanged at its last check: not due, and no call is made for it
 		}
-		busy, err := r.running(ctx, it.Marker().Pane)
+		busy, err := r.running(ctx, it.Marker())
 		if err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
 			return
