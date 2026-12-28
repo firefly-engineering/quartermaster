@@ -225,6 +225,27 @@ func TestBoxedByTheRecord(t *testing.T) {
 	}
 }
 
+// A checkout is away by its machine, whichever of its record's two it is and whether or not the other is
+// left; only a run's own is one to publish.
+func TestAwayByTheCheckout(t *testing.T) {
+	t.Parallel()
+	const own, spare = "/ws/o/r/issue-1+rework", "/ws/o/r/issue-1"
+	cfg := config.Config{Machine: map[string]config.Machine{"shirka": {Rex: "shirka"}, "here": {}}}
+	for _, c := range []struct {
+		ws, spare, machine, ask string
+		away, published         bool
+	}{
+		{own, spare, "shirka", own, true, true}, {own, spare, "shirka", spare, true, true},
+		{"", spare, "shirka", spare, true, false}, {"", spare, "unknown", spare, true, false},
+		{"", spare, "here", spare, false, false}, {"", spare, "", spare, false, false}, {"", "", "shirka", "", false, false},
+	} {
+		r := &record.Record{AgentRun: record.AgentRun{WS: c.ws, SpareWS: c.spare, Machine: c.machine, Environment: environment.None}}
+		if away, published := Away(cfg, r, c.ask), Published(cfg, r); away != c.away || published != c.published {
+			t.Errorf("%+v: away %v, published %v", c, away, published)
+		}
+	}
+}
+
 // An open run holds a place of the environment it was claimed in, and none of the one its project
 // names since.
 func TestCapCountsTheRecordedEnvironment(t *testing.T) {

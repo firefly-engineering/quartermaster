@@ -45,7 +45,7 @@ func configVerb(args []string, stderr io.Writer, h host) int {
 	}
 	// What a dispatch would refuse is refused here; only what an environment allows is asked of it,
 	// so its programs are not looked for.
-	envs := environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} }, vm.Paths{})
+	envs := environments(cfg, hosttools.Tools{}, func(string) sandbox.Paths { return sandbox.Paths{} }, vm.Paths{}, nil, "")
 	if errs := dispatch.CheckEnvironments(cfg, envs); len(errs) > 0 {
 		for _, err := range errs {
 			_, _ = fmt.Fprintln(stderr, "worklog config check:", err)

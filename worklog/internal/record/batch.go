@@ -46,7 +46,7 @@ func (tx *Tx) Claim(id, summary, date string, mark func(*Record)) ([]*Record, er
 		if err := m.Claim("dispatched in batch "+id, date); err != nil {
 			return nil, err
 		}
-		m.SetPane("") // a session's, from an earlier send: the member's worker is the batch's
+		m.SetPane("", "") // a session's, from an earlier send: the member's worker is the batch's
 		if err := tx.Update(m); err != nil {
 			return nil, err
 		}

@@ -242,11 +242,11 @@ func joinReasons(reasons ...string) string {
 	return strings.Join(out, "; ")
 }
 
-// has reports whether rec has a run to look at. Its worker is sandboxed (Settings.Boxed), so it
+// has reports whether rec has a run to look at. It is published from outside (Settings.Published), so its worker
 // reports through its checkout's report file, and rec is in progress, or waiting in a phase whose report is read
 // again (vocab.PhaseTraits).
 func (d Deps) has(rec *record.Record) bool {
-	return d.Boxed != nil && d.Boxed(rec) && readsReport(rec)
+	return d.Published != nil && d.Published(rec) && readsReport(rec)
 }
 
 // readsReport reports whether rec is at a point where its worker's report would be read.
@@ -286,6 +286,10 @@ func (d Deps) unplaced(rec *record.Record, ws string) string {
 	case rec.State == note.InProgress || rec.State == note.Waiting:
 		held, until = "its report is not read, its changes are not published and its checkout cannot be removed", "the run is finished"
 	}
+	if d.away(rec, ws) {
+		return fmt.Sprintf("its run is on machine %q, which the configuration no longer has: %s: configure [machine.%s] again until %s",
+			rec.Machine, held, rec.Machine, until)
+	}
 	return fmt.Sprintf("its run was claimed in environment %q, which the configuration no longer has, or cannot build: "+
 		"%s: configure [environment.%s] again until %s", name, held, name, until)
 }
@@ -294,7 +298,7 @@ func (d Deps) unplaced(rec *record.Record, ws string) string {
 // key, does not say where it works, or the environment it names was made the host. No refresh reads its report or publishes its changes. It is
 // told by what only a sandboxed run leaves, a report not applied yet or a wait on the publisher. "" for any other.
 func (d Deps) unboxed(ctx context.Context, rec *record.Record) string {
-	if d.Boxed == nil || rec.WS == "" || rec.Environment == environment.None || d.Boxed(rec) {
+	if d.Published == nil || rec.WS == "" || rec.Environment == environment.None || d.Published(rec) {
 		return ""
 	}
 	switch open := rec.State == note.InProgress || rec.State == note.Waiting; {
@@ -354,7 +358,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 	if reworking(rec) && r.refused && !r.unchecked {
 		stopped := true
 		if rec.Pane != "" {
-			s, _ := d.worker(ctx, rec.Pane, rec.WS)
+			s, _ := d.worker(ctx, rec)
 			stopped = s.summary != ""
 		}
 		if stopped {
@@ -381,7 +385,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 			// later refresh.
 			var stopped stop
 			if rec.Pane != "" {
-				if stopped, _ = d.worker(ctx, rec.Pane, rec.WS); stopped.summary == "" {
+				if stopped, _ = d.worker(ctx, rec); stopped.summary == "" {
 					break
 				}
 			}
@@ -396,7 +400,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 			o.resumed("report received")
 		case r.refused && rec.Pane != "":
 			// A worker that stopped on a bad report surfaces why, and reportWasRefused keeps reading it.
-			if stopped, _ := d.worker(ctx, rec.Pane, rec.WS); stopped.summary != "" {
+			if stopped, _ := d.worker(ctx, rec); stopped.summary != "" {
 				o.resumed("report received")
 				o.refusedReport(r.reason, stopped.refusedWorker(rec.Pane))
 				return settled(o)
@@ -499,7 +503,7 @@ func (d Deps) stopped(ctx context.Context, rec *record.Record, refused string, r
 	if rec.Pane == "" || rec.WS == "" || rec.State != note.InProgress {
 		return nil
 	}
-	s, reason := d.worker(ctx, rec.Pane, rec.WS)
+	s, reason := d.worker(ctx, rec)
 	if s.summary == "" {
 		res.Why = joinReasons(res.Why, reason)
 		return nil
@@ -560,7 +564,7 @@ func changed(was, r *record.Record) string {
 		return "its summary changed"
 	case was.Ref != (note.Ref{}) && r.Ref.String() != was.Ref.String():
 		return fmt.Sprintf("its ref changed from %s", was.Ref)
-	case r.WS != was.WS || r.Pane != was.Pane:
+	case r.WS != was.WS || r.Pane != was.Pane || r.PaneMachine != was.PaneMachine:
 		return "its marker changed"
 	case r.Report != was.Report:
 		return "its report changed"

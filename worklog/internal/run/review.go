@@ -1,14 +1,18 @@
 package run
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -114,7 +118,7 @@ func (d Deps) reviewerStopped(ctx context.Context, rec *record.Record) (string, 
 	if rec.Pane == "" {
 		return "its pane is not recorded", nil
 	}
-	stopped, reason := d.worker(ctx, rec.Pane, rec.WS)
+	stopped, reason := d.worker(ctx, rec)
 	if stopped.summary == "" && strings.HasPrefix(reason, "rex: ") {
 		return "", errors.New(reason)
 	}
@@ -152,10 +156,41 @@ func (d Deps) review(ctx context.Context, rec *record.Record, members []*record.
 			return "", err
 		}
 	}
-	return d.Review(ctx, dispatch.ReviewRun{
-		ID: rec.ID, Repo: p.repo, WS: rec.WS, Environment: rec.Environment, Pane: rec.Pane, GitDir: p.gitDir, Top: top, Diff: diff, Docs: docs, Tier: stage.Tier, Answered: answered,
-		Prompt: reviewPrompt(p.repo, rec.WS, tickets, fork, top, docs, changes, commits, step.Final),
-	})
+	run := dispatch.ReviewRun{ID: rec.ID, Repo: p.repo, WS: rec.WS, Environment: rec.Environment, Pane: rec.Pane, PaneMachine: rec.PaneMachine,
+		GitDir: p.gitDir, Top: top,
+		Diff: diff, Docs: docs, Tier: stage.Tier, Answered: answered}
+	if d.away(rec, rec.WS) {
+		run.Machine = rec.Machine
+		if run.Tree, err = d.makeReviewTree(ctx, p, dispatch.PlacedOf(rec, rec.WS), top); err != nil {
+			return "", fmt.Errorf("a copy of the run's commits for the reviewer: %w", err)
+		}
+	}
+	run.Prompt = reviewPrompt(p.repo, cmp.Or(run.Tree, rec.WS), tickets, fork, top, docs, changes, commits, step.Final)
+	return d.Review(ctx, run)
+}
+
+// reviewTree is where the reviewer of run, on another machine, reads its files here. No publisher's
+// repository is there, as no owner's name starts with a dot.
+func (d Deps) reviewTree(run environment.Placed) string {
+	return filepath.Join(d.PublisherDir, ".review", filepath.FromSlash(run.Repo), run.Name)
+}
+
+// makeReviewTree makes reviewTree anew, the files of commit top and no repository: jj writes them, which
+// runs neither a hook nor a filter that the commit could name.
+func (d Deps) makeReviewTree(ctx context.Context, p *project, run environment.Placed, top string) (string, error) {
+	if d.PublisherDir == "" {
+		return "", errNoPublisherDir
+	}
+	dir := d.reviewTree(run)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	done, err := d.scratch(ctx, p.dir, "qm-review-"+run.Name, dir, top)
+	if err != nil {
+		return "", err
+	}
+	done()
+	return dir, errors.Join(os.RemoveAll(filepath.Join(dir, ".jj")), os.RemoveAll(filepath.Join(dir, ".git")))
 }
 
 // diff is the changes fork..top in gitDir, as a later stage's agent is given them.

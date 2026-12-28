@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
@@ -20,12 +21,17 @@ import (
 )
 
 // pooled gives o/r a pool of shirka, a Linux machine reached by rex, and ash, this one, a Mac, and
-// has it accept only the host; o/r#11 carries labels. asked is each call made on shirka's server.
+// has it accept only the host; o/r#11 carries labels. The fixture's harness is one that shirka can take,
+// but a dispatch there gets no further than chosen: nothing reaches it from here (goesThere). asked is each call made on shirka's server.
 func (f *fixture) pooled(t *testing.T, labels ...string) (asked func() int) {
 	t.Helper()
 	f.d.Config.Machine = map[string]config.Machine{
-		"shirka": {Rex: "shirka", Capabilities: []string{"linux", "nix", "host"}},
+		"shirka": {Rex: "shirka", WorkspaceRoot: "/work", Capabilities: []string{"linux", "nix", "host"}},
 		"ash":    {Capabilities: []string{"macos", "nix", "host", "playpen"}},
+	}
+	if f.d.Config.Harness["glm"].Kind == "omp" {
+		f.d.Config.Harness["glm"] = config.Harness{Kind: quota.KindClaude}
+		f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
 	}
 	f.d.Config.Dispatch.NeedsLabelPrefix = config.DefaultNeedsLabelPrefix
 	p := f.d.Config.Projects.Repos["o/r"]
@@ -51,6 +57,11 @@ func (f *fixture) pooled(t *testing.T, labels ...string) (asked func() int) {
 	return func() int { mu.Lock(); defer mu.Unlock(); return n }
 }
 
+// goesThere reports whether err is that of a dispatch that chose shirka.
+func goesThere(err error) bool {
+	return err != nil && !errors.Is(err, ErrBusy) && strings.Contains(err.Error(), `machine "shirka" cannot be reached from here`)
+}
+
 // silence has shirka's server answer nothing.
 func (f *fixture) silence() {
 	run := f.d.Host.Rex.Run
@@ -69,7 +80,7 @@ func (f *fixture) machine(name string, edit func(*config.Machine)) {
 }
 
 // An issue's label sends its run to the machine of the pool that has what it names, which the record
-// keeps, and the others are not even asked. One that goes to another machine is refused as not built.
+// keeps, and the others are not even asked.
 func TestFreshGoesWhereItsLabelNeeds(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -87,7 +98,7 @@ func TestFreshGoesWhereItsLabelNeeds(t *testing.T) {
 	f = newFixture(t)
 	f.pooled(t, "needs:linux")
 	_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
-	if !errors.Is(err, ErrElsewhere) || errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), `machine "shirka"`) || f.started() || f.records(t) != f.initial {
+	if !goesThere(err) || f.started() || f.records(t) != f.initial {
 		t.Errorf("err %v, started %v", err, f.started())
 	}
 }
@@ -151,7 +162,7 @@ func TestFreshMachinesBusy(t *testing.T) {
 	f.running(t, "r-1")
 	f.machine("ash", func(m *config.Machine) { m.Max = 1 })
 	before := f.records(t)
-	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !errors.Is(err, ErrElsewhere) {
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); !goesThere(err) {
 		t.Errorf("err %v, want the full one passed over for shirka", err)
 	}
 	f.silence()
@@ -331,8 +342,18 @@ func TestPlaceChoosesUnderTheLocks(t *testing.T) {
 		}
 		return run(ctx, args...)
 	}
+	if at, err = f.d.place(t.Context(), j, ""); err != nil || at.machine != "shirka" {
+		t.Fatalf("placed on %q: %v; want shirka chosen, as ash filled up meanwhile", at.machine, err)
+	}
+	if !free("ash") || free("shirka") {
+		t.Error("the chosen machine is not held, or the other is")
+	}
+	at.release()
+	p := f.d.Config.Projects.Repos["o/r"]
+	p.Pool, p.Isolation = []string{"shirka"}, nil
+	f.d.Config.Projects.Repos["o/r"] = p
 	if _, err := f.d.place(t.Context(), j, ""); !errors.Is(err, ErrElsewhere) {
-		t.Errorf("err %v, want shirka chosen, as ash filled up meanwhile", err)
+		t.Errorf("err %v, want a host nobody accepted refused", err)
 	}
 	if !free("ash") || !free("shirka") {
 		t.Error("a refusal leaves a machine held")

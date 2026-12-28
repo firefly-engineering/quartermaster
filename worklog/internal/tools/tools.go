@@ -40,6 +40,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/ritual"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
@@ -84,6 +85,8 @@ type Deps struct {
 	// Beadwork is the private trackers of the projects that have one (ADR 0017), each synced
 	// around its reads and writes; nil when no project has one.
 	Beadwork *tracker.SyncedBeadwork
+	// Machines are the configured machines that are not this one, by name (ADR 0033).
+	Machines map[string]machine.Machine
 	// Environment is where a sandboxed run's agent works (ADR 0032); required.
 	Environment environment.Environments
 	// Format runs a project's formatter, argv looked up on PATH, in dir, for the publisher (spec
@@ -467,7 +470,7 @@ func (d Deps) engine() *engine.Engine {
 
 // dispatcher starts work on records (spec §9.2). Every dispatcher of the tools is this one.
 func (d Deps) dispatcher() dispatch.Dispatcher {
-	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags, Environment: d.Environment, Tracker: d.router(), TempDir: d.TempDir}
+	dd := dispatch.Dispatcher{Config: d.Config, Meter: d.Meter, Engine: d.engine(), Host: d.Host, Exe: d.Exe, ClosingFlags: d.ClosingFlags, Environment: d.Environment, Tracker: d.router(), TempDir: d.TempDir, Machines: d.Machines}
 	if d.Beadwork != nil { // a nil *SyncedBeadwork in the interface would not be nil
 		dd.Beadwork = d.Beadwork
 	}

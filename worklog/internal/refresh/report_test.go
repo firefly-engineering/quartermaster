@@ -3,6 +3,7 @@ package refresh
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -47,7 +50,7 @@ func boxedBy(harnesses map[string]config.Harness) func(*record.Record) bool {
 
 func sandboxedReconciler(t *testing.T) Reconciler {
 	return Reconciler{Rex: rextest.New(t).Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
-		Run: run.Settings{Boxed: boxedBy(map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}})}}
+		Run: run.Settings{Published: boxedBy(map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}})}}
 }
 
 // The runs are settled once and reported among the other changes in record-id order, a batch
@@ -296,5 +299,39 @@ func TestRefreshRemovesTheSpareCheckout(t *testing.T) {
 	applied, _ = v.run(rec)
 	if r := v.get("r-1"); r.State != note.Done || r.WS != "" || len(applied) != 1 || applied[0].Workspace != own {
 		t.Fatalf("applied %+v, record %+v", applied, r)
+	}
+}
+
+// A rework's spare checkout on another machine, all its record has left once the run's own is removed or the
+// record is reopened, is removed there, and stays on the record until it is.
+func TestRefreshRemovesTheSpareCheckoutElsewhere(t *testing.T) {
+	t.Parallel()
+	const spare = "/ws/o/r/issue-1"
+	for name, fm := range map[string]string{"published": "state: IN_REVIEW\npr: o/r#5\nphase: published\n", "reopened": "state: TODO\n"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVault(t)
+			v.add("r-1", fm+"kind: issue\nref: o/r#1\nmachine: shirka\nspare_environment: none\nspare_ws: "+spare+"\n")
+			here, there := environmenttest.New(t), environmenttest.New(t)
+			cfg := config.Config{Machine: map[string]config.Machine{"shirka": {Rex: "shirka"}}}
+			rec := Reconciler{Rex: rextest.New(t).Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
+				Tracker:     tracker.NewGitHub((&fake{t: t, keyOf: ghKey(t), replies: map[string]reply{"o/r#1": {out: issue("OPEN", "", "")}}}).run),
+				Environment: environment.Set{Default: here, Away: cfg.Elsewhere, Elsewhere: map[string]environment.Environment{"shirka": there}}}
+			rec.Run.Away = func(r *record.Record, ws string) bool { return dispatch.Away(cfg, r, ws) }
+
+			there.Leave("machine shirka is not reachable")
+			applied, skipped := v.run(rec)
+			if r := v.get("r-1"); r.SpareWS != spare || r.Machine != "shirka" || len(applied) != 0 || !strings.Contains(fmt.Sprint(skipped), "not reachable; retried next refresh") {
+				t.Fatalf("not reachable: applied %+v, skipped %+v, record %+v", applied, skipped, r)
+			}
+			there.Leave()
+			applied, _ = v.run(rec)
+			if r := v.get("r-1"); r.SpareWS != "" || r.Machine != "" || len(applied) != 1 || applied[0].Workspace != spare {
+				t.Fatalf("applied %+v, record %+v", applied, r)
+			}
+			if got := there.Removed(); len(got) != 2 || got[1].Path != spare {
+				t.Errorf("removed there: %+v", got)
+			}
+		})
 	}
 }

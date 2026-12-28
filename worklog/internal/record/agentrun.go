@@ -18,7 +18,10 @@ import (
 // run unless one of them keeps it. The run package fills in what a run comes to.
 type AgentRun struct {
 	Pane string // the dispatch marker: the pane last sent to; SetPane changes it
-	WS   string // the dispatch marker: a fresh dispatch's workspace
+	// PaneMachine is the configured machine whose rex server has Pane, by its name, when it is another
+	// than this one; "" is this one. It is not always Machine: the reviewer of a run elsewhere works here.
+	PaneMachine string
+	WS          string // the dispatch marker: a fresh dispatch's workspace
 	// Environment is the one the run was claimed in, whatever the configuration says since: its name,
 	// environment.BySandbox or environment.None. "" is a session's, or a record from before the key,
 	// whose environment is the configuration's to say (config.Config.Place). It is known while WS is
@@ -155,11 +158,11 @@ func (a *AgentRun) Refuse(gate, reviewerStopped string, f *runlog.Refusal) {
 func (a *AgentRun) Turn(s Stage) { a.Stage = s }
 
 // StartRework has a second implementer work in ws, in the run's environment: the first's checkout is
-// the spare from then, and its report the rework's to answer for.
-func (a *AgentRun) StartRework(ws string) {
+// the spare from then, and its report the rework's to answer for. heads is Rework.Heads.
+func (a *AgentRun) StartRework(ws, heads string) {
 	a.SpareWS, a.WS = a.WS, ws
 	a.SpareEnvironment = a.Environment
-	a.Rework, a.Report = &runlog.Rework{Report: a.Report}, ""
+	a.Rework, a.Report = &runlog.Rework{Report: a.Report, Heads: heads}, ""
 }
 
 // BackToFirst returns the run to its first implementation, with rw what became of the rework. The
@@ -196,8 +199,22 @@ func (a *AgentRun) endKeeping() {
 	a.Earlier = earlier[max(0, len(earlier)-maxEarlier):]
 	if settled {
 		a.Rework = rework
+		a.unpin()
 	}
 }
+
+// unpin has an agent go on with the run's changes, which are then no longer the first implementation's as
+// its rework began.
+func (a *AgentRun) unpin() {
+	if a.Rework != nil && a.Rework.Heads != "" {
+		rw := *a.Rework
+		rw.Heads = ""
+		a.Rework = &rw
+	}
+}
+
+// Respond has a new agent answer the run's review, in its checkout.
+func (a *AgentRun) Respond() { a.unpin() }
 
 // reopen leaves nothing of the run but its spare checkout, with that one's environment and machine, its follow-ups, and, when the PR it
 // published is still open, its branches and history.
@@ -254,6 +271,9 @@ func (a *AgentRun) settle(open bool) {
 		if a.Phase != PhaseRefusedReport && !a.AwaitsPublisher() {
 			a.Gate = ""
 		}
+	}
+	if a.Pane == "" {
+		a.PaneMachine = ""
 	}
 	a.settlePlaces()
 	if !open || a.Pane == "" {
@@ -340,6 +360,7 @@ func (a *AgentRun) clone() AgentRun {
 // before `phase` and `gate` were keys.
 func (a *AgentRun) decode(m *yaml.Node, str func(key string) string, summary string) (err error) {
 	a.Pane, a.WS, a.SpareWS = str(KeyPane), str(KeyWS), str(KeySpareWS)
+	a.PaneMachine = str(KeyPaneMachine)
 	a.Environment, a.SpareEnvironment = str(KeyEnvironment), str(KeySpareEnv)
 	a.Machine = str(KeyMachine)
 	a.Model, a.Harness = str(KeyModel), str(KeyHarness)

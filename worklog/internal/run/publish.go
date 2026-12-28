@@ -151,6 +151,9 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 	if err != nil {
 		return step, false, err
 	}
+	if err := tampered(rec, facts); err != nil {
+		return step, false, err
+	}
 	judged := rec // the record as publish.Next sees it
 	if o.report != "" {
 		judged = rec.Clone()
@@ -192,6 +195,9 @@ func (d Deps) publishRun(ctx context.Context, o *outcome, rec *record.Record, me
 			return step, false, fmt.Errorf("dispatching the rework: %w", err)
 		}
 		o.agent = &agent
+		if d.away(rec, rec.WS) {
+			o.heads = headsOfChanges(facts)
+		}
 	case publish.DoRespond:
 		agent, err := d.respond(ctx, judged, members, p.repo, step.Read.Items, step.Round)
 		if err != nil {
@@ -362,7 +368,7 @@ func (d Deps) deliver(ctx context.Context, o *outcome, p *project, judged *recor
 		}
 	}
 	if pol.Format != nil {
-		if err := d.format(ctx, p.dir, judged.WS, pol.Format, base, prefix, changes); err != nil {
+		if err := d.format(ctx, p.dir, judged, pol.Format, base, prefix, changes); err != nil {
 			return err
 		}
 		if local, err = headsOf(jj, false); err != nil {
@@ -811,20 +817,57 @@ func (d Deps) diffStat(ctx context.Context, gitDir, fork, top string) ([]runlog.
 	return paths, lines, nil
 }
 
+// errNoPublisherDir is a run on another machine with nowhere here for its commits' working copies.
+var errNoPublisherDir = errors.New("no state directory for the working copies of a run on another machine: set HOME or XDG_STATE_HOME")
+
+// scratch adds to the jj repository project a workspace called name at rev, in dir, made anew, and
+// returns a cleanup that forgets it and abandons its working-copy commit; dir is the caller's to remove.
+func (d Deps) scratch(ctx context.Context, project, name, dir, rev string) (done func(), err error) {
+	jj := func(args ...string) (string, error) {
+		b, err := d.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
+		return string(b), err
+	}
+	if err := signing.Retry(ctx, func() error {
+		// A crashed run's, or a first try's that half made it.
+		_, _ = jj("workspace", "forget", name)
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+		_, err := d.JJ(ctx, "-R", project, "workspace", "add", "--name", name, "-r", rev, dir)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return func() {
+		id, err := jj("log", "--no-graph", "-r", name+"@", "-T", "commit_id")
+		_, _ = jj("workspace", "forget", name)
+		if err == nil && strings.TrimSpace(id) != "" {
+			_, _ = jj("abandon", strings.TrimSpace(id))
+		}
+	}, nil
+}
+
 // format runs the project's formatter, argv, on each change, bottom first, in a scratch jj
-// workspace of the change made beside the run's checkout, and squashes its edits into the change.
+// workspace of the change made beside rec's checkout (in PublisherDir for one on another machine), and squashes its edits into the change.
 // `{trunk}` in a word is a scratch workspace of trunk, so the formatter is configured from merged
 // code, never from the change. A formatter that fails is a refusal.
-func (d Deps) format(ctx context.Context, project, ws string, argv []string, base, prefix string, changes []publish.Change) error {
+func (d Deps) format(ctx context.Context, project string, rec *record.Record, argv []string, base, prefix string, changes []publish.Change) error {
 	if d.Format == nil {
 		return &publish.Refusal{Gate: gateFormat, Reason: "no formatter runner"}
 	}
-	_, _, run := dispatch.SplitCheckout(ws)
+	owner, repo, run := dispatch.SplitCheckout(rec.WS)
+	beside := filepath.Dir(rec.WS)
+	if d.away(rec, rec.WS) { // that is a path of the other machine's
+		if d.PublisherDir == "" {
+			return errNoPublisherDir
+		}
+		beside = filepath.Join(d.PublisherDir, ".format", owner, repo)
+	}
 	// The run may have no checkout on the host, nor a directory for one.
-	if err := os.MkdirAll(filepath.Dir(ws), 0o755); err != nil {
+	if err := os.MkdirAll(beside, 0o755); err != nil {
 		return err
 	}
-	scratch, err := os.MkdirTemp(filepath.Dir(ws), "."+run+"-publish-")
+	scratch, err := os.MkdirTemp(beside, "."+run+"-publish-")
 	if err != nil {
 		return err
 	}
@@ -833,29 +876,10 @@ func (d Deps) format(ctx context.Context, project, ws string, argv []string, bas
 		b, err := d.signingJJ(ctx, append([]string{"-R", project, "--ignore-working-copy"}, args...)...)
 		return string(b), err
 	}
-	// checkout adds a workspace named qm-publish-<run>-<what> at rev, and returns its directory
-	// and a cleanup that forgets it and abandons its working-copy commit.
 	checkout := func(what, rev string) (string, func(), error) {
-		wsName := "qm-publish-" + run + "-" + what
 		dir := filepath.Join(scratch, what)
-		if err := signing.Retry(ctx, func() error {
-			// A crashed run's, or a first try's that half made it.
-			_, _ = jj("workspace", "forget", wsName)
-			if err := os.RemoveAll(dir); err != nil {
-				return err
-			}
-			_, err := d.JJ(ctx, "-R", project, "workspace", "add", "--name", wsName, "-r", rev, dir)
-			return err
-		}); err != nil {
-			return "", nil, err
-		}
-		return dir, func() {
-			id, err := jj("log", "--no-graph", "-r", wsName+"@", "-T", "commit_id")
-			_, _ = jj("workspace", "forget", wsName)
-			if err == nil && strings.TrimSpace(id) != "" {
-				_, _ = jj("abandon", strings.TrimSpace(id))
-			}
-		}, nil
+		done, err := d.scratch(ctx, project, "qm-publish-"+run+"-"+what, dir, rev)
+		return dir, done, err
 	}
 	words := argv
 	for _, w := range argv {

@@ -72,9 +72,17 @@ isolation = ["playpen"]
 			t.Errorf("%s: works in %q, boxed %v", c.repo, p.Name, p.Boxed("claude"))
 		}
 	}
-	// The harnesses a machine declares, and all of them for one that declares none.
-	if a, b := cfg.Candidate("ash").Harnesses, cfg.Candidate("shirka").Harnesses; !slices.Equal(a, []string{"claude"}) || !slices.Equal(b, []string{"claude", "pi"}) {
-		t.Errorf("runs start on %q and %q", a, b)
+	// The harnesses a machine declares, and all of them for one that declares none; but on another
+	// machine than this, those alone that can be handed their tokens there.
+	bare := cfg
+	bare.Machine = map[string]Machine{"ash": {}}
+	if a, b, c := cfg.Candidate("ash").Harnesses, bare.Candidate("ash").Harnesses, cfg.Candidate("shirka").Harnesses; !slices.Equal(a, []string{"claude"}) || !slices.Equal(b, []string{"claude", "pi"}) || !slices.Equal(c, []string{"claude"}) {
+		t.Errorf("runs start on %q, %q and %q", a, b, c)
+	}
+	for name, want := range map[string]bool{"": false, "ash": false, "shirka": true, "gone": true} {
+		if got := cfg.Elsewhere(name); got != want {
+			t.Errorf("a run on %q is elsewhere: %v", name, got)
+		}
 	}
 	if a, b := cfg.ClaimOf("o/r", KindPlaypen), cfg.ClaimOf("o/r", KindHost); a != "box" || b != environment.None {
 		t.Errorf("claims %q and %q", a, b)
@@ -99,25 +107,50 @@ func TestNoMachines(t *testing.T) {
 	}
 }
 
+// Stages go with a host that is another machine's alone: its runs are published from here, as those in a
+// boundary are, and only a bare run on this machine goes through none.
+func TestStagesOnAnotherHost(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"that machine alone": pools + "[projects.\"o/r\"]\npool = [\"shirka\"]\nisolation = [\"host\"]\n",
+		"its owner's":        pools + "[projects.\"o/*\"]\npool = [\"shirka\"]\nisolation = [\"host\"]\n[projects.\"o/r\"]\n",
+		"a playpen here, the host there": strings.Replace(pools, `"playpen", "host", "claude"`, `"playpen", "claude"`, 1) +
+			"[projects.\"o/r\"]\npool = [\"ash\", \"shirka\"]\nisolation = [\"playpen\", \"host\"]\n",
+	} {
+		cfg, err := Load(Options{Home: home, Config: write(t, body+"stages = { rework = {}, review = {} }\n")})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if st := cfg.StagesFor("o/r"); st.Rework == nil || st.Review == nil {
+			t.Errorf("%s: stages %+v", name, st)
+		}
+	}
+}
+
 func TestMachineErrors(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ body, want string }{
-		"unknown capability":     {"[machine.x]\nrex = \"x\"\ncapabilities = [\"gpu\"]\n", `machine."x".capabilities: "gpu" is not a capability the worklog knows; want one of linux, macos, x86_64, aarch64, nix, playpen, vm, host, claude, pi`},
-		"a capability twice":     {"[machine.x]\nrex = \"x\"\ncapabilities = [\"nix\", \"nix\"]\n", `"nix" is listed twice`},
-		"unknown key":            {"[machine.x]\ncpus = 3\n", "cpus"},
-		"bad name":               {"[machine.X]\nrex = \"x\"\n", "a machine name"},
-		"a second main machine":  {"[machine.x]\n", `machine."x".rex is not set, nor is machine."ash".rex`},
-		"one host twice":         {"[machine.x]\nrex = \"shirka\"\n", `machine."shirka" is that host already`},
-		"a flag for a host":      {"[machine.x]\nrex = \"-S\"\n", "want the label of a rex host"},
-		"negative max":           {"[machine.x]\nrex = \"x\"\nmax = -1\n", "max is -1"},
-		"a harness by its name":  {"[harness.linux]\nkind = \"omp\"\n", `"linux" is a capability of a machine already`},
-		"unknown machine":        {"[projects.\"o/r\"]\npool = [\"ash\", \"elm\"]\n", `projects."o/r".pool: "elm" names no [machine.elm] table`},
-		"a machine twice":        {"[projects.\"o/r\"]\npool = [\"ash\", \"ash\"]\n", `"ash" is listed twice`},
-		"unknown isolation":      {"[projects.\"o/r\"]\nisolation = [\"box\"]\n", `projects."o/r".isolation: "box" is not an isolation the worklog knows; want one of playpen, vm, host`},
-		"no isolation":           {"[projects.\"o/r\"]\nisolation = []\n", "isolation is empty"},
-		"a vm of no environment": {"[projects.\"o/r\"]\nisolation = [\"vm\"]\nenvironment = \"box\"\n", `"vm" needs the project's environment`},
-		"stages, and the host":   {"[projects.\"o/r\"]\nisolation = [\"playpen\", \"host\"]\nstages = { review = {} }\n", `its isolation lists "host"`},
-		"label prefix":           {"[dispatch]\nneeds_label_prefix = \"a\\nb\"\n", "dispatch.needs_label_prefix"},
+		"unknown capability":                 {"[machine.x]\nrex = \"x\"\ncapabilities = [\"gpu\"]\n", `machine."x".capabilities: "gpu" is not a capability the worklog knows; want one of linux, macos, x86_64, aarch64, nix, playpen, vm, host, claude, pi`},
+		"a capability twice":                 {"[machine.x]\nrex = \"x\"\ncapabilities = [\"nix\", \"nix\"]\n", `"nix" is listed twice`},
+		"unknown key":                        {"[machine.x]\ncpus = 3\n", "cpus"},
+		"bad name":                           {"[machine.X]\nrex = \"x\"\n", "a machine name"},
+		"a second main machine":              {"[machine.x]\n", `machine."x".rex is not set, nor is machine."ash".rex`},
+		"one host twice":                     {"[machine.x]\nrex = \"shirka\"\n", `machine."shirka" is that host already`},
+		"a flag for a host":                  {"[machine.x]\nrex = \"-S\"\n", "want the label of a rex host"},
+		"negative max":                       {"[machine.x]\nrex = \"x\"\nmax = -1\n", "max is -1"},
+		"a harness by its name":              {"[harness.linux]\nkind = \"omp\"\n", `"linux" is a capability of a machine already`},
+		"unknown machine":                    {"[projects.\"o/r\"]\npool = [\"ash\", \"elm\"]\n", `projects."o/r".pool: "elm" names no [machine.elm] table`},
+		"a machine twice":                    {"[projects.\"o/r\"]\npool = [\"ash\", \"ash\"]\n", `"ash" is listed twice`},
+		"unknown isolation":                  {"[projects.\"o/r\"]\nisolation = [\"box\"]\n", `projects."o/r".isolation: "box" is not an isolation the worklog knows; want one of playpen, vm, host`},
+		"no isolation":                       {"[projects.\"o/r\"]\nisolation = []\n", "isolation is empty"},
+		"a vm of no environment":             {"[projects.\"o/r\"]\nisolation = [\"vm\"]\nenvironment = \"box\"\n", `"vm" needs the project's environment`},
+		"stages, and the host":               {"[projects.\"o/r\"]\nisolation = [\"playpen\", \"host\"]\nstages = { review = {} }\n", `its isolation lists "host", which this machine, in its pool, offers`},
+		"stages, and the host here or there": {"[projects.\"o/r\"]\npool = [\"shirka\", \"ash\"]\nisolation = [\"host\"]\nstages = { rework = {} }\n", `which this machine, in its pool, offers`},
+		"a relative directory":               {"[machine.x]\nrex = \"x\"\nworkspace_root = \"~/w\"\n", `machine."x".workspace_root "~/w": want the absolute path`},
+		"the whole machine":                  {"[machine.x]\nrex = \"x\"\nworkspace_root = \"/\"\n", "want the absolute path of a directory"},
+		"a directory above it":               {"[machine.x]\nrex = \"x\"\nworkspace_root = \"/w/../x\"\n", "want the absolute path of a directory"},
+		"label prefix":                       {"[dispatch]\nneeds_label_prefix = \"a\\nb\"\n", "dispatch.needs_label_prefix"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -126,7 +159,20 @@ func TestMachineErrors(t *testing.T) {
 			}
 		})
 	}
+	rooted := strings.Replace(pools, "[machine.ash]\n", "[machine.ash]\nworkspace_root = \"/w\"\n", 1)
+	if _, err := Load(Options{Home: home, Config: write(t, rooted)}); err == nil || !strings.Contains(err.Error(), "machine.\"ash\".workspace_root is for a machine with a rex host") {
+		t.Errorf("err %v, want this machine's directory refused", err)
+	}
 	bare := strings.Replace(pools, "github_minter = [\"mint\"]\n", "", 1)
+	for stage, want := range map[string]string{
+		"review = {}":                    "stages.review: no model that may run tier quality-review has a channel on a harness that playpen can run",
+		"rework = { tier = \"design\" }": "stages.rework: no model that may run tier design has a channel on a harness that can work on another machine",
+	} {
+		body := bare + "[projects.\"o/r\"]\npool = [\"shirka\"]\nisolation = [\"host\"]\nstages = { " + stage + " }\n"
+		if _, err := Load(Options{Home: home, Config: write(t, body)}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err %v, want %q", err, want)
+		}
+	}
 	if _, err := Load(Options{Home: home, Config: write(t, bare+"[projects.\"o/r\"]\nisolation = [\"playpen\"]\n")}); err == nil || !strings.Contains(err.Error(), "a playpen, which its isolation accepts, can run") {
 		t.Errorf("err %v, want no channel for its playpen", err)
 	}

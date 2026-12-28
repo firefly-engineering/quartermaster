@@ -67,7 +67,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 	}
 	byPane := map[string]*record.Record{}
 	for _, r := range rs {
-		if r.Pane != "" {
+		if r.Pane != "" && !d.paneAway(r) { // rex here may have another pane of that id
 			byPane[r.Pane] = r
 		}
 	}
@@ -93,8 +93,8 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		}
 		v := InSessionView{Pane: a.Pane, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
 		if r, ok := byPane[a.Pane]; ok {
-			if !blocked.WaitsOnDeveloper(r, d.boxed, now, after) {
-				if blocked.Untimed(r, d.boxed) {
+			if !blocked.WaitsOnDeveloper(r, d.published, now, after) {
+				if blocked.Untimed(r, d.published) {
 					out.Warnings = append(out.Warnings, fmt.Sprintf("pane %s of %s reports blocked and no refresh has timed it yet: it is listed once a refresh has seen it blocked longer than [refresh] blocked_after; if this lasts, refresh is not running or cannot write blocked-panes.json", a.Pane, r.ID))
 				}
 				continue

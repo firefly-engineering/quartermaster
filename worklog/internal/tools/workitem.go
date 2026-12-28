@@ -348,7 +348,7 @@ func applyFields(r *record.Record, in ItemUpsertInput, ref tracker.Ref) error {
 		}
 		// A triage's agent is of no use to another kind: refresh closes its tab.
 		if r.Kind == record.KindTriage && record.Kind(in.Kind) != record.KindTriage && r.WS == "" {
-			r.SetPane("")
+			r.SetPane("", "")
 		}
 		r.Kind = record.Kind(in.Kind)
 	}

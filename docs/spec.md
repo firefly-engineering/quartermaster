@@ -137,7 +137,8 @@ capabilities = ["macos", "aarch64", "nix", "playpen", "host", "claude"]  # what 
 max = 3                         # optional: the most runs with an agent running there at once; 0 or absent is no cap
 
 [machine.shirka]
-rex = "shirka"                  # the label of a rex host (no run goes to another machine yet)
+rex = "shirka"                  # the label of a rex host
+workspace_root = "/home/you/quartermaster" # the directory there for its runs' checkouts: an absolute path, on that machine
 capabilities = ["linux", "x86_64", "nix", "host", "claude"]
 max = 3
 
@@ -338,7 +339,7 @@ Its `kind` is one of three:
   when absent. What else it takes stays where it is: a harness's `sandbox_args`, `sandbox_command` and
   `sandbox_toolchain`, its account's minters, a project's `sandbox_checkout` and `sandbox_devshell`.
 - `host`: no boundary. The agent runs as the developer, publishes its own work, and goes through no
-  optional stage. It has no key of its own.
+  optional stage; on another machine than this one it is published from here instead, and goes through them all (below). It has no key of its own.
 - `vm`: a virtual machine for each run, a Linux guest of [Tart](https://tart.run)'s, with nix inside and
   an open network ([§9.2]): what runs there can send its two tokens anywhere, so it is a weaker boundary
   than playpen ([ADR 0032]). It runs harnesses of kind `claude` alone. Its keys are `base`,
@@ -461,7 +462,8 @@ dispatch whose environment lacks a need is refused before anything is made.
 loads such a config, so one project's mistake does not stop the others' work.
 
 A **machine** ([ADR 0033]) is `[machine.<name>]`, a place runs happen: `rex`, the label of the rex host that
-reaches it, absent for this machine, which one table at most is; its `capabilities`, declared and never
+reaches it, absent for this machine, which one table at most is; for any other its `workspace_root`, the
+absolute path of the directory there that holds its runs' checkouts; its `capabilities`, declared and never
 probed; and `max`, the most runs with an agent running there, whatever their environments and projects,
 counted as an environment's are. A reviewer always works on this machine and holds a place there, none on its
 run's. A project's `pool` lists the machines its runs may go to, and its `isolation` the kinds of environment it accepts,
@@ -497,12 +499,22 @@ The machine's name goes on the record as `machine` ([§4.5]), and the run stays 
 machine, whose cap alone is asked, and a new `fresh` dispatch of a record with a checkout left goes to the
 machine that has it, in the pool still or not and whatever else its project's table says by now, and is
 refused when that one can no longer take it. A run whose
-machine is configured no longer cannot be sent back, and counts as one on this machine meanwhile. **No run goes to another machine
-yet**: a dispatch that chooses one is refused, naming
-[#727](https://github.com/firefly-engineering/quartermaster/issues/727), and makes nothing.
+machine is configured no longer cannot be sent back, and counts as one on this machine meanwhile.
 
-`worklog config check` names each project whose needs no machine of its pool could give, and each with a tier no
-machine of its pool has a harness for. It warns of each machine on which a
+**On another machine a run works on its bare host alone** for now, which its project must accept by name: a
+dispatch that chooses one is refused, and makes nothing, when the project has no `isolation`, or would get
+`playpen` or `vm` there. It starts only on a `claude` harness whose account has both minters: its agent has no
+playpen to authenticate it, so it is handed minted tokens in its environment, which an `antigravity` one,
+whose token is playpen's proxy's to give, cannot be. The harness must be installed on that machine, on the
+`PATH` of its rex tabs. Such a run goes through its project's stages as a sandboxed one does, which a bare run on
+this machine does not. So a project with a `rework` or a `review` stage may accept `host` only when this machine is not in
+its pool or does not declare `host`, whatever the project needs: any other config does not load. A record whose checkout was left on this
+machine's host goes back to it all the same, and that run goes through none. [§9.2] says how the run is made, collected and removed.
+
+`worklog config check` names each project whose needs no machine of its pool could give, each with a tier no
+machine of its pool has a harness for, and each whose runs another machine would isolate by anything but `host`: a
+dispatch there is refused rather than given the next isolation. It names each machine with a `rex` and no
+`workspace_root` too. It warns of each machine on which a
 project's own `needs` cost its runs a boundary that its `isolation` prefers to `host` and the machine offers.
 
 `[dispatch.unattended_label_prefixes]`, optional, maps each unattended agent role — the stage names
@@ -553,8 +565,10 @@ implementing and publishing always, and those a project's or an owner's `stages`
 running when its table is there, and a review also for a run claimed with one, below (a repo's `stages` replaces its owner's; an inherited
 `publish.review`, below, still counts). The optional stages are `rework` and `review` (§9.2). The
 rework's `tier` is its second implementer's, the record's own by default; one that is set needs a
-channel that is sandboxed for the project, by its environment or by a harness that sets `sandbox`. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
-may run it needs such a channel too. Its `rounds`, 2 by default and at
+channel that is sandboxed for the project, by its environment or by a harness that sets `sandbox`, or, for a project
+whose `isolation` accepts another machine's `host`, one that can work there. The review's `tier`, `quality-review` by default, is the reviewer's, so a model that
+may run it needs a channel that is sandboxed for the project too, or, for a project that accepts another machine's `host`,
+one playpen can run. Its `rounds`, 2 by default and at
 least 1, caps the reviews of a run: a response (§9.2) may follow every review but the last, which
 only blocks when an earlier one was answered (the final review, §9.2). Its `docs` are the design documents
 the reviewer is given, files or directories relative to the repository's root, `DESIGN.md`,
@@ -615,7 +629,7 @@ After merging, each of these is a load error:
   configured, a harness has the name of another capability;
 - a project's or owner's `pool` names no `[machine.<name>]`, or one twice; its `isolation` is empty, has an
   unknown or repeated kind, has `vm` with no `environment` of that kind, or has `host` for runs with a `rework` or a
-  `review` stage;
+  `review` stage when this machine is in the pool and offers `host` (with no `[machine.<name>]` of its own, it does);
 - a project's or owner's runs may be isolated by `playpen`, by its environment or its `isolation`, which leaves a tier with no channel in its
   perimeter that playpen can run, or its environment is of kind `host` and its runs have a `rework` or a `review`
   stage (`stages = {}` turns off an owner's, but not its deprecated `publish.review`);
@@ -977,6 +991,7 @@ no view shows. Code: `worklog/internal/record`.
 | `next` | positive integer | a pin: the rank among the hand-ranked records of *Next* ([§4.6]); absent when not pinned |
 | `run` | URL | the record's action link, which runs `worklog send` for it ([§9.1]); every open record has one on a vault with Shell commands, while Obsidian's surface is on ([ADR 0022]) |
 | `pane`, `ws` | string | the dispatch's: the pane its prompt was last sent to, `<session_id>/<block_id>` in rex, and a `fresh` dispatch's checkout ([§9]) |
+| `pane_machine` | string | the configured machine whose rex server has `pane`, written with it by the launch that opened it, and dropped with it. Absent for a pane on this machine, which that of a reviewer always is, whatever `machine` says |
 | `old_panes` | list | the panes of triage agents the record no longer uses, whose tabs `refresh` has yet to close ([ADR 0027]). A record of kind `triage` with no `ws` adds its `pane` here, in the same write, when a reopen clears it, a send or a claim replaces it, or its `kind` changes (which clears `pane`); a pane that is `pane` again leaves the list |
 | `environment` | string | where the run of a `fresh` dispatch was claimed ([§3]): an environment's name, `+sandbox` or `+none`, written with `ws` in the same write and dropped with it. Absent for a session's work, and on a record from before the key, whose run follows the config |
 | `machine` | string | the configured machine the run of a `fresh` dispatch was claimed on ([§3]), by its name, written with `ws` in the same write. A rework is made there too, so it is `spare_ws`'s as well and is dropped with the last of the two checkouts. Absent when this machine has no name, for a session's work, and on a record from before the key: the run is then on this machine |
@@ -986,7 +1001,7 @@ no view shows. Code: `worklog/internal/record`.
 | `phase` | one of the run phases below | how far the worker's **run** has got ([ADR 0028]); absent with no run |
 | `stage` | `implement`, `rework`, `review`, `respond` or `publish` | which agent's turn the run is at ([ADR 0029](adr/0029-a-run-goes-through-stages-and-every-loop-is-counted-in-code.md)); absent with no run |
 | `review_owed` | boolean | `true` when the sandboxed run was claimed with a review stage, which it keeps whatever the config says later ([§3]). Written by a `fresh` dispatch's claim, a send back's also for a run refused at its review or answering one; absent on a run claimed with none, a session's, and a record from before the key, whose review is the config's to say |
-| `rework` | mapping | the run's rework ([§9.2]): `outcome` (`reworked`, `kept-first` or `refused`; absent while it works), `reason` (why the first was kept, or the report refused) and `report` (the first implementation's applied report hash). Absent with none. One with an `outcome` outlives a claim, so it may be an earlier run's |
+| `rework` | mapping | the run's rework ([§9.2]): `outcome` (`reworked`, `kept-first` or `refused`; absent while it works), `reason` (why the first was kept, or the report refused), `report` (the first implementation's applied report hash) and, on another machine, `heads` (the commits of its changes as the rework began, bottom first, separated by a space; dropped once an agent goes on with them). Absent with none. One with an `outcome` outlives a claim, so it may be an earlier run's |
 | `spare_ws` | string | the run's other checkout beside `ws`, the one a rework left unused; `refresh` removes it once the run is published or the record finished, and a claim keeps it |
 | `spare_environment` | string | `environment` for `spare_ws`: where the run that made that checkout was claimed, which a claim in another environment leaves as it is; dropped with `spare_ws` |
 | `review_round` | number | how many reviewers the run has been given, one review each: what caps the loop of review and respond ([§9.2]); absent with none |
@@ -1071,7 +1086,7 @@ in the code (`record.AgentRun`), and its methods alone decide what each event ke
 
 | Event | Kept |
 |---|---|
-| claim | the marker, `environment` and `machine` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, and the history (below) |
+| claim | the marker (`pane` with its `pane_machine`, `ws`, `model`, `harness`, `session`, `account`), `environment` and `machine` (until the dispatch sets its own), `spare_ws` with its `spare_environment`, `branches`, `forced`, `followups`, and the history (below) |
 | unclaim | all of it, as before the claim |
 | change of `state`, still open | all but the `phase`, with its `gate`, `reviewer_stopped` and `refusal`; `awaiting` and `review` stay, unless the record moves to `WAITING` to ask |
 | close, published | all but `forced`, `blocked` and `unattended` |
@@ -1622,7 +1637,7 @@ the order of their names, with the same second look at its record, counts the ru
 keeps the chosen machine's lock alone, from before its channel and its preflight until its record is claimed,
 or it fails. So a machine that filled up meanwhile is passed over for another that is free. A dispatch waits
 while another starts a run on a capped machine it could go to as well; pools with none in common never wait
-for each other.
+for each other. A run the publisher sends back to be rebased takes none of them, and goes on where it is.
 
 A `refresh` settles the runs while it gathers its evidence, before the mutation that writes the
 rest, so it may make several commits; it reports them all together. One that fails part way
@@ -1982,6 +1997,51 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      reported with the cleanup's own, if that failed too. A directory that was there before is
      never removed: it is the refusal above.
 
+     **On another machine** ([§3], [ADR 0033]) everything of the run is made there, through its rex server
+     alone, and nothing is installed there: the machine needs git, jj for a jj project, and the harness. Its paths
+     are in the machine's `workspace_root`: the checkout at `<owner>/<repo>/<name>`, and a directory of the
+     run's own, only its user's to read, at `.runs/<owner>/<repo>/<name>`.
+     - **The checkout** is always a clone of its own, whatever the project's `sandbox_checkout`. A git bundle of
+       trunk's history, and nothing else of the project's store, is made here, copied there and fetched into a new
+       repository, whose `origin` is the same HTTPS URL as a sandboxed clone's, with any user or password taken out of
+       it. `refs/quartermaster/trunk` keeps the commit it was made at. It is made in the run's
+       directory and moved to its place last, so one that is there is whole: a machine that stops answering midway leaves
+       none that a later dispatch would go on in. One used again gets origin's branches as a
+       bundle and loses its last report, as a sandboxed one does; of one sent back to be rebased the report is
+       set aside there, as one here is.
+     - **The launch** mints the account's tokens here, by playpen's minter contract, and writes them to `tokens` in the
+       run's directory, mode 0600, beside `launch`, a script that reads them into
+       `CLAUDE_CODE_OAUTH_TOKEN` and `GH_TOKEN`, deletes the file, and becomes the harness, with all its arguments, in
+       the checkout. The script's path is all the tab is typed, so no token is in a command line or a scrollback. A token is not renewed:
+       a run that outlives it fails at its next request. A launch that fails has the file removed.
+     - **The run is a published one**, though its agent works in no boundary: it writes its report, and is
+       collected, reviewed and published as a sandboxed run is. The harness gets neither `sandbox_args` nor
+       `sandbox_command`.
+     - **Its commits come back** as a bundle of at most 256 MiB, without the history this machine is known to have. git
+       is never run in the checkout, whose configuration and hooks are the agent's: a bare repository made in the run's directory
+       fetches from it by its path, which runs none of them, and the bundle is made of that one; none of these
+       gits reads the machine's own configuration either. The report comes back through a copy with a bound, never
+       through a link. The agent has the rights of the machine's user, so git itself, the shell and `PATH` there are
+       trusted, and what comes back is judged here by the publisher's gates.
+     - **A reviewer works here**, in a playpen, over a copy of the collected commits' files.
+     - **A rework** is told not to write in the first implementation's checkout, and nothing there keeps it from it, as a
+       playpen or a guest does. So the record keeps the commits of the first's changes as the rework began
+       (`rework.heads`): a run that goes back to the first is refused at gate *bookmarks*, which no `--force`
+       passes, when they are others by then, and says so. Sending it back has its agent answer for what is there.
+     - **Its removal** deletes the checkout and the run's directory there, after its commits were taken in. A rework's
+       `spare_ws` is removed there too, by the record's `machine`, also once `ws` is dropped or the record is reopened, and stays
+       on the record until it is. Each path must be the one this
+       dispatch makes for that run in `workspace_root`, and no directory above it a link, or nothing is deleted.
+     - **A machine that does not answer** fails nothing: what was to be collected or removed says "not reachable",
+       and the next `refresh` tries again. So does one that stops answering midway: each look at the checkout, list of its refs, report
+       or removal is given up after 2 minutes, and the bundle of its commits after 10, each with as long as its cleaning up takes, so
+       it does not hold the run lock. What starts an agent there is bounded alike, a rework, a response or a send-back being
+       started under that lock: each look, call of its rex or set of files after 2 minutes, a clone or a bundle of
+       origin's branches after 10. The agent is then not started, and the next `refresh` tries again.
+     - `refresh`, `attention` and `jump` do not ask another machine's rex yet
+       ([#728](https://github.com/firefly-engineering/quartermaster/issues/728)): a worker there is not known to have
+       stopped, its tab stays open, and its checkout with it, and `jump` refuses its pane.
+
      A dispatch again, as after an escalation (step 9), reuses that checkout, so the new agent
      starts on the last one's work. Before creating anything, the project's workspace
      included, when the record has
@@ -2015,7 +2075,7 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
      `command` (or `kind`) and `args` of the channel the item's tier resolves to inside the
      project's perimeter (§9.1 step 2), the harness's `args` first, then the channel's; a record
      that ran before keeps its channel while it is inside the perimeter and available, as an
-     unblock needs. The claim writes `pane`, `ws`, `environment`, `machine`, `model` and `harness`
+     unblock needs. The claim writes `pane` with its `pane_machine`, `ws`, `environment`, `machine`, `model` and `harness`
      together. The name is the first of `<repo>-<N>`, `<repo>-<N>-2`,
      `<repo>-<N>-3`, … (`<repo>-<item-id>`, … for a batch; `<repo>-<team>-<n>`, … for a Linear
      ref, its identifier lowercased; `<repo>-bw-a1b2`, … for a private task, its id lowercased) that no live agent has as its

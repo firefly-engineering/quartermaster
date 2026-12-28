@@ -51,6 +51,11 @@ type Set struct {
 	// Reviews is the name of the environment that reviews the runs of the one called name, "" being
 	// Default for either; nil is each its own.
 	Reviews func(name string) string
+	// Away reports whether a run whose record keeps machine is on another machine than this one; nil is
+	// that none is. Elsewhere is the environment of the runs on each such machine, by its name: a run
+	// there works in that one, however it is isolated, and is reviewed here all the same.
+	Away      func(machine string) bool
+	Elsewhere map[string]Environment
 }
 
 var _ Environments = Set{}
@@ -84,9 +89,19 @@ func (s Set) names(c Placed) (own, reviewer string) {
 
 // For implements Environments.
 func (s Set) For(c Placed) (Environment, error) {
+	if s.away(c) {
+		e := s.Elsewhere[c.Machine]
+		if e == nil {
+			return nil, fmt.Errorf("machine %q: %w", c.Machine, ErrNone)
+		}
+		return e, nil
+	}
 	own, _ := s.names(c)
 	return s.Named(own)
 }
+
+// away reports whether the run in c is on another machine than this one: its paths are then none here.
+func (s Set) away(c Placed) bool { return s.Away != nil && s.Away(c.Machine) }
 
 // Reviewer implements Environments.
 func (s Set) Reviewer(c Placed) (Environment, error) {
@@ -94,7 +109,7 @@ func (s Set) Reviewer(c Placed) (Environment, error) {
 	return s.Named(reviewer)
 }
 
-// Missing implements Runs.
+// Missing implements Runs. A run on another machine is in its machine's, whatever its claim names.
 func (s Set) Missing(c Placed) error {
 	_, err := s.For(c)
 	return err
@@ -102,19 +117,16 @@ func (s Set) Missing(c Placed) error {
 
 // Collect implements Runs: with no environment, each method of what it returns says so.
 func (s Set) Collect(c Placed) Collected {
-	own, reviewer := s.names(c)
-	if own == reviewer {
-		return s.collect(own, c.Checkout)
+	collect := func(e Environment, err error) Collected {
+		if err != nil {
+			return Uncollected(err)
+		}
+		return e.Collect(c.Checkout)
 	}
-	return reviewedApart{Collected: s.collect(own, c.Checkout), reviewer: s.collect(reviewer, c.Checkout)}
-}
-
-func (s Set) collect(name string, c Checkout) Collected {
-	e, err := s.Named(name)
-	if err != nil {
-		return Uncollected(err)
+	if own, reviewer := s.names(c); own == reviewer && !s.away(c) {
+		return collect(s.Named(own))
 	}
-	return e.Collect(c)
+	return reviewedApart{Collected: collect(s.For(c)), reviewer: collect(s.Reviewer(c))}
 }
 
 // Rest implements Runs.
@@ -128,20 +140,17 @@ func (s Set) Rest(ctx context.Context, c Placed) error {
 
 // Remove implements Runs.
 func (s Set) Remove(c Placed) []string {
-	own, reviewer := s.names(c)
-	left := s.remove(own, c.Checkout)
-	if reviewer != own {
-		left = append(left, s.remove(reviewer, c.Checkout)...)
+	remove := func(e Environment, err error) []string {
+		if err != nil {
+			return []string{fmt.Sprintf("not what its environment keeps of it: %v", err)}
+		}
+		return e.Remove(c.Checkout)
+	}
+	left := remove(s.For(c))
+	if own, reviewer := s.names(c); own != reviewer || s.away(c) {
+		left = append(left, remove(s.Reviewer(c))...)
 	}
 	return left
-}
-
-func (s Set) remove(name string, c Checkout) []string {
-	e, err := s.Named(name)
-	if err != nil {
-		return []string{fmt.Sprintf("not what its environment keeps of it: %v", err)}
-	}
-	return e.Remove(c)
 }
 
 // reviewedApart is the work of a run whose reviewer works in another environment than its own.

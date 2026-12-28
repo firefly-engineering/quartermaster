@@ -39,7 +39,14 @@ func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason
 // agent, under dispatch.CloseTab's guards. It returns the tab it closed, "" when the pane or its
 // tab was gone already; or why the pane stays, for this refresh, or for good when its agent was
 // renamed.
-func (g *gatherer) closeTab(ctx context.Context, pane, ws string) (tab string, kept *dispatch.Kept, reason string) {
+//
+// A pane on another machine stays, and so does what waits for its tab: this rex does not know it, and
+// that machine's is not asked yet (https://github.com/firefly-engineering/quartermaster/issues/728).
+func (g *gatherer) closeTab(ctx context.Context, rec *record.Record) (tab string, kept *dispatch.Kept, reason string) {
+	if g.paneAway(rec) {
+		return "", nil, fmt.Sprintf("its tab, pane %s, is on machine %s: refresh does not close one there yet", rec.Pane, rec.PaneMachine)
+	}
+	pane, ws := rec.Pane, rec.WS
 	tab, err := dispatch.CloseTab(ctx, g.Rex, g.agents, pane, ws)
 	switch {
 	case errors.As(err, &kept):
@@ -161,6 +168,11 @@ func (p Plan) movesToFinished(id string) bool {
 	return slices.ContainsFunc(p.moves, func(m move) bool {
 		return m.Item == id && (m.state == note.Done || m.state == note.Dropped)
 	})
+}
+
+// paneAway reports whether rec's pane is on another machine than this one.
+func (r Reconciler) paneAway(rec *record.Record) bool {
+	return r.Run.PaneAway != nil && r.Run.PaneAway(rec)
 }
 
 type agent = rex.Agent

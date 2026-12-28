@@ -53,7 +53,9 @@ type Environment interface {
 	Rest(ctx context.Context, c Checkout) error
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
 	// once the checkout itself is gone, or of a run that moved to another environment with its work. It
-	// returns what it could not, one line each, each completing "the checkout is removed but ".
+	// returns what it could not, one line each, each completing "the checkout is removed but ". An
+	// environment on another machine deletes the checkout too, which nothing here can, and what it returns
+	// is then why the run is not removed.
 	Remove(c Checkout) (left []string)
 }
 
@@ -80,6 +82,8 @@ type Placed struct {
 	// Claimed is the environment the run was claimed in, as its record keeps it: a name, BySandbox or
 	// None; "" for a record that does not say, or a run not claimed yet, whose project's it is.
 	Claimed string
+	// Machine is the configured machine the run is on, as its record keeps it; "" is this one.
+	Machine string
 }
 
 // What a run claimed in no named environment is recorded with. No environment can be named so.
@@ -133,6 +137,9 @@ type Launch struct {
 	// Refused is the environment's refusal of the launch on the tab's screen, an ErrRefused, or nil
 	// when the screen shows none. Nil when the environment never refuses that way.
 	Refused func(screen []byte) error
+	// Whole is true when Argv takes no more arguments, the harness's being in what it runs, and starts
+	// one agent: another try needs a launch of its own.
+	Whole bool
 	// Started is to be called once the agent has reported its first status, or its launch is given
 	// up: until then the environment may hold back another launch, and Rest does nothing. Calling it
 	// again does nothing. Nil when it holds none.

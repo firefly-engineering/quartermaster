@@ -40,21 +40,20 @@ func TestCloneOnMachine(t *testing.T) {
 		}
 		return nil, nil, 0
 	}})
-	f.d.cloneOn = m
 
-	if _, err := f.d.cloneWorkspace(ctx, f.gitRepo, ws, "issue-5"); err != nil {
+	if _, err := f.d.cloneWorkspace(ctx, m, f.gitRepo, ws, "issue-5"); err != nil {
 		t.Fatal(err)
 	}
 	if b, _, ok := m.File(info); !ok || string(b) != "# git's own\n"+excluded+"\n" {
 		t.Errorf("exclude %q", b)
 	}
-	if _, err := f.d.cloneWorkspace(ctx, f.gitRepo, ws, "issue-5"); err == nil || !strings.Contains(err.Error(), "move it away first") {
+	if _, err := f.d.cloneWorkspace(ctx, m, f.gitRepo, ws, "issue-5"); err == nil || !strings.Contains(err.Error(), "move it away first") {
 		t.Errorf("over a checkout that is there: %v", err)
 	}
 
 	ws2 := filepath.Join(f.root, "o", "g", "issue-6")
 	info, failing = ws2+"/.git/info/exclude", "switch"
-	if _, err := f.d.cloneWorkspace(ctx, f.gitRepo, ws2, "issue-6"); err == nil {
+	if _, err := f.d.cloneWorkspace(ctx, m, f.gitRepo, ws2, "issue-6"); err == nil {
 		t.Error("the failure is not reported")
 	}
 	if there, err := machine.Exists(t.Context(), m, ws2); err != nil || there {

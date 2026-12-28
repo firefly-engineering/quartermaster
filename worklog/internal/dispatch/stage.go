@@ -2,8 +2,6 @@ package dispatch
 
 import (
 	"context"
-	"fmt"
-	"os"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/channel"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -24,7 +22,9 @@ type StageRun struct {
 	WS          string // the run's checkout, where the agent works
 	Environment string // the one the run was claimed in, as its record keeps it
 	Machine     string // the one it was claimed on, likewise; "" for this one
-	Pane        string // the pane of the agent before, whose tab closes first; "" for none
+	// Pane is the pane of the agent before, whose tab closes first; "" for none. PaneMachine is the
+	// machine it is on, as its record keeps it: a reviewer's is this one, wherever the run is.
+	Pane, PaneMachine string
 	// Tier and Previous pick the channel, among the sandboxed ones, as a fresh dispatch of the
 	// record would.
 	Tier     string
@@ -37,7 +37,9 @@ type StageRun struct {
 
 // Started is the agent a stage started: what its record keeps of it.
 type Started struct {
-	Pane, Model, Harness, Session, Account string
+	// PaneMachine is the machine of Pane, as the record keeps it (record.AgentRun): "" is this one.
+	Pane, PaneMachine                string
+	Model, Harness, Session, Account string
 	// Workspace is the checkout made for the agent, a rework's; "" when it works in the run's.
 	Workspace string
 	Warnings  []string
@@ -49,23 +51,19 @@ type Started struct {
 // refuses. Nobody chose it, so its tab is labelled as an unattended dispatch's. It writes no
 // record.
 func (d Dispatcher) Stage(ctx context.Context, r StageRun) (Started, error) {
-	if err := checkRunCheckout(r.WS); err != nil {
+	on := machineOf(d.Config, r.Machine)
+	at, err := d.spot(on)
+	if err != nil {
+		return Started{}, err
+	}
+	if err := at.checkRunCheckout(ctx, r.WS); err != nil {
 		return Started{}, err
 	}
 	out, err := d.launch(ctx, &launch{
-		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, machine: machineOf(d.Config, r.Machine), pane: r.Pane, prevWS: r.WS,
+		id: r.ID, repo: r.Repo, ws: r.WS, claimed: r.Environment, machine: on, pane: r.Pane, paneOn: r.PaneMachine, prevWS: r.WS,
 		tier: r.Tier, previous: r.Previous, sandboxed: true, unattended: true, goesOn: true,
 		role:  config.RoleRespond,
 		files: r.Files, prompt: r.Prompt,
 	})
 	return out.Started, err
-}
-
-// checkRunCheckout refuses a run's checkout ws that is not there: an agent that goes on with the
-// run's work would not find it in a new one.
-func checkRunCheckout(ws string) error {
-	if fi, err := os.Stat(ws); err != nil || !fi.IsDir() {
-		return fmt.Errorf("the run's checkout %s is gone", ws)
-	}
-	return nil
 }

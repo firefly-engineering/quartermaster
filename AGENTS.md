@@ -52,7 +52,7 @@ Package details (files, types, ADRs and spec sections) live in each package's do
 | `worklog/internal/placement/` | pure selection of a run's machine and isolation from its project's pool |
 | `worklog/internal/environment/` | environment abstraction for preparing, preflighting, collecting and removing runs |
 | `worklog/internal/environment/environmenttest/` | in-memory fake environment for tests |
-| `worklog/internal/sandbox/` | playpen and host environments, devshell policies, preflight checks and run collection |
+| `worklog/internal/sandbox/` | playpen and host environments, on this machine and bare on another, devshell policies, preflight checks and run collection |
 | `worklog/internal/engine/` | transactional vault mutation engine enforcing lock, hash, rename and commit |
 | `worklog/internal/machine/` | local and remote execution abstraction for running commands and transferring files |
 | `worklog/internal/machine/machinetest/` | in-memory fake machine and contract test suite |

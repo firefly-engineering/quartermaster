@@ -12,6 +12,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/sandbox"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
@@ -33,8 +34,10 @@ type launch struct {
 	// is this one with no name, or a reviewer's, and leaves them all.
 	machine string
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
-	// either is none.
-	pane, prevWS string
+	// either is none. paneOn is the machine it is on, as its record keeps it.
+	pane, prevWS, paneOn string
+	// workers is, for a reviewer, the machine the checkout prevWS is on, where the run's own agents are.
+	workers string
 	// tier and previous pick the channel; sandboxed leaves only the sandboxed ones to pick from, as
 	// a known environment with a boundary does.
 	tier      string
@@ -95,8 +98,9 @@ func (u *unprompted) Unwrap() error { return u.err }
 // preflight, whether it is ready for the project (environment.NotReadyError) and l.check, which refuse
 // before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
-// is sandboxed; l.claim; the prompt. An *unprompted error is a prompt that was not taken. What the
-// environment made for an agent that is not told its work is undone.
+// is sandboxed or on another machine; l.claim; the prompt. Everything of the agent's is made on the
+// machine it works on (spot), and its tab opened there. An *unprompted error is a prompt that was not
+// taken. What the environment made for an agent that is not told its work is undone.
 func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err error) {
 	var none launched
 	project := d.Config.Projects.Project(l.repo)
@@ -105,6 +109,15 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		return none, fmt.Errorf("the checkout of %s is not known", l.repo)
 	case d.Host.Rex.Run == nil:
 		return none, errors.New("rex not found on PATH")
+	}
+	at, err := d.spot(l.machine)
+	if err != nil {
+		return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+	}
+	if at.away { // where its checkout would be, before anything is closed or made there
+		if _, err := sandbox.RunNames(d.Config, at.name, CheckoutAt(l.ws)); err != nil {
+			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+		}
 	}
 	// A reviewer only reads, always in a local playpen, so what its project needs of an environment
 	// is not asked of it (ADR 0032). Nor is it of a claimed run's agent: the project may have moved for
@@ -135,7 +148,8 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		can = place.CanReview
 	}
 	// An environment that is known decides for every harness, so none need be known yet.
-	if l.sandboxed || place.Name != "" && place.Boxed("") {
+	// On another machine there is no boundary to ask for: Candidate leaves only the harnesses it takes.
+	if !at.away && (l.sandboxed || place.Name != "" && place.Boxed("")) {
 		cfg.Models, needs = modelsOn(cfg, can), "a sandboxed channel"
 	}
 	if l.machine != "" {
@@ -149,7 +163,10 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	}
 	harness := on.Harness
 	boxed := l.review || place.Boxed(on.HarnessName)
-	if l.sandboxed && !boxed {
+	switch {
+	case at.away && boxed:
+		return none, fmt.Errorf("%s: not dispatched: machine %q: %w", l.id, at.name, ErrElsewhere)
+	case l.sandboxed && !boxed && !at.away:
 		return none, fmt.Errorf("%s: the channel %s is not sandboxed", l.id, on)
 	}
 	if place.Name == "" {
@@ -158,16 +175,16 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		}
 	}
 	run := d.placed(l)
-	var env environment.Environment // a sandboxed run's
-	if boxed {
+	var env environment.Environment // a published run's
+	if boxed || at.away {
 		if d.Environment == nil {
-			return none, fmt.Errorf("%s: not dispatched: no environment to sandbox its agent in", l.id)
+			return none, fmt.Errorf("%s: not dispatched: no environment to start its agent in", l.id)
 		}
-		at := d.Environment.For
+		of := d.Environment.For
 		if l.review {
-			at = d.Environment.Reviewer
+			of = d.Environment.Reviewer
 		}
-		if env, err = at(run); err != nil {
+		if env, err = of(run); err != nil {
 			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
 		}
 		if lacks := env.Preflight(ctx, on.HarnessName)[0].Failures; len(lacks) > 0 {
@@ -189,11 +206,22 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	// record whose marker was lost has none. Rex knows it by the name this launch is about to give.
 	_, repo, name := SplitCheckout(l.ws)
 	suffix := agentSuffix(name)
-	previous, err := d.closePrevious(ctx, l.id, l.pane, l.prevWS)
+	before, err := d.spot(l.paneOn)
+	if err != nil {
+		return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+	}
+	previous, err := closePrevious(ctx, before.rex, l.id, l.pane, l.prevWS)
 	if err != nil {
 		return none, err
 	}
-	named, err := d.closeNamed(ctx, l.id, repo, suffix, l.ws)
+	works, ws := at, l.ws
+	if l.review {
+		ws = l.prevWS
+		if works, err = d.spot(l.workers); err != nil {
+			return none, fmt.Errorf("%s: not dispatched: %w", l.id, err)
+		}
+	}
+	named, err := d.closeNamed(ctx, works, l.id, repo, suffix, ws)
 	if err != nil {
 		return none, err
 	}
@@ -203,14 +231,19 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	}
 
 	// The project's workspace, created when it has none, goes before the checkout is made.
-	c := d.client()
-	space, _, err := send.ProjectWorkspace(ctx, c, d.Config.Projects, l.repo)
+	c := at.rex
+	var space send.Workspace
+	if at.away {
+		space, err = send.WorkspaceElsewhere(ctx, c, d.Config.Projects, l.repo)
+	} else {
+		space, _, err = send.ProjectWorkspace(ctx, c, d.Config.Projects, l.repo)
+	}
 	if err != nil {
 		return none, err
 	}
 	// Naming the agent only reads, after the close that frees the name. Another agent may take
 	// the name before this one starts: nothing here guards that race.
-	taken, err := d.agentNames(ctx)
+	taken, err := agentNames(ctx, c)
 	if err != nil {
 		return none, err
 	}
@@ -247,42 +280,56 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	// the wait.
 	var over []func([]byte) error
 	var line environment.Launch
-	if boxed {
-		past := environment.PastKept
-		switch {
-		case l.goesOn:
-			past = environment.PastNeeded
-		case !reused && !l.kept:
-			past = environment.PastNone
-		}
-		if line, err = env.Prepare(ctx, environment.Run{
+	past := environment.PastKept
+	switch {
+	case l.goesOn:
+		past = environment.PastNeeded
+	case !reused && !l.kept:
+		past = environment.PastNone
+	}
+	prepare := func() error {
+		r := environment.Run{
 			Checkout: run.Checkout,
 			Harness:  on.HarnessName, Args: on.SandboxArgv(), Review: l.review, ReadOnly: l.readOnly, Files: l.files,
 			// A clone kept from before the project's mode changed shares nothing.
-			Shared: project.Checkout() == config.CheckoutWorkspace && !checkout.IsClone(l.ws),
+			Shared: !at.away && project.Checkout() == config.CheckoutWorkspace && !checkout.IsClone(l.ws),
 			Past:   past,
-		}); err != nil {
-			return none, err
 		}
-		if line.Undo != nil {
-			defer func() {
-				if err != nil {
-					if uerr := line.Undo(ctx); uerr != nil {
-						err = fmt.Errorf("%w; what was made for the agent is left: %w", err, uerr)
-					}
-				}
-			}()
+		if at.away { // in no boundary, and all its launch says is in what the tab runs
+			r.Args = s.argv(on.Argv())
 		}
+		next, err := env.Prepare(ctx, r)
+		if err != nil {
+			return err // line stays, to be undone
+		}
+		line = next
 		if line.Started != nil {
 			started = line.Started
 		}
 		if line.Refused != nil {
-			over = append(over, line.Refused)
+			over = []func([]byte) error{line.Refused}
 		}
 		cwd, harness.Command, args = line.Dir, line.Argv[0], line.Argv[1:]
+		return nil
+	}
+	defer func() {
+		if err != nil && line.Undo != nil {
+			if uerr := line.Undo(ctx); uerr != nil {
+				err = fmt.Errorf("%w; what was made for the agent is left: %w", err, uerr)
+			}
+		}
+	}()
+	if env != nil {
+		if err := prepare(); err != nil {
+			return none, err
+		}
 	}
 	start := func() (string, error) {
-		return send.Start(ctx, c, harness, s.argv(args), space.ID, cwd, agent, label, over...)
+		argv := args
+		if !line.Whole {
+			argv = s.argv(args)
+		}
+		return send.Start(ctx, c, harness, argv, space.ID, cwd, agent, label, over...)
 	}
 	pane, err := start()
 	// A session that cannot be resumed gets a new agent, once, in its place; a refused launch
@@ -291,7 +338,10 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	if s.resume && errors.As(err, &gave) && gave.Left == nil && !errors.Is(err, environment.ErrRefused) && ctx.Err() == nil {
 		s = s.lost()
 		err = nil
-		if line.Renew != nil {
+		switch {
+		case line.Whole: // its arguments are in what Prepare made
+			err = prepare()
+		case line.Renew != nil:
 			err = line.Renew(ctx)
 		}
 		if err == nil {
@@ -304,6 +354,9 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 	started()
 
 	out.Started = Started{Pane: pane, Model: on.Model, Harness: on.HarnessName, Session: s.id, Account: s.account}
+	if at.away {
+		out.PaneMachine = at.name
+	}
 	if w := on.Warning(); w != "" {
 		out.Warnings = []string{w}
 	}
@@ -328,7 +381,7 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 
 // placed is where l's agent works, as its environment is found by.
 func (d Dispatcher) placed(l *launch) environment.Placed {
-	return environment.Placed{Checkout: CheckoutAt(l.ws), Claimed: l.claimed}
+	return environment.Placed{Checkout: CheckoutAt(l.ws), Claimed: l.claimed, Machine: l.machine}
 }
 
 // offHost reports whether the environment of the run in c keeps its checkout itself (Allows.OffHost).

@@ -290,6 +290,18 @@ func paths(t *testing.T, m machine.Machine, dir string) {
 	if found, err := machine.Look(ctx, m, in+"/none"); err != nil || found[0].Exists() {
 		t.Errorf("written through a link: %+v, %v", found, err)
 	}
+	fatal(machine.Rename(ctx, m, in+"/bin/a b", in+"/moved"))
+	if found, err := machine.Look(ctx, m, in+"/moved/c", in+"/bin/a b"); err != nil || !found[0].Dir || found[1].Exists() {
+		t.Errorf("moved %+v, %v", found, err)
+	}
+	for _, name := range []string{"bin", "file", "to-dir"} { // never into what is there
+		if err := machine.Rename(ctx, m, in+"/moved", in+"/"+name); err == nil || !strings.Contains(err.Error(), "is there already") {
+			t.Errorf("moved to %s: %v", name, err)
+		}
+	}
+	if err := machine.Rename(ctx, m, in+"/none", in+"/new"); err == nil {
+		t.Error("moved nothing")
+	}
 	fatal(machine.Remove(ctx, m, in))
 }
 

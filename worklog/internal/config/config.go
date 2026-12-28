@@ -1754,7 +1754,11 @@ func validateStages(cfg Config) error {
 				if !slices.Contains(tiers, tier) {
 					return fmt.Errorf("%s.stages.rework.tier %q: not a tier; want one of %s", where, tier, strings.Join(tiers, ", "))
 				}
-				if !cfg.sandboxedTier(key, tier) {
+				if cfg.bareElsewhere(key) {
+					if !cfg.tierOn(tier, func(h string) bool { return cfg.CanGoElsewhere(h) == nil }) {
+						return fmt.Errorf("%s.stages.rework: no model that may run tier %s has a channel on a harness that can work on another machine, where the rework of a run there does: that takes a claude harness whose account sets model_minter and github_minter", where, tier)
+					}
+				} else if !cfg.sandboxedTier(key, tier) {
 					return fmt.Errorf("%s.stages.rework: no model that may run tier %s has a channel on a harness that is sandboxed there (its environment's, or one that sets sandbox): the rework runs sandboxed", where, tier)
 				}
 			}
@@ -1771,7 +1775,11 @@ func validateStages(cfg Config) error {
 		if !slices.Contains(tiers, tier) {
 			return fmt.Errorf("%s%s.tier %q: not a tier; want one of %s", where, from, tier, strings.Join(tiers, ", "))
 		}
-		if !cfg.sandboxedTier(key, tier) {
+		if cfg.bareElsewhere(key) { // reviewed in a playpen here all the same
+			if !cfg.tierOn(tier, cfg.Boxable) {
+				return fmt.Errorf("%s%s: no model that may run tier %s has a channel on a harness that playpen can run, where the reviewer works: that takes a claude or antigravity harness whose account sets model_minter and github_minter", where, from, tier)
+			}
+		} else if !cfg.sandboxedTier(key, tier) {
 			return fmt.Errorf("%s%s: no model that may run tier %s has a channel on a harness that is sandboxed there (its environment's, or one that sets sandbox): the reviewer runs sandboxed", where, from, tier)
 		}
 		for _, d := range r.Docs {
@@ -1817,12 +1825,17 @@ func githubLogin(s string) bool {
 // sandboxedTier reports whether a model that may run tier, its minimum or one ranked above it,
 // has a channel a run of the project or owner table key is sandboxed on.
 func (c Config) sandboxedTier(key, tier string) bool {
+	return c.tierOn(tier, func(h string) bool { return c.CanBox(key, h) })
+}
+
+// tierOn reports whether a model that may run tier has a channel on a harness that can.
+func (c Config) tierOn(tier string, can func(harness string) bool) bool {
 	from := slices.IndexFunc(c.Models, func(m Model) bool { return m.Name == c.MinimumFor(tier) })
 	if from < 0 {
 		return false
 	}
 	for _, m := range c.Models[from:] {
-		if slices.ContainsFunc(m.Channels, func(ch Channel) bool { return c.CanBox(key, ch.Harness) }) {
+		if slices.ContainsFunc(m.Channels, func(ch Channel) bool { return can(ch.Harness) }) {
 			return true
 		}
 	}

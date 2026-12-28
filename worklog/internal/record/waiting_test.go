@@ -114,7 +114,7 @@ func TestUnattendedFlag(t *testing.T) {
 	var prev []*Record
 	if _, err := s.Mutate(ctx, "2026-12-26", "test", func(tx *Tx) (string, error) {
 		var err error
-		prev, err = tx.Claim("u", "by hand", "2026-12-26", func(r *Record) { r.SetPane("s/b2") })
+		prev, err = tx.Claim("u", "by hand", "2026-12-26", func(r *Record) { r.SetPane("s/b2", "") })
 		return "claim", err
 	}); err != nil {
 		t.Fatal(err)
@@ -130,11 +130,11 @@ func TestUnattendedFlag(t *testing.T) {
 	}
 	// Changing to a different pane clears Blocked; setting the same pane keeps it.
 	r := &Record{AgentRun: AgentRun{Pane: "s/b1", Blocked: true}}
-	r.SetPane("s/b1")
+	r.SetPane("s/b1", "")
 	if !r.Blocked {
 		t.Error("SetPane to the same pane cleared Blocked")
 	}
-	r.SetPane("s/b2")
+	r.SetPane("s/b2", "")
 	if r.Blocked {
 		t.Error("SetPane to a different pane kept stale Blocked")
 	}

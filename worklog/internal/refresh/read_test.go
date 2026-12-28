@@ -88,6 +88,53 @@ func TestCloseReadReviewer(t *testing.T) {
 	})
 }
 
+// A pane on another machine is not this rex's, which may have another agent in a pane of that id: no tab
+// is closed and no checkout removed for it, and its record says nothing of being blocked.
+func TestPaneOnAnotherMachine(t *testing.T) {
+	t.Parallel()
+	for name, fm := range map[string]string{
+		"published": "state: IN_REVIEW\nphase: published\n",
+		"done":      "state: DONE\nphase: published\n",
+		"working":   "state: IN_PROGRESS\nphase: working\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v, rx, rec := readEnv(t, "machine: shirka\npane_machine: shirka\n"+fm)
+			idle(rx)
+			if name == "working" {
+				rx.Edit(func(s *rextest.State) { s.Sessions[0].Blocks[0].Status = rex.Blocked })
+			}
+			rec.Run.Away = func(r *record.Record, _ string) bool { return r.Machine == "shirka" }
+			rec.Run.PaneAway = func(r *record.Record) bool { return r.PaneMachine == "shirka" }
+			before := v.all()
+			if applied, _ := v.closeRead(rec); len(applied) != 0 {
+				t.Errorf("read: %+v", applied)
+			}
+			plan := v.gather(rec)
+			applied, skipped, err := applyPlan(v, plan)
+			if err != nil || len(applied) != 0 {
+				t.Errorf("applied %+v, %v", applied, err)
+			}
+			if name == "done" && (len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "is on machine shirka")) {
+				t.Errorf("skipped %+v", skipped)
+			}
+			if w := rx.Writes(); w != "" || v.all() != before {
+				t.Errorf("rex got %q, records:\n%s", w, v.all())
+			}
+		})
+	}
+}
+
+// applyPlan is what refresh does with plan.
+func applyPlan(v *vault, plan Plan) (applied []Applied, skipped []Skipped, err error) {
+	_, err = v.store.Mutate(v.t.Context(), date, "refresh", func(tx *record.Tx) (string, error) {
+		var err error
+		applied, skipped, err = plan.Apply(tx, date)
+		return "refresh", err
+	})
+	return applied, skipped, err
+}
+
 // A pane is dropped under the run lock: another caller may be settling its run.
 func TestCloseReadTakesTheRunLock(t *testing.T) {
 	t.Parallel()

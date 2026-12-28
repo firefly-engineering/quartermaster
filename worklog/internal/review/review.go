@@ -232,7 +232,7 @@ func (v Reviewer) sendBack(ctx context.Context, date string, r *record.Record, p
 	summary := fmt.Sprintf("review: %d comments sent", len(comments))
 	c := v.Host.Rex
 	alive, status := false, ""
-	if r.Pane != "" {
+	if r.Pane != "" && !dispatch.PaneAway(v.Config, r) { // the dispatch asks the rex of a worker elsewhere
 		p, err := c.PaneGet(ctx, r.Pane)
 		switch {
 		case err == nil:
@@ -295,7 +295,7 @@ func (v Reviewer) workerHarness(r *record.Record) config.Harness {
 // dispatch does, as refresh's report reader has it. A session agent (r.WS empty) is never
 // wrapped, whatever its project's environment or its harness's sandbox.
 func (v Reviewer) sandboxed(r *record.Record) bool {
-	return dispatch.Boxed(v.Config, r)
+	return dispatch.Published(v.Config, r)
 }
 
 // merge asks whether to merge pr, and does only on `y`. The PR is merged alone with

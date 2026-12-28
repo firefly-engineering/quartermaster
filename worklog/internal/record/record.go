@@ -46,6 +46,7 @@ const (
 	KeyNext        = "next"
 	KeyRun         = "run"
 	KeyPane        = "pane"
+	KeyPaneMachine = "pane_machine"
 	KeyOldPanes    = "old_panes"
 	KeyWS          = "ws"
 	KeyEnvironment = "environment"
@@ -330,6 +331,7 @@ func (r *Record) Bytes() ([]byte, error) {
 	set(setNext(m, r.Next))
 	set(setStr(m, KeyRun, r.Run, false))
 	set(setStr(m, KeyPane, r.Pane, false))
+	set(setStr(m, KeyPaneMachine, r.PaneMachine, false))
 	set(setList(m, KeyOldPanes, r.OldPanes))
 	set(setStr(m, KeyWS, r.WS, false))
 	set(setStr(m, KeyEnvironment, r.Environment, false))
@@ -404,17 +406,17 @@ func (r *Record) Bytes() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// SetPane makes pane the record's, "" for none. The pane it replaces joins OldPanes when it was
+// SetPane makes pane, on machine as PaneMachine has it, the record's, "" for none. The pane it replaces joins OldPanes when it was
 // a triage agent's: of a record of kind triage with no ws. So a caller that changes the kind or
 // the ws of a record calls it first. The new pane leaves OldPanes.
-func (r *Record) SetPane(pane string) {
+func (r *Record) SetPane(pane, machine string) {
 	if r.Kind == KindTriage && r.WS == "" && r.Pane != "" && !slices.Contains(r.OldPanes, r.Pane) {
 		r.OldPanes = append(r.OldPanes, r.Pane)
 	}
-	if pane != r.Pane {
+	if pane != r.Pane || machine != r.PaneMachine {
 		r.Blocked = false
 	}
-	r.Pane = pane
+	r.Pane, r.PaneMachine = pane, machine
 	r.DropOldPane(pane)
 }
 
@@ -433,7 +435,7 @@ type property struct{ key, val string }
 func (r *Record) SetProperty(key, val string) error {
 	switch key {
 	case KeyState, KeyKind, KeyTitle, KeyRepo, KeyRef, KeyBatch, KeyTier, KeyRoute, KeyLabels, KeySummary, KeyPR, KeyLinks,
-		KeyNext, KeyRun, KeyPane, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
+		KeyNext, KeyRun, KeyPane, KeyPaneMachine, KeyOldPanes, KeyWS, KeyEnvironment, KeyMachine, KeyModel, KeyHarness, KeySession, KeyAccount, KeyReport, KeyPhase, KeyStage, KeyOwed, KeyRework, KeySpareWS, KeySpareEnv, KeyRound, KeyRecs, KeyNotKept, KeyEarlier, KeyConflict, KeyDecisions, KeyOldPublish, KeyGate, KeyStopped, KeyRefusal, KeyBranch, KeyForced, KeyFollow, KeyBlocked, KeyUnattended, KeyLeftTriage, KeyAcked, KeySince, KeyCreated, KeyClosed, KeyChanged, KeyReopen, KeyDone:
 		return fmt.Errorf("%s: %q is a known key: set the record's field", r.ID, key)
 	case "":
 		return fmt.Errorf("%s: a property needs a name", r.ID)

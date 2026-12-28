@@ -16,7 +16,8 @@ import (
 
 // cloneRemove fetches the commits of run's checkout, ws, a sandboxed run's clone of project (ADR 0025), into
 // project, abandons those only that run keeps (abandonRun), in project and in the publisher's
-// repository of a git project, removes the qm/<name>/... bookmarks for that run, then deletes ws.
+// repository of a git project, removes the qm/<name>/... bookmarks for that run, then deletes ws, by
+// its environment when it is away, on another machine.
 // Its record is closed, so nothing publishes them again. A fetch or cleanup that fails leaves ws
 // as it was, for the next refresh. Nothing is forgotten in project: a clone is no workspace of it.
 //
@@ -27,7 +28,7 @@ import (
 // worker committed and bookmarked (jj) or put on a branch (git); uncommitted edits and
 // unbookmarked commits go with the directory. An abandoned commit is hidden, not lost: it stays in
 // the store until that is collected, to be had by its id.
-func (d Deps) cloneRemove(ctx context.Context, project string, run environment.Placed) error {
+func (d Deps) cloneRemove(ctx context.Context, project string, run environment.Placed, away bool) error {
 	name := run.Name
 	// Where the run's commits are visible: a jj project, or a git one's publisher repository.
 	repoDir := project
@@ -41,12 +42,12 @@ func (d Deps) cloneRemove(ctx context.Context, project string, run environment.P
 	if err != nil {
 		return fmt.Errorf("fetching the clone's commits into %s: %w", project, err)
 	}
-	return d.dropRun(ctx, project, repoDir, run)
+	return d.dropRun(ctx, project, repoDir, run, away)
 }
 
 // dropRun abandons what only run keeps in repoDir, where its commits are visible, removes its bookmarks in
-// project, and deletes its checkout on the host.
-func (d Deps) dropRun(ctx context.Context, project, repoDir string, run environment.Placed) error {
+// project, and deletes its checkout, through its environment when it is away.
+func (d Deps) dropRun(ctx context.Context, project, repoDir string, run environment.Placed, away bool) error {
 	ws, name := run.Path, run.Name
 	if repoDir != "" {
 		if err := d.abandonRun(ctx, repoDir, name); err != nil {
@@ -56,6 +57,9 @@ func (d Deps) dropRun(ctx context.Context, project, repoDir string, run environm
 	match := func(b string) bool { return strings.HasPrefix(b, qmPrefix+name+"/") }
 	if err := d.dropProjectBookmarks(ctx, project, run.Repo, match); err != nil {
 		return fmt.Errorf("removing %s's fetch-back bookmarks in %s: %w", name, project, err)
+	}
+	if away {
+		return d.removeAway(run)
 	}
 	return os.RemoveAll(ws)
 }

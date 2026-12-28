@@ -26,9 +26,9 @@ var ErrBusy = errors.New(vocab.MachinesBusy)
 // ErrHomeBusy is ErrBusy of a run that goes on where its checkout is, and so waits for that machine alone.
 var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 
-// ErrElsewhere is every run that would go to another machine than this one, until one can.
-var ErrElsewhere = errors.New("runs on another machine are not built yet: a fresh dispatch there " +
-	"comes next (https://github.com/firefly-engineering/quartermaster/issues/727)")
+// ErrElsewhere is a run that would be isolated on another machine than this one, as only the bare host
+// is built there.
+var ErrElsewhere = errors.New("a run on another machine works on its bare host alone")
 
 // answerWait bounds asking a machine whether it answers.
 const answerWait = 10 * time.Second
@@ -51,7 +51,7 @@ type destination struct {
 // holds its place there: the runs are counted, and the choice made, under the locks of the machines that
 // could take it, of which the chosen one's alone is kept, until the destination's release. Which machines
 // answer is asked before, as that may take long. claimed is the environment of a run sent back, which goes on where
-// it is: its machine's cap alone is asked. The machine of a project with no pool, when none is configured
+// it is: its machine's cap alone is asked, and not even that when the publisher sends it back. The machine of a project with no pool, when none is configured
 // to be this one, is this one, and the project's environment alone says the rest.
 //
 // A record with a checkout left goes back to the machine that has it, in the pool still or not, or
@@ -66,7 +66,12 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	pool, want := cfg.Pool(j.repo), placement.Want{}
 	if left {
 		if _, ok := cfg.Machine[home]; !ok && home != "" {
-			return refuse(fmt.Errorf("its run is on machine %q, and the configuration has no [machine.%s]", home, home))
+			return refuse(notConfigured(home))
+		}
+		if j.back.byPublisher() {
+			// Under the run lock, which no machine's lock is taken under, and not refused at the cap (spec §7).
+			out.machine = home
+			return out, nil
 		}
 		pool = []string{home}
 	}
@@ -109,11 +114,13 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 			busy = ErrHomeBusy
 		}
 		err = fmt.Errorf("%w: %w", busy, err)
-	} else if err != nil && left {
-		err = fmt.Errorf("it goes on where its checkout is: %w", err)
-	}
-	if err == nil && cfg.Machine[choice.Machine].Rex != "" {
-		err = fmt.Errorf("machine %q: %w", choice.Machine, ErrElsewhere)
+	} else if err != nil {
+		if left {
+			err = fmt.Errorf("it goes on where its checkout is: %w", err)
+		}
+		err = errors.Join(err, unhanded(cfg, machines, want))
+	} else if j.back == nil { // a run that goes on is on the host there already
+		err = builtOn(cfg, choice.Machine, choice.Isolation)
 	}
 	if err != nil {
 		return refuse(err)
@@ -140,6 +147,32 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 		return nil
 	}
 	return out, nil
+}
+
+// builtOn refuses a run that would be isolated as isolation, "" for as its harness says, on the machine
+// called name, when that is another one and the project did not accept its bare host: the developer's own
+// files and logins there are within its agent's reach.
+func builtOn(cfg config.Config, name, isolation string) error {
+	if !cfg.Elsewhere(name) || isolation == config.KindHost {
+		return nil
+	}
+	if isolation == "" {
+		return fmt.Errorf("machine %q: %w: say so with isolation = [%q] on the project", name, ErrElsewhere, config.KindHost)
+	}
+	return fmt.Errorf("machine %q would isolate it by %s: %w", name, isolation, ErrElsewhere)
+}
+
+// unhanded names each harness that a run which wants want could start on, but for its being one that
+// cannot be handed its tokens on another machine, when one of machines is; nil for none.
+func unhanded(cfg config.Config, machines []placement.Machine, want placement.Want) error {
+	if !slices.ContainsFunc(machines, func(m placement.Machine) bool { return cfg.Elsewhere(m.Name) }) {
+		return nil
+	}
+	var why []error
+	for _, h := range want.Harnesses[config.KindHost] {
+		why = append(why, cfg.CanGoElsewhere(h))
+	}
+	return errors.Join(why...)
 }
 
 // machineLocks are the locks held of the configured machines, by their names.
@@ -314,6 +347,15 @@ func unplaceable(cfg config.Config, envs environment.Environments, repo, harness
 	if _, err := placement.Choose(candidates(cfg, cfg.Pool(repo)), want); err != nil {
 		return fmt.Errorf("projects.%s: %s%w", strconv.Quote(repo), on, err)
 	}
+	for _, m := range takers(cfg, repo, want) {
+		isolation := m.isolation
+		if cfg.Isolations(repo) == nil {
+			isolation = ""
+		}
+		if err := builtOn(cfg, m.Name, isolation); err != nil {
+			return fmt.Errorf("projects.%s: %w", strconv.Quote(repo), err)
+		}
+	}
 	return nil
 }
 
@@ -353,7 +395,7 @@ func unstartable(cfg config.Config, envs environment.Environments, repo string) 
 	for _, tier := range slices.Sorted(maps.Keys(cfg.TierMinimum)) {
 		want.Harnesses = startable(cfg, repo, tier, want.Isolations)
 		if _, err := placement.Choose(machines, want); err != nil {
-			return fmt.Errorf("projects.%s: at tier %s, %w", strconv.Quote(repo), tier, err)
+			return fmt.Errorf("projects.%s: at tier %s, %w", strconv.Quote(repo), tier, errors.Join(err, unhanded(cfg, machines, want)))
 		}
 	}
 	return nil

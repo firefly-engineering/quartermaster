@@ -115,7 +115,7 @@ func TestBlockedPaneGracePeriod(t *testing.T) {
 		t.Helper()
 		r := Reconciler{
 			Rex:          rx.Client(),
-			Run:          run.Settings{Boxed: boxedBy(harnesses)},
+			Run:          run.Settings{Published: boxedBy(harnesses)},
 			BlockedPanes: &BlockedPanes{Dir: dir, After: 2 * time.Minute, Now: func() time.Time { return now }},
 		}
 		plan := v.gather(r)
@@ -215,7 +215,7 @@ func TestBlockedPaneNoStateDir(t *testing.T) {
 			})
 			v := newVault(t)
 			v.add("boxed", "state: IN_PROGRESS\nkind: issue\npane: w1/p1\nws: /ws/o/r/issue-1\nharness: box\nunattended: true\n")
-			v.run(Reconciler{Rex: rx.Client(), Run: run.Settings{Boxed: boxedBy(harnesses)}, BlockedPanes: c.bp})
+			v.run(Reconciler{Rex: rx.Client(), Run: run.Settings{Published: boxedBy(harnesses)}, BlockedPanes: c.bp})
 			if got := v.get("boxed"); !got.Blocked {
 				t.Fatalf("boxed = %+v, want blocked", got)
 			}

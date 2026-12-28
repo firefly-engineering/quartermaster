@@ -1448,7 +1448,7 @@ func (b *box) now() environment.Environments {
 		at := b.at
 		at.Exe = command
 		return at
-	})
+	}, b.d.Machines, b.d.TempDir)
 }
 
 func (b *box) For(c environment.Placed) (environment.Environment, error) {

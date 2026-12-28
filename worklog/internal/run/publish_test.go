@@ -194,7 +194,7 @@ func newPubEnvOf(t *testing.T, jjProject bool) *pubEnv {
 	e.ws = e.clone("issue-7", jjProject)
 	e.rec = e.d
 	e.rec.GH = e.gh.run
-	e.rec.Boxed = boxedBy(map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}})
+	e.rec.Published = boxedBy(map[string]config.Harness{"box": {Kind: "claude", Sandbox: config.SandboxPlaypen}, "plain": {Kind: "claude"}})
 	e.rec.Publish = func(string) config.Publish { return e.pol }
 	e.rec.Store = e.v.store
 	e.rec.Date = date
