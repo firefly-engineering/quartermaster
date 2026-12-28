@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
@@ -48,6 +49,8 @@ const (
 //
 // A new guest that cannot be made ready is deleted. One that was there is left as it is: it holds the
 // run's only copy of the work.
+//
+// Rest leaves the guest alone from here until the agent has started, or is given up on (startLock).
 func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
 	var none environment.Launch
 	h := v.cfg.Harness[r.Harness]
@@ -59,6 +62,16 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 	case r.Shared:
 		return none, errors.New(v.Allows().NoSharedStore)
 	}
+	release, err := v.lock(ctx, startLock(r.Checkout))
+	if err != nil {
+		return none, fmt.Errorf("waiting for another agent to start in the run's guest: %w", err)
+	}
+	release = sync.OnceFunc(release)
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
 	name, err := v.guestOf(ctx, r.Checkout)
 	if err != nil {
 		return none, err
@@ -110,7 +123,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 			return none, fmt.Errorf("the checkout in the run's guest: %w", err)
 		}
 	}
-	line := environment.Launch{Dir: r.Path, Warnings: warnings}
+	line := environment.Launch{Dir: r.Path, Warnings: warnings, Started: release}
 	for i, dir := range r.ReadOnly {
 		to := fmt.Sprintf("%s/%d-%s", readOnly, i, label(filepath.Base(dir)))
 		if err := v.copyOf(ctx, g, dir, to); err != nil {
@@ -496,6 +509,11 @@ func (v VM) reach(ctx context.Context, c environment.Checkout, bound time.Durati
 		return Guest{}, err
 	}
 	defer release()
+	return v.wake(ctx, c, bound)
+}
+
+// wake is reach, for a caller that holds the guest's lock.
+func (v VM) wake(ctx context.Context, c environment.Checkout, bound time.Duration) (Guest, error) {
 	all, err := v.list(ctx)
 	if err != nil {
 		return Guest{}, err
@@ -564,12 +582,25 @@ const inUse = 3
 // resting readies a guest to be stopped: Tart may do that with no shutdown.
 var resting = fmt.Sprintf(`if [ -e %s ] || kill -0 "$(cat %s 2>/dev/null)" 2>/dev/null; then exit %d; fi; sync`, tokens, pid, inUse)
 
+// startLock names the lock held while an agent is started in the guest of the run in c, whose own lock is
+// free most of that time, for a collection. It is taken before the guest's.
+func startLock(c environment.Checkout) string { return guestRun(c.Repo, c.Name) + "starting" }
+
 // Rest implements environment.Environment: the guest is stopped, which gives its memory back, and reach
-// starts it again. One that does not answer is left running, as what it has may not be on its disk.
+// starts it again. One that does not answer is left running, as what it has may not be on its disk. So is
+// one that an agent is being started in, for which it does not wait.
 func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
 	if err := v.able("tart", "ssh"); err != nil {
 		return err
 	}
+	releaseStart, err := v.tryLock(ctx, startLock(c))
+	if errors.Is(err, errHeld) {
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	defer releaseStart()
 	release, err := v.lock(ctx, guestRun(c.Repo, c.Name))
 	if err != nil {
 		return err
@@ -650,9 +681,18 @@ func (w collected) Awake(ctx context.Context) (bool, error) {
 }
 
 // ask runs line in the run's guest. It gives the guest less time to answer than an agent's start does, as
-// a refresh asks every run in turn: one still starting then is asked again by the next.
+// a refresh asks every run in turn: one still starting then is asked again by the next. It holds the guest's
+// lock until line has ended, so that Rest does not stop the guest meanwhile.
 func (w collected) ask(ctx context.Context, bound time.Duration, max int, line string) ([]byte, error) {
-	g, err := w.v.reach(ctx, w.c, w.v.at.Bounds.Look)
+	if err := w.v.able("tart", "ssh"); err != nil {
+		return nil, err
+	}
+	release, err := w.v.lock(ctx, guestRun(w.c.Repo, w.c.Name))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	g, err := w.v.wake(ctx, w.c, w.v.at.Bounds.Look)
 	if err != nil {
 		return nil, err
 	}

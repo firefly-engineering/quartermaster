@@ -55,6 +55,7 @@ func TestRunInReviewRests(t *testing.T) {
 	v.add("open", fm("IN_REVIEW", "ws: /ws/o/r/issue-2\n"))
 	v.add("respond", fm("IN_REVIEW", "ws: /ws/o/r/issue-3\npane: w3/p1\n"))
 	v.add("work", fm("IN_PROGRESS", "ws: /ws/o/r/issue-4\n"))
+	v.add("waits", fm("WAITING", "ws: /ws/o/r/issue-6\nphase: question\n"))
 	v.add("plain", "state: IN_REVIEW\nkind: issue\ntitle: t\nws: /ws/o/r/issue-5\n")
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {

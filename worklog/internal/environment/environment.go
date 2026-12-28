@@ -48,7 +48,8 @@ type Environment interface {
 	Collect(c Checkout) Collected
 	// Rest gives back what the environment holds of the host for the run in c, as a guest's memory, while
 	// nobody works in it, and nothing of its work: the next Prepare or Collect takes it again. It does
-	// nothing when there is nothing to give back, or when it finds an agent there.
+	// nothing when there is nothing to give back, or when it finds an agent there, or one between its
+	// Prepare and its Launch.Started.
 	Rest(ctx context.Context, c Checkout) error
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
 	// once the checkout itself is gone, or of a run that moved to another environment with its work. It
@@ -133,7 +134,7 @@ type Launch struct {
 	// when the screen shows none. Nil when the environment never refuses that way.
 	Refused func(screen []byte) error
 	// Started is to be called once the agent has reported its first status, or its launch is given
-	// up: until then the environment may hold back another launch. Calling it
+	// up: until then the environment may hold back another launch, and Rest does nothing. Calling it
 	// again does nothing. Nil when it holds none.
 	Started func()
 	// Renew readies another start of Argv, once the agent of one start did not come up. Nil when there

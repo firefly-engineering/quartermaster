@@ -71,8 +71,7 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 // works in it: a guest is stopped until a later agent, or a collection, starts it again. It returns why it
 // could not, "" when it did or need not. rec is the record as the caller judged it: one that changed since
 // may have an agent again, and is left to the next refresh. A dispatch that is only starting one has
-// written nothing on the record yet: the environment looks for it (environment.Environment.Rest), and one
-// missed all the same fails unclaimed.
+// written nothing on the record yet: the environment looks for it (environment.Environment.Rest).
 func (d Deps) Rest(ctx context.Context, rec *record.Record) (reason string) {
 	run := dispatch.PlacedOf(rec, rec.WS)
 	if d.Store == nil || !environment.Named(run.Claimed) || d.Environment.Missing(run) != nil {

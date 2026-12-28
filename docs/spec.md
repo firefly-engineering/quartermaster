@@ -426,8 +426,8 @@ agents, which holds no place, may bring the environment over its cap when it goe
 environment it works in. When its run's environment is not a playpen, that is the default one,
 which has no cap, and the run holds no place in its own meanwhile.
 A `vm`'s cap counts runs so too, and not the guests that are up. A guest is stopped once its run is published and no agent is
-in it ([§9.2]), so open pull requests hold none of the host's memory. One whose run is being reviewed, or waits on you with its tab open, is up with no
-place, as is a first implementation's while it is reworked.
+in it ([§9.2]), so open pull requests hold none of the host's memory. One whose run is being reviewed, or waits on you, with its tab open or not, is up with no
+place, as is a first implementation's while it is reworked: nothing bounds how many of those there are.
 
 An environment may have to be prepared for a project first: a `vm` whose template for the
 `flake.lock` of the project's trunk is not made ([§9.2]) is not ready for it, while a playpen and the host
@@ -2804,7 +2804,9 @@ has the collected commits brought to the host checkout, by a git told to run no 
 *Rest*, at each `refresh` of an `IN_REVIEW` record that has no agent's tab any more: a guest that is up is stopped, once what it wrote
 is on its disk (`sync`), which gives its memory back. A later agent, or a collection, starts it again. It is left up while the last harness
 started there still runs (`~/run/pid`), or the tokens of one about to start are there. One that does not answer is left up too, with a
-warning at each `refresh`.
+warning at each `refresh`. A launch holds a lock of its own on the guest, not the run lock, from before it looks for it until its agent has
+started or is given up on, and *Rest* leaves a guest so held to the next `refresh`, without waiting: a dispatch never has its guest stopped
+under it. Nor has a collection, for whose command *Rest* waits.
 
 *Remove*, once the run is settled and its commits are in the project, stops and deletes the guest, then the
 templates that only it kept. One that no longer answers keeps its run from being settled, and is named at each `refresh`: stop and
