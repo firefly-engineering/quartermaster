@@ -217,6 +217,24 @@ func TestUnblockPaneOnAnotherMachine(t *testing.T) {
 	}
 }
 
+// A worker the worklog finds still at work, on a machine bosun does not ask, is no failure: nothing is said
+// or recorded, and the slot goes to the next item.
+func TestUnblockWorkerRunningElsewhere(t *testing.T) {
+	t.Parallel()
+	busy, free := inReview("o/r", "r-5", 5), inReview("o/r", "r-6", 6)
+	busy.Dispatch.Machine, busy.Dispatch.PaneMachine = "shirka", "shirka"
+	n := &notes{day: worklog.Day{Items: []worklog.Item{busy, free}}, failDisp: map[string]error{"r-5": worklog.ErrRunning}}
+	rv := &reviews{prs: map[string][]automerge.Open{"o/r": {pr(5, "sha1"), pr(6, "sha2")}},
+		checks: map[string][]automerge.Check{"sha1": {red("lint")}, "sha2": {red("lint")}}}
+	out, err := unblockPass(t, n, rv, nil, trackertest.New(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(n.log, "dispatch r-6 fresh instruction") || strings.Contains(out, "r-5") || len(n.parts) != 1 {
+		t.Errorf("log %q, said %q, parts %v", n.log, out, n.parts)
+	}
+}
+
 // TestUnblockOncePerEvidence runs two passes over the same evidence: the second reads the first's
 // record from the note and does nothing; a push then makes the same red check new.
 func TestUnblockOncePerEvidence(t *testing.T) {
@@ -328,7 +346,7 @@ func TestUnblockErrors(t *testing.T) {
 	t.Run("a refused dispatch writes no record and says so", func(t *testing.T) {
 		t.Parallel()
 		n, rv := setup()
-		n.failDisp = map[string]error{"r-5": errors.New("its worker is still running")}
+		n.failDisp = map[string]error{"r-5": errors.New("rex is down")}
 		_, err := unblockPass(t, n, rv, nil, trackertest.New(t), 4)
 		if err == nil || !strings.Contains(err.Error(), "^r-5 stays IN_REVIEW") || len(n.parts) != 0 {
 			t.Errorf("err %v, parts %v", err, n.parts)

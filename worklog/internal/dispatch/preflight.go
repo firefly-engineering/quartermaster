@@ -98,7 +98,7 @@ func PreflightMachine(ctx context.Context, cfg config.Config, envs environment.E
 		out.Silent = errors.New("it cannot be reached from here")
 		return out
 	}
-	asking, cancel := context.WithTimeout(ctx, answerWait)
+	asking, cancel := context.WithTimeout(ctx, machine.AnswerWait)
 	defer cancel()
 	if _, err := m.Rex().WorkspaceList(asking); err != nil {
 		out.Silent = fmt.Errorf("its rex server does not answer: %w", err)

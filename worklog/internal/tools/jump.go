@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
@@ -41,14 +41,14 @@ func (o JumpOutput) String() string {
 }
 
 // Jump moves the user's focus in rex (ADR 0014): to the pane target names, a pane id
-// (<session_id>/<block_id>), on machine when that is not "", or the id of a record whose `pane` is recorded; date is accepted and
+// (<session_id>/<block_id>), on the machine called on when that is not "", or the id of a record whose `pane` is recorded; date is accepted and
 // ignored, as records are not dated; or, with back, to where focus was before its last change
 // on this machine. A pane on another machine is focused by its own rex; when that cannot be asked, the
 // output says where the pane is, which is no error. It is not an
 // MCP tool: an agent has no business moving the user's terminal.
-func (d Deps) Jump(ctx context.Context, date, machine, target string, back bool) (JumpOutput, error) {
+func (d Deps) Jump(ctx context.Context, date, on, target string, back bool) (JumpOutput, error) {
 	if back {
-		if target != "" || machine != "" {
+		if target != "" || on != "" {
 			return JumpOutput{}, errors.New("jump: --back takes no target and no machine")
 		}
 		pane, moved, err := d.Host.Rex.FocusBack(ctx)
@@ -65,13 +65,13 @@ func (d Deps) Jump(ctx context.Context, date, machine, target string, back bool)
 	switch {
 	case strings.Contains(target, "/"):
 		out.Pane = target
-		if d.Config.Elsewhere(machine) {
-			if _, ok := d.Config.Machine[machine]; !ok {
-				return JumpOutput{}, fmt.Errorf("jump: the configuration has no [machine.%s]", machine)
+		if d.Config.Elsewhere(on) {
+			if _, ok := d.Config.Machine[on]; !ok {
+				return JumpOutput{}, fmt.Errorf("jump: the configuration has no [machine.%s]", on)
 			}
-			out.Machine = machine
+			out.Machine = on
 		}
-	case machine != "":
+	case on != "":
 		return JumpOutput{}, errors.New("jump: --machine goes with a pane id: a record says its own")
 	case record.CheckID(target) == nil:
 		if _, err := d.vault(); err != nil {
@@ -93,7 +93,7 @@ func (d Deps) Jump(ctx context.Context, date, machine, target string, back bool)
 	default:
 		return JumpOutput{}, fmt.Errorf("jump: %q is neither a pane id (<session_id>/<block_id>) nor a record id", target)
 	}
-	at := dispatch.NewServers(d.Host.Rex, dispatch.Rexes(d.Machines)).On(out.Machine)
+	at := machine.NewServers(d.Host.Rex, machine.Rexes(d.Machines)).On(out.Machine)
 	if err := at.Rex.PaneFocus(ctx, out.Pane); err != nil {
 		switch {
 		case rex.Code(err) == rex.PaneNotFound && out.Machine != "":

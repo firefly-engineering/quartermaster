@@ -42,6 +42,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -59,7 +60,7 @@ type Deps struct {
 	// Environment hands over a run's commits, report and recommendations; required.
 	Environment environment.Runs
 	// Servers is Rex and Machines for a caller that reads each one's agents once; nil asks them anew.
-	Servers *dispatch.Servers
+	Servers *machine.Servers
 }
 
 // Settings is what only a run needs: what the reconciler has no other use for.
@@ -113,10 +114,10 @@ type Settings struct {
 }
 
 // server is the rex server that has rec's pane.
-func (d Deps) server(rec *record.Record) *dispatch.Server {
+func (d Deps) server(rec *record.Record) *machine.Server {
 	servers := d.Servers
 	if servers == nil {
-		servers = dispatch.NewServers(d.Rex, d.Machines)
+		servers = machine.NewServers(d.Rex, d.Machines)
 	}
 	if d.PaneAway != nil && d.PaneAway(rec) {
 		return servers.On(rec.PaneMachine)

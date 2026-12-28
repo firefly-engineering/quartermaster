@@ -85,8 +85,8 @@ func TestPaneOnAnotherMachine(t *testing.T) {
 	d.Machines = map[string]machine.Machine{"shirka": m}
 
 	out, err := d.attention(t.Context(), AttentionInput{})
-	if err != nil || len(out.InSession) != 2 || out.InSession[0].Item != "" || out.InSession[0].Machine != "" ||
-		out.InSession[1].Item != "session-store" || out.InSession[1].Machine != "shirka" {
+	if err != nil || len(out.InSession) != 2 || out.InSession[0].Item != "" || out.InSession[0].PaneMachine != "" ||
+		out.InSession[1].Item != "session-store" || out.InSession[1].PaneMachine != "shirka" {
 		t.Errorf("attention %+v, %v", out, err)
 	}
 	for _, c := range [][2]string{{"", "session-store"}, {"shirka", "w1/p1"}} {

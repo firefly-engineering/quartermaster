@@ -233,6 +233,26 @@ func TestMachineNotConfigured(t *testing.T) {
 	}
 }
 
+// A triage's own pane is asked about, and its tab closed, on the machine its record names, and this machine's
+// pane of the same id is left alone. A pane there that is replaced is no old one, as those are this machine's.
+func TestTriageTabOnItsMachine(t *testing.T) {
+	t.Parallel()
+	own := rex.Agent{Name: "r-triage-claude-default", Status: rex.Idle}
+	v, rxHere, rxThere, rec := twoMachines(t, own, own)
+	rec.Harnesses = map[string]config.Harness{"claude": {Kind: "claude"}}
+	rec.Models = []config.Model{{Name: "default", Channels: []config.Channel{{Harness: "claude"}}}}
+	v.add("r-1", "state: DONE\nkind: triage\nrepo: o/r\ntitle: t\npane: "+samePane+"\npane_machine: shirka\n")
+	applied, skipped := v.run(rec)
+	if r := v.get("r-1"); r.Pane != "" || rxThere.Writes() != "close w1/t1\n" || rxHere.Writes() != "" {
+		t.Errorf("pane %q, there %q, here %q, applied %+v, skipped %+v", r.Pane, rxThere.Writes(), rxHere.Writes(), applied, skipped)
+	}
+
+	r := &record.Record{Kind: record.KindTriage, Pane: samePane, PaneMachine: "shirka"}
+	if r.SetPane("w1/p2", ""); len(r.OldPanes) != 0 {
+		t.Errorf("old panes %q", r.OldPanes)
+	}
+}
+
 // An old pane is this machine's, though the record's pane on another has the same id: its tab closes.
 func TestOldPaneOfTheSameID(t *testing.T) {
 	t.Parallel()

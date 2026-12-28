@@ -407,10 +407,10 @@ func (r *Record) Bytes() ([]byte, error) {
 }
 
 // SetPane makes pane, on machine as PaneMachine has it, the record's, "" for none. The pane it replaces joins OldPanes when it was
-// a triage agent's: of a record of kind triage with no ws. So a caller that changes the kind or
+// a triage agent's on this machine: of a record of kind triage with no ws. So a caller that changes the kind or
 // the ws of a record calls it first. The new pane leaves OldPanes, which are this machine's, when it is on this one.
 func (r *Record) SetPane(pane, machine string) {
-	if r.Kind == KindTriage && r.WS == "" && r.Pane != "" && !slices.Contains(r.OldPanes, r.Pane) {
+	if r.Kind == KindTriage && r.WS == "" && r.Pane != "" && r.PaneMachine == "" && !slices.Contains(r.OldPanes, r.Pane) {
 		r.OldPanes = append(r.OldPanes, r.Pane)
 	}
 	if pane != r.Pane || machine != r.PaneMachine {

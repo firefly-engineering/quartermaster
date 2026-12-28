@@ -695,7 +695,7 @@ type stillRunning struct {
 }
 
 func (e *stillRunning) Error() string {
-	return fmt.Sprintf("%s: its worker is still running: %s in pane %s is %s", e.id, e.kept.Name, e.kept.Pane, e.kept.Status)
+	return fmt.Sprintf("%s: %s: %s in pane %s is %s", e.id, vocab.WorkerRunning, e.kept.Name, e.kept.Pane, e.kept.Status)
 }
 
 func (e *stillRunning) Unwrap() error { return e.kept }
@@ -752,8 +752,8 @@ func (d Dispatcher) closeNamed(ctx context.Context, at spot, id, repo, suffix, w
 		var kept *Kept
 		switch {
 		case errors.As(err, &kept) && kept.Running():
-			return "", fmt.Errorf("%s: an agent of the name this dispatch uses is still running: %s in pane %s is %s; dispatch it again once it is idle or done",
-				id, kept.Name, kept.Pane, kept.Status)
+			return "", fmt.Errorf("%s: %s, by the name this dispatch uses: %s in pane %s is %s; dispatch it again once it is idle or done",
+				id, vocab.WorkerRunning, kept.Name, kept.Pane, kept.Status)
 		case err != nil:
 			return "", fmt.Errorf("%s: not dispatched again: %w", id, err)
 		case tab != "":

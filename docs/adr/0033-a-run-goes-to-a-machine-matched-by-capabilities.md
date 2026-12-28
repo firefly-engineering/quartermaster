@@ -135,6 +135,8 @@ Refresh, jump, attention and preflight work across machines since
   passed over for another, as a full one is. With none left the dispatch waits, since a repair ends it. The round trip
   refused above is paid after all, once per dispatch and all machines at once: ten seconds at most to one that
   does not answer, and thirty more to one that does.
+- **A later stage is checked too, though it cannot go elsewhere.** A response, a rework and a run sent back start on
+  their run's machine, on a harness that is there: one it declares and lacks is left out, and another it has will do.
 - **A missing boundary is not a reason for the host.** A machine whose playpen is gone fails; its runs do not go bare.
 - **The worklog does the holding, not bosun**, which knows no machine: it raises the events, and leaves the runs of a
   project with another machine in its pool to the dispatch. A triage works on this machine, and is held as before.

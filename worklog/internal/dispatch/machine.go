@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -30,15 +29,12 @@ var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 // is built there.
 var ErrElsewhere = errors.New("a run on another machine works on its bare host alone")
 
-// answerWait bounds asking a machine whether it answers.
-const answerWait = 10 * time.Second
-
 // destination is where a fresh dispatch goes.
 type destination struct {
 	machine string // the configured machine; "" is this one, with none configured to be it
 	claimed string // the environment, as launch.claimed
-	// without is what the machine declares and lacks, the harnesses its agent may not start on among them.
-	without []string
+	// without is what the machine declares and lacks, as launch.without.
+	without map[string]string
 	// chosen is true when package placement chose it.
 	chosen bool
 	// fits refuses the harness the run is to start on, when it says how the run is isolated and that
@@ -131,7 +127,7 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	out.machine, out.release = choice.Machine, func() { held.release("") }
 	for _, m := range machines {
 		if m.Name == choice.Machine {
-			out.without = slices.Collect(maps.Keys(m.Missing))
+			out.without = m.Missing
 		}
 	}
 	if j.back != nil {
@@ -453,11 +449,11 @@ func (d Dispatcher) ask(ctx context.Context, j job, machines []placement.Machine
 			continue // the configuration is at fault, and no wait mends it: the choice is refused
 		}
 		wg.Go(func() {
-			found := PreflightMachine(ctx, d.Config, d.Environment, d.Host, m.Name, d.Machines[m.Name])
-			if !d.Config.Elsewhere(m.Name) && isolation != "" && isolation != config.KindHost {
-				found.start(ctx, d.Environment, environment.Placed{Checkout: environment.Checkout{Repo: j.repo},
-					Claimed: d.Config.ClaimOf(j.repo, isolation)}, m.Harnesses)
+			boxed := ""
+			if isolation != "" && isolation != config.KindHost {
+				boxed = d.Config.ClaimOf(j.repo, isolation)
 			}
+			found := d.probe(ctx, m.Name, j.repo, boxed)
 			m.Answers, m.Missing = found.Silent == nil, found.Missing
 			if found.Broken != nil {
 				m.Broken = found.Broken.Error()
@@ -466,6 +462,17 @@ func (d Dispatcher) ask(ctx context.Context, j job, machines []placement.Machine
 	}
 	wg.Wait()
 	return ctx.Err()
+}
+
+// probe is PreflightMachine of the configured machine called name, for a run of repo. When it is this one and
+// the run is isolated, claimed is the environment it works in, where each harness must start too; "" for none.
+func (d Dispatcher) probe(ctx context.Context, name, repo, claimed string) MachinePreflight {
+	found := PreflightMachine(ctx, d.Config, d.Environment, d.Host, name, d.Machines[name])
+	if claimed != "" && !d.Config.Elsewhere(name) {
+		found.start(ctx, d.Environment, environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed},
+			d.Config.Candidate(name).Harnesses)
+	}
+	return found
 }
 
 // count sets the runs with an agent running on each of machines, but for rec's own. With no cap on any

@@ -10,7 +10,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/refresh"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
@@ -30,14 +30,14 @@ type AttentionOutput struct {
 
 // InSessionView is a blocked agent pane.
 type InSessionView struct {
-	Pane      string `json:"pane" jsonschema:"the pane, <session_id>/<block_id>: what jump takes, with --machine when machine is set"`
-	Machine   string `json:"machine,omitempty" jsonschema:"the configured machine whose rex has the pane; absent for this one"`
-	Agent     string `json:"agent" jsonschema:"the program in the pane, as claude"`
-	Name      string `json:"name,omitempty" jsonschema:"the agent's name, its block's label"`
-	Workspace string `json:"workspace,omitempty" jsonschema:"the pane's workspace label"`
-	Item      string `json:"item,omitempty" jsonschema:"the work item whose marker records the pane; absent when none does"`
-	Project   string `json:"project,omitempty" jsonschema:"that item's project, owner/repo"`
-	Title     string `json:"title,omitempty" jsonschema:"that item's title"`
+	Pane        string `json:"pane" jsonschema:"the pane, <session_id>/<block_id>: what jump takes, with --machine when pane_machine is set"`
+	PaneMachine string `json:"pane_machine,omitempty" jsonschema:"the configured machine whose rex has the pane; absent for this one"`
+	Agent       string `json:"agent" jsonschema:"the program in the pane, as claude"`
+	Name        string `json:"name,omitempty" jsonschema:"the agent's name, its block's label"`
+	Workspace   string `json:"workspace,omitempty" jsonschema:"the pane's workspace label"`
+	Item        string `json:"item,omitempty" jsonschema:"the work item whose marker records the pane; absent when none does"`
+	Project     string `json:"project,omitempty" jsonschema:"that item's project, owner/repo"`
+	Title       string `json:"title,omitempty" jsonschema:"that item's title"`
 }
 
 // AsyncView is a record that waits on the user.
@@ -86,7 +86,7 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		byPane[at] = r
 	}
 
-	servers := dispatch.NewServers(d.Host.Rex, dispatch.Rexes(d.Machines))
+	servers := machine.NewServers(d.Host.Rex, machine.Rexes(d.Machines))
 	servers.Ask(ctx)
 	blocked := refresh.LoadBlockedPanes(d.StateDir)
 	now := time.Now().UTC()
@@ -94,8 +94,8 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		now = d.Now().UTC()
 	}
 	after := time.Duration(d.Config.Refresh.BlockedAfter)
-	for _, machine := range append([]string{""}, slices.Sorted(maps.Keys(d.Machines))...) {
-		at := servers.On(machine)
+	for _, name := range append([]string{""}, slices.Sorted(maps.Keys(d.Machines))...) {
+		at := servers.On(name)
 		agents, err := at.Agents(ctx)
 		var labels map[string]string
 		if err == nil {
@@ -103,8 +103,8 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 		}
 		if err != nil {
 			on := ""
-			if machine != "" {
-				on = " of machine " + machine
+			if name != "" {
+				on = " of machine " + name
 			}
 			out.Warnings = append(out.Warnings, "in-session items"+on+" are missing: "+err.Error())
 		}
@@ -112,8 +112,8 @@ func (d Deps) attention(ctx context.Context, _ AttentionInput) (AttentionOutput,
 			if !a.IsBlocked() {
 				continue
 			}
-			v := InSessionView{Pane: a.Pane, Machine: machine, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
-			if r, ok := byPane[place{machine, a.Pane}]; ok {
+			v := InSessionView{Pane: a.Pane, PaneMachine: name, Agent: a.Kind, Name: a.Name, Workspace: labels[a.Workspace]}
+			if r, ok := byPane[place{name, a.Pane}]; ok {
 				if !blocked.WaitsOnDeveloper(r, d.published, now, after) {
 					if blocked.Untimed(r, d.published) {
 						out.Warnings = append(out.Warnings, fmt.Sprintf("pane %s of %s reports blocked and no refresh has timed it yet: it is listed once a refresh has seen it blocked longer than [refresh] blocked_after; if this lasts, refresh is not running or cannot write blocked-panes.json", a.Pane, r.ID))

@@ -107,6 +107,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -306,7 +307,7 @@ type gatherer struct {
 	Reconciler
 	refs        map[note.Ref]evidence
 	members     map[string][]*record.Record // a batch's members, by the batch's id
-	servers     *dispatch.Servers           // each machine's rex, its agents read once
+	servers     *machine.Servers            // each machine's rex, its agents read once
 	watched     watched
 	keptRunning []keptObservation
 	keptUnknown map[keptKey]bool
@@ -316,7 +317,7 @@ type gatherer struct {
 // gatherer is a gatherer that has asked nothing yet.
 func (r Reconciler) gatherer() *gatherer {
 	return &gatherer{Reconciler: r, refs: map[note.Ref]evidence{}, left: map[string]bool{}, members: map[string][]*record.Record{},
-		servers: dispatch.NewServers(r.Rex, r.Machines)}
+		servers: machine.NewServers(r.Rex, r.Machines)}
 }
 
 // Gather asks GitHub and rex about every record of recs that is not DONE or DROPPED, in the

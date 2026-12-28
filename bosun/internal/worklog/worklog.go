@@ -401,11 +401,15 @@ var ErrBusy = errors.New(vocab.MachinesBusy)
 // alone: other work may still find one free. It is ErrBusy too.
 var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 
+// ErrRunning is the error of a dispatch the worklog refused because an agent before it is working or blocked
+// in the item's checkout: the work waits for that one, which is no failure.
+var ErrRunning = errors.New(vocab.WorkerRunning)
+
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
 // into an agent the developer started. A batch's members are claimed with it, and one that someone else
 // has refuses the dispatch, as ErrClaimed; an environment at its cap refuses a fresh one, as ErrFull,
-// one not prepared for the project, as ErrNotReady, and a pool with no machine free, as ErrBusy.
+// one not prepared for the project, as ErrNotReady, and a pool with no machine free, as ErrBusy. An agent still at work on the item refuses it, as ErrRunning.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
 }
@@ -424,6 +428,9 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
 		return notReady{err}
+	}
+	if err != nil && strings.Contains(err.Error(), vocab.WorkerRunning) {
+		return running{err}
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.MachinesBusy) {
 		return busy{error: err}
@@ -460,6 +467,13 @@ type notReady struct{ error }
 
 func (e notReady) Is(target error) bool { return target == ErrNotReady }
 func (e notReady) Unwrap() error        { return e.error }
+
+// running is the refusal of an item whose agent is still at work, as the worklog says it, which is
+// ErrRunning.
+type running struct{ error }
+
+func (e running) Is(target error) bool { return target == ErrRunning }
+func (e running) Unwrap() error        { return e.error }
 
 // busy is the refusal of a pool with no machine free, as the worklog says it, which is ErrBusy, and
 // ErrHomeBusy when the machine with the record's checkout is the only one it may go to.

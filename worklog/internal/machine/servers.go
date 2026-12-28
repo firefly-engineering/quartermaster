@@ -1,4 +1,4 @@
-package dispatch
+package machine
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/rex"
-	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // Servers are the rex servers of the machines, for a caller that asks about the panes of many records: a
@@ -18,7 +17,7 @@ import (
 type Servers struct {
 	here rex.Client
 	away map[string]rex.Client
-	wait time.Duration // what bounds a call to another machine; answerWait
+	wait time.Duration // what bounds a call to another machine; AnswerWait
 
 	mu    sync.Mutex
 	asked map[string]*Server
@@ -26,11 +25,11 @@ type Servers struct {
 
 // NewServers is the servers of here, this machine, and of away, the others by their configured names.
 func NewServers(here rex.Client, away map[string]rex.Client) *Servers {
-	return &Servers{here: here, away: away, wait: answerWait, asked: map[string]*Server{}}
+	return &Servers{here: here, away: away, wait: AnswerWait, asked: map[string]*Server{}}
 }
 
 // Rexes is the rex clients of machines, by their names.
-func Rexes(machines map[string]machine.Machine) map[string]rex.Client {
+func Rexes(machines map[string]Machine) map[string]rex.Client {
 	out := make(map[string]rex.Client, len(machines))
 	for name, m := range machines {
 		out[name] = m.Rex()
@@ -116,11 +115,11 @@ func (s *Server) Agents(ctx context.Context) ([]rex.Agent, error) {
 			s.agents, s.err = s.Rex.AgentList(ctx)
 			return s.agents, s.err
 		}
-		s.err = machine.Within(ctx, s.Machine, s.wait, func(ctx context.Context) (err error) {
+		s.err = Within(ctx, s.Machine, s.wait, func(ctx context.Context) (err error) {
 			s.agents, err = s.Rex.AgentList(ctx)
 			return err
 		})
-		if errors.Is(s.err, machine.ErrNotReachable) {
+		if errors.Is(s.err, ErrNotReachable) {
 			s.hush(s.err)
 		}
 	}
@@ -162,7 +161,7 @@ func (s *Server) call(ctx context.Context, wait time.Duration, run rex.Runner, a
 		return nil, fmt.Errorf("machine %s does not answer: %w", s.Machine, err)
 	}
 	bounded := func(ctx context.Context, args ...string) (out []byte, err error) {
-		err = machine.Within(ctx, s.Machine, wait, func(ctx context.Context) (err error) {
+		err = Within(ctx, s.Machine, wait, func(ctx context.Context) (err error) {
 			out, err = run(ctx, args...)
 			return err
 		})
@@ -172,7 +171,7 @@ func (s *Server) call(ctx context.Context, wait time.Duration, run rex.Runner, a
 		s.hears(true)
 		return out, nil
 	}
-	if rex.Answered(err) && !errors.Is(err, machine.ErrNotReachable) {
+	if rex.Answered(err) && !errors.Is(err, ErrNotReachable) {
 		if s.hears(false) {
 			return nil, err
 		}

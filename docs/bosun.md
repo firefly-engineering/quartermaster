@@ -1123,7 +1123,8 @@ An item is unblocked when all of these hold:
   marker's pane, before it calls GitHub, and skips such an item without a word, so it is no
   action. It reads this machine's alone, so of a pane on another (`pane_machine`) it knows
   nothing. The worklog refuses the dispatch of a running worker too, and that guard is the one
-  that holds then, and when rex is not on bosun's `PATH`;
+  that holds then, and when rex is not on bosun's `PATH`. bosun tells that refusal by its text, gives
+  the slot back and skips the item without a word as well, to be tried again next tick;
 - it has an open PR, from the repo itself, not a fork. Its PRs are those whose head branches its
   record holds in `branches`, which the publisher writes. With none recorded, a batch's are those
   on its members' branches (`issue-<N>`, a Linear identifier), and any other item's is the one on

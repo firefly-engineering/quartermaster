@@ -11,6 +11,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -57,7 +58,8 @@ func (g *gatherer) closeTab(ctx context.Context, rec *record.Record) (tab string
 // the triage is over, its record DONE or DROPPED, or this refresh moving it there as its issue
 // left triage, and those in its old panes, whatever its kind and state, as it uses them no
 // longer. It plans dropping each closed pane from the record. A record WAITING on the developer
-// keeps its pane and its tab. A triage's agent is always on this machine.
+// keeps its pane and its tab. The old panes are on this machine (record.Record.SetPane); the record's own is asked
+// about on its machine, as any other.
 func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *Plan) {
 	cfg := config.Config{Harness: g.Harnesses, Models: g.Models}
 	for _, rec := range recs {
@@ -76,7 +78,7 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 			if pane == rec.Pane && !g.paneAway(rec) {
 				continue // current again, by hand: never closed as an old one
 			}
-			tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
+			tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, g.servers.On(""), rec.Repo, pane)
 			if reason != "" {
 				if finished {
 					g.noteKeptTab(rec, pane, kept, unknown, reason)
@@ -92,25 +94,25 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Open() && !p.closes(rec.Ref) {
 			continue
 		}
-		tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
+		tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, g.server(rec), rec.Repo, rec.Pane)
 		if reason != "" {
 			g.noteKeptTab(rec, paneKey(rec), kept, unknown, reason)
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
 		p.moves = append(p.moves, move{Applied: Applied{Applied: run.Applied{Item: rec.ID, Ref: ref, From: rec.State.String(), To: rec.State.String()}, Pane: rec.Pane, Tab: tab},
-			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane})
+			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, paneOn: rec.PaneMachine})
 	}
 }
 
-// closeTriageTab closes the tab of pane, where a triage's own agent of project repo was. An empty
+// closeTriageTab closes the tab of pane, which is on the server at, where a triage's own agent of project repo was. An empty
 // reason says the record is done with the pane: tab is the one closed, "" when it was gone
 // already, or when another agent is in the pane, one the developer renamed or a session's that a
 // send reused, which keeps its tab for good. Otherwise reason is why the pane stays for a later
 // refresh: the agent is working or blocked (kept != nil), the tab holds another pane
 // (unknown == false), or rex failed (unknown == true).
-func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab string, kept *dispatch.Kept, unknown bool, reason string) {
-	tab, err := dispatch.CloseOwnTab(ctx, g.Rex, g.servers.On("").Agents, pane, func(a agent) bool {
+func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, at *machine.Server, repo, pane string) (tab string, kept *dispatch.Kept, unknown bool, reason string) {
+	tab, err := dispatch.CloseOwnTab(ctx, at.Rex, at.Agents, pane, func(a agent) bool {
 		return send.IsTriageAgent(cfg, repo, a)
 	})
 	switch {
@@ -180,7 +182,7 @@ func (r Reconciler) paneAway(rec *record.Record) bool {
 type agent = rex.Agent
 
 // server is the rex server that has rec's pane, whose id says nothing on another.
-func (g *gatherer) server(rec *record.Record) *dispatch.Server {
+func (g *gatherer) server(rec *record.Record) *machine.Server {
 	if g.paneAway(rec) {
 		return g.servers.On(rec.PaneMachine)
 	}

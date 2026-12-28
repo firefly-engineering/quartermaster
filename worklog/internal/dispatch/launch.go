@@ -33,8 +33,9 @@ type launch struct {
 	// machine is the configured machine the agent works on, whose harnesses alone it may start on: ""
 	// is this one with no name, or a reviewer's, and leaves them all.
 	machine string
-	// without is the harnesses of machine's that are not there, which the agent may not start on.
-	without []string
+	// without is what machine declares and lacks, to why: the agent may not start on a harness among them. Nil
+	// is not asked yet, as for a stage that goes on where its run is, and launch asks.
+	without map[string]string
 	// pane is the pane of the agent before, started in prevWS, whose tab closes first; "" for
 	// either is none. paneOn is the machine it is on, as its record keeps it.
 	pane, prevWS, paneOn string
@@ -96,7 +97,7 @@ func (u *unprompted) Error() string {
 
 func (u *unprompted) Unwrap() error { return u.err }
 
-// launch starts l's agent. In order: the channel, whether its environment can take it (Unfit), its
+// launch starts l's agent. In order: what its machine lacks, when that was not asked, the channel, whether its environment can take it (Unfit), its
 // preflight, whether it is ready for the project (environment.NotReadyError) and l.check, which refuse
 // before anything is closed or made; the tabs of the agents before, under CloseTab's guards; the project's workspace and the agent's name, which
 // the close may have freed; l.prepare; the agent, in its environment, given its files, when the run
@@ -155,9 +156,20 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 		cfg.Models, needs = modelsOn(cfg, can), "a sandboxed channel"
 	}
 	if l.machine != "" {
+		if l.without == nil {
+			boxed := ""
+			if l.sandboxed {
+				boxed = l.claimed
+			}
+			found := d.probe(ctx, l.machine, l.repo, boxed)
+			if found.Silent != nil {
+				return none, fmt.Errorf("%s: not dispatched: machine %s: %w", l.id, l.machine, found.Silent)
+			}
+			l.without = found.Missing
+		}
 		has := cfg.Candidate(l.machine).Harnesses
 		cfg.Models = modelsOn(cfg, func(harness string) bool {
-			return slices.Contains(has, harness) && !slices.Contains(l.without, harness)
+			return slices.Contains(has, harness) && l.without[harness] == ""
 		})
 		needs += " on a harness of machine " + l.machine
 	}

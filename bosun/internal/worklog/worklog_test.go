@@ -284,6 +284,17 @@ func TestDispatchWithNoMachineFree(t *testing.T) {
 	}
 }
 
+// TestDispatchOfARunningWorker: the worklog's refusal while the item's agent works is ErrRunning alone.
+func TestDispatchOfARunningWorker(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: web-9: " + vocab.WorkerRunning + ": web-9 in pane w1/p1 is working; dispatch it again once it is idle or done")
+	}, "")
+	if err := c.Dispatch(t.Context(), "web-9", Fresh); !errors.Is(err, ErrRunning) || errors.Is(err, ErrBusy) || errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "w1/p1") {
+		t.Errorf("running: %v", err)
+	}
+}
+
 // TestEnvironments: a project's environment is its entry's, else its owner's, and names its
 // harnesses' preflight.
 func TestEnvironments(t *testing.T) {

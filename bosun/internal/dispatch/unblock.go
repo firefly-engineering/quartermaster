@@ -350,7 +350,7 @@ func (r *run) sees(at vocab.Marker) bool {
 // `IN_PROGRESS`, so each takes one slot of the global cap and one of its project's, and is held
 // back, to be tried next pass, when either is full, or its environment is, or is not prepared for the
 // project. A dispatch that fails
-// still takes its slot, unless that environment is what refused it. It never starts a second agent in a checkout: the worklog closes the
+// still takes its slot, unless that environment, or a worker still running, is what refused it. It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	r.pruneWatched(repos)
@@ -505,6 +505,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 				if err := r.say(fmt.Sprintf("dispatch: %s: unblock ^%s skipped: it was claimed or finished meanwhile", repo, it.ID)); err != nil {
 					r.report(err)
 				}
+				continue
+			}
+			if errors.Is(err, worklog.ErrRunning) {
+				// Its pane is where bosun does not look (sees): skipped without a word, as a busy one here is.
+				r.giveSlot(left, repo)
 				continue
 			}
 			if errors.Is(err, worklog.ErrFull) {
