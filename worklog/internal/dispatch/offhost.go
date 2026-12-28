@@ -46,8 +46,9 @@ func makingFile(ws string) string {
 }
 
 // making readies ws to be made for such an environment, and removes what a killed dispatch left there. The
-// caller calls done once ws is claimed, or is gone again.
-func making(ctx context.Context, ws string) (done func(), err error) {
+// caller calls done once ws is claimed, or given up on: one that is still there then is the next dispatch's
+// to remove, as a killed one's is.
+func making(ctx context.Context, ws string) (done func(claimed bool), err error) {
 	file := makingFile(ws)
 	_, statErr := os.Lstat(file)
 	left := statErr == nil
@@ -75,8 +76,10 @@ func making(ctx context.Context, ws string) (done func(), err error) {
 			return nil, err
 		}
 	}
-	return func() {
-		_ = os.Remove(file)
+	return func(claimed bool) {
+		if _, err := os.Lstat(ws); claimed || errors.Is(err, os.ErrNotExist) {
+			_ = os.Remove(file)
+		}
 		release()
 	}, nil
 }

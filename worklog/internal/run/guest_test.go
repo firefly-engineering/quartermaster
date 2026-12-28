@@ -40,7 +40,7 @@ func (e *pubEnv) inGuest() (tart *vmtest.Fake, v vm.VM, at string) {
 		Environment: map[string]config.Environment{"box": {Kind: config.KindVM, Base: "path:/guests#agent", SSHKey: key, SSHUser: "devbox", MemoryGB: 8}}}
 	v, err := vm.New(cfg, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Dir: e.t.TempDir(), Home: e.t.TempDir(),
 		Host: hosttools.Tools{Git: hosttools.Program(e.git, e.env), JJ: hosttools.Program(e.jj, e.env), Env: e.env},
-		Run:  tart.Run, Start: tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Poll: time.Millisecond}})
+		Run:  tart.Run, Start: tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Look: time.Second, Poll: time.Millisecond}})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -109,6 +109,84 @@ func TestPublishFromAGuest(t *testing.T) {
 				t.Errorf("a guest published %+v\nplaypen %+v", guest, playpen)
 			}
 		})
+	}
+}
+
+// Every branch of a guest comes out in one bundle git can read, those older than the run's fork point too,
+// whether or not the run has any other.
+func TestFetchOldBranchesFromAGuest(t *testing.T) {
+	t.Parallel()
+	e := newPubEnvOf(t, false)
+	_, v, at := e.inGuest()
+	git := func(args ...string) string {
+		return strings.TrimSpace(e.do(e.git, "", append([]string{"-C", at, "-c", "user.name=w", "-c", "user.email=w@example.com"}, args...)...))
+	}
+	// The fork point of the run is moved up, to have history before it.
+	old := git("rev-parse", "HEAD")
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	git("commit", "-q", "--allow-empty", "-m", "fork")
+	fork := git("rev-parse", "HEAD")
+	git("update-ref", "refs/quartermaster/fork", fork)
+	git("checkout", "-q", "--detach")
+	for _, b := range strings.Fields(git("for-each-ref", "--format=%(refname)", "refs/heads/")) {
+		git("update-ref", "-d", b)
+	}
+	fetched := func() string {
+		t.Helper()
+		into := t.TempDir()
+		e.do(e.git, "", "init", "-q", "--bare", into)
+		if err := v.Collect(dispatch.CheckoutAt(e.ws)).Fetch(t.Context(), into, "+refs/heads/*:refs/heads/*"); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(e.do(e.git, "", "--git-dir", into, "for-each-ref", "--format=%(refname:short) %(objectname)"))
+	}
+	git("branch", "old", old)
+	if got := fetched(); got != "old "+old {
+		t.Errorf("only an old branch: fetched %q", got)
+	}
+	git("branch", "new", fork)
+	if got := fetched(); got != "new "+fork+"\nold "+old {
+		t.Errorf("an old branch and another: fetched %q", got)
+	}
+}
+
+// Work in a guest that is stopped is not read by a probe, which starts nothing, and is by a refresh. A
+// guest that does not answer holds neither for as long as an agent's start waits.
+func TestReportInAStoppedGuest(t *testing.T) {
+	t.Parallel()
+	e := newPubEnv(t)
+	tart, v, at := e.inGuest()
+	host := e.ws
+	e.ws = at
+	e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+	e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
+	e.ws = host
+	guest := guestsOf(tart)[0]
+	stop := func() {
+		t.Helper()
+		if _, err := tart.Run(t.Context(), command.Call{Path: vmtest.Tart, Args: []string{"stop", guest}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	work := v.Collect(dispatch.CheckoutAt(host))
+	if awake, err := work.Awake(t.Context()); awake || err != nil {
+		t.Errorf("awake %v, %v", awake, err)
+	}
+	if got := e.v.reports(e.rec, "r-7"); len(got) != 0 || tart.Machine(guest).State != "stopped" {
+		t.Errorf("a probe found %v, and the guest is %s", got, tart.Machine(guest).State)
+	}
+	if _, err := work.File(t.Context(), environment.Report, publish.MaxReportSize); err != nil {
+		t.Errorf("a refresh: %v", err)
+	}
+	if got := e.v.reports(e.rec, "r-7"); got["r-7"] == "" {
+		t.Error("a probe finds no report in a guest that runs")
+	}
+	stop()
+	tart.Edit(func(s *vmtest.State) { s.Silent = true })
+	start := time.Now()
+	if _, err := work.File(t.Context(), environment.Report, publish.MaxReportSize); err == nil || !strings.Contains(err.Error(), "within 1s") || time.Since(start) > 4*time.Second {
+		t.Errorf("a guest that does not answer, after %s: %v", time.Since(start), err)
 	}
 }
 

@@ -195,3 +195,7 @@ the implementation, and the developer's to confirm on its pull request:
   `antigravity`'s an hour. The GitHub token does run out there too, and the agent then goes on without it.
 - **"A known limit" above is resolved.** A `fresh` dispatch that moves a run out of a `vm` brings its commits to the
   host's checkout, and removes the guest once the run is claimed elsewhere. A run whose checkout was made in another environment is refused by a `vm`.
+- **A guest is stopped while its pull request waits.** The cap counts the runs with an agent running, as for
+  the other kinds, so an open pull request holds no place; a guest left up for each would take the host's
+  memory without bound. So `refresh` stops the guest of a published run with no agent, and deletes nothing: the
+  next agent finds it as it was.

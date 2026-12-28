@@ -46,6 +46,10 @@ type Environment interface {
 	// Collect hands over the work of the run in c, whether or not it is there yet: nothing is read
 	// before a method of what it returns is called.
 	Collect(c Checkout) Collected
+	// Rest gives back what the environment holds of the host for the run in c, as a guest's memory, while
+	// nobody works in it, and nothing of its work: the next Prepare or Collect takes it again. It does
+	// nothing when there is nothing to give back, or when it finds an agent there.
+	Rest(ctx context.Context, c Checkout) error
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
 	// once the checkout itself is gone, or of a run that moved to another environment with its work. It
 	// returns what it could not, one line each, each completing "the checkout is removed but ".
@@ -179,6 +183,9 @@ func (e *NotReadyError) Error() string {
 type Collected interface {
 	// Store says whose store the run's commits are in, and so whether there are any to fetch.
 	Store(ctx context.Context) (Store, error)
+	// Awake reports whether the work can be read as things are: when it is false, Branches, Fetch and File
+	// first start what the environment keeps it in.
+	Awake(ctx context.Context) (bool, error)
 	// Branches names the branches the run has, a jj bookmark being one.
 	Branches(ctx context.Context) ([]string, error)
 	// Fetch copies the commits of a run with a store of its own into the caller's repository, whose

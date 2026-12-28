@@ -64,6 +64,22 @@ func (t template) guest(repo, run string) string {
 	return guestRun(repo, run) + t.key() + "-" + t.repo + "-" + label(run)
 }
 
+// templateOf is the template that the guest of repo called name was cloned from.
+func templateOf(name, repo string) (template, bool) {
+	rest, ok := strings.CutPrefix(name, guestPrefix)
+	parts := strings.SplitN(rest, "-", 5)
+	if !ok || len(parts) != 5 {
+		return template{}, false
+	}
+	return template{parts[1], parts[2], parts[3], repoLabel(repo)}, true
+}
+
+// repoLabel is repo's name with no owner, as the names of its machines have it.
+func repoLabel(repo string) string {
+	_, name, _ := strings.Cut(repo, "/")
+	return label(name)
+}
+
 // cloneOf reports whether the machine called name is a guest cloned from t.
 func (t template) cloneOf(name string) bool {
 	rest, ok := strings.CutPrefix(name, guestPrefix)

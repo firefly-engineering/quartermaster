@@ -5,7 +5,7 @@
 // vm.go holds [VM.Build] (the base and a project's template, which `worklog environment prepare`
 // calls), [VM.StartGuest] and [VM.StopGuest], and what the kind says before a run (Allows, Preflight,
 // ReadyFor); run.go is a run in its guest: Prepare (the project's clone brought to the run's fork point,
-// the files and the tokens it is given, and the wrapper that the tab's ssh runs), Collect and Remove;
+// the files and the tokens it is given, and the wrapper that the tab's ssh runs), Collect, Rest and Remove;
 // programs.go is the client of tart, nix and, for a guest no agent worked in, ssh, over internal/command (run.go's
 // `in` is the other); names.go defines the
 // machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
@@ -83,6 +83,7 @@ type Bounds struct {
 	Builder time.Duration // for the base's builder to build nothing much
 	Install time.Duration // for a base to install and power off, measured at 42s
 	Boot    time.Duration // from a guest's start to its first command over ssh, measured at 8 to 12s
+	Look    time.Duration // for a guest to answer, started first if it was stopped, when its work is only collected
 	Stop    time.Duration // for a machine to be gone once stopped
 	Mint    time.Duration // for a minter to answer, playpen's own bound
 	Ask     time.Duration // for a small command in a guest
@@ -121,7 +122,7 @@ func New(cfg config.Config, name string, at Paths) (VM, error) {
 	for _, b := range []struct {
 		d        *time.Duration
 		standard time.Duration
-	}{{&at.Bounds.List, 10 * time.Second}, {&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute},
+	}{{&at.Bounds.List, 10 * time.Second}, {&at.Bounds.Builder, time.Minute}, {&at.Bounds.Install, 15 * time.Minute}, {&at.Bounds.Boot, 2 * time.Minute}, {&at.Bounds.Look, 20 * time.Second},
 		{&at.Bounds.Stop, time.Minute}, {&at.Bounds.Mint, 30 * time.Second}, {&at.Bounds.Ask, time.Minute},
 		{&at.Bounds.Send, 15 * time.Minute}, {&at.Bounds.Poll, time.Second}} {
 		if *b.d == 0 {
@@ -208,14 +209,17 @@ func (v VM) lacks(ctx context.Context) (failures []string) {
 
 // ReadyFor implements environment.Environment: the template of c's project must be there, and have
 // harness's program. It never makes one: that takes minutes. A run that has its guest already needs no
-// template of today's flake.lock.
+// template of today's flake.lock, but its guest must have the program, as its own template was listed.
 func (v VM) ReadyFor(ctx context.Context, c environment.Checkout, harness string) error {
 	if err := v.ready(); err != nil {
 		return err
 	}
 	if c.Name != "" {
-		if name, err := v.guestOf(ctx, c); err != nil || name != "" {
+		switch name, err := v.guestOf(ctx, c); {
+		case err != nil:
 			return err
+		case name != "":
+			return v.guestHas(name, c.Repo, harness)
 		}
 	}
 	t, _, err := v.templateReady(ctx, c.Repo)
@@ -294,9 +298,8 @@ func (v VM) trunk(ctx context.Context, repo string) (dir, rev string, t template
 	if err != nil {
 		return "", "", t, fmt.Errorf("%s has no flake.lock at trunk %.12s: %w", repo, rev, err)
 	}
-	_, name, _ := strings.Cut(repo, "/")
 	return dir, rev, template{project: digest(repo), lock: checkout.LockHash([]byte(lock))[:10],
-		base: strings.TrimPrefix(base, basePrefix), repo: label(name)}, nil
+		base: strings.TrimPrefix(base, basePrefix), repo: repoLabel(repo)}, nil
 }
 
 // templateReady is repo's template for its trunk's flake.lock, and every machine there is; an
@@ -543,7 +546,7 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := wait(ctx, exited, v.at.Bounds.Install); err != nil {
 		return fmt.Errorf("installing %s: %w", v.env.Base, err)
 	}
-	address, exited, err := v.boot(ctx, name)
+	address, exited, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
 		return fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
 	}
@@ -554,7 +557,7 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := v.powerOff(ctx, name, exited); err != nil {
 		return err
 	}
-	if address, exited, err = v.boot(ctx, name); err != nil {
+	if address, exited, err = v.boot(ctx, name, v.at.Bounds.Boot); err != nil {
 		if ctx.Err() != nil {
 			return err // given up on, which says nothing of the configuration
 		}
@@ -662,7 +665,7 @@ func (v VM) warm(ctx context.Context, t template, name, dir, rev string, say fun
 	if err := v.clone(ctx, basePrefix+t.base, name); err != nil {
 		return err
 	}
-	address, exited, err := v.boot(ctx, name)
+	address, exited, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
 		return err
 	}
@@ -778,7 +781,7 @@ func (v VM) StartGuest(ctx context.Context, repo, run string) (Guest, error) {
 	if err := v.clone(ctx, t.name(), name); err != nil {
 		return Guest{}, err // Tart clones whole or not at all
 	}
-	address, _, err := v.boot(ctx, name)
+	address, _, err := v.boot(ctx, name, v.at.Bounds.Boot)
 	if err != nil {
 		return Guest{}, errors.Join(err, v.discard(ctx, name))
 	}
@@ -823,16 +826,16 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 	return warnings, nil
 }
 
-// boot starts the machine called name, with the environment's memory, and waits until it answers over
-// ssh at address.
-func (v VM) boot(ctx context.Context, name string) (address string, exited <-chan error, err error) {
+// boot starts the machine called name, with the environment's memory, and waits up to bound until it
+// answers over ssh at address. One that does not in time goes on starting.
+func (v VM) boot(ctx context.Context, name string, bound time.Duration) (address string, exited <-chan error, err error) {
 	if err := v.setMemory(ctx, name); err != nil {
 		return "", nil, err
 	}
 	if exited, err = v.start(name); err != nil {
 		return "", nil, err
 	}
-	address, err = v.answer(ctx, name, exited)
+	address, err = v.answer(ctx, name, exited, bound)
 	return address, exited, err
 }
 
@@ -840,12 +843,12 @@ func (v VM) boot(ctx context.Context, name string) (address string, exited <-cha
 // has the same keys, so it is known by its MAC address, asked for inside: another one that answers there,
 // given the same address, is not taken for it. exited ends the wait; nil is a machine that another process
 // started.
-func (v VM) answer(ctx context.Context, name string, exited <-chan error) (address string, err error) {
+func (v VM) answer(ctx context.Context, name string, exited <-chan error, bound time.Duration) (address string, err error) {
 	mac, err := v.mac(ctx, name)
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, v.at.Bounds.Boot)
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	last := errors.New("it was not asked yet")
 	for {
@@ -866,7 +869,7 @@ func (v VM) answer(ctx context.Context, name string, exited <-chan error) (addre
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return "", fmt.Errorf("waiting for %s: %w", name, ctx.Err())
 			}
-			return "", fmt.Errorf("%s did not answer over ssh within %s: %w", name, v.at.Bounds.Boot, last)
+			return "", fmt.Errorf("%s did not answer over ssh within %s: %w", name, bound, last)
 		case <-time.After(v.at.Bounds.Poll):
 		}
 	}

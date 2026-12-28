@@ -67,6 +67,26 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	return ""
 }
 
+// Rest has the environment of rec's run, published, give back what it holds of the host while no agent
+// works in it: a guest is stopped until a later agent, or a collection, starts it again. It returns why it
+// could not, "" when it did or need not. rec is the record as the caller judged it: one that changed since
+// may have an agent again, and is left to the next refresh. A dispatch that is only starting one has
+// written nothing on the record yet: the environment looks for it (environment.Environment.Rest), and one
+// missed all the same fails unclaimed.
+func (d Deps) Rest(ctx context.Context, rec *record.Record) (reason string) {
+	run := dispatch.PlacedOf(rec, rec.WS)
+	if d.Store == nil || !environment.Named(run.Claimed) || d.Environment.Missing(run) != nil {
+		return ""
+	}
+	if now, err := d.Store.Get(rec.ID); err != nil || changed(rec, now) != "" {
+		return ""
+	}
+	if err := d.Environment.Rest(ctx, run); err != nil {
+		return fmt.Sprintf("%s: environment %q still holds memory for its run, which waits for its review or merge: %v; retried next refresh", rec.ID, run.Claimed, err)
+	}
+	return ""
+}
+
 // jjRemove snapshots ws when it is there, stale or not, so its last edits are in a commit, forgets
 // it in project, and deletes it. The workspace's name is ws's, as dispatch names it. Forgetting
 // a workspace already forgotten is not an error, so a deletion that failed is retried whole.

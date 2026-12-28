@@ -28,12 +28,13 @@ import (
 
 // What a run's guest has beside the project's clone, all under its user's home. runDir is only that
 // user's to read, and holds what each launch writes anew: the wrapper that the tab's command line names,
-// the token file it reads and deletes, and the run's identity. readOnly holds the copies of what the
+// the token file it reads and deletes, the process it became, and the run's identity. readOnly holds the copies of what the
 // agent may only read. forkRef, in the clone, is the commit the run started from.
 const (
 	runDir   = "run"
 	wrapper  = runDir + "/launch"
 	tokens   = runDir + "/tokens"
+	pid      = runDir + "/pid"
 	jjFile   = runDir + "/jj.toml"
 	gitFile  = runDir + "/gitconfig"
 	bundled  = runDir + "/in.bundle"
@@ -75,10 +76,8 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 	case name == "" && r.Past == environment.PastKept:
 		warnings = append(warnings, "the run had no guest any more: its agent starts over in a new one, from the commit its checkout on the host is at")
 	}
-	if name == "" {
-		if err := v.ReadyFor(ctx, r.Checkout, r.Harness); err != nil {
-			return none, err
-		}
+	if err := v.ReadyFor(ctx, r.Checkout, r.Harness); err != nil {
+		return none, err
 	}
 	// Before a guest is made for nothing.
 	secret, err := v.mint(ctx, h.AccountName())
@@ -100,7 +99,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 				err = errors.Join(err, undo(ctx))
 			}
 		}()
-	} else if g, err = v.reach(ctx, r.Checkout); err != nil {
+	} else if g, err = v.reach(ctx, r.Checkout, v.at.Bounds.Boot); err != nil {
 		return none, err
 	}
 	if err := v.give(ctx, g, r, made); err != nil {
@@ -171,6 +170,7 @@ if [ ! -f "$tokens" ]; then
 	exit 1
 fi
 { IFS= read -r ` + environment.ModelToken + `; IFS= read -r ` + environment.GitHubToken + `; } <"$tokens"
+echo $$ >"$HOME/` + pid + `" # and the harness's, by the exec below
 rm -f "$tokens"
 export ` + environment.ModelToken + " " + environment.GitHubToken + `
 export JJ_CONFIG="$HOME/` + jjFile + `" GIT_CONFIG_NOSYSTEM=1
@@ -486,8 +486,8 @@ func guestIn(all []machine, repo, run string) machine {
 
 // reach is the guest of the run in c once it answers over ssh, an errNoGuest when it has none. One found
 // stopped, as when the host restarted, is started again from its own disk, with the checkout as the worker
-// left it. One that does not answer is left: it holds the run's work.
-func (v VM) reach(ctx context.Context, c environment.Checkout) (Guest, error) {
+// left it. One that does not answer within bound is left: it holds the run's work, and may only be starting.
+func (v VM) reach(ctx context.Context, c environment.Checkout, bound time.Duration) (Guest, error) {
 	if err := v.able("tart", "ssh"); err != nil {
 		return Guest{}, err
 	}
@@ -506,9 +506,9 @@ func (v VM) reach(ctx context.Context, c environment.Checkout) (Guest, error) {
 	case "":
 		return Guest{}, errNoGuest
 	case running:
-		address, err = v.answer(ctx, m.Name, nil)
+		address, err = v.answer(ctx, m.Name, nil, bound)
 	default:
-		address, _, err = v.boot(ctx, m.Name)
+		address, _, err = v.boot(ctx, m.Name, bound)
 	}
 	if err != nil {
 		// What is quoted may be the guest's words, for a terminal.
@@ -557,6 +557,49 @@ func (i *inside) Error() string {
 // Collect implements environment.Environment.
 func (v VM) Collect(c environment.Checkout) environment.Collected { return collected{v, c} }
 
+// inUse is the status of resting when an agent is in the guest, or about to be: its tokens wait for it, or
+// the last wrapper's process, which became the harness, is alive.
+const inUse = 3
+
+// resting readies a guest to be stopped: Tart may do that with no shutdown.
+var resting = fmt.Sprintf(`if [ -e %s ] || kill -0 "$(cat %s 2>/dev/null)" 2>/dev/null; then exit %d; fi; sync`, tokens, pid, inUse)
+
+// Rest implements environment.Environment: the guest is stopped, which gives its memory back, and reach
+// starts it again. One that does not answer is left running, as what it has may not be on its disk.
+func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
+	if err := v.able("tart", "ssh"); err != nil {
+		return err
+	}
+	release, err := v.lock(ctx, guestRun(c.Repo, c.Name))
+	if err != nil {
+		return err
+	}
+	defer release()
+	all, err := v.list(ctx)
+	if err != nil {
+		return err
+	}
+	m := guestIn(all, c.Repo, c.Name)
+	if m.State != running {
+		return nil
+	}
+	address, err := v.answer(ctx, m.Name, nil, v.at.Bounds.Look)
+	if err != nil {
+		return errors.New(publish.Printable(err.Error())) // what is quoted may be the guest's words
+	}
+	_, err = v.in(ctx, v.guest(m.Name, address), v.at.Bounds.Ask, nil, 0, resting)
+	if said := (*inside)(nil); errors.As(err, &said) && said.code == inUse {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if exited, ok := v.started.Load(m.Name); ok {
+		return v.powerOff(ctx, m.Name, exited.(<-chan error))
+	}
+	return v.stop(ctx, m.Name)
+}
+
 // Remove implements environment.Environment: the guest is stopped and deleted, once. One that cannot be
 // is told of, for the developer.
 func (v VM) Remove(c environment.Checkout) (left []string) {
@@ -596,8 +639,20 @@ func (w collected) Store(ctx context.Context) (environment.Store, error) {
 	return environment.Own, nil
 }
 
+// Awake implements environment.Collected. A run with no guest has nothing to start.
+func (w collected) Awake(ctx context.Context) (bool, error) {
+	if err := w.v.able("tart"); err != nil {
+		return false, err
+	}
+	all, err := w.v.list(ctx)
+	m := guestIn(all, w.c.Repo, w.c.Name)
+	return err == nil && (m.Name == "" || m.State == running), err
+}
+
+// ask runs line in the run's guest. It gives the guest less time to answer than an agent's start does, as
+// a refresh asks every run in turn: one still starting then is asked again by the next.
 func (w collected) ask(ctx context.Context, bound time.Duration, max int, line string) ([]byte, error) {
-	g, err := w.v.reach(ctx, w.c)
+	g, err := w.v.reach(ctx, w.c, w.v.at.Bounds.Look)
 	if err != nil {
 		return nil, err
 	}
@@ -623,11 +678,13 @@ func (w collected) Branches(ctx context.Context) ([]string, error) {
 
 // bundleBranches prints a bundle of every branch, and nothing when there is none. The history before the
 // run's fork point is left out, as the project has it, but not the fork point itself: a branch still there
-// is one of the run's too. A branch older than that, or a fork point the worker deleted, gets the whole
-// history instead.
+// is one of the run's too. With a branch older than that, which would be left out too, or a fork point the
+// worker deleted, it is the whole history instead. That is settled before git writes anything: it writes a
+// bundle's header before it finds the bundle empty.
 const bundleBranches = "cd " + project + " || exit 1; [ -n \"$(git for-each-ref --count=1 refs/heads/)\" ] || exit 0; " +
 	"base=$(git rev-parse '" + forkRef + "^@' 2>/dev/null) || base=; " +
-	"git bundle create --quiet - --branches --not $base || git bundle create --quiet - --branches"
+	"for b in $base; do [ -z \"$(git for-each-ref --count=1 --merged=\"$b\" refs/heads/)\" ] || base=; done; " +
+	"git bundle create --quiet - --branches --not $base"
 
 // Fetch implements environment.Collected.
 func (w collected) Fetch(ctx context.Context, gitDir string, refspecs ...string) (err error) {
@@ -713,6 +770,29 @@ func (v VM) equipped(name, repo, harness string) error {
 		return &environment.NotReadyError{Environment: v.name, Repo: repo,
 			Lacks: fmt.Sprintf("guests of %s with no %q, the program of harness %s, and the worklog installs none", repo, program, harness),
 			First: fmt.Sprintf("add it to the guest's configuration, whose `base` must then name the new one, or to the project's devshell, run `tart delete %s`", name)}
+	}
+	return nil
+}
+
+// guestHas is why an agent on harness cannot start in the guest called name, of a run of repo: it lacks its
+// program, by the list of the template it was cloned from, which is kept for it. No preparation changes
+// that, so it is no environment.NotReadyError. With no list, as when the template was deleted by hand,
+// nothing is known against it.
+func (v VM) guestHas(name, repo, harness string) error {
+	t, ok := templateOf(name, repo)
+	if !ok {
+		return nil
+	}
+	program := v.program(harness)
+	has, err := v.runs(t.name(), program)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !has:
+		return fmt.Errorf("the run's guest %s has no %q, the program of harness %s, and stays as it was made: "+
+			"the run goes on once a channel of a harness it has is free, or, when nothing in it is needed, stop it, `tart delete` it and dispatch the run `fresh`", name, program, harness)
 	}
 	return nil
 }

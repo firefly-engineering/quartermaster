@@ -37,6 +37,9 @@ func (elsewhere) Store(context.Context) (environment.Store, error) {
 	return environment.Gone, errElsewhere
 }
 
+// Awake implements environment.Collected.
+func (elsewhere) Awake(context.Context) (bool, error) { return false, errElsewhere }
+
 // Branches implements environment.Collected.
 func (elsewhere) Branches(context.Context) ([]string, error) { return nil, errElsewhere }
 
@@ -60,6 +63,9 @@ func (w collected) Store(context.Context) (environment.Store, error) {
 	}
 	return environment.Shared, nil
 }
+
+// Awake implements environment.Collected: the work is files on the host.
+func (collected) Awake(context.Context) (bool, error) { return true, nil }
 
 // Branches implements environment.Collected, with `git ls-remote --heads` run in the project's main
 // checkout. A jj clone is colocated, so its bookmarks are the branches under refs/heads.

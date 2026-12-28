@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -539,11 +540,73 @@ func TestKilledDispatchIntoAGuest(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 	g.guest(t)
-	done() // the lock goes with its process, and the file stays
-	write(t, makingFile(ws), "")
+	done(false) // the lock goes with its process, and the file stays with the checkout
 	g.fresh(t)
 	if now := g.guest(t); now.Home == left.Home || !missing(filepath.Join(ws, "half")) || !missing(makingFile(ws)) {
 		t.Errorf("what was left is still there: %+v", now)
+	}
+}
+
+// A checkout that could not be made leaves nothing locked: the next dispatch of the item, by the same
+// process, makes it.
+func TestFreshInAGuestAfterAFailedClone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	git, failed := f.d.Host.Git, false
+	f.d.Host.Git = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		if !failed && slices.Contains(args, "clone") {
+			failed = true
+			return nil, errors.New("no space left")
+		}
+		return git(ctx, dir, args...)
+	}
+	ws := filepath.Join(f.root, "o", "r", "issue-11")
+	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err == nil || !strings.Contains(err.Error(), "no space left") || !missing(ws) || !missing(makingFile(ws)) {
+		t.Fatalf("err %v", err)
+	}
+	g.fresh(t)
+	g.guest(t)
+}
+
+// A guest rests once no agent is in it, and the next agent finds it as it was. One that an agent is in, or
+// is about to be, is left running.
+func TestRestingGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	c := CheckoutAt(res.Workspace)
+	rest := func(want string) {
+		t.Helper()
+		if err := g.vm.Rest(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if m := g.guest(t); m.State != want {
+			t.Errorf("the guest is %s, want %s", m.State, want)
+		}
+	}
+	rest("running") // its tokens wait for the wrapper
+	if _, err := g.harness(t); err != nil {
+		t.Fatal(err)
+	}
+	pid := filepath.Join(g.guest(t).Home, "run", "pid")
+	if b, err := os.ReadFile(pid); err != nil || strings.TrimSpace(string(b)) == "" {
+		t.Errorf("the wrapper left the pid %q, %v", b, err)
+	}
+	write(t, pid, strconv.Itoa(os.Getpid())+"\n") // a harness at work
+	rest("running")
+	if err := os.Remove(pid); err != nil {
+		t.Fatal(err)
+	}
+	g.work(t, "done.txt")
+	rest("stopped")
+	rest("stopped")
+	g.idle(res.Pane)
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	g.fresh(t)
+	if m := g.guest(t); m.State != "running" || missing(filepath.Join(m.Home, "project", "done.txt")) {
+		t.Errorf("the next agent found %+v", m)
 	}
 }
 

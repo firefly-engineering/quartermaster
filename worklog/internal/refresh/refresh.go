@@ -515,10 +515,13 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		c.To, c.state, c.Pane = from.String(), from, rec.Pane
 		var reason string
 		if c.Tab, _, reason = g.closeTab(ctx, c.Pane, rec.WS); reason == "" {
+			g.rest(ctx, p, rec)
 			p.moves = append(p.moves, c)
 			return
 		}
 		reasons = append(reasons, reason)
+	} else if rec.WS != "" && from == note.InReview {
+		g.rest(ctx, p, rec)
 	}
 	// A TODO record with a pane and no ws was prompted by a send (spec §9.1). Once rex no longer
 	// lists the pane, drop it so bosun can pick the record; a live pane is kept, whatever its
@@ -561,6 +564,13 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	}
 	if checked {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: m.Ref, Reason: strings.Join(reasons, "; ")})
+	}
+}
+
+// rest has the environment of rec's run, in review with no agent, hold nothing of the host for it.
+func (g *gatherer) rest(ctx context.Context, p *Plan, rec *record.Record) {
+	if why := g.deps().Rest(ctx, rec); why != "" {
+		p.warnings = append(p.warnings, why)
 	}
 }
 

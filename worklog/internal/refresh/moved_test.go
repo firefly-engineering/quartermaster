@@ -1,10 +1,13 @@
 package refresh
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
@@ -36,5 +39,47 @@ func TestGoneEnvironmentIsWarnedOf(t *testing.T) {
 	}
 	if len(box.Removed()) != 0 {
 		t.Errorf("removed %+v from another environment", box.Removed())
+	}
+}
+
+// The environment of a run in review with no agent gives back what it holds of the host, in the refresh
+// that closes its tab and in any later one, and says when it cannot. One with an agent, or not in review,
+// or in no named environment, is left alone.
+func TestRunInReviewRests(t *testing.T) {
+	t.Parallel()
+	v := newVault(t)
+	fm := func(state, more string) string {
+		return "state: " + state + "\nkind: issue\ntitle: t\nenvironment: box\n" + more
+	}
+	v.add("closing", fm("IN_REVIEW", "ws: /ws/o/r/issue-1\npane: w1/p1\n"))
+	v.add("open", fm("IN_REVIEW", "ws: /ws/o/r/issue-2\n"))
+	v.add("respond", fm("IN_REVIEW", "ws: /ws/o/r/issue-3\npane: w3/p1\n"))
+	v.add("work", fm("IN_PROGRESS", "ws: /ws/o/r/issue-4\n"))
+	v.add("plain", "state: IN_REVIEW\nkind: issue\ntitle: t\nws: /ws/o/r/issue-5\n")
+	rx := rextest.New(t)
+	rx.Edit(func(s *rextest.State) {
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-1", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Idle})
+		s.Agent(rex.Agent{Kind: "claude", Name: "r-3", Workspace: "w3", Tab: "w3/t1", Pane: "w3/p1", Status: rex.Working})
+	})
+	box := environmenttest.New(t)
+	rec := Reconciler{Rex: rx.Client(), Git: noGit, Projects: config.Projects{Root: "/src"},
+		Environment: environment.Set{Default: box, ByName: map[string]environment.Environment{"box": box}, Name: func(_, claimed string) string { return claimed }}}
+	rested := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, c := range box.Rested() {
+			got = append(got, c.Name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("rested %q, want %q", got, want)
+		}
+	}
+	v.run(rec)
+	rested("issue-1", "issue-2")
+	box.Restless(errors.New("no answer"))
+	plan := v.gather(rec)
+	rested("issue-1", "issue-2", "issue-1", "issue-2")
+	if w := plan.Warnings(); len(w) != 2 || !strings.HasPrefix(w[0], `closing: environment "box" still holds memory for its run`) || !strings.Contains(w[0], "no answer") {
+		t.Errorf("warnings %q", w)
 	}
 }

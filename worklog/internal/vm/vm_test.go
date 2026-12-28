@@ -686,9 +686,16 @@ func TestEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Edit(func(s *vmtest.State) { s.Lock = "lock 2" })
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude"}}
 	if err := f.vm.ReadyFor(t.Context(), c, testHarness); err != nil {
 		t.Errorf("a run with its guest waits for a template: %v", err)
 	}
+	// Its guest's own template says what it can run, whatever trunk's would.
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude", Command: "/opt/bin/absent"}}
+	if err := f.vm.ReadyFor(t.Context(), c, testHarness); err == nil || isNotReady(err) || !strings.Contains(err.Error(), `has no "absent"`) {
+		t.Errorf("a guest with no program of the harness's: %v", err)
+	}
+	f.vm.cfg.Harness = map[string]config.Harness{testHarness: {Kind: "claude"}}
 	if left := f.vm.Remove(c); len(left) != 0 || len(f.ours(guestPrefix)) != 0 {
 		t.Errorf("left %q, machines %q", left, f.Machines())
 	}

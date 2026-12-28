@@ -472,13 +472,14 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	// made is a checkout this dispatch made, and unclaimed is until the record is claimed, once there is one.
 	made, unclaimed := false, false
-	madeOver := func() {} // ws, being made, is claimed or gone
+	madeOver := func(claimed bool) {} // ends the making of ws, once
+	defer func() { madeOver(false) }()
 	brought := false
 	l.prepare = func(on channel.Resolved) (reused bool, err error) {
 		boxed := place.Boxed(on.HarnessName)
 		if offHost && !l.kept {
 			if madeOver, err = making(ctx, ws); err != nil {
-				madeOver = func() {}
+				madeOver = func(bool) {}
 				return false, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
 			}
 		}
@@ -563,7 +564,8 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			return fmt.Errorf("the agent started in pane %s, workspace %s, but %s is not claimed: %w; it was not prompted",
 				a.Pane, ws, rec.ID, err)
 		}
-		madeOver()
+		madeOver(true)
+		madeOver = func(bool) {}
 		release() // the run is counted from here
 		release = func() {}
 		l.closing = send.Closing(send.Item(rec.ID), res.Path, d.Exe, d.ClosingFlags)
@@ -614,7 +616,6 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 			checkoutLeft += ": " + rerr.Error()
 		} else {
 			checkoutLeft = "workspace " + ws + " is removed"
-			madeOver()
 		}
 	}
 	var kept *Kept

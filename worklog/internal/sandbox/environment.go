@@ -72,6 +72,9 @@ func (unbounded) Prepare(context.Context, environment.Run) (environment.Launch, 
 	return environment.Launch{}, errors.New("the host has no boundary to prepare a run in")
 }
 
+// Rest implements environment.Environment: the host holds nothing for a run.
+func (unbounded) Rest(context.Context, environment.Checkout) error { return nil }
+
 // Remove implements environment.Environment: the host keeps nothing of a run. What a playpen kept of
 // one from before its project named the host goes with the default playpen, its reviewer's
 // environment, which keeps its state where every playpen does.
@@ -170,6 +173,9 @@ func (b boundary) Collect(c environment.Checkout) environment.Collected {
 	}
 	return collected{b: b, c: c}
 }
+
+// Rest implements environment.Environment: a playpen is no more than its agent's processes.
+func (boundary) Rest(context.Context, environment.Checkout) error { return nil }
 
 // Remove implements environment.Environment: the trust of the run's agy profiles, then the run's
 // directory. Both are left on another machine, never looked for at their paths on this one.

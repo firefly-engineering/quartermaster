@@ -425,6 +425,9 @@ while they run and are never refused, as the run they finish is in already; so a
 agents, which holds no place, may bring the environment over its cap when it goes on. A reviewer is counted in the
 environment it works in. When its run's environment is not a playpen, that is the default one,
 which has no cap, and the run holds no place in its own meanwhile.
+A `vm`'s cap counts runs so too, and not the guests that are up. A guest is stopped once its run is published and no agent is
+in it ([§9.2]), so open pull requests hold none of the host's memory. One whose run is being reviewed, or waits on you with its tab open, is up with no
+place, as is a first implementation's while it is reworked.
 
 An environment may have to be prepared for a project first: a `vm` whose template for the
 `flake.lock` of the project's trunk is not made ([§9.2]) is not ready for it, while a playpen and the host
@@ -438,7 +441,8 @@ environment is in the result's `started`, with the same fields, and bosun may cl
 the lock change after that check, the agent's preparation refuses with the same error. A `vm` is not ready
 either when its template lacks the harness's program: the error then says how to add it. This is asked here
 and not by `preflight`, which is given no project, while each project has a template of its own. A run that
-has its guest already waits for neither.
+has its guest already waits for neither. Its guest must have the program all the same, by the list of the template it was cloned
+from: a later agent whose channel is another harness's, which it lacks, is refused at the same point, and no preparation changes that.
 
 A project's `needs`, likewise inherited, lists the **capabilities** a run must have, from a closed list:
 the systems `linux` and `macos`, the architectures `x86_64` and `aarch64`, `nix`, the kinds of environment
@@ -2779,20 +2783,28 @@ agent's own checkout is the guest's `~/project`:
    `~/run/tokens`, which the guest's user alone can read. They are in no command line and in nothing typed.
    **Nothing renews one in a guest**: an agent that outlives its GitHub token works on without it.
 5. The tab's line is `ssh … -t <user>@<address> run/launch` and the harness's arguments. `run/launch` reads the tokens
-   into its environment, deletes their file, and only then starts the harness in the project's devshell.
+   into its environment, writes its process's id to `~/run/pid`, which the harness then has, deletes their file, and only then starts the harness in the project's devshell.
    It refuses to start without them, so a second start, as after a session that could not be resumed, has them minted again.
 
 Rex sees `ssh` in the pane's foreground, and the agent by the status its harness reports through the terminal,
 as it sees one under playpen. A dispatch that fails after its guest was started deletes the guest and the checkout it made,
 and leaves the record unclaimed; a later stage that fails leaves a guest that was there, and puts back the report it set aside.
 
-*Collect* starts a stopped guest, whoever asks, `worklog reports` too, and asks it three things, each a command run there over ssh whose output is capped in bytes: the names of
-its branches (`git for-each-ref`), a bundle of them written to standard output (`git bundle create -`), and
+*Collect* starts a stopped guest and asks it three things, each a command run there over ssh whose output is capped in bytes: the names of
+its branches (`git for-each-ref`), a bundle of them written to standard output (`git bundle create -`, without the history before the
+run's fork point, unless a branch is older than that), and
 the report (`cat`, once the shell found it to be a regular file with no symlink on the way). All of it is the
 worker's to forge, git and the shell of the guest included, so it is only ever parsed: the bundle by a `git fetch` into the
 publisher's bare repository, which takes objects and refs and no configuration, the report as every report
-is. What a guest's command says of its failure is not repeated, only its status. The review ([ADR 0032]) then
+is. What a guest's command says of its failure is not repeated, only its status. A guest has 20 seconds to answer a collection, not an
+agent's two minutes, as `refresh` asks each run in turn: one still starting then goes on, and the next `refresh` asks it again.
+`worklog reports` starts none: the report in a stopped guest is `refresh`'s to find. The review ([ADR 0032]) then
 has the collected commits brought to the host checkout, by a git told to run no filter for them, and starts no guest.
+
+*Rest*, at each `refresh` of an `IN_REVIEW` record that has no agent's tab any more: a guest that is up is stopped, once what it wrote
+is on its disk (`sync`), which gives its memory back. A later agent, or a collection, starts it again. It is left up while the last harness
+started there still runs (`~/run/pid`), or the tokens of one about to start are there. One that does not answer is left up too, with a
+warning at each `refresh`.
 
 *Remove*, once the run is settled and its commits are in the project, stops and deletes the guest, then the
 templates that only it kept. One that no longer answers keeps its run from being settled, and is named at each `refresh`: stop and

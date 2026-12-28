@@ -87,7 +87,8 @@ process exits 0 having printed nothing. A full tick is due, in this order:
 
 `worklog reports` answers with what `refresh` compares: the reports that pass its checks and
 differ from the hash on their record ([spec §9.2](spec.md#92-task_dispatch)). A worklog that
-cannot answer has none, and the next tick due by the clock reports why.
+cannot answer has none, and the next tick due by the clock reports why. It starts no guest of a `vm`
+that is stopped, so the report in one waits for that tick too.
 
 ### The wake
 

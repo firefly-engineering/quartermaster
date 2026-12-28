@@ -40,6 +40,8 @@ type Fake struct {
 	left     []string
 	prepared []environment.Run
 	removed  []environment.Checkout
+	rested   []environment.Checkout
+	restless error
 	starting int
 	work     map[environment.Checkout]Work
 }
@@ -54,6 +56,8 @@ type Work struct {
 	Git    hosttools.Exec
 	// Files are the files its stages left; one not in it is not there yet.
 	Files map[environment.File][]byte
+	// Asleep is work that the environment would start something to read.
+	Asleep bool
 }
 
 var _ environment.Environment = (*Fake)(nil)
@@ -102,6 +106,20 @@ func (f *Fake) Leave(left ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.left = left
+}
+
+// Restless makes every Rest return err; nil lifts it.
+func (f *Fake) Restless(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restless = err
+}
+
+// Rested is the checkouts whose run was rested, in order.
+func (f *Fake) Rested() []environment.Checkout {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.rested)
 }
 
 // Hold makes w the work of the run in c.
@@ -216,6 +234,9 @@ func (h collected) work() Work {
 // Store implements environment.Collected.
 func (h collected) Store(context.Context) (environment.Store, error) { return h.work().Store, nil }
 
+// Awake implements environment.Collected.
+func (h collected) Awake(context.Context) (bool, error) { return !h.work().Asleep, nil }
+
 // Branches implements environment.Collected.
 func (h collected) Branches(context.Context) ([]string, error) {
 	return slices.Clone(h.work().Branches), nil
@@ -250,6 +271,14 @@ func (h collected) File(_ context.Context, f environment.File, limit int) ([]byt
 		return nil, environment.TooLarge
 	}
 	return slices.Clone(data), nil
+}
+
+// Rest implements environment.Environment.
+func (f *Fake) Rest(_ context.Context, c environment.Checkout) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rested = append(f.rested, c)
+	return f.restless
 }
 
 // Remove implements environment.Environment.
