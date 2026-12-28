@@ -48,9 +48,11 @@ func (e *pubEnv) inGuest() (tart *vmtest.Fake, v vm.VM, at string) {
 	if err := v.Build(e.t.Context(), "o/r", func(string) {}); err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := v.Prepare(e.t.Context(), environment.Run{Checkout: dispatch.CheckoutAt(e.ws), Harness: "box"}); err != nil {
+	launch, err := v.Prepare(e.t.Context(), environment.Run{Checkout: dispatch.CheckoutAt(e.ws), Harness: "box"})
+	if err != nil {
 		e.t.Fatal(err)
 	}
+	launch.Started() // else the guest is held for its start, and never rested, until the lock's file is collected
 	e.rec.Environment = environment.Set{Default: v}
 	return tart, v, filepath.Join(tart.Machine(guestsOf(tart)[0]).Home, "project")
 }
@@ -356,9 +358,11 @@ func TestRestedRunGoesOnOrIsSettled(t *testing.T) {
 				}
 				return
 			}
-			if _, err := v.Prepare(t.Context(), environment.Run{Checkout: dispatch.CheckoutAt(host), Harness: "box", Past: environment.PastNeeded}); err != nil {
+			launch, err := v.Prepare(t.Context(), environment.Run{Checkout: dispatch.CheckoutAt(host), Harness: "box", Past: environment.PastNeeded})
+			if err != nil {
 				t.Fatal(err)
 			}
+			launch.Started()
 			if m := tart.Machine(guest); m.State != "running" || filepath.Join(m.Home, "project") != at {
 				t.Fatalf("its next agent is in %+v", m)
 			}
