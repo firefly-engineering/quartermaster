@@ -544,7 +544,8 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 }
 
 // sendTrunk copies the files of r's project at rev to dir on the machine, the run's directory, as an archive, and returns
-// its path. The project's checkout is not on that machine, and nix there is never run in the run's own, whose git
+// its path, one for each rev: nix takes what it has read from a URL, a file's too, for up to an hour (tarball-ttl)
+// without reading it again. The project's checkout is not on that machine, and nix there is never run in the run's own, whose git
 // configuration is its agent's to write.
 func (p Playpen) sendTrunk(ctx context.Context, r Run, rev, dir string) (_ string, err error) {
 	store, err := checkout.GitDir(ctx, p.tools(), r.Project, checkout.IsJJ(r.Project))
@@ -577,7 +578,7 @@ func (p Playpen) sendTrunk(ctx context.Context, r Run, rev, dir string) (_ strin
 	if err := git("--git-dir", bare, "archive", "--format=tar.gz", "--prefix=source/", "--output="+file, rev); err != nil {
 		return "", err
 	}
-	to := filepath.Join(dir, "trunk.tar.gz")
+	to := filepath.Join(dir, "trunk-"+rev+".tar.gz")
 	return to, p.Machine.CopyIn(ctx, file, to)
 }
 

@@ -303,14 +303,31 @@ func TestPrepareOnMachine(t *testing.T) {
 						t.Errorf("a token is in %s", line)
 					}
 				}
-				if b, _, ok := m.File(filepath.Join(runDir, "trunk.tar.gz")); !ok || !archived(t, b)["source/left-out"] || !archived(t, b)["source/flake.nix"] {
-					t.Errorf("the trunk's archive is there: %v, with %v", ok, archived(t, b))
+				// The archive's path is its commit's, as nix does not soon read one it has read again.
+				fromArchive := func(ran []machine.Command) {
+					t.Helper()
+					rev, err := host.Git(t.Context(), "", "-C", project, "rev-parse", "HEAD")
+					if err != nil {
+						t.Fatal(err)
+					}
+					archive := filepath.Join(runDir, "trunk-"+strings.TrimSpace(string(rev))+".tar.gz")
+					b, _, ok := m.File(archive)
+					if !ok {
+						t.Fatalf("no archive at %s", archive)
+					}
+					if in := archived(t, b); !in["source/left-out"] || !in["source/flake.nix"] {
+						t.Errorf("the trunk's archive has %v", in)
+					}
+					shell := "tarball+file://" + archive + "#devShells.aarch64-darwin.default"
+					for verb, flake := range map[string]string{"build": shell + ".inputDerivation", "print-dev-env": shell} {
+						if !slices.ContainsFunc(ran, func(c machine.Command) bool {
+							return c.Program == "/opt/nix" && c.Args[0] == verb && slices.Contains(c.Args, flake)
+						}) {
+							t.Errorf("no nix %s of %s", verb, flake)
+						}
+					}
 				}
-				if !slices.ContainsFunc(m.Ran(), func(c machine.Command) bool {
-					return c.Program == "/opt/nix" && slices.Contains(c.Args, "tarball+file://"+runDir+"/trunk.tar.gz#devShells.aarch64-darwin.default.inputDerivation")
-				}) {
-					t.Error("the devshell was not built from the archive")
-				}
+				fromArchive(m.Ran())
 
 				// Again, the closure comes from the cache there.
 				ran := len(m.Ran())
@@ -323,6 +340,20 @@ func TestPrepareOnMachine(t *testing.T) {
 						t.Errorf("not from the cache: nix %q", c.Args)
 					}
 				}
+
+				// Once trunk's lock has changed, the devshell is built from the new files.
+				writeT(t, filepath.Join(project, "flake.lock"), "another lock")
+				for _, args := range [][]string{{"commit", "--quiet", "-am", "lock"}, {"update-ref", "refs/remotes/origin/HEAD", "HEAD"}} {
+					if _, err := host.Git(t.Context(), "", append([]string{"-C", project}, args...)...); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ran = len(m.Ran())
+				if launch, err = env.Prepare(t.Context(), r); err != nil {
+					t.Fatal(err)
+				}
+				launch.Started()
+				fromArchive(m.Ran()[ran:])
 
 				// Given up on, no token is left, nor when it would expire.
 				if err := launch.Undo(t.Context()); err != nil {
