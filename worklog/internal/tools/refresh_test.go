@@ -847,6 +847,21 @@ func TestRefreshReportsWaits(t *testing.T) {
 	}
 }
 
+// TestRefreshReportsWaitsOnAMachine: what a run on another machine waits for is that machine, named beside the
+// environment its record names.
+func TestRefreshReportsWaitsOnAMachine(t *testing.T) {
+	t.Parallel()
+	d := reportedRun(t, &environment.NotReadyError{Machine: "shirka", Repo: "o/r", Lacks: "no devshell built"})
+	out, err := d.refresh(t.Context(), RefreshInput{Date: fixtureDate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Waits) != 1 || out.Waits[0].Machine != "shirka" || out.Waits[0].Repo != "o/r" ||
+		!strings.Contains(strings.Join(out.Warnings, "\n"), "`worklog environment prepare --machine shirka o/r`") {
+		t.Errorf("waits %+v, warnings %q", out.Waits, out.Warnings)
+	}
+}
+
 // blockingFiler is a gh that files follow-up issues, pausing its first filing until released,
 // and never finding one filed already, so any overlapping refresh would file a second.
 type blockingFiler struct {

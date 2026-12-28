@@ -40,7 +40,7 @@ const (
 	Hold   Kind = "hold"   // `max_in_review` held back the picks
 	Triage Kind = "triage" // a triage dispatch failed
 	Stalls Kind = "stalls" // a project's triage stopped: its agents keep stalling
-	// Template is a project's work waiting for its environment to be prepared for it.
+	// Template is a project's work waiting for its environment, or another machine, to be prepared for it.
 	Template Kind = "template"
 	Budget   Kind = "budget" // GitHub's rate-limit budget is below the floor: the passes that use it are held
 	// Refresh is the worklog's refresh failing at the start of the tick; it belongs to no project.
@@ -501,11 +501,23 @@ func CandidateTriageFailed(repo, ref string, err error) Event {
 		ref, line(first, 160))}
 }
 
-// TemplateMissing is the event of project repo's work, a dispatch or the rework, response or rebase of a run,
-// waiting for environment to be prepared for it: no tick ends that wait, unlike that of a full one.
-func TemplateMissing(environment, repo string) Event {
-	return Event{Kind: Template, Repo: repo, Title: fmt.Sprintf("work in %s waits: environment %s is not prepared for it; run `worklog environment prepare %s %s`, the next tick retries",
-		repo, environment, environment, repo)}
+// TemplateMissing is the event of the work of project u.Repo, a dispatch or the rework, response or rebase of a
+// run, waiting for u to be prepared for it: no tick ends that wait, unlike that of a full environment. Its
+// title holds u's command, by which vocab.UnpreparedIn tells u again.
+func TemplateMissing(u vocab.Unprepared) Event {
+	kind, name := u.Subject()
+	return Event{Kind: Template, Repo: u.Repo, Title: fmt.Sprintf("work in %s waits: %s %s is not prepared for it; run `%s`, the next tick retries",
+		u.Repo, kind, name, u.Command())}
+}
+
+// WaitsFor is what the open [Template] event of project repo among items, the open records, says must be
+// prepared; ok is false when none is open or it does not say.
+func WaitsFor(items []worklog.Item, repo string) (u vocab.Unprepared, ok bool) {
+	n, it := open(worklog.Day{Items: items}, Template, repo)
+	if n == 0 {
+		return u, false
+	}
+	return vocab.UnpreparedIn(it.Title)
 }
 
 // TriageStopped is the event of project repo's triage being stopped after n triages in a row ended

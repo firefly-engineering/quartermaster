@@ -167,6 +167,7 @@ func TestPrepareOnMachine(t *testing.T) {
 					writeT(t, path, "here")
 				}
 				m.Mkdir("/opt/bin")
+				m.Mkdir(store)
 				if err := m.WriteFile(t.Context(), "/opt/bin/agent", nil, 0o755); err != nil {
 					t.Fatal(err)
 				}
@@ -193,6 +194,10 @@ func TestPrepareOnMachine(t *testing.T) {
 					},
 					p: Playpen{Exe: "/opt/playpen", Nix: "/opt/nix", Host: host, Machine: m, Dir: dir, Agents: agents, Local: here, Home: home, System: "aarch64-darwin"},
 				}
+				if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+					t.Fatal(err)
+				}
+				prepared := len(m.Ran())
 				launch, err := env.Prepare(t.Context(), r)
 				if err != nil {
 					t.Fatal(err)
@@ -211,9 +216,9 @@ func TestPrepareOnMachine(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				locks := []string{"expiries", "expiries/shirka/o/r/issue-1.json", "expiries/shirka/o/r/issue-1.json.lock", "locks", "locks/" + profile + ".state.lock"}
+				locks := []string{"expiries", "expiries/shirka/o/r/issue-1.json", "expiries/shirka/o/r/issue-1.json.lock", "locks", "locks/prepare/shirka/o/r.lock", "locks/" + profile + ".state.lock"}
 				if kind == quota.KindAntigravity {
-					locks = slices.Insert(locks, 4, "locks/"+profile+".lock")
+					locks = slices.Insert(locks, 5, "locks/"+profile+".lock")
 				}
 				if !slices.Equal(left, locks) {
 					t.Errorf("left here: %q, want %q", left, locks)
@@ -303,57 +308,12 @@ func TestPrepareOnMachine(t *testing.T) {
 						t.Errorf("a token is in %s", line)
 					}
 				}
-				// The archive's path is its commit's, as nix does not soon read one it has read again.
-				fromArchive := func(ran []machine.Command) {
-					t.Helper()
-					rev, err := host.Git(t.Context(), "", "-C", project, "rev-parse", "HEAD")
-					if err != nil {
-						t.Fatal(err)
-					}
-					archive := filepath.Join(runDir, "trunk-"+strings.TrimSpace(string(rev))+".tar.gz")
-					b, _, ok := m.File(archive)
-					if !ok {
-						t.Fatalf("no archive at %s", archive)
-					}
-					if in := archived(t, b); !in["source/left-out"] || !in["source/flake.nix"] {
-						t.Errorf("the trunk's archive has %v", in)
-					}
-					shell := "tarball+file://" + archive + "#devShells.aarch64-darwin.default"
-					for verb, flake := range map[string]string{"build": shell + ".inputDerivation", "print-dev-env": shell} {
-						if !slices.ContainsFunc(ran, func(c machine.Command) bool {
-							return c.Program == "/opt/nix" && c.Args[0] == verb && slices.Contains(c.Args, flake)
-						}) {
-							t.Errorf("no nix %s of %s", verb, flake)
-						}
-					}
-				}
-				fromArchive(m.Ran())
-
-				// Again, the closure comes from the cache there.
-				ran := len(m.Ran())
-				if launch, err = env.Prepare(t.Context(), r); err != nil {
-					t.Fatal(err)
-				}
-				launch.Started()
-				for _, c := range m.Ran()[ran:] {
-					if c.Program == "/opt/nix" && c.Args[0] != "build" {
+				// The closure comes from the cache there.
+				for _, c := range m.Ran()[prepared:] {
+					if c.Program == "/opt/nix" && !slices.Equal(c.Args, []string{"build", "--quiet", "--out-link", filepath.Join(runDir, "gcroot"), store}) {
 						t.Errorf("not from the cache: nix %q", c.Args)
 					}
 				}
-
-				// Once trunk's lock has changed, the devshell is built from the new files.
-				writeT(t, filepath.Join(project, "flake.lock"), "another lock")
-				for _, args := range [][]string{{"commit", "--quiet", "-am", "lock"}, {"update-ref", "refs/remotes/origin/HEAD", "HEAD"}} {
-					if _, err := host.Git(t.Context(), "", append([]string{"-C", project}, args...)...); err != nil {
-						t.Fatal(err)
-					}
-				}
-				ran = len(m.Ran())
-				if launch, err = env.Prepare(t.Context(), r); err != nil {
-					t.Fatal(err)
-				}
-				launch.Started()
-				fromArchive(m.Ran()[ran:])
 
 				// Given up on, no token is left, nor when it would expire.
 				if err := launch.Undo(t.Context()); err != nil {
@@ -866,7 +826,7 @@ func TestPlaypenThereHangs(t *testing.T) {
 	})
 }
 
-// A devshell that is not built there in time is said as that, with the command that builds it, and not as a
+// A devshell given as a flake reference that is not built there in time is said as that, with the command that builds it, and not as a
 // machine that is not reachable; a caller that gives up first is told of that alone.
 func TestSlowDevshellThere(t *testing.T) {
 	t.Parallel()
@@ -875,23 +835,287 @@ func TestSlowDevshellThere(t *testing.T) {
 	env.p.Exe, env.p.Nix, env.p.System = "/opt/playpen", "/opt/nix", "aarch64-darwin"
 	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
 	at := project(t, env.p.Host.Git)
-	for ref, want := range map[string]string{"": "`nix develop -c true` in a checkout of o/r", "github:o/shells#go": "`nix develop 'github:o/shells#go' -c true`"} {
-		env.cfg.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: at}}}
-		if ref != "" {
-			env.cfg.Projects.Repos["o/r"] = config.Project{Path: at, SandboxDevshell: []string{ref}}
+	const want = "`nix develop 'github:o/shells#go' -c true`"
+	env.cfg.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: at, SandboxDevshell: []string{"github:o/shells#go"}}}}
+	synctest.Test(t, func(t *testing.T) {
+		_, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"})
+		if err == nil || errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), "not built on machine shirka within 10m0s") || !strings.Contains(err.Error(), want) {
+			t.Error(err)
 		}
-		synctest.Test(t, func(t *testing.T) {
-			_, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"})
-			if err == nil || errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), "not built on machine shirka within 10m0s") || !strings.Contains(err.Error(), want) {
-				t.Errorf("%q: %v", ref, err)
-			}
-			given, cancel := context.WithTimeout(t.Context(), time.Minute)
+		given, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if _, err := env.Prepare(given, environment.Run{Checkout: c, Harness: "h"}); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "not built") {
+			t.Errorf("given up on: %v", err)
+		}
+	})
+}
+
+// shells is a nix on m that makes its closures in the store there, and each out-link; ran is each call but the
+// ones that only link a path that is there. fail, when set, is asked first.
+type shells struct {
+	m     *machinetest.Fake
+	store string
+	ran   []string
+	fail  func(ctx context.Context, verb string) bool
+}
+
+func (s *shells) nix(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	line := strings.Join(c.Args, " ")
+	if s.fail != nil && s.fail(ctx, c.Args[0]) {
+		return nil, []byte("nix broke"), 1
+	}
+	switch c.Args[0] {
+	case "path-info":
+		return []byte(s.store + "\n"), nil, 0
+	case "print-dev-env":
+		s.ran = append(s.ran, line)
+		return []byte(`{"variables":{"PATH":{"value":"/shell"}}}`), nil, 0
+	}
+	out := s.store
+	if !strings.HasSuffix(line, out) {
+		s.ran = append(s.ran, line)
+		s.m.Mkdir(out)
+	}
+	if err := s.m.WriteFile(ctx, c.Args[slices.Index(c.Args, "--out-link")+1], []byte(out), 0o644); err != nil {
+		return nil, []byte(err.Error()), 1
+	}
+	return []byte(out + "\n"), nil, 0
+}
+
+// shellsOn is the playpen of the runs on a machine with that nix, for a project with a flake of its own.
+func shellsOn(t *testing.T) (*shells, boundary, environment.Checkout) {
+	t.Helper()
+	s := &shells{store: "/nix/store/aaa-shell-env"}
+	s.m = machinetest.New(map[string]machinetest.Program{"/bin/nix": s.nix, "/opt/playpen": answer(map[string]string{"check --policy": ""})})
+	s.m.Path = "/bin"
+	env, c := playpenOn(t, s.m, "/box")
+	env.p.Agents = "" // as the machine says
+	env.cfg.Projects = config.Projects{Repos: map[string]config.Project{"o/r": {Path: project(t, env.p.Host.Git)}}}
+	for _, path := range []string{"/bin/nix", "/shell/git"} {
+		putThere(t, s.m, path, "")
+	}
+	return s, env, c
+}
+
+// relock changes the flake.lock of the trunk of the project of env.
+func relock(t *testing.T, env boundary, lock string) {
+	t.Helper()
+	at := env.cfg.Projects.Repos["o/r"].Path
+	writeT(t, filepath.Join(at, "flake.lock"), lock)
+	for _, args := range [][]string{{"commit", "--quiet", "-am", lock}, {"update-ref", "refs/remotes/origin/HEAD", "HEAD"}} {
+		if _, err := env.p.Host.Git(t.Context(), "", append([]string{"-C", at}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func notReadyOn(err error) string {
+	if e, ok := errors.AsType[*environment.NotReadyError](err); ok {
+		return e.Machine
+	}
+	return ""
+}
+
+// A playpen on another machine is ready for a project once the devshell of trunk's flake.lock was prepared
+// there, and no more once that lock changes, or nix has collected it. Asking makes nothing and runs no nix. What
+// was prepared has a GC root that no run's removal takes, and the next preparation replaces.
+func TestPrepareFor(t *testing.T) {
+	t.Parallel()
+	s, env, c := shellsOn(t)
+	const root = "/box/state/closures/o/r/gcroot"
+	ready := func(want bool, when string) {
+		t.Helper()
+		files, ran := s.m.Files("/box"), len(s.ran)
+		err := env.ReadyFor(t.Context(), c, "h")
+		if want != (err == nil) || !want && (notReadyOn(err) != "shirka" || !strings.Contains(err.Error(), "run `worklog environment prepare --machine shirka o/r`")) {
+			t.Errorf("%s: %v, want ready %v", when, err, want)
+		}
+		if !slices.Equal(s.m.Files("/box"), files) || len(s.ran) != ran {
+			t.Errorf("%s: asking changed something", when)
+		}
+	}
+	prepare := func(want ...string) {
+		t.Helper()
+		var said []string
+		if err := env.PrepareFor(t.Context(), "o/r", func(l string) { said = append(said, l) }); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(said, want) {
+			t.Errorf("said %q, want %q", said, want)
+		}
+		if left := s.m.Files("/box/state/closures/o/r/sent"); len(left) != 0 {
+			t.Errorf("what was sent is left: %q", left)
+		}
+		if b, _, _ := s.m.File(root); string(b) != s.store {
+			t.Errorf("the GC root is of %q, want %s", b, s.store)
+		}
+	}
+	made := []string{"sending the files of trunk", "building the devshell of o/r on machine shirka", "the devshell of o/r on machine shirka: made"}
+
+	ready(false, "nothing prepared")
+	var sent map[string]bool
+	s.fail = func(context.Context, string) bool {
+		for _, f := range s.m.Files("/box/state/closures/o/r/sent") {
+			b, _, _ := s.m.File(f)
+			sent = archived(t, b)
+		}
+		return false
+	}
+	prepare(made...)
+	if !sent["source/left-out"] || !sent["source/flake.nix"] {
+		t.Errorf("the trunk's archive has %v", sent)
+	}
+	rev, err := env.p.Host.Git(t.Context(), "", "-C", env.cfg.Projects.Repos["o/r"].Path, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The archive's path is its commit's, as nix does not soon read one it has read again.
+	flake := "tarball+file:///box/state/closures/o/r/sent/trunk-" + strings.TrimSpace(string(rev)) + ".tar.gz#devShells.aarch64-darwin.default"
+	if len(s.ran) != 2 || !strings.HasSuffix(s.ran[0], " "+flake+".inputDerivation") || !strings.HasSuffix(s.ran[1], " "+flake) {
+		t.Errorf("nix ran %q, want it to build %s", s.ran, flake)
+	}
+	ready(true, "prepared")
+	prepare("the devshell of o/r on machine shirka: already there")
+
+	putThere(t, s.m, RunDir("/box/state", "o/r", "issue-1")+"/gcroot", s.store)
+	if left := env.Remove(c); len(left) != 0 {
+		t.Errorf("left %q", left)
+	}
+	if b, _, _ := s.m.File(root); string(b) != s.store {
+		t.Errorf("a run's removal took the GC root: %q", b)
+	}
+	ready(true, "a run removed")
+
+	s.store = "/nix/store/bbb-shell-env"
+	relock(t, env, "another lock")
+	ready(false, "another lock")
+	prepare(made...)
+	ready(true, "prepared again")
+
+	if err := machine.Remove(t.Context(), s.m, s.store); err != nil {
+		t.Fatal(err)
+	}
+	ready(false, "collected")
+	prepare(made...)
+	ready(true, "prepared after that")
+	putThere(t, s.m, env.p.ownShell("o/r", []byte("another lock")), "{")
+	ready(false, "a cache that does not read")
+}
+
+// A launch that finds the devshell gone since it was asked for refuses as ReadyFor does, and builds nothing.
+func TestPrepareWithNoDevshellThere(t *testing.T) {
+	t.Parallel()
+	s, env, c := shellsOn(t)
+	env.p.Exe = "/opt/playpen"
+	putThere(t, s.m, "/opt/agent", "")
+	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"}); notReadyOn(err) != "shirka" {
+		t.Errorf("err %v", err)
+	}
+	if len(s.ran) != 0 {
+		t.Errorf("nix ran %q", s.ran)
+	}
+}
+
+// A devshell given as a flake reference is the launch's to build, wherever the machine: nothing is asked of it,
+// and there is nothing to prepare. Nor is anything for the runs on this machine.
+func TestReadyWithoutPreparing(t *testing.T) {
+	t.Parallel()
+	s, env, c := shellsOn(t)
+	here := env
+	here.p.Machine, here.on = nil, ""
+	if err := here.ReadyFor(t.Context(), c, "h"); err != nil {
+		t.Errorf("here: %v", err)
+	}
+	if err := here.PrepareFor(t.Context(), "o/r", nil); err == nil {
+		t.Error("here: prepared")
+	}
+	p := env.cfg.Projects.Repos["o/r"]
+	p.SandboxDevshell = []string{"github:o/shells#go"}
+	env.cfg.Projects.Repos["o/r"] = p
+	if err := env.ReadyFor(t.Context(), c, "h"); err != nil {
+		t.Errorf("a reference: %v", err)
+	}
+	if err := env.PrepareFor(t.Context(), "o/r", nil); err == nil || !strings.Contains(err.Error(), "nothing to prepare") {
+		t.Errorf("a reference: %v", err)
+	}
+	if ran := s.m.Ran(); len(ran) != 0 {
+		t.Errorf("ran %v there", ran)
+	}
+}
+
+// A preparation that fails or is interrupted says why, leaves nothing it sent, and leaves the project not
+// ready.
+func TestPrepareForFails(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		fail func(cancel func()) func(context.Context, string) bool
+		want func(error) bool
+	}{
+		"the build": {func(func()) func(context.Context, string) bool {
+			return func(_ context.Context, verb string) bool { return verb == "build" }
+		}, func(err error) bool { return strings.Contains(err.Error(), "nix broke") }},
+		"after the build": {func(func()) func(context.Context, string) bool {
+			return func(_ context.Context, verb string) bool { return verb == "print-dev-env" }
+		}, func(err error) bool { return strings.Contains(err.Error(), "nix broke") }},
+		"an interrupt": {func(cancel func()) func(context.Context, string) bool {
+			return func(context.Context, string) bool { cancel(); return true }
+		}, func(err error) bool {
+			return errors.Is(err, context.Canceled) && !errors.Is(err, machine.ErrNotReachable)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, env, c := shellsOn(t)
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if _, err := env.Prepare(given, environment.Run{Checkout: c, Harness: "h"}); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "not built") {
-				t.Errorf("%q, given up on: %v", ref, err)
+			s.fail = tt.fail(cancel)
+			if err := env.PrepareFor(ctx, "o/r", func(string) {}); err == nil || !tt.want(err) {
+				t.Errorf("err %v", err)
+			}
+			if left := s.m.Files("/box/state/closures/o/r/sent"); len(left) != 0 {
+				t.Errorf("left %q", left)
+			}
+			if err := env.ReadyFor(t.Context(), c, "h"); notReadyOn(err) != "shirka" {
+				t.Errorf("ready: %v", err)
 			}
 		})
 	}
+}
+
+// A build has no limit of time, and a machine that stops answering is said as that, to who asks whether it is
+// ready as to who prepares it, and never as one that is not prepared.
+func TestPrepareForTakesItsTime(t *testing.T) {
+	t.Parallel()
+	s, env, c := shellsOn(t)
+	synctest.Test(t, func(t *testing.T) {
+		hung := env
+		hung.p.Machine = &stuck{s.m, func(machine.Command) bool { return true }}
+		const want = "machine shirka: not reachable: it did not finish within 2m0s"
+		if err := hung.PrepareFor(t.Context(), "o/r", func(string) {}); !errors.Is(err, machine.ErrNotReachable) || !strings.Contains(err.Error(), want) {
+			t.Errorf("PrepareFor: %v", err)
+		}
+		s.fail = func(ctx context.Context, verb string) bool {
+			select {
+			case <-time.After(5 * time.Hour):
+				return false
+			case <-ctx.Done():
+				return true
+			}
+		}
+		if err := env.PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+			t.Errorf("a slow build: %v", err)
+		}
+		if err := hung.ReadyFor(t.Context(), c, "h"); !errors.Is(err, machine.ErrNotReachable) || notReadyOn(err) != "" || !strings.Contains(err.Error(), want) {
+			t.Errorf("ReadyFor: %v", err)
+		}
+		// The launch finds the devshell there: nix hanging is then the machine's, not a build's.
+		env.p.Exe = "/opt/playpen"
+		env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+		if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"}); !errors.Is(err, machine.ErrNotReachable) || notReadyOn(err) != "" {
+			t.Errorf("a launch: %v", err)
+		}
+	})
 }
 
 // A copy that cannot be staged leaves the profile's last one; a source that is gone removes it.

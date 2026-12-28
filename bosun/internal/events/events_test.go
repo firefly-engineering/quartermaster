@@ -283,7 +283,7 @@ func TestSettle(t *testing.T) {
 	raise := func(repos ...string) func(events.Sink) {
 		return func(s events.Sink) {
 			for _, repo := range repos {
-				s.Raise(events.TemplateMissing("box", repo))
+				s.Raise(events.TemplateMissing(vocab.Unprepared{Environment: "box", Repo: repo}))
 			}
 		}
 	}

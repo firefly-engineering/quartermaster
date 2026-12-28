@@ -270,8 +270,68 @@ func (p Playpen) lacksState(ctx context.Context) (string, error) {
 // errNoState is a playpen with nowhere to keep a run's policy.
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 
-// ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
-func (boundary) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
+// ReadyFor implements environment.Environment: what a playpen on this machine lacks of a project, Prepare
+// makes. On another, the devshell of the project's own flake must have been built for the flake.lock of trunk
+// (PrepareFor), as a build may outlast a launch. The machine is asked for two files, and runs no nix. A
+// devshell given as a flake reference only nix could tell of: the launch builds that one.
+func (b boundary) ReadyFor(ctx context.Context, c environment.Checkout, harness string) error {
+	if b.p.Machine == nil {
+		return nil
+	}
+	_, lock, own, err := b.p.ownFlake(ctx, b.run(environment.Run{Checkout: c, Harness: harness}))
+	if err != nil {
+		return fmt.Errorf("%s: %w", c.Repo, err)
+	}
+	if !own {
+		return nil
+	}
+	a := b.there()
+	err = a.within(ctx, machine.StepWait, func(ctx context.Context) error {
+		_, err := b.p.built(ctx, b.p.ownShell(c.Repo, lock))
+		return err
+	})
+	if errors.Is(err, errNotBuilt) {
+		return b.notReady(c.Repo)
+	}
+	return a.said(err)
+}
+
+// notReady is the devshell of repo's own flake not being built on b's machine, another than this one.
+func (b boundary) notReady(repo string) error {
+	return &environment.NotReadyError{Machine: b.on, Repo: repo, Lacks: fmt.Sprintf("no devshell built for the flake.lock of %s's trunk", repo)}
+}
+
+// PrepareFor implements environment.Preparer, on another machine than this one. What it makes serves every
+// playpen there.
+func (b boundary) PrepareFor(ctx context.Context, repo string, say func(string)) error {
+	a := b.there()
+	switch {
+	case b.p.Machine == nil:
+		return errors.New("a playpen on this machine needs no preparing")
+	case b.p.Dir == "":
+		return fmt.Errorf("machine.%s.workspace_root is not set: it names the directory there for the runs' checkouts", b.on)
+	case b.p.Local == "":
+		return errNoState
+	}
+	r := b.run(environment.Run{Checkout: environment.Checkout{Repo: repo}})
+	rev, lock, own, err := b.p.ownFlake(ctx, r)
+	if err != nil {
+		return fmt.Errorf("%s: %w", repo, err)
+	}
+	if !own {
+		return fmt.Errorf("the runs of %s get no devshell from its own flake: a launch builds theirs, and there is nothing to prepare", repo)
+	}
+	if err := a.within(ctx, machine.StepWait, func(ctx context.Context) (err error) {
+		if b, err = b.known(ctx); err != nil || b.p.Nix != "" {
+			return err
+		}
+		b.p.Nix, err = machine.LookPath(ctx, b.p.Machine, "nix", nil)
+		return err
+	}); err != nil {
+		return a.said(err)
+	}
+	return a.said(b.p.prepareShell(ctx, r, rev, lock, b.on, say))
+}
 
 // Prepare implements environment.Environment. The launch holds its profile's Lock until it has
 // started.
@@ -325,8 +385,9 @@ func (b boundary) run(r environment.Run) Run {
 }
 
 // prepareThere is Prepare for a run on another machine, whose tokens are minted here (handOver) once all else is
-// ready. A devshell that takes longer to build there than machine.TransferWait fails the launch with the command that
-// builds it there by hand (slowShell); what was built is kept.
+// ready. The devshell of the project's own flake must be there (ReadyFor). One given as a flake reference is built, and
+// when that takes longer than machine.TransferWait the launch fails with the command that builds it there by hand
+// (slowShell); what was built is kept.
 func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
 	var none environment.Launch
 	a := b.there()
@@ -376,8 +437,11 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 		late = ctx.Err() != nil
 		return err
 	}); err != nil {
-		if sh := (*shellError)(nil); late && ctx.Err() == nil && errors.As(err, &sh) {
-			err = b.slowShell(r.Repo, sh.sh)
+		if errors.Is(err, errNotBuilt) { // since ReadyFor was asked
+			return none, b.notReady(r.Repo)
+		}
+		if sh := (*shellError)(nil); late && ctx.Err() == nil && errors.As(err, &sh) && sh.sh.ref != "" {
+			err = b.slowShell(sh.sh)
 		}
 		return failed(err)
 	}
@@ -388,16 +452,12 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 	return environment.Launch{Argv: argv, Dir: r.Path, Refused: refused, Started: sync.OnceFunc(unlock), Undo: undo}, nil
 }
 
-// slowShell is devshell sh of repo not being there once machine.TransferWait has passed. It names the way to
+// slowShell is devshell sh, a flake reference, not being there once machine.TransferWait has passed. It names the way to
 // build one that needs longer, which no launch would ever finish. A machine that stopped answering meanwhile
 // looks the same from here.
-func (b boundary) slowShell(repo string, sh shell) error {
-	build := "`nix develop -c true` in a checkout of " + repo
-	if sh.ref != "" {
-		build = "`nix develop " + machine.Quote(sh.ref) + " -c true`"
-	}
-	return fmt.Errorf("the devshell was not built on machine %s within %s: run %s there, which has no such limit, then dispatch again; if that is quick, the machine had stopped answering",
-		b.on, machine.TransferWait, build)
+func (b boundary) slowShell(sh shell) error {
+	return fmt.Errorf("the devshell was not built on machine %s within %s: run `nix develop %s -c true` there, which has no such limit, then dispatch again; if that is quick, the machine had stopped answering",
+		b.on, machine.TransferWait, machine.Quote(sh.ref))
 }
 
 // errReviewThere is a reviewer asked for on another machine.

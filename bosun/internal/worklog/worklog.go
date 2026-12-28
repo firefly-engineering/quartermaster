@@ -529,6 +529,7 @@ type Wait struct {
 	Item        string `json:"item"`
 	Repo        string `json:"repo"`
 	Environment string `json:"environment"` // the one the run was claimed in
+	Machine     string `json:"machine"`     // what to prepare instead, a machine that is not the worklog's; "" for none
 }
 
 // Started is one sandboxed run whose agent for a rework, a response or a rebase `refresh` started, which
@@ -537,6 +538,7 @@ type Started struct {
 	Item        string `json:"item"`
 	Repo        string `json:"repo"`
 	Environment string `json:"environment"` // the one the run was claimed in
+	Machine     string `json:"machine"`     // the one it was claimed on, by its name; "" for none configured, or its bare host
 }
 
 // KeptTab is one DONE or DROPPED record whose tab `refresh` could not close because its agent is

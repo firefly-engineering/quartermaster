@@ -190,16 +190,18 @@ type Wait struct {
 	Item        string `json:"item" jsonschema:"the record's id"`
 	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
 	Repo        string `json:"repo" jsonschema:"the project, owner/repo"`
-	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, to prepare with worklog environment prepare <environment> <repo>"`
+	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, to prepare with worklog environment prepare <environment> <repo>, unless machine is there"`
+	Machine     string `json:"machine,omitempty" jsonschema:"the machine the run is on, when that is another than the worklog's: it is what to prepare, with worklog environment prepare --machine <machine> <repo>"`
 }
 
-// Started is a sandboxed run whose agent for a rework, a response or a rebase this refresh started, in a
-// named environment, which is so prepared for the project (spec §3).
+// Started is a sandboxed run whose agent for a rework, a response or a rebase this refresh started, in the
+// environment that its record names, which is so prepared for the project (spec §3).
 type Started struct {
 	Item        string `json:"item" jsonschema:"the record's id"`
 	Ref         string `json:"ref,omitempty" jsonschema:"its issue or PR, owner/repo#N or <workspace>/<TEAM>-<N>"`
 	Repo        string `json:"repo" jsonschema:"the project, owner/repo"`
 	Environment string `json:"environment" jsonschema:"the environment the run was claimed in, where its agent now works"`
+	Machine     string `json:"machine,omitempty" jsonschema:"the machine the run was claimed on, as its record names it, unless it is on the bare host there"`
 }
 
 // Plan is the evidence gathered from one read of the records: the changes it proves, and the

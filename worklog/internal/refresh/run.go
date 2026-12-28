@@ -1,6 +1,7 @@
 package refresh
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -42,7 +43,7 @@ func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now
 		p.held = append(p.held, Held{Item: rec.ID, Ref: ref, Reason: res.Held})
 	}
 	if w := res.Waits; w != nil {
-		p.waits = append(p.waits, Wait{Item: rec.ID, Ref: ref, Repo: w.Repo, Environment: w.Environment})
+		p.waits = append(p.waits, Wait{Item: rec.ID, Ref: ref, Repo: w.Repo, Environment: cmp.Or(w.Environment, rec.Environment), Machine: w.Machine})
 	}
 	if res.Settled && res.Why != "" {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: res.Why})
@@ -104,7 +105,11 @@ func (p *Plan) wrote(res run.Result) {
 		p.runs = append(p.runs, res.Files)
 	}
 	if rec := res.Record; res.Started && rec.Environment != "" {
-		p.started = append(p.started, Started{Item: rec.ID, Ref: refOf(rec), Repo: dispatch.CheckoutAt(rec.WS).Repo, Environment: rec.Environment})
+		on := rec.Machine
+		if rec.Environment == environment.None { // which says nothing of the machine's playpens
+			on = ""
+		}
+		p.started = append(p.started, Started{Item: rec.ID, Ref: refOf(rec), Repo: dispatch.CheckoutAt(rec.WS).Repo, Environment: rec.Environment, Machine: on})
 	}
 }
 

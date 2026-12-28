@@ -18,6 +18,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
@@ -194,6 +195,7 @@ func (f *fixture) boxedAway(t *testing.T, root string) (m *machinetest.Fake, her
 	m.Client = f.rex.Client().On("shirka")
 	stocked(t, m, root)
 	m.Mkdir("/shell")
+	m.Mkdir("/nix/store/aaa-shell-env")
 	for _, path := range []string{"/bin/playpen", "/bin/claude", "/bin/antigravity", "/shell/jj", "/shell/git"} {
 		if err := m.WriteFile(t.Context(), path, []byte("\x7fELF"), 0o755); err != nil {
 			t.Fatal(err)
@@ -205,7 +207,73 @@ func (f *fixture) boxedAway(t *testing.T, root string) (m *machinetest.Fake, her
 	p := f.d.Config.Projects.Repos["o/r"]
 	p.Isolation = []string{config.KindPlaypen}
 	f.d.Config.Projects.Repos["o/r"] = p
+	f.prepare(t)
 	return m, here
+}
+
+// prepare is `worklog environment prepare --machine shirka o/r`.
+func (f *fixture) prepare(t *testing.T) {
+	t.Helper()
+	env, err := f.d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: "o/r"}, Claimed: environment.BySandbox, Machine: "shirka"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.(environment.Preparer).PrepareFor(t.Context(), "o/r", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A dispatch to a playpen on another machine that is not prepared for the project claims nothing and makes
+// nothing, here or there, and names the command; once that has run, the same one starts, and nix builds nothing
+// more. So it is for each later stage.
+func TestPlaypenAwayNotPrepared(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	const root = "/work"
+	m, _ := f.boxedAway(t, root)
+	const closures = root + "/.playpen/closures"
+	refused := func(what string, start func() error) {
+		t.Helper()
+		if err := machine.Remove(t.Context(), m, closures); err != nil {
+			t.Fatal(err)
+		}
+		records, writes, files := f.records(t), f.rex.Writes(), m.Files(root)
+		err := start()
+		if !isNotReady(err) || !strings.Contains(err.Error(), vocab.EnvironmentNotReady) || !strings.Contains(err.Error(), "run `worklog environment prepare --machine shirka o/r`") {
+			t.Errorf("%s: %v, want it not ready", what, err)
+		}
+		if f.records(t) != records || f.rex.Writes() != writes || !slices.Equal(m.Files(root), files) {
+			t.Errorf("%s: something changed; rex writes %q, files %q", what, strings.TrimPrefix(f.rex.Writes(), writes), m.Files(root))
+		}
+		f.prepare(t)
+	}
+	fresh := func() error {
+		_, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, "")
+		return err
+	}
+	refused("fresh", fresh)
+	if there, err := machine.Exists(t.Context(), m, root+"/o/r/issue-11"); err != nil || there {
+		t.Errorf("a checkout is there: %v, %v", there, err)
+	}
+	ran := len(m.Ran())
+	if err := fresh(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range m.Ran()[ran:] {
+		if c.Program == "/bin/nix" && (c.Args[0] != "build" || slices.Contains(c.Args, "--print-out-paths")) {
+			t.Errorf("built again: nix %q", c.Args)
+		}
+	}
+	r := f.rec(t, "r-11")
+	refused("response", func() error {
+		_, err := f.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: r.WS, Environment: r.Environment, Machine: "shirka",
+			Pane: r.Pane, PaneMachine: r.PaneMachine, Prompt: "Answer."})
+		return err
+	})
+	refused("rework", func() error {
+		_, err := f.d.Rework(t.Context(), ReworkRun{Record: r, Repo: "o/r", About: about})
+		return err
+	})
 }
 
 // A dispatch to a playpen on another machine makes the checkout there and opens one tab there, on

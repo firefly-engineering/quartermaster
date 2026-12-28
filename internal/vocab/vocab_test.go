@@ -1,0 +1,19 @@
+package vocab
+
+import "testing"
+
+// What a refusal asks to have prepared is told again from its text, whatever stands before the command.
+func TestUnpreparedIn(t *testing.T) {
+	t.Parallel()
+	for _, u := range []Unprepared{{Environment: "box", Repo: "o/r"}, {Machine: "shirka", Repo: "o/r"}} {
+		text := "r-1: " + EnvironmentNotReady + ": add `claude` to it, then run `" + u.Command() + "`, which takes minutes"
+		if got, ok := UnpreparedIn(text); !ok || got != u {
+			t.Errorf("%s: %+v, %v", text, got, ok)
+		}
+	}
+	for _, text := range []string{"", "x", "run `worklog environment prepare", "run `worklog environment prepare box`", "`worklog environment prepare --all o r`"} {
+		if got, ok := UnpreparedIn(text); ok {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+}

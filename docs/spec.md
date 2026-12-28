@@ -65,6 +65,7 @@ One binary, several subcommands:
 | `worklog review [--date <date>] <record-id>` | the program of the tab a ▶ on an `IN_REVIEW` record opens: tuicr on its PR, then the comments to the worker, or a merge asked for ([§9.1], [ADR 0022]) |
 | `worklog quota record --account <name>` | keep an account's usage, read from a status line's JSON on stdin ([§6], [ADR 0020]) |
 | `worklog environment prepare <name> [<owner/repo>]` | build what the runs of a `vm` environment start from, its base and a project's template, and print what it did ([§9.2], [ADR 0032]) |
+| `worklog environment prepare --machine <machine> <owner/repo>` | build a project's devshell on another machine, for its runs in a playpen there, and print what it did ([§9.2], [ADR 0032]) |
 | `worklog decisions` | print this month's spend and today's calls of the decision module, with the caps ([§9.4], [ADR 0030]) |
 | `worklog note <subcommand>` | the same operations as the tools, for scripts and tests |
 | `worklog version` | prints the version |
@@ -431,14 +432,17 @@ in it ([§9.2]), so open pull requests and such waits hold none of the host's me
 waits for its publisher, is up with no place, as is a first implementation's while it is reworked: nothing bounds how many of those there are.
 
 An environment may have to be prepared for a project first: a `vm` whose template for the
-`flake.lock` of the project's trunk is not made ([§9.2]) is not ready for it, while a playpen and the host
-always are. A new agent there, of a `fresh` dispatch or of a later stage of a run, is refused before
+`flake.lock` of the project's trunk is not made ([§9.2]) is not ready for it, nor is a playpen on
+another machine where the devshell of the project's own flake is not built for that `flake.lock`. A playpen on this machine and the host
+always are, and so is a playpen elsewhere for a project whose devshells are all flake references, which the launch builds. A new agent there, of a `fresh` dispatch or of a later stage of a run, is refused before
 anything is closed, made or claimed, and before the environment's cap, or the place on the chosen machine, is counted, with an error that names `worklog
-environment prepare <name> <owner/repo>`. A pool with no machine free is refused for that first. It is a wait, not a failure: bosun holds that project alone
+environment prepare <name> <owner/repo>`, or for a playpen elsewhere `worklog environment prepare --machine <machine> <owner/repo>`.
+Another machine is asked whether the closure kept for that lock and its store path are there, and runs no nix; one that does
+not answer is refused as not reachable, never as not prepared. A pool with no machine free is refused for that first. It is a wait, not a failure: bosun holds that project alone
 ([bosun.md](bosun.md#caps)), and a run whose rework, response or rebase is refused so stays as it was, is named in the `waits` of
-`refresh`'s result (`item`, `ref`, `repo`, `environment`: the one it was claimed in) and in a warning, and is tried again by
-each one; bosun raises the project's `template` event from it, as for a dispatch. One whose agent starts in a named
-environment is in the result's `started`, with the same fields, and bosun may close the event from it. A reviewer, always in a playpen, never waits for it. Should
+`refresh`'s result (`item`, `ref`, `repo`, `environment`: the one it was claimed in, and `machine`: the one to prepare, when it is another than this) and in a warning, and is tried again by
+each one; bosun raises the project's `template` event from it, as for a dispatch. One whose agent starts in the
+environment its record names is in the result's `started`, with the same fields (`machine` is the record's, left out for a bare host), and bosun may close the event from it. A reviewer, always in a playpen, never waits for it. Should
 the lock change after that check, the agent's preparation refuses with the same error. A `vm` is not ready
 either when its template lacks the harness's program: the error then says how to add it. This is asked here
 and not by `preflight`, which is given no project, while each project has a template of its own. A run that
@@ -2032,9 +2036,9 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
        agents' state is where playpen keeps it for that machine's user: `playpen/agents` under `$XDG_STATE_HOME`, else `~/.local/state`, as a
        command that machine's rex server runs has the variable. playpen itself is started in a tab, so the tab's login shell must have the same
        value: if it sets another, what is seeded there (settings, skills, folder trust) is where playpen does not look, and nothing reports it. Trunk and the developer's identity are read from
-       the project here. When the project's own devshell is not built there yet, trunk's files go there as an archive, which nix there
-       evaluates. All of it has 10 minutes: a devshell that takes longer fails the launch, with an error that names the `nix develop` command that builds
-       it there by hand. What was built is kept, for that and for the next launch.
+       the project here. The devshell of the project's own flake is never built by a launch: it must have been prepared there (below), and one that is gone since
+       that was checked ([§3]) refuses the launch with the same error. A devshell given as a flake reference is built by the launch, all of which has 10 minutes: one that
+       takes longer fails it, with an error that names the `nix develop` command that builds it there by hand. What was built is kept, for that and for the next launch.
      - **A playpen's tokens** are minted here as the last thing before the tab is opened, one for each credential route of the
        policy, with the request playpen would send for it. Each goes to a file of its own in `tokens` in that run's directory, mode 0600 in a
        directory of 0700, which no root or toolchain of the policy holds. The policy's minter for the route prints the file, and is
@@ -2809,6 +2813,15 @@ A prompt block's `to=owner/repo` resolves here; a bare label is only looked up
 
 Rex knows no agents, only the programs its panes run, so dispatch, like a session's spawn
 (§9.1), composes opening a tab, starting the agent in its shell and prompting it.
+
+**A project's devshell on another machine** ([§3], [ADR 0032]) is built ahead of its runs in a playpen there, by `worklog environment prepare
+--machine <machine> <owner/repo>`. It serves every playpen on that machine, the default one and the named ones, so it takes no environment's name. When the
+devshell of trunk's `flake.lock` is not there, trunk's files are sent as an archive, which nix there evaluates and builds from, with no
+limit of time; the archive is then removed. What it keeps is in `.playpen/closures/<owner>/<repo>` in `workspace_root`: the closure, by the
+hash of the lock, as a launch reads it, and `gcroot`, a GC root that belongs to no run, so no run's removal lets nix collect the devshell. The next
+preparation of the project there replaces that root. An interrupt stops the build and removes the archive. Refused are a machine that is this one or
+is not configured, a project whose devshells are all flake references, and one that has no new run in a playpen there by its `pool` and `isolation`, unless an open run of it
+is in one. Each change of trunk's `flake.lock` needs one preparation on each machine.
 
 **The guests of a `vm` environment** ([§3], [ADR 0032]). What a run
 starts from is made ahead, by `worklog environment prepare <name> [<owner/repo>]`, as it takes

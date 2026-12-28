@@ -257,3 +257,51 @@ func TestEnvironmentPrepare(t *testing.T) {
 	try(2, "environment", "prepare", "--config", cfg)
 	try(2, "environment", "prepare", "--config", cfg, "guest", "o/r", "extra")
 }
+
+// With --machine, the project's playpen on that machine is prepared: one that is no other machine, or that no
+// run of the project would work in, is refused, and one that does not answer is said as that.
+func TestEnvironmentPrepareMachine(t *testing.T) {
+	t.Parallel()
+	vault := t.TempDir()
+	h, _, cfg := guestHost(t, `[projects."o/r"]
+pool = ["shirka", "ash"]
+isolation = ["playpen", "host"]
+[projects."o/bare"]
+pool = ["shirka"]
+isolation = ["host"]
+[projects."o/here"]
+[projects."o/moved"]
+[machine.shirka]
+rex = "shirka"
+workspace_root = "/work"
+[machine.ash]
+[vault]
+repo = `+strconv.Quote(vault)+"\n")
+	files := map[string]string{filepath.Join(vault, "worklog", record.Dir, "r-1.md"): "---\nkind: issue\ntitle: t\nstate: IN_REVIEW\nenvironment: +sandbox\nmachine: shirka\nws: /work/o/moved/issue-1\n---\n"}
+	for _, repo := range []string{"r", "bare", "here", "moved"} {
+		files[filepath.Join(h.cwd, "o", repo, "flake.lock")] = "{}"
+	}
+	for path, body := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct{ machine, repo, want string }{
+		{"nope", "o/r", "no [machine.nope]"},
+		{"ash", "o/r", `machine "ash" is this one`},
+		{"shirka", "r", `"r" is no project`},
+		{"shirka", "o/bare", "no run of o/bare would use it"},
+		{"shirka", "o/here", "no run of o/here would use it"},
+		{"shirka", "o/r", "machine shirka: "},     // no rex to ask it with
+		{"shirka", "o/moved", "machine shirka: "}, // for its open run
+	} {
+		if _, stderr := runHost(t, h, 1, "environment", "prepare", "--config", cfg, "--machine", tt.machine, tt.repo); !strings.Contains(stderr, tt.want) || strings.Contains(stderr, "not prepared") {
+			t.Errorf("%s on %s: stderr %q, want %q", tt.repo, tt.machine, stderr, tt.want)
+		}
+	}
+	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka")
+	runHost(t, h, 2, "environment", "prepare", "--config", cfg, "--machine", "shirka", "guest", "o/r")
+}

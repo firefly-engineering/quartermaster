@@ -7,7 +7,8 @@
 // does not get of its needs, from its machine and its environment together).
 // Package sandbox is its kind playpen, and package vm the guests of its kind vm; environmenttest
 // is an in-memory fake for tests, holding a run's commits (a git bundle) and files too. [TokenRenewer]
-// is one whose live runs hold tokens that this machine renews.
+// is one whose live runs hold tokens that this machine renews, and [Preparer] one that is prepared for a
+// project by its machine.
 //
 // set.go holds [Set], the configured environments as [Environments]: each run goes to the one it
 // was claimed in (Placed.Claimed, the record's), else its project's, and its recommendations and
@@ -69,6 +70,13 @@ type TokenRenewer interface {
 	// RenewTokens renews what is near its end of those of the run in c, whose agent on harness is at work, and
 	// reports whether any was. One it could not renew is as it was, and is tried again by the next call.
 	RenewTokens(ctx context.Context, c Checkout, harness string) (renewed bool, err error)
+}
+
+// Preparer is an Environment that the developer prepares for a project by its machine, not by its name.
+type Preparer interface {
+	// PrepareFor makes what ReadyFor finds missing for project repo, for as long as that takes, and says each
+	// thing it does, or found done. Once ctx ends it stops, and leaves nothing half made.
+	PrepareFor(ctx context.Context, repo string, say func(line string)) error
 }
 
 // Readiness is what a launch of a harness would lack, one line each.
@@ -178,9 +186,10 @@ var ErrRefused = errors.New("the environment refused the run")
 // NotReadyError is an environment that lacks what the runs of a project start from. The work waits
 // until the developer makes it, with the command the error names; trying again before that changes
 // nothing. It is the one error that says so, and there is no sentinel beside it: whoever finds the
-// wait has the environment and the project to report it with.
+// wait has the environment, or the machine, and the project to report it with.
 type NotReadyError struct {
-	Environment string // its name
+	Environment string // its name; "" with a Machine, whose playpens are all prepared as one
+	Machine     string // the configured machine it is on, when that is another than this one
 	Repo        string // the project, owner/repo
 	Lacks       string // what is not there: "no template ready for …"
 	First       string // what the developer must do before the command makes it, "" for nothing
@@ -188,12 +197,12 @@ type NotReadyError struct {
 
 // Error names the command that makes what is not there.
 func (e *NotReadyError) Error() string {
-	first := ""
+	first, u := "", vocab.Unprepared{Environment: e.Environment, Machine: e.Machine, Repo: e.Repo}
 	if e.First != "" {
 		first = e.First + ", then "
 	}
-	return fmt.Sprintf("%s: environment %q has %s: %srun `worklog environment prepare %s %s`, which takes minutes",
-		vocab.EnvironmentNotReady, e.Environment, e.Lacks, first, e.Environment, e.Repo)
+	kind, name := u.Subject()
+	return fmt.Sprintf("%s: %s %q has %s: %srun `%s`, which takes minutes", vocab.EnvironmentNotReady, kind, name, e.Lacks, first, u.Command())
 }
 
 // Reading is what the caller of Rest knows of the run's report.

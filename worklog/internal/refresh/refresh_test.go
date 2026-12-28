@@ -1514,7 +1514,8 @@ func TestTodoDeadSendPane(t *testing.T) {
 }
 
 // A run whose next agent was started in a named environment is in the plan's Started, with the project of
-// its checkout; one in no named environment proves nothing of any, and is not.
+// its checkout; one whose record names none proves nothing of any, and is not. One in a playpen on another
+// machine is there with it, and one on the bare host there without, as it proves nothing of the machine.
 func TestStarted(t *testing.T) {
 	t.Parallel()
 	started := func(id, environment string) run.Result {
@@ -1524,7 +1525,14 @@ func TestStarted(t *testing.T) {
 	p.wrote(started("r-7", "box"))
 	p.wrote(started("r-8", ""))
 	p.wrote(run.Result{Record: started("r-9", "box").Record})
-	if want := []Started{{Item: "r-7", Repo: "o/r", Environment: "box"}}; !slices.Equal(p.Started(), want) {
+	for id, environment := range map[string]string{"r-10": environment.BySandbox, "r-11": environment.None} {
+		away := started(id, environment)
+		away.Record.Machine = "shirka"
+		p.wrote(away)
+	}
+	slices.SortFunc(p.started, func(a, b Started) int { return strings.Compare(a.Item, b.Item) })
+	if want := []Started{{Item: "r-10", Repo: "o/r", Environment: environment.BySandbox, Machine: "shirka"},
+		{Item: "r-11", Repo: "o/r", Environment: environment.None}, {Item: "r-7", Repo: "o/r", Environment: "box"}}; !slices.Equal(p.Started(), want) {
 		t.Errorf("started %+v, want %+v", p.Started(), want)
 	}
 }

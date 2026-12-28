@@ -151,9 +151,8 @@ open, a preflight given the project or an error of the dispatch's own. This take
 the developer's to confirm on its pull request:
 
 - **The sixth question is whether the environment is ready for a project.** A `vm` answers by the template of
-  the project's trunk; a playpen and the host always are (one on
-  another machine too, though a slow devshell can fail its launch, as [ADR
-  0033](0033-a-run-goes-to-a-machine-matched-by-capabilities.md) says). Preflight stays about harnesses.
+  the project's trunk; a playpen and the host always are (but for a playpen on
+  another machine, by the [amendment below](#amendment-a-playpen-on-another-machine-can-be-not-ready-2026-12-28)). Preflight stays about harnesses.
 - **It is asked before anything is closed, made or claimed, and before the cap is counted**, at every start
   of an agent there: a fresh dispatch and each later stage. So a refusal at the cap says that the template
   is there. A lock that changes after the question is refused by prepare, with the same error.
@@ -216,3 +215,19 @@ the implementation, and the developer's to confirm on its pull request:
   first implementation while it is reworked. `refresh` reads the report of most `WAITING` runs again at each pass, which would start such a guest
   each time. So one stopped after its report was read is marked, and not started for that until something else starts it.
   The mark, not the stopped state, says so: a guest that a restart of the host stopped may hold a report nobody has read.
+
+## Amendment: a playpen on another machine can be not ready (2026-12-28)
+
+A playpen was always ready for a project, since its launch builds the devshell it lacks. On another machine that launch has
+10 minutes, and toolbox's devshell took 14 in an empty guest, so a first dispatch there could fail after its checkout was made. As the developer
+decided ([#770](https://github.com/firefly-engineering/quartermaster/issues/770)):
+
+- **A playpen elsewhere answers the sixth question** by the devshell of the project's own flake: it is ready when the closure kept there for
+  trunk's `flake.lock`, and its store path, are there. Only those are looked at, and no nix runs. A machine that does not answer is said as
+  that, never as one that is not prepared.
+- **The refusal is the one a missing template gives**, and names `worklog environment prepare --machine <machine> <owner/repo>`. It takes the machine
+  and not an environment, as the default playpen has no name and all the playpens of a machine share what is built.
+- **What is prepared has a GC root of its own.** A run's root goes with the run, and a garbage collection could then take the devshell.
+- **No launch there builds the project's own flake, however short the build.** The cost is one preparation on each machine for each
+  change of the lock. To wait only after a launch had timed out once would lose that first dispatch.
+- **A devshell given as a flake reference is still the launch's to build**: only nix could tell whether it is there. So is everything on the main machine.

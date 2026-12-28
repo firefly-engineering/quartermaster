@@ -9,7 +9,8 @@
 // with the devshell's PATH, per hash of the trunk's flake.lock; or, by the project's
 // sandbox_devshell key or its trunk's root markers for a project with no flake, the union of
 // devshells from the developer's config (devshells), each kept by the locked revision its
-// reference resolved to (spec §3). Every worker's run also gets the config's `always` devshells
+// reference resolved to (spec §3). On another machine the first is never built by a run's launch, but ahead
+// of it by `worklog environment prepare --machine` (prepareShell), with a GC root of its own. Every worker's run also gets the config's `always` devshells
 // behind those, and one with no `jj` or `git` of the project's on its devshells' PATH is refused.
 // A reviewer's run gets no devshell. Each run has a directory of its own under Dir, holding its
 // policy and, for a worker's, its jj (and for a git project, git) config and its GC root for the
@@ -61,6 +62,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/filelock"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
@@ -449,12 +451,25 @@ func missingTool(ctx context.Context, m machine.Machine, path string, tools []st
 	return "", nil
 }
 
+// closures is the directory of what is kept of the devshell of repo's own flake: a closure by the hash of each
+// flake.lock, and what prepareShell makes.
+func (p Playpen) closures(repo string) string {
+	owner, name, _ := strings.Cut(repo, "/")
+	return filepath.Join(p.Dir, "closures", owner, name)
+}
+
+// ownShell is the file for the closure of the devshell of repo's own flake with lock.
+func (p Playpen) ownShell(repo string, lock []byte) string {
+	return filepath.Join(p.closures(repo), checkout.LockHash(lock)+".json")
+}
+
 // maxClosure bounds a cached closure, some hundred bytes for each of its store paths.
 const maxClosure = 64 << 20
 
 // closure is the closure of devshell sh, with a GC root at root. The project's own flake at rev is
 // cached by the hash of its lock; a reference is resolved by nix and cached by the locked
-// revision it resolved to, when it has one (a rev or a narHash).
+// revision it resolved to, when it has one (a rev or a narHash). On another machine the project's own flake
+// is never built here: an errNotBuilt says that it must be first (prepareShell).
 func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root string) (closureOf, error) {
 	nix := func(args ...string) (string, error) {
 		return p.run(ctx, "nix", p.Nix, p.Dir, args...)
@@ -462,8 +477,10 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 	system := p.system()
 	var flake, cache string
 	if sh.ref == "" {
-		owner, repo, _ := strings.Cut(r.Repo, "/")
-		cache = filepath.Join(p.Dir, "closures", owner, repo, checkout.LockHash(sh.lock)+".json")
+		cache = p.ownShell(r.Repo, sh.lock)
+		if p.Machine != nil {
+			return p.rooted(ctx, cache, root)
+		}
 		flake = (&url.URL{Scheme: "git+file", Path: r.Project, RawQuery: "rev=" + rev}).String() + "#devShells." + system + ".default"
 	} else {
 		ref, attr, _ := strings.Cut(sh.ref, "#")
@@ -488,28 +505,64 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 			cache = filepath.Join(p.Dir, "closures", "ref", hex.EncodeToString(sum[:])+".json")
 		}
 	}
-	var c closureOf
 	if cache != "" {
 		// One that cannot be read is made again.
-		if b, err := p.machine().CopyOut(ctx, cache, maxClosure); err == nil && json.Unmarshal(b, &c) == nil && c.Out != "" {
+		if c, err := p.kept(ctx, cache); err == nil {
 			// A closure collected since it was cached is built again below.
 			if _, err := nix("build", "--quiet", "--out-link", root, c.Out); err == nil {
 				return c, nil
 			}
 		}
 	}
-	if sh.ref == "" && p.Machine != nil {
-		archive, err := p.sendTrunk(ctx, r, rev, filepath.Dir(root))
-		if err != nil {
-			return closureOf{}, fmt.Errorf("sending the trunk's files: %w", err)
-		}
-		flake = (&url.URL{Scheme: "tarball+file", Path: archive}).String() + "#devShells." + system + ".default"
+	return p.realise(ctx, flake, cache, root)
+}
+
+// errNotBuilt is a closure that is not kept, or that nix has collected since.
+var errNotBuilt = errors.New("the devshell is not built")
+
+// kept is the closure in the file cache, an errNotBuilt when it holds none.
+func (p Playpen) kept(ctx context.Context, cache string) (c closureOf, err error) {
+	b, err := p.machine().CopyOut(ctx, cache, maxClosure)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && (json.Unmarshal(b, &c) != nil || c.Out == "") {
+		err = errNotBuilt
+	}
+	return c, err
+}
+
+// built is kept, whose store path must be there still. It runs no nix.
+func (p Playpen) built(ctx context.Context, cache string) (closureOf, error) {
+	c, err := p.kept(ctx, cache)
+	if err != nil {
+		return closureOf{}, err
+	}
+	there, err := machine.Exists(ctx, p.machine(), c.Out)
+	if err == nil && !there {
+		err = errNotBuilt
+	}
+	return c, err
+}
+
+// rooted is built, with a GC root at root.
+func (p Playpen) rooted(ctx context.Context, cache, root string) (closureOf, error) {
+	c, err := p.built(ctx, cache)
+	if err != nil {
+		return closureOf{}, err
+	}
+	_, err = p.run(ctx, "nix", p.Nix, p.Dir, "build", "--quiet", "--out-link", root, c.Out)
+	return c, err
+}
+
+// realise builds the closure of the devshell flake, with a GC root at root, and keeps it in the file cache; ""
+// is nowhere.
+func (p Playpen) realise(ctx context.Context, flake, cache, root string) (closureOf, error) {
+	nix := func(args ...string) (string, error) {
+		return p.run(ctx, "nix", p.Nix, p.Dir, args...)
 	}
 	out, err := nix("build", "--quiet", "--out-link", root, "--print-out-paths", flake+".inputDerivation")
 	if err != nil {
 		return closureOf{}, err
 	}
-	c = closureOf{Out: strings.TrimSpace(out)}
+	c := closureOf{Out: strings.TrimSpace(out)}
 	paths, err := nix("path-info", "--quiet", "-r", c.Out)
 	if err != nil {
 		return closureOf{}, err
@@ -543,7 +596,79 @@ func (p Playpen) closure(ctx context.Context, r Run, rev string, sh shell, root 
 	return c, p.machine().WriteFile(ctx, cache, b, 0o644)
 }
 
-// sendTrunk copies the files of r's project at rev to dir on the machine, the run's directory, as an archive, and returns
+// ownFlake is the trunk of r's project and its flake.lock; ok is false when none of r's devshells is the
+// project's own flake's.
+func (p Playpen) ownFlake(ctx context.Context, r Run) (rev string, lock []byte, ok bool, err error) {
+	if r.Project == "" {
+		return "", nil, false, errors.New("it has no checkout: set projects.root or its path")
+	}
+	rev, show, err := checkout.TrunkOf(ctx, p.tools(), r.Project, checkout.IsJJ(r.Project))
+	if err != nil {
+		return "", nil, false, err
+	}
+	shells, err := devshells(r, rev, show)
+	if err != nil {
+		return "", nil, false, err
+	}
+	i := slices.IndexFunc(shells, func(s shell) bool { return s.ref == "" })
+	if i < 0 {
+		return rev, nil, false, nil
+	}
+	return rev, shells[i].lock, true, nil
+}
+
+// prepareShell builds, on the machine called on, the closure of the devshell of the own flake of r's project,
+// whose flake.lock at trunk rev is lock, unless it is there, and keeps it as a launch reads it. Its GC root is
+// the project's, in no run's directory, and takes the place of the one before. The build has no limit but
+// ctx, and what is sent there for it is removed.
+func (p Playpen) prepareShell(ctx context.Context, r Run, rev string, lock []byte, on string, say func(string)) (err error) {
+	// One preparation of a project at a time: they share its directory.
+	release, err := filelock.Lock(ctx, filepath.Join(p.Local, "locks", "prepare", on, r.Repo+".lock"))
+	if err != nil {
+		return fmt.Errorf("waiting for another preparation: %w", err)
+	}
+	defer release()
+	dir, what := p.closures(r.Repo), fmt.Sprintf("the devshell of %s on machine %s", r.Repo, on)
+	cache, root, sent := p.ownShell(r.Repo, lock), filepath.Join(dir, "gcroot"), filepath.Join(dir, "sent")
+	err = machine.Within(ctx, on, machine.StepWait, func(ctx context.Context) error {
+		if err := machine.MkdirAll(ctx, p.Machine, dir); err != nil {
+			return err
+		}
+		_, err := p.rooted(ctx, cache, root)
+		return err
+	})
+	if err == nil {
+		say(what + ": already there")
+	}
+	if !errors.Is(err, errNotBuilt) {
+		return err
+	}
+	defer func() { err = errors.Join(err, machine.Undo(ctx, p.Machine, sent)) }()
+	say("sending the files of trunk")
+	var archive string
+	if err := machine.Within(ctx, on, machine.TransferWait, func(ctx context.Context) (err error) {
+		// What a preparation that was killed left goes first.
+		if err := machine.Remove(ctx, p.Machine, sent); err != nil {
+			return err
+		}
+		if err := machine.MkdirAll(ctx, p.Machine, sent); err != nil {
+			return err
+		}
+		archive, err = p.sendTrunk(ctx, r, rev, sent)
+		return err
+	}); err != nil {
+		return fmt.Errorf("sending the trunk's files: %w", err)
+	}
+	say("building " + what)
+	flake := (&url.URL{Scheme: "tarball+file", Path: archive}).String() + "#devShells." + p.system() + ".default"
+	if _, err := p.realise(ctx, flake, cache, root); err != nil {
+		return err
+	}
+	say(what + ": made")
+	return nil
+}
+
+// sendTrunk copies the files of r's project at rev to dir on the machine as an archive, and returns
 // its path, one for each rev: nix takes what it has read from a URL, a file's too, for up to an hour (tarball-ttl)
 // without reading it again. The project's checkout is not on that machine, and nix there is never run in the run's own, whose git
 // configuration is its agent's to write.
