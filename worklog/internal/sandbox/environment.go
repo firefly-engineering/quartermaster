@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -439,6 +440,9 @@ func (b boundary) prepareThere(ctx context.Context, r environment.Run) (_ enviro
 	}); err != nil {
 		if errors.Is(err, errNotBuilt) { // since ReadyFor was asked
 			return none, b.notReady(r.Repo)
+		}
+		if errors.Is(err, errNotLinked) { // which ReadyFor, running no nix, cannot tell
+			err = fmt.Errorf("%w: run `%s`, which builds it again", err, vocab.Unprepared{Machine: b.on, Repo: r.Repo}.Command())
 		}
 		if sh := (*shellError)(nil); late && ctx.Err() == nil && errors.As(err, &sh) && sh.sh.ref != "" {
 			err = b.slowShell(sh.sh)

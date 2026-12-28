@@ -74,8 +74,8 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 //     owner's repos could not be listed, as that may hide a project that the pass visits;
 //   - of one that it visits, when a run among started, those whose agent the refresh started, is in the
 //     project's present environment, or, for an event that names a machine, on that one: what it waits for
-//     is there, though a run that fills the cap keeps the pass from finding out. That pass closes the
-//     others, and its raise wins.
+//     is there, though a run that fills the cap keeps the pass from finding out. An event whose title, edited
+//     maybe, does not say what it waits for stays. That pass closes the others, and its raise wins.
 //
 // It is called when the refresh succeeded, which raised the event of each run that waits, or when
 // there was none to make.
@@ -88,7 +88,10 @@ func (r *run) settleTemplates(started []worklog.Started) {
 		if p.Dispatch == nil {
 			return !r.unlisted
 		}
-		waits, _ := events.WaitsFor(open, repo)
+		waits, ok := events.WaitsFor(open, repo)
+		if !ok {
+			return false
+		}
 		return slices.ContainsFunc(started, func(s worklog.Started) bool {
 			if waits.Machine != "" {
 				return s.Repo == repo && s.Machine == waits.Machine

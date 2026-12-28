@@ -97,7 +97,7 @@ func UnpreparedIn(text string) (u Unprepared, ok bool) {
 	switch args := strings.Fields(command); {
 	case len(args) == 3 && args[0] == "--machine":
 		return Unprepared{Machine: args[1], Repo: args[2]}, true
-	case len(args) == 2:
+	case len(args) == 2 && !strings.HasPrefix(args[0], "-"):
 		return Unprepared{Environment: args[0], Repo: args[1]}, true
 	}
 	return Unprepared{}, false

@@ -11,7 +11,7 @@ func TestUnpreparedIn(t *testing.T) {
 			t.Errorf("%s: %+v, %v", text, got, ok)
 		}
 	}
-	for _, text := range []string{"", "x", "run `worklog environment prepare", "run `worklog environment prepare box`", "`worklog environment prepare --all o r`"} {
+	for _, text := range []string{"", "x", "run `worklog environment prepare", "run `worklog environment prepare box`", "`worklog environment prepare --all o r`", "`worklog environment prepare --machine o/r`"} {
 		if got, ok := UnpreparedIn(text); ok {
 			t.Errorf("%q: %+v", text, got)
 		}

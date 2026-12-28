@@ -542,14 +542,22 @@ func (p Playpen) built(ctx context.Context, cache string) (closureOf, error) {
 	return c, err
 }
 
-// rooted is built, with a GC root at root.
+// errNotLinked is a closure whose store path is there, but which nix does not take, as when its database lacks it.
+var errNotLinked = errors.New("nix does not take the devshell that is kept")
+
+// rooted is built, with a GC root at root; an errNotLinked when nix itself refuses to make that one.
 func (p Playpen) rooted(ctx context.Context, cache, root string) (closureOf, error) {
 	c, err := p.built(ctx, cache)
 	if err != nil {
 		return closureOf{}, err
 	}
-	_, err = p.run(ctx, "nix", p.Nix, p.Dir, "build", "--quiet", "--out-link", root, c.Out)
-	return c, err
+	args := []string{"build", "--quiet", "--out-link", root, c.Out}
+	_, err = p.machine().Run(ctx, machine.Command{Program: p.Nix, Dir: p.Dir, Args: args})
+	failed := command.Failure("nix", args[:3], err)
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && ctx.Err() == nil {
+		return c, fmt.Errorf("%w: %w", errNotLinked, failed)
+	}
+	return c, failed
 }
 
 // realise builds the closure of the devshell flake, with a GC root at root, and keeps it in the file cache; ""
@@ -618,9 +626,10 @@ func (p Playpen) ownFlake(ctx context.Context, r Run) (rev string, lock []byte, 
 }
 
 // prepareShell builds, on the machine called on, the closure of the devshell of the own flake of r's project,
-// whose flake.lock at trunk rev is lock, unless it is there, and keeps it as a launch reads it. Its GC root is
-// the project's, in no run's directory, and takes the place of the one before. The build has no limit but
-// ctx, and what is sent there for it is removed.
+// whose flake.lock at trunk rev is lock, unless it is there and nix takes it, and keeps it as a launch reads it.
+// Its GC root is the project's, in no run's directory, and named after the lock, so that a build for another
+// one, which may outlive the connection that started it, never moves it. The roots of the other locks go once
+// it is made (settleRoots). The build has no limit but ctx, and what is sent there for it is removed.
 func (p Playpen) prepareShell(ctx context.Context, r Run, rev string, lock []byte, on string, say func(string)) (err error) {
 	// One preparation of a project at a time: they share its directory.
 	release, err := filelock.Lock(ctx, filepath.Join(p.Local, "locks", "prepare", on, r.Repo+".lock"))
@@ -629,9 +638,11 @@ func (p Playpen) prepareShell(ctx context.Context, r Run, rev string, lock []byt
 	}
 	defer release()
 	dir, what := p.closures(r.Repo), fmt.Sprintf("the devshell of %s on machine %s", r.Repo, on)
-	cache, root, sent := p.ownShell(r.Repo, lock), filepath.Join(dir, "gcroot"), filepath.Join(dir, "sent")
+	cache, sent := p.ownShell(r.Repo, lock), filepath.Join(dir, "sent")
+	own := filepath.Join(dir, rootsDir, checkout.LockHash(lock))
+	root := filepath.Join(own, "gcroot")
 	err = machine.Within(ctx, on, machine.StepWait, func(ctx context.Context) error {
-		if err := machine.MkdirAll(ctx, p.Machine, dir); err != nil {
+		if err := machine.MkdirAll(ctx, p.Machine, own); err != nil {
 			return err
 		}
 		_, err := p.rooted(ctx, cache, root)
@@ -639,8 +650,11 @@ func (p Playpen) prepareShell(ctx context.Context, r Run, rev string, lock []byt
 	})
 	if err == nil {
 		say(what + ": already there")
+		return p.settleRoots(ctx, r, lock, on, say)
 	}
-	if !errors.Is(err, errNotBuilt) {
+	if errors.Is(err, errNotLinked) {
+		say(err.Error() + ": building it again")
+	} else if !errors.Is(err, errNotBuilt) {
 		return err
 	}
 	defer func() { err = errors.Join(err, machine.Undo(ctx, p.Machine, sent)) }()
@@ -665,6 +679,45 @@ func (p Playpen) prepareShell(ctx context.Context, r Run, rev string, lock []byt
 		return err
 	}
 	say(what + ": made")
+	return p.settleRoots(ctx, r, lock, on, say)
+}
+
+// rootsDir is the directory, in a project's closures, of a directory for the GC root of each flake.lock.
+const rootsDir = "roots"
+
+// settleRoots removes, once the devshell for lock is prepared, the GC roots of the project's other locks. Trunk
+// may have moved in the time that took: it then says so and removes none, as one may be of a preparation for
+// the new lock.
+func (p Playpen) settleRoots(ctx context.Context, r Run, lock []byte, on string, say func(string)) error {
+	left := func(err error) error {
+		return fmt.Errorf("the devshell is prepared, but the GC roots of earlier ones are left to the next prepare: %w", err)
+	}
+	_, now, own, err := p.ownFlake(ctx, r)
+	if err != nil {
+		return left(err)
+	}
+	keep := checkout.LockHash(lock)
+	if !own || checkout.LockHash(now) != keep {
+		say(fmt.Sprintf("the flake.lock of %s's trunk changed meanwhile: prepare it again, unless another preparation has", r.Repo))
+		return nil
+	}
+	roots := filepath.Join(p.closures(r.Repo), rootsDir)
+	if err := machine.Within(ctx, on, machine.StepWait, func(ctx context.Context) error {
+		names, err := machine.Dirs(ctx, p.Machine, roots)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if name != keep {
+				if err := machine.Remove(ctx, p.Machine, filepath.Join(roots, name)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return left(err)
+	}
 	return nil
 }
 

@@ -176,8 +176,15 @@ minter to run. So, as the developer decided (2026-12-27):
 - **The project and the developer's identity are read here.** The policy is generated from the trunk of the project's
   checkout on the main machine, whose files go there as an archive when its devshell is prepared. Nothing there evaluates the run's own
   checkout, which is the agent's to write.
-- **A project whose devshell is not built there is refused beforehand**, since [#770](https://github.com/firefly-engineering/quartermaster/issues/770) (2026-12-28): the launch has 10 minutes, and a build may take longer. The
-  developer builds it with a command of its own, as [ADR 0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md) says in its last amendment. At first the launch built it, and
-  one that took longer failed late. A devshell given as a flake reference still is and does, with an error that names the `nix develop` command to run
-  there: whether it is there is not known without nix. What nix finished is kept, so later attempts go further, unless one build alone takes over 10 minutes.
+- **A project whose devshell is slow to build there is not refused beforehand.** ADR 0032 has a playpen always ready for a project, and a launch
+  makes there what it lacks, within 10 minutes. A devshell that takes longer fails the launch late, with an error that names the `nix develop`
+  command to run there. It is no "not ready" refusal, unlike a missing `vm` template: only the attempt shows that the build is slow, a machine that
+  stopped answering looks the same, and to refuse the next launch before anything is made, the worklog would have to remember the failure and
+  learn when it no longer holds. What nix finished is kept, so later attempts go further, unless one build alone takes over 10 minutes. The
+  cost, for the developer to confirm on the pull request: bosun tries again at its next pass, and each try may take 10 minutes of it until the command has been run.
+  (Narrowed since by the [last amendment of ADR
+  0032](0032-a-run-works-in-an-environment-and-playpen-is-one-kind.md#amendment-a-playpen-on-another-machine-can-be-not-ready-2026-12-28), for
+  [#770](https://github.com/firefly-engineering/quartermaster/issues/770): it holds for a devshell given as a flake reference alone. That of the project's
+  own flake must be built there beforehand, by a command, or the dispatch is refused. That asks whether it is there, not whether its build is slow,
+  so nothing has to be remembered.)
 - **An `antigravity` harness runs there too**, as its token comes through playpen's proxy; on a bare host it still cannot.

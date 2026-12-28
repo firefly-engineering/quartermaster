@@ -228,6 +228,7 @@ decided ([#770](https://github.com/firefly-engineering/quartermaster/issues/770)
 - **The refusal is the one a missing template gives**, and names `worklog environment prepare --machine <machine> <owner/repo>`. It takes the machine
   and not an environment, as the default playpen has no name and all the playpens of a machine share what is built.
 - **What is prepared has a GC root of its own.** A run's root goes with the run, and a garbage collection could then take the devshell.
+  It is named after the lock, so a build whose connection dropped, and which ends after a later preparation, cannot point that one's root back at an older devshell.
 - **No launch there builds the project's own flake, however short the build.** The cost is one preparation on each machine for each
   change of the lock. To wait only after a launch had timed out once would lose that first dispatch.
 - **A devshell given as a flake reference is still the launch's to build**: only nix could tell whether it is there. So is everything on the main machine.

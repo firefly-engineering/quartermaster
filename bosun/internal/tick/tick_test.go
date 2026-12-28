@@ -229,7 +229,8 @@ func TestTickTemplateOfARun(t *testing.T) {
 		waits    = `{"applied":[],"waits":[{"item":"web-7","ref":"o/web#7","repo":"o/web","environment":"far"},{"item":"web-8","ref":"o/web#8","repo":"o/web","environment":"far"}]}`
 		raised   = `worklog item {"id":"bosun-template-o-web"`
 		closed   = `worklog transition {"item":"bosun-template-o-web"`
-		event    = `{"id":"bosun-template-o-web","kind":"event","repo":"o/web","state":"TODO","title":"x"}`
+		event    = "{\"id\":\"bosun-template-o-web\",\"kind\":\"event\",\"repo\":\"o/web\",\"state\":\"TODO\",\"title\":\"x `worklog environment prepare near o/web`\"}"
+		reworded = `{"id":"bosun-template-o-web","kind":"event","repo":"o/web","state":"TODO","title":"x"}`
 		awaiting = `{"id":"web-7","kind":"issue","repo":"o/web","state":"IN_PROGRESS","phase":"awaiting","dispatch":{"ws":"/w/o/web/issue-7"}}`
 		working  = `{"id":"web-7","kind":"issue","repo":"o/web","state":"IN_PROGRESS","phase":"working","dispatch":{"ws":"/w/o/web/issue-7"}}`
 		other8   = `{"id":"web-8","kind":"issue","repo":"o/web","state":"IN_PROGRESS","phase":"awaiting","dispatch":{"ws":"/w/o/web/issue-8"}}`
@@ -282,6 +283,7 @@ func TestTickTemplateOfARun(t *testing.T) {
 			set: func(f *fixture) { f.wl.fail("refresh ", "boom") }},
 		{name: "a full cap", toml: full, read: read(event, working), set: inNear},
 		{name: "a run started fills the cap", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("near") + `}`, close: true, set: inNear},
+		{name: "a run started, the event's title reworded", toml: full, read: read(reworded, working), refresh: `{"applied":[],` + started("near") + `}`, set: inNear},
 		{name: "a run started in another environment", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("far") + `}`, set: inNear},
 		{name: "a run started, another awaits", toml: full, read: read(event, working, other8), refresh: `{"applied":[],` + started("near") + `}`, set: inNear},
 		{name: "a run started, another waits", toml: full, read: read(working, other8), refresh: `{"applied":[],` + started("near") + `,` + waits8 + `}`, raise: true, set: inNear},

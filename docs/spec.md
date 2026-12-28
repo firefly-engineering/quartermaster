@@ -2816,10 +2816,11 @@ Rex knows no agents, only the programs its panes run, so dispatch, like a sessio
 
 **A project's devshell on another machine** ([§3], [ADR 0032]) is built ahead of its runs in a playpen there, by `worklog environment prepare
 --machine <machine> <owner/repo>`. It serves every playpen on that machine, the default one and the named ones, so it takes no environment's name. When the
-devshell of trunk's `flake.lock` is not there, trunk's files are sent as an archive, which nix there evaluates and builds from, with no
+devshell of trunk's `flake.lock` is not there, or nix there does not take its store path, trunk's files are sent as an archive, which nix there evaluates and builds from, with no
 limit of time; the archive is then removed. What it keeps is in `.playpen/closures/<owner>/<repo>` in `workspace_root`: the closure, by the
-hash of the lock, as a launch reads it, and `gcroot`, a GC root that belongs to no run, so no run's removal lets nix collect the devshell. The next
-preparation of the project there replaces that root. An interrupt stops the build and removes the archive. Refused are a machine that is this one or
+hash of the lock, as a launch reads it, and in `roots`, by that hash too, a GC root that belongs to no run, so no run's removal lets nix collect the devshell. The next
+preparation of the project there removes the roots of other locks once its own is made. When trunk's `flake.lock` changed while it ran, it says
+so and removes none. An interrupt stops the build and removes the archive. Refused are a machine that is this one or
 is not configured, a project whose devshells are all flake references, and one that has no new run in a playpen there by its `pool` and `isolation`, unless an open run of it
 is in one. Each change of trunk's `flake.lock` needs one preparation on each machine.
 

@@ -703,7 +703,8 @@ none of its runs is between two stages (`phase: awaiting`), and one of these hol
 - a dispatch of the project gets past the check. With a pool, it may have gone to another machine than the one the event
   names: the next dispatch refused there raises the event again;
 - `refresh` started a rework, response or rebase, listed in the `started` of its result, in the
-  environment the project names now, or, when the event names a machine, in a playpen on that one. What the event waits for is there, though the run may fill the cap; or
+  environment the project names now, or, when the event names a machine, in a playpen on that one. What the event waits for is there, though the run may fill the cap. The event's title tells
+  which by the command in it, so one whose title was edited to hold none stays open here; or
 - the pass looked at all of the project's work and found none waiting for a new agent.
 
 That of any other project, a switched-off one included, has only its runs to wait for. It closes when

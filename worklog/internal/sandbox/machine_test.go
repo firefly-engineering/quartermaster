@@ -23,6 +23,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/checkout"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -851,18 +852,24 @@ func TestSlowDevshellThere(t *testing.T) {
 }
 
 // shells is a nix on m that makes its closures in the store there, and each out-link; ran is each call but the
-// ones that only link a path that is there. fail, when set, is asked first.
+// ones that only link a path that is there. fail, when set, is asked first, then refuse, of the whole line, whether
+// the path is not valid to nix.
 type shells struct {
 	m     *machinetest.Fake
 	store string
 	ran   []string
 	fail  func(ctx context.Context, verb string) bool
+
+	refuse func(line string) bool
 }
 
 func (s *shells) nix(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
 	line := strings.Join(c.Args, " ")
 	if s.fail != nil && s.fail(ctx, c.Args[0]) {
 		return nil, []byte("nix broke"), 1
+	}
+	if s.refuse != nil && s.refuse(line) {
+		return nil, []byte("path '" + s.store + "' is not valid"), 1
 	}
 	switch c.Args[0] {
 	case "path-info":
@@ -922,7 +929,15 @@ func notReadyOn(err error) string {
 func TestPrepareFor(t *testing.T) {
 	t.Parallel()
 	s, env, c := shellsOn(t)
-	const root = "/box/state/closures/o/r/gcroot"
+	const roots = "/box/state/closures/o/r/roots"
+	root := func() string {
+		t.Helper()
+		lock, err := os.ReadFile(filepath.Join(env.cfg.Projects.Repos["o/r"].Path, "flake.lock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(roots, checkout.LockHash(lock), "gcroot")
+	}
 	ready := func(want bool, when string) {
 		t.Helper()
 		files, ran := s.m.Files("/box"), len(s.ran)
@@ -946,8 +961,11 @@ func TestPrepareFor(t *testing.T) {
 		if left := s.m.Files("/box/state/closures/o/r/sent"); len(left) != 0 {
 			t.Errorf("what was sent is left: %q", left)
 		}
-		if b, _, _ := s.m.File(root); string(b) != s.store {
+		if b, _, _ := s.m.File(root()); string(b) != s.store {
 			t.Errorf("the GC root is of %q, want %s", b, s.store)
+		}
+		if got := s.m.Files(roots); !slices.Equal(got, []string{root()}) {
+			t.Errorf("GC roots %q, want the present lock's alone", got)
 		}
 	}
 	made := []string{"sending the files of trunk", "building the devshell of o/r on machine shirka", "the devshell of o/r on machine shirka: made"}
@@ -981,7 +999,7 @@ func TestPrepareFor(t *testing.T) {
 	if left := env.Remove(c); len(left) != 0 {
 		t.Errorf("left %q", left)
 	}
-	if b, _, _ := s.m.File(root); string(b) != s.store {
+	if b, _, _ := s.m.File(root()); string(b) != s.store {
 		t.Errorf("a run's removal took the GC root: %q", b)
 	}
 	ready(true, "a run removed")
@@ -1000,6 +1018,93 @@ func TestPrepareFor(t *testing.T) {
 	ready(true, "prepared after that")
 	putThere(t, s.m, env.p.ownShell("o/r", []byte("another lock")), "{")
 	ready(false, "a cache that does not read")
+}
+
+// A store path that is there but that nix refuses to link is built again by a preparation, and a launch
+// that meets it names the command. One that nix was too slow to link is the machine's, and is not.
+func TestPrepareForRepairs(t *testing.T) {
+	t.Parallel()
+	s, env, c := shellsOn(t)
+	env.p.Exe = "/opt/playpen"
+	putThere(t, s.m, "/opt/agent", "")
+	env.cfg.Harness["h"] = config.Harness{Kind: quota.KindClaude, Command: "/opt/agent", Sandbox: config.SandboxPlaypen}
+	prepare := func(ctx context.Context, env boundary) (said string, err error) {
+		err = env.PrepareFor(ctx, "o/r", func(l string) { said += l + "\n" })
+		return said, err
+	}
+	if _, err := prepare(t.Context(), env); err != nil {
+		t.Fatal(err)
+	}
+	invalid := true
+	s.refuse = func(line string) bool {
+		if !strings.HasSuffix(line, s.store) {
+			invalid = false // the build makes it valid
+		}
+		return invalid
+	}
+	if err := env.ReadyFor(t.Context(), c, "h"); err != nil {
+		t.Errorf("ReadyFor: %v", err)
+	}
+	if _, err := env.Prepare(t.Context(), environment.Run{Checkout: c, Harness: "h"}); err == nil || notReadyOn(err) != "" || !strings.Contains(err.Error(), "is not valid") || !strings.Contains(err.Error(), "`worklog environment prepare --machine shirka o/r`") {
+		t.Errorf("a launch: %v", err)
+	}
+	ran := len(s.ran)
+	synctest.Test(t, func(t *testing.T) {
+		hung := env
+		hung.p.Machine = &stuck{s.m, func(c machine.Command) bool { return c.Program == "/bin/nix" }}
+		if said, err := prepare(t.Context(), hung); !errors.Is(err, machine.ErrNotReachable) || said != "" {
+			t.Errorf("a machine that hangs: %v, said %q", err, said)
+		}
+	})
+	if len(s.ran) != ran {
+		t.Errorf("nix ran %q", s.ran[ran:])
+	}
+	said, err := prepare(t.Context(), env)
+	if err != nil || !strings.Contains(said, "is not valid: building it again") || !strings.HasSuffix(said, ": made\n") {
+		t.Errorf("%v, said %q", err, said)
+	}
+	if said, err = prepare(t.Context(), env); err != nil || !strings.HasSuffix(said, ": already there\n") {
+		t.Errorf("again: %v, said %q", err, said)
+	}
+}
+
+// A preparation that trunk's lock moved under says so, and leaves every GC root: one may be of a preparation
+// for the new lock. The next one removes the old.
+func TestPrepareForWhileTrunkMoves(t *testing.T) {
+	t.Parallel()
+	s, env, c := shellsOn(t)
+	var said []string
+	prepare := func() {
+		t.Helper()
+		if err := env.PrepareFor(t.Context(), "o/r", func(l string) { said = append(said, l) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare()
+	relock(t, env, "lock 2")
+	s.fail = func(_ context.Context, verb string) bool {
+		if verb == "print-dev-env" {
+			relock(t, env, "lock 3")
+		}
+		return false
+	}
+	said = nil
+	prepare()
+	const moved = "the flake.lock of o/r's trunk changed meanwhile: prepare it again, unless another preparation has"
+	if len(said) == 0 || said[len(said)-1] != moved {
+		t.Errorf("said %q", said)
+	}
+	if got := s.m.Files("/box/state/closures/o/r/roots"); len(got) != 2 {
+		t.Errorf("GC roots %q, want both", got)
+	}
+	if err := env.ReadyFor(t.Context(), c, "h"); notReadyOn(err) != "shirka" {
+		t.Errorf("ready: %v", err)
+	}
+	s.fail, said = nil, nil
+	prepare()
+	if slices.Contains(said, moved) || len(s.m.Files("/box/state/closures/o/r/roots")) != 1 {
+		t.Errorf("said %q, GC roots %q", said, s.m.Files("/box/state/closures/o/r/roots"))
+	}
 }
 
 // A launch that finds the devshell gone since it was asked for refuses as ReadyFor does, and builds nothing.
