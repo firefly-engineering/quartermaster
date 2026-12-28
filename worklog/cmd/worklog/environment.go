@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/vm"
 )
 
@@ -21,6 +23,9 @@ import (
 // template of the project, or of every project the config lists that names it, and prints what it did.
 // A project that does not name it is refused, unless an open run of it was claimed there, and an owner whose table does is told of, as its projects
 // are not listed. Not a tool: it takes minutes. An interrupt stops it and removes what is half made.
+//
+// With `--machine <machine> <owner/repo>` it builds what the project's runs in a playpen on that machine, another
+// than this one, start from (prepareMachine).
 func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	if len(args) == 0 || args[0] != "prepare" {
 		return usage(stderr)
@@ -28,7 +33,8 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 	fs := flag.NewFlagSet("environment prepare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgFile := fs.String("config", "", "the config file, instead of the default one")
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() < 1 || fs.NArg() > 2 {
+	on := fs.String("machine", "", "the machine whose playpens to prepare for the project")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() < 1 || fs.NArg() > 2 || *on != "" && fs.NArg() != 1 {
 		return usage(stderr)
 	}
 	name, repo := fs.Arg(0), fs.Arg(1)
@@ -40,6 +46,16 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		Config:      absolute(*cfgFile, h.cwd),
 		NoCheckouts: true,
 	})
+	if *on != "" {
+		if err == nil {
+			err = prepareMachine(ctx, cfg, h, *on, fs.Arg(0), func(line string) { _, _ = fmt.Fprintln(stdout, line) })
+		}
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "worklog environment prepare:", err)
+			return 1
+		}
+		return 0
+	}
 	var v vm.VM
 	if err == nil {
 		v, err = vm.New(cfg, name, vmPaths(h, hostTools(h)))
@@ -74,4 +90,35 @@ func environmentVerb(args []string, stdout, stderr io.Writer, h host) int {
 		return 1
 	}
 	return 0
+}
+
+// prepareMachine builds the devshell of project repo on the machine called name, for its runs in a playpen
+// there. Which playpen follows from the project, as at a dispatch. A project whose new runs never go to one there is
+// refused, unless an open run of it is in one.
+func prepareMachine(ctx context.Context, cfg config.Config, h host, name, repo string, say func(string)) error {
+	if _, ok := cfg.Machine[name]; !ok {
+		return fmt.Errorf("the configuration has no [machine.%s]", name)
+	}
+	if !cfg.Elsewhere(name) {
+		return fmt.Errorf("machine %q is this one, where a launch makes what a playpen lacks: there is nothing to prepare", name)
+	}
+	if owner, project, ok := strings.Cut(repo, "/"); !ok || owner == "" || project == "" || strings.Contains(project, "/") {
+		return fmt.Errorf("%q is no project: want <owner/repo>", repo)
+	}
+	d := deps(cfg, h)
+	isolations := cfg.Isolations(repo)
+	if !slices.Contains(cfg.Pool(repo), name) || isolations != nil && !slices.Contains(isolations, config.KindPlaypen) {
+		if open, err := d.OpenRunOn(repo, name); !open {
+			return errors.Join(fmt.Errorf("no run of %s would use it: its runs go to no playpen on machine %q, and no open run of it is in one there", repo, name), err)
+		}
+	}
+	env, err := d.Environment.For(environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: cfg.ClaimOf(repo, config.KindPlaypen), Machine: name})
+	if err != nil {
+		return err
+	}
+	p, ok := env.(environment.Preparer)
+	if !ok {
+		return fmt.Errorf("the environment of %s on machine %q is not one to prepare", repo, name)
+	}
+	return p.PrepareFor(ctx, repo, say)
 }

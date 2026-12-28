@@ -1,6 +1,7 @@
 package tick
 
 import (
+	"cmp"
 	"errors"
 	"io/fs"
 	"os"
@@ -228,12 +229,20 @@ func TestTickTemplateOfARun(t *testing.T) {
 		waits    = `{"applied":[],"waits":[{"item":"web-7","ref":"o/web#7","repo":"o/web","environment":"far"},{"item":"web-8","ref":"o/web#8","repo":"o/web","environment":"far"}]}`
 		raised   = `worklog item {"id":"bosun-template-o-web"`
 		closed   = `worklog transition {"item":"bosun-template-o-web"`
-		event    = `{"id":"bosun-template-o-web","kind":"event","repo":"o/web","state":"TODO","title":"x"}`
+		event    = "{\"id\":\"bosun-template-o-web\",\"kind\":\"event\",\"repo\":\"o/web\",\"state\":\"TODO\",\"title\":\"x `worklog environment prepare near o/web`\"}"
+		reworded = `{"id":"bosun-template-o-web","kind":"event","repo":"o/web","state":"TODO","title":"x"}`
 		awaiting = `{"id":"web-7","kind":"issue","repo":"o/web","state":"IN_PROGRESS","phase":"awaiting","dispatch":{"ws":"/w/o/web/issue-7"}}`
 		working  = `{"id":"web-7","kind":"issue","repo":"o/web","state":"IN_PROGRESS","phase":"working","dispatch":{"ws":"/w/o/web/issue-7"}}`
 		other8   = `{"id":"web-8","kind":"issue","repo":"o/web","state":"IN_PROGRESS","phase":"awaiting","dispatch":{"ws":"/w/o/web/issue-8"}}`
 		waits8   = `"waits":[{"item":"web-8","ref":"o/web#8","repo":"o/web","environment":"far"}]`
 	)
+	const (
+		waitsOn = `{"applied":[],"waits":[{"item":"web-7","ref":"o/web#7","repo":"o/web","environment":"+sandbox","machine":"shirka"}]}`
+		eventOn = "{\"id\":\"bosun-template-o-web\",\"kind\":\"event\",\"repo\":\"o/web\",\"state\":\"TODO\",\"title\":\"x `worklog environment prepare --machine shirka o/web`\"}"
+	)
+	startedOn := func(machine string) string {
+		return `{"applied":[],"started":[{"item":"web-7","ref":"o/web#7","repo":"o/web","environment":"near","machine":"` + machine + `"}]}`
+	}
 	started := func(environment string) string {
 		return `"started":[{"item":"web-7","ref":"o/web#7","repo":"o/web","environment":"` + environment + `"}]`
 	}
@@ -249,7 +258,12 @@ func TestTickTemplateOfARun(t *testing.T) {
 		name, toml, read, refresh string
 		set                       func(f *fixture)
 		raise, close, fails       bool
+		command                   string // the one raised, "far o/web" for ""
 	}{
+		{name: "a run on another machine", toml: visited, read: read(awaiting), refresh: waitsOn, raise: true, command: "--machine shirka o/web"},
+		{name: "a run started on the machine fills the cap", toml: full, read: read(eventOn, working), refresh: startedOn("shirka"), close: true, set: inNear},
+		{name: "a run started on another machine than the event's", toml: full, read: read(eventOn, working), refresh: startedOn("studio"), set: inNear},
+		{name: "a run started here, the event a machine's", toml: full, read: read(eventOn, working), refresh: startedOn(""), set: inNear},
 		{name: "nothing to dispatch", toml: visited, read: read(awaiting), refresh: waits, raise: true,
 			set: func(f *fixture) { f.issues("o/web", `[]`) }},
 		{name: "a dispatch gets past the check", toml: visited, read: read(event, awaiting), refresh: waits, raise: true},
@@ -269,6 +283,7 @@ func TestTickTemplateOfARun(t *testing.T) {
 			set: func(f *fixture) { f.wl.fail("refresh ", "boom") }},
 		{name: "a full cap", toml: full, read: read(event, working), set: inNear},
 		{name: "a run started fills the cap", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("near") + `}`, close: true, set: inNear},
+		{name: "a run started, the event's title reworded", toml: full, read: read(reworded, working), refresh: `{"applied":[],` + started("near") + `}`, set: inNear},
 		{name: "a run started in another environment", toml: full, read: read(event, working), refresh: `{"applied":[],` + started("far") + `}`, set: inNear},
 		{name: "a run started, another awaits", toml: full, read: read(event, working, other8), refresh: `{"applied":[],` + started("near") + `}`, set: inNear},
 		{name: "a run started, another waits", toml: full, read: read(working, other8), refresh: `{"applied":[],` + started("near") + `,` + waits8 + `}`, raise: true, set: inNear},
@@ -306,7 +321,7 @@ func TestTickTemplateOfARun(t *testing.T) {
 			if want := map[bool]int{true: 1}[tt.raise]; len(got) != want {
 				t.Errorf("raised %d times, want %d:\n%s", len(got), want, f.calls)
 			}
-			if tt.raise && len(got) == 1 && !strings.Contains(got[0], "`worklog environment prepare far o/web`") {
+			if tt.raise && len(got) == 1 && !strings.Contains(got[0], "`worklog environment prepare "+cmp.Or(tt.command, "far o/web")+"`") {
 				t.Errorf("raised %s", got[0])
 			}
 			if n := len(f.calls.starting(closed)); (n == 1) != tt.close {

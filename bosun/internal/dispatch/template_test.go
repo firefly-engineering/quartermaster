@@ -51,6 +51,23 @@ func TestTemplateWaitIsPerProject(t *testing.T) {
 	}
 }
 
+// TestTemplateWaitOnAMachine: the event names what the refusal does, a machine, and not the environment of
+// the project.
+func TestTemplateWaitOnAMachine(t *testing.T) {
+	t.Parallel()
+	f := trackertest.New(t)
+	f.Add(ready("o/a", 1))
+	u := vocab.Unprepared{Machine: "shirka", Repo: "o/a"}
+	n := &notes{failDisp: map[string]error{"a-1": fmt.Errorf("a-1: %w: run `%s`", worklog.ErrNotReady, u.Command())}}
+	s := newSink()
+	if err := (Pass{Notes: n, GitHub: f, Out: &strings.Builder{}, Events: s}).Run(t.Context(), boxed(ghCfg(1, "o/a"), "o/a")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.raised["template o/a"]; got != events.TemplateMissing(u).Title || !strings.Contains(got, "machine shirka is not prepared for it; run `worklog environment prepare --machine shirka o/a`") {
+		t.Errorf("raised %q", s.raised)
+	}
+}
+
 // TestTemplateWaitOfAnUnblock: an unblock waits likewise, with no record of it written and no backoff,
 // and the project's picks with it.
 func TestTemplateWaitOfAnUnblock(t *testing.T) {
@@ -150,7 +167,7 @@ func TestTemplateEventCloses(t *testing.T) {
 			s := newStaleTicks(t)
 			s.cfg = boxed(s.cfg, "o/r")
 			s.n.day.Items = []worklog.Item{{Repo: "o/r", Kind: vocab.KindEvent, ID: "bosun-template-o-r", State: "TODO",
-				Title: events.TemplateMissing("box", "o/r").Title}}
+				Title: events.TemplateMissing(vocab.Unprepared{Environment: "box", Repo: "o/r"}).Title}}
 			tt.set(s)
 			rec := events.New(nil)
 			p := Pass{Notes: s.n, GitHub: s.gh, Out: &strings.Builder{}, Events: rec, Off: s.off}

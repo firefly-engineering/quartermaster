@@ -679,10 +679,11 @@ project, and gives the slot to the next candidate. An unblock is refused alike, 
 waits for the next tick. This is an expected skip too: no event, no failed tick.
 
 An environment may also have to be prepared for a project first, as a `vm` whose template for the
-project's `flake.lock` is not made, or lacks the harness's program ([spec §3](spec.md#3-configuration)). The worklog refuses the
+project's `flake.lock` is not made, or lacks the harness's program, or a playpen on another machine
+where the project's devshell is not built ([spec §3](spec.md#3-configuration)). The worklog refuses the
 dispatch before anything is made, before it counts the places, and bosun tells it by its text too. The
 wait is the project's alone: the pass prints one line, `dispatch: o/web waits on its template: ` and
-the refusal, which names the command to run, `worklog environment prepare box o/web`; it dispatches
+the refusal, which names the command to run, `worklog environment prepare box o/web` or `worklog environment prepare --machine shirka o/web`; it dispatches
 nothing more of that project into its environment this tick, gives the slot back, and goes on with
 the others, those of the same environment included. It is an expected skip, for a pick and an unblock
 alike: no failed tick, no stale-skip clock, no backoff. A triage works in the project's session, so
@@ -691,7 +692,7 @@ it never waits for this. No tick ends this wait, though, only you: it raises one
 
 A rework or response waits alike, and so does a run sent back to be rebased on trunk. It is
 `refresh`'s to start, so the tick prints `refresh`'s warning, one for each run, and raises the same event from the `waits` of its result, whatever becomes of the
-dispatch pass. The event names the environment the run was claimed in, which may not be the one the
+dispatch pass. The event names the environment the run was claimed in, or the other machine it is on, which may not be the one the
 project names now, and it is the one shown when a dispatch waits too. Two runs of one project may wait
 for different environments: the event names only one of them, and the other shows once that one is
 prepared. `refresh`'s warnings name both meanwhile.
@@ -699,9 +700,11 @@ prepared. `refresh`'s warnings name both meanwhile.
 The event of a project that the dispatch pass visits closes when `refresh` names no run of it as waiting,
 none of its runs is between two stages (`phase: awaiting`), and one of these holds:
 
-- a dispatch of the project gets past the check;
+- a dispatch of the project gets past the check. With a pool, it may have gone to another machine than the one the event
+  names: the next dispatch refused there raises the event again;
 - `refresh` started a rework, response or rebase, listed in the `started` of its result, in the
-  environment the project names now. The template is there, though the run may fill the cap; or
+  environment the project names now, or, when the event names a machine, in a playpen on that one. What the event waits for is there, though the run may fill the cap. The event's title tells
+  which by the command in it, so one whose title was edited to hold none stays open here; or
 - the pass looked at all of the project's work and found none waiting for a new agent.
 
 That of any other project, a switched-off one included, has only its runs to wait for. It closes when
@@ -1551,7 +1554,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `renewal-gap` | `bosun-renewal-gap` | full ticks are 9 minutes apart or more by the config, too far to renew the [tokens](#tokens-on-other-machines) of runs on other machines in time, and a project's pool has another machine; closed by the first tick that finds either otherwise. One for the config, which belongs to no project: its record has no repo | `bosun's full ticks are 15m0s apart and runs of o/r may go to another machine, where their tokens can expire between two; set [pace] idle and probe, added up, or the timer's interval with no [pace], under 9m0s` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
-| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
+| `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries``; for a playpen on another machine, ``machine shirka`` and ``prepare --machine shirka o/r`` |
 | `triage` | `bosun-triage-<project>` | the [triage dispatch](#a-linear-issue-with-no-repo) of an issue failed (its item could not be made, or its session dispatch failed); the project is the one whose section holds the item | `bosun could not dispatch the triage of acme/ENG-1: <first line of the error>; label the issue with its repo yourself, or fix the cause and the next tick retries` |
 
 `<project>` is the repo's `owner/repo`, lowercased, with every character outside `a-z0-9` turned

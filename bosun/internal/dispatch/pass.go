@@ -331,8 +331,8 @@ func (r *run) environmentHolds(repo string) bool {
 	return r.full[r.environmentKey(repo)] || r.fresh[repo] == freshWaits
 }
 
-// freshState is what a pass learned of a project's work for a new agent in its environment, of which
-// settleTemplates makes the template event. A later state wins.
+// freshState is what a pass learned of a project's work for a new agent in its environment, by which
+// settleTemplates clears the template event. A later state wins.
 type freshState int
 
 const (
@@ -352,20 +352,27 @@ func (r *run) reach(repo string, s freshState) {
 
 // waitsOnTemplate keeps that the environment of project repo's runs is not prepared for it, as the
 // worklog's refusal err says, naming the command, and says so once: nothing more of the project goes
-// into it this pass, and the environment's other projects go on.
+// into it this pass, and the environment's other projects go on. The project's template event, raised
+// here, wins over any clear of it.
 func (r *run) waitsOnTemplate(repo string, err error) {
 	if r.fresh[repo] == freshWaits {
 		return
 	}
 	r.reach(repo, freshWaits)
+	u, ok := vocab.UnpreparedIn(err.Error())
+	if !ok {
+		u.Environment = r.cfg.Projects[repo].Environment
+	}
+	u.Repo = repo
+	r.Events.Raise(events.TemplateMissing(u))
 	first, _, _ := strings.Cut(err.Error(), "\n")
 	if err := r.say(fmt.Sprintf("dispatch: %s waits on its template: %s", repo, first)); err != nil {
 		r.report(err)
 	}
 }
 
-// settleTemplates raises the template event of each project whose dispatch was refused for want of
-// its template. It clears that of one whose dispatch was not, or that has nothing waiting: all its
+// settleTemplates clears the template event of each project whose dispatch was not refused for want of
+// its template (waitsOnTemplate), or that has nothing waiting: all its
 // issues were listed, no work seen was held back untried and nothing failed. Of any other the pass
 // cannot tell, and the event stays. It stays too while a run awaits the worklog's refresh, which
 // alone knows what for: the run may have been claimed in another environment, of which a dispatch
@@ -375,7 +382,6 @@ func (r *run) settleTemplates(repos []string) {
 	for _, repo := range repos {
 		switch st := r.fresh[repo]; {
 		case st == freshWaits:
-			r.Events.Raise(events.TemplateMissing(r.cfg.Projects[repo].Environment, repo))
 		case events.AwaitsRefresh(r.day.Items, repo):
 		case st == freshStarts, st == freshNone && r.looked[repo] && r.failed[repo] == nil:
 			r.Events.Clear(events.Template, repo)

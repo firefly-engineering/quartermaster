@@ -66,6 +66,43 @@ const EnvironmentFull = "its environment has no room for another run"
 // first, which only the developer does (ADR 0032). bosun finds it as it finds EnvironmentFull.
 const EnvironmentNotReady = "its environment is not prepared for the project"
 
+// Unprepared is what the developer must prepare for project Repo before its work goes on: the environment
+// called Environment, or the playpens of the configured Machine, another than the main one.
+type Unprepared struct{ Environment, Machine, Repo string }
+
+// prepareCommand starts every Unprepared's Command.
+const prepareCommand = "worklog environment prepare "
+
+// Subject is what u is, before its name.
+func (u Unprepared) Subject() (kind, name string) {
+	if u.Machine != "" {
+		return "machine", u.Machine
+	}
+	return "environment", u.Environment
+}
+
+// Command is what the developer runs.
+func (u Unprepared) Command() string {
+	if u.Machine != "" {
+		return prepareCommand + "--machine " + u.Machine + " " + u.Repo
+	}
+	return prepareCommand + u.Environment + " " + u.Repo
+}
+
+// UnpreparedIn is what text, a refusal that says EnvironmentNotReady or an event made of one, asks to have
+// prepared, by the first Command in backquotes there; ok is false when it holds none.
+func UnpreparedIn(text string) (u Unprepared, ok bool) {
+	_, rest, _ := strings.Cut(text, "`"+prepareCommand)
+	command, _, _ := strings.Cut(rest, "`")
+	switch args := strings.Fields(command); {
+	case len(args) == 3 && args[0] == "--machine":
+		return Unprepared{Machine: args[1], Repo: args[2]}, true
+	case len(args) == 2 && !strings.HasPrefix(args[0], "-"):
+		return Unprepared{Environment: args[0], Repo: args[1]}, true
+	}
+	return Unprepared{}, false
+}
+
 // DefaultPlaypen stands for the default playpen where an environment's name would be: on the record of a
 // run no named environment was claimed for, and in what the worklog tells bosun of a project and of a
 // preflight. No environment can be named so.

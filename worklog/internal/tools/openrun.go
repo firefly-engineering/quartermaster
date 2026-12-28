@@ -2,6 +2,7 @@ package tools
 
 import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
@@ -9,15 +10,22 @@ import (
 // where its later agents start whatever the project names now (spec §3). A record that does not read is
 // an error only when no other is such a run. With no vault there is none. Not a tool.
 func (d Deps) OpenRunIn(repo, name string) (bool, error) {
+	return d.openRun(func(at environment.Placed) bool { return at.Claimed == name && at.Repo == repo })
+}
+
+// OpenRunOn is OpenRunIn for a run in a playpen on the machine called name, another than this one.
+func (d Deps) OpenRunOn(repo, name string) (bool, error) {
+	return d.openRun(func(at environment.Placed) bool {
+		return at.Machine == name && at.Repo == repo && d.Config.Place(repo, at.Claimed).Boxed("")
+	})
+}
+
+func (d Deps) openRun(is func(environment.Placed) bool) (bool, error) {
 	if _, err := d.vault(); err != nil {
 		return false, nil
 	}
 	runs, err := d.records().List(func(r *record.Record) bool {
-		if !r.Open() || r.WS == "" {
-			return false
-		}
-		at := dispatch.PlacedOf(r, r.WS)
-		return at.Claimed == name && at.Repo == repo
+		return r.Open() && r.WS != "" && is(dispatch.PlacedOf(r, r.WS))
 	})
 	if len(runs) > 0 {
 		return true, nil

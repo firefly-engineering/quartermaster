@@ -15,6 +15,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/private"
 	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // refreshNote runs the worklog's refresh (docs/bosun.md, Commands), for a config with a pass that
@@ -61,7 +62,7 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 	}
 	// Raised before the dispatch pass, whose clear of the same project's then loses.
 	for _, w := range done.Waits {
-		ev.Raise(events.TemplateMissing(w.Environment, w.Repo))
+		ev.Raise(events.TemplateMissing(vocab.Unprepared{Environment: w.Environment, Machine: w.Machine, Repo: w.Repo}))
 	}
 	r.settleTemplates(done.Started)
 	return nil
@@ -72,8 +73,9 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 //   - of a project that the dispatch pass does not visit, a switched-off one included, unless an
 //     owner's repos could not be listed, as that may hide a project that the pass visits;
 //   - of one that it visits, when a run among started, those whose agent the refresh started, is in the
-//     project's present environment: the template is there, though a run that fills the cap keeps the
-//     pass from finding out. That pass closes the others, and its raise wins.
+//     project's present environment, or, for an event that names a machine, on that one: what it waits for
+//     is there, though a run that fills the cap keeps the pass from finding out. An event whose title, edited
+//     maybe, does not say what it waits for stays. That pass closes the others, and its raise wins.
 //
 // It is called when the refresh succeeded, which raised the event of each run that waits, or when
 // there was none to make.
@@ -86,7 +88,14 @@ func (r *run) settleTemplates(started []worklog.Started) {
 		if p.Dispatch == nil {
 			return !r.unlisted
 		}
+		waits, ok := events.WaitsFor(open, repo)
+		if !ok {
+			return false
+		}
 		return slices.ContainsFunc(started, func(s worklog.Started) bool {
+			if waits.Machine != "" {
+				return s.Repo == repo && s.Machine == waits.Machine
+			}
 			return s.Repo == repo && s.Environment == p.Environment
 		})
 	})
