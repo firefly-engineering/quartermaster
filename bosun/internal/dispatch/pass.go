@@ -1020,7 +1020,7 @@ func (r *run) implement(m member) (candidate, bool) {
 	if m.id != "" {
 		own = prev.Tier
 	}
-	if r.holds(m.repo, tier, ref) || r.preflightHolds(m.repo, own, prev.Marker().Model, prev.Marker().Harness) {
+	if r.holds(m.repo, tier, ref) || r.runPreflightHolds(m.repo, own, prev.Marker()) {
 		return candidate{}, false
 	}
 	c := m.candidate
@@ -1277,7 +1277,7 @@ func (r *run) closeAnswered(ctx context.Context, is tracker.Issue, repo string) 
 	switch t.State {
 	case vocab.Waiting:
 	case vocab.InProgress:
-		stopped, err := r.stopped(ctx, t.Marker().Pane)
+		stopped, err := r.stopped(ctx, t.Marker())
 		if err != nil {
 			r.report(fmt.Errorf("dispatch: %s: ^%s stays %s: %w", is.Ref, id, t.State, err))
 			return

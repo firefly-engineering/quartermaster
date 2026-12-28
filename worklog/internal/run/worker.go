@@ -50,16 +50,13 @@ func (s stop) refusedWorker(pane string) string {
 // stalled (it stopped without moving its item): both return a stop. A renamed agent is the
 // developer's, and a working one is working. Otherwise it returns why the item stays as it is.
 //
-// A pane on another machine is not looked for here, where rex would say it is gone or has another's:
-// until refresh asks that machine's rex (https://github.com/firefly-engineering/quartermaster/issues/728),
-// such a worker is not known to have stopped.
+// The rex asked is that of the machine the pane is on, as any other would say it is gone, or has another
+// agent in one of that id. A machine that does not answer has not said that its worker stopped.
 func (d Deps) worker(ctx context.Context, rec *record.Record) (stopped stop, reason string) {
 	pane, ws := rec.Pane, rec.WS
-	if d.PaneAway != nil && d.PaneAway(rec) {
-		return stop{}, fmt.Sprintf("its worker is in pane %s on machine %s, which is not asked about it yet", pane, rec.PaneMachine)
-	}
+	at := d.server(rec)
 	exited := func(why string) stop { return stop{record.PhaseExited, record.ExitedPrefix + " " + why} }
-	p, err := d.Rex.PaneGet(ctx, pane)
+	p, err := at.Rex.PaneGet(ctx, pane)
 	switch {
 	case rex.Code(err) == rex.PaneNotFound:
 		return exited("pane " + pane + " is gone"), ""
@@ -69,11 +66,7 @@ func (d Deps) worker(ctx context.Context, rec *record.Record) (stopped stop, rea
 		return exited("no agent in pane " + pane), ""
 	}
 	if p.Status == rex.Idle || p.Status == rex.Done {
-		agents := d.Agents
-		if agents == nil {
-			agents = d.Rex.AgentList
-		}
-		all, err := agents(ctx)
+		all, err := at.Agents(ctx)
 		if err != nil {
 			return stop{}, "rex: " + err.Error()
 		}

@@ -44,6 +44,15 @@ type keptObservation struct {
 	item, ref, pane, reason string
 }
 
+// paneKey is rec's pane as the state files name it: with its machine when that is another one, as its id
+// may be another pane's elsewhere. An old pane, always this machine's, is named by its id.
+func paneKey(rec *record.Record) string {
+	if rec.PaneMachine != "" {
+		return rec.PaneMachine + ":" + rec.Pane
+	}
+	return rec.Pane
+}
+
 type keptKey struct {
 	item, pane string
 }
@@ -76,6 +85,7 @@ type timeSnapshot struct {
 // noteKeptTab records the outcome of a tab close attempt on a DONE or DROPPED record: a running
 // agent (working or blocked) starts or continues its clock; a rex error (unknown) preserves any
 // existing clock without reporting; any other guard (renamed agent, multi-pane tab) clears it.
+// pane is the pane's paneKey.
 func (g *gatherer) noteKeptTab(rec *record.Record, pane string, kept *dispatch.Kept, unknown bool, reason string) {
 	if kept != nil {
 		if !kept.Running() {

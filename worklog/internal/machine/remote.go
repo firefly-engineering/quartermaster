@@ -258,15 +258,15 @@ func shellName(s string) bool {
 	return s != ""
 }
 
-// answerWait bounds the first call of a command, by which a server that answers nothing is told.
-const answerWait = 10 * time.Second
+// AnswerWait bounds asking a machine whether it answers, as the first call of a command does.
+const AnswerWait = 10 * time.Second
 
 // session is the id of the session named Session, made when there is none. Two processes may
 // each make one, and both are good: a command names the one it runs in by its id.
 func (r remote) session(ctx context.Context) (string, error) {
 	r.making.Lock()
 	defer r.making.Unlock()
-	asking, cancel := context.WithTimeout(ctx, answerWait)
+	asking, cancel := context.WithTimeout(ctx, AnswerWait)
 	defer cancel()
 	all, err := r.client.WorkspaceList(asking)
 	if err != nil {

@@ -155,6 +155,10 @@ func Code(err error) string {
 	return ""
 }
 
+// Answered reports whether err is what a rex server answered a call with, and not a server that was not
+// reached.
+func Answered(err error) bool { return apiCode(err) != "" }
+
 // notFound is err, a call on something that does not exist, which Code reads as want.
 type notFound struct {
 	err  error

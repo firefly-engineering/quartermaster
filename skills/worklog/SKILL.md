@@ -63,7 +63,7 @@ without it, stop and say so: never edit a record or the journal by hand instead.
 | `private_task` | `private_task` | create a task on a project's private tracker, or comment on one; see [Private tasks](#private-tasks) |
 
 `attention`, `day_read`, `record_read` and `preflight` write nothing, so they commit nothing. The user
-reaches a pane `attention` lists with `worklog jump <record-id | pane-id>` (`--back`
+reaches a pane `attention` lists with `worklog jump <record-id | pane-id>` (a pane with a `pane_machine`: `--machine <pane_machine>`; `--back`
 returns); `jump` is a command for the user, not a tool.
 
 A due ritual is something only the user can renew, as a login. A record of kind `ritual` is

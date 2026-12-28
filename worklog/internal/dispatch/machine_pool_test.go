@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -10,19 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/firefly-engineering/quartermaster/internal/command"
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/internal/tracker/trackertest"
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
 // pooled gives o/r a pool of shirka, a Linux machine reached by rex, and ash, this one, a Mac, and
 // has it accept only the host; o/r#11 carries labels. The fixture's harness is one that shirka can take,
-// but a dispatch there gets no further than chosen: nothing reaches it from here (goesThere). asked is each call made on shirka's server.
+// but a dispatch there gets no further than chosen: it has no environment (goesThere). asked is each call made on shirka's server.
 func (f *fixture) pooled(t *testing.T, labels ...string) (asked func() int) {
 	t.Helper()
 	f.d.Config.Machine = map[string]config.Machine{
@@ -33,6 +39,20 @@ func (f *fixture) pooled(t *testing.T, labels ...string) (asked func() int) {
 		f.d.Config.Harness["glm"] = config.Harness{Kind: quota.KindClaude}
 		f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint"}, GitHubMinter: []string{"mint"}}}
 	}
+	bin := t.TempDir()
+	for _, program := range []string{"nix", "claude", "playpen"} {
+		if err := exectest.WriteScript(filepath.Join(bin, program), "exit 0\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.d.Host.Env = append(slices.Clone(f.d.Host.Env), "PATH="+command.PathOf(f.d.Host.Env)+string(filepath.ListSeparator)+bin)
+	f.d.Config.Playpen.Command = cmp.Or(f.d.Config.Playpen.Command, "playpen")
+	shirka := machinetest.New(nil)
+	stocked(t, shirka, "/work")
+	shirka.Client = rex.Client{Run: func(ctx context.Context, args ...string) ([]byte, error) {
+		return f.d.Host.Rex.On("shirka").Run(ctx, args...) // as it is by then
+	}}
+	f.d.Machines = map[string]machine.Machine{"shirka": shirka}
 	f.d.Config.Dispatch.NeedsLabelPrefix = config.DefaultNeedsLabelPrefix
 	p := f.d.Config.Projects.Repos["o/r"]
 	p.Pool, p.Isolation = []string{"shirka", "ash"}, []string{config.KindHost}
@@ -57,9 +77,20 @@ func (f *fixture) pooled(t *testing.T, labels ...string) (asked func() int) {
 	return func() int { mu.Lock(); defer mu.Unlock(); return n }
 }
 
+// stocked gives m nix and the directory root.
+func stocked(t *testing.T, m *machinetest.Fake, root string) {
+	t.Helper()
+	m.Path = "/bin"
+	m.Mkdir("/bin")
+	m.Mkdir(root)
+	if err := m.WriteFile(t.Context(), "/bin/nix", nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // goesThere reports whether err is that of a dispatch that chose shirka.
 func goesThere(err error) bool {
-	return err != nil && !errors.Is(err, ErrBusy) && strings.Contains(err.Error(), `machine "shirka" cannot be reached from here`)
+	return err != nil && !errors.Is(err, ErrBusy) && strings.Contains(err.Error(), "no environment to start its agent in")
 }
 
 // silence has shirka's server answer nothing.

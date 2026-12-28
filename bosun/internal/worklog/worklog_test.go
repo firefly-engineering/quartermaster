@@ -284,15 +284,26 @@ func TestDispatchWithNoMachineFree(t *testing.T) {
 	}
 }
 
+// TestDispatchOfARunningWorker: the worklog's refusal while the item's agent works is ErrRunning alone.
+func TestDispatchOfARunningWorker(t *testing.T) {
+	t.Parallel()
+	c := New(func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("exit 1: web-9: " + vocab.WorkerRunning + ": web-9 in pane w1/p1 is working; dispatch it again once it is idle or done")
+	}, "")
+	if err := c.Dispatch(t.Context(), "web-9", Fresh); !errors.Is(err, ErrRunning) || errors.Is(err, ErrBusy) || errors.Is(err, ErrClaimed) || !strings.Contains(err.Error(), "w1/p1") {
+		t.Errorf("running: %v", err)
+	}
+}
+
 // TestEnvironments: a project's environment is its entry's, else its owner's, and names its
 // harnesses' preflight.
 func TestEnvironments(t *testing.T) {
 	t.Parallel()
 	c := New(func(_ context.Context, args ...string) ([]byte, error) {
 		if slices.Contains(args, "projects") {
-			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open"},{"repo":"p/none","accounts":[]}]}`), nil
+			return []byte(`{"default_accounts":[],"projects":[{"repo":"o/*","accounts":[],"environment":"box"},{"repo":"o/open","accounts":[],"environment":"open","elsewhere":true},{"repo":"p/none","accounts":[]}]}`), nil
 		}
-		return []byte(`{"harnesses":[{"harness":"claude"},{"harness":"claude","environment":"box","failures":["harness claude: x"]}]}`), nil
+		return []byte(`{"harnesses":[{"harness":"claude"},{"harness":"claude","environment":"box","failures":["harness claude: x"]}],"machines":[{"machine":"shirka","failures":["nix: x"]}]}`), nil
 	}, "")
 	p, err := c.Projects(t.Context())
 	if err != nil {
@@ -303,7 +314,13 @@ func TestEnvironments(t *testing.T) {
 			t.Errorf("%s: environment %q, want %q", repo, got, want)
 		}
 	}
-	pre, err := c.Preflight(t.Context())
+	if !p.ElsewhereFor("o/open") || p.ElsewhereFor("o/r") {
+		t.Error("elsewhere is not the project's own")
+	}
+	pre, machines, err := c.Preflight(t.Context())
+	if len(machines) != 1 || machines[0].Machine != "shirka" || len(machines[0].Failures) != 1 {
+		t.Errorf("machines %+v", machines)
+	}
 	if err != nil || len(pre) != 2 || len(pre["claude"].Failures) != 0 || len(pre[PreflightKey("box", "claude")].Failures) != 1 {
 		t.Errorf("preflight %+v, %v", pre, err)
 	}

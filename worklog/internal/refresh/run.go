@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"context"
+	"slices"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
@@ -12,10 +13,10 @@ import (
 )
 
 // deps is what the run package gets of the reconciler: what only a run needs (Run) and what both
-// use, with rex's agents read once per refresh.
+// use, with each rex's agents read once per refresh.
 func (g *gatherer) deps() run.Deps {
-	return run.Deps{Settings: g.Run, Tracker: g.Tracker, Rex: g.Rex, JJ: g.JJ, Git: g.Git, GH: g.GH,
-		Projects: g.Projects, Environment: g.Environment, Agents: g.agents}
+	return run.Deps{Settings: g.Run, Tracker: g.Tracker, Rex: g.Rex, Machines: g.Machines, Servers: g.servers, JJ: g.JJ, Git: g.Git, GH: g.GH,
+		Projects: g.Projects, Environment: g.Environment}
 }
 
 // settle has rec's run settled, which writes it, and adds what was written to the plan's report.
@@ -54,23 +55,35 @@ func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now
 }
 
 // waitsAlone reports whether rec is a WAITING run in a named environment, the only ones that rest, with no
-// agent's tab: it records no pane, or one that rex no longer lists. A pane on another machine is not
-// looked for here, and one that rex could not be asked about is taken to be there.
+// agent's tab: it records no pane, or one that the rex of its machine no longer lists. One that rex
+// could not be asked about is taken to be there.
 func (g *gatherer) waitsAlone(ctx context.Context, rec *record.Record) bool {
-	if rec.State != note.Waiting || !environment.Named(rec.EnvironmentOf(rec.WS)) || g.paneAway(rec) {
+	if rec.State != note.Waiting || !environment.Named(rec.EnvironmentOf(rec.WS)) {
 		return false
 	}
 	if rec.Pane == "" {
 		return true
 	}
-	gone, _ := g.paneGone(ctx, rec.Pane)
+	gone, _ := g.paneGone(ctx, rec)
 	return gone
 }
 
 // retryFollowups has the follow-ups recs still owe filed, before any record is checked, and
 // returns recs with those records as written.
 func (g *gatherer) retryFollowups(ctx context.Context, p *Plan, recs []*record.Record) []*record.Record {
-	recs, results, err := g.deps().RetryFollowups(ctx, recs)
+	// Those of a silent machine's are left whole, in their places.
+	var due []*record.Record
+	var at []int
+	for i, rec := range recs {
+		if !g.silent(rec) {
+			due, at = append(due, rec), append(at, i)
+		}
+	}
+	now, results, err := g.deps().RetryFollowups(ctx, due)
+	recs = slices.Clone(recs)
+	for i, rec := range now {
+		recs[at[i]] = rec
+	}
 	p.err = err
 	for _, res := range results {
 		p.wrote(res)
@@ -123,5 +136,5 @@ func refOf(rec *record.Record) string {
 // recordMove is a move of rec that changes nothing yet.
 func recordMove(rec *record.Record) move {
 	return move{Applied: Applied{Applied: run.Applied{Item: rec.ID, Ref: refOf(rec), From: rec.State.String()}}, from: rec.State, kind: rec.Kind,
-		summary: rec.Summary, pane: rec.Pane, ws: rec.WS}
+		summary: rec.Summary, pane: rec.Pane, paneOn: rec.PaneMachine, ws: rec.WS}
 }

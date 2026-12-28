@@ -7,6 +7,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/bosun/internal/worklog"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
+	"github.com/firefly-engineering/quartermaster/internal/vocab"
 )
 
 // preflightHolds reports whether work of tier in project repo would resolve to a harness that
@@ -37,6 +38,16 @@ func (r *run) preflightHolds(repo, tier, prevModel, prevHarness string) bool {
 		}
 	}
 	return true
+}
+
+// runPreflightHolds is preflightHolds for a run, whose record's marker is m, the zero one for none, but holds
+// nothing that the worklog places itself on one of several machines: its dispatch checks each, passes over one
+// that fails, and answers with a wait when none is left. A checkout on this machine with no name is not placed.
+func (r *run) runPreflightHolds(repo, tier string, m vocab.Marker) bool {
+	if r.cfg.Projects[repo].Elsewhere && (m.Ws == "" || m.Machine != "") {
+		return false
+	}
+	return r.preflightHolds(repo, tier, m.Model, m.Harness)
 }
 
 // resolvedHarness is the harness a dispatch of tier in repo would start its agent on, "" when the

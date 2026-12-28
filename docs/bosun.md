@@ -386,6 +386,14 @@ state directory keeps the day). playpen launches a wrapper script, such as Homeb
 when what it runs lies under the harness's `sandbox_toolchain`, and refuses the launch otherwise;
 the script is not read to find out which.
 
+Each configured machine ([spec §3](spec.md#3-configuration)) is checked in the same call, for what its table declares. One that
+lacks something raises a `machine-preflight-<machine>` event, closed by the first tick that finds nothing missing or
+the machine gone from the config; while it does not answer, that event stays as it is, and the
+[refresh](#commands) raises the one of its silence. bosun holds no work for a machine: the worklog's
+dispatch looks at each machine of the project's pool again and passes over one that lacks what the run needs, and with
+none left it answers with a [wait](#caps). For the same reason, a harness that fails its preflight here holds no run of a project whose pool has another machine.
+It still holds the project's triages, which always work here, and a run whose checkout is on this machine when that has no name in the config.
+
 A preflight that cannot run fails the tick and holds nothing: a `fresh` dispatch runs the same
 check itself and is refused before any checkout. `worklog preflight` runs it by hand, with your
 shell's `PATH`.
@@ -689,7 +697,7 @@ The event stays open, so it may outlast the preparation, while:
 
 A project's runs may go to a pool of machines ([spec §3](spec.md#3-configuration)). bosun knows none of
 them: the worklog picks one as it dispatches, and refuses the dispatch when each that could take the run is
-at its cap or does not answer. bosun tells that refusal by its text too, and prints
+at its cap, does not answer or fails its preflight. bosun tells that refusal by its text too, and prints
 `dispatch: o/web waits on its machines: ` and the refusal, once a tick for the project. The slot goes to the next
 candidate, and the project's other issues of the same tier with the same needs, as their `needs:` labels say, wait
 with no dispatch tried: one that needs a full Mac does not hold back one that a free Linux machine can take. A
@@ -1113,8 +1121,10 @@ An item is unblocked when all of these hold:
   its checkout. An item with no checkout is the developer's, or a session's, and is left alone;
 - its worker is not `working` or `blocked` in rex (spec §9.2). bosun reads rex's agents, by the
   marker's pane, before it calls GitHub, and skips such an item without a word, so it is no
-  action. The worklog refuses the dispatch of a running worker too, and that guard is the one
-  that holds when rex is not on bosun's `PATH`;
+  action. It reads this machine's alone, so of a pane on another (`pane_machine`) it knows
+  nothing. The worklog refuses the dispatch of a running worker too, and that guard is the one
+  that holds then, and when rex is not on bosun's `PATH`. bosun tells that refusal by its text, gives
+  the slot back and skips the item without a word as well, to be tried again next tick;
 - it has an open PR, from the repo itself, not a fork. Its PRs are those whose head branches its
   record holds in `branches`, which the publisher writes. With none recorded, a batch's are those
   on its members' branches (`issue-<N>`, a Linear identifier), and any other item's is the one on
@@ -1512,6 +1522,8 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `refresh` | `bosun-refresh` | the tick's `worklog note refresh` failed; one for the tick, which belongs to no project: its record is of kind `event` with no repo | `bosun could not refresh the note: <first line of the error>; merged work, finished tabs and slots stay as they were, fix the cause, the next tick retries` |
 | `preflight-<harness>`, `preflight-<harness>-in-<environment>` | `bosun-preflight-<harness>`, `bosun-preflight-<harness>-in-<environment>` | a sandboxed harness fails its [preflight](#preflight), so the work that resolves to it is held. One per harness, and per named environment it fails in, which belongs to no project: its record has no repo. `<harness>` and `<environment>` are sanitised as `<project>` is | `bosun holds dispatches to harness glm, its preflight fails: tool nix not found on PATH (4 entries); fix it, the next tick checks again` |
 | `review-preflight-<harness>` | `bosun-review-preflight-<harness>` | with a `vm` environment configured, a harness that sets no `sandbox` fails the [preflight](#preflight) of a reviewer in the default playpen; no work is held. One per harness, which belongs to no project: its record has no repo | `a vm run's review on harness claude could not start in the default playpen, its preflight fails: tool nix not found on PATH (4 entries); no dispatch is held; fix it, the next tick checks again` |
+| `machine-silent-<machine>` | `bosun-machine-silent-<machine>` | another machine did not answer the tick's `worklog note refresh`, which left its records as they were; closed once it answers. One per machine, which belongs to no project: its record has no repo. `<machine>` is sanitised as `<project>` is | `machine shirka does not answer: <reason>; its records stay as they were and it takes no work, bring it back, the next tick asks again` |
+| `machine-preflight-<machine>` | `bosun-machine-preflight-<machine>` | a machine lacks something its table declares ([preflight](#preflight)). One per machine, as above | `machine shirka fails its preflight: nix: nix not found on PATH there; work that needs it goes to another machine or waits, fix it, the next tick checks again` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
 | `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |

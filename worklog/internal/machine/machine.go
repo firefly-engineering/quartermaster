@@ -3,7 +3,8 @@
 // its tabs; plus functions over it, each a command or a small sh script: [MkdirAll], [MkdirIn]
 // (under a root an agent can write, no link followed), [Remove], [Rename], [Undo] (of something half made,
 // once given up on too), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
-// [RealPath] and [LookPath]. [Within] bounds what is asked of one that may stop answering.
+// [RealPath] and [LookPath]. [Within] bounds what is asked of one that may stop answering. [Servers] is the rex
+// server of every machine by its name, each asked within a bound and one found silent asked no more.
 //
 // [Local] is the worklog's own machine over hosttools and internal/command; [Remote] is one
 // reached through `rex -S <host>` and nothing else, whose commands go through files (`rex cp`,

@@ -18,6 +18,14 @@ func TestChoose(t *testing.T) {
 	}
 	silent := func(m Machine) Machine { m.Answers = false; return m }
 	either := []string{"playpen", "host"}
+	lacks := func(m Machine, missing ...string) Machine {
+		m.Missing = map[string]string{}
+		for _, name := range missing {
+			m.Missing[name] = "not found"
+		}
+		return m
+	}
+	broken := func(m Machine) Machine { m.Broken = "no directory"; return m }
 	for name, c := range map[string]struct {
 		pool       []Machine
 		needs      []string
@@ -32,15 +40,24 @@ func TestChoose(t *testing.T) {
 			none: "no machine of its pool can take it: a lacks agy in host; m lacks agy in host"},
 		"needs no one machine has together": {pool: []Machine{linux("a", 0), mac("m", 0)}, needs: []string{"linux", "claude"}, isolations: either,
 			none: "no machine of its pool can take it: a lacks claude in host; m lacks linux in playpen, and lacks linux in host"},
-		"the freer of two":                       {pool: []Machine{linux("a", 3, "x", "y"), linux("b", 3, "z")}, isolations: either, want: Choice{"b", "host"}},
-		"free slots, not fewer runs":             {pool: []Machine{linux("a", 1), linux("b", 9, "x", "y")}, isolations: either, want: Choice{"b", "host"}},
-		"a tie goes by the pool's order":         {pool: []Machine{linux("b", 2, "x"), linux("a", 1)}, isolations: either, want: Choice{"b", "host"}},
-		"no cap is freest":                       {pool: []Machine{linux("a", 50), linux("b", 0, "x")}, isolations: either, want: Choice{"b", "host"}},
-		"a full one is passed over":              {pool: []Machine{linux("a", 1, "x"), linux("b", 9, "1", "2", "3", "4", "5", "6", "7", "8")}, isolations: either, want: Choice{"b", "host"}},
-		"one over its cap is full":               {pool: []Machine{linux("a", 1, "x", "y")}, isolations: either, none: "a is at its cap (2/1): ^x, ^y", waits: true},
-		"an unreachable one is passed over":      {pool: []Machine{silent(linux("a", 0)), linux("b", 1)}, isolations: either, want: Choice{"b", "host"}},
-		"none reachable":                         {pool: []Machine{silent(linux("a", 0))}, isolations: either, none: "a does not answer", waits: true},
-		"none free, and one that never could":    {pool: []Machine{mac("m", 0), silent(linux("a", 0)), linux("b", 1, "x")}, needs: []string{"linux"}, isolations: either, none: "b is at its cap (1/1): ^x; a does not answer", waits: true},
+		"the freer of two":                     {pool: []Machine{linux("a", 3, "x", "y"), linux("b", 3, "z")}, isolations: either, want: Choice{"b", "host"}},
+		"free slots, not fewer runs":           {pool: []Machine{linux("a", 1), linux("b", 9, "x", "y")}, isolations: either, want: Choice{"b", "host"}},
+		"a tie goes by the pool's order":       {pool: []Machine{linux("b", 2, "x"), linux("a", 1)}, isolations: either, want: Choice{"b", "host"}},
+		"no cap is freest":                     {pool: []Machine{linux("a", 50), linux("b", 0, "x")}, isolations: either, want: Choice{"b", "host"}},
+		"a full one is passed over":            {pool: []Machine{linux("a", 1, "x"), linux("b", 9, "1", "2", "3", "4", "5", "6", "7", "8")}, isolations: either, want: Choice{"b", "host"}},
+		"one over its cap is full":             {pool: []Machine{linux("a", 1, "x", "y")}, isolations: either, none: "a is at its cap (2/1): ^x, ^y", waits: true},
+		"an unreachable one is passed over":    {pool: []Machine{silent(linux("a", 0)), linux("b", 1)}, isolations: either, want: Choice{"b", "host"}},
+		"none reachable":                       {pool: []Machine{silent(linux("a", 0))}, isolations: either, none: "a does not answer", waits: true},
+		"none free, and one that never could":  {pool: []Machine{mac("m", 0), silent(linux("a", 0)), linux("b", 1, "x")}, needs: []string{"linux"}, isolations: either, none: "b is at its cap (1/1): ^x; a does not answer", waits: true},
+		"one that lacks a need is passed over": {pool: []Machine{lacks(linux("a", 0), "nix"), linux("b", 1)}, needs: []string{"nix"}, isolations: either, want: Choice{"b", "host"}},
+		"a lack the run does not need":         {pool: []Machine{lacks(linux("a", 0), "nix"), linux("b", 1)}, isolations: either, want: Choice{"a", "host"}},
+		"a broken one is passed over":          {pool: []Machine{broken(linux("a", 0)), linux("b", 1)}, isolations: either, want: Choice{"b", "host"}},
+		"a boundary that is gone is not left for the host": {pool: []Machine{lacks(mac("m", 0), "playpen", "nix")}, isolations: either,
+			none: "m fails its preflight: playpen: not found", waits: true},
+		"every one failing": {pool: []Machine{lacks(linux("a", 0), "nix"), broken(linux("b", 0))}, needs: []string{"nix"}, isolations: either,
+			none: "a fails its preflight: nix: not found; b fails its preflight: no directory", waits: true},
+		"the harness the run may start on is gone": {pool: []Machine{lacks(mac("m", 0), "claude")}, isolations: either, harnesses: map[string][]string{"playpen": {"claude"}},
+			none: "m fails its preflight: claude: not found", waits: true},
 		"only playpen is never bare":             {pool: []Machine{linux("a", 0), mac("m", 1)}, isolations: []string{"playpen"}, want: Choice{"m", "playpen"}},
 		"only playpen, where only host is":       {pool: []Machine{linux("a", 0)}, isolations: []string{"playpen"}, none: "no machine of its pool can take it: a does not offer playpen"},
 		"only playpen, the one that has it full": {pool: []Machine{linux("a", 0), mac("m", 1, "x")}, isolations: []string{"playpen"}, none: "m is at its cap (1/1): ^x", waits: true},

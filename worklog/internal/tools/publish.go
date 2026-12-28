@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -23,7 +24,7 @@ func (d Deps) runs(date string) run.Deps {
 	// A run's reviewer and responder write no record: the run records their panes.
 	agents := d.dispatcher()
 	return run.Deps{
-		Tracker: d.router(), Rex: d.Host.Rex,
+		Tracker: d.router(), Rex: d.Host.Rex, Machines: machine.Rexes(d.Machines),
 		JJ: run.Command("jj", d.Host.JJ), Git: run.Command("git", d.Host.Git), GH: ghRunner(d),
 		Projects: d.Config.Projects, Environment: d.Environment,
 		Settings: run.Settings{Published: d.published, Away: d.away, PaneAway: d.paneAway, Publish: d.Config.PublishFor, Stages: d.Config.StagesFor,

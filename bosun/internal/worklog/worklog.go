@@ -401,11 +401,15 @@ var ErrBusy = errors.New(vocab.MachinesBusy)
 // alone: other work may still find one free. It is ErrBusy too.
 var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 
+// ErrRunning is the error of a dispatch the worklog refused because an agent before it is working or blocked
+// in the item's checkout: the work waits for that one, which is no failure.
+var ErrRunning = errors.New(vocab.WorkerRunning)
+
 // Dispatch starts work on the item id in mode (`dispatch`, task_dispatch). A failed dispatch
 // leaves the item as it was. Every dispatch of bosun's is unattended: a session send never types
 // into an agent the developer started. A batch's members are claimed with it, and one that someone else
 // has refuses the dispatch, as ErrClaimed; an environment at its cap refuses a fresh one, as ErrFull,
-// one not prepared for the project, as ErrNotReady, and a pool with no machine free, as ErrBusy.
+// one not prepared for the project, as ErrNotReady, and a pool with no machine free, as ErrBusy. An agent still at work on the item refuses it, as ErrRunning.
 func (c *Client) Dispatch(ctx context.Context, id, mode string) error {
 	return c.DispatchWith(ctx, id, mode, "")
 }
@@ -424,6 +428,9 @@ func (c *Client) DispatchWith(ctx context.Context, id, mode, instruction string)
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.EnvironmentNotReady) {
 		return notReady{err}
+	}
+	if err != nil && strings.Contains(err.Error(), vocab.WorkerRunning) {
+		return running{err}
 	}
 	if err != nil && strings.Contains(err.Error(), vocab.MachinesBusy) {
 		return busy{error: err}
@@ -460,6 +467,13 @@ type notReady struct{ error }
 
 func (e notReady) Is(target error) bool { return target == ErrNotReady }
 func (e notReady) Unwrap() error        { return e.error }
+
+// running is the refusal of an item whose agent is still at work, as the worklog says it, which is
+// ErrRunning.
+type running struct{ error }
+
+func (e running) Is(target error) bool { return target == ErrRunning }
+func (e running) Unwrap() error        { return e.error }
 
 // busy is the refusal of a pool with no machine free, as the worklog says it, which is ErrBusy, and
 // ErrHomeBusy when the machine with the record's checkout is the only one it may go to.
@@ -533,6 +547,13 @@ type KeptTab struct {
 	Since  time.Time `json:"since"`
 }
 
+// Unanswered is another machine whose rex server did not answer `refresh`, which left its records alone.
+type Unanswered struct {
+	Machine string   `json:"machine"`
+	Reason  string   `json:"reason"`
+	Items   []string `json:"items"` // the records it has something of
+}
+
 // Refreshed is what bosun reads of a `refresh`'s result.
 type Refreshed struct {
 	Applied  int       // the changes the evidence proved and refresh wrote: a merged PR's DONE, a closed tab
@@ -540,7 +561,9 @@ type Refreshed struct {
 	Waits    []Wait    // the runs whose next agent waits for its environment to be prepared
 	Started  []Started // the runs whose next agent refresh started, and where
 	KeptTabs []KeptTab // finished records whose tabs stayed open past the configured time
-	Warnings []string  // one line each, as the worklog says them
+	// Unanswered is the machines refresh could not ask, whose records it left as they were.
+	Unanswered []Unanswered
+	Warnings   []string // one line each, as the worklog says them
 }
 
 // Refresh reconciles the records with GitHub, Linear and rex (`refresh`, ADR 0011): merged work
@@ -553,17 +576,18 @@ func (c *Client) Refresh(ctx context.Context) (Refreshed, error) {
 		return Refreshed{}, err
 	}
 	var v struct {
-		Applied  []json.RawMessage `json:"applied"`
-		Held     []Held            `json:"held"`
-		Waits    []Wait            `json:"waits"`
-		Started  []Started         `json:"started"`
-		KeptTabs []KeptTab         `json:"kept_tabs"`
-		Warnings []string          `json:"warnings"`
+		Applied    []json.RawMessage `json:"applied"`
+		Held       []Held            `json:"held"`
+		Waits      []Wait            `json:"waits"`
+		Started    []Started         `json:"started"`
+		KeptTabs   []KeptTab         `json:"kept_tabs"`
+		Unanswered []Unanswered      `json:"unanswered"`
+		Warnings   []string          `json:"warnings"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return Refreshed{}, fmt.Errorf("worklog note refresh: %w", err)
 	}
-	return Refreshed{Applied: len(v.Applied), Held: v.Held, Waits: v.Waits, Started: v.Started, KeptTabs: v.KeptTabs, Warnings: v.Warnings}, nil
+	return Refreshed{Applied: len(v.Applied), Held: v.Held, Waits: v.Waits, Started: v.Started, KeptTabs: v.KeptTabs, Unanswered: v.Unanswered, Warnings: v.Warnings}, nil
 }
 
 func (c *Client) call(ctx context.Context, verb string, input any) ([]byte, error) {
@@ -630,25 +654,33 @@ func (p Preflight) key() string {
 	return PreflightKey(p.Environment, p.Harness)
 }
 
+// MachinePreflight is what one of the worklog's configured machines lacks, one line each.
+type MachinePreflight struct {
+	Machine    string   `json:"machine"`
+	Unanswered bool     `json:"unanswered"` // it does not answer: nothing else is known of it
+	Failures   []string `json:"failures"`
+}
+
 // Preflight is what each harness's sandboxed launch lacks on the worklog's PATH, which is
 // bosun's (`preflight`): every configured harness by PreflightKey, and the review-only entries
-// by keys of their own.
-func (c *Client) Preflight(ctx context.Context) (map[string]Preflight, error) {
+// by keys of their own. With it is what each configured machine lacks.
+func (c *Client) Preflight(ctx context.Context) (map[string]Preflight, []MachinePreflight, error) {
 	out, err := c.call(ctx, "preflight", map[string]any{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var v struct {
-		Harnesses []Preflight `json:"harnesses"`
+		Harnesses []Preflight        `json:"harnesses"`
+		Machines  []MachinePreflight `json:"machines"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
-		return nil, fmt.Errorf("worklog note preflight: %w", err)
+		return nil, nil, fmt.Errorf("worklog note preflight: %w", err)
 	}
 	hm := make(map[string]Preflight, len(v.Harnesses))
 	for _, h := range v.Harnesses {
 		hm[h.key()] = h
 	}
-	return hm, nil
+	return hm, v.Machines, nil
 }
 
 // Ritual is one ritual's state, as `rituals` gives it (ADR 0019).
@@ -773,6 +805,8 @@ type ProjectInfo struct {
 	Accounts []string // effective perimeter; nil when omitted (older worklog)
 	// Environment is the environment its runs work in (ADR 0032); "" when it names none.
 	Environment string
+	// Elsewhere is whether its runs may go to another machine than the worklog's (ADR 0033).
+	Elsewhere bool
 }
 
 // ProjectConfigs is what `worklog note projects` returns: each declared project and `<owner>/*`
@@ -818,13 +852,18 @@ func (p ProjectConfigs) AccountsFor(repo string) []string {
 
 // EnvironmentFor returns the environment repo's runs work in: its explicit entry's, which the
 // worklog has merged with its owner's, else its owner's `<owner>/*` one; "" for none.
-func (p ProjectConfigs) EnvironmentFor(repo string) string {
+func (p ProjectConfigs) EnvironmentFor(repo string) string { return p.infoFor(repo).Environment }
+
+// ElsewhereFor returns whether repo's runs may go to another machine, from the entry EnvironmentFor reads.
+func (p ProjectConfigs) ElsewhereFor(repo string) bool { return p.infoFor(repo).Elsewhere }
+
+func (p ProjectConfigs) infoFor(repo string) ProjectInfo {
 	if r, ok := lookupFold(p.Repos, repo); ok {
-		return r.Environment
+		return r
 	}
 	owner, _, _ := strings.Cut(repo, "/")
 	w, _ := lookupFold(p.Wildcards, owner)
-	return w.Environment
+	return w
 }
 
 func lookupFold(m map[string]ProjectInfo, key string) (ProjectInfo, bool) {
@@ -854,6 +893,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 			Linear      *Linear  `json:"linear"`
 			Accounts    []string `json:"accounts"`
 			Environment string   `json:"environment"`
+			Elsewhere   bool     `json:"elsewhere"`
 		} `json:"projects"`
 		FollowupLabel    string `json:"followup_label"`
 		NeedsLabelPrefix string `json:"needs_label_prefix"`
@@ -870,7 +910,7 @@ func (c *Client) Projects(ctx context.Context) (ProjectConfigs, error) {
 		NeedsLabelPrefix: v.NeedsLabelPrefix,
 	}
 	for _, p := range v.Projects {
-		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts, Environment: p.Environment}
+		info := ProjectInfo{Linear: p.Linear, Accounts: p.Accounts, Environment: p.Environment, Elsewhere: p.Elsewhere}
 		if owner, star, ok := strings.Cut(p.Repo, "/"); ok && star == "*" {
 			pcs.Wildcards[owner] = info
 		} else {

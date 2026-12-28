@@ -87,6 +87,21 @@ func TestPreflightByEnvironment(t *testing.T) {
 	if r.preflightHolds("o/a", tier, "", "") || !r.preflightHolds("o/b", tier, "", "") {
 		t.Error("the default playpen's project is not held, or another is")
 	}
+
+	// A run that may go to another machine is not: the worklog passes this one over.
+	p.Elsewhere = true
+	r.cfg.Projects["o/b"] = p
+	for _, c := range []struct {
+		m    vocab.Marker
+		held bool
+	}{{vocab.Marker{}, false}, {vocab.Marker{Ws: "/w", Machine: "shirka"}, false}, {vocab.Marker{Ws: "/w"}, true}} {
+		if got := r.runPreflightHolds("o/b", tier, c.m); got != c.held {
+			t.Errorf("%+v: held %v, want %v", c.m, got, c.held)
+		}
+	}
+	if !r.preflightHolds("o/b", tier, "", "") {
+		t.Error("a triage, which always works here, is not held")
+	}
 }
 
 func busyMachines(id string) error {

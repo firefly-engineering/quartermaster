@@ -1053,7 +1053,7 @@ func TestFreshFindsAgentByName(t *testing.T) {
 			f := newFixture(t)
 			f.agents(rex.Agent{Kind: "omp", Name: "r-11-2", Workspace: "w1", Tab: "w1/t4", Pane: "w1/p4", Cwd: ws(f, "issue-11"), Status: status})
 			_, err := f.d.Dispatch(context.Background(), date, ref(t, "o/r#11"), Fresh, "")
-			want := "r-11: an agent of the name this dispatch uses is still running: r-11-2 in pane w1/p4 is " + status
+			want := "r-11: its worker is still running, by the name this dispatch uses: r-11-2 in pane w1/p4 is " + status
 			if err == nil || !strings.Contains(err.Error(), want[1:]) {
 				t.Fatalf("err %v, want %q", err, want)
 			}

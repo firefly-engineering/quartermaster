@@ -11,16 +11,19 @@ import (
 	"github.com/firefly-engineering/quartermaster/internal/tracker"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
-// paneGone reports whether pane, recorded on a TODO record by a send (no ws) or on a WAITING run, is gone from rex.
+// paneGone reports whether the pane of rec, a TODO record's from a send (no ws) or a WAITING run's, is gone
+// from the rex of its machine.
 // A pane rex still lists is kept whatever its agent's status; a rex read failure leaves it too.
-func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason string) {
-	p, err := g.Rex.PaneGet(ctx, pane)
+func (g *gatherer) paneGone(ctx context.Context, rec *record.Record) (gone bool, reason string) {
+	pane := rec.Pane
+	p, err := g.server(rec).Rex.PaneGet(ctx, pane)
 	switch {
 	case rex.Code(err) == rex.PaneNotFound:
 		return true, ""
@@ -35,19 +38,13 @@ func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason
 	}
 }
 
-// closeTab closes the tab of pane, where a fresh dispatch in workspace ws started its
-// agent, under dispatch.CloseTab's guards. It returns the tab it closed, "" when the pane or its
+// closeTab closes the tab of rec's pane, on its machine, where a fresh dispatch in rec's workspace started
+// its agent, under dispatch.CloseTab's guards. It returns the tab it closed, "" when the pane or its
 // tab was gone already; or why the pane stays, for this refresh, or for good when its agent was
 // renamed.
-//
-// A pane on another machine stays, and so does what waits for its tab: this rex does not know it, and
-// that machine's is not asked yet (https://github.com/firefly-engineering/quartermaster/issues/728).
 func (g *gatherer) closeTab(ctx context.Context, rec *record.Record) (tab string, kept *dispatch.Kept, reason string) {
-	if g.paneAway(rec) {
-		return "", nil, fmt.Sprintf("its tab, pane %s, is on machine %s: refresh does not close one there yet", rec.Pane, rec.PaneMachine)
-	}
-	pane, ws := rec.Pane, rec.WS
-	tab, err := dispatch.CloseTab(ctx, g.Rex, g.agents, pane, ws)
+	at := g.server(rec)
+	tab, err := dispatch.CloseTab(ctx, at.Rex, at.Agents, rec.Pane, rec.WS)
 	switch {
 	case errors.As(err, &kept):
 		return "", kept, err.Error()
@@ -61,7 +58,8 @@ func (g *gatherer) closeTab(ctx context.Context, rec *record.Record) (tab string
 // the triage is over, its record DONE or DROPPED, or this refresh moving it there as its issue
 // left triage, and those in its old panes, whatever its kind and state, as it uses them no
 // longer. It plans dropping each closed pane from the record. A record WAITING on the developer
-// keeps its pane and its tab.
+// keeps its pane and its tab. The old panes are on this machine (record.Record.SetPane); the record's own is asked
+// about on its machine, as any other.
 func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *Plan) {
 	cfg := config.Config{Harness: g.Harnesses, Models: g.Models}
 	for _, rec := range recs {
@@ -69,12 +67,18 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Ref != (tracker.Ref{}) {
 			ref = rec.Ref.String()
 		}
+		if g.silent(rec) {
+			for _, pane := range append([]string{paneKey(rec)}, rec.OldPanes...) {
+				g.noteKeptTab(rec, pane, nil, true, "")
+			}
+			continue
+		}
 		finished := !rec.Open() || (rec.Kind == record.KindTriage && p.closes(rec.Ref)) || p.movesToFinished(rec.ID)
 		for _, pane := range rec.OldPanes {
-			if pane == rec.Pane {
+			if pane == rec.Pane && !g.paneAway(rec) {
 				continue // current again, by hand: never closed as an old one
 			}
-			tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, pane)
+			tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, g.servers.On(""), rec.Repo, pane)
 			if reason != "" {
 				if finished {
 					g.noteKeptTab(rec, pane, kept, unknown, reason)
@@ -90,25 +94,25 @@ func (g *gatherer) triageAgents(ctx context.Context, recs []*record.Record, p *P
 		if rec.Open() && !p.closes(rec.Ref) {
 			continue
 		}
-		tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, rec.Repo, rec.Pane)
+		tab, kept, unknown, reason := g.closeTriageTab(ctx, cfg, g.server(rec), rec.Repo, rec.Pane)
 		if reason != "" {
-			g.noteKeptTab(rec, rec.Pane, kept, unknown, reason)
+			g.noteKeptTab(rec, paneKey(rec), kept, unknown, reason)
 			p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: reason})
 			continue
 		}
 		p.moves = append(p.moves, move{Applied: Applied{Applied: run.Applied{Item: rec.ID, Ref: ref, From: rec.State.String(), To: rec.State.String()}, Pane: rec.Pane, Tab: tab},
-			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane})
+			from: rec.State, state: rec.State, kind: rec.Kind, summary: rec.Summary, pane: rec.Pane, paneOn: rec.PaneMachine})
 	}
 }
 
-// closeTriageTab closes the tab of pane, where a triage's own agent of project repo was. An empty
+// closeTriageTab closes the tab of pane, which is on the server at, where a triage's own agent of project repo was. An empty
 // reason says the record is done with the pane: tab is the one closed, "" when it was gone
 // already, or when another agent is in the pane, one the developer renamed or a session's that a
 // send reused, which keeps its tab for good. Otherwise reason is why the pane stays for a later
 // refresh: the agent is working or blocked (kept != nil), the tab holds another pane
 // (unknown == false), or rex failed (unknown == true).
-func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, repo, pane string) (tab string, kept *dispatch.Kept, unknown bool, reason string) {
-	tab, err := dispatch.CloseOwnTab(ctx, g.Rex, g.agents, pane, func(a agent) bool {
+func (g *gatherer) closeTriageTab(ctx context.Context, cfg config.Config, at *machine.Server, repo, pane string) (tab string, kept *dispatch.Kept, unknown bool, reason string) {
+	tab, err := dispatch.CloseOwnTab(ctx, at.Rex, at.Agents, pane, func(a agent) bool {
 		return send.IsTriageAgent(cfg, repo, a)
 	})
 	switch {
@@ -139,7 +143,7 @@ func (p Plan) applyOldPanes(tx *record.Tx) (applied []Applied, skipped []Skipped
 			skipped = append(skipped, Skipped{Item: op.id, Reason: err.Error()})
 			continue
 		}
-		if r.Pane == op.pane || !slices.Contains(r.OldPanes, op.pane) {
+		if r.Pane == op.pane && r.PaneMachine == "" || !slices.Contains(r.OldPanes, op.pane) {
 			continue
 		}
 		r.DropOldPane(op.pane)
@@ -177,27 +181,91 @@ func (r Reconciler) paneAway(rec *record.Record) bool {
 
 type agent = rex.Agent
 
-// agents lists rex's agents, once per refresh.
-func (g *gatherer) agents(ctx context.Context) ([]agent, error) {
-	if !g.agentsRead {
-		g.agentList, g.agentsErr = g.Rex.AgentList(ctx)
-		g.agentsRead = true
+// server is the rex server that has rec's pane, whose id says nothing on another.
+func (g *gatherer) server(rec *record.Record) *machine.Server {
+	if g.paneAway(rec) {
+		return g.servers.On(rec.PaneMachine)
 	}
-	return g.agentList, g.agentsErr
+	return g.servers.On("")
+}
+
+// silentOn is the machine of rec, its pane's or its checkouts', that does not answer; "" for none. One the
+// configuration lacks is not silent: what is there stays, as notConfigured warns, and the rest goes on.
+func (g *gatherer) silentOn(rec *record.Record) string {
+	if g.paneAway(rec) && g.servers.On(rec.PaneMachine).Silent() {
+		return rec.PaneMachine
+	}
+	away := g.Run.Away != nil && (g.Run.Away(rec, rec.WS) || g.Run.Away(rec, rec.SpareWS))
+	if away && g.servers.On(rec.Machine).Silent() {
+		return rec.Machine
+	}
+	return ""
+}
+
+// silent reports whether a machine of rec does not answer: nothing is known of the run, and its record is
+// left as it is.
+func (g *gatherer) silent(rec *record.Record) bool { return g.silentOn(rec) != "" }
+
+// notConfigured warns of an agent of rec on a machine the configuration no longer has, whose checkout
+// Unplaced has no line for; "" for none.
+func (g *gatherer) notConfigured(rec *record.Record) string {
+	if !rec.Open() || !g.paneAway(rec) || !g.server(rec).Unconfigured {
+		return ""
+	}
+	return fmt.Sprintf("its pane is on machine %q, which the configuration no longer has: its agent is not looked at: "+
+		"configure [machine.%s] again, or take the pane off the record", rec.PaneMachine, rec.PaneMachine)
+}
+
+// whole runs check, which judges rec, and takes back what it planned for rec when the machine rec has something
+// on stopped answering meanwhile. A run that check settled is written already, and stays.
+func (g *gatherer) whole(p *Plan, rec *record.Record, check func()) {
+	moves, skipped, runs := len(p.moves), len(p.skipped), len(p.runs)
+	if check(); p.err != nil || !g.silent(rec) {
+		return
+	}
+	p.moves = p.moves[:moves]
+	if len(p.runs) == runs {
+		p.skipped = p.skipped[:skipped]
+		g.left[rec.ID] = true
+	}
+}
+
+// Unanswered is another machine that did not answer refresh, and the records it left as they are for that. A
+// machine that stops answering midway has the ones that were not judged by then.
+type Unanswered struct {
+	Machine string   `json:"machine" jsonschema:"the configured machine"`
+	Reason  string   `json:"reason" jsonschema:"what asking its rex server said"`
+	Items   []string `json:"items,omitempty" jsonschema:"the ids of the records left as they are, whose agent or checkout is there"`
+}
+
+// unanswered is the machines that do not answer, with their records of recs.
+func (g *gatherer) unanswered(recs []*record.Record) []Unanswered {
+	var out []Unanswered
+	for _, s := range g.servers.Silent() {
+		u := Unanswered{Machine: s.Machine, Reason: s.Why().Error()}
+		for _, rec := range recs {
+			if g.left[rec.ID] && g.silentOn(rec) == s.Machine {
+				u.Items = append(u.Items, rec.ID)
+			}
+		}
+		out = append(out, u)
+	}
+	return out
 }
 
 // readLines is how much of an agent's recent output refresh reads for a reply.
 const readLines = 400
 
-// reply reads the agent in pane, which the send of record id's prompt recorded, for its reply to
-// the prompt. It returns the reply's GitHub links not in the item's line already, or why there
+// reply reads the agent in rec's pane, which the send of its prompt recorded, for its reply to the
+// prompt. It returns the reply's GitHub links not in the item's line already, or why there
 // are none to record.
-func (g *gatherer) reply(ctx context.Context, id, pane, title string) (links []string, reason string) {
+func (g *gatherer) reply(ctx context.Context, rec *record.Record, title string) (links []string, reason string) {
+	id, pane, at := rec.ID, rec.Pane, g.server(rec)
 	if pane == "" {
 		return nil, "no pane recorded to read a reply from"
 	}
 	who := "pane " + pane
-	agents, err := g.agents(ctx)
+	agents, err := at.Agents(ctx)
 	if err != nil {
 		return nil, "rex: " + err.Error()
 	}
@@ -209,7 +277,7 @@ func (g *gatherer) reply(ctx context.Context, id, pane, title string) (links []s
 	if a.Status != rex.Idle && a.Status != rex.Done {
 		return nil, fmt.Sprintf("the agent in %s is %s", who, a.Status)
 	}
-	text, err := g.Rex.AgentRead(ctx, a.Pane, readLines)
+	text, err := at.Rex.AgentRead(ctx, a.Pane, readLines)
 	if err != nil {
 		return nil, "rex: " + err.Error()
 	}

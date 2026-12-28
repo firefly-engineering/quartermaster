@@ -23,6 +23,8 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/publish"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
@@ -1114,5 +1116,29 @@ func TestRefreshReportsKeptTabs(t *testing.T) {
 	}
 	if len(out3.KeptTabs) != 0 || !strings.Contains(h.Writes(), "close w1/t1\n") {
 		t.Fatalf("once idle: KeptTabs = %+v, writes:\n%s", out3.KeptTabs, h.Writes())
+	}
+}
+
+// A machine that does not answer is told once, with its records, which stay as they are.
+func TestRefreshUnanswered(t *testing.T) {
+	t.Parallel()
+	d := sendDeps(t, map[string]string{
+		"session-store": sessionStore(t, "pane: w1/p1\nws: /work/o/r/session-store\nmachine: shirka\npane_machine: shirka\n", "web"),
+	}, newFakeRex(t))
+	d.github(t, map[string]string{"acme/web#14": openIssue})
+	d.Config.Machine = map[string]config.Machine{"shirka": {Rex: "shirka", WorkspaceRoot: "/work"}}
+	m := machinetest.New(nil)
+	m.Client = rex.Client{Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no route") }}
+	d.Machines = map[string]machine.Machine{"shirka": m}
+	before := d.rec(t, "session-store")
+	out, err := d.refresh(t.Context(), RefreshInput{})
+	if err != nil || len(out.Unanswered) != 1 || out.Unanswered[0].Machine != "shirka" || !slices.Equal(out.Unanswered[0].Items, []string{"session-store"}) {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if strings.Contains(strings.Join(out.Warnings, "\n"), "shirka") || len(out.Applied) != 0 {
+		t.Errorf("applied %+v, warnings %q", out.Applied, out.Warnings)
+	}
+	if after := d.rec(t, "session-store"); after.State != before.State || after.Pane != before.Pane || after.Phase != before.Phase {
+		t.Errorf("moved: %+v", after)
 	}
 }

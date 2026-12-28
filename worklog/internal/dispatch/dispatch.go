@@ -38,7 +38,9 @@
 // machine and isolation a fresh dispatch goes to, by placement, chosen and held under the machines'
 // own locks ([ErrBusy] when none is free, [ErrElsewhere] for a run that would be isolated on another
 // machine than this one). away.go is a run there: its machine as a launch reaches it (spot), and its checkout, a
-// clone made from a bundle. optout.go decides whether a run's issue opts out of the stages (OptedOut), and
+// clone made from a bundle. preflight.go checks a configured machine against what it declares
+// (PreflightMachine), which a dispatch does before it chooses one, and servers.go asks each machine's rex
+// server, so a pane's id is only ever looked up on its own (Servers). optout.go decides whether a run's issue opts out of the stages (OptedOut), and
 // whether its first report may yet be reworked (MayRework).
 //
 // A fresh dispatch on a harness of kind claude names its agent's session, and a later one of the
@@ -414,7 +416,7 @@ func (d Dispatcher) fresh(ctx context.Context, date string, j job, instruction s
 	}
 	release := at.release
 	defer func() { release() }() // when nothing was claimed
-	l.claimed, l.chosen, l.machine = at.claimed, at.chosen, at.machine
+	l.claimed, l.chosen, l.machine, l.without = at.claimed, at.chosen, at.machine, at.without
 	there, err := d.spot(at.machine)
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: not dispatched: %w", rec.ID, err)
@@ -693,7 +695,7 @@ type stillRunning struct {
 }
 
 func (e *stillRunning) Error() string {
-	return fmt.Sprintf("%s: its worker is still running: %s in pane %s is %s", e.id, e.kept.Name, e.kept.Pane, e.kept.Status)
+	return fmt.Sprintf("%s: %s: %s in pane %s is %s", e.id, vocab.WorkerRunning, e.kept.Name, e.kept.Pane, e.kept.Status)
 }
 
 func (e *stillRunning) Unwrap() error { return e.kept }
@@ -750,8 +752,8 @@ func (d Dispatcher) closeNamed(ctx context.Context, at spot, id, repo, suffix, w
 		var kept *Kept
 		switch {
 		case errors.As(err, &kept) && kept.Running():
-			return "", fmt.Errorf("%s: an agent of the name this dispatch uses is still running: %s in pane %s is %s; dispatch it again once it is idle or done",
-				id, kept.Name, kept.Pane, kept.Status)
+			return "", fmt.Errorf("%s: %s, by the name this dispatch uses: %s in pane %s is %s; dispatch it again once it is idle or done",
+				id, vocab.WorkerRunning, kept.Name, kept.Pane, kept.Status)
 		case err != nil:
 			return "", fmt.Errorf("%s: not dispatched again: %w", id, err)
 		case tab != "":

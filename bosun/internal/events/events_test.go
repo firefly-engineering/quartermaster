@@ -408,3 +408,45 @@ func TestReviewPreflightFailed(t *testing.T) {
 		t.Fatalf("log %q, %v", n.log, err)
 	}
 }
+
+// A machine's silence is one event while it lasts, and closes when it answers, whatever else is said of
+// machines; its preflight's stays while nothing is known of it.
+func TestMachineEvents(t *testing.T) {
+	t.Parallel()
+	n := &note{}
+	step := func(want []string, report func(*events.Recorder)) {
+		t.Helper()
+		n.log = nil
+		rec := events.New(nil)
+		report(rec)
+		if err := rec.Flush(t.Context(), n); err != nil {
+			t.Fatal(err)
+		}
+		ok := len(n.log) == len(want)
+		for i := range min(len(want), len(n.log)) {
+			ok = ok && strings.HasPrefix(n.log[i], want[i])
+		}
+		if !ok {
+			t.Errorf("log %q, want %q", n.log, want)
+		}
+	}
+	silent := func(r *events.Recorder) {
+		r.Raise(events.MachineUnanswered("Shirka", "no route"))
+		r.SettleAll(events.MachineSilent)
+		r.SettleAll(events.MachinePreflight, "Shirka")
+	}
+	step([]string{"item bosun-machine-preflight-gone ", "item bosun-machine-preflight-shirka "}, func(r *events.Recorder) {
+		r.Raise(events.MachinePreflightFailed("Shirka", []string{"nix: not found"}))
+		r.Raise(events.MachinePreflightFailed("gone", []string{"x"}))
+		r.SettleAll(events.MachinePreflight)
+	})
+	step([]string{"transition bosun-machine-preflight-gone DONE ", "item bosun-machine-silent-shirka "}, silent)
+	step(nil, silent)
+	answers := func(r *events.Recorder) {
+		r.SettleAll(events.MachineSilent)
+		r.SettleAll(events.MachinePreflight)
+	}
+	step([]string{"transition bosun-machine-preflight-shirka DONE ", "transition bosun-machine-silent-shirka DONE "}, answers)
+	step([]string{"item bosun-machine-silent-shirka-again-2 "}, silent)
+	step([]string{"transition bosun-machine-silent-shirka-again-2 DONE "}, answers)
+}

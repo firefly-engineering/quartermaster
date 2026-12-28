@@ -137,7 +137,7 @@ func usage(stderr io.Writer) int {
 		"       worklog serve [--config <file>] [--vault <repo>]\n"+
 		"       worklog note [--config <file>] [--vault <repo>] "+verbs+" [<json input>]\n"+
 		"       worklog send [--config <file>] [--vault <repo>] <vault> <date> <record-id>\n"+
-		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] <record-id | pane-id>\n"+
+		"       worklog jump [--config <file>] [--vault <repo>] [--date <date>] [--machine <name>] <record-id | pane-id>\n"+
 		"       worklog jump [--config <file>] [--vault <repo>] --back\n"+
 		"       worklog ritual [--config <file>] [--vault <repo>] [--date <date>] [--run] <name>\n"+
 		"       worklog review [--config <file>] [--vault <repo>] [--date <date>] <record-id>\n"+
@@ -453,7 +453,8 @@ func publishVerb(args []string, stdout, stderr io.Writer, h host) int {
 }
 
 // preflightVerb is `worklog preflight [--config <file>]`: it checks, on this process's PATH,
-// that each sandboxed harness can be launched (environment.Environment.Preflight), prints one line per thing
+// that each sandboxed harness can be launched (environment.Environment.Preflight), and that each configured
+// machine answers and has what it declares, prints one line per thing
 // missing and one per warning, and exits 1 when something is missing, else 0. Like `config check` it touches no vault,
 // state directory or checkout.
 func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
@@ -473,11 +474,19 @@ func preflightVerb(args []string, stdout, stderr io.Writer, h host) int {
 		_, _ = fmt.Fprintln(stderr, "worklog preflight:", err)
 		return 1
 	}
-	ht := hosttools.Tools{Env: h.environ}
+	ht := hosttools.Tools{Rex: rex.New(h.path("rex"), h.environ), Env: h.environ}
 	vms := vmPaths(h, ht)
 	vms.AskBuilder = true // the developer asks, and can wait
 	code := 0
-	for _, p := range tools.Preflights(context.Background(), cfg, runEnvironment(cfg, h, ht, vms, machines(cfg, h, ht))) {
+	away := machines(cfg, h, ht)
+	envs := runEnvironment(cfg, h, ht, vms, away)
+	for _, p := range tools.PreflightMachines(context.Background(), cfg, envs, ht, away) {
+		for _, line := range p.Failures {
+			_, _ = fmt.Fprintf(stdout, "machine %s: %s\n", p.Machine, line)
+			code = 1
+		}
+	}
+	for _, p := range tools.Preflights(context.Background(), cfg, envs) {
 		in := ""
 		switch {
 		case p.ReviewOnly:
@@ -1003,10 +1012,11 @@ func linearKeys(cfg config.Config, h host) map[string]tracker.Key {
 // jump focuses a pane in rex (ADR 0014): the one an item's marker records, or one named by id,
 // or, with --back, where focus was before. It is a CLI verb only, for the user's own terminal.
 func jump(args []string, stdout, stderr io.Writer, h host) int {
-	var date string
+	var date, machine string
 	var back bool
 	cfg, rest, err := configFlagsWith("jump", args, stderr, h, func(fs *flag.FlagSet) {
 		fs.StringVar(&date, "date", "", "the date of the note holding the item, YYYY-MM-DD; today when absent")
+		fs.StringVar(&machine, "machine", "", "the configured machine a pane id is on; this one when absent")
 		fs.BoolVar(&back, "back", false, "return to where focus was before its last change")
 	})
 	if errors.Is(err, errUsage) || err == nil && (back && len(rest) != 0 || !back && len(rest) != 1) {
@@ -1018,10 +1028,17 @@ func jump(args []string, stdout, stderr io.Writer, h host) int {
 		if !back {
 			target = rest[0]
 		}
-		out, err = deps(cfg, h).Jump(context.Background(), date, target, back)
+		out, err = deps(cfg, h).Jump(context.Background(), date, machine, target, back)
 	}
 	if err == nil {
-		_, err = fmt.Fprintln(stdout, "focused", out.Pane)
+		did := "focused"
+		switch {
+		case out.Unfocused != "":
+			did = "not focused:"
+		case out.Machine == "":
+			out.Item = "" // its pane alone, as ever
+		}
+		_, err = fmt.Fprintln(stdout, did, out)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "worklog jump:", err)

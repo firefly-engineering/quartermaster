@@ -124,3 +124,22 @@ accepting `host` costs a project its stages, would have left every such run unre
   changes there cannot be published as the first's, but it can spoil it.
 - **A checkout left on this machine's host is not covered.** A record goes back to it whatever its project
   says since, and that run goes through no stage, as when it was first claimed.
+
+## Amendment: a machine is checked as a run is placed (2026-12-28)
+
+Refresh, jump, attention and preflight work across machines since
+[#728](https://github.com/firefly-engineering/quartermaster/issues/728). What that settled:
+
+- **A declared capability is still the contract, and dispatch looks whether it is there.** This narrows "declared,
+  not probed" above: a probe never adds a capability, and a machine that lacks what the run needs of it is
+  passed over for another, as a full one is. With none left the dispatch waits, since a repair ends it. The round trip
+  refused above is paid after all, once per dispatch and all machines at once: ten seconds at most to one that
+  does not answer, and thirty more to one that does.
+- **A later stage is checked too, though it cannot go elsewhere.** A response, a rework and a run sent back start on
+  their run's machine, on a harness that is there: one it declares and lacks is left out, and another it has will do.
+- **A missing boundary is not a reason for the host.** A machine whose playpen is gone fails; its runs do not go bare.
+- **The worklog does the holding, not bosun**, which knows no machine: it raises the events, and leaves the runs of a
+  project with another machine in its pool to the dispatch. A triage works on this machine, and is held as before.
+- **Silence is no evidence.** A record of a machine that does not answer is left whole by that refresh, its issue's state included, so
+  that nothing is settled from half of what is known. A machine the configuration lacks is not silent: that does not end by
+  itself, so its records follow their issues, keep their pane and checkout, and are warned of.

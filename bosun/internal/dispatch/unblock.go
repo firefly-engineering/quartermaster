@@ -317,11 +317,12 @@ func (rec *recorder) part(repo string) worklog.Part {
 	return worklog.Part{Repo: repo, N: rec.n, Kind: PartKind, Title: rec.title, Icon: PartIcon, Body: rec.body}
 }
 
-// running reports whether the agent in pane is working or blocked: the states spec §9.2 never
+// running reports whether the agent in the pane of at is working or blocked: the states spec §9.2 never
 // dispatches over. The worklog refuses such a dispatch too; knowing here keeps the pass from
-// calling GitHub for it, or reporting it as an attempt.
-func (r *run) running(ctx context.Context, pane string) (bool, error) {
-	if pane == "" || r.Agents == nil {
+// calling GitHub for it, or reporting it as an attempt. The agents are this machine's: of a pane on another,
+// whose id may be another pane's here, nothing is known, and the worklog's refusal alone holds.
+func (r *run) running(ctx context.Context, at vocab.Marker) (bool, error) {
+	if !r.sees(at) {
 		return false, nil
 	}
 	if r.statuses == nil {
@@ -331,8 +332,13 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 		}
 		r.statuses = s
 	}
-	st := r.statuses[pane]
+	st := r.statuses[at.Pane]
 	return st == rex.Working || st == rex.Blocked, nil
+}
+
+// sees reports whether bosun can ask rex about the pane of at.
+func (r *run) sees(at vocab.Marker) bool {
+	return at.Pane != "" && at.PaneMachine == "" && r.Agents != nil
 }
 
 // unblock is step 2 of ADR 0015, before any pick: it re-dispatches `fresh`, into its own
@@ -344,7 +350,7 @@ func (r *run) running(ctx context.Context, pane string) (bool, error) {
 // `IN_PROGRESS`, so each takes one slot of the global cap and one of its project's, and is held
 // back, to be tried next pass, when either is full, or its environment is, or is not prepared for the
 // project. A dispatch that fails
-// still takes its slot, unless that environment is what refused it. It never starts a second agent in a checkout: the worklog closes the
+// still takes its slot, unless that environment, or a worker still running, is what refused it. It never starts a second agent in a checkout: the worklog closes the
 // first one's tab, and refuses while that agent is working or blocked.
 func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 	r.pruneWatched(repos)
@@ -362,7 +368,7 @@ func (r *run) unblock(ctx context.Context, repos []string, left slots) slots {
 					r.reach(repo, freshWanted)
 					continue // no channel that may run its tier has headroom
 				}
-				if r.preflightHolds(repo, it.Tier, it.Marker().Model, it.Marker().Harness) {
+				if r.runPreflightHolds(repo, it.Tier, it.Marker()) {
 					r.reach(repo, freshWanted)
 					continue // its agent could not be launched
 				}
@@ -428,7 +434,7 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 		if !r.Backoff.Due(key) {
 			continue // unchanged at its last check: not due, and no call is made for it
 		}
-		busy, err := r.running(ctx, it.Marker().Pane)
+		busy, err := r.running(ctx, it.Marker())
 		if err != nil {
 			r.fail(repo, fmt.Errorf("dispatch: %s: unblock: %w", repo, err))
 			return
@@ -499,6 +505,11 @@ func (r *run) unblockProject(ctx context.Context, repo string, items []worklog.I
 				if err := r.say(fmt.Sprintf("dispatch: %s: unblock ^%s skipped: it was claimed or finished meanwhile", repo, it.ID)); err != nil {
 					r.report(err)
 				}
+				continue
+			}
+			if errors.Is(err, worklog.ErrRunning) {
+				// Its pane is where bosun does not look (sees): skipped without a word, as a busy one here is.
+				r.giveSlot(left, repo)
 				continue
 			}
 			if errors.Is(err, worklog.ErrFull) {

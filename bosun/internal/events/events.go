@@ -1,7 +1,7 @@
 // Package events writes bosun's events as records (ADR 0018, ADR 0021): what bosun met in a tick
 // that only the developer can settle, such as a project's pass failing, a `max_in_review` hold, a
-// failed triage dispatch, a project's triage stopped, a project's template missing, a ready issue
-// stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
+// failed triage dispatch, a project's triage stopped, a project's template missing, a machine
+// that does not answer or lacks what it declares, a ready issue stale-skipped, or GitHub's low rate-limit budget. Each is one record of kind `event`, with the
 // project as its repo, or none when it belongs to no project, so `attention` lists it.
 // docs/bosun.md specifies it.
 //
@@ -83,6 +83,14 @@ const reviewPreflightPrefix = "review-preflight-"
 // default playpen, where no other run on it works: `review-preflight-<harness>`, sanitised as
 // [Project] does, with no repo.
 func ReviewPreflightKind(harness string) Kind { return Kind(reviewPreflightPrefix + Project(harness)) }
+
+// The starts of the kinds of a machine's events, before its name sanitised as [Project] does, with no repo.
+const (
+	// MachineSilent is a machine that does not answer the worklog's refresh: `machine-silent-<name>`.
+	MachineSilent = "machine-silent-"
+	// MachinePreflight is one that lacks what the config declares of it: `machine-preflight-<name>`.
+	MachinePreflight = "machine-preflight-"
+)
 
 // stalePrefix starts the kind of the event of a ready issue that stays skipped.
 const stalePrefix = "stale-"
@@ -167,12 +175,19 @@ type Recorder struct {
 	raised  map[key]Event
 	cleared map[key]bool
 	settled []settling
+	swept   []sweeping
 }
 
 // settling is one [Recorder.Settle].
 type settling struct {
 	kind Kind
 	gone func(open []worklog.Item, repo string) bool
+}
+
+// sweeping is one [Recorder.SettleAll].
+type sweeping struct {
+	prefix string
+	except []string
 }
 
 // New is a Recorder whose events go to out when the note cannot take them.
@@ -190,7 +205,7 @@ func (r *Recorder) Raise(e Event) {
 
 // Empty reports whether nothing was raised, cleared or settled: Flush would do nothing.
 func (r *Recorder) Empty() bool {
-	return len(r.raised) == 0 && len(r.cleared) == 0 && len(r.settled) == 0
+	return len(r.raised) == 0 && len(r.cleared) == 0 && len(r.settled) == 0 && len(r.swept) == 0
 }
 
 // Clear implements [Sink].
@@ -201,6 +216,13 @@ func (r *Recorder) Clear(kind Kind, repo string) { r.cleared[key{kind, repo}] = 
 // open events name. A Raise of the same kind and project wins, as over a Clear.
 func (r *Recorder) Settle(kind Kind, gone func(open []worklog.Item, repo string) bool) {
 	r.settled = append(r.settled, settling{kind, gone})
+}
+
+// SettleAll clears, in [Recorder.Flush], each open event of no project whose kind is prefix and a name,
+// but for the names of except, which nothing was learned about. It is for a check that sees every name
+// at once: an event whose name the config no longer has goes too. A Raise of the same kind wins.
+func (r *Recorder) SettleAll(prefix string, except ...string) {
+	r.swept = append(r.swept, sweeping{prefix, except})
 }
 
 // Project is the part of an item id that names repo (owner/repo): lowercased, with every rune
@@ -307,6 +329,18 @@ func (r *Recorder) Flush(ctx context.Context, notes Notes) error {
 			}
 		}
 	}
+	for _, s := range r.swept {
+		for _, i := range day.Items {
+			name, ok := strings.CutPrefix(i.ID, "bosun-"+s.prefix)
+			if !ok || i.Repo != "" || i.Kind != vocab.KindEvent {
+				continue
+			}
+			name, _, _ = strings.Cut(name, again)
+			if !slices.ContainsFunc(s.except, func(e string) bool { return Project(e) == name }) {
+				r.Clear(Kind(s.prefix+name), "")
+			}
+		}
+	}
 	keys := make([]key, 0, len(r.raised)+len(r.cleared))
 	for k := range r.raised {
 		keys = append(keys, k)
@@ -396,6 +430,12 @@ func summary(kind Kind) string {
 	}
 	if strings.HasPrefix(string(kind), reviewPreflightPrefix) {
 		return "cleared: the preflight passes, or no review needs it"
+	}
+	if strings.HasPrefix(string(kind), MachineSilent) {
+		return "cleared: the machine answers, or nothing is kept of it"
+	}
+	if strings.HasPrefix(string(kind), MachinePreflight) {
+		return "cleared: the machine has what the config declares, or is no longer in it"
 	}
 	if strings.HasPrefix(string(kind), stalePrefix) {
 		return "cleared: the issue is no longer skipped for that reason"
@@ -491,6 +531,20 @@ func PreflightFailed(environment, harness string, failures []string) Event {
 	}
 	return Event{Kind: PreflightKind(environment, harness), Title: fmt.Sprintf("bosun holds dispatches to harness %s, its preflight fails: %s; fix it, the next tick checks again",
 		line(name, 60), lacks(harness, failures))}
+}
+
+// MachineUnanswered is the event of machine not answering the worklog's refresh, for reason. It belongs to
+// no project: its record has no repo.
+func MachineUnanswered(machine, reason string) Event {
+	return Event{Kind: Kind(MachineSilent + Project(machine)), Title: fmt.Sprintf("machine %s does not answer: %s; its records stay as they were and it takes no work, bring it back, the next tick asks again",
+		line(machine, 60), line(reason, 160))}
+}
+
+// MachinePreflightFailed is the event of machine lacking what the config says it has, with the lines
+// failures. It belongs to no project: its record has no repo.
+func MachinePreflightFailed(machine string, failures []string) Event {
+	return Event{Kind: Kind(MachinePreflight + Project(machine)), Title: fmt.Sprintf("machine %s fails its preflight: %s; work that needs it goes to another machine or waits, fix it, the next tick checks again",
+		line(machine, 60), line(strings.Join(failures, "; "), 200))}
 }
 
 // ReviewPreflightFailed is the event of harness failing, with the lines failures, the preflight of a

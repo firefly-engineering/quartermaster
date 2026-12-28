@@ -46,7 +46,10 @@ func (d Deps) Click(ctx context.Context, vault, date, item string) (string, erro
 			return "", err
 		}
 		if jumped {
-			return fmt.Sprintf("jumped to %s (%s)", out.Item, out.Pane), nil
+			if out.Unfocused != "" {
+				return "did not jump to " + out.String(), nil
+			}
+			return "jumped to " + out.String(), nil
 		}
 		// Its pane is gone: the send it otherwise is.
 	case viewmodel.VerbSend, viewmodel.VerbDiscuss, viewmodel.VerbReview:

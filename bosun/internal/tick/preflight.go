@@ -34,12 +34,14 @@ func (r *run) preflight(ctx context.Context) (map[string][]string, error) {
 	}
 	wl, err := r.worklog()
 	var all map[string]worklog.Preflight
+	var machines []worklog.MachinePreflight
 	if err == nil {
-		all, err = wl.Preflight(ctx)
+		all, machines, err = wl.Preflight(ctx)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("preflight: %w", err)
 	}
+	r.preflightMachines(machines)
 	failing := map[string][]string{}
 	warnings := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(all)) {
@@ -66,6 +68,22 @@ func (r *run) preflight(ctx context.Context) (map[string][]string, error) {
 		return failing, fmt.Errorf("preflight: %w", err)
 	}
 	return failing, nil
+}
+
+// preflightMachines raises one event per machine that lacks what the config declares of it, and closes the
+// others'. One that does not answer keeps its own as it is: the refresh raises the event of its silence. No
+// work is held for a machine here: the worklog's dispatch passes it over.
+func (r *run) preflightMachines(machines []worklog.MachinePreflight) {
+	var silent []string
+	for _, m := range machines {
+		switch {
+		case m.Unanswered:
+			silent = append(silent, m.Machine)
+		case len(m.Failures) > 0:
+			r.ev.Raise(events.MachinePreflightFailed(m.Machine, m.Failures))
+		}
+	}
+	r.ev.SettleAll(events.MachinePreflight, silent...)
 }
 
 // warn prints the warnings of each harness not yet warned about on day, and keeps at path that

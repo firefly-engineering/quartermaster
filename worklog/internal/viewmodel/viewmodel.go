@@ -115,6 +115,9 @@ type Row struct {
 	AboveMinimum bool // Model ranks above what the tier needs
 	Next         int  // the developer's rank, 0 for none
 	Pane         string
+	// PaneMachine is the machine Pane is on and Machine the one the run's checkout is on, each "" when it
+	// is this one.
+	PaneMachine, Machine string
 	// Since is when it started to wait on the developer (record.SinceLayout), "" when it does not,
 	// or waits since before that was kept.
 	Since string
@@ -220,6 +223,12 @@ func row(r *record.Record, cfg config.Config) Row {
 		Stage: r.Stage, Tier: r.Tier, Route: r.Route, Summary: r.Summary, PR: r.PR, Links: r.Links,
 		Model: r.Model, AboveMinimum: AboveMinimum(cfg, r.Tier, r.Model), Next: r.Next, Pane: r.Pane, Since: r.WaitingSince,
 		Ritual: ritual, Why: why(r), Reason: r.Reason(), Actions: actions(r, cfg.Rituals),
+	}
+	if r.Pane != "" && cfg.Elsewhere(r.PaneMachine) {
+		out.PaneMachine = r.PaneMachine
+	}
+	if r.WS != "" && cfg.Elsewhere(r.Machine) {
+		out.Machine = r.Machine
 	}
 	if r.WaitsOnDeveloper() {
 		out.Question = Question(r)

@@ -4,10 +4,13 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
 )
 
 // PreflightInput is preflight's input: it takes none.
@@ -16,6 +19,14 @@ type PreflightInput struct{}
 // PreflightOutput is preflight's result.
 type PreflightOutput struct {
 	Harnesses []HarnessPreflight `json:"harnesses" jsonschema:"every configured harness, by name, for the projects that name no environment; then, with a vm environment configured, each harness only a reviewer would be on in the default playpen, marked review_only; then, as environment +sandbox, each harness playpen can run, when a project's isolation alone puts its runs in the default playpen; then, for each playpen environment or vm environment by name, each harness it can run"`
+	Machines  []MachinePreflight `json:"machines,omitempty" jsonschema:"every configured machine, by name (ADR 0033); absent when none is"`
+}
+
+// MachinePreflight is what one configured machine lacks of what its table declares (dispatch.PreflightMachine).
+type MachinePreflight struct {
+	Machine    string   `json:"machine"`
+	Unanswered bool     `json:"unanswered,omitempty" jsonschema:"its rex server does not answer, which is its one failure: nothing else was looked at"`
+	Failures   []string `json:"failures,omitempty" jsonschema:"one line each: its rex server, its workspace_root, or a capability it declares, by name, and why it is not there; absent when nothing is missing"`
 }
 
 // HarnessPreflight is what one harness's sandboxed launch lacks, and what may stop it.
@@ -29,7 +40,26 @@ type HarnessPreflight struct {
 
 // preflight checks, with their environment, that each sandboxed harness can be launched.
 func (d Deps) preflight(ctx context.Context, _ PreflightInput) (PreflightOutput, error) {
-	return PreflightOutput{Harnesses: Preflights(ctx, d.Config, d.Environment)}, nil
+	return PreflightOutput{Harnesses: Preflights(ctx, d.Config, d.Environment), Machines: PreflightMachines(ctx, d.Config, d.Environment, d.Host, d.Machines)}, nil
+}
+
+// PreflightMachines is the preflight of every machine of cfg, asked all at once. The others than this one are
+// reached through machines.
+func PreflightMachines(ctx context.Context, cfg config.Config, envs environment.Environments, host hosttools.Tools, machines map[string]machine.Machine) []MachinePreflight {
+	names := slices.Sorted(maps.Keys(cfg.Machine))
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]MachinePreflight, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			p := dispatch.PreflightMachine(ctx, cfg, envs, host, name, machines[name])
+			out[i] = MachinePreflight{Machine: name, Unanswered: p.Silent != nil, Failures: p.Failures()}
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 // Preflights is the preflight of every harness of cfg in each of envs that a run may start it in,

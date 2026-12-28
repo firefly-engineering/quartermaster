@@ -20,7 +20,8 @@ type Machine struct {
 	// Rex is the label of the host whose rex server reaches it. "" is this machine, the main one,
 	// which one table at most is.
 	Rex string `toml:"rex"`
-	// Capabilities is what it declares it has, each one of Config.Capabilities. Nothing probes it.
+	// Capabilities is what it declares it has, each one of Config.Capabilities. Preflight and every dispatch
+	// check that they are there (dispatch.MachinePreflight); a check never adds one.
 	Capabilities []string `toml:"capabilities"`
 	// Max is the most runs with an agent running (vocab.AgentRunning) a fresh dispatch may bring it
 	// to, whatever their environments; 0 is no cap.

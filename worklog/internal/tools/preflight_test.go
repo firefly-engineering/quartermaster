@@ -1,12 +1,18 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"testing"
 
+	"github.com/firefly-engineering/quartermaster/internal/rex"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment/environmenttest"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/machine/machinetest"
 )
 
 // With a vm configured, the default playpen, which reviews its runs, is checked too for each harness
@@ -54,5 +60,27 @@ func TestPreflightsForReview(t *testing.T) {
 		if got := Preflights(t.Context(), cfg, envs); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", name, got, c.want)
 		}
+	}
+}
+
+// The preflight has a line per configured machine, by name, and tells one that does not answer.
+func TestPreflightMachines(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Machine: map[string]config.Machine{"ash": {Capabilities: []string{"nix"}}, "shirka": {Rex: "shirka", WorkspaceRoot: "/work"}, "tuna": {Rex: "tuna", WorkspaceRoot: "/work"}}}
+	m, silent := machinetest.New(nil), machinetest.New(nil)
+	m.Mkdir("/work")
+	m.Client = newFakeRex(t).Client()
+	silent.Client = rex.Client{Run: func(context.Context, ...string) ([]byte, error) { return nil, errors.New("no route") }}
+	got := PreflightMachines(t.Context(), cfg, nil, hosttools.Tools{Env: []string{"PATH=/none"}}, map[string]machine.Machine{"shirka": m, "tuna": silent})
+	want := []MachinePreflight{
+		{Machine: "ash", Failures: []string{"nix: nix not found on PATH (1 entries)"}},
+		{Machine: "shirka"},
+		{Machine: "tuna", Unanswered: true, Failures: []string{"its rex server does not answer: no route"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	if got := PreflightMachines(t.Context(), config.Config{}, nil, hosttools.Tools{}, nil); got != nil {
+		t.Errorf("no machine: %+v", got)
 	}
 }

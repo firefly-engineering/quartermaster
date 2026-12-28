@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/vocab"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -20,7 +19,7 @@ import (
 )
 
 // ErrBusy is the error of a fresh dispatch that waits for a machine: some of its project's pool could
-// take the run, and each of those is at its cap or does not answer.
+// take the run, and each of those is at its cap, does not answer or fails its preflight.
 var ErrBusy = errors.New(vocab.MachinesBusy)
 
 // ErrHomeBusy is ErrBusy of a run that goes on where its checkout is, and so waits for that machine alone.
@@ -30,13 +29,12 @@ var ErrHomeBusy = errors.New(vocab.CheckoutMachineBusy)
 // is built there.
 var ErrElsewhere = errors.New("a run on another machine works on its bare host alone")
 
-// answerWait bounds asking a machine whether it answers.
-const answerWait = 10 * time.Second
-
 // destination is where a fresh dispatch goes.
 type destination struct {
 	machine string // the configured machine; "" is this one, with none configured to be it
 	claimed string // the environment, as launch.claimed
+	// without is what the machine declares and lacks, as launch.without.
+	without map[string]string
 	// chosen is true when package placement chose it.
 	chosen bool
 	// fits refuses the harness the run is to start on, when it says how the run is isolated and that
@@ -50,7 +48,7 @@ type destination struct {
 // place picks the machine and the isolation of the run j starts anew (ADR 0033), and
 // holds its place there: the runs are counted, and the choice made, under the locks of the machines that
 // could take it, of which the chosen one's alone is kept, until the destination's release. Which machines
-// answer is asked before, as that may take long. claimed is the environment of a run sent back, which goes on where
+// answer, and what they lack, is asked before, as that may take long. claimed is the environment of a run sent back, which goes on where
 // it is: its machine's cap alone is asked, and not even that when the publisher sends it back. The machine of a project with no pool, when none is configured
 // to be this one, is this one, and the project's environment alone says the rest.
 //
@@ -92,7 +90,7 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	}
 
 	machines := candidates(cfg, pool)
-	if err := d.ask(ctx, machines, want); err != nil {
+	if err := d.ask(ctx, j, machines, want); err != nil {
 		return refuse(err)
 	}
 	held, err := d.lock(ctx, machines, want, rec)
@@ -127,6 +125,11 @@ func (d Dispatcher) place(ctx context.Context, j job, claimed string) (_ destina
 	}
 	held.release(choice.Machine)
 	out.machine, out.release = choice.Machine, func() { held.release("") }
+	for _, m := range machines {
+		if m.Name == choice.Machine {
+			out.without = m.Missing
+		}
+	}
 	if j.back != nil {
 		return out, nil
 	}
@@ -431,25 +434,45 @@ func (d Dispatcher) labelNeeds(ctx context.Context, rec *record.Record) ([]strin
 	return vocab.Needs(labels, prefix), nil
 }
 
-// ask sets which of machines answer, all at once: this one does, and one that could not take a run
-// that wants want is not asked. The error is ctx's.
-func (d Dispatcher) ask(ctx context.Context, machines []placement.Machine, want placement.Want) error {
+// ask sets which of machines answer and what each lacks (PreflightMachine), all at once, for the run j
+// starts, which wants want: one that could not take it, or that it would be refused on, is not asked. This one always
+// answers, and with no name nothing is declared of it: the launch says what it lacks. The error is ctx's.
+func (d Dispatcher) ask(ctx context.Context, j job, machines []placement.Machine, want placement.Want) error {
 	var wg sync.WaitGroup
 	for i := range machines {
 		m := &machines[i]
-		host := d.Config.Machine[m.Name].Rex
-		if _, unfit := want.Fit(*m); host == "" || unfit != "" {
+		isolation, unfit := want.Fit(*m)
+		if unfit != "" || m.Name == "" {
 			continue
 		}
+		if away := d.Config.Elsewhere(m.Name); away && (d.Config.Machine[m.Name].WorkspaceRoot == "" || j.back == nil && builtOn(d.Config, m.Name, isolation) != nil) {
+			continue // the configuration is at fault, and no wait mends it: the choice is refused
+		}
 		wg.Go(func() {
-			asking, cancel := context.WithTimeout(ctx, answerWait)
-			defer cancel()
-			_, err := d.client().On(host).WorkspaceList(asking)
-			m.Answers = err == nil
+			boxed := ""
+			if isolation != "" && isolation != config.KindHost {
+				boxed = d.Config.ClaimOf(j.repo, isolation)
+			}
+			found := d.probe(ctx, m.Name, j.repo, boxed)
+			m.Answers, m.Missing = found.Silent == nil, found.Missing
+			if found.Broken != nil {
+				m.Broken = found.Broken.Error()
+			}
 		})
 	}
 	wg.Wait()
 	return ctx.Err()
+}
+
+// probe is PreflightMachine of the configured machine called name, for a run of repo. When it is this one and
+// the run is isolated, claimed is the environment it works in, where each harness must start too; "" for none.
+func (d Dispatcher) probe(ctx context.Context, name, repo, claimed string) MachinePreflight {
+	found := PreflightMachine(ctx, d.Config, d.Environment, d.Host, name, d.Machines[name])
+	if claimed != "" && !d.Config.Elsewhere(name) {
+		found.start(ctx, d.Environment, environment.Placed{Checkout: environment.Checkout{Repo: repo}, Claimed: claimed},
+			d.Config.Candidate(name).Harnesses)
+	}
+	return found
 }
 
 // count sets the runs with an agent running on each of machines, but for rec's own. With no cap on any

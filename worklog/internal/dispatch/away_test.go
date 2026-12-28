@@ -131,6 +131,7 @@ func TestFreshOnAnotherMachine(t *testing.T) {
 		return nil, nil, 0
 	}})
 	m.Client = f.rex.Client().On("shirka")
+	stocked(t, m, root)
 	here := f.away(t, m, root)
 	if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
 		t.Fatal(err)
@@ -481,6 +482,63 @@ func TestAwayLaterStages(t *testing.T) {
 	next("send back", true, func() error { _, err := f.d.SendBack(t.Context(), date, "r-11"); return err })
 	if r := f.rec(t, "r-11"); r.WS != rec.WS || r.Machine != "shirka" || r.State != note.InProgress {
 		t.Errorf("sent back: %s in %s on %q", r.State, r.WS, r.Machine)
+	}
+}
+
+// A later stage, which goes on where its run is, starts on no harness that its machine has lost since: another
+// that it has will do, for a response, a rework and a run the publisher sends back.
+func TestAwayStagesPassOverALostHarness(t *testing.T) {
+	t.Parallel()
+	stages := map[string]func(*fixture, *record.Record) (string, error){
+		"response": func(f *fixture, r *record.Record) (string, error) {
+			got, err := f.d.Stage(t.Context(), StageRun{ID: "r-11", Repo: "o/r", WS: r.WS, Environment: r.Environment, Machine: "shirka",
+				Pane: r.Pane, PaneMachine: r.PaneMachine, Prompt: "Answer."})
+			return got.Harness, err
+		},
+		"rework": func(f *fixture, r *record.Record) (string, error) {
+			got, err := f.d.Rework(t.Context(), ReworkRun{Record: r, Repo: "o/r", About: about})
+			return got.Harness, err
+		},
+		"rebase": func(f *fixture, r *record.Record) (string, error) {
+			write(t, filepath.Join(r.WS, publish.ReportFile), "{}")
+			f.set(t, "r-11", func(r *record.Record) { r.Phase, r.Report = record.PhaseAwaiting, "beef" })
+			got, err := f.d.SendBackConflict(t.Context(), date, conflictRun("abcdef"))
+			return got.Harness, err
+		},
+	}
+	for name, start := range stages {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			_, root, _ := f.studio(t)
+			f.rex.Edit(func(s *rextest.State) {
+				s.Execs[filepath.Join(root, ".runs/o/r/issue-11"+reworkSuffix, "launch")] = "claude"
+			})
+			lost, other := f.d.Config.Harness["glm"], f.d.Config.Harness["glm"]
+			lost.Command, other.Command = filepath.Join(root, "lost"), filepath.Join(root, "other")
+			for _, program := range []string{lost.Command, other.Command} {
+				if err := exectest.WriteScript(program, "exit 0\n"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.d.Config.Harness = map[string]config.Harness{"glm": lost, "other": other}
+			f.d.Config.Models = []config.Model{{Name: "m", Channels: []config.Channel{{Harness: "glm"}, {Harness: "other"}}}}
+			f.d.Config.TierMinimum = map[string]string{config.DefaultTier: "m"}
+			f.machine("shirka", func(m *config.Machine) { m.Capabilities = append(m.Capabilities, "glm", "other") })
+			if _, err := f.d.Dispatch(t.Context(), date, ref(t, "o/r#11"), Fresh, ""); err != nil {
+				t.Fatal(err)
+			}
+			rec := f.rec(t, "r-11")
+			if rec.Harness != "glm" {
+				t.Fatalf("begun on %q", rec.Harness)
+			}
+			if err := os.Remove(lost.Command); err != nil {
+				t.Fatal(err)
+			}
+			if on, err := start(f, rec); err != nil || on != "other" {
+				t.Errorf("on %q: %v", on, err)
+			}
+		})
 	}
 }
 

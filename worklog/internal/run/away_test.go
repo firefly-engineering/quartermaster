@@ -145,10 +145,13 @@ func TestAwayNotReachable(t *testing.T) {
 	m := e.moveAway("")
 	e.v.add("r-7", pubRecord+e.ws+"\nmachine: shirka\nenvironment: "+environment.None+"\npane: w1/p1\npane_machine: shirka\n")
 	e.rec.Rex = rextest.New(t).Client() // it has no pane
+	e.rec.Machines = map[string]rex.Client{"shirka": {Run: func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("no route to shirka")
+	}}}
 	before := e.v.all()
 
 	if applied, skipped := e.v.run(e.rec); len(applied) != 0 || len(skipped) != 1 || !strings.Contains(skipped[0].Reason, "no report yet") ||
-		!strings.Contains(skipped[0].Reason, "is not asked about it yet") {
+		!strings.Contains(skipped[0].Reason, "no route to shirka") {
 		t.Errorf("at work: applied %+v, skipped %+v", applied, skipped)
 	}
 	e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"})
@@ -166,6 +169,33 @@ func TestAwayNotReachable(t *testing.T) {
 	m.down = false
 	if applied, skipped := e.v.run(e.rec); len(applied) != 1 || applied[0].PR != prURL(1) {
 		t.Errorf("once it answers: applied %+v, skipped %+v", applied, skipped)
+	}
+}
+
+// A worker on another machine is looked for there alone: it exited when its pane is gone there, though this
+// machine has a pane of that id, and has not while it is there, though this one has none.
+func TestAwayWorkerIsAskedAboutThere(t *testing.T) {
+	t.Parallel()
+	for name, gone := range map[string]bool{"gone there": true, "at work there": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnv(t)
+			e.moveAway("")
+			e.v.add("r-7", pubRecord+e.ws+"\nmachine: shirka\nenvironment: "+environment.None+"\npane: w1/p1\npane_machine: shirka\n")
+			has, none := rextest.New(t), rextest.New(t)
+			has.Edit(func(s *rextest.State) {
+				s.Agent(rex.Agent{Kind: "claude", Name: "x", Workspace: "w1", Tab: "w1/t1", Pane: "w1/p1", Status: rex.Working})
+			})
+			here, there := none, has
+			if gone {
+				here, there = has, none
+			}
+			e.rec.Rex, e.rec.Machines = here.Client(), map[string]rex.Client{"shirka": there.Client()}
+			e.v.run(e.rec)
+			if got := e.v.get("r-7").Phase == record.PhaseExited; got != gone {
+				t.Errorf("exited %v: %+v", got, e.v.get("r-7"))
+			}
+		})
 	}
 }
 

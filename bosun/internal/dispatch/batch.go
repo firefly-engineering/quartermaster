@@ -108,7 +108,7 @@ func (r *run) batch(best candidate, ms []member) (candidate, bool) {
 	}
 	list := strings.Join(names, " ")
 	what := repo + " " + list
-	if r.holds(repo, tier, what) || r.preflightHolds(repo, tier, "", "") {
+	if r.holds(repo, tier, what) || r.runPreflightHolds(repo, tier, vocab.Marker{}) {
 		return candidate{}, false
 	}
 	c := best

@@ -51,6 +51,11 @@ func (r *run) refreshNote(ctx context.Context, anyOff bool) error {
 	for _, kept := range done.KeptTabs {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s: tab kept since %s: %s\n", kept.Item, kept.Since.UTC().Format(time.RFC3339), kept.Reason)
 	}
+	for _, u := range done.Unanswered {
+		_, _ = fmt.Fprintf(stdout, "bosun: refresh: machine %s does not answer, %d record(s) left as they were: %s\n", u.Machine, len(u.Items), u.Reason)
+		ev.Raise(events.MachineUnanswered(u.Machine, u.Reason))
+	}
+	ev.SettleAll(events.MachineSilent)
 	for _, w := range done.Warnings {
 		_, _ = fmt.Fprintf(stdout, "bosun: refresh: %s\n", w)
 	}
