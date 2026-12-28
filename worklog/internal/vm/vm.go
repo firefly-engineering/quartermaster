@@ -64,7 +64,7 @@ const (
 type Paths struct {
 	Tart, SSH, Nix, Git string
 	Host                hosttools.Tools // jj and git, which read the project, and the environment the programs run with
-	Dir                 string          // the kind's own state: locks, logs and what each template can run
+	Dir                 string          // the kind's own state: locks, logs, what each template can run and which guests rest
 	// Home is the developer's home directory, whose .claude/CLAUDE.md and .claude/skills a guest is given.
 	Home string
 	// Run and Start run a program to its end and in the background, as command.Call's Run and
@@ -838,8 +838,12 @@ func (v VM) StopGuest(ctx context.Context, repo, run string) (warnings []string,
 }
 
 // boot starts the machine called name, with the environment's memory, and waits up to bound until it
-// answers over ssh at address. One that does not in time goes on starting.
+// answers over ssh at address. One that does not in time goes on starting. From here on it is no guest at
+// rest (restedMark).
 func (v VM) boot(ctx context.Context, name string, bound time.Duration) (address string, exited <-chan error, err error) {
+	if err := removeFile(v.restedMark(name)); err != nil {
+		return "", nil, err
+	}
 	if err := v.setMemory(ctx, name); err != nil {
 		return "", nil, err
 	}
@@ -923,7 +927,7 @@ func (v VM) discard(ctx context.Context, name string) error {
 	if err := v.delete(ctx, name); err != nil {
 		return err
 	}
-	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)))
+	return errors.Join(removeFile(v.log(name)), removeFile(v.programs(name)), removeFile(v.restedMark(name)))
 }
 
 // halt stops the machine called name and waits for the end of its `tart run`, when this process started

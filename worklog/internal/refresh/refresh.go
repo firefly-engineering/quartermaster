@@ -47,6 +47,8 @@
 //     report passes; so is one WAITING in phase question or stuck on its worker's own report, once
 //     the worker writes another summary or an IN_REVIEW report; and so is one whose worker
 //     stalled or exited, once the worker writes a report.
+//     The environment of a WAITING or IN_REVIEW run with no agent's tab rests, a guest being stopped; the report of
+//     a WAITING one that rested once it was read is not read again until something starts its environment.
 //   - rex, for an IN_PROGRESS record with a dispatch marker (`pane` and `ws`), which no transition has moved
 //     since its dispatch, which package run asks about too: its pane gone, or no agent in it, is a worker that exited, and the
 //     item goes to WAITING, never DONE. A fresh dispatch's agent idle or done while still bearing
@@ -515,13 +517,13 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 		c.To, c.state, c.Pane = from.String(), from, rec.Pane
 		var reason string
 		if c.Tab, _, reason = g.closeTab(ctx, rec); reason == "" {
-			g.rest(ctx, p, rec)
+			g.rest(ctx, p, rec, environment.Unread)
 			p.moves = append(p.moves, c)
 			return
 		}
 		reasons = append(reasons, reason)
 	} else if rec.WS != "" && from == note.InReview {
-		g.rest(ctx, p, rec)
+		g.rest(ctx, p, rec, environment.Unread)
 	}
 	// A TODO record with a pane and no ws was prompted by a send (spec §9.1). Once rex no longer
 	// lists the pane, drop it so bosun can pick the record; a live pane is kept, whatever its
@@ -567,9 +569,10 @@ func (g *gatherer) item(ctx context.Context, p *Plan, rec *record.Record, extraR
 	}
 }
 
-// rest has the environment of rec's run, in review with no agent, hold nothing of the host for it.
-func (g *gatherer) rest(ctx context.Context, p *Plan, rec *record.Record) {
-	if why := g.deps().Rest(ctx, rec); why != "" {
+// rest has the environment of rec's run, in review or WAITING with no agent, hold nothing of the host for it.
+// read is as run.Deps.Rest has it.
+func (g *gatherer) rest(ctx context.Context, p *Plan, rec *record.Record, read environment.Reading) {
+	if why := g.deps().Rest(ctx, rec, read); why != "" {
 		p.warnings = append(p.warnings, why)
 	}
 }

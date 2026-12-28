@@ -592,7 +592,7 @@ func TestRestingGuest(t *testing.T) {
 	})
 	rest := func(want string) {
 		t.Helper()
-		if err := g.vm.Rest(t.Context(), c); err != nil {
+		if err := g.vm.Rest(t.Context(), c, environment.Unread); err != nil {
 			t.Fatal(err)
 		}
 		if m := g.guest(t); m.State != want {
@@ -619,7 +619,7 @@ func TestRestingGuest(t *testing.T) {
 			asked = true
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			if err := g.vm.Rest(ctx, c); err != nil {
+			if err := g.vm.Rest(ctx, c, environment.Unread); err != nil {
 				t.Errorf("rest during a collection: %v", err)
 			}
 			if m := g.guest(t); m.State != "running" {
@@ -633,6 +633,16 @@ func TestRestingGuest(t *testing.T) {
 	g.before = nil
 	rest("stopped")
 	rest("stopped")
+	work := g.vm.Collect(c)
+	if _, err := work.File(t.Context(), environment.Report, publish.MaxReportSize); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.vm.Rest(t.Context(), c, environment.AllRead); err != nil {
+		t.Fatal(err)
+	}
+	if rested, err := work.Rested(t.Context()); !rested || err != nil {
+		t.Errorf("rested %v, %v", rested, err)
+	}
 	if m := g.tart.Machine(foreignVM); m.State != "running" {
 		t.Errorf("the developer's machine is %s", m.State)
 	}
@@ -641,6 +651,12 @@ func TestRestingGuest(t *testing.T) {
 	g.fresh(t)
 	if m := g.guest(t); m.State != "running" || missing(filepath.Join(m.Home, "project", "done.txt")) {
 		t.Errorf("the next agent found %+v", m)
+	}
+	if _, err := g.tart.Run(t.Context(), command.Call{Path: vmtest.Tart, Args: []string{"stop", g.guest(t).Name}}); err != nil { // the host restarted
+		t.Fatal(err)
+	}
+	if rested, err := work.Rested(t.Context()); rested || err != nil {
+		t.Errorf("after another agent: rested %v, %v", rested, err)
 	}
 }
 
@@ -658,7 +674,7 @@ func TestNoRestWhileAnAgentIsStarted(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		if err := g.vm.Rest(ctx, CheckoutAt(res.Workspace)); err != nil {
+		if err := g.vm.Rest(ctx, CheckoutAt(res.Workspace), environment.Unread); err != nil {
 			t.Error(err)
 		}
 		if m := g.guest(t); m.State != want {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -279,5 +280,92 @@ func TestAHostileGuest(t *testing.T) {
 	tart.Edit(func(s *vmtest.State) { s.Exits = map[string]int{"cat": 255} })
 	if _, err := v.Collect(c).File(t.Context(), environment.Report, len(b)); err == nil || errors.As(err, new(*command.ExitError)) {
 		t.Errorf("err %v", err)
+	}
+}
+
+// A run that waits in a guest put to rest goes on in the same checkout once it is unblocked, and its next
+// report is read. One settled as it rests has its commits collected and its guest deleted.
+func TestRestedRunGoesOnOrIsSettled(t *testing.T) {
+	t.Parallel()
+	for _, unblock := range []bool{true, false} {
+		t.Run(map[bool]string{true: "unblocked", false: "settled"}[unblock], func(t *testing.T) {
+			t.Parallel()
+			e := newPubEnv(t)
+			tart, v, at := e.inGuest()
+			host, guest := e.ws, guestsOf(tart)[0]
+			e.ws = at
+			e.commit("main", "feat", map[string]string{"a.txt": "a\n"})
+			feat := strings.TrimSpace(e.do(e.git, "", "-C", at, "rev-parse", "feat"))
+			e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "question: which db?"})
+			tokens := filepath.Join(filepath.Dir(at), "run", "tokens")
+			if err := os.Remove(tokens); err != nil { // its agent took them, and is gone
+				t.Fatal(err)
+			}
+			settle := func() Result {
+				t.Helper()
+				res, err := e.rec.Settle(t.Context(), e.v.get("r-7"), nil, Ask{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return res
+			}
+			if res := settle(); res.Applied == nil || res.Applied.To != "WAITING" || res.Read == environment.AllRead {
+				t.Fatalf("settled %+v", res)
+			}
+			// The record names no environment, as only a run in a named one is rested by Deps.
+			if res := settle(); res.Read != environment.AllRead {
+				t.Fatalf("its report was not read: %+v", res)
+			}
+			// An agent that outlived its tab may write after the read, and end before the rest.
+			pid := filepath.Join(filepath.Dir(tokens), "pid")
+			e.write(pid, strconv.Itoa(os.Getpid())+"\n")
+			res := settle()
+			if err := os.Remove(pid); err != nil {
+				t.Fatal(err)
+			}
+			// Another's look, once it ended, says nothing of what this read found.
+			if _, err := e.rec.Settle(t.Context(), e.v.get("r-7"), nil, Ask{Probe: true}); err != nil {
+				t.Fatal(err)
+			}
+			named := e.v.get("r-7").Clone()
+			named.Environment = "box"
+			if why := e.rec.Rest(t.Context(), named, res.Read); res.Read == environment.AllRead || why != "" || tart.Machine(guest).State != "running" {
+				t.Fatalf("read %v, %q, and the guest is %s", res.Read, why, tart.Machine(guest).State)
+			}
+			if res = settle(); res.Read != environment.AllRead {
+				t.Fatalf("its report was not read: %+v", res)
+			}
+			if err := v.Rest(t.Context(), dispatch.CheckoutAt(host), res.Read); err != nil {
+				t.Fatal(err)
+			}
+			if m := tart.Machine(guest); m.State != "stopped" {
+				t.Fatalf("the guest is %s", m.State)
+			}
+			if res := settle(); res.Read == environment.AllRead || res.Settled || tart.Machine(guest).State != "stopped" {
+				t.Fatalf("settled %+v, and the guest is %s", res, tart.Machine(guest).State)
+			}
+
+			if !unblock {
+				e.ws = host
+				e.close(true)
+				if left := v.Remove(dispatch.CheckoutAt(host)); len(left) != 0 || len(guestsOf(tart)) != 0 {
+					t.Errorf("left %q, guests %q", left, guestsOf(tart))
+				}
+				if got := strings.TrimSpace(e.do(e.git, "", "--git-dir", filepath.Join(e.project, ".git"), "cat-file", "-t", feat)); got != "commit" {
+					t.Errorf("its commit is a %q in the project", got)
+				}
+				return
+			}
+			if _, err := v.Prepare(t.Context(), environment.Run{Checkout: dispatch.CheckoutAt(host), Harness: "box", Past: environment.PastNeeded}); err != nil {
+				t.Fatal(err)
+			}
+			if m := tart.Machine(guest); m.State != "running" || filepath.Join(m.Home, "project") != at {
+				t.Fatalf("its next agent is in %+v", m)
+			}
+			e.reportOf(publish.Report{State: publish.ReportWaiting, Summary: "stuck: no db"})
+			if res := settle(); res.Applied == nil || res.Applied.Summary != "stuck: no db" {
+				t.Errorf("its next report was not read: %+v", res)
+			}
+		})
 	}
 }

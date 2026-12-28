@@ -204,5 +204,12 @@ the implementation, and the developer's to confirm on its pull request:
   stays up and is not counted. It is not counted because those waits would then stop unattended dispatch. It stays up
   because the developer answers a question or a stuck run in the tab its agent still has, and because
   `IN_REVIEW` with no tab was the one long wait to settle, which keeps the rule simple. That is no safety constraint: the stop looks for an
-  agent in the guest itself, so it could serve a waiting run whose tab is closed. Until it does, these guests can pile up
-  without bound; a follow-up of [#754](https://github.com/firefly-engineering/quartermaster/issues/754) tracks that.
+  agent in the guest itself, so it could serve a waiting run whose tab is closed, as the next point has it do.
+- **So is the guest of a run that waits on the developer, once its tab is closed**
+  ([#762](https://github.com/firefly-engineering/quartermaster/issues/762)). It narrows the limit above: `refresh` stops the guest of a
+  `WAITING` run, in every phase, when its record has no `pane` or rex no longer lists it. What stays up, uncounted and without bound, is the guest of a run that waits with its
+  tab open, of one whose pane is on another machine, as this rex cannot say whether its tab is gone, of one with no `pane` whose new report is
+  refused, as only reading it again tells why, of one `IN_PROGRESS` that waits for its publisher or its review, which `refresh` reads to move it on, and of a
+  first implementation while it is reworked. `refresh` reads the report of most `WAITING` runs again at each pass, which would start such a guest
+  each time. So one stopped after its report was read is marked, and not started for that until something else starts it.
+  The mark, not the stopped state, says so: a guest that a restart of the host stopped may hold a report nobody has read.

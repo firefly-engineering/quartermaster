@@ -71,12 +71,18 @@ func (d Deps) RemoveCheckout(ctx context.Context, rec *record.Record, ws string)
 	return ""
 }
 
-// Rest has the environment of rec's run, published, give back what it holds of the host while no agent
+// Rest has the environment of rec's run, published or WAITING, give back what it holds of the host while no agent
 // works in it: a guest is stopped until a later agent, or a collection, starts it again. It returns why it
 // could not, "" when it did or need not. rec is the record as the caller judged it: one that changed since
 // may have an agent again, and is left to the next refresh. A dispatch that is only starting one has
 // written nothing on the record yet: the environment looks for it (environment.Environment.Rest).
-func (d Deps) Rest(ctx context.Context, rec *record.Record) (reason string) {
+//
+// read is Result.Read of a Settle that began with the agent's tab gone already. A run whose report is
+// read again by each refresh does not rest without it: its report may be one that nobody has taken in.
+func (d Deps) Rest(ctx context.Context, rec *record.Record, read environment.Reading) (reason string) {
+	if d.has(rec) && read != environment.AllRead {
+		return ""
+	}
 	run := dispatch.PlacedOf(rec, rec.WS)
 	if d.Store == nil || !environment.Named(run.Claimed) || d.Environment.Missing(run) != nil {
 		return ""
@@ -84,8 +90,8 @@ func (d Deps) Rest(ctx context.Context, rec *record.Record) (reason string) {
 	if now, err := d.Store.Get(rec.ID); err != nil || changed(rec, now) != "" {
 		return ""
 	}
-	if err := d.Environment.Rest(ctx, run); err != nil {
-		return fmt.Sprintf("%s: environment %q still holds memory for its run, which waits for its review or merge: %v; retried next refresh", rec.ID, run.Claimed, err)
+	if err := d.Environment.Rest(ctx, run, read); err != nil {
+		return fmt.Sprintf("%s: environment %q still holds memory for its run, which has no agent's tab: %v; retried next refresh", rec.ID, run.Claimed, err)
 	}
 	return ""
 }

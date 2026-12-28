@@ -14,7 +14,7 @@ type Runs interface {
 	// its reviewer's environment's.
 	Collect(c Placed) Collected
 	// Rest is Environment.Rest, for the environment of the run in c. An ErrNone when it has none.
-	Rest(ctx context.Context, c Placed) error
+	Rest(ctx context.Context, c Placed, read Reading) error
 	// Remove is Environment.Remove, for the environment of the run in c and for its reviewer's: once
 	// when they are the same.
 	Remove(c Placed) (left []string)
@@ -130,12 +130,12 @@ func (s Set) Collect(c Placed) Collected {
 }
 
 // Rest implements Runs.
-func (s Set) Rest(ctx context.Context, c Placed) error {
+func (s Set) Rest(ctx context.Context, c Placed, read Reading) error {
 	e, err := s.For(c)
 	if err != nil {
 		return err
 	}
-	return e.Rest(ctx, c.Checkout)
+	return e.Rest(ctx, c.Checkout, read)
 }
 
 // Remove implements Runs.
@@ -175,6 +175,8 @@ type uncollected struct{ err error }
 
 func (u uncollected) Store(context.Context) (Store, error)            { return Gone, u.err }
 func (u uncollected) Awake(context.Context) (bool, error)             { return false, u.err }
+func (u uncollected) Idle(context.Context) (bool, error)              { return false, u.err }
+func (u uncollected) Rested(context.Context) (bool, error)            { return false, u.err }
 func (u uncollected) Branches(context.Context) ([]string, error)      { return nil, u.err }
 func (u uncollected) Fetch(context.Context, string, ...string) error  { return u.err }
 func (u uncollected) File(context.Context, File, int) ([]byte, error) { return nil, u.err }

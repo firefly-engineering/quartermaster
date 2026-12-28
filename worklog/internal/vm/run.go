@@ -534,7 +534,10 @@ func (v VM) wake(ctx context.Context, c environment.Checkout, bound time.Duratio
 	case "":
 		return Guest{}, errNoGuest
 	case running:
-		address, err = v.answer(ctx, m.Name, nil, bound)
+		// Perhaps started by hand since it was put to rest.
+		if err = removeFile(v.restedMark(m.Name)); err == nil {
+			address, err = v.answer(ctx, m.Name, nil, bound)
+		}
 	default:
 		address, _, err = v.boot(ctx, m.Name, bound)
 	}
@@ -592,6 +595,12 @@ const inUse = 3
 // resting readies a guest to be stopped: Tart may do that with no shutdown.
 var resting = fmt.Sprintf(`if [ -e %s ] || kill -0 "$(cat %s 2>/dev/null)" 2>/dev/null; then exit %d; fi; sync`, tokens, pid, inUse)
 
+// foundAgent reports whether err is resting's, for an agent that is there.
+func foundAgent(err error) bool {
+	said := (*inside)(nil)
+	return errors.As(err, &said) && said.code == inUse
+}
+
 // occupied reports whether an agent is in m, a guest that is up, or about to be. When none is, what was
 // written there is on its disk.
 func (v VM) occupied(ctx context.Context, m machine, bound time.Duration) (bool, error) {
@@ -600,7 +609,7 @@ func (v VM) occupied(ctx context.Context, m machine, bound time.Duration) (bool,
 		return false, errors.New(publish.Printable(err.Error())) // what is quoted may be the guest's words
 	}
 	_, err = v.in(ctx, v.guest(m.Name, address), v.at.Bounds.Ask, nil, 0, resting)
-	if said := (*inside)(nil); errors.As(err, &said) && said.code == inUse {
+	if foundAgent(err) {
 		return true, nil
 	}
 	return false, err
@@ -638,7 +647,8 @@ func startLock(c environment.Checkout) string { return guestRun(c.Repo, c.Name) 
 // Rest implements environment.Environment: the guest is stopped, which gives its memory back, and reach
 // starts it again. One that does not answer is left running, as what it has may not be on its disk. So is
 // one whose lock, or whose start's, another holds, for which it does not wait: the next refresh asks again.
-func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
+// With AllRead, it is marked before it is stopped (restedMark).
+func (v VM) Rest(ctx context.Context, c environment.Checkout, read environment.Reading) error {
 	if err := v.able("tart", "ssh"); err != nil {
 		return err
 	}
@@ -663,10 +673,33 @@ func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
 	if busy, err := v.occupied(ctx, m, v.at.Bounds.Look); err != nil || busy {
 		return err
 	}
+	// One that is up may have a stale mark, when it was started by hand.
+	if err := removeFile(v.restedMark(m.Name)); err != nil {
+		return err
+	}
+	if read == environment.AllRead {
+		if err := v.markRested(m.Name); err != nil {
+			return err
+		}
+	}
 	if exited, ok := v.started.Load(m.Name); ok {
 		return v.powerOff(ctx, m.Name, exited.(<-chan error))
 	}
 	return v.stop(ctx, m.Name)
+}
+
+// restedMark is the file that tells the guest called name, stopped by Rest once its report was read, from one
+// that anything else stopped, as a restart of the host, whose report may be unread. The worklog removes it
+// before it starts the guest (boot). A start by hand leaves it, so it says nothing of a guest that is up, and
+// is removed once one is found so (wake, Rest).
+func (v VM) restedMark(name string) string { return filepath.Join(v.at.Dir, "rested", name) }
+
+func (v VM) markRested(name string) error {
+	mark := v.restedMark(name)
+	if err := os.MkdirAll(filepath.Dir(mark), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(mark, nil, 0o644)
 }
 
 // Remove implements environment.Environment: the guest is stopped and deleted, once. One that cannot be
@@ -716,6 +749,45 @@ func (w collected) Awake(ctx context.Context) (bool, error) {
 	all, err := w.v.list(ctx)
 	m := guestIn(all, w.c.Repo, w.c.Name)
 	return err == nil && (m.Name == "" || m.State == running), err
+}
+
+// Idle implements environment.Collected. No agent is in a guest that is not up.
+func (w collected) Idle(ctx context.Context) (bool, error) {
+	if err := w.v.able("tart"); err != nil {
+		return false, err
+	}
+	all, err := w.v.list(ctx)
+	if err != nil {
+		return false, err
+	}
+	if m := guestIn(all, w.c.Repo, w.c.Name); m.State != running {
+		return true, nil
+	}
+	_, err = w.ask(ctx, w.v.at.Bounds.Ask, 0, resting)
+	if foundAgent(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Rested implements environment.Collected.
+func (w collected) Rested(ctx context.Context) (bool, error) {
+	if err := w.v.able("tart"); err != nil {
+		return false, err
+	}
+	all, err := w.v.list(ctx)
+	if err != nil {
+		return false, err
+	}
+	m := guestIn(all, w.c.Repo, w.c.Name)
+	if m.Name == "" || m.State == running {
+		return false, nil
+	}
+	_, err = os.Stat(w.v.restedMark(m.Name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ask runs line in the run's guest. It gives the guest less time to answer than an agent's start does, as
@@ -789,16 +861,16 @@ func (w collected) Fetch(ctx context.Context, gitDir string, refspecs ...string)
 	return command.Failure("git", []string{"fetch"}, err)
 }
 
-// The statuses that readReport exits with, for what is there in the report's place.
+// The statuses that readReport exits with, for what is there in the report's place: NoReport for nothing.
 const (
-	notThere = iota + 3
+	NoReport = iota + 3
 	aSymlink
 	notRegular
 )
 
 // readReport prints the report.
 var readReport = fmt.Sprintf(`d=%s/%s f=%s/%s; [ ! -L "$d" ] && [ ! -L "$f" ] || exit %d; [ -e "$f" ] || exit %d; [ -f "$f" ] || exit %d; exec cat "$f"`,
-	project, publish.ReportDir, project, publish.ReportFile, aSymlink, notThere, notRegular)
+	project, publish.ReportDir, project, publish.ReportFile, aSymlink, NoReport, notRegular)
 
 // File implements environment.Collected: the report from the checkout's working directory, never from a
 // commit. No reviewer works in a guest.
@@ -815,7 +887,7 @@ func (w collected) File(ctx context.Context, f environment.File, limit int) ([]b
 	}
 	if said := (*inside)(nil); errors.As(err, &said) {
 		switch said.code {
-		case notThere:
+		case NoReport:
 			return nil, fs.ErrNotExist
 		case aSymlink:
 			return nil, environment.Symlink
