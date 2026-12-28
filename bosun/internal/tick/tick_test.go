@@ -487,6 +487,8 @@ func TestTickRenewalGap(t *testing.T) {
 	}{
 		"idle too long":       {pace("9m"), away, true},
 		"idle short enough":   {pace("8m"), away, false},
+		"probed too late":     {pace("8m") + "probe = \"5m\"\n", away, true},
+		"probed in time":      {pace("8m") + "probe = \"30s\"\n", away, false},
 		"timer too slow":      {"[backoff]\ntick = \"15m\"\n", away, true},
 		"timer not stated":    {"", away, false},
 		"no other machine":    {pace("30m"), `{"projects":[{"repo":"o/r","accounts":[]}]}`, false},

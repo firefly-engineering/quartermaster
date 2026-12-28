@@ -158,6 +158,7 @@ in
           active = lib.mkDefault (seconds cfg.activeInterval);
           idle = lib.mkDefault (seconds cfg.idleInterval);
           hold = lib.mkDefault (seconds cfg.activeHold);
+          probe = lib.mkDefault (seconds cfg.probeInterval);
         };
         programs.quartermaster.worklog.wakeFile = lib.mkIf paced wakeFile;
         xdg.configFile."quartermaster/bosun.toml" = lib.mkIf (cfg.settings != { }) {

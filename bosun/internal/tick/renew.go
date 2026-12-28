@@ -79,15 +79,15 @@ func (r *run) finish(ctx context.Context) error {
 }
 
 // checkGap raises the event of a config whose full ticks are too far apart for the runs that its projects may have
-// on other machines, and closes it once they are not. The timer's own interval is known by what [backoff] tick
-// says of it; one that nothing states is not judged.
+// on other machines, and closes it once they are not. The timer's own interval is known by what [pace] probe, or with
+// no [pace] [backoff] tick, says of it; one that nothing states is not judged.
 func (r *run) checkGap() {
 	if !hasPass(r.cfg) {
 		return // the worklog was not asked where the projects' runs go
 	}
 	var gap time.Duration
 	if r.cfg.Pace != nil {
-		_, gap, _ = r.cfg.Pace.Durations()
+		gap = r.cfg.Pace.Gap()
 	} else if r.cfg.Backoff.Tick != "" {
 		gap, _ = r.cfg.Backoff.Durations()
 	}

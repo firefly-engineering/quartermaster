@@ -61,22 +61,32 @@ type Set struct {
 // There is the environments of another machine.
 type There struct {
 	Host Environment // its bare host: of a run claimed in no environment
-	// ByName is that of each name configured, and Playpen of every other claim: the default playpen's, and a
-	// name the configuration no longer has, whose run is still to be collected and removed. Nil is none.
-	ByName  map[string]Environment
+	// Playpen is the default playpen there, of a run claimed in one with no name (BySandbox), and ByName that
+	// of each name configured. Nil is none.
 	Playpen Environment
+	ByName  map[string]Environment
 }
 
-// of is the environment of a run claimed in name; nil for none.
+// of is the environment of a run claimed in name; nil for none, as for a name the configuration no longer has:
+// no other takes its place (ADR 0032).
 func (t There) of(name string) Environment {
-	if name == "" || name == None {
+	switch name {
+	case "", None:
 		return t.Host
+	case BySandbox:
+		return t.Playpen
 	}
-	if e := t.ByName[name]; e != nil {
-		return e
-	}
-	return t.Playpen
+	return t.ByName[name]
 }
+
+// NoMachineError is a run's machine that the configuration no longer has, by its name: an ErrNone, as none of
+// that machine's environments is made.
+type NoMachineError string
+
+func (e NoMachineError) Error() string { return fmt.Sprintf("machine %q: %v", string(e), ErrNone) }
+
+// Unwrap is ErrNone.
+func (e NoMachineError) Unwrap() error { return ErrNone }
 
 var _ Environments = Set{}
 
@@ -114,11 +124,14 @@ func (s Set) For(c Placed) (Environment, error) {
 		if s.Name != nil {
 			claimed = s.Name(c.Repo, claimed)
 		}
-		e := s.Elsewhere[c.Machine].of(claimed)
-		if e == nil {
-			return nil, fmt.Errorf("machine %q: %w", c.Machine, ErrNone)
+		there, ok := s.Elsewhere[c.Machine]
+		if !ok {
+			return nil, NoMachineError(c.Machine)
 		}
-		return e, nil
+		if e := there.of(claimed); e != nil {
+			return e, nil
+		}
+		return nil, fmt.Errorf("environment %q on machine %q: %w", claimed, c.Machine, ErrNone)
 	}
 	own, _ := s.names(c)
 	return s.Named(own)

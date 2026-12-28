@@ -404,7 +404,7 @@ A recorded name the config no longer has is refused: no other environment takes 
 started, its report is not read, its changes are not published and its checkout is not removed. `refresh`
 warns of it once per environment, naming the record, the environment and what is held up (the report, the changes
 and the checkout of an open run, the checkout alone of any other), until the table is back or a new dispatch
-replaces the run.
+replaces the run. So it is on another machine too, where such a run's tokens are not renewed either, and `worklog renew` says so.
 
 A record with no `environment`, from before the key, has its run follow the config as it is. When the config
 no longer sandboxes such a run, or the recorded environment of any is made `kind = "host"`, its report is not

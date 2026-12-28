@@ -566,7 +566,7 @@ func MachineRenewalFailed(machine, item, reason string) Event {
 // RenewalTooSlow is the event of full ticks coming gap apart, by the config, where they must be less than limit
 // apart for the tokens of runs on other machines, which project repo may have. It belongs to no project: its record has no repo.
 func RenewalTooSlow(gap, limit time.Duration, repo string) Event {
-	return Event{Kind: RenewalGap, Title: fmt.Sprintf("bosun's full ticks are %s apart and runs of %s may go to another machine, where their tokens can expire between two; set [pace] idle, or the timer's interval, under %s",
+	return Event{Kind: RenewalGap, Title: fmt.Sprintf("bosun's full ticks are %s apart and runs of %s may go to another machine, where their tokens can expire between two; set [pace] idle and probe, added up, or the timer's interval with no [pace], under %s",
 		gap, line(repo, 60), limit)}
 }
 

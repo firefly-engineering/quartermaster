@@ -68,8 +68,9 @@ next tick is counted from there.
   tried again by the next tick. It does not fail the tick; a `worklog renew` that cannot run does.
 - The time between two full ticks must be less than what a token has left when it is due: half its life, 30 minutes for one of an hour. A
   minter may also give a token it had already: `playpen-minter-agy` takes a new one only once 10 minutes remain. So keep a [`[pace]`](#pace)
-  `idle`, or a timer with no `[pace]`, under 9 minutes: the tenth is for the end of a tick and a timer that fires late. A tick that finds it longer, while the pool of a project has another machine, raises a
-  `renewal-gap` [event](#events). With no `[pace]` it goes by [`[backoff] tick`](#backoff), which the home-manager module sets to the
+  `idle` plus its `probe`, or the interval of a timer with no `[pace]`, under 9 minutes: the tenth is for the end of a tick and a timer that fires late.
+  The probe interval counts because a full tick starts only as the timer fires, up to that much after `idle` has passed. A tick that finds it longer, while the pool of a project has another machine, raises a
+  `renewal-gap` [event](#events). With no `probe` in the table it goes by `idle` alone. With no `[pace]` it goes by [`[backoff] tick`](#backoff), which the home-manager module sets to the
   timer's interval, and says nothing when that is unset.
 - With no timer nothing is renewed, and such a run's requests fail once its first tokens expire. `worklog renew` by hand
   does the same as a tick.
@@ -86,9 +87,12 @@ firing decides from local state whether to run a full tick
 active = "60s"   # between full ticks while things are changing
 idle = "5m"      # between full ticks otherwise; at least active
 hold = "15m"     # how long after the last change bosun stays active
+probe = "30s"    # how often the timer fires; optional
 ```
 
-The three keys are Go durations, have no default and are stated together. Without the table
+The keys are Go durations with no default, and the first three are stated together. `probe` changes no pace: bosun cannot see
+its timer's interval, and needs it only to tell whether full ticks come often enough for the
+[tokens on other machines](#tokens-on-other-machines). With a timer of your own, set it to that timer's interval. Without the table
 every firing is a full tick and there is no wake. The home-manager module writes the table from
 its [pace options](#packaging).
 
@@ -1544,7 +1548,7 @@ bosun's output (stdout and stderr, `tick.log` under a timer) has it too, as befo
 | `machine-silent-<machine>` | `bosun-machine-silent-<machine>` | another machine did not answer the tick's `worklog note refresh`, which left its records as they were; closed once it answers. One per machine, which belongs to no project: its record has no repo. `<machine>` is sanitised as `<project>` is | `machine shirka does not answer: <reason>; its records stay as they were and it takes no work, bring it back, the next tick asks again` |
 | `machine-preflight-<machine>` | `bosun-machine-preflight-<machine>` | a machine lacks something its table declares ([preflight](#preflight)). One per machine, as above | `machine shirka fails its preflight: nix: nix not found on PATH there; work that needs it goes to another machine or waits, fix it, the next tick checks again` |
 | `machine-renewal-<machine>` | `bosun-machine-renewal-<machine>` | the [tokens](#tokens-on-other-machines) of a run on the machine are due and could not be renewed; closed by the first tick that leaves none due. One per machine, as above | `the tokens of r-7 on machine shirka are not renewed: <reason>; its agent stops once they expire, fix it, the next tick tries again` |
-| `renewal-gap` | `bosun-renewal-gap` | full ticks are 9 minutes apart or more by the config, too far to renew the [tokens](#tokens-on-other-machines) of runs on other machines in time, and a project's pool has another machine; closed by the first tick that finds either otherwise. One for the config, which belongs to no project: its record has no repo | `bosun's full ticks are 15m0s apart and runs of o/r may go to another machine, where their tokens can expire between two; set [pace] idle, or the timer's interval, under 9m0s` |
+| `renewal-gap` | `bosun-renewal-gap` | full ticks are 9 minutes apart or more by the config, too far to renew the [tokens](#tokens-on-other-machines) of runs on other machines in time, and a project's pool has another machine; closed by the first tick that finds either otherwise. One for the config, which belongs to no project: its record has no repo | `bosun's full ticks are 15m0s apart and runs of o/r may go to another machine, where their tokens can expire between two; set [pace] idle and probe, added up, or the timer's interval with no [pace], under 9m0s` |
 | `stale-<id>` | `bosun-stale-<id>-<project>` | a ready issue has been [skipped for the same unexpected reason](#stale-skips) for longer than `[dispatch] stale_after`; one per issue, `<id>` being the id its record has | `bosun has skipped o/r#7 since 2026-12-24 09:00 UTC: ^r-7 is a TODO triage record, not an issue; fix the cause, or start the issue yourself` |
 | `stalls` | `bosun-stalls-<project>` | the project's triage stopped: [2 triages in a row](#the-circuit-breaker) ended stalled with no comment | `bosun stopped triaging o/r, 2 triages in a row stalled with no comment; see what their agents say, then close this to try one again` |
 | `template` | `bosun-template-<project>` | the project's work, a dispatch or the rework, response or rebase of a run, waits for its environment to be [prepared for it](#caps) | ``work in o/r waits: environment box is not prepared for it; run `worklog environment prepare box o/r`, the next tick retries`` |
