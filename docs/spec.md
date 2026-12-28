@@ -1334,8 +1334,12 @@ the pulse, each configured account's budget shows its name (and, for a kept read
 by one line per window in columns aligned across all accounts: the window's name, a block-character bar
 (eighths for the partial cell, scaled to the pane's width between a minimum and a maximum) with a pace
 mark at the elapsed share, the percentage used, the time until reset in at most two units (empty when
-unknown), and `over pace` when the window is ahead of pace; colour carries only the account's pulse
-verdict, and an account whose usage could not be read shows its name and why with no bar. The arrows or `j`/`k` move between rows,
+unknown), and `past the mark` when the window's share used exceeds its elapsed share (which compares
+directly against the elapsed-time mark and differs from the account's `ahead of pace` verdict, where
+`quota.Evaluate` allows `pace_margin` and `grace`, [ADR 0020]). A window whose reset has passed since
+the reading shows `reset since the reading` with no bar. Colour carries only the account's pulse
+verdict, and an account whose usage could not be read shows its name and why on indented lines wrapped
+to the pane's width, with no bar (a kept reading whose last read failed shows that reason the same way). The arrows or `j`/`k` move between rows,
 tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
 its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
 back, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.

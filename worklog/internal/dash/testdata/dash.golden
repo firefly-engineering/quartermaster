@@ -3,12 +3,13 @@ Pipeline: 1/4 agents running · 1 queued · 2 in review
 On you: 3 waiting · 3 quick · 1 deep
 Budgets (2026-12-20 08:59 UTC):
   work, ahead of pace (kept 5m old)
-    5h      ██████████│█▍░░░░░░░   62%  2h 30m  over pace
-    weekly  ███████████████│████  100%  1d 9h   over pace
+    5h      ██████████│█▍░░░░░░░   62%  2h 30m  past the mark
+    weekly  ███████████████│████  100%  1d 9h   past the mark
   antigravity (Claude and GPT models)
     weekly  ██▊│░░░░░░░░░░░░░░░░   14%  4d 15h
     5h      ░░░░░░░░░░░░░░░░░░░░    0%
-  agy (Gemini Models): unknown, agy not found
+  agy (Gemini Models): unknown
+    agy not found
 
 == Waiting on you: 3 ==
   ⏳ Which way to go?  [discuss] [answer]

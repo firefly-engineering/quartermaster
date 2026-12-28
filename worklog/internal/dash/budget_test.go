@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/viewmodel"
 )
 
@@ -102,6 +103,12 @@ func TestShortDuration(t *testing.T) {
 
 func TestBudgetsFitAt80Columns(t *testing.T) {
 	t.Parallel()
+	// Real message produced by quota.Meter when no claude reading is kept (~100 cells on one line).
+	noReading := (quota.Meter{}).Budget(t.Context(), quota.Account{Name: "claude", Kind: quota.KindClaude}).Why
+	if !strings.Contains(noReading, "worklog quota record --account claude") {
+		t.Fatalf("unexpected quota.Meter message: %q", noReading)
+	}
+	failedMsg := "reading usage failed: token_command claude-token: usage endpoint answered HTTP 401"
 	m := viewmodel.Model{
 		Pulse: viewmodel.Pulse{
 			At: now.Add(-time.Minute),
@@ -110,6 +117,7 @@ func TestBudgetsFitAt80Columns(t *testing.T) {
 					Account: "work",
 					Over:    true,
 					Taken:   now.Add(-5 * time.Minute),
+					Failed:  failedMsg,
 					Windows: []viewmodel.Use{
 						{Name: "5h", Used: 0.62, Elapsed: 0.50, Reset: now.Add(2*time.Hour + 30*time.Minute)},
 						{Name: "weekly", Used: 1.0, Elapsed: 0.75, Reset: now.Add(33 * time.Hour)},
@@ -123,24 +131,54 @@ func TestBudgetsFitAt80Columns(t *testing.T) {
 						{Name: "5h", Used: 0},
 					},
 				},
+				{Account: "claude", Unknown: noReading},
 				{Account: "agy", Pool: "Gemini Models", Unknown: "agy not found"},
 			},
 		},
 	}
 	at80 := pageOf(m, now, 80).lines
-	unlimited := pageOf(m, now, 0).lines
-	if len(at80) != len(unlimited) {
-		t.Fatalf("line count at 80 (%d) != unlimited (%d)", len(at80), len(unlimited))
+	var joined strings.Builder
+	for i, l := range at80 {
+		if strings.Contains(l.text, "\n") {
+			t.Errorf("line %d wraps internally: %q", i, l.text)
+		}
+		if w := ansi.StringWidth(l.text); w > 80 {
+			t.Errorf("line %d exceeds 80 cells (%d): %q", i, w, l.text)
+		}
+		if strings.Contains(l.text, "…") {
+			t.Errorf("line %d was cut at 80: %q", i, l.text)
+		}
+		if joined.Len() > 0 {
+			joined.WriteByte(' ')
+		}
+		joined.WriteString(strings.TrimSpace(l.text))
 	}
-	for i := range at80 {
-		if strings.Contains(at80[i].text, "\n") {
-			t.Errorf("line %d wraps: %q", i, at80[i].text)
+	// Wrapped reason lines keep every token of both long messages, never cut.
+	flat := joined.String()
+	for _, want := range []string{noReading, failedMsg} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("80-column output dropped text from %q:\n%s", want, flat)
 		}
-		if w := ansi.StringWidth(at80[i].text); w > 80 {
-			t.Errorf("line %d exceeds 80 cells (%d): %q", i, w, at80[i].text)
+	}
+	// Every bar line at 80 matches the unlimited-width bar line.
+	unlimited := pageOf(m, now, 0).lines
+	var bars80, barsUnlimited []string
+	for _, l := range at80 {
+		if strings.Contains(l.text, "%") {
+			bars80 = append(bars80, l.text)
 		}
-		if at80[i].text != unlimited[i].text {
-			t.Errorf("line %d cut at 80:\n got: %q\nwant: %q", i, at80[i].text, unlimited[i].text)
+	}
+	for _, l := range unlimited {
+		if strings.Contains(l.text, "%") {
+			barsUnlimited = append(barsUnlimited, l.text)
+		}
+	}
+	if len(bars80) != len(barsUnlimited) {
+		t.Fatalf("bar line count at 80 (%d) != unlimited (%d)", len(bars80), len(barsUnlimited))
+	}
+	for i := range bars80 {
+		if bars80[i] != barsUnlimited[i] {
+			t.Errorf("bar line %d differs at 80:\n got: %q\nwant: %q", i, bars80[i], barsUnlimited[i])
 		}
 	}
 }
@@ -172,7 +210,7 @@ func TestBudgetsColorAndNoColor(t *testing.T) {
 	read := func() (viewmodel.In, []error, error) { return in, nil, nil }
 	clock := func() time.Time { return now }
 
-	// Plain / NO_COLOR: no escape codes, and over-pace window is marked in text while under-pace is not.
+	// Plain / NO_COLOR: no escape codes, and past-the-mark window is marked in text while under-mark is not.
 	plainModel := started(t, Options{Read: read, Now: clock, Width: 80, Height: 24, Color: false})
 	plainScreen := plainModel.screenText()
 	if strings.Contains(plainScreen, "\x1b") {
@@ -187,11 +225,11 @@ func TestBudgetsColorAndNoColor(t *testing.T) {
 			underLine = l
 		}
 	}
-	if !strings.Contains(overLine, "over pace") {
-		t.Errorf("over-pace window lacks text marker: %q", overLine)
+	if !strings.Contains(overLine, "past the mark") {
+		t.Errorf("past-the-mark window lacks text marker: %q", overLine)
 	}
-	if strings.Contains(underLine, "over pace") {
-		t.Errorf("under-pace window marked over pace: %q", underLine)
+	if strings.Contains(underLine, "past the mark") {
+		t.Errorf("under-mark window marked past the mark: %q", underLine)
 	}
 
 	// Colour: account verdict drives line colour (green on pace, yellow over pace, dim unknown).
@@ -254,8 +292,8 @@ func TestBudgetsKeptReadingAndEmptyWindows(t *testing.T) {
 	got := b.String()
 	for _, want := range []string{
 		"  kept-only (kept 15m old)\n",
-		"  kept-failed (kept 15m old; HTTP 401)\n",
-		"  legacy-failed (kept reading; timeout)\n",
+		"  kept-failed (kept 15m old)\n    HTTP 401\n",
+		"  legacy-failed (kept reading)\n    timeout\n",
 		"  idle: no window used\n",
 	} {
 		if !strings.Contains(got, want) {
@@ -269,5 +307,46 @@ func TestBudgetsKeptReadingAndEmptyWindows(t *testing.T) {
 	}
 	if !strings.Contains(later.String(), "  kept-only (kept 1h 15m old)\n") {
 		t.Errorf("age did not advance with clock:\n%s", later.String())
+	}
+}
+
+func TestBudgetsWindowResetPassed(t *testing.T) {
+	t.Parallel()
+	m := viewmodel.Model{
+		Pulse: viewmodel.Pulse{
+			At: now.Add(-2 * time.Hour),
+			Budgets: []viewmodel.Budget{
+				{
+					Account: "work",
+					Over:    true,
+					Windows: []viewmodel.Use{
+						{Name: "5h", Used: 0.90, Elapsed: 0.50, Reset: now.Add(-10 * time.Minute)},
+						{Name: "exact", Used: 0.80, Elapsed: 0.50, Reset: now},
+						{Name: "weekly", Used: 0.14, Elapsed: 0.18, Reset: now.Add(111 * time.Hour)},
+					},
+				},
+			},
+		},
+	}
+	var b strings.Builder
+	for _, l := range pageOf(m, now, 80).lines {
+		b.WriteString(l.text + "\n")
+	}
+	got := b.String()
+	for _, want := range []string{
+		"    5h      reset since the reading\n",
+		"    exact   reset since the reading\n",
+		"    weekly  ██▊│░░░░░░░░░░░░░░░░   14%  4d 15h\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if strings.Contains(line, "reset since the reading") {
+			if strings.ContainsAny(line, "█░│%") || strings.Contains(line, "past the mark") || strings.Contains(line, "0m") {
+				t.Errorf("reset-passed window still shows stale bar or marker: %q", line)
+			}
+		}
 	}
 }

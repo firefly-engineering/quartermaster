@@ -8,7 +8,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 )
 
-func TestUseOverPace(t *testing.T) {
+func TestUsePastMark(t *testing.T) {
 	t.Parallel()
 	reset := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
 	tests := []struct {
@@ -16,19 +16,42 @@ func TestUseOverPace(t *testing.T) {
 		use  Use
 		want bool
 	}{
-		{"under pace", Use{Name: "weekly", Used: 0.14, Elapsed: 0.18, Reset: reset}, false},
-		{"at pace", Use{Name: "5h", Used: 0.5, Elapsed: 0.5, Reset: reset}, false},
-		{"over pace", Use{Name: "5h", Used: 0.62, Elapsed: 0.5, Reset: reset}, true},
+		{"under mark", Use{Name: "weekly", Used: 0.14, Elapsed: 0.18, Reset: reset}, false},
+		{"at mark", Use{Name: "5h", Used: 0.5, Elapsed: 0.5, Reset: reset}, false},
+		{"past mark", Use{Name: "5h", Used: 0.62, Elapsed: 0.5, Reset: reset}, true},
 		{"zero with reset", Use{Name: "5h", Used: 0, Elapsed: 0.2, Reset: reset}, false},
-		{"full over pace", Use{Name: "weekly", Used: 1, Elapsed: 0.75, Reset: reset}, true},
+		{"full past mark", Use{Name: "weekly", Used: 1, Elapsed: 0.75, Reset: reset}, true},
 		{"full at end of window", Use{Name: "weekly", Used: 1, Elapsed: 1, Reset: reset}, false},
 		{"no reset time", Use{Name: "5h", Used: 0.5, Elapsed: 0}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tt.use.OverPace(); got != tt.want {
-				t.Errorf("OverPace() = %v, want %v", got, tt.want)
+			if got := tt.use.PastMark(); got != tt.want {
+				t.Errorf("PastMark() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUseResetPassed(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		use  Use
+		want bool
+	}{
+		{"no reset time", Use{Name: "5h", Used: 0}, false},
+		{"future reset", Use{Name: "5h", Used: 0.62, Elapsed: 0.5, Reset: now.Add(time.Second)}, false},
+		{"at reset", Use{Name: "5h", Used: 0.62, Elapsed: 0.5, Reset: now}, true},
+		{"past reset", Use{Name: "5h", Used: 0.62, Elapsed: 0.5, Reset: now.Add(-time.Minute)}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.use.ResetPassed(now); got != tt.want {
+				t.Errorf("ResetPassed() = %v, want %v", got, tt.want)
 			}
 		})
 	}

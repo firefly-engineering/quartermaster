@@ -297,18 +297,34 @@ func resetIn(reset, now time.Time) string {
 	return shortDuration(reset.Sub(now))
 }
 
-// keptNote describes a kept reading's age and any read failure, "" for a live reading.
+// keptNote describes a kept reading's age, "" for a live reading.
 func keptNote(b viewmodel.Budget, now time.Time) string {
 	switch {
-	case !b.Taken.IsZero() && b.Failed != "":
-		return "kept " + shortDuration(now.Sub(b.Taken)) + " old; " + b.Failed
 	case !b.Taken.IsZero():
 		return "kept " + shortDuration(now.Sub(b.Taken)) + " old"
 	case b.Failed != "":
-		return "kept reading; " + b.Failed
+		return "kept reading"
 	default:
 		return ""
 	}
+}
+
+// wrapIndented cleans text and breaks it across lines prefixed with prefix so each fits within
+// width cells; a width of 0 or less does not wrap.
+func wrapIndented(prefix, text string, width int) []string {
+	text = clean(text)
+	if text == "" {
+		return nil
+	}
+	inner := width - ansi.StringWidth(prefix)
+	if width <= 0 || inner <= 0 {
+		return []string{prefix + text}
+	}
+	var out []string
+	for _, part := range strings.Split(wrap(text, inner), "\n") {
+		out = append(out, prefix+strings.TrimRight(part, " "))
+	}
+	return out
 }
 
 // budgetStyle is the colour of b's lines, carrying only the pulse's verdict for that account.
@@ -355,7 +371,9 @@ func budgetLines(budgets []viewmodel.Budget, now time.Time, width int) []line {
 		}
 		for _, w := range b.Windows {
 			nameW = max(nameW, ansi.StringWidth(clean(w.Name)))
-			resetW = max(resetW, ansi.StringWidth(resetIn(w.Reset, now)))
+			if !w.ResetPassed(now) {
+				resetW = max(resetW, ansi.StringWidth(resetIn(w.Reset, now)))
+			}
 		}
 	}
 	var out []line
@@ -366,7 +384,10 @@ func budgetLines(budgets []viewmodel.Budget, now time.Time, width int) []line {
 			head += " (" + b.Pool + ")"
 		}
 		if b.Unknown != "" {
-			out = append(out, line{text: gutter + clean(head+": unknown, "+b.Unknown), style: st, row: -1})
+			out = append(out, line{text: gutter + clean(head+": unknown"), style: st, row: -1})
+			for _, l := range wrapIndented(winIndent, b.Unknown, width) {
+				out = append(out, line{text: l, style: st, row: -1})
+			}
 			continue
 		}
 		if b.Over {
@@ -379,31 +400,39 @@ func budgetLines(budgets []viewmodel.Budget, now time.Time, width int) []line {
 			head += " (" + note + ")"
 		}
 		out = append(out, line{text: gutter + clean(head), style: st, row: -1})
+		if b.Failed != "" {
+			for _, l := range wrapIndented(winIndent, b.Failed, width) {
+				out = append(out, line{text: l, style: st, row: -1})
+			}
+		}
 		for _, w := range b.Windows {
 			name := clean(w.Name)
-			pct := fmt.Sprintf("%3.0f%%", min(max(w.Used, 0), 1)*100)
-			bar := quotaBar(w.Used, w.Elapsed, !w.Reset.IsZero(), barW)
-			reset := resetIn(w.Reset, now)
-
 			var sb strings.Builder
 			sb.WriteString(winIndent)
 			sb.WriteString(name)
 			sb.WriteString(strings.Repeat(" ", nameW-ansi.StringWidth(name)))
 			sb.WriteString(colGap)
+			if w.ResetPassed(now) {
+				sb.WriteString("reset since the reading")
+				out = append(out, line{text: sb.String(), style: st, row: -1})
+				continue
+			}
+			pct := fmt.Sprintf("%3.0f%%", min(max(w.Used, 0), 1)*100)
+			bar := quotaBar(w.Used, w.Elapsed, !w.Reset.IsZero(), barW)
+			reset := resetIn(w.Reset, now)
+
 			sb.WriteString(bar)
 			sb.WriteString(colGap)
 			sb.WriteString(pct)
-			if reset != "" || w.OverPace() {
-				if reset != "" || resetW > 0 {
-					sb.WriteString(colGap)
-					sb.WriteString(reset)
-				}
-				if w.OverPace() {
+			if reset != "" {
+				sb.WriteString(colGap)
+				sb.WriteString(reset)
+				if w.PastMark() {
 					if pad := resetW - ansi.StringWidth(reset); pad > 0 {
 						sb.WriteString(strings.Repeat(" ", pad))
 					}
 					sb.WriteString(colGap)
-					sb.WriteString("over pace")
+					sb.WriteString("past the mark")
 				}
 			}
 			out = append(out, line{text: sb.String(), style: st, row: -1})

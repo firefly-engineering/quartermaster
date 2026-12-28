@@ -157,6 +157,56 @@ func TestTickPulseCarriesKeptTaken(t *testing.T) {
 	f.calls.want(t, `{"account":"claude","taken":"2026-12-19T11:55:00Z","windows":[{"name":"5h","used":0.25,"elapsed":0.5,"reset":"2026-12-19T14:30:00Z"}]}`)
 }
 
+// TestQuotaLogReusesLiveReading: a second Budget call for the same account+pool later in the same
+// tick returns the live reading already taken (Source live, Age 0, Taken zero) rather than a
+// sub-minute kept-reading cache hit, while keeping distinct pools separate.
+func TestQuotaLogReusesLiveReading(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(150 * time.Minute)
+	var runs int
+	m := quota.Meter{
+		Dir: t.TempDir(),
+		Now: func() time.Time { return now },
+		Claude: map[string]quota.Runner{
+			"claude": {
+				Source: quota.SourceUsageCommand,
+				Run: func(context.Context) ([]byte, error) {
+					runs++
+					return statusLine(25, reset), nil
+				},
+			},
+		},
+		Agy: func(context.Context) ([]byte, error) {
+			return []byte(`{"command":{"name":"usage","data":{"groups":[` +
+				`{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.8,"reset_time":"` + reset.Format(time.RFC3339) + `"}]},` +
+				`{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":0.3,"reset_time":"` + reset.Format(time.RFC3339) + `"}]}` +
+				`]}}}`), nil
+		},
+	}
+	ql := newQuotaLog(m)
+	claudeAcct := quota.Account{Name: "claude", Kind: quota.KindClaude}
+	first := ql.Budget(t.Context(), claudeAcct)
+	now = now.Add(10 * time.Second)
+	second := ql.Budget(t.Context(), claudeAcct)
+	if runs != 1 {
+		t.Errorf("command ran %d times, want 1", runs)
+	}
+	if second.Source != quota.SourceUsageCommand || !second.Taken.IsZero() || second.Age != 0 {
+		t.Errorf("second call = {Source:%q Taken:%v Age:%v}, want live reading with zero Taken and Age",
+			second.Source, second.Taken, second.Age)
+	}
+	if first.Source != second.Source || len(second.Windows) != 1 {
+		t.Errorf("first=%+v second=%+v", first, second)
+	}
+	// Distinct antigravity pools of the same account remain separate.
+	gem := ql.Budget(t.Context(), quota.Account{Name: "antigravity", Kind: quota.KindAntigravity, Pool: "Gemini Models"})
+	cg := ql.Budget(t.Context(), quota.Account{Name: "antigravity", Kind: quota.KindAntigravity, Pool: "Claude and GPT models"})
+	if len(gem.Windows) != 1 || len(cg.Windows) != 1 || gem.Windows[0].Used == cg.Windows[0].Used {
+		t.Errorf("pools collided: gem=%+v cg=%+v", gem.Windows, cg.Windows)
+	}
+}
+
 func TestTickUsageCommandNonClaudeRefused(t *testing.T) {
 	t.Parallel()
 	f := setup(t, meTOML+"[account.gem]\nusage_command = [\"fetch\"]\n")
