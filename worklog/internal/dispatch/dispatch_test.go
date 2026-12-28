@@ -1461,8 +1461,8 @@ func (b *box) Named(name string) (environment.Environment, error) { return b.now
 func (b *box) Collect(c environment.Placed) environment.Collected { return b.now().Collect(c) }
 func (b *box) Remove(c environment.Placed) []string               { return b.now().Remove(c) }
 func (b *box) Missing(c environment.Placed) error                 { return b.now().Missing(c) }
-func (b *box) Rest(ctx context.Context, c environment.Placed) error {
-	return b.now().Rest(ctx, c)
+func (b *box) Rest(ctx context.Context, c environment.Placed, read environment.Reading) error {
+	return b.now().Rest(ctx, c, read)
 }
 
 // inEnvironment makes the fixture's harness a claude one that runs in a fake environment, with

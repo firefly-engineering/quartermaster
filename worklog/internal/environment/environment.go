@@ -49,8 +49,10 @@ type Environment interface {
 	// Rest gives back what the environment holds of the host for the run in c, as a guest's memory, while
 	// nobody works in it, and nothing of its work: the next Prepare or Collect takes it again. It does
 	// nothing when there is nothing to give back, or when it finds an agent there, or one between its
-	// Prepare and its Launch.Started, or when a Collect is reading there: it waits for neither.
-	Rest(ctx context.Context, c Checkout) error
+	// Prepare and its Launch.Started, or when a Collect is reading there: it waits for neither. With AllRead,
+	// what it stops is as Collected.Rested tells, until something starts it again. It takes the caller's word
+	// for that: Collected.Idle is how the caller knows.
+	Rest(ctx context.Context, c Checkout, read Reading) error
 	// Remove deletes what the environment keeps of the finished run in c, which it need not know,
 	// once the checkout itself is gone, or of a run that moved to another environment with its work. It
 	// returns what it could not, one line each, each completing "the checkout is removed but ". An
@@ -184,6 +186,17 @@ func (e *NotReadyError) Error() string {
 		vocab.EnvironmentNotReady, e.Environment, e.Lacks, first, e.Environment, e.Repo)
 }
 
+// Reading is what the caller of Rest knows of the run's report.
+type Reading bool
+
+const (
+	// Unread is a report that may have to be read yet.
+	Unread Reading = false
+	// AllRead is one read after Collected.Idle said true, with nothing of it left to take in: no later look
+	// needs to start the environment again for it.
+	AllRead Reading = true
+)
+
 // Collected is a run's work as it leaves the environment, its commits and the files its stages
 // leave, each by transfer: the caller is given no path to them, so an environment that shares no
 // directory with the host can hand them over too. All of it is the agents', hostile input: nothing
@@ -194,6 +207,13 @@ type Collected interface {
 	// Awake reports whether the work can be read as things are: when it is false, Branches, Fetch and File
 	// first start what the environment keeps it in.
 	Awake(ctx context.Context) (bool, error)
+	// Idle reports whether no agent is there, nor one between its Prepare and its Launch.Started: what File
+	// reads after a true is then the last there is, until another Prepare. An agent may outlive its tab. It
+	// starts nothing. An environment whose Rest does nothing need not look, and says false.
+	Idle(ctx context.Context) (bool, error)
+	// Rested reports whether the work is as the last report read left it: Rest stopped what holds it, told
+	// AllRead, and nothing was started there since. It starts nothing.
+	Rested(ctx context.Context) (bool, error)
 	// Branches names the branches the run has, a jj bookmark being one.
 	Branches(ctx context.Context) ([]string, error)
 	// Fetch copies the commits of a run with a store of its own into the caller's repository, whose

@@ -722,3 +722,79 @@ func isNotReady(err error) bool {
 	_, ok := errors.AsType[*environment.NotReadyError](err)
 	return ok
 }
+
+// A guest is at rest only while it is stopped by Rest, told that its report was read. One that anything
+// else stopped, or that was started since, by a collection or by hand, may hold a report nobody read.
+func TestRestedGuest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.build(t, "o/r")
+	g, err := f.vm.StartGuest(t.Context(), "o/r", "issue-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := environment.Checkout{Repo: "o/r", Name: "issue-1"}
+	work := f.vm.Collect(c)
+	is := func(when, state string, want bool) {
+		t.Helper()
+		if got, err := work.Rested(t.Context()); err != nil || got != want {
+			t.Errorf("%s: rested %v, %v", when, got, err)
+		}
+		if m := f.Machine(g.Name); m.State != state {
+			t.Errorf("%s: the guest is %q, want %s", when, m.State, state)
+		}
+	}
+	rest := func(read environment.Reading) {
+		t.Helper()
+		if err := f.vm.Rest(t.Context(), c, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() {
+		t.Helper()
+		if _, err := work.File(t.Context(), environment.Report, 1<<10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := func() { // as a restart of the host does
+		t.Helper()
+		if _, err := f.Run(t.Context(), command.Call{Path: vmtest.Tart, Args: []string{"stop", g.Name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is("started", "running", false)
+	stop()
+	is("the host restarted", "stopped", false)
+	read()
+	rest(environment.Unread)
+	is("its report was not read", "stopped", false)
+	read()
+	rest(environment.AllRead)
+	is("at rest", "stopped", true)
+	rest(environment.Unread)
+	is("asked to rest again", "stopped", true)
+	read()
+	is("read again", "running", false)
+	stop()
+	is("the host restarted after that", "stopped", false)
+
+	read()
+	rest(environment.AllRead)
+	if _, err := f.Start(command.Call{Path: vmtest.Tart, Args: []string{"run", g.Name}}, filepath.Join(t.TempDir(), "log")); err != nil {
+		t.Fatal(err)
+	}
+	is("started by hand", "running", false)
+	read()
+	stop()
+	is("read, then stopped", "stopped", false)
+
+	read()
+	rest(environment.AllRead)
+	if _, err := f.vm.StopGuest(t.Context(), "o/r", "issue-1"); err != nil {
+		t.Fatal(err)
+	}
+	is("deleted", "", false)
+	if _, err := os.Stat(f.vm.restedMark(g.Name)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("its mark is left: %v", err)
+	}
+}

@@ -44,6 +44,11 @@ type reportRead struct {
 	unchecked bool
 }
 
+// unreadable is a report that the environment could not hand over.
+func unreadable(err error) reportRead {
+	return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: true}
+}
+
 // readReport collects and checks the report of rec's run.
 func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string) reportRead {
 	run := d.collect(dispatch.PlacedOf(rec, rec.WS))
@@ -56,7 +61,7 @@ func (d Deps) readReport(ctx context.Context, rec *record.Record, applied string
 	case errors.As(err, new(environment.FileRefusal)):
 		return reportRead{reason: "report skipped: the report path is a symlink or not a regular file", refused: true}
 	case err != nil: // the environment's failure, not the worker's
-		return reportRead{reason: "report skipped: " + err.Error(), refused: true, unchecked: true}
+		return unreadable(err)
 	}
 	// Listed once, for the first bookmark: a listing may be a round trip to the run's environment.
 	branches := sync.OnceValues(func() ([]string, error) { return run.Branches(ctx) })

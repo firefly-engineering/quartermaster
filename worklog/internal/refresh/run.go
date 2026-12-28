@@ -5,6 +5,7 @@ import (
 
 	"github.com/firefly-engineering/quartermaster/worklog/internal/dispatch"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/engine"
+	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/note"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/record"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/run"
@@ -19,8 +20,10 @@ func (g *gatherer) deps() run.Deps {
 
 // settle has rec's run settled, which writes it, and adds what was written to the plan's report.
 // It returns the record as it now is, and why the run left it as it was when the caller is to go
-// on checking it: settled says it is not.
+// on checking it: settled says it is not. A WAITING run that is left so, whose agent's tab was gone before its
+// report was read, has its environment rest.
 func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now *record.Record, why string, settled bool) {
+	was, gone := rec, g.waitsAlone(ctx, rec)
 	res, err := g.deps().Settle(ctx, rec, g.members[rec.ID], run.Ask{})
 	if err != nil {
 		p.err = err
@@ -43,7 +46,25 @@ func (g *gatherer) settle(ctx context.Context, p *Plan, rec *record.Record) (now
 	if res.Settled && res.Why != "" {
 		p.skipped = append(p.skipped, Skipped{Item: rec.ID, Ref: ref, Reason: res.Why})
 	}
+	// A pane written meanwhile is a new agent's, which nobody looked for.
+	if gone && !res.Settled && rec.State == note.Waiting && rec.WS == was.WS && rec.Pane == was.Pane && rec.PaneMachine == was.PaneMachine {
+		g.rest(ctx, p, rec, res.Read)
+	}
 	return rec, res.Why, res.Settled
+}
+
+// waitsAlone reports whether rec is a WAITING run in a named environment, the only ones that rest, with no
+// agent's tab: it records no pane, or one that rex no longer lists. A pane on another machine is not
+// looked for here, and one that rex could not be asked about is taken to be there.
+func (g *gatherer) waitsAlone(ctx context.Context, rec *record.Record) bool {
+	if rec.State != note.Waiting || !environment.Named(rec.EnvironmentOf(rec.WS)) || g.paneAway(rec) {
+		return false
+	}
+	if rec.Pane == "" {
+		return true
+	}
+	gone, _ := g.paneGone(ctx, rec.Pane)
+	return gone
 }
 
 // retryFollowups has the follow-ups recs still owe filed, before any record is checked, and

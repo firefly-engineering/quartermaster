@@ -17,7 +17,7 @@ import (
 	"github.com/firefly-engineering/quartermaster/worklog/internal/send"
 )
 
-// paneGone reports whether pane, recorded on a TODO record by a send (no ws), is gone from rex.
+// paneGone reports whether pane, recorded on a TODO record by a send (no ws) or on a WAITING run, is gone from rex.
 // A pane rex still lists is kept whatever its agent's status; a rex read failure leaves it too.
 func (g *gatherer) paneGone(ctx context.Context, pane string) (gone bool, reason string) {
 	p, err := g.Rex.PaneGet(ctx, pane)

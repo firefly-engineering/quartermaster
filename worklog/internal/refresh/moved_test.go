@@ -42,10 +42,10 @@ func TestGoneEnvironmentIsWarnedOf(t *testing.T) {
 	}
 }
 
-// The environment of a run in review with no agent gives back what it holds of the host, in the refresh
-// that closes its tab and in any later one, and says when it cannot. One with an agent, or not in review,
+// The environment of a run in review, or that waits, with no agent gives back what it holds of the host, in the refresh
+// that closes its tab and in any later one, and says when it cannot. One with an agent, or in progress,
 // or in no named environment, is left alone.
-func TestRunInReviewRests(t *testing.T) {
+func TestRunWithNoAgentRests(t *testing.T) {
 	t.Parallel()
 	v := newVault(t)
 	fm := func(state, more string) string {
@@ -55,7 +55,7 @@ func TestRunInReviewRests(t *testing.T) {
 	v.add("open", fm("IN_REVIEW", "ws: /ws/o/r/issue-2\n"))
 	v.add("respond", fm("IN_REVIEW", "ws: /ws/o/r/issue-3\npane: w3/p1\n"))
 	v.add("work", fm("IN_PROGRESS", "ws: /ws/o/r/issue-4\n"))
-	v.add("waits", fm("WAITING", "ws: /ws/o/r/issue-6\nphase: question\n"))
+	v.add("waits", fm("WAITING", "ws: /ws/o/r/issue-6\nphase: refused\n"))
 	v.add("plain", "state: IN_REVIEW\nkind: issue\ntitle: t\nws: /ws/o/r/issue-5\n")
 	rx := rextest.New(t)
 	rx.Edit(func(s *rextest.State) {
@@ -76,11 +76,11 @@ func TestRunInReviewRests(t *testing.T) {
 		}
 	}
 	v.run(rec)
-	rested("issue-1", "issue-2")
+	rested("issue-1", "issue-2", "issue-6")
 	box.Restless(errors.New("no answer"))
 	plan := v.gather(rec)
-	rested("issue-1", "issue-2", "issue-1", "issue-2")
-	if w := plan.Warnings(); len(w) != 2 || !strings.HasPrefix(w[0], `closing: environment "box" still holds memory for its run`) || !strings.Contains(w[0], "no answer") {
+	rested("issue-1", "issue-2", "issue-6", "issue-1", "issue-2", "issue-6")
+	if w := plan.Warnings(); len(w) != 3 || !strings.HasPrefix(w[0], `closing: environment "box" still holds memory for its run`) || !strings.Contains(w[0], "no answer") {
 		t.Errorf("warnings %q", w)
 	}
 }

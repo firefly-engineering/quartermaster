@@ -100,7 +100,7 @@ func (a away) minters(harness string) []tokenMinter {
 func (away) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
 
 // Rest implements environment.Environment: the machine holds nothing for a run but its files.
-func (away) Rest(context.Context, environment.Checkout) error { return nil }
+func (away) Rest(context.Context, environment.Checkout, environment.Reading) error { return nil }
 
 // Prepare implements environment.Environment. The tokens are minted here and written there in a file only
 // the machine's user can read, in the run's directory, beside the wrapper, which is all the tab is given:
@@ -345,6 +345,12 @@ func (f fetched) Store(ctx context.Context) (environment.Store, error) {
 
 // Awake implements environment.Collected: the work is files there.
 func (fetched) Awake(context.Context) (bool, error) { return true, nil }
+
+// Idle implements environment.Collected: it does not look.
+func (fetched) Idle(context.Context) (bool, error) { return false, nil }
+
+// Rested implements environment.Collected: Rest stops nothing there.
+func (fetched) Rested(context.Context) (bool, error) { return false, nil }
 
 // remoteRef is a ref of the run's clone.
 type remoteRef struct{ id, name string }

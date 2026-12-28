@@ -52,7 +52,10 @@ type Result struct {
 	Waits *environment.NotReadyError
 	// Started says that the run's next agent, for a rework, a response or a rebase, was started, in the
 	// environment that Record names: it is prepared for the project.
-	Started  bool
+	Started bool
+	// Read is AllRead, of a run that is not Settled, when its report was read, or found not there, with no agent
+	// left to write another, and nothing of it is left to take in or to tell. Only a WAITING run's is.
+	Read     environment.Reading
 	Report   string // for Ask.Probe: the hash of the report not applied yet; "" for none
 	Warnings []string
 	Files    engine.FilesResult // the mutation that wrote Applied
@@ -346,8 +349,21 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 	// A refused run has no new report taken in: only the one applied is published again, below.
 	retry := ask.Publish && rec.Phase == record.PhaseRefused
 	r := reportRead{reason: "its publish was refused"}
-	if !retry {
-		r = d.readReport(ctx, rec, rec.Report)
+	switch {
+	case retry:
+	case !ask.Publish && d.rested(ctx, rec):
+		r = reportRead{reason: fmt.Sprintf("its report was read, then its environment stopped: `worklog publish %s` reads it again", rec.ID)}
+	default:
+		idle, err := false, error(nil)
+		if !ask.Publish && rec.State == note.Waiting { // before the read: see environment.Collected.Idle
+			idle, err = d.collect(dispatch.PlacedOf(rec, rec.WS)).Idle(ctx)
+		}
+		if err != nil { // the read would wait for the same answer
+			r = unreadable(err)
+		} else {
+			r = d.readReport(ctx, rec, rec.Report)
+		}
+		res.Read = environment.Reading(idle && r.reason != "" && !r.unchecked)
 	}
 	settled := func(o *outcome) *outcome {
 		res.Settled = true
@@ -386,6 +402,7 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 			var stopped stop
 			if rec.Pane != "" {
 				if stopped, _ = d.worker(ctx, rec); stopped.summary == "" {
+					res.Read = environment.Unread // why it was refused is not on the record yet
 					break
 				}
 			}
@@ -398,13 +415,16 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		case r.reason == "":
 			// A worker answered in its pane reports from IN_PROGRESS.
 			o.resumed("report received")
-		case r.refused && rec.Pane != "":
+		case r.refused:
 			// A worker that stopped on a bad report surfaces why, and reportWasRefused keeps reading it.
-			if stopped, _ := d.worker(ctx, rec); stopped.summary != "" {
-				o.resumed("report received")
-				o.refusedReport(r.reason, stopped.refusedWorker(rec.Pane))
-				return settled(o)
+			if rec.Pane != "" {
+				if stopped, _ := d.worker(ctx, rec); stopped.summary != "" {
+					o.resumed("report received")
+					o.refusedReport(r.reason, stopped.refusedWorker(rec.Pane))
+					return settled(o)
+				}
 			}
+			res.Read = environment.Unread // why it was refused is not on the record: only reading it again tells
 		}
 	}
 	if r.reason == "" {
@@ -493,6 +513,16 @@ func (d Deps) judge(ctx context.Context, rec *record.Record, members []*record.R
 		return o
 	}
 	return nil
+}
+
+// rested reports whether rec, WAITING, has nothing new to read: its environment was put to rest once its report
+// was read, and reading it would only start that again. What cannot tell is read.
+func (d Deps) rested(ctx context.Context, rec *record.Record) bool {
+	if rec.State != note.Waiting {
+		return false
+	}
+	rested, err := d.collect(dispatch.PlacedOf(rec, rec.WS)).Rested(ctx)
+	return err == nil && rested
 }
 
 // stopped is the move to WAITING of rec, in progress, whose fresh dispatch's worker stopped

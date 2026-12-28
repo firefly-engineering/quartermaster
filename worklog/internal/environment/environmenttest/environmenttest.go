@@ -42,6 +42,7 @@ type Fake struct {
 	removed  []environment.Checkout
 	rested   []environment.Checkout
 	restless error
+	asleep   map[environment.Checkout]bool // rested once read, and not read since
 	starting int
 	work     map[environment.Checkout]Work
 }
@@ -66,7 +67,7 @@ var _ environment.Environment = (*Fake)(nil)
 func New(t testing.TB) *Fake {
 	t.Helper()
 	return &Fake{dir: t.TempDir(), allows: environment.Allows{Nix: true, Network: environment.NetworkOpen, SharedStore: true},
-		lacks: map[string][]string{}, warns: map[string][]string{}, notReady: map[string]string{}, work: map[environment.Checkout]Work{}}
+		lacks: map[string][]string{}, warns: map[string][]string{}, notReady: map[string]string{}, asleep: map[environment.Checkout]bool{}, work: map[environment.Checkout]Work{}}
 }
 
 // Refusal is what the screen of a launch refused with why shows.
@@ -237,6 +238,16 @@ func (h collected) Store(context.Context) (environment.Store, error) { return h.
 // Awake implements environment.Collected.
 func (h collected) Awake(context.Context) (bool, error) { return !h.work().Asleep, nil }
 
+// Idle implements environment.Collected: no agent runs in a Fake.
+func (h collected) Idle(context.Context) (bool, error) { return true, nil }
+
+// Rested implements environment.Collected.
+func (h collected) Rested(context.Context) (bool, error) {
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	return h.f.asleep[h.c], nil
+}
+
 // Branches implements environment.Collected.
 func (h collected) Branches(context.Context) ([]string, error) {
 	return slices.Clone(h.work().Branches), nil
@@ -263,6 +274,9 @@ func (h collected) Fetch(ctx context.Context, gitDir string, refspecs ...string)
 
 // File implements environment.Collected.
 func (h collected) File(_ context.Context, f environment.File, limit int) ([]byte, error) {
+	h.f.mu.Lock()
+	delete(h.f.asleep, h.c)
+	h.f.mu.Unlock()
 	data, ok := h.work().Files[f]
 	switch {
 	case !ok:
@@ -274,10 +288,13 @@ func (h collected) File(_ context.Context, f environment.File, limit int) ([]byt
 }
 
 // Rest implements environment.Environment.
-func (f *Fake) Rest(_ context.Context, c environment.Checkout) error {
+func (f *Fake) Rest(_ context.Context, c environment.Checkout, read environment.Reading) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rested = append(f.rested, c)
+	if read == environment.AllRead && f.restless == nil {
+		f.asleep[c] = true
+	}
 	return f.restless
 }
 
