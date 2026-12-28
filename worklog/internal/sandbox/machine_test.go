@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/firefly-engineering/quartermaster/internal/exectest"
 	"github.com/firefly-engineering/quartermaster/internal/quota"
 	"github.com/firefly-engineering/quartermaster/internal/rex/rextest"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
@@ -314,40 +315,356 @@ func TestPrepareNeedsLocalFirst(t *testing.T) {
 	}
 }
 
-// What only the main machine can do is refused for a run on another, and what is at the run's paths
-// here is left alone.
-func TestElsewhereRefused(t *testing.T) {
-	t.Parallel()
-	root, ctx := t.TempDir(), t.Context()
-	c := environment.Checkout{Repo: "o/r", Name: "issue-1", Path: filepath.Join(root, "ws")}
-	env := boundary{
-		cfg: config.Config{Harness: map[string]config.Harness{"h": {Kind: quota.KindClaude, Command: "agent", Sandbox: config.SandboxPlaypen}}},
-		p:   Playpen{Machine: machinetest.New(nil), Dir: filepath.Join(root, "state"), Agents: filepath.Join(root, "agents"), Local: filepath.Join(root, "here")},
+// playpenOn is the playpen of the runs on m, whose directories there are in root, a directory of this disk,
+// and the checkout of one of its runs.
+func playpenOn(t *testing.T, m machine.Machine, root string) (boundary, environment.Checkout) {
+	t.Helper()
+	bare := awayOn(t, m, filepath.Join(root, "work"))
+	cfg := bare.cfg
+	cfg.Harness = map[string]config.Harness{"h": {Kind: quota.KindClaude, Command: "agent", Sandbox: config.SandboxPlaypen}}
+	cfg.Account = map[string]config.Account{"claude": {ModelMinter: []string{"mint-model"}, GitHubMinter: []string{"mint-github"}}}
+	b := boundary{cfg: cfg, command: "playpen", on: "shirka",
+		p: Playpen{Machine: m, Host: bare.host, Dir: filepath.Join(root, "state"), Agents: filepath.Join(root, "agents"), Local: filepath.Join(t.TempDir(), "here")}}
+	return b, runAt(filepath.Join(root, "work", "o", "r", "issue-1"))
+}
+
+// putThere puts a file on m, and its directory.
+func putThere(t *testing.T, m *machinetest.Fake, path, data string) {
+	t.Helper()
+	m.Mkdir(filepath.Dir(path))
+	if err := m.WriteFile(t.Context(), path, []byte(data), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	writeT(t, filepath.Join(c.Path, publish.ReportFile), "{}")
-	writeT(t, filepath.Join(ReviewDir(env.p.Dir, c.Repo, c.Name), publish.RecommendationsFile), "{}")
-	writeT(t, settingsFile(geminiDir(env.p.Agents, "qm-o-r-agy")), `{"trustedWorkspaces": ["`+c.Path+`"]}`)
+}
+
+// The programs of a launch are those of the run's machine, whatever is on this one, and the minters those
+// of this one, which are never looked for there.
+func TestPreflightThere(t *testing.T) {
+	t.Parallel()
+	root, bin := t.TempDir(), t.TempDir()
+	m := machinetest.New(nil)
+	m.Path = "/opt/bin"
+	env, _ := playpenOn(t, m, root)
+	env.cfg.Harness["again"], env.cfg.Harness["bare"] = env.cfg.Harness["h"], config.Harness{Kind: "other"}
+	env.p.Host.Env = []string{"PATH=" + bin}
+	check := func(want, warns []string) {
+		t.Helper()
+		ready := env.Preflight(t.Context(), "bare", "h")
+		if len(ready) != 2 || len(ready[0].Failures) != 0 || !slices.Equal(ready[1].Failures, want) || !slices.Equal(ready[1].Warnings, warns) {
+			t.Errorf("%+v, want %q and %q", ready, want, warns)
+		}
+	}
+	executable := func(name string) {
+		t.Helper()
+		if err := exectest.WriteScript(filepath.Join(bin, name), "exit 0\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// All of the launch's are here, and there the minters alone.
+	m.Mkdir("/opt/bin")
+	for _, name := range []string{"agent", "nix", "playpen"} {
+		executable(name)
+	}
+	for _, name := range []string{"mint-model", "mint-github"} {
+		if err := m.WriteFile(t.Context(), "/opt/bin/"+name, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check([]string{
+		"harness h: program agent not found on PATH there", "harness h: tool nix not found on PATH there", "harness h: playpen.command playpen not found on PATH there",
+		"harness h: model_minter mint-model not found on PATH (1 entries)", "harness h: github_minter mint-github not found on PATH (1 entries)",
+	}, nil)
+
+	// The other way round.
+	for _, name := range []string{"agent", "nix", "playpen"} {
+		if err := errors.Join(m.WriteFile(t.Context(), "/opt/bin/"+name, []byte("\x7fELF"), 0o755), os.Remove(filepath.Join(bin, name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	executable("mint-model")
+	executable("mint-github")
+	ran := len(m.Ran())
+	check(nil, nil)
+	for _, c := range m.Ran() {
+		if slices.ContainsFunc(append([]string{c.Program}, c.Args...), func(a string) bool { return strings.Contains(a, "mint-") }) {
+			t.Errorf("a minter was looked for there: %+v", c)
+		}
+	}
+	once := len(m.Ran()) - ran
+	if ready := env.Preflight(t.Context(), "h", "again"); len(ready[0].Failures)+len(ready[1].Failures) != 0 || len(m.Ran())-ran != 2*once {
+		t.Errorf("for two harnesses %+v, by %d commands, want %d", ready, len(m.Ran())-ran-once, once)
+	}
+
+	if err := m.WriteFile(t.Context(), "/opt/bin/agent", []byte("#!/bin/sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check(nil, []string{"harness h: program /opt/bin/agent is a script: what it runs must lie under the harness's sandbox_toolchain, or the launch is refused"})
+	h := env.cfg.Harness["h"]
+	h.Command = "/opt/none"
+	env.cfg.Harness["h"] = h
+	check([]string{"harness h: program /opt/none is not an executable file there"}, nil)
+	h.Command = "/opt/bin/nix"
+	env.cfg.Harness["h"] = h
+
+	// The state directories are there, not here, or are made; a file in the place of one is no directory.
+	if err := os.MkdirAll(env.p.Agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.Mkdir(root)
+	if err := m.WriteFile(t.Context(), env.p.Agents, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{"harness h: the sandbox's state directory " + env.p.Agents + " is not a directory there"}, nil)
+	env.p.Agents = ""
+	check([]string{"harness h: " + errNoState.Error()}, nil)
+}
+
+// git acts out, on m, the gits that a run's commits are bundled by, whose clone has one branch at id.
+func bundling(m *machinetest.Fake, id string, bundle []byte) machinetest.Program {
+	return func(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+		if slices.Contains(c.Args, "ls-remote") {
+			return []byte(id + "\trefs/heads/feat\n"), nil, 0
+		}
+		if i := slices.Index(c.Args, "--quiet"); slices.Contains(c.Args, "bundle") {
+			m.Mkdir(filepath.Dir(c.Args[i+1]))
+			if err := m.WriteFile(ctx, c.Args[i+1], bundle, 0o644); err != nil {
+				return nil, []byte(err.Error()), 1
+			}
+		}
+		return nil, nil, 0
+	}
+}
+
+// The commits and the files of a run are its machine's, held to the rules of those here, and what is at
+// their paths on this disk is neither read nor changed.
+func TestCollectThere(t *testing.T) {
+	t.Parallel()
+	ctx, root := t.Context(), t.TempDir()
+	programs := map[string]machinetest.Program{}
+	m := machinetest.New(programs)
+	env, c := playpenOn(t, m, root)
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := env.p.Host.Git(ctx, "", args...)
+		if err != nil {
+			t.Fatalf("git %q: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	clone, project := filepath.Join(t.TempDir(), "clone"), filepath.Join(t.TempDir(), "project")
+	git("init", "-b", "feat", clone)
+	git("-C", clone, "commit", "--allow-empty", "-m", "feat")
+	git("init", "--bare", project)
+	file := filepath.Join(t.TempDir(), "bundle")
+	git("-C", clone, "bundle", "create", file, "--branches")
+	bundle, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feat := git("-C", clone, "rev-parse", "HEAD")
+	programs["env"] = bundling(m, feat, bundle)
+
+	run := env.Collect(c)
+	report := filepath.Join(c.Path, publish.ReportFile)
+	writeT(t, filepath.Join(c.Path, ".git", "HEAD"), "here")
+	writeT(t, report, "here")
+	before := tree(t, root)
+	if store, err := run.Store(ctx); err != nil || store != environment.Gone {
+		t.Errorf("with nothing there: store %v, %v", store, err)
+	}
+	for f, want := range map[environment.File]error{environment.Report: os.ErrNotExist, environment.Recommendations: environment.ErrNoReviewer} {
+		if b, err := run.File(ctx, f, 10); !errors.Is(err, want) {
+			t.Errorf("with nothing there: file %d %q, %v; want %v", f, b, err, want)
+		}
+	}
+
+	m.Mkdir(filepath.Join(c.Path, ".git"))
+	if store, err := run.Store(ctx); err != nil || store != environment.Own {
+		t.Errorf("store %v, %v", store, err)
+	}
+	if names, err := run.Branches(ctx); err != nil || !slices.Equal(names, []string{"feat"}) {
+		t.Errorf("branches %q, %v", names, err)
+	}
+	if err := run.Fetch(ctx, project, "+refs/heads/*:refs/heads/qm/*"); err != nil {
+		t.Fatal(err)
+	}
+	if got := git("--git-dir", project, "rev-parse", "refs/heads/qm/feat"); got != feat {
+		t.Errorf("fetched %s, want %s", got, feat)
+	}
+	for _, c := range m.Ran() {
+		if c.Dir != "" || c.Program == "git" || c.Program == "env" && !slices.Contains(c.Args, "core.hooksPath=/dev/null") {
+			t.Errorf("ran %+v", c)
+		}
+	}
+
+	dir := filepath.Dir(report)
+	link := func(at, target string) {
+		t.Helper()
+		src := filepath.Join(t.TempDir(), "links")
+		if err := errors.Join(os.Mkdir(src, 0o755), os.Symlink(target, filepath.Join(src, filepath.Base(at))), machine.Remove(ctx, m, filepath.Dir(at)), m.CopyIn(ctx, src, filepath.Dir(at))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gets := func(what, content string, want error) {
+		t.Helper()
+		if b, err := run.File(ctx, environment.Report, 5); !errors.Is(err, want) || string(b) != content {
+			t.Errorf("%s: %q, %v; want %q, %v", what, b, err, content, want)
+		}
+	}
+	m.Mkdir(dir)
+	for content, want := range map[string]error{"there": nil, "larger": environment.TooLarge} {
+		if err := m.WriteFile(ctx, report, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if want != nil {
+			content = ""
+		}
+		gets("a file", content, want)
+	}
+	m.Mkdir("/secret")
+	if err := m.WriteFile(ctx, "/secret/"+filepath.Base(report), []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link(report, "/secret/"+filepath.Base(report))
+	gets("a link", "", environment.Symlink)
+	link(dir, "/secret")
+	gets("in a linked directory", "", environment.Symlink)
+	if after := tree(t, root); after != before {
+		t.Errorf("this disk was changed:\n%s\nwas\n%s", after, before)
+	}
+}
+
+// Removing a run drops its folders from the agy profiles there and deletes its checkout and its directories
+// there; another run's stay, and so does all that is at the same paths on this disk.
+func TestRemoveThere(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	m := machinetest.New(nil)
+	env, c := playpenOn(t, m, root)
+	work, review := filepath.Join(root, "work"), ReviewDir(env.p.Dir, "o/r", "issue-1")
+	gone := []string{filepath.Join(c.Path, "README"), filepath.Join(work, ".runs/o/r/issue-1/x"), filepath.Join(RunDir(env.p.Dir, "o/r", "issue-1"), "policy.yaml"), filepath.Join(review, "diff")}
+	stay := []string{filepath.Join(work, "o/r/issue-10/README"), filepath.Join(work, ".runs/o/r/issue-10/x"), filepath.Join(RunDir(env.p.Dir, "o/r", "issue-10"), "policy.yaml")}
+	for _, path := range append(slices.Clone(gone), stay...) {
+		putThere(t, m, path, "there")
+		writeT(t, path, "here")
+	}
+	settings := map[string]string{settingsFile(geminiDir(env.p.Agents, "qm-o-r-agy")): c.Path, settingsFile(geminiDir(env.p.Agents, "qm-o-r-review-agy")): review}
+	trusting := func(folder string) string { return `{"trustedWorkspaces": ["` + folder + `", "/other"]}` }
+	for file, folder := range settings {
+		putThere(t, m, file, trusting(folder))
+		writeT(t, file, trusting(folder))
+	}
 	before := tree(t, root)
 
-	if left := env.Remove(c); len(left) != 1 || !strings.Contains(left[0], errElsewhere.Error()) {
-		t.Errorf("Remove left %q", left)
+	if left := env.Remove(c); len(left) != 0 {
+		t.Errorf("left %q", left)
 	}
-	if ready := env.Preflight(ctx, "h"); len(ready[0].Failures) != 1 || !strings.Contains(ready[0].Failures[0], errElsewhere.Error()) {
-		t.Errorf("Preflight %+v", ready)
-	}
-	got := env.Collect(c)
-	_, store := got.Store(ctx)
-	_, branches := got.Branches(ctx)
-	_, report := got.File(ctx, environment.Report, 10)
-	_, recommendations := got.File(ctx, environment.Recommendations, 10)
-	for what, err := range map[string]error{"Store": store, "Branches": branches, "Fetch": got.Fetch(ctx, root), "the report": report, "the recommendations": recommendations} {
-		if !errors.Is(err, errElsewhere) {
-			t.Errorf("%s: %v", what, err)
+	for _, path := range gone {
+		if _, _, ok := m.File(path); ok {
+			t.Errorf("%s is still there", path)
 		}
+	}
+	for _, path := range stay {
+		if _, _, ok := m.File(path); !ok {
+			t.Errorf("%s is gone", path)
+		}
+	}
+	for file, folder := range settings {
+		if b, _, _ := m.File(file); strings.Contains(string(b), folder) || !strings.Contains(string(b), "/other") {
+			t.Errorf("%s: %s", file, b)
+		}
+	}
+	if left := env.Remove(c); len(left) != 0 { // again, with nothing there
+		t.Errorf("again: left %q", left)
+	}
+
+	// Trust that cannot be edited is said, and holds back nothing else.
+	for _, path := range gone {
+		putThere(t, m, path, "there")
+	}
+	putThere(t, m, settingsFile(geminiDir(env.p.Agents, "qm-o-r-agy")), "not json")
+	if left := env.Remove(c); len(left) != 1 || !strings.HasPrefix(left[0], "still trusted by its agy profile: machine shirka: ") {
+		t.Errorf("left %q", left)
+	}
+	if _, _, ok := m.File(gone[0]); ok {
+		t.Error("the checkout is still there")
+	}
+	if left := env.Remove(c); len(left) != 0 { // or no refresh would ever be done with the run
+		t.Errorf("once it was said: left %q", left)
 	}
 	if after := tree(t, root); after != before {
 		t.Errorf("this disk was changed:\n%s\nwas\n%s", after, before)
 	}
+}
+
+// Nothing is deleted there but by a path in the directory configured for it, and through no link.
+func TestRemoveThereChecksThePath(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		set  func(b *boundary, c *environment.Checkout)
+		link string
+		want string
+		kept []string // of the checkout and the run's directory, what is left
+	}{
+		"another path":        {set: func(_ *boundary, c *environment.Checkout) { c.Path = "/home/dev" }, want: "is not a checkout in", kept: []string{"work", "state"}},
+		"a name that goes up": {set: func(_ *boundary, c *environment.Checkout) { c.Name = ".." }, want: "names no run", kept: []string{"work", "state"}},
+		"no workspace_root":   {set: func(b *boundary, _ *environment.Checkout) { b.cfg.Machine = nil }, want: "workspace_root is not set", kept: []string{"work", "state"}},
+		"a relative state":    {set: func(b *boundary, _ *environment.Checkout) { b.p.Dir = "state" }, want: "is not in state", kept: []string{"state"}},
+		"no state":            {set: func(b *boundary, _ *environment.Checkout) { b.p.Dir = "" }, kept: []string{"state"}},
+		"linked runs":         {link: "state/runs/o", want: "runs/o is a link", kept: []string{"state"}},
+		"linked checkouts":    {link: "work/o", want: "work/o is a link", kept: []string{"work", "state"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, root := machinetest.New(nil), "/box"
+			env, run := playpenOn(t, m, root)
+			at := map[string]string{"work": filepath.Join(run.Path, "file"), "state": filepath.Join(RunDir(env.p.Dir, "o/r", "issue-1"), "file")}
+			for _, path := range at {
+				putThere(t, m, path, "there")
+			}
+			if c.link != "" { // moved away, with a link in its place
+				link := filepath.Join(root, c.link)
+				src := filepath.Join(t.TempDir(), "links")
+				if err := errors.Join(os.Mkdir(src, 0o755), os.Symlink("/moved", filepath.Join(src, filepath.Base(link))),
+					machine.Rename(t.Context(), m, link, "/moved"), machine.Remove(t.Context(), m, filepath.Dir(link)), m.CopyIn(t.Context(), src, filepath.Dir(link))); err != nil {
+					t.Fatal(err)
+				}
+				for what, path := range at {
+					if rest, under := strings.CutPrefix(path, link); under {
+						at[what] = "/moved" + rest
+					}
+				}
+			}
+			if c.set != nil {
+				c.set(&env, &run)
+			}
+			if left := env.Remove(run); (len(left) != 0) != (c.want != "") || c.want != "" && !strings.Contains(left[0], c.want) {
+				t.Errorf("left %q, want %q", left, c.want)
+			}
+			for what, path := range at {
+				if _, _, there := m.File(path); there != slices.Contains(c.kept, what) {
+					t.Errorf("%s is there: %v", path, there)
+				}
+			}
+		})
+	}
+}
+
+// A machine that stops answering holds up neither a preflight nor a removal for long, and is all that is
+// said of it.
+func TestPlaypenThereHangs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := &stuck{machinetest.New(nil), func(machine.Command) bool { return true }}
+		env, c := playpenOn(t, m, "/box")
+		const want = "machine shirka: not reachable: it did not finish within 2m0s"
+		if ready := env.Preflight(t.Context(), "h"); len(ready[0].Failures) != 1 || !strings.Contains(ready[0].Failures[0], want) {
+			t.Errorf("Preflight %+v", ready)
+		}
+		if left := env.Remove(c); len(left) != 1 || !strings.Contains(left[0], want) {
+			t.Errorf("Remove left %q", left)
+		}
+	})
 }
 
 // A copy that cannot be staged leaves the profile's last one; a source that is gone removes it.
@@ -401,7 +718,7 @@ func TestUntrustGivesUp(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer release()
-		if err := (Playpen{Agents: agents, Dir: dir}).Untrust("o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
+		if err := (Playpen{Agents: agents, Dir: dir}).Untrust(t.Context(), "o/r", "issue-1", "/ws/issue-1"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "profile qm-o-r-agy") {
 			t.Errorf("err %v", err)
 		}
 	})
@@ -429,12 +746,50 @@ func TestUntrustLinkedState(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tree(t, away)
-			if err := (Playpen{Agents: agents, Dir: t.TempDir()}).Untrust("o/r", "issue-1", "/ws/issue-1"); err == nil || !strings.Contains(err.Error(), filepath.Join(profile, link)) {
+			if err := (Playpen{Agents: agents, Dir: t.TempDir()}).Untrust(t.Context(), "o/r", "issue-1", "/ws/issue-1"); err == nil || !strings.Contains(err.Error(), filepath.Join(profile, link)) {
 				t.Errorf("err %v, want one that names the link", err)
 			}
 			if after := tree(t, away); after != before {
 				t.Errorf("changed through the link:\n%s\nwas\n%s", after, before)
 			}
+		})
+	}
+}
+
+// Trust that cannot be dropped is said by the call that deletes the checkout, though the machine stops
+// answering right after: the next one no longer says it. One that stops before leaves it all to the next.
+func TestRemoveThereHangsMidway(t *testing.T) {
+	t.Parallel()
+	const silent = "machine shirka: not reachable: it did not finish within 2m0s"
+	for name, c := range map[string]struct {
+		stops func(b boundary, c environment.Checkout, cmd machine.Command) bool
+		want  []string
+		gone  bool
+	}{
+		"after the checkout's removal": {func(b boundary, _ environment.Checkout, cmd machine.Command) bool {
+			return cmd.Program == "rm" && slices.Contains(cmd.Args, RunDir(b.p.Dir, "o/r", "issue-1"))
+		}, []string{"still trusted by its agy profile: ", silent}, true},
+		"while the trust is dropped": {func(b boundary, _ environment.Checkout, cmd machine.Command) bool {
+			return slices.Contains(cmd.Args, settingsFile(geminiDir(b.p.Agents, "qm-o-r-review-agy")))
+		}, []string{silent}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m := machinetest.New(nil)
+				env, run := playpenOn(t, m, "/box")
+				file := filepath.Join(run.Path, "README")
+				putThere(t, m, file, "there")
+				putThere(t, m, settingsFile(geminiDir(env.p.Agents, "qm-o-r-agy")), "not json")
+				env.p.Machine = &stuck{m, func(cmd machine.Command) bool { return c.stops(env, run, cmd) }}
+				left := env.Remove(run)
+				if !slices.EqualFunc(left, c.want, strings.Contains) {
+					t.Errorf("left %q, want %q", left, c.want)
+				}
+				if _, _, there := m.File(file); there == c.gone {
+					t.Errorf("the checkout is there: %v", there)
+				}
+			})
 		})
 	}
 }

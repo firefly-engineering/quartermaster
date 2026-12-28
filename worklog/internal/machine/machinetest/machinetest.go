@@ -24,7 +24,7 @@ import (
 type Program func(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int)
 
 // Fake is a machine.Machine in memory, safe for parallel use. It has the programs a test gives it,
-// and rm, test, cat and the sh of package machine's functions as they are run there.
+// and rm, test, cat, head and the sh of package machine's functions as they are run there.
 type Fake struct {
 	Client rex.Client // its rex server's
 	Path   string     // the PATH a command with no environment of its own has
@@ -118,7 +118,7 @@ func (f *Fake) Run(ctx context.Context, c machine.Command) ([]byte, error) {
 	f.ran = append(f.ran, c)
 	program := f.programs[c.Program]
 	if program == nil {
-		program = map[string]Program{"rm": f.runRm, "test": f.runTest, "cat": f.runCat, "/bin/sh": f.runScript}[c.Program]
+		program = map[string]Program{"rm": f.runRm, "test": f.runTest, "cat": f.runCat, "head": f.runHead, "/bin/sh": f.runScript}[c.Program]
 	}
 	noDir := c.Dir != "" && !f.files[path.Clean(c.Dir)].mode.IsDir()
 	f.mu.Unlock()
@@ -152,6 +152,8 @@ func (f *Fake) runScript(_ context.Context, c machine.Command) (stdout, stderr [
 		return f.runMkdirIn(args)
 	case machine.RenameScript:
 		return f.runRename(args[0], args[1])
+	case machine.TakeScript:
+		return f.runTake(args[0], args[1], args[2], args[5])
 	case machine.LookScript:
 		for _, at := range args {
 			stdout = append(stdout, f.look(at)...)
@@ -206,6 +208,26 @@ func (f *Fake) runMkdirIn(args []string) (_, stderr []byte, code int) {
 	return nil, nil, 0
 }
 
+// runTake is machine.TakeScript, with nothing to swap a file meanwhile. f.mu is held.
+func (f *Fake) runTake(root, dir, name, limit string) (stdout, stderr []byte, code int) {
+	most, err := strconv.Atoi(limit)
+	if err != nil {
+		return nil, []byte(err.Error()), 1
+	}
+	in := path.Join(f.real(root, true), dir)
+	at := path.Join(in, name)
+	switch x := f.files[at]; {
+	case f.files[in].mode&fs.ModeSymlink != 0, x.mode&fs.ModeSymlink != 0:
+		return nil, nil, machine.ExitLink
+	case x.mode == 0:
+		return nil, nil, machine.ExitMissing
+	case !x.mode.IsRegular():
+		return nil, nil, machine.ExitNotRegular
+	default:
+		return x.data[:min(len(x.data), most)], nil, 0
+	}
+}
+
 // runRename is machine.RenameScript. f.mu is held.
 func (f *Fake) runRename(from, to string) (_, stderr []byte, code int) {
 	from, to = f.real(from, false), f.real(to, false)
@@ -255,6 +277,19 @@ func (f *Fake) runCat(_ context.Context, c machine.Command) (stdout, stderr []by
 		return nil, []byte("cat: no such file"), 1
 	}
 	return x.data, nil, 0
+}
+
+// runHead is `head -c <bytes> <path>`.
+func (f *Fake) runHead(ctx context.Context, c machine.Command) (stdout, stderr []byte, code int) {
+	if len(c.Args) != 3 || c.Args[0] != "-c" {
+		return nil, []byte("machinetest: head takes -c, a number and a path"), 127
+	}
+	most, err := strconv.Atoi(c.Args[1])
+	if err != nil {
+		return nil, []byte(err.Error()), 1
+	}
+	stdout, stderr, code = f.runCat(ctx, c)
+	return stdout[:min(len(stdout), most)], stderr, code
 }
 
 func (f *Fake) runRm(_ context.Context, c machine.Command) (_, stderr []byte, code int) {

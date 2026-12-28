@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -262,6 +263,17 @@ func paths(t *testing.T, m machine.Machine, dir string) {
 		t.Errorf("on the machine's own PATH: %v", err)
 	}
 
+	// A program is one only when it can be executed, by name or by path.
+	tool, plain := in+"/bin2/tool", in+"/bin2/plain"
+	located, missing, err := machine.Locate(ctx, m, tool, plain, in+"/bin", "qm-no-such-program", "bin2/tool", tool)
+	if err != nil || !maps.Equal(located, map[string]string{tool: tool}) {
+		t.Errorf("located %q, %v", located, err)
+	}
+	if want := map[string]string{plain: plain + " is not an executable file there", in + "/bin": in + "/bin is not an executable file there",
+		"qm-no-such-program": "qm-no-such-program not found on PATH there", "bin2/tool": "bin2/tool is not an absolute path"}; !maps.Equal(missing, want) {
+		t.Errorf("missing %q, want %q", missing, want)
+	}
+
 	for range 2 { // ones that are there already are no error
 		fatal(machine.MkdirIn(ctx, m, in, 0o700, "bin", "a b", "c"))
 	}
@@ -275,6 +287,26 @@ func paths(t *testing.T, m machine.Machine, dir string) {
 	}
 	if found, err := machine.Look(ctx, m, in+"/bin/made", in+"/none"); err != nil || found[0].Exists() || found[1].Exists() {
 		t.Errorf("made through a link: %+v, %v", found, err)
+	}
+
+	// What an agent could have put in a file's place is told from the file.
+	fatal(m.CopyIn(ctx, src, in+"/taken"))
+	for at, want := range map[string]error{
+		"bin2/tool": nil, "bin2/linked": machine.ErrLink, "to-dir/tool": machine.ErrLink, "to-none/x": machine.ErrLink,
+		"bin/tool": machine.ErrNotRegular, "bin2/none": fs.ErrNotExist, "none/x": fs.ErrNotExist, "file/x": fs.ErrNotExist,
+	} {
+		name, file, _ := strings.Cut(at, "/")
+		if b, err := machine.Take(ctx, m, in+"/taken", name, file, in+"/private", 10); !errors.Is(err, want) || len(b) != 0 {
+			t.Errorf("took %s: %q, %v; want %v", at, b, err, want)
+		}
+	}
+	for limit, want := range map[int]error{4: nil, 3: machine.ErrTooLarge} {
+		if b, err := machine.Take(ctx, m, in, "taken", "file", in+"/private", limit); !errors.Is(err, want) || want == nil && string(b) != "kept" {
+			t.Errorf("took at most %d bytes: %q, %v; want %v", limit, b, err, want)
+		}
+	}
+	if b, err := machine.Take(ctx, m, in+"/none", "taken", "file", in+"/private", 10); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("took from nowhere: %q, %v", b, err)
 	}
 
 	// A link is replaced by what is written there, and what it names is left alone.

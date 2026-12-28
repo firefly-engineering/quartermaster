@@ -240,6 +240,59 @@ func TestRemoteLeftBehind(t *testing.T) {
 	}
 }
 
+// While an agent keeps swapping a file, or its directory, for a link, no more than the file or a refusal
+// comes of taking it, and nothing is left of the tries.
+func TestTakeSwapped(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"dir", "dir/file"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			away, root, private := realDir(t), realDir(t), filepath.Join(realDir(t), "private")
+			at, aside, target := filepath.Join(root, what), filepath.Join(root, "aside"), away
+			if what != "dir" {
+				target = filepath.Join(away, "file")
+			}
+			if err := errors.Join(os.WriteFile(filepath.Join(away, "file"), []byte("SECRET"), 0o644),
+				os.Mkdir(filepath.Join(root, "dir"), 0o755), os.WriteFile(filepath.Join(root, "dir", "file"), []byte("own"), 0o644)); err != nil {
+				t.Fatal(err)
+			}
+			stop, stopped := make(chan struct{}), make(chan error, 1)
+			go func() {
+				for {
+					select {
+					case <-stop:
+						stopped <- nil
+						return
+					default:
+					}
+					if err := errors.Join(os.Rename(at, aside), os.Symlink(target, at), os.Remove(at), os.Rename(aside, at)); err != nil {
+						stopped <- err
+						return
+					}
+				}
+			}()
+			take := func() ([]byte, error) {
+				return machine.Take(t.Context(), machine.Local(hosttools.Tools{}), root, "dir", "file", private, 10)
+			}
+			for range 40 {
+				if b, err := take(); err == nil && string(b) != "own" {
+					t.Errorf("took %q", b)
+				}
+			}
+			close(stop)
+			if err := <-stopped; err != nil {
+				t.Fatal(err)
+			}
+			if b, err := take(); err != nil || string(b) != "own" { // else the ones above may have failed for another reason
+				t.Errorf("with nothing swapped: %q, %v", b, err)
+			}
+			if left, err := os.ReadDir(private); len(left) != 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("left: %v, %v", left, err)
+			}
+		})
+	}
+}
+
 // What is half made is removed once its caller has given up, but not waited on for ever.
 func TestUndo(t *testing.T) {
 	t.Parallel()

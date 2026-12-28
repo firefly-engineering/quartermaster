@@ -24,7 +24,9 @@ import (
 
 // away is another machine's bare host as an environment.Environment (ADR 0033): its agent works as the
 // developer there, in no boundary, and is handed its minted tokens in a file. The run is a published one
-// all the same: its report and its commits are collected from here, by transfer.
+// all the same: its report and its commits are collected from here, by transfer. A playpen's run on another
+// machine has its checkout in the same place, so boundary uses an away for where its run is and what comes
+// back (boundary.there), and for nothing else.
 //
 // In the machine's directory (config.Machine.WorkspaceRoot) a run has its checkout,
 // `<owner>/<repo>/<name>`, and a directory of its own, `.runs/<owner>/<repo>/<name>`, outside the
@@ -249,34 +251,42 @@ func (a away) within(ctx context.Context, wait time.Duration, do func(context.Co
 // Remove implements environment.Environment: the checkout, then the run's directory. Neither is deleted
 // through a link, which an agent could have put in the place of a directory above it.
 func (a away) Remove(c environment.Checkout) []string {
-	if err := a.within(context.Background(), machine.StepWait, func(ctx context.Context) error { return a.remove(ctx, c) }); err != nil {
+	at, err := a.place(c)
+	if err == nil {
+		err = a.within(context.Background(), machine.StepWait, func(ctx context.Context) error {
+			return removeIn(ctx, a.m, at.root, at.checkout, at.run)
+		})
+	}
+	if err != nil {
 		return []string{a.said(err).Error()}
 	}
 	return nil
 }
 
-func (a away) remove(ctx context.Context, c environment.Checkout) error {
-	at, err := a.place(c)
-	if err != nil {
-		return err
-	}
+// removeIn removes paths from m, in order, each of which must be in root, with no link between the two.
+func removeIn(ctx context.Context, m machine.Machine, root string, paths ...string) error {
 	var above []string
-	for _, p := range []string{at.checkout, at.run} {
-		for dir := path.Dir(p); dir != at.root; dir = path.Dir(dir) {
+	for _, p := range paths {
+		if !path.IsAbs(root) || root == "/" || path.Clean(p) != p || !strings.HasPrefix(p, root+"/") {
+			return fmt.Errorf("%s is not in %s: it is left alone", p, root)
+		}
+		for dir := path.Dir(p); dir != root; dir = path.Dir(dir) {
 			above = append(above, dir)
 		}
 	}
-	found, err := machine.Look(ctx, a.m, above...)
+	found, err := machine.Look(ctx, m, above...)
 	if err != nil {
 		return err
 	}
 	if i := slices.IndexFunc(found, func(f machine.Found) bool { return f.Link }); i >= 0 {
-		return fmt.Errorf("%s is a link, which may lead out of %s: nothing is deleted through it", above[i], at.root)
+		return fmt.Errorf("%s is a link, which may lead out of %s: nothing is deleted through it", above[i], root)
 	}
-	if err := machine.Remove(ctx, a.m, at.checkout); err != nil {
-		return err
+	for _, p := range paths {
+		if err := machine.Remove(ctx, m, p); err != nil {
+			return err
+		}
 	}
-	return machine.Remove(ctx, a.m, at.run)
+	return nil
 }
 
 // said is err with the machine named, unless it is.
@@ -287,7 +297,8 @@ func (a away) said(err error) error {
 	return fmt.Errorf("machine %s: %w", a.name, err)
 }
 
-// fetched is the work of the run in c, a clone on another machine, as an environment.Collected.
+// fetched is the work of the run in c, a clone on another machine, as an environment.Collected, whether its
+// agents work there on the bare host or in a playpen.
 //
 // The clone's repository is the agent's, as one here is (collected), and is treated the same: git is
 // never run in it. It lists its refs and fetches from it by its path, by git's upload-pack, which runs no
@@ -417,6 +428,9 @@ func (f fetched) Fetch(ctx context.Context, gitDir string, refspecs ...string) (
 	if f.a.temp == "" {
 		return errors.New("no temporary directory for the run's commits")
 	}
+	if err := os.MkdirAll(f.a.temp, 0o700); err != nil {
+		return err
+	}
 	tmp, err := os.MkdirTemp(f.a.temp, "qm-collect-*")
 	if err != nil {
 		return err
@@ -530,26 +544,19 @@ func (f fetched) File(ctx context.Context, file environment.File, limit int) (b 
 }
 
 func (f fetched) file(ctx context.Context, file environment.File, limit int) ([]byte, error) {
-	if file != environment.Report {
+	if file == environment.Recommendations { // every reviewer works on the main machine (ADR 0033)
 		return nil, environment.ErrNoReviewer
 	}
-	if _, err := f.a.place(f.c); err != nil {
+	at, err := f.a.place(f.c)
+	if err != nil {
 		return nil, err
 	}
-	report := path.Join(f.c.Path, publish.ReportFile)
-	found, err := machine.Look(ctx, f.a.m, path.Dir(report), report)
+	// The agent may write in the checkout, but one in a playpen never in the run's own directory. One on the
+	// bare host may, as it may anything there.
+	b, err := machine.Take(ctx, f.a.m, f.c.Path, path.Dir(publish.ReportFile), path.Base(publish.ReportFile), at.run, limit)
 	switch {
-	case err != nil:
-		return nil, f.a.said(err)
-	case found[0].Link || found[1].Link:
+	case errors.Is(err, machine.ErrLink):
 		return nil, environment.Symlink
-	case !found[1].Exists():
-		return nil, &fs.PathError{Op: "open", Path: report, Err: fs.ErrNotExist}
-	case !found[1].File:
-		return nil, environment.NotRegular
-	}
-	b, err := f.a.m.CopyOut(ctx, report, limit)
-	switch {
 	case errors.Is(err, machine.ErrTooLarge):
 		return nil, environment.TooLarge
 	case errors.Is(err, machine.ErrNotRegular):

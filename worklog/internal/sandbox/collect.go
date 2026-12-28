@@ -28,35 +28,6 @@ type collected struct {
 	c environment.Checkout
 }
 
-// elsewhere is the work of a run on another machine: none of it can be read yet, and what this disk has
-// at its paths is not it.
-type elsewhere struct{}
-
-// Store implements environment.Collected.
-func (elsewhere) Store(context.Context) (environment.Store, error) {
-	return environment.Gone, errElsewhere
-}
-
-// Awake implements environment.Collected.
-func (elsewhere) Awake(context.Context) (bool, error) { return false, errElsewhere }
-
-// Idle implements environment.Collected.
-func (elsewhere) Idle(context.Context) (bool, error) { return false, errElsewhere }
-
-// Rested implements environment.Collected.
-func (elsewhere) Rested(context.Context) (bool, error) { return false, errElsewhere }
-
-// Branches implements environment.Collected.
-func (elsewhere) Branches(context.Context) ([]string, error) { return nil, errElsewhere }
-
-// Fetch implements environment.Collected.
-func (elsewhere) Fetch(context.Context, string, ...string) error { return errElsewhere }
-
-// File implements environment.Collected.
-func (elsewhere) File(context.Context, environment.File, int) ([]byte, error) {
-	return nil, errElsewhere
-}
-
 // Store implements environment.Collected.
 func (w collected) Store(context.Context) (environment.Store, error) {
 	switch _, err := os.Lstat(w.c.Path); {
