@@ -92,6 +92,9 @@ func budget(a quota.Account, b quota.Budget) worklog.Budget {
 	case quota.Over:
 		out.Over = true
 	}
+	if b.State != quota.Unknown {
+		out.Taken = b.Taken
+	}
 	for _, u := range b.Windows {
 		out.Windows = append(out.Windows, worklog.Window{Name: u.Name, Used: u.Used, Elapsed: u.Elapsed, Reset: u.Reset})
 	}

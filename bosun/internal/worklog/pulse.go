@@ -16,12 +16,13 @@ type Pulse struct {
 
 // Budget is one account's budget, as `worklog note pulse` takes it.
 type Budget struct {
-	Account string   `json:"account"`
-	Pool    string   `json:"pool,omitempty"`
-	Unknown string   `json:"unknown,omitempty"` // why its usage could not be read
-	Over    bool     `json:"over,omitempty"`    // ahead of pace
-	Failed  string   `json:"failed,omitempty"`  // why Windows are of a kept reading
-	Windows []Window `json:"windows,omitempty"`
+	Account string    `json:"account"`
+	Pool    string    `json:"pool,omitempty"`
+	Unknown string    `json:"unknown,omitempty"` // why its usage could not be read
+	Over    bool      `json:"over,omitempty"`    // ahead of pace
+	Failed  string    `json:"failed,omitempty"`  // why Windows are of a kept reading
+	Taken   time.Time `json:"taken,omitzero"`    // when a kept reading was taken; zero for a live reading
+	Windows []Window  `json:"windows,omitempty"`
 }
 
 // Window is one window of a budget: its use against its elapsed time.

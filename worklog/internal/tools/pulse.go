@@ -33,6 +33,7 @@ type PulseBudget struct {
 	Over    bool          `json:"over,omitempty" jsonschema:"the account is ahead of pace"`
 	Windows []PulseWindow `json:"windows,omitempty" jsonschema:"each window's use"`
 	Failed  string        `json:"failed,omitempty" jsonschema:"why the last read failed, when the windows are of a kept reading"`
+	Taken   time.Time     `json:"taken,omitzero" jsonschema:"when a kept reading was taken, RFC 3339; absent for a live reading"`
 }
 
 // PulseWindow is one window of a budget.

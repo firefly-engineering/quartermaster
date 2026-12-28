@@ -29,7 +29,7 @@ type keptPulse struct {
 func (k keptPulse) model() viewmodel.Pulse {
 	p := viewmodel.Pulse{Cap: k.Cap, At: k.At}
 	for _, b := range k.Budgets {
-		db := viewmodel.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over, Failed: b.Failed}
+		db := viewmodel.Budget{Account: b.Account, Pool: b.Pool, Unknown: b.Unknown, Over: b.Over, Failed: b.Failed, Taken: b.Taken}
 		for _, w := range b.Windows {
 			db.Windows = append(db.Windows, viewmodel.Use{Name: w.Name, Used: w.Used, Elapsed: w.Elapsed, Reset: w.Reset})
 		}

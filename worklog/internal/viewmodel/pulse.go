@@ -74,13 +74,28 @@ type Use struct {
 	Reset   time.Time // zero when unknown
 }
 
+// PastMark reports whether u's share used is past its elapsed-time mark. A window with no reset
+// time has no elapsed share and is never past the mark. This compares Used directly against
+// Elapsed and differs from Budget.Over ("ahead of pace"), where quota.Evaluate allows pace_margin
+// and grace (ADR 0020).
+func (u Use) PastMark() bool {
+	return !u.Reset.IsZero() && u.Used > u.Elapsed
+}
+
+// ResetPassed reports whether u's reset time is known and has passed at now, so its Used and
+// Elapsed belong to the previous window and no longer describe the current one.
+func (u Use) ResetPassed(now time.Time) bool {
+	return !u.Reset.IsZero() && !now.Before(u.Reset)
+}
+
 // Budget is one account's budget.
 type Budget struct {
 	Account string
 	Pool    string
-	Unknown string // why its usage is unreadable; "" when read
-	Over    bool   // ahead of pace
-	Failed  string // why Windows are of a kept reading; "" when just read
+	Unknown string    // why its usage is unreadable; "" when read
+	Over    bool      // ahead of pace
+	Failed  string    // why Windows are of a kept reading; "" when just read
+	Taken   time.Time // when a kept reading was taken; zero for a live reading
 	Windows []Use
 }
 

@@ -1329,7 +1329,17 @@ records change.
 **In a terminal**, `worklog dash` shows the same view model ([ADR 0031]): the pulse, then every
 section in order, each row with its icon and title, the labels of the actions it offers and the
 fields its Obsidian view shows, which a test compares with the columns of the generated base; a
-section grouped by `repo` has a line per project. The age is counted from `waiting_since` alone. The arrows or `j`/`k` move between rows,
+section grouped by `repo` has a line per project. The age is counted from `waiting_since` alone. Under
+the pulse, each configured account's budget shows its name (and, for a kept reading, its age) followed
+by one line per window in columns aligned across all accounts: the window's name, a block-character bar
+(eighths for the partial cell, scaled to the pane's width between a minimum and a maximum) with a pace
+mark at the elapsed share, the percentage used, the time until reset in at most two units (empty when
+unknown), and `past the mark` when the window's share used exceeds its elapsed share (which compares
+directly against the elapsed-time mark and differs from the account's `ahead of pace` verdict, where
+`quota.Evaluate` allows `pace_margin` and `grace`, [ADR 0020]). A window whose reset has passed since
+the reading shows `reset since the reading` with no bar. Colour carries only the account's pulse
+verdict, and an account whose usage could not be read shows its name and why on indented lines wrapped
+to the pane's width, with no bar (a kept reading whose last read failed shows that reason the same way). The arrows or `j`/`k` move between rows,
 tab and shift-tab between sections, enter opens a record's detail (the frontmatter worth reading,
 its summary in full, its recommendations with the open `blocking` ones first, its body), escape goes
 back, `r` reads again and `q` quits. The dashboard itself writes no record and takes no lock.

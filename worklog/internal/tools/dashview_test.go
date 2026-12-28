@@ -46,9 +46,10 @@ func TestDashboardView(t *testing.T) {
 		t.Errorf("before any pulse: %+v", m.Pulse)
 	}
 
-	runPulse(t, d, `{"cap":3,"budgets":[{"account":"work","windows":[{"name":"5h","used":0.4,"elapsed":0.5}]}]}`)
+	runPulse(t, d, `{"cap":3,"budgets":[{"account":"work","taken":"2026-12-20T08:55:00Z","windows":[{"name":"5h","used":0.4,"elapsed":0.5}]}]}`)
 	p := modelOf(t, d).Pulse
-	if p.Cap != 3 || len(p.Budgets) != 1 || p.Budgets[0].Windows[0].Used != 0.4 || !p.At.Equal(now) {
+	wantTaken := time.Date(2026, 12, 20, 8, 55, 0, 0, time.UTC)
+	if p.Cap != 3 || len(p.Budgets) != 1 || p.Budgets[0].Windows[0].Used != 0.4 || !p.Budgets[0].Taken.Equal(wantTaken) || !p.At.Equal(now) {
 		t.Errorf("after a pulse: %+v", p)
 	}
 }
