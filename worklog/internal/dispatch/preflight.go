@@ -5,13 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/firefly-engineering/quartermaster/internal/command"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/config"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/environment"
 	"github.com/firefly-engineering/quartermaster/worklog/internal/hosttools"
@@ -143,47 +140,26 @@ func (p *MachinePreflight) look(ctx context.Context, cfg config.Config, name str
 	if root == "" {
 		p.Broken, paths = noRoot(name), nil
 	}
-	needs := needsOf(cfg, name)
-	for _, n := range needs {
-		if filepath.IsAbs(n.programs[0]) {
-			paths = append(paths, n.programs[0])
-		}
-	}
 	found, err := machine.Look(ctx, m, paths...)
 	if err != nil {
 		return err
 	}
-	at := map[string]machine.Found{}
-	for i, path := range paths {
-		at[path] = found[i]
-	}
-	if root != "" && !at[root].Dir {
+	if root != "" && !found[0].Dir {
 		p.Broken = fmt.Errorf("its workspace_root %s is not a directory there", root)
 	}
-	why, errs := make([]string, len(needs)), make([]error, len(needs))
-	var wg sync.WaitGroup
-	for i, n := range needs {
-		program := n.programs[0]
-		if filepath.IsAbs(program) {
-			if !at[program].File {
-				why[i] = program + " is not a file there"
-			}
-			continue
-		}
-		wg.Go(func() {
-			switch _, err := machine.LookPath(ctx, m, program, nil); {
-			case errors.Is(err, command.NotFound(program)):
-				why[i] = program + " not found on PATH there"
-			default:
-				errs[i] = err
-			}
-		})
+	needs := needsOf(cfg, name)
+	var programs []string
+	for _, n := range needs {
+		programs = append(programs, n.programs[0])
 	}
-	wg.Wait()
-	for i, n := range needs {
-		if why[i] != "" {
-			p.Missing[n.capability] = why[i]
+	_, missing, err := sandbox.Locate(ctx, m, programs...)
+	if err != nil {
+		return err
+	}
+	for _, n := range needs {
+		if why := missing[n.programs[0]]; why != "" {
+			p.Missing[n.capability] = why
 		}
 	}
-	return errors.Join(errs...)
+	return nil
 }

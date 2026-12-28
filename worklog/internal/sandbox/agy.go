@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -190,34 +188,45 @@ const untrustWait = 10 * time.Second
 // reviewer's. A profile that has no settings file is left alone, and so is one where the agent left a
 // link in the file's place or a directory's, which is an error, as it is to seedAgy. Call it
 // before Remove: a path is matched by its real path, resolved through its parent once it is gone.
-// It is for a run on the main machine. One call, for both profiles, takes no longer than untrustWait.
-func (p Playpen) Untrust(repo, name, ws string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), untrustWait)
+// One call, for both profiles, waits for launches no longer than untrustWait.
+func (p Playpen) Untrust(ctx context.Context, repo, name, ws string) error {
+	waiting, cancel := context.WithTimeout(ctx, untrustWait)
 	defer cancel()
+	m := p.machine()
 	drop := func(profile, folder string) error {
-		if _, err := os.Lstat(settingsFile(geminiDir(p.Agents, profile))); errors.Is(err, fs.ErrNotExist) {
-			return nil
+		if there, err := machine.Exists(ctx, m, settingsFile(geminiDir(p.Agents, profile))); err != nil || !there {
+			return err
 		}
-		unlock, err := lockState(ctx, p.local(), profile)
+		unlock, err := lockState(waiting, p.local(), profile)
 		if err != nil {
 			return fmt.Errorf("waiting for a launch of profile %s: %w", profile, err)
 		}
 		defer unlock()
-		if err := machine.MkdirIn(ctx, p.machine(), p.Agents, 0o700, profile, agyAgent, ".gemini", "antigravity-cli"); err != nil {
+		if err := machine.MkdirIn(ctx, m, p.Agents, 0o700, profile, agyAgent, ".gemini", "antigravity-cli"); err != nil {
 			return err
 		}
-		return p.editSettings(ctx, profile, func(b []byte) ([]byte, error) { return trust.Removed(b, realPath(folder)) })
+		real, err := realPath(ctx, m, folder)
+		if err != nil {
+			return err
+		}
+		return p.editSettings(ctx, profile, func(b []byte) ([]byte, error) { return trust.Removed(b, real) })
 	}
 	return errors.Join(drop(AgyProfile(Profile(repo)), ws), drop(AgyProfile(ReviewProfile(repo)), ReviewDir(p.Dir, repo, name)))
 }
 
-// realPath is path with its symlinks resolved, through its parent when path is gone, else path.
-func realPath(path string) string {
-	if r, err := filepath.EvalSymlinks(path); err == nil {
-		return r
+// realPath is the directory path on m with its symlinks resolved, through its parent when path is gone,
+// else path.
+func realPath(ctx context.Context, m machine.Machine, path string) (string, error) {
+	parent := filepath.Dir(path)
+	found, err := machine.Look(ctx, m, path, parent)
+	switch {
+	case err != nil:
+		return "", err
+	case found[0].Dir:
+		return machine.RealPath(ctx, m, path)
+	case found[1].Dir:
+		real, err := machine.RealPath(ctx, m, parent)
+		return filepath.Join(real, filepath.Base(path)), err
 	}
-	if r, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		return filepath.Join(r, filepath.Base(path))
-	}
-	return path
+	return path, nil
 }

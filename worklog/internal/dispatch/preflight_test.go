@@ -33,7 +33,7 @@ func TestPreflightMachine(t *testing.T) {
 	m.Mkdir("/elsewhere")
 	got := check("shirka", m)
 	want := []string{"its workspace_root /work is not a directory there", "cl: claude not found on PATH there", "nix: nix not found on PATH there",
-		"own: /opt/own is not a file there", "playpen: playpen not found on PATH there", "vm: tart not found on PATH there"}
+		"own: /opt/own is not an executable file there", "playpen: playpen not found on PATH there", "vm: tart not found on PATH there"}
 	if !slices.Equal(got.Failures(), want) || got.Silent != nil {
 		t.Errorf("lacking all: %q", got.Failures())
 	}

@@ -334,17 +334,11 @@ func (r remote) WriteFile(ctx context.Context, path string, data []byte, perm fs
 	return r.CopyIn(ctx, file, path)
 }
 
-// The statuses of readScript for a file that is not read.
-const (
-	exitMissing    = 66
-	exitNotRegular = 67
-)
-
 // readScript writes the first $2 bytes of the file $1. rex cp has no bound of its own.
 var readScript = fmt.Sprintf(`if [ -L "$1" ]; then exit %[2]d; fi
 if [ ! -e "$1" ]; then exit %[1]d; fi
 if [ ! -f "$1" ]; then exit %[2]d; fi
-exec head -c "$2" <"$1"`, exitMissing, exitNotRegular)
+exec head -c "$2" <"$1"`, ExitMissing, ExitNotRegular)
 
 // CopyOut implements Machine, by a command that reads no more of the file than shows it is too large.
 //
@@ -358,9 +352,9 @@ func (r remote) CopyOut(ctx context.Context, path string, limit int) ([]byte, er
 	b, err := r.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", readScript, "sh", path, strconv.Itoa(limit + 1)}})
 	if exit := (*command.ExitError)(nil); errors.As(err, &exit) {
 		switch exit.Code {
-		case exitMissing:
+		case ExitMissing:
 			return nil, refused(fs.ErrNotExist)
-		case exitNotRegular:
+		case ExitNotRegular:
 			return nil, refused(ErrNotRegular)
 		}
 		return nil, refused(errors.New(exit.Message()))

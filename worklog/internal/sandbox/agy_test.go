@@ -266,7 +266,7 @@ func TestPrepareAgy(t *testing.T) {
 	if err := os.Remove(checkout); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Untrust("o/r", "issue-1", checkout); err != nil {
+	if err := p.Untrust(t.Context(), "o/r", "issue-1", checkout); err != nil {
 		t.Fatal(err)
 	}
 	if s := readJSON(t, settingsFile(gemini)); s["model"] != "m" || len(s["trustedWorkspaces"].([]any)) != 0 {

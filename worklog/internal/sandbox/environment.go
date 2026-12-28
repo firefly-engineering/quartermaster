@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"sync"
 
@@ -91,6 +92,15 @@ type boundary struct {
 	cfg     config.Config
 	command string // its playpen executable, as configured
 	p       Playpen
+	// on is the name in cfg of p.Machine, "" with none. Nothing sets the two yet but tests: the runs that
+	// a playpen has on another machine come with their launch there (#744).
+	on string
+}
+
+// there is where b's runs are on its machine, another than this one, and how their work comes back: as
+// that of the runs on its bare host, whose checkouts are in the same places.
+func (b boundary) there() away {
+	return away{cfg: b.cfg, name: b.on, m: b.p.Machine, host: b.p.Host, temp: b.p.Local, dir: b.p.Dir}
 }
 
 // Allows implements environment.Environment. Playpen confines what an agent can read, write and
@@ -105,14 +115,13 @@ func (b boundary) Allows() environment.Allows {
 
 // Preflight implements environment.Environment: Preflight's lines, and the state directories, without
 // which there is nowhere for a run's policy, nor for a reviewer.
-func (b boundary) Preflight(_ context.Context, harnesses ...string) []environment.Readiness {
+func (b boundary) Preflight(ctx context.Context, harnesses ...string) []environment.Readiness {
+	if b.p.Machine != nil {
+		return b.preflightThere(ctx, harnesses)
+	}
 	out := make([]environment.Readiness, len(harnesses))
 	for i, harness := range harnesses {
 		if !b.cfg.Boxable(harness) {
-			continue
-		}
-		if b.p.Machine != nil {
-			out[i].Failures = []string{fmt.Sprintf("harness %s: %v", harness, errElsewhere)}
 			continue
 		}
 		failures, warnings := Preflight(b.cfg, b.command, b.p.Host.Env, harness)
@@ -124,14 +133,73 @@ func (b boundary) Preflight(_ context.Context, harnesses ...string) []environmen
 	return out
 }
 
+// preflightThere is Preflight for the runs on another machine: a launch's programs and the state
+// directories are looked for there, and the minters here, where they run. What the harnesses share is
+// looked at once.
+func (b boundary) preflightThere(ctx context.Context, harnesses []string) []environment.Readiness {
+	out := make([]environment.Readiness, len(harnesses))
+	boxable := map[int]string{}
+	names := []string{"nix", b.command}
+	for i, h := range harnesses {
+		if b.cfg.Boxable(h) {
+			boxable[i] = h
+			names = append(names, b.cfg.Harness[h].SandboxProgram())
+		}
+	}
+	if len(boxable) == 0 {
+		return out
+	}
+	a := b.there()
+	err := a.within(ctx, machine.StepWait, func(ctx context.Context) error {
+		launch, err := programsOn(ctx, a.m, names)
+		if err != nil {
+			return err
+		}
+		state, err := b.p.lacksState(ctx)
+		if err != nil {
+			return err
+		}
+		for i, h := range boxable {
+			failures, warnings := lacks(b.cfg, b.command, h, launch, programsHere(b.p.Host.Env))
+			if state != "" {
+				failures = append(failures, fmt.Sprintf("harness %s: %s", h, state))
+			}
+			out[i] = environment.Readiness{Failures: failures, Warnings: warnings}
+		}
+		return ctx.Err() // a program that could not be read for that is not what it lacks
+	})
+	if err != nil {
+		for i, h := range boxable {
+			out[i] = environment.Readiness{Failures: []string{fmt.Sprintf("harness %s: %v", h, a.said(err))}}
+		}
+	}
+	return out
+}
+
+// lacksState is why p's state directories on its machine will not do, "" when they will: one that is not
+// there is made by Prepare.
+func (p Playpen) lacksState(ctx context.Context) (string, error) {
+	if p.Dir == "" || p.Agents == "" {
+		return errNoState.Error(), nil
+	}
+	dirs := []string{p.Dir, p.Agents}
+	found, err := machine.Look(ctx, p.machine(), dirs...)
+	if err != nil {
+		return "", err
+	}
+	for i, f := range found {
+		if f.Exists() && !f.Dir {
+			return fmt.Sprintf("the sandbox's state directory %s is not a directory there", dirs[i]), nil
+		}
+	}
+	return "", nil
+}
+
 // errNoState is a playpen with nowhere to keep a run's policy.
 var errNoState = errors.New("no state directory for the sandbox's policy: set HOME or XDG_STATE_HOME")
 
 // ReadyFor implements environment.Environment: what a playpen lacks of a project, Prepare makes.
 func (boundary) ReadyFor(context.Context, environment.Checkout, string) error { return nil }
-
-// errElsewhere refuses what is only done on the main machine, for a run on another (Playpen.Machine).
-var errElsewhere = errors.New("not supported for a run on another machine yet")
 
 // Prepare implements environment.Environment. The launch holds its profile's Lock until it has
 // started.
@@ -174,7 +242,7 @@ func (b boundary) Prepare(ctx context.Context, r environment.Run) (environment.L
 // Collect implements environment.Environment.
 func (b boundary) Collect(c environment.Checkout) environment.Collected {
 	if b.p.Machine != nil {
-		return elsewhere{}
+		return fetched{b.there(), c}
 	}
 	return collected{b: b, c: c}
 }
@@ -183,21 +251,65 @@ func (b boundary) Collect(c environment.Checkout) environment.Collected {
 func (boundary) Rest(context.Context, environment.Checkout, environment.Reading) error { return nil }
 
 // Remove implements environment.Environment: the trust of the run's agy profiles, then the run's
-// directory. Both are left on another machine, never looked for at their paths on this one.
+// directory.
 func (b boundary) Remove(c environment.Checkout) (left []string) {
+	if b.p.Machine != nil {
+		return b.removeThere(c)
+	}
 	if b.p.Dir == "" {
 		return nil
 	}
-	if b.p.Machine != nil {
-		return []string{fmt.Sprintf("not its sandbox's policy, nor its agy profile's trust: %v; remove them there by hand", errElsewhere)}
-	}
 	if b.p.Agents != "" {
-		if err := b.p.Untrust(c.Repo, c.Name, c.Path); err != nil {
-			left = append(left, fmt.Sprintf("still trusted by its agy profile: %v; remove it there by hand", err))
+		// All of it, where Untrust bounds only its wait for launches: this is all on this machine.
+		ctx, cancel := context.WithTimeout(context.Background(), untrustWait)
+		defer cancel()
+		if err := b.p.Untrust(ctx, c.Repo, c.Name, c.Path); err != nil {
+			left = append(left, stillTrusted(err))
 		}
 	}
 	if err := Remove(b.p.Dir, c.Repo, c.Name); err != nil {
 		left = append(left, fmt.Sprintf("not its sandbox's policy: %v; remove it by hand", err))
+	}
+	return left
+}
+
+func stillTrusted(err error) string {
+	return fmt.Sprintf("still trusted by its agy profile: %v; remove it there by hand", err)
+}
+
+// removeThere is Remove for a run on another machine: its checkout goes too, with the directory beside the
+// checkouts for what is on its way, as away's Remove has it. Nothing is touched unless c is where such a
+// run's checkout is, and each path deleted must be in the directory configured for it.
+//
+// What is left keeps the run on its record, to be removed again by the next refresh. Trust that cannot be
+// dropped is no reason for that for ever, as an agent can break its own settings: it is said by the call
+// that deletes the checkout, and the next one tries it once more and lets it go.
+func (b boundary) removeThere(c environment.Checkout) (left []string) {
+	a := b.there()
+	at, err := a.place(c)
+	if err != nil {
+		return []string{a.said(err).Error()}
+	}
+	var trusted error
+	var there bool
+	err = a.within(context.Background(), machine.StepWait, func(ctx context.Context) (err error) {
+		if there, err = machine.Exists(ctx, a.m, at.checkout); err != nil {
+			return err
+		}
+		// First, as a folder is trusted by its real path, which cannot be told once it is gone.
+		if b.p.Agents != "" && b.p.Dir != "" {
+			trusted = b.p.Untrust(ctx, c.Repo, c.Name, c.Path)
+		}
+		if err := removeIn(ctx, a.m, at.root, at.checkout, at.run); err != nil || b.p.Dir == "" {
+			return err
+		}
+		return removeIn(ctx, a.m, path.Clean(b.p.Dir), RunDir(b.p.Dir, c.Repo, c.Name))
+	})
+	if trusted != nil && there && !errors.Is(err, machine.ErrNotReachable) {
+		left = append(left, stillTrusted(a.said(trusted)))
+	}
+	if err != nil {
+		left = append(left, a.said(err).Error())
 	}
 	return left
 }

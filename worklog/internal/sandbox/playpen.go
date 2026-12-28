@@ -19,11 +19,13 @@
 // or host environment of the config, over [New]; main adds vm's to them), and writes the files a
 // stage is given; collect.go reads the commits and files a run leaves as hostile input, with
 // nothing of its clone's run; away.go is the bare host of another machine, its launch with minted tokens
-// (mint.go) in a file there, its collection by bundle and its removal; store.go builds a workspace run's write exclusions on the shared
+// (mint.go) in a file there, and the collection by bundle and the removal of a run there, which a playpen's
+// on another machine shares; store.go builds a workspace run's write exclusions on the shared
 // store, macOS only; agy.go runs antigravity on playpen's session phantom (its five routes, the
 // generated launch wrapper that writes the phantom into agy's login file, the removal of a login
 // an earlier version kept, and Lock, one launch of a profile at a time until its first status);
-// preflight.go checks what a playpen launch lacks on a PATH, reached through the environment's
+// preflight.go checks what a playpen launch lacks on the PATH of the run's machine, and of its minters on
+// this one's, reached through the environment's
 // Preflight (dispatch.launch runs it before starting any new agent—a fresh dispatch, a rework, a
 // review, a response—`worklog preflight` and the `preflight` tool report it, and bosun's tick
 // holds the failing harness's work, but for what only a reviewer would lack, via
@@ -73,13 +75,12 @@ type Playpen struct {
 	Host hosttools.Tools
 	// Machine is the run's machine, where all of Prepare happens but its locks and the staged copy of
 	// the developer's files; nil is the main one, with Host's programs. Exe, Nix, Dir, Agents and a
-	// Run's paths are on it. One that is set needs Local and System too. Only Prepare works on another
-	// machine yet: the environment's Preflight, Collect and Remove refuse one (errElsewhere).
+	// Run's paths are on it. One that is set needs Local and System too.
 	Machine machine.Machine
 	// Dir is the worklog's own sandbox state: the closure cache and the runs' directories. It is
 	// outside every root a policy grants.
 	Dir string
-	// Local is a directory of the main machine, for the locks and for a copy on its way to Machine; ""
+	// Local is a directory of the main machine, for the locks and for what is on its way to or from Machine; ""
 	// is Dir, for when that is the main one.
 	Local string
 	// Agents is playpen's directory of agent state directories, <playpen state>/agents: the

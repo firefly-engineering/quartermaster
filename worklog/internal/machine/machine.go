@@ -3,7 +3,7 @@
 // its tabs; plus functions over it, each a command or a small sh script: [MkdirAll], [MkdirIn]
 // (under a root an agent can write, no link followed), [Remove], [Rename], [Undo] (of something half made,
 // once given up on too), [Exists], [Look] (what is at each of many paths, links told), [Dirs],
-// [RealPath] and [LookPath]. [Within] bounds what is asked of one that may stop answering. [Servers] is the rex
+// [RealPath], [LookPath] and [Take] (CopyOut of a file an agent may be swapping for a link). [Within] bounds what is asked of one that may stop answering. [Servers] is the rex
 // server of every machine by its name, each asked within a bound and one found silent asked no more.
 //
 // [Local] is the worklog's own machine over hosttools and internal/command; [Remote] is one
@@ -18,11 +18,13 @@ package machine
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,7 +57,7 @@ type Machine interface {
 	// A link in place of one of path's directories is followed, so an agent that can write them could
 	// have any file read. It is for a file of an agent's only once the caller has checked those
 	// directories with MkdirIn, and where what an agent still at work there may swap after, as MkdirIn
-	// says, can be borne. Any other needs a root nothing is opened outside of, as sandbox's readFile has.
+	// says, can be borne. Any other is for Take.
 	CopyOut(ctx context.Context, path string, limit int) ([]byte, error)
 	// Rex is the client of the machine's rex server, for its tabs.
 	Rex() rex.Client
@@ -81,11 +83,12 @@ type Command struct {
 // can be tried again.
 var ErrNotReachable = errors.New("not reachable")
 
-// The errors of a copy that is refused: ErrDirectory of one in, the others of one out.
+// The errors of a copy that is refused: ErrDirectory of one in, the others of one out, ErrLink of Take's.
 var (
 	ErrDirectory  = errors.New("a directory is there")
 	ErrTooLarge   = errors.New("larger than allowed")
 	ErrNotRegular = errors.New("not a regular file")
+	ErrLink       = errors.New("a symlink")
 )
 
 // MkdirScript is the script of the sh that MkdirAll runs, given the path. The mode of mkdir's -m would
@@ -272,6 +275,55 @@ func RealPath(ctx context.Context, m Machine, path string) (string, error) {
 	}
 	out, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", RealPathScript, "sh", path}})
 	return strings.TrimSuffix(string(out), "\n"), command.Failure("resolving "+path, nil, err)
+}
+
+// The statuses of a script for a file that is not read: none there, one that is no regular file, and a
+// link, in the file's place or its directory's. 68 is exitDirectory.
+const (
+	ExitMissing    = 66
+	ExitNotRegular = 67
+	ExitLink       = 69
+)
+
+// TakeScript is the script of the sh that Take runs, given the root, the directory in it, the file's
+// name, the private directory, the path in that for the file, and how many bytes to write. What it is in
+// once it has entered the directory is a directory of the root's, whatever is put in its place after, and
+// the hard link is to what is at the name then, a link itself included, where no agent can change which.
+var TakeScript = fmt.Sprintf(`PATH=${PATH:+$PATH:}/usr/bin:/bin
+cd -P -- "$1" 2>/dev/null && at=$(pwd -P) || exit %[1]d
+if [ -L "./$2" ]; then exit %[3]d; fi
+cd -P -- "./$2" 2>/dev/null || exit %[1]d
+if [ "$(pwd -P)" != "${at%%/}/$2" ] || [ -L "./$3" ]; then exit %[3]d; fi
+if [ ! -e "./$3" ]; then exit %[1]d; fi
+if [ ! -f "./$3" ]; then exit %[2]d; fi
+umask 077
+mkdir -p -- "$4" && ln -P -- "./$3" "$5" || exit 1
+if [ -L "$5" ]; then s=%[3]d; elif [ ! -f "$5" ]; then s=%[2]d; else head -c "$6" <"$5"; s=$?; fi
+rm -f -- "$5"
+exit $s`, ExitMissing, ExitNotRegular, ExitLink)
+
+// Take is CopyOut of the file called name in the directory dir of root, for a dir an agent may be at work
+// in: no link in the place of either is followed, one swapped in meanwhile included, and one is ErrLink.
+// root and what leads to it are not the agent's to write, nor is private, a directory in the same file
+// system, made when it is not there.
+func Take(ctx context.Context, m Machine, root, dir, name, private string, limit int) ([]byte, error) {
+	if err := errors.Join(absolute(root), absolute(private)); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(root, dir, name)
+	b, err := m.Run(ctx, Command{Program: "/bin/sh", Args: []string{"-c", TakeScript, "sh", root, dir, name,
+		private, filepath.Join(private, "taken-"+rand.Text()), strconv.Itoa(limit + 1)}})
+	why := map[int]error{ExitMissing: fs.ErrNotExist, ExitNotRegular: ErrNotRegular, ExitLink: ErrLink}
+	if exit := (*command.ExitError)(nil); errors.As(err, &exit) && why[exit.Code] != nil {
+		return nil, &fs.PathError{Op: "copy", Path: path, Err: why[exit.Code]}
+	}
+	if err != nil {
+		return nil, command.Failure("reading "+path, nil, err)
+	}
+	if len(b) > limit {
+		return nil, &fs.PathError{Op: "copy", Path: path, Err: ErrTooLarge}
+	}
+	return b, nil
 }
 
 // LookPathScript is the script of the sh that LookPath runs, given the program.
