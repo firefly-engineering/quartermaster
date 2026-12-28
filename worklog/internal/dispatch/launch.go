@@ -298,10 +298,10 @@ func (d Dispatcher) launch(ctx context.Context, l *launch) (_ launched, err erro
 			pane, err = start()
 		}
 	}
-	started()
 	if err != nil {
-		return none, err
+		return none, err // what was made is undone first, then started is called
 	}
+	started()
 
 	out.Started = Started{Pane: pane, Model: on.Model, Harness: on.HarnessName, Session: s.id, Account: s.account}
 	if w := on.Warning(); w != "" {

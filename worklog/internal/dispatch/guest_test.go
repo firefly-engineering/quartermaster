@@ -32,7 +32,8 @@ type guests struct {
 	tart     *vmtest.Fake
 	vm       vm.VM
 	reviewer *environmenttest.Fake
-	home     string // the developer's
+	home     string            // the developer's
+	before   func(line string) // when not nil, called before each call of the vm's programs, with its last argument
 }
 
 const foreignVM = "ash-devbox"
@@ -50,7 +51,7 @@ func (f *fixture) inGuests(t *testing.T) *guests {
 	f.d.Config.Account = map[string]config.Account{"claude": {ModelMinter: []string{vmtest.Mint}, GitHubMinter: []string{vmtest.Mint}}}
 	var err error
 	if g.vm, err = vm.New(f.d.Config, "box", vm.Paths{Tart: vmtest.Tart, SSH: vmtest.SSH, Nix: vmtest.Nix, Git: vmtest.Git, Host: f.d.Host,
-		Dir: t.TempDir(), Home: g.home, Run: g.tart.Run, Start: g.tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Poll: time.Millisecond}}); err != nil {
+		Dir: t.TempDir(), Home: g.home, Run: g.call, Start: g.tart.Start, Bounds: vm.Bounds{Boot: 5 * time.Second, Poll: time.Millisecond}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.vm.Build(t.Context(), "o/r", func(string) {}); err != nil {
@@ -65,6 +66,14 @@ func (f *fixture) inGuests(t *testing.T) *guests {
 	})
 	g.tart.Forget()
 	return g
+}
+
+// call is vm.Paths.Run.
+func (g *guests) call(ctx context.Context, c command.Call) ([]byte, error) {
+	if g.before != nil && len(c.Args) > 0 {
+		g.before(c.Args[len(c.Args)-1])
+	}
+	return g.tart.Run(ctx, c)
 }
 
 // guest is the one guest there is, whose home is a directory of the test's.
@@ -577,6 +586,10 @@ func TestRestingGuest(t *testing.T) {
 	g := f.inGuests(t)
 	res := g.fresh(t)
 	c := CheckoutAt(res.Workspace)
+	g.tart.Edit(func(s *vmtest.State) { // the developer uses theirs
+		i := slices.IndexFunc(s.Machines, func(m vmtest.Machine) bool { return m.Name == foreignVM })
+		s.Machines[i].State = "running"
+	})
 	rest := func(want string) {
 		t.Helper()
 		if err := g.vm.Rest(t.Context(), c); err != nil {
@@ -600,13 +613,153 @@ func TestRestingGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.work(t, "done.txt")
+	asked := false
+	g.before = func(line string) { // a rest neither cuts a collection's command short nor waits for it
+		if strings.Contains(line, "for-each-ref") {
+			asked = true
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if err := g.vm.Rest(ctx, c); err != nil {
+				t.Errorf("rest during a collection: %v", err)
+			}
+			if m := g.guest(t); m.State != "running" {
+				t.Errorf("the guest is %s during a collection", m.State)
+			}
+		}
+	}
+	if _, err := g.vm.Collect(c).Branches(t.Context()); err != nil || !asked {
+		t.Errorf("asked %v, err %v", asked, err)
+	}
+	g.before = nil
 	rest("stopped")
 	rest("stopped")
+	if m := g.tart.Machine(foreignVM); m.State != "running" {
+		t.Errorf("the developer's machine is %s", m.State)
+	}
 	g.idle(res.Pane)
 	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
 	g.fresh(t)
 	if m := g.guest(t); m.State != "running" || missing(filepath.Join(m.Home, "project", "done.txt")) {
 		t.Errorf("the next agent found %+v", m)
+	}
+}
+
+// Rest neither stops nor waits for a guest that a dispatch is starting an agent in, when it has no tokens
+// and no harness: while its files go in, and once a lost session took the tokens, before the second start.
+func TestNoRestWhileAnAgentIsStarted(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	g := f.inGuests(t)
+	res := g.fresh(t)
+	g.idle(res.Pane)
+	f.set(t, "r-11", func(r *record.Record) { r.State = note.InReview })
+	tokens := filepath.Join(g.guest(t).Home, "run", "tokens")
+	rest := func(want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := g.vm.Rest(ctx, CheckoutAt(res.Workspace)); err != nil {
+			t.Error(err)
+		}
+		if m := g.guest(t); m.State != want {
+			t.Errorf("the guest is %s, want %s", m.State, want)
+		}
+	}
+	if err := os.Remove(tokens); err != nil { // the first agent took them, and is gone
+		t.Fatal(err)
+	}
+	rest("stopped")
+
+	prepared, lost := false, false
+	g.before = func(line string) {
+		if !prepared && strings.Contains(line, "tar -xf -") {
+			prepared = true
+			rest("running")
+		}
+	}
+	client := f.d.Host.Rex
+	f.d.Host.Rex.Run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "--resume") {
+			lost = os.Remove(tokens) == nil // the wrapper took them
+			rest("running")
+			return nil, errors.New("no such session")
+		}
+		return client.Run(ctx, args...)
+	}
+	res = g.fresh(t)
+	if !prepared || !lost {
+		t.Errorf("prepared %v, lost %v", prepared, lost)
+	}
+
+	// The dispatch is over, and holds the guest no more.
+	if err := os.Remove(tokens); err != nil {
+		t.Fatal(err)
+	}
+	rest("stopped")
+}
+
+// A launch that waited for another into the same guest is refused when that one left an agent there, or its
+// tokens, and changes nothing. It goes on when the other was given up.
+func TestLaunchAfterAnotherInTheSameGuest(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		past    environment.Past
+		end     func(t *testing.T, first environment.Launch, run string) // before the first lets go
+		refused bool
+	}{
+		"tokens wait": {environment.PastNeeded, func(*testing.T, environment.Launch, string) {}, true},
+		"agent at work": {environment.PastNeeded, func(t *testing.T, _ environment.Launch, run string) {
+			write(t, filepath.Join(run, "pid"), strconv.Itoa(os.Getpid())+"\n")
+			if err := os.Remove(filepath.Join(run, "tokens")); err != nil {
+				t.Error(err)
+			}
+		}, true},
+		"a guest to replace": {environment.PastNone, func(*testing.T, environment.Launch, string) {}, true},
+		"given up": {environment.PastNeeded, func(t *testing.T, first environment.Launch, _ string) {
+			if err := first.Undo(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			g := f.inGuests(t)
+			at := CheckoutAt(g.fresh(t).Workspace)
+			prepare := func(past environment.Past) (environment.Launch, error) {
+				return g.vm.Prepare(t.Context(), environment.Run{Checkout: at, Harness: "glm", Past: past})
+			}
+			// The tokens of the dispatch before are still there: they refuse no launch that did not wait.
+			first, err := prepare(environment.PastNeeded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := g.guest(t)
+			called, second := make(chan struct{}), make(chan error, 1)
+			go func() {
+				close(called)
+				l, err := prepare(c.past)
+				if err == nil {
+					l.Started()
+				}
+				second <- err
+			}()
+			<-called
+			select {
+			case err := <-second:
+				t.Fatalf("the second launch did not wait: %v", err)
+			case <-time.After(500 * time.Millisecond):
+			}
+			c.end(t, first, filepath.Join(m.Home, "run"))
+			first.Started()
+			err = <-second
+			if refused := err != nil && strings.Contains(err.Error(), "another dispatch started an agent"); refused != c.refused || !refused && err != nil {
+				t.Errorf("the second launch: %v", err)
+			}
+			if now := g.guest(t); now.Name != m.Name || now.State != "running" {
+				t.Errorf("the guest is %+v, was %+v", now, m)
+			}
+		})
 	}
 }
 

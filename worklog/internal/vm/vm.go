@@ -424,9 +424,22 @@ func (v VM) make(ctx context.Context, name string, say func(string), by func(as 
 	return nil
 }
 
-// lock holds the making of the machine called name.
+// lock holds what name says: the making of the machine called so, or a start in a guest (startLock).
 func (v VM) lock(ctx context.Context, name string) (release func(), err error) {
 	return filelock.Lock(ctx, filepath.Join(v.at.Dir, "locks", name+".lock"))
+}
+
+// errHeld is a lock that another holds.
+var errHeld = errors.New("another holds the lock")
+
+// tryLock is lock, but an errHeld when another holds it.
+func (v VM) tryLock(ctx context.Context, name string) (release func(), err error) {
+	once, cancel := context.WithCancel(ctx)
+	cancel() // Lock tries before it waits, so this takes a free lock and waits for no other
+	if release, err = v.lock(once, name); errors.Is(err, context.Canceled) {
+		err = errHeld
+	}
+	return release, err
 }
 
 // link is the link to what nix built, of the kind given, for the base made as the machine called name. It
@@ -468,10 +481,8 @@ func (v VM) sweep(ctx context.Context, say func(string)) error {
 		if !ok {
 			continue
 		}
-		once, cancel := context.WithCancel(ctx)
-		cancel() // Lock tries before it waits, so this takes a free lock and waits for no other
-		release, err := v.lock(once, prefix+rest)
-		if errors.Is(err, context.Canceled) {
+		release, err := v.tryLock(ctx, prefix+rest)
+		if errors.Is(err, errHeld) {
 			continue
 		}
 		if err == nil {

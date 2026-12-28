@@ -59,7 +59,8 @@ func guestsOf(tart *vmtest.Fake) []string {
 }
 
 // A run in a guest publishes the pull request that a playpen run of the same commits does, though none of
-// them is in its checkout on the host. Once it is settled its guest is deleted, and its checkout.
+// them is in its checkout on the host, and its guest was found stopped. Once it is settled its guest,
+// stopped again meanwhile, is deleted, and its checkout.
 func TestPublishFromAGuest(t *testing.T) {
 	t.Parallel()
 	for name, jjProject := range map[string]bool{"jj": true, "git": false} {
@@ -85,6 +86,17 @@ func TestPublishFromAGuest(t *testing.T) {
 				commit("feat", "more", map[string]string{"b.txt": "b\n"})
 				e.report(publish.Change{Bookmark: "feat", Title: "a", Body: "b"}, publish.Change{Bookmark: "more", Title: "c", Body: "d"})
 				e.ws = host
+				stop := func() {
+					t.Helper()
+					if !guest {
+						return
+					}
+					name := guestsOf(tart)[0]
+					if _, err := tart.Run(t.Context(), command.Call{Path: vmtest.Tart, Args: []string{"stop", name}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				stop()
 				applied, skipped := e.v.run(e.rec)
 				if len(applied) != 1 || applied[0].To != "IN_REVIEW" {
 					t.Fatalf("guest %v: applied %+v\nskipped %+v", guest, applied, skipped)
@@ -93,6 +105,7 @@ func TestPublishFromAGuest(t *testing.T) {
 					t.Errorf("guest %v: origin's %q is missing or unsigned", guest, c)
 				}
 				got := published{prs: e.gh.prs, log: e.do(e.git, "", "--git-dir", e.origin, "log", "--format=%T %an %ae %s", "more")}
+				stop()
 				e.close(jjProject)
 				if guest {
 					if left := v.Remove(dispatch.CheckoutAt(host)); len(left) != 0 || len(guestsOf(tart)) != 0 {

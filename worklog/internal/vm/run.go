@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/firefly-engineering/quartermaster/internal/command"
@@ -48,6 +49,9 @@ const (
 //
 // A new guest that cannot be made ready is deleted. One that was there is left as it is: it holds the
 // run's only copy of the work.
+//
+// Rest leaves the guest alone from here until the agent has started, or is given up on (startLock). Another
+// launch waits until then, and is refused when the one it waited for left an agent there.
 func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launch, err error) {
 	var none environment.Launch
 	h := v.cfg.Harness[r.Harness]
@@ -58,6 +62,25 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 		return none, fmt.Errorf("harness %s cannot run in a vm: only one of kind claude whose account has both minters can", r.Harness)
 	case r.Shared:
 		return none, errors.New(v.Allows().NoSharedStore)
+	}
+	release, err := v.tryLock(ctx, startLock(r.Checkout))
+	waited := errors.Is(err, errHeld)
+	if waited {
+		release, err = v.lock(ctx, startLock(r.Checkout))
+	}
+	if err != nil {
+		return none, fmt.Errorf("waiting for another agent to start in the run's guest: %w", err)
+	}
+	release = sync.OnceFunc(release)
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
+	if waited {
+		if err := v.vacant(ctx, r.Checkout); err != nil {
+			return none, err
+		}
 	}
 	name, err := v.guestOf(ctx, r.Checkout)
 	if err != nil {
@@ -110,7 +133,7 @@ func (v VM) Prepare(ctx context.Context, r environment.Run) (_ environment.Launc
 			return none, fmt.Errorf("the checkout in the run's guest: %w", err)
 		}
 	}
-	line := environment.Launch{Dir: r.Path, Warnings: warnings}
+	line := environment.Launch{Dir: r.Path, Warnings: warnings, Started: release}
 	for i, dir := range r.ReadOnly {
 		to := fmt.Sprintf("%s/%d-%s", readOnly, i, label(filepath.Base(dir)))
 		if err := v.copyOf(ctx, g, dir, to); err != nil {
@@ -496,6 +519,11 @@ func (v VM) reach(ctx context.Context, c environment.Checkout, bound time.Durati
 		return Guest{}, err
 	}
 	defer release()
+	return v.wake(ctx, c, bound)
+}
+
+// wake is reach, for a caller that holds the guest's lock.
+func (v VM) wake(ctx context.Context, c environment.Checkout, bound time.Duration) (Guest, error) {
 	all, err := v.list(ctx)
 	if err != nil {
 		return Guest{}, err
@@ -564,17 +592,27 @@ const inUse = 3
 // resting readies a guest to be stopped: Tart may do that with no shutdown.
 var resting = fmt.Sprintf(`if [ -e %s ] || kill -0 "$(cat %s 2>/dev/null)" 2>/dev/null; then exit %d; fi; sync`, tokens, pid, inUse)
 
-// Rest implements environment.Environment: the guest is stopped, which gives its memory back, and reach
-// starts it again. One that does not answer is left running, as what it has may not be on its disk.
-func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
+// occupied reports whether an agent is in m, a guest that is up, or about to be. When none is, what was
+// written there is on its disk.
+func (v VM) occupied(ctx context.Context, m machine, bound time.Duration) (bool, error) {
+	address, err := v.answer(ctx, m.Name, nil, bound)
+	if err != nil {
+		return false, errors.New(publish.Printable(err.Error())) // what is quoted may be the guest's words
+	}
+	_, err = v.in(ctx, v.guest(m.Name, address), v.at.Bounds.Ask, nil, 0, resting)
+	if said := (*inside)(nil); errors.As(err, &said) && said.code == inUse {
+		return true, nil
+	}
+	return false, err
+}
+
+// vacant is an error when an agent is in the guest of the run in c, for a launch that waited for another:
+// its caller closed the tabs of the agents before, and read the record, before that one started. A launch
+// that did not wait does not ask, as tokens that nobody took, a killed worklog's, would refuse it for ever.
+func (v VM) vacant(ctx context.Context, c environment.Checkout) error {
 	if err := v.able("tart", "ssh"); err != nil {
 		return err
 	}
-	release, err := v.lock(ctx, guestRun(c.Repo, c.Name))
-	if err != nil {
-		return err
-	}
-	defer release()
 	all, err := v.list(ctx)
 	if err != nil {
 		return err
@@ -583,15 +621,46 @@ func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
 	if m.State != running {
 		return nil
 	}
-	address, err := v.answer(ctx, m.Name, nil, v.at.Bounds.Look)
+	busy, err := v.occupied(ctx, m, v.at.Bounds.Boot)
 	if err != nil {
-		return errors.New(publish.Printable(err.Error())) // what is quoted may be the guest's words
+		return fmt.Errorf("whether another dispatch started an agent in the run's guest meanwhile: %w", err)
 	}
-	_, err = v.in(ctx, v.guest(m.Name, address), v.at.Bounds.Ask, nil, 0, resting)
-	if said := (*inside)(nil); errors.As(err, &said) && said.code == inUse {
+	if busy {
+		return errors.New("another dispatch started an agent in the run's guest meanwhile")
+	}
+	return nil
+}
+
+// startLock names the lock held while an agent is started in the guest of the run in c, whose own lock is
+// free most of that time, for a collection. It is taken before the guest's.
+func startLock(c environment.Checkout) string { return guestRun(c.Repo, c.Name) + "starting" }
+
+// Rest implements environment.Environment: the guest is stopped, which gives its memory back, and reach
+// starts it again. One that does not answer is left running, as what it has may not be on its disk. So is
+// one whose lock, or whose start's, another holds, for which it does not wait: the next refresh asks again.
+func (v VM) Rest(ctx context.Context, c environment.Checkout) error {
+	if err := v.able("tart", "ssh"); err != nil {
+		return err
+	}
+	for _, name := range []string{startLock(c), guestRun(c.Repo, c.Name)} {
+		release, err := v.tryLock(ctx, name)
+		if errors.Is(err, errHeld) {
+			return ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	all, err := v.list(ctx)
+	if err != nil {
+		return err
+	}
+	m := guestIn(all, c.Repo, c.Name)
+	if m.State != running {
 		return nil
 	}
-	if err != nil {
+	if busy, err := v.occupied(ctx, m, v.at.Bounds.Look); err != nil || busy {
 		return err
 	}
 	if exited, ok := v.started.Load(m.Name); ok {
@@ -650,9 +719,18 @@ func (w collected) Awake(ctx context.Context) (bool, error) {
 }
 
 // ask runs line in the run's guest. It gives the guest less time to answer than an agent's start does, as
-// a refresh asks every run in turn: one still starting then is asked again by the next.
+// a refresh asks every run in turn: one still starting then is asked again by the next. It holds the guest's
+// lock until line has ended, so that Rest does not stop the guest meanwhile.
 func (w collected) ask(ctx context.Context, bound time.Duration, max int, line string) ([]byte, error) {
-	g, err := w.v.reach(ctx, w.c, w.v.at.Bounds.Look)
+	if err := w.v.able("tart", "ssh"); err != nil {
+		return nil, err
+	}
+	release, err := w.v.lock(ctx, guestRun(w.c.Repo, w.c.Name))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	g, err := w.v.wake(ctx, w.c, w.v.at.Bounds.Look)
 	if err != nil {
 		return nil, err
 	}
