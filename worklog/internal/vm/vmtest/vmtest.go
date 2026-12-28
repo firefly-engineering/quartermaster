@@ -46,6 +46,13 @@ type State struct {
 	TartHung bool
 	// BadInstall makes an installer power off with nothing installed.
 	BadInstall bool
+	// LockedOut makes a machine that booted its whole configuration refuse ssh, and OldBoot makes one
+	// boot the installer's system again after a switch.
+	LockedOut, OldBoot bool
+	// SudoAsks makes the whole configuration's sudo want a password, and Passwords, when not "", is the
+	// account its sshd takes one for.
+	SudoAsks  bool
+	Passwords string
 	// Pinned makes nix say that every flake reference it is asked of names a revision.
 	Pinned bool
 	// Late is how many times a machine started is refused a stop, as one that Tart does not list as
@@ -64,9 +71,13 @@ type Machine struct {
 	Name, State string // State is "running" or "stopped"
 	MemoryMB    string
 	DiskGB      string
-	Installed   bool // an installer ran in it, or in what it was cloned from
-	Project     bool // it was sent a project
-	Warm        bool // a devshell was entered in it
+	Installed   bool   // an installer ran in it, or in what it was cloned from
+	Copied      string // the system that nix copied to it
+	Boots       string // the one it was switched to, for its next boot; "" is the installer's
+	System      string // the one it booted last
+	Bootstrap   bool   // the installer's system is in it, to go back to
+	Project     bool   // it was sent a project
+	Warm        bool   // a devshell was entered in it
 	MACAddress  string
 	MachineID   string     // a clone has its source's, and one without makes its own as it boots
 	exited      chan error // not nil while its `tart run` goes on
@@ -78,7 +89,7 @@ type Fake struct {
 	s     State
 	calls []string
 	store string              // nix's
-	env   map[string][]string // each program's last one, by its path
+	env   map[string][]string // each program's last one, by its path, and each nix build's, by its attribute
 	macs  int                 // given out, as ids are
 	ids   int
 }
@@ -147,6 +158,9 @@ func (f *Fake) Env(path string) []string {
 	defer f.mu.Unlock()
 	return slices.Clone(f.env[path])
 }
+
+// BuildEnv is the environment that nix last built attribute with, one under a guest's `config`.
+func (f *Fake) BuildEnv(attribute string) []string { return f.Env(attribute) }
 
 // Host is jj and git, as every project's.
 func (f *Fake) Host() hosttools.Tools {
@@ -231,6 +245,9 @@ func (f *Fake) Run(ctx context.Context, c command.Call) ([]byte, error) {
 		return nil, err
 	}
 	f.env[c.Path] = c.Env
+	if _, attribute, ok := strings.Cut(c.Args[len(c.Args)-1], ".config."); ok && c.Path == Nix {
+		f.env[attribute] = c.Env
+	}
 	switch c.Path {
 	case Git:
 		return nil, f.push(c.Args)
@@ -252,6 +269,9 @@ func (f *Fake) Run(ctx context.Context, c command.Call) ([]byte, error) {
 			}
 			return json.Marshal(map[string]any{"original": original, "locked": map[string]string{"rev": Rev}})
 		}
+		if c.Args[0] == "copy" {
+			return nil, f.copy(c.Args)
+		}
 		return nil, f.nix(c)
 	}
 	return nil, errors.New("no such program: " + c.Path)
@@ -272,8 +292,28 @@ func (f *Fake) ssh(args []string) error {
 	switch {
 	case m == nil || !m.Installed:
 		return refuse("connection refused")
+	case f.s.LockedOut && m.System != "":
+		return refuse("permission denied")
+	case f.s.SudoAsks && m.System != "" && strings.Contains(line, "sudo -n "):
+		return refuse("sudo: a password is required")
+	case strings.Contains(line, "/sshd -T"):
+		if m.System == "" || f.s.Passwords != "" && strings.Contains(line, `"user=`+f.s.Passwords+`,`) {
+			return refuse("exit status 1")
+		}
 	case strings.HasPrefix(line, "grep ") && !strings.Contains(line, m.MACAddress):
 		return refuse("another machine answers at its address")
+	case strings.Contains(line, "/bin/switch-to-configuration boot"):
+		if m.Copied == "" || !strings.Contains(line, " "+m.Copied+"/bin/") {
+			return refuse("no such system")
+		}
+		m.Boots = m.Copied
+		if strings.Contains(line, "--delete-generations old") && strings.Contains(line, "rm -f /etc/nixos/configuration.nix") {
+			m.Bootstrap = false
+		}
+	case strings.Contains(line, "/run/current-system"):
+		if m.System == "" || !strings.Contains(line, " = "+m.System+" ") {
+			return refuse("it booted another system")
+		}
 	case strings.Contains(line, "/etc/machine-id"):
 		m.MachineID = ""
 	case !strings.Contains(line, "nix develop"):
@@ -285,11 +325,30 @@ func (f *Fake) ssh(args []string) error {
 	return nil
 }
 
-// nix makes the installer's image in its store, and a link to it where --out-link says.
+// copy is `nix copy … --to ssh-ng://root@<address>?… <path>`, which the installer's system alone lets in.
+func (f *Fake) copy(args []string) error {
+	_, to, _ := strings.Cut(args[len(args)-2], "ssh-ng://root@")
+	address, _, _ := strings.Cut(to, "?")
+	m := f.at(address)
+	if m == nil || !m.Installed || m.System != "" {
+		return refuse("cannot open connection to %s", to)
+	}
+	m.Copied = args[len(args)-1]
+	return nil
+}
+
+// System is the system of the whole configuration, in nix's store.
+func (f *Fake) System() string { return filepath.Join(f.store, "system") }
+
+// nix makes the installer's image, or the whole system, in its store, and a link to it where --out-link
+// says.
 func (f *Fake) nix(c command.Call) error {
 	i := slices.Index(c.Args, "--out-link")
 	if i < 0 {
 		return nil
+	}
+	if strings.HasSuffix(c.Args[len(c.Args)-1], ".config.system.build.toplevel") {
+		return os.Symlink(f.System(), c.Args[i+1])
 	}
 	image := filepath.Join(f.store, "iso", "nixos.iso")
 	if err := os.MkdirAll(filepath.Dir(image), 0o755); err != nil {
@@ -385,8 +444,12 @@ func (f *Fake) Start(c command.Call, log string) (<-chan error, error) {
 	}
 	if slices.Contains(c.Args, "--disk") && !f.s.Silent {
 		m.Installed = !f.s.BadInstall
+		m.Bootstrap = m.Installed
 		close(exited)
 		return exited, nil
+	}
+	if !f.s.OldBoot {
+		m.System = m.Boots
 	}
 	if m.MachineID == "" {
 		f.ids++

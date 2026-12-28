@@ -3,7 +3,8 @@
 # check and emit quartermaster/worklog.toml and bosun.toml, and refuse invalid configs at build
 # time. bosun's module also installs the timer for the platform being checked (launchd on darwin,
 # systemd on Linux) and refuses to be enabled without an interval. The example guest of a `vm`
-# environment evaluates, and has the installer the worklog builds, which reads the variables it sets.
+# environment evaluates, and has the installer the worklog builds, which reads the variables it sets; given a
+# public key, it lets that in, refuses passwords, and has jj and sudo with no password.
 {
   self,
   nixpkgs,
@@ -239,6 +240,30 @@ let
   guest =
     ((import ../docs/examples/guest/flake.nix).outputs { quartermaster = self; })
     .nixosConfigurations.agent.config;
+  # The same guest as the worklog evaluates it, with the variable of its public key set.
+  guestKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA check";
+  keyedGuest =
+    ((import ../docs/examples/guest/flake.nix).outputs {
+      quartermaster.lib.mkGuest = import ./guest.nix {
+        inherit devbox;
+        getEnv =
+          name:
+          if name == names.parentPublicKeyVar then builtins.toFile "guest-key.pub" "${guestKey}\n" else "";
+      };
+    }).nixosConfigurations.agent.config;
+  guestLetsKeyIn = keyedGuest.users.users.devbox.openssh.authorizedKeys.keys == [ guestKey ];
+  guestRefusesPasswords =
+    let
+      sshd = keyedGuest.services.openssh.settings;
+    in
+    !keyedGuest.users.mutableUsers
+    && !sshd.PasswordAuthentication
+    && !sshd.KbdInteractiveAuthentication
+    && sshd.PermitRootLogin == "no";
+  guestHasSudo = !keyedGuest.security.sudo.wheelNeedsPassword;
+  guestHasJJ = builtins.any (
+    p: pkgs.lib.getName p == "jujutsu"
+  ) keyedGuest.environment.systemPackages;
   # The names of devbox's that worklog/internal/vm uses, from the file it embeds.
   names = builtins.fromJSON (builtins.readFile ../worklog/internal/vm/devbox.json);
   installer = pkgs.lib.attrByPath (pkgs.lib.splitString "." names.installer) (throw ''
@@ -262,6 +287,27 @@ let
         names.parentPublicKeyVar
         names.privateKeyVar
       ];
+  # What the worklog's switch to the whole configuration needs of the system the installer writes:
+  # `nix copy` goes in as root with the environment's key, and the user sets the system with sudo. That
+  # system is text in the installer, so no evaluation shows it either.
+  bootstrapAllows =
+    map
+      (
+        line:
+        if pkgs.lib.hasInfix line installerSource then
+          true
+        else
+          throw ''
+            devbox's modules/tart/installer.nix no longer has the line
+              ${line}
+            in the system it installs, which worklog/internal/vm needs to switch a base to its whole
+            configuration (VM.copy, VM.bootNext): see that the new devbox still allows it''
+      )
+      [
+        "users.users.root.openssh.authorizedKeys.keys = [ \"\${parentPubKey}\" ];"
+        "settings.PermitRootLogin = \"yes\";"
+        "security.sudo.wheelNeedsPassword = false;"
+      ];
   # Evaluated and not built: without its context, a path is text and no dependency.
   evaluated = drv: builtins.unsafeDiscardStringContext drv.drvPath;
 in
@@ -276,6 +322,11 @@ assert workCommand;
 assert backoffTick;
 assert refusesHalfPace;
 assert paceTimer;
+assert guestLetsKeyIn;
+assert guestRefusesPasswords;
+assert guestHasSudo;
+assert guestHasJJ;
+assert builtins.all (allowed: allowed) bootstrapAllows;
 {
   package = qm.worklog;
   bosun = qm.bosun;
@@ -292,7 +343,8 @@ assert paceTimer;
     touch "$out"
   '';
   guest = pkgs.runCommand "quartermaster-guest-check" { } ''
-    echo ${evaluated installer} ${evaluated guest.system.build.toplevel} ${toString readVariables} > "$out"
+    echo ${evaluated installer} ${evaluated guest.system.build.toplevel} \
+      ${evaluated keyedGuest.system.build.toplevel} ${toString readVariables} > "$out"
   '';
   module = pkgs.runCommand "worklog-module-check" { } ''
     grep -qFx 'repo = "/vault"' ${config.xdg.configFile."quartermaster/worklog.toml".source}

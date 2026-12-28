@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -182,8 +183,11 @@ func (v VM) log(name string) string { return filepath.Join(v.at.Dir, "logs", nam
 // sshArgs reach a guest with the environment's key and none of the developer's own configuration or
 // agent. A guest's host key is its base's, on an address given out again to the next guest, so none is
 // kept or compared.
-func (v VM) sshArgs() []string {
-	args := []string{"-F", "/dev/null", "-i", v.env.SSHKey}
+func (v VM) sshArgs() []string { return append([]string{"-i", v.env.SSHKey}, sshOptions()...) }
+
+// sshOptions are sshArgs but for the key. None holds a space.
+func sshOptions() []string {
+	args := []string{"-F", "/dev/null"}
 	for _, o := range []string{"IdentitiesOnly=yes", "IdentityAgent=none", "BatchMode=yes", "StrictHostKeyChecking=no",
 		"UserKnownHostsFile=/dev/null", "LogLevel=ERROR", "ConnectTimeout=5", "ServerAliveInterval=15", "ServerAliveCountMax=4"} {
 		args = append(args, "-o", o)
@@ -194,6 +198,17 @@ func (v VM) sshArgs() []string {
 // ssh runs line, a shell command, in the guest at address.
 func (v VM) ssh(ctx context.Context, address, line string) error {
 	_, err := v.call(ctx, "ssh", v.at.SSH, nil, append(v.sshArgs(), v.login(address), line)...)
+	return err
+}
+
+// copy sends the closure of path, in the host's store, to the store of the guest at address. It goes in as
+// root, which the installer's system lets in with the environment's key: what was built here has no
+// signature, and nix takes that from a user it trusts only.
+func (v VM) copy(ctx context.Context, address, path string) error {
+	// Nix splits the variable at spaces, so the key, whose path may hold one, goes in the address.
+	key := strings.ReplaceAll(url.QueryEscape(v.env.SSHKey), "+", "%20")
+	_, err := v.call(ctx, "nix copy", v.at.Nix, []string{"NIX_SSHOPTS=" + strings.Join(sshOptions(), " ")},
+		"copy", "--quiet", "--no-check-sigs", "--to", "ssh-ng://root@"+address+"?ssh-key="+key, path)
 	return err
 }
 

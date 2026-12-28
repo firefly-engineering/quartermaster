@@ -99,7 +99,7 @@ func TestBuild(t *testing.T) {
 	if len(bases) != 1 || len(templates) != 1 || len(f.ours(prefix)) != 2 {
 		t.Fatalf("machines %q", f.Machines())
 	}
-	if b := f.Machine(bases[0]); !b.Installed || b.Project || b.State != "stopped" || b.DiskGB != "80" || b.MemoryMB != "8192" {
+	if b := f.Machine(bases[0]); !b.Installed || b.Bootstrap || b.System != f.System() || b.Project || b.State != "stopped" || b.DiskGB != "80" || b.MemoryMB != "8192" {
 		t.Errorf("base %+v", b)
 	}
 	if m := f.Machine(templates[0]); !m.Warm || m.State != "stopped" || m.MachineID != "" {
@@ -108,7 +108,9 @@ func TestBuild(t *testing.T) {
 	calls := strings.Join(f.Calls(), "\n")
 	for _, want := range []string{
 		"--option builders  path:/guests#nixosConfigurations.agent.config." + devbox.Installer,
+		"--option builders  path:/guests#nixosConfigurations.agent.config.system.build.toplevel",
 		"tart run --no-graphics --no-audio --disk ", ":ro qm-vm-new-base-",
+		"nix copy --quiet --no-check-sigs --to ssh-ng://root@qm-vm-new-base-", "it%27s%20a%20key " + f.System(),
 		" push --quiet --no-verify ", vmtest.Rev + ":" + trunkRef,
 		` && nix develop --profile "$HOME/devshell" -c true && sync`,
 	} {
@@ -116,8 +118,13 @@ func TestBuild(t *testing.T) {
 			t.Errorf("no %q in the calls:\n%s", want, calls)
 		}
 	}
-	if env := f.Env(vmtest.Nix); !slices.Contains(env, devbox.ParentPublicKeyVar+"="+f.vm.publicKey()) || !slices.Contains(env, devbox.PrivateKeyVar+"=") {
-		t.Errorf("the installer's build ran with %q", env)
+	for _, attribute := range []string{devbox.Installer, toplevel} {
+		if env := f.BuildEnv(attribute); !slices.Contains(env, devbox.ParentPublicKeyVar+"="+f.vm.publicKey()) || !slices.Contains(env, devbox.PrivateKeyVar+"=") {
+			t.Errorf("the build of %s ran with %q", attribute, env)
+		}
+	}
+	if env := f.Env(vmtest.Nix); !strings.HasPrefix(env[len(env)-1], "NIX_SSHOPTS=-F /dev/null -o IdentitiesOnly=yes ") {
+		t.Errorf("the copy ran with %q", env)
 	}
 	if env := f.Env(vmtest.Git); !strings.Contains(env[len(env)-1], "GIT_SSH_COMMAND='/fake/ssh' ") || !strings.Contains(env[len(env)-1], "it'\\''s a key' ") {
 		t.Errorf("the push ran with %q", env)
@@ -203,6 +210,20 @@ func TestBuildAnotherBase(t *testing.T) {
 	}
 }
 
+// A base made before the recipe was in its name, which holds the installer's system alone, is not reused.
+func TestOldBaseIsNotReused(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	old := basePrefix + digest(f.vm.env.Base, "ssh-ed25519 AAAA", "80")
+	f.Edit(func(s *vmtest.State) {
+		s.Machines = append(s.Machines, vmtest.Machine{Name: old, State: "stopped", Installed: true})
+	})
+	f.build(t, "")
+	if got := f.ours(basePrefix); len(got) != 2 || f.Machine(old).System != "" {
+		t.Errorf("bases %q", got)
+	}
+}
+
 // A preparation that fails leaves no machine that reads as ready, nor a half-made one, and one left
 // by a process that died is made again.
 func TestBuildFails(t *testing.T) {
@@ -215,6 +236,16 @@ func TestBuildFails(t *testing.T) {
 		"the image":                     {func(s *vmtest.State) { s.Fail["nix build --quiet --impure"] = "boom" }, "boom", 0},
 		"the install":                   {func(s *vmtest.State) { s.Silent = true }, "still running after", 0},
 		"an install that stopped early": {func(s *vmtest.State) { s.BadInstall = true }, "was installed, but does not work: ", 0},
+		"the system":                    {func(s *vmtest.State) { s.Fail["config.system.build.toplevel"] = "boom" }, "nix build: boom", 0},
+		"the copy":                      {func(s *vmtest.State) { s.Fail["nix copy"] = "boom" }, "to its whole configuration: nix copy: boom", 0},
+		"the switch":                    {func(s *vmtest.State) { s.Fail["switch-to-configuration"] = "boom" }, "to its whole configuration: ssh: boom", 0},
+		"a switch that did not take":    {func(s *vmtest.State) { s.OldBoot = true }, "it booted another system", 0},
+		"a system without the key":      {func(s *vmtest.State) { s.LockedOut = true }, "ssh: permission denied\none of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older", 0},
+		"the installer's system":        {func(s *vmtest.State) { s.Fail["--delete-generations"] = "boom" }, "removing the installer's system from path:/guests#agent: ssh: boom", 0},
+		"a sudo that asks":              {func(s *vmtest.State) { s.SudoAsks = true }, "devbox must have sudo with no password", 0},
+		"a password for the user":       {func(s *vmtest.State) { s.Passwords = "devbox" }, "sshd must refuse passwords for devbox", 0},
+		"a password for root":           {func(s *vmtest.State) { s.Passwords = "root" }, "sshd must refuse passwords for root", 0},
+		"a password for others":         {func(s *vmtest.State) { s.Passwords = "nobody" }, "sshd must refuse passwords for nobody", 0},
 		"the machine id":                {func(s *vmtest.State) { s.Fail["/etc/machine-id"] = "boom" }, "resetting the machine id: ssh: boom", 1},
 		"the reference":                 {func(s *vmtest.State) { s.Fail["nix flake metadata"] = "boom" }, "nix flake metadata: boom", 0},
 		"the push":                      {func(s *vmtest.State) { s.Fail[" push "] = "boom" }, "sending the project's trunk: git push: boom", 1},
@@ -250,7 +281,7 @@ func TestBuildFails(t *testing.T) {
 			vmtest.Machine{Name: newPrefix + "template-old", State: "stopped"}, vmtest.Machine{Name: newPrefix + "template-busy", State: "stopped"})
 	})
 	// Killed while nix built, before there was a machine.
-	links := []string{f.vm.installer(unfinished(base)), f.vm.installer(newPrefix + "base-old")}
+	links := []string{f.vm.link(installerLink, unfinished(base)), f.vm.link(systemLink, unfinished(base)), f.vm.link(systemLink, newPrefix+"base-old")}
 	if err := os.MkdirAll(f.vm.at.Dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

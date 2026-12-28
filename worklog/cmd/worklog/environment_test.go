@@ -46,7 +46,8 @@ const fakeGit = `case "$*" in
 esac
 `
 
-// fakeNix makes the installer's image in $0's directory's store, and a link where --out-link says; it logs its calls.
+// fakeNix makes the installer's image in $0's directory's store, and a link to that store, which stands
+// for the whole system too, where --out-link says; it logs its calls.
 const fakeNix = `store="${0%/*}/store"; echo "$*" >> "${0%/*}/nix.log"
 [ "$1" = flake ] && echo '{"original":{"rev":"0123"}}'
 while [ $# -gt 0 ]; do

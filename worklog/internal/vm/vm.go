@@ -6,10 +6,11 @@
 // calls), [VM.StartGuest] and [VM.StopGuest], and the kind as an environment.Environment;
 // programs.go is the one client of tart, ssh and nix over internal/command; names.go defines the
 // machines' names and `owned`, the prefix without which none is changed; devbox.go holds the names
-// it uses of the pinned devbox's, from the file devbox.json, which the flake check `guest` reads
-// too. vmtest is a fake of the programs, in process.
+// it uses of the pinned devbox's, from the file devbox.json, which lib.mkGuest and the flake check
+// `guest` read too. vmtest is a fake of the programs, in process.
 //
-// A base is installed once per base reference from an image nix builds. From it comes a template per
+// A base is installed once per base reference from an image nix builds, then switched to the whole
+// configuration, which nix builds too. From it comes a template per
 // project and flake.lock, whose store holds the project's devshell, entered once, and which is kept
 // stopped. A run's guest is a clone of its template, ready in seconds. A project's trunk goes in by a
 // git push over ssh; no directory is shared with the host.
@@ -238,14 +239,19 @@ func (v VM) able(programs ...string) error {
 	return nil
 }
 
+// recipe is the way install makes a base. Change it with whatever makes another base of the same
+// configuration, so that no base made the old way is taken for a new one: 2 is the first switched to the
+// whole configuration, and those before had no number.
+const recipe = "recipe 2"
+
 // base is the name of the environment's base: another for each reference, key or disk size, all of
-// which are fixed when it is installed.
+// which are fixed when it is installed, and for each recipe.
 func (v VM) base() (string, error) {
 	key, err := os.ReadFile(v.publicKey())
 	if err != nil {
 		return "", fmt.Errorf("the public half of ssh_key: %w", err)
 	}
-	return basePrefix + digest(v.env.Base, strings.TrimSpace(string(key)), fmt.Sprint(v.env.Disk())), nil
+	return basePrefix + digest(v.env.Base, strings.TrimSpace(string(key)), fmt.Sprint(v.env.Disk()), recipe), nil
 }
 
 func (v VM) publicKey() string { return v.env.SSHKey + ".pub" }
@@ -376,13 +382,19 @@ func (v VM) lock(ctx context.Context, name string) (release func(), err error) {
 	return filelock.Lock(ctx, filepath.Join(v.at.Dir, "locks", name+".lock"))
 }
 
-// installer is the link to the installer's image of the base made as the machine called name. It keeps
-// the image from nix's garbage collector.
-func (v VM) installer(name string) string { return filepath.Join(v.at.Dir, installerPrefix+name) }
+// link is the link to what nix built, of the kind given, for the base made as the machine called name. It
+// keeps that from nix's garbage collector.
+func (v VM) link(kind, name string) string { return filepath.Join(v.at.Dir, kind+name) }
 
-const installerPrefix = "installer-"
+// The kinds of link: to the installer's image, and to the system of the whole configuration.
+const (
+	installerLink = "installer-"
+	systemLink    = "system-"
+)
 
-// sweep deletes the unfinished machines that nobody is making, and the links to installers: a
+var links = []string{installerLink, systemLink}
+
+// sweep deletes the unfinished machines that nobody is making, and the links to what nix built: a
 // preparation that was killed left them, a machine running perhaps, a link with no machine yet. One
 // that cannot be deleted is told of and left: nothing else is made from it.
 func (v VM) sweep(ctx context.Context, say func(string)) error {
@@ -390,16 +402,18 @@ func (v VM) sweep(ctx context.Context, say func(string)) error {
 	if err != nil {
 		return err
 	}
-	links, err := filepath.Glob(v.installer(newPrefix + "*"))
-	if err != nil {
-		return err
-	}
 	var left []string
 	for _, m := range all {
 		left = append(left, m.Name)
 	}
-	for _, l := range links {
-		left = append(left, strings.TrimPrefix(filepath.Base(l), installerPrefix))
+	for _, kind := range links {
+		found, err := filepath.Glob(v.link(kind, newPrefix+"*"))
+		if err != nil {
+			return err
+		}
+		for _, l := range found {
+			left = append(left, strings.TrimPrefix(filepath.Base(l), kind))
+		}
 	}
 	slices.Sort(left)
 	for _, name := range slices.Compact(left) {
@@ -415,8 +429,10 @@ func (v VM) sweep(ctx context.Context, say func(string)) error {
 		}
 		if err == nil {
 			err = v.discard(ctx, name)
-			if err == nil {
-				err = removeFile(v.installer(name))
+			for _, kind := range links {
+				if err == nil {
+					err = removeFile(v.link(kind, name))
+				}
 			}
 			release()
 		}
@@ -430,13 +446,14 @@ func (v VM) sweep(ctx context.Context, say func(string)) error {
 }
 
 // install makes the base called name: an empty machine, booted with the installer's image attached,
-// which installs the guest and powers off. It is then booted once: an install that stopped early
-// powers off too, and every template of it would fail.
+// which installs a small system of devbox's own and powers off. It is then booted and switched to the
+// system of the whole configuration, and booted again: every template of a base that does not come up
+// as that system, or is not fit, would fail or be open to a password.
 func (v VM) install(ctx context.Context, name string, say func(string)) error {
 	if err := v.probe(ctx); err != nil {
 		return err
 	}
-	flake, host, _ := strings.Cut(v.env.Base, "#")
+	flake, _, _ := strings.Cut(v.env.Base, "#")
 	fixed, err := v.pinned(ctx, flake)
 	if err != nil {
 		return err
@@ -445,23 +462,28 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 		say(fmt.Sprintf("environment.%s.base %q is not pinned: when what it names changes, no new base is made; name a revision in it, as ?rev=<commit>", v.name, v.env.Base))
 	}
 	say("building the installer of " + v.env.Base)
-	link := v.installer(name)
-	defer func() { _ = os.Remove(link) }()
-	// devbox bakes the private key it is told of into the image: a guest is given none.
-	if _, err := v.call(ctx, "nix build", v.at.Nix, []string{devbox.ParentPublicKeyVar + "=" + v.publicKey(), devbox.PrivateKeyVar + "="},
-		append(append([]string{"build", "--quiet", "--impure", "--out-link", link}, v.builders()...),
-			flake+"#nixosConfigurations."+host+".config."+devbox.Installer)...); err != nil {
-		if strings.Contains(err.Error(), noAttribute) {
-			return fmt.Errorf("%s must name a guest made with this quartermaster's lib.mkGuest: %w", v.env.Base, err)
-		}
+	installerAt := v.link(installerLink, name)
+	defer func() { _ = os.Remove(installerAt) }()
+	if err := v.realise(ctx, devbox.Installer, installerAt); err != nil {
 		return err
 	}
-	images, err := filepath.Glob(filepath.Join(link, "iso", "*.iso"))
+	images, err := filepath.Glob(filepath.Join(installerAt, "iso", "*.iso"))
 	if err != nil {
 		return err
 	}
 	if len(images) != 1 {
 		return fmt.Errorf("the installer of %s holds %d images in iso/, not one", v.env.Base, len(images))
+	}
+	// Before the install, as a configuration that does not build is best told of at once.
+	say("building the system of " + v.env.Base)
+	systemAt := v.link(systemLink, name)
+	defer func() { _ = os.Remove(systemAt) }()
+	if err := v.realise(ctx, toplevel, systemAt); err != nil {
+		return err
+	}
+	system, err := os.Readlink(systemAt)
+	if err != nil {
+		return err
 	}
 	if err := v.create(ctx, name); err != nil {
 		return err
@@ -478,13 +500,93 @@ func (v VM) install(ctx context.Context, name string, say func(string)) error {
 		return fmt.Errorf("installing %s: %w", v.env.Base, err)
 	}
 	address, exited, err := v.boot(ctx, name)
-	if err == nil {
-		err = v.ssh(ctx, address, "sync") // Tart may stop it with no shutdown
-	}
 	if err != nil {
 		return fmt.Errorf("%s was installed, but does not work: %w", v.env.Base, err)
 	}
+	say("switching it to its whole configuration")
+	if err := v.bootNext(ctx, address, system); err != nil {
+		return fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
+	}
+	if err := v.powerOff(ctx, name, exited); err != nil {
+		return err
+	}
+	if address, exited, err = v.boot(ctx, name); err != nil {
+		if ctx.Err() != nil {
+			return err // given up on, which says nothing of the configuration
+		}
+		return fmt.Errorf("%s does not work once switched to its whole configuration: %w\n"+
+			"one of its modules may break the boot, sshd or the network, or its lib.mkGuest may be older than this quartermaster's and not let ssh_key in", v.env.Base, err)
+	}
+	if err := v.ssh(ctx, address, `test "$(readlink -f /run/current-system)" = `+system+` || { echo 'it booted another system' >&2; exit 1; }`); err != nil {
+		return fmt.Errorf("switching %s to its whole configuration: %w", v.env.Base, err)
+	}
+	if err := v.fit(ctx, address); err != nil {
+		return fmt.Errorf("the whole configuration of %s: %w", v.env.Base, err)
+	}
+	if err := v.forgetInstaller(ctx, address, system); err != nil {
+		return fmt.Errorf("removing the installer's system from %s: %w", v.env.Base, err)
+	}
 	return v.powerOff(ctx, name, exited)
+}
+
+// forgetInstaller leaves the guest at address, which runs system, no way back to the installer's, which
+// lets root in and takes passwords: neither its generation, with its entry in the boot menu, nor the
+// configuration that a nixos-rebuild with no flake would build. A link there is the caller's own file.
+func (v VM) forgetInstaller(ctx context.Context, address, system string) error {
+	const file = "/etc/nixos/configuration.nix"
+	// The boot menu is written anew from the generations left. Synced, as Tart may stop it with no shutdown.
+	return v.ssh(ctx, address, "sudo -n nix-env --profile /nix/var/nix/profiles/system --delete-generations old"+
+		" && sudo -n "+system+"/bin/switch-to-configuration boot"+
+		" && { test -L "+file+" || sudo -n rm -f "+file+"; } && sync")
+}
+
+// fit is what the guest at address, which runs its whole configuration, has wrong for a base. lib.mkGuest
+// sees to both, but a module of the caller's can undo them, and an older lib.mkGuest left passwords on.
+func (v VM) fit(ctx context.Context, address string) error {
+	// Every template needs it, for its machine id, minutes into its making.
+	if err := v.ssh(ctx, address, "sudo -n true"); err != nil {
+		return fmt.Errorf("%s must have sudo with no password (security.sudo.wheelNeedsPassword = false): %w", v.env.SSHUser, err)
+	}
+	// A Match block can say otherwise than the rest, so sshd is asked what holds for an account, connecting
+	// as this very ssh does. nobody stands for the accounts that no block names.
+	for _, user := range []string{v.env.SSHUser, "root", "nobody"} {
+		// All that a block can test is given: sshd fails on one that tests what it was not told. Counted as
+		// the lines that say no, so that an sshd that does not answer is not taken for one that refuses.
+		// The case of its keywords differs between OpenSSH's versions.
+		if err := v.ssh(ctx, address, `test "$(sudo -n /run/current-system/sw/bin/sshd -T -C "user=`+user+
+			`,$(echo $SSH_CONNECTION | awk '{ print "host=" $1 ",addr=" $1 ",laddr=" $3 ",lport=" $4 }')"`+
+			` | grep -cixE '(password|kbdinteractive)authentication no')" = 2`); err != nil {
+			return fmt.Errorf("sshd must refuse passwords for %s (PasswordAuthentication and KbdInteractiveAuthentication off, in Match blocks too), as this quartermaster's lib.mkGuest has it: %w", user, err)
+		}
+	}
+	return nil
+}
+
+// toplevel is the attribute, under a NixOS configuration's `config`, of its whole system.
+const toplevel = "system.build.toplevel"
+
+// realise builds attribute, one under the `config` of the environment's guest, and links it at link.
+func (v VM) realise(ctx context.Context, attribute, link string) error {
+	flake, host, _ := strings.Cut(v.env.Base, "#")
+	// devbox bakes the private key it is told of into the image: a guest is given none.
+	_, err := v.call(ctx, "nix build", v.at.Nix, []string{devbox.ParentPublicKeyVar + "=" + v.publicKey(), devbox.PrivateKeyVar + "="},
+		append(append([]string{"build", "--quiet", "--impure", "--out-link", link}, v.builders()...),
+			flake+"#nixosConfigurations."+host+".config."+attribute)...)
+	if err != nil && strings.Contains(err.Error(), noAttribute) {
+		return fmt.Errorf("%s must name a guest made with this quartermaster's lib.mkGuest: %w", v.env.Base, err)
+	}
+	return err
+}
+
+// bootNext has the guest at address boot system, a NixOS system in the host's store, from its next
+// start on. The running one is left as it is: it is devbox's, with another user and network setup.
+func (v VM) bootNext(ctx context.Context, address, system string) error {
+	if err := v.copy(ctx, address, system); err != nil {
+		return err
+	}
+	// Synced, as Tart may stop it with no shutdown.
+	return v.ssh(ctx, address, "sudo -n nix-env --profile /nix/var/nix/profiles/system --set "+system+
+		" && sudo -n "+system+"/bin/switch-to-configuration boot && sync")
 }
 
 // powerOff stops the machine called name, which boot started, and waits until it is stopped. That is
@@ -530,8 +632,8 @@ func (v VM) warm(ctx context.Context, base, name, dir, rev string, say func(stri
 	if err := v.ssh(ctx, address, "cd "+project+" && git checkout --quiet --detach "+trunkRef+" && nix develop --profile \"$HOME/"+devshell+"\" -c true && sync"); err != nil {
 		return fmt.Errorf("entering the devshell: %w", err)
 	}
-	// Emptied, not removed: systemd takes a missing one for a machine's first boot. devbox's installer
-	// gives the user sudo with no password.
+	// Emptied, not removed: systemd takes a missing one for a machine's first boot. The
+	// user has sudo with no password, or the base would not have been kept.
 	if err := v.ssh(ctx, address, "sudo -n truncate -s 0 /etc/machine-id && sync"); err != nil {
 		return fmt.Errorf("resetting the machine id: %w", err)
 	}
