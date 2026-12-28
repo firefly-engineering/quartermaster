@@ -20,22 +20,30 @@ func JJGit(t *testing.T) string {
 	return fmt.Sprintf("[git]\nexecutable-path = %q\n", git)
 }
 
+// GitConfig returns the base gitconfig for tests that start real git children: a test user
+// identity, main as the default branch, and auto maintenance and auto gc disabled so detached
+// background processes do not race with t.TempDir cleanup. Callers that need extra or
+// overriding sections can append them to the returned text.
+func GitConfig() string {
+	return "[user]\n\tname = Test\n\temail = test@example.com\n" +
+		"[init]\n\tdefaultBranch = main\n" +
+		"[maintenance]\n\tauto = false\n" +
+		"[gc]\n\tauto = 0\n" +
+		"[receive]\n\tautogc = false\n"
+}
+
 // VCSEnv returns a scrubbed environment for tests that start real git or jj children: a temp
 // HOME holding minimal test jj and git configs, with GIT_CONFIG_NOSYSTEM=1 so neither tool
 // reads the host's /etc/gitconfig (which a playpen sandbox denies). The jj config names the
-// test's own git (see JJGit), and the git config turns off auto maintenance and auto gc so
-// detached background processes do not race with t.TempDir cleanup.
+// test's own git (see JJGit), and the git config (see GitConfig) turns off auto maintenance
+// and auto gc so detached background processes do not race with t.TempDir cleanup.
 func VCSEnv(t *testing.T) []string {
 	t.Helper()
 	home := t.TempDir()
 	jjCfg, gitCfg := filepath.Join(home, "jj.toml"), filepath.Join(home, "gitconfig")
 	for path, body := range map[string]string{
-		jjCfg: "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n" + JJGit(t),
-		gitCfg: "[user]\n\tname = Test\n\temail = test@example.com\n" +
-			"[init]\n\tdefaultBranch = main\n" +
-			"[maintenance]\n\tauto = false\n" +
-			"[gc]\n\tauto = 0\n" +
-			"[receive]\n\tautogc = false\n",
+		jjCfg:  "[user]\nname = \"Test\"\nemail = \"test@example.com\"\n" + JJGit(t),
+		gitCfg: GitConfig(),
 	} {
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			t.Fatal(err)

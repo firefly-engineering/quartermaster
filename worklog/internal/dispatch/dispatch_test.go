@@ -1752,8 +1752,7 @@ func (f *fixture) withOrigin(t *testing.T, project, repo string) string {
 	bare := filepath.Join(t.TempDir(), "origin.git")
 	f.run(t, f.gitBin, "init", "--bare", "-b", "main", bare)
 	cfg := filepath.Join(t.TempDir(), "gitconfig")
-	write(t, cfg, "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n"+
-		"[url \""+bare+"\"]\n\tinsteadOf = https://github.com/"+repo+".git\n")
+	write(t, cfg, exectest.GitConfig()+"[url \""+bare+"\"]\n\tinsteadOf = https://github.com/"+repo+".git\n")
 	f.toolchain = slices.DeleteFunc(f.toolchain, func(e string) bool { return strings.HasPrefix(e, "GIT_CONFIG_GLOBAL=") })
 	f.toolchain = append(f.toolchain, "GIT_CONFIG_GLOBAL="+cfg)
 	f.d.Host = f.host(f.toolchain)

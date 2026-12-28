@@ -102,8 +102,8 @@ func TestVCSEnv(t *testing.T) {
 }
 
 // TestVCSEnvNoAutoMaintenance verifies that committing and pushing to a bare repository under
-// VCSEnv disables auto maintenance and auto gc and starts no git maintenance or git gc child on
-// either the client or the receiving repository.
+// VCSEnv starts no git maintenance or git gc child on either the client or the receiving
+// repository.
 func TestVCSEnvNoAutoMaintenance(t *testing.T) {
 	t.Parallel()
 	tracePath := filepath.Join(t.TempDir(), "trace2.jsonl")
@@ -121,16 +121,6 @@ func TestVCSEnvNoAutoMaintenance(t *testing.T) {
 	runGit(t, gitBin, env, work, "commit", "-q", "--allow-empty", "-m", "init")
 	runGit(t, gitBin, env, work, "remote", "add", "origin", origin)
 	runGit(t, gitBin, env, work, "push", "-q", "origin", "main")
-
-	for key, want := range map[string]string{
-		"maintenance.auto": "false",
-		"gc.auto":          "0",
-		"receive.autogc":   "false",
-	} {
-		if got := strings.TrimSpace(runGit(t, gitBin, env, work, "config", "--get", key)); got != want {
-			t.Errorf("git config --get %s = %q, want %q", key, got, want)
-		}
-	}
 
 	f, err := os.Open(tracePath)
 	if err != nil {

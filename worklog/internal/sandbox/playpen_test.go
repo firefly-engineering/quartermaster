@@ -429,7 +429,7 @@ func prepareFixture(t *testing.T, name, email string) (Playpen, []string) {
 	if err := os.WriteFile(jjCfg, jjBuf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(gitCfg, []byte("[user]\n\tname = Other\n\temail = other@example.com\n[init]\n\tdefaultBranch = main\n"), 0o644); err != nil {
+	if err := os.WriteFile(gitCfg, []byte(exectest.GitConfig()+"[user]\n\tname = Other\n\temail = other@example.com\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	env := []string{
